@@ -679,6 +679,7 @@ const uk: LocaleTranslations = {
     getSupportMessage: "Сторінка підтримки відкриється у вашому браузері.",
     connectingGlasses: "Підключення окулярів…",
     connectingController: "Підключення кільця…",
+    appsLoadFailed: "Не вдалося завантажити ваші застосунки",
     emptyActiveAppListInfo: "Тут з’являться ваші активні застосунки.",
     emptyInactiveAppListInfo: "Тут з’являться ваші неактивні застосунки.",
     noActiveApps: "Немає активних застосунків",

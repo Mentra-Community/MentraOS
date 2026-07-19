@@ -204,6 +204,8 @@ export {
   useSetForeground,
   useClearForeground,
   useRefresh,
+  useAppsPending,
+  useAppsLoadFailed,
   useStopAll,
   useInstall,
   useUninstall,

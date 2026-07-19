@@ -34,6 +34,7 @@ import {noteMiniappOpened} from "../services/runningUpdatePrompt"
 import {isMiniappAvailable} from "../runtime/bootstrap"
 import {resolveHiddenStatus} from "./appVisibility"
 import {SETTINGS, useSettingsStore} from "./settings"
+import {runAppsRefresh} from "./appsRefresh"
 import BluetoothSdk from "@mentra/bluetooth-sdk"
 
 // ---------------------------------------------------------------------------
@@ -126,6 +127,11 @@ interface AppStatusState {
    * `projectApps` / `setForeground` / `clearForeground`.
    */
   foregroundedPackage: string | null
+  /** True once the first refresh() has finished, whether it worked or not. Before that, `apps` is only the persisted
+   * cache (or empty), so the host can tell "still loading" from "no apps" (#1222). */
+  initialized: boolean
+  /** Message from the most recent refresh() if it failed, null after one that worked. */
+  refreshError: string | null
   refresh: () => Promise<void>
   /** Resolves true if the app actually started; false if a host gate aborted it or its JS context failed to spawn. */
   start: (app: ClientApp, opts?: StartOptions) => Promise<boolean>
@@ -190,6 +196,32 @@ export const sortAppsByPackageNamePriority = (a: ClientApp, b: ClientApp): numbe
     return pa - pb
   }
   return a.name.localeCompare(b.name)
+}
+
+// Last-known app list, so Home has something to show on cold boot while
+// AppRegistry.getInstalledMiniapps() scans the disk (#1222). Best effort: a
+// missing or corrupt cache falls back to an empty list.
+const CACHED_APPS_KEY = "cached_app_list"
+
+const loadCachedApps = (): ClientApp[] => {
+  const res = storage.load<ClientApp[]>(CACHED_APPS_KEY)
+  return res.is_ok() && Array.isArray(res.value) ? res.value : []
+}
+
+// Only the listing is cached. Run state is reset because nothing runs at cold
+// boot, screenshots already have their own keys, and functions (onStart/onStop)
+// do not survive JSON. The first refresh() replaces the whole snapshot.
+const saveCachedApps = (apps: ClientApp[]): void => {
+  storage.save(
+    CACHED_APPS_KEY,
+    apps.map(({screenshot: _screenshot, ...app}) => ({
+      ...app,
+      running: false,
+      loading: false,
+      foregrounded: false,
+      updating: false,
+    })),
+  )
 }
 
 export const saveLastOpenTime = (packageName: string): void => {
@@ -400,20 +432,31 @@ function reportingLaunches(
 }
 
 export const useAppStatusStore = create<AppStatusState>((set, get) => ({
-  apps: [],
+  apps: loadCachedApps(),
   updatingPackages: new Set(),
   foregroundedPackage: null,
+  initialized: false,
+  refreshError: null,
 
   refresh: async () => {
-    const localApps = await appRegistry.getInstalledMiniapps()
-    // Update and foreground state may have changed while the registry was read.
-    set((state) => {
-      // An app the host made unavailable loses foreground ownership. A temporary
-      // registry omission keeps it, so ordinary refreshes never reopen the UI.
-      const foregroundedPackage =
-        state.foregroundedPackage && isMiniappAvailable(state.foregroundedPackage) ? state.foregroundedPackage : null
-      return {foregroundedPackage, apps: projectApps({...state, foregroundedPackage}, localApps)}
-    })
+    const {refreshError} = await runAppsRefresh(
+      () => appRegistry.getInstalledMiniapps(),
+      (localApps) => {
+        // Update and foreground state may have changed while the registry was read.
+        set((state) => {
+          // An app the host made unavailable loses foreground ownership. A temporary
+          // registry omission keeps it, so ordinary refreshes never reopen the UI.
+          const foregroundedPackage =
+            state.foregroundedPackage && isMiniappAvailable(state.foregroundedPackage)
+              ? state.foregroundedPackage
+              : null
+          return {foregroundedPackage, apps: projectApps({...state, foregroundedPackage}, localApps)}
+        })
+        return get().apps
+      },
+      saveCachedApps,
+    )
+    set({initialized: true, refreshError})
   },
 
   beginUpdate: (packageName) => {
@@ -912,6 +955,11 @@ export const useStop = () => useAppStatusStore((state) => state.stop)
 export const useSetForeground = () => useAppStatusStore((state) => state.setForeground)
 export const useClearForeground = () => useAppStatusStore((state) => state.clearForeground)
 export const useRefresh = () => useAppStatusStore((state) => state.refresh)
+/** No apps to show yet because the first refresh() has not finished (nothing was cached). */
+export const useAppsPending = () => useAppStatusStore((state) => !state.initialized && state.apps.length === 0)
+/** The last refresh() failed and there are no apps to show, so the host should offer a retry. */
+export const useAppsLoadFailed = () =>
+  useAppStatusStore((state) => state.refreshError !== null && state.apps.length === 0)
 export const useStopAll = () => useAppStatusStore((state) => state.stopAll)
 export const useInstall = () => useAppStatusStore((state) => state.install)
 export const useUninstall = () => useAppStatusStore((state) => state.uninstall)

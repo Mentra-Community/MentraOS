@@ -707,6 +707,7 @@ const es: LocaleTranslations = {
     getSupportMessage: "Se abrirá nuestra página de ayuda en tu navegador.",
     connectingGlasses: "Conectando gafas…",
     connectingController: "Conectando anillo…",
+    appsLoadFailed: "No se pudieron cargar tus apps",
     emptyActiveAppListInfo: "Tus apps activas aparecerán aquí.",
     emptyInactiveAppListInfo: "Tus apps inactivas aparecerán aquí.",
     noActiveApps: "No hay apps activas",
