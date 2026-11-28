@@ -1045,12 +1045,13 @@ extension MentraLive: CBCentralManagerDelegate {
             self.closeL2capFileChannel()
 
             // Clean up characteristics
+            let droppedBeforeService = self.rxCharacteristic == nil
             self.txCharacteristic = nil
             self.rxCharacteristic = nil
             let waitingForOwnerCommit = self.awaitingSecurePairingConfirmation
             self.resetSecurePairingSession()
 
-            if self.stopAfterConnectFailure(error) {
+            if self.stopAfterConnectFailure(error, droppedBeforeService: droppedBeforeService) {
                 return
             }
 
@@ -2251,6 +2252,17 @@ class MentraLive: NSObject, SGCManager {
         return false
     }
 
+    /// The glasses ended a connected link with an error before this session found their Mentra
+    /// service. A connect that never completed (`didFailToConnect`) is not this.
+    /// Glasses refuse a former owner with HCI 0x05 right after encryption (Android counts that
+    /// status), but CoreBluetooth reports no HCI reason: a refused link that reached the app is
+    /// a disconnect a few milliseconds after `didConnect`, and the others never reach it. An owner's
+    /// link finds the service first. A supervision timeout is the radio, not the glasses.
+    nonisolated static func isRefusedBeforeService(_ error: Error?, droppedBeforeService: Bool) -> Bool {
+        guard droppedBeforeService, let error = error as NSError?, error.domain == CBErrorDomain else { return false }
+        return error.code != CBError.connectionTimeout.rawValue
+    }
+
     nonisolated static func isPeerRemovedPairingInformation(_ error: Error?) -> Bool {
         guard let error = error as NSError?, error.domain == CBErrorDomain else { return false }
         return error.code == CBError.peerRemovedPairingInformation.rawValue
@@ -2274,7 +2286,7 @@ class MentraLive: NSObject, SGCManager {
         case stop
     }
 
-    private func classifyConnectFailure(_ error: Error?) -> ConnectFailureOutcome {
+    private func classifyConnectFailure(_ error: Error?, droppedBeforeService: Bool) -> ConnectFailureOutcome {
         // iOS keeps keys the glasses no longer have. On an explicit attempt only the user can
         // fix that, in Settings > Bluetooth.
         if Self.isPeerRemovedPairingInformation(error), isExplicitPairingAttempt() {
@@ -2285,14 +2297,21 @@ class MentraLive: NSObject, SGCManager {
             let code = (error as NSError?)?.code ?? 0
             return recordAuthRejection(reason: "ios_auth_\(code)") ? .stop : .backoff
         }
+        // Not a failure a direct reconnect repeats at once: CoreBluetooth retries the refused
+        // links it hides, so the next one comes when the glasses next let this phone in.
+        if Self.isRefusedBeforeService(error, droppedBeforeService: droppedBeforeService) {
+            let code = (error as NSError?)?.code ?? 0
+            return recordAuthRejection(reason: "ios_refused_before_service_\(code)") ? .stop : .retry
+        }
         pairingStore.update("connect_failed") { $0.onConnectAttemptFailed() }
         return .retry
     }
 
     /// Internal so native tests can feed CoreBluetooth errors.
     /// - Returns: true when the caller must not reconnect.
-    func stopAfterConnectFailure(_ error: Error?) -> Bool {
-        switch classifyConnectFailure(error) {
+    /// `droppedBeforeService`: a connected link ended before its Mentra service was found.
+    func stopAfterConnectFailure(_ error: Error?, droppedBeforeService: Bool = false) -> Bool {
+        switch classifyConnectFailure(error, droppedBeforeService: droppedBeforeService) {
         case .retry:
             return false
         case .backoff:

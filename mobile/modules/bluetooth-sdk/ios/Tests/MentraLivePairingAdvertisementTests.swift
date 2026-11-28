@@ -351,6 +351,17 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         XCTAssertFalse(MentraLive.isPairingAuthFailure(nil))
     }
 
+    func testALinkTheGlassesEndBeforeItsServiceIsTheirRefusal() {
+        let disconnected = NSError(domain: CBErrorDomain, code: CBError.peripheralDisconnected.rawValue)
+        XCTAssertTrue(MentraLive.isRefusedBeforeService(disconnected, droppedBeforeService: true))
+        // An owner's session finds the service first; a timeout is the radio; nil is our own cancel.
+        XCTAssertFalse(MentraLive.isRefusedBeforeService(disconnected, droppedBeforeService: false))
+        XCTAssertFalse(MentraLive.isRefusedBeforeService(
+            NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue), droppedBeforeService: true
+        ))
+        XCTAssertFalse(MentraLive.isRefusedBeforeService(nil, droppedBeforeService: true))
+    }
+
     func testReadsTheOwnerChangedFlagAndWindowIdFromTheV4Trailer() {
         var payload = securePayload(pairingFlag: 0)
         payload[2 + 7] = 0x01 | 0x04

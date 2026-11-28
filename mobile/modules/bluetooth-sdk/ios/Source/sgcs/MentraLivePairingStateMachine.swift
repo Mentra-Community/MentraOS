@@ -312,8 +312,9 @@ struct MentraLivePairingStateMachine {
         return MentraLivePairingTransition(effect: .resume, stateChanged: true, note: "pause deadline passed")
     }
 
-    /// One authentication-type failure (Android HCI 0x05/0x0F or bond removed, iOS CBError 14 or
-    /// insufficient authentication/encryption). The intentional disconnect at window entry, the
+    /// One authentication-type failure (Android HCI 0x05/0x0F or bond removed; iOS CBError 14,
+    /// insufficient authentication/encryption, or the glasses ending the link before its service
+    /// was found, which is how CoreBluetooth shows their 0x05). The intentional disconnect at window entry, the
     /// glasses' 0x14 refusals and anything while pairing mode is in effect never count.
     @discardableResult
     mutating func onAuthRejection(
