@@ -268,21 +268,6 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         XCTAssertTrue(streak.record(nowMs: span + 10_000))
     }
 
-    func testAutomaticReconnectStandsDownWhileTheSavedGlassesAdvertisePairingMode() {
-        typealias Policy = MentraLiveConnectionAttemptPolicy
-        XCTAssertTrue(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: true, savedGlasses: true, explicitPairing: false
-        ))
-        XCTAssertFalse(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: true, savedGlasses: true, explicitPairing: true
-        ))
-        XCTAssertFalse(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: false, savedGlasses: true, explicitPairing: false
-        ))
-        XCTAssertFalse(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: true, savedGlasses: false, explicitPairing: false
-        ))
-    }
 
     func testAutomaticLinkStandsDownWhenPairingInfoShowsAnOpenWindow() {
         func open(explicit: Bool = false, transfer: Bool = true, committed: Bool = false) -> Bool {

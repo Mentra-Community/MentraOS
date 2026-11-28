@@ -1481,8 +1481,15 @@ class MentraLive : SGCManager() {
         }
 
         // Configure scan settings
+        // Refused glasses may stay with another phone for days: watch them at low power.
+        val watchingRefused = MentraLivePairingStateStore.isRejected && !isExplicitPairingAttempt()
         val settings =
-                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+                ScanSettings.Builder()
+                        .setScanMode(
+                                if (watchingRefused) ScanSettings.SCAN_MODE_LOW_POWER
+                                else ScanSettings.SCAN_MODE_LOW_LATENCY
+                        )
+                        .build()
 
         // Set up filters for both standard "Xy_A" and K900 "XyBLE_" device names
         val filters = ArrayList<ScanFilter>()
@@ -1781,17 +1788,8 @@ class MentraLive : SGCManager() {
 
                         // connectById / reconnect: user (or reconnect) asked for this name —
                         // GATT-connect. Discovery-only scans never set explicitConnectByName.
-                        // While the saved glasses advertise pairing mode an automatic reconnect
-                        // waits instead of racing the new phone for the single BLE slot.
-                        if (isNamedConnectTarget &&
-                                        MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                                                pairingMode = secureCapable && pairingMode,
-                                                savedGlasses = true,
-                                                explicitPairing = isExplicitPairingAttempt(),
-                                        )
-                        ) {
-                            return
-                        }
+                        // A pairing-mode advert of the saved glasses already paused automatic
+                        // connects above (observeSavedGlassesAdvertisement).
 
                         if (isNamedConnectTarget) {
                             Log.i(
@@ -2227,6 +2225,9 @@ class MentraLive : SGCManager() {
         if (MentraLiveOwnerLossPolicy.removesBondWhenGlassesLetGo(savedGlassesKeepFormerOwnerKeys())) {
             forgetRejectedBond()
         }
+        // No connect attempts, but keep reading the saved glasses' advertisement: their pairing
+        // window is when Home can offer to take them back.
+        startPairingWatchScan()
     }
 
     private fun forgetRejectedBond() {
@@ -2295,7 +2296,8 @@ class MentraLive : SGCManager() {
      * only reads the saved glasses' advertisement. Restarted when the default scan times out.
      */
     private fun startPairingWatchScan() {
-        if (isKilled || !MentraLivePairingStateStore.isPaused) return
+        if (isKilled) return
+        if (!MentraLivePairingStateStore.isPaused && !MentraLivePairingStateStore.isRejected) return
         try {
             if (!isScanning) startScan()
         } catch (e: SecurityException) {
@@ -2314,6 +2316,7 @@ class MentraLive : SGCManager() {
                             advertisement.ownerChanged,
                             advertisement.pairingGeneration,
                             System.currentTimeMillis(),
+                            isExplicitPairingAttempt(),
                     )
                 }
         )
@@ -2434,10 +2437,9 @@ class MentraLive : SGCManager() {
     /** Restore the pairing record once per process and act on it. */
     private fun restorePairingState() {
         val transition = MentraLivePairingStateStore.ensureRestored(savedDeviceName) ?: run {
-            if (MentraLivePairingStateStore.isPaused) {
-                armPairingPauseTimer()
-                startPairingWatchScan()
-            }
+            // Paused or refused: the watch scan reads the saved glasses' advertisement.
+            armPairingPauseTimer()
+            startPairingWatchScan()
             return
         }
         applyPairingTransition(transition)
@@ -2466,7 +2468,7 @@ class MentraLive : SGCManager() {
                     "LIVE: 🔌 RECONNECT ABORTED - pairing state ${MentraLivePairingStateStore.describe()}"
             )
             isReconnecting = false
-            if (MentraLivePairingStateStore.isPaused) startPairingWatchScan()
+            startPairingWatchScan()
             return
         }
 
@@ -7238,10 +7240,8 @@ class MentraLive : SGCManager() {
                     "LIVE: connectById deferred — pairing state ${MentraLivePairingStateStore.describe()}"
             )
             savedDeviceName = id
-            if (MentraLivePairingStateStore.isPaused) {
-                armPairingPauseTimer()
-                startPairingWatchScan()
-            }
+            armPairingPauseTimer()
+            startPairingWatchScan()
             return
         }
         reconnectGeneration++

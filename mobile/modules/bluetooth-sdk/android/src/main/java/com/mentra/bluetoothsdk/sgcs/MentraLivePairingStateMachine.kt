@@ -63,6 +63,7 @@ internal class MentraLivePairingStateMachine {
         const val KEY_PAUSE_MS = "pairing_v4_pause_ms"
         const val KEY_ENDED_WINDOW_ID = "pairing_v4_ended_window_id"
         const val KEY_VERIFIED_WINDOW_ID = "pairing_v4_verified_window_id"
+        const val KEY_FROM_REJECTED = "pairing_v4_from_rejected"
         val KEYS =
                 listOf(
                         KEY_DEVICE_ID,
@@ -72,6 +73,7 @@ internal class MentraLivePairingStateMachine {
                         KEY_PAUSE_MS,
                         KEY_ENDED_WINDOW_ID,
                         KEY_VERIFIED_WINDOW_ID,
+                        KEY_FROM_REJECTED,
                 )
 
         /** Pre-v4 stand-down phase. Its presence migrates to [MentraLivePairingState.Rejected]. */
@@ -111,6 +113,8 @@ internal class MentraLivePairingStateMachine {
     private var verifiedWindowId: Int? = null
     private var lastPairingAdvertAtMs: Long? = null
     private var takeoverAdvertRead = false
+    /** This pause began while the glasses refused this phone: unless it takes them back, it ends refused again. */
+    private var windowFromRejected = false
     private val streak = MentraLiveOwnerLossPolicy.OwnerRejectionStreak()
 
     val allowsAutomaticReconnect: Boolean
@@ -158,6 +162,7 @@ internal class MentraLivePairingStateMachine {
                                         MentraLiveOwnerLossPolicy.DEFAULT_PAIRING_WINDOW_MS
                                 )
                 val remaining = MentraLiveOwnerLossPolicy.persistedYieldRemainingMs(endsAtMs, nowMs, pause)
+                windowFromRejected = values[KEY_FROM_REJECTED] == true
                 if (windowId != null && remaining > 0L) {
                     state = MentraLivePairingState.PairingMode(windowId, endsAtMs)
                     pauseMs = pause
@@ -167,6 +172,7 @@ internal class MentraLivePairingStateMachine {
                             "restored pairing_mode window=$windowId remaining=${remaining}ms",
                     )
                 }
+                if (windowFromRejected) return reject("restored rejected after its window")
                 if (windowId != null) endedWindowId = windowId
                 return none("persisted pause ended while the app was away")
             }
@@ -188,6 +194,7 @@ internal class MentraLivePairingStateMachine {
                 values[KEY_WINDOW_ID] = current.windowId
                 values[KEY_ENDS_AT_MS] = current.endsAtMs
                 values[KEY_PAUSE_MS] = pauseMs
+                if (windowFromRejected) values[KEY_FROM_REJECTED] = true
             }
             MentraLivePairingState.Rejected -> values[KEY_STATE] = STATE_REJECTED
             MentraLivePairingState.Normal -> Unit
@@ -257,6 +264,7 @@ internal class MentraLivePairingStateMachine {
         if (windowId != null && current.windowId != UNKNOWN_WINDOW_ID && windowId != current.windowId) {
             return none("ended window $windowId is not ${current.windowId}")
         }
+        if (windowFromRejected) return reject("window ended without this phone")
         state = MentraLivePairingState.Normal
         pausedAtMs = null
         endedWindowId = null
@@ -277,8 +285,24 @@ internal class MentraLivePairingStateMachine {
             ownerChanged: Boolean,
             generation: Int?,
             nowMs: Long,
+            explicitAttempt: Boolean = false,
     ): MentraLivePairingTransition {
         lastPairingAdvertAtMs = if (pairingMode) nowMs else null
+        val fromRejected = state == MentraLivePairingState.Rejected
+        if (pairingMode && !explicitAttempt && (fromRejected || state == MentraLivePairingState.Normal)) {
+            // The saved glasses opened a window this phone got no notice of (it was away, or
+            // refused): stop connecting and offer to take them back. An explicit pair is that.
+            val pause = MentraLiveOwnerLossPolicy.yieldMs(0L)
+            state = MentraLivePairingState.PairingMode(UNKNOWN_WINDOW_ID, nowMs + pause)
+            pauseMs = pause
+            pausedAtMs = nowMs
+            windowFromRejected = fromRejected
+            return MentraLivePairingTransition(
+                    MentraLivePairingEffect.PAUSE,
+                    true,
+                    if (fromRejected) "refused glasses opened a pairing window" else "advertised pairing window",
+            )
+        }
         var effect = MentraLivePairingEffect.NONE
         var changed = false
         val notes = mutableListOf<String>()
@@ -286,6 +310,7 @@ internal class MentraLivePairingStateMachine {
         if (current is MentraLivePairingState.PairingMode && !pairingMode) {
             val sincePause = pausedAtMs?.let { nowMs - it } ?: Long.MAX_VALUE
             if (sincePause >= FLAG_CLEAR_GRACE_MS) {
+                if (windowFromRejected) return reject("window ended without this phone")
                 state = MentraLivePairingState.Normal
                 pausedAtMs = null
                 endedWindowId = current.windowId
@@ -313,6 +338,7 @@ internal class MentraLivePairingStateMachine {
     fun onTick(nowMs: Long): MentraLivePairingTransition {
         val current = state as? MentraLivePairingState.PairingMode ?: return none("not paused")
         if (nowMs < current.endsAtMs) return none("pause continues")
+        if (windowFromRejected) return reject("window ended without this phone")
         state = MentraLivePairingState.Normal
         pausedAtMs = null
         endedWindowId = current.windowId
@@ -354,6 +380,7 @@ internal class MentraLivePairingStateMachine {
 
     /** A session reached ready. An explicit pair clears [MentraLivePairingState.Rejected]. */
     fun onSessionReady(explicitAttempt: Boolean): MentraLivePairingTransition {
+        windowFromRejected = false
         streak.reset()
         verificationArmed = false
         endedWindowId = null
@@ -384,6 +411,7 @@ internal class MentraLivePairingStateMachine {
 
     private fun reject(reason: String): MentraLivePairingTransition {
         state = MentraLivePairingState.Rejected
+        windowFromRejected = false
         pausedAtMs = null
         endedWindowId = null
         verificationArmed = false
@@ -404,6 +432,7 @@ internal class MentraLivePairingStateMachine {
         verificationArmed = false
         lastPairingAdvertAtMs = null
         takeoverAdvertRead = false
+        windowFromRejected = false
         streak.reset()
     }
 

@@ -242,37 +242,6 @@ class MentraLiveOwnerLossPolicyTest {
         assertFalse(open(transfer = false))
     }
 
-    @Test
-    fun automaticReconnectStandsDownWhileTheSavedGlassesAdvertisePairingMode() {
-        assertTrue(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = true,
-                        savedGlasses = true,
-                        explicitPairing = false,
-                )
-        )
-        assertFalse(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = true,
-                        savedGlasses = true,
-                        explicitPairing = true,
-                )
-        )
-        assertFalse(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = false,
-                        savedGlasses = true,
-                        explicitPairing = false,
-                )
-        )
-        assertFalse(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = true,
-                        savedGlasses = false,
-                        explicitPairing = false,
-                )
-        )
-    }
 
     @Test
     fun secureTargetIsNotReadyUntilBondedAndOwnerCommitted() {

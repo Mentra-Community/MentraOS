@@ -141,16 +141,6 @@ internal object MentraLiveOwnerLossPolicy {
         return remaining
     }
 
-    /**
-     * Automatic reconnect must not take the single BLE slot while the saved glasses advertise
-     * pairing mode. An explicit pairing attempt (the new phone, or Pair Again) still connects.
-     * Mirrors iOS `MentraLiveConnectionAttemptPolicy.shouldStandDownInsteadOfReconnect`.
-     */
-    fun shouldStandDownInsteadOfReconnect(
-            pairingMode: Boolean,
-            savedGlasses: Boolean,
-            explicitPairing: Boolean,
-    ): Boolean = pairingMode && savedGlasses && !explicitPairing
 
     /**
      * The same stand-down, read from the link instead of the advertisement. An automatic

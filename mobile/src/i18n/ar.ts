@@ -46,6 +46,8 @@ const ar = {
   home: {
     developmentBuild: "إصدار تطوير",
     pairAgain: "اقتران مرة أخرى",
+    connectedToAnotherPhone: "متصلة بهاتف آخر",
+    takeBackHint: "اضغط زر التشغيل 3 مرات لاستخدامها هنا.",
     hardwareIncompatible: "الأجهزة غير متوافقة",
     hardwareIncompatibleMessage: "{{app}} يتطلب أجهزة غير متوفرة في النظارات المتصلة: {{missing}}",
   },

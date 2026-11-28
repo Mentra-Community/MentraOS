@@ -82,15 +82,27 @@ describe("Mentra Live pairing state on Home", () => {
   })
 
   describe("pairing_rejected", () => {
-    it("shows the glasses with one Pair Again button and nothing else", () => {
+    it("says another phone has the glasses, how to take them back, and offers one Pair Again", () => {
       const screen = render(<GlassesStatus />)
       expect(screen.getByText("Mentra Live")).toBeTruthy()
+      expect(screen.getByText("home:connectedToAnotherPhone")).toBeTruthy()
+      expect(screen.getByText("home:takeBackHint")).toBeTruthy()
       expect(screen.getAllByLabelText("home:pairAgain")).toHaveLength(1)
-      // No status text, no unpair or forget action, no Connect.
+      // No unpair or forget action, no Connect.
       expect(screen.queryByLabelText("settings:forgetGlasses")).toBeNull()
       expect(screen.queryByLabelText("home:connectGlasses")).toBeNull()
       expect(screen.queryByLabelText("pairing:cancelPairing")).toBeNull()
       expect(screen.queryByText(/unpaired|owner/i)).toBeNull()
+    })
+
+    it("keeps Pair Again its own element, and the card's info opens settings when activated", () => {
+      const screen = render(<GlassesStatus />)
+      // The info is the card's one button element; Pair Again is a separate element.
+      const info = screen.getByRole("button")
+      expect(screen.getAllByLabelText("home:pairAgain")).toHaveLength(1)
+      // VoiceOver and the Mac driver activate it through accessibilityTap, not a touch.
+      fireEvent(info, "accessibilityTap")
+      expect(push).toHaveBeenCalledWith("/miniapps/settings/main", {transition: "simple_push"})
     })
 
     it("opens Mentra Live pairing prep without a confirmation and never unpairs", async () => {

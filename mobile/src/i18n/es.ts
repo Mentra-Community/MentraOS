@@ -48,6 +48,8 @@ const es = {
   home: {
     developmentBuild: "Versión de desarrollo",
     pairAgain: "Emparejar de nuevo",
+    connectedToAnotherPhone: "Conectadas a otro teléfono",
+    takeBackHint: "Pulsa el botón de encendido 3 veces para usarlas aquí.",
     hardwareIncompatible: "Hardware Incompatible",
     hardwareIncompatibleMessage:
       "{{app}} requiere hardware que no está disponible en tus lentes conectados: {{missing}}",

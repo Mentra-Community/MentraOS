@@ -48,6 +48,8 @@ const fr = {
   home: {
     developmentBuild: "Version de développement",
     pairAgain: "Appairer à nouveau",
+    connectedToAnotherPhone: "Connectées à un autre téléphone",
+    takeBackHint: "Appuyez 3 fois sur le bouton d’alimentation pour les utiliser ici.",
     hardwareIncompatible: "Matériel Incompatible",
     hardwareIncompatibleMessage:
       "{{app}} nécessite du matériel qui n'est pas disponible sur vos lunettes connectées : {{missing}}",

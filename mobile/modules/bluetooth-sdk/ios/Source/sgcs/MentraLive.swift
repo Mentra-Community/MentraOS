@@ -788,7 +788,8 @@ extension MentraLive: CBCentralManagerDelegate {
             switch state {
             case .poweredOn:
                 self.pairFlow("central", "state=powered_on")
-                if self.pairingStore.isPaused {
+                if self.pairingStore.watchesSavedGlasses {
+                    self.armPairingPauseTimer()
                     self.startPairingWatchScan(reason: "powered_on")
                 } else if !self.automaticConnectBlocked(),
                           let savedDeviceName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME),
@@ -799,6 +800,9 @@ extension MentraLive: CBCentralManagerDelegate {
 
             case .poweredOff:
                 self.pairFlow("central", "state=powered_off")
+                // Powering off ends any scan, the watch scan included, so powered_on can restart it.
+                self.isScanning = false
+                self.pairingWatchScanActive = false
                 self.updateConnectionState(ConnTypes.DISCONNECTED)
 
             case .unauthorized:
@@ -903,24 +907,6 @@ extension MentraLive: CBCentralManagerDelegate {
                         "name=\(name) id=\(peripheral.identifier.uuidString) action=wait state=\(pairingStore.describe())"
                     )
                 }
-                return
-            }
-            let waitForWindow = MentraLiveConnectionAttemptPolicy.shouldStandDownInsteadOfReconnect(
-                pairingMode: trailer.secureCapable && trailer.pairingMode,
-                savedGlasses: isSavedGlasses,
-                explicitPairing: isExplicitPairingAttempt()
-            )
-            if waitForWindow {
-                // The saved glasses are in a pairing window this phone never heard about.
-                // Connecting would race the new phone for the single BLE slot; keep watching
-                // and connect once the flag clears.
-                if !pairingWatchScanActive {
-                    pairFlow(
-                        "discover",
-                        "name=\(name) id=\(peripheral.identifier.uuidString) action=wait_pairing_mode"
-                    )
-                }
-                startPairingWatchScan(reason: "saved_glasses_pairing_mode")
                 return
             }
             let willConnect = isSavedGlasses
@@ -2101,6 +2087,9 @@ class MentraLive: NSObject, SGCManager {
         cancelPairingPauseTimer()
         if isExplicitPairingAttempt() { return }
         leaveGlassesLink(reason: "pairing_rejected")
+        // No connect attempts, but keep reading the saved glasses' advertisement: their pairing
+        // window is when Home can offer to take them back.
+        startPairingWatchScan(reason: "pairing_rejected")
     }
 
     /// Drop the BLE link and every session flag without destroying the manager.
@@ -2191,7 +2180,8 @@ class MentraLive: NSObject, SGCManager {
                 pairingMode: trailer.pairingMode,
                 ownerChanged: trailer.ownerChanged,
                 generation: trailer.pairingGeneration,
-                nowMs: MentraLivePairingStateStore.nowMs()
+                nowMs: MentraLivePairingStateStore.nowMs(),
+                explicitAttempt: isExplicitPairingAttempt()
             )
         }
         if !wasArmed, pairingStore.verificationArmed {
@@ -2383,15 +2373,15 @@ class MentraLive: NSObject, SGCManager {
     private func restorePairingState() {
         let savedName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME) ?? ""
         guard let transition = pairingStore.ensureRestored(savedDeviceId: savedName) else {
-            if pairingStore.isPaused {
+            if pairingStore.watchesSavedGlasses {
                 armPairingPauseTimer()
                 startPairingWatchScan(reason: "manager_init")
             }
             return
         }
-        if transition.effect == .pause {
+        if transition.effect == .pause || transition.effect == .reject {
             armPairingPauseTimer()
-            startPairingWatchScan(reason: "restored_pause")
+            startPairingWatchScan(reason: "restored_\(transition.effect)")
         }
     }
 
