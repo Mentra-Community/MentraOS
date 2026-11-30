@@ -86,7 +86,10 @@ Fleet and the directory reach the registry through Core's signed service API at
   as Core's last read of the URL. See
   [Fleet integration](fleet-integration.md#the-miniapp-registry).
 - **The directory** reads an entry with Core's verified `miniapp.json`
-  (`GET /entries?url=`) and archives for its staff (`POST /archive`). See
+  (`GET /entries?url=`), archives for its staff (`POST /archive`), and
+  registers the URL a person submits as that person's own install would, with
+  their Core access token (`POST /register`), so a miniapp can be listed before
+  any phone installs it. See
   [Store integration](store-integration.md#the-miniapp-registry).
 
 ## How Core verifies a URL

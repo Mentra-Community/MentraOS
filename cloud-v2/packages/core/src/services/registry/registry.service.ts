@@ -65,6 +65,7 @@ import {
   MiniappRegistryEntryModel,
   type MiniappRegistryArchiveRuleKind,
 } from "../../models/miniapp-registry.model"
+import {accountIsVerified} from "../account/verified-account.service"
 import {mintMiniappTokenFor} from "../miniapp-token.service"
 import {consumeRateLimit} from "../signin/rate-limit.service"
 import {fetchMiniappManifest, type FetchedManifest} from "./miniapp-fetcher"
@@ -330,6 +331,47 @@ export async function answerWithoutReading(input: {
     firstRegisteredBy: existing?.firstRegisteredBy ?? input.registrant.mentraUserId,
   })
   return archived ? ARCHIVED : null
+}
+
+/**
+ * What registering a URL for a person came to: Core's answer, or the gate that stopped it before Core read the URL.
+ * `account_unavailable` is a Mentra account whose email the account directory couldn't confirm just now.
+ */
+export type PersonRegistration =
+  | {kind: "answered"; result: RegisterMiniappUrlResult}
+  | {kind: "email_unverified"}
+  | {kind: "account_unavailable"}
+  | {kind: "rate_limited"; retryAfterSeconds: number}
+
+/**
+ * Registers a miniapp URL for a signed-in person, through the gates every person's registration passes, whoever
+ * carries it (the phone's install, the directory's submission): an archived URL, or one that can't be a miniapp, is
+ * answered at once; reading the URL needs a verified account (`accountIsVerified`) and counts against the account's
+ * hourly allowance (`consumeRegistration`); then `registerMiniappUrl`, with the person's own miniapp token for a
+ * sign-in challenge. Throws `RegistryRequestError` for something that isn't a miniapp URL at all.
+ */
+export async function registerForPerson(input: {
+  url: string
+  reported?: RegistryReportedManifest
+  registrant: RegistryRegistrant
+}): Promise<PersonRegistration> {
+  const early = await answerWithoutReading({
+    url: input.url,
+    reportedPackageName: input.reported?.packageName,
+    registrant: input.registrant,
+  })
+  if (early) return {kind: "answered", result: early}
+  let verified: boolean
+  try {
+    verified = await accountIsVerified(input.registrant)
+  } catch {
+    return {kind: "account_unavailable"}
+  }
+  if (!verified) return {kind: "email_unverified"}
+  const retryAfterSeconds = await consumeRegistration(input.registrant.mentraUserId)
+  if (retryAfterSeconds !== null) return {kind: "rate_limited", retryAfterSeconds}
+  const result = await registerMiniappUrl({url: input.url, reported: input.reported, registrant: input.registrant})
+  return {kind: "answered", result}
 }
 
 /**

@@ -867,3 +867,42 @@ export interface RegistryArchiveResponse {
   /** How many entries this call moved to archived. */
   entriesArchived: number
 }
+
+/**
+ * What registering a miniapp URL came to (`POST /api/internal/registry/register`, the directory): `accepted` (Core
+ * read and verified it), `accepted_unverified` (Core couldn't read it, and only a phone has reported it), `archived`,
+ * or why it isn't a miniapp Core can register: `invalid_manifest`, `domain_mismatch` (its package name isn't on its
+ * domain), `not_https`, `local_network_url`, or `unreachable` (Core couldn't read it and no phone has reported it).
+ */
+export type RegistryRegisterOutcome =
+  | "accepted"
+  | "accepted_unverified"
+  | "archived"
+  | "invalid_manifest"
+  | "domain_mismatch"
+  | "not_https"
+  | "local_network_url"
+  | "unreachable"
+
+export const REGISTRY_REGISTER_OUTCOMES: readonly RegistryRegisterOutcome[] = [
+  "accepted",
+  "accepted_unverified",
+  "archived",
+  "invalid_manifest",
+  "domain_mismatch",
+  "not_https",
+  "local_network_url",
+  "unreachable",
+]
+
+/**
+ * Why Core registered nothing for the person: their token isn't one Core accepts (`invalid_token`), it is a key and
+ * not a person (`not_a_person`), their email isn't verified (`email_unverified`), or they registered the hour's
+ * allowance of URLs already (`rate_limited`, with the seconds until they may again).
+ */
+export type RegistryRegisterRefusal = "invalid_token" | "not_a_person" | "email_unverified" | "rate_limited"
+
+/** The directory's registration, as the client answers it: Core's outcome, or why it registered nothing. */
+export type RegistryRegisterAnswer =
+  | {outcome: RegistryRegisterOutcome}
+  | {refused: RegistryRegisterRefusal; retryAfterSeconds?: number}

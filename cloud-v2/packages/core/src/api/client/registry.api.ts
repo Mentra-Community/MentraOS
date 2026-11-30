@@ -31,11 +31,10 @@ import {bodyLimit} from "hono/body-limit"
 import type {z} from "zod"
 import {accountIsVerified} from "../../services/account/verified-account.service"
 import {
-  answerWithoutReading,
-  consumeRegistration,
-  registerMiniappUrl,
+  registerForPerson,
   registryStatus,
   RegistryRequestError,
+  type PersonRegistration,
   type RegisterMiniappUrlResult,
 } from "../../services/registry/registry.service"
 import {isDeletedAccountId} from "../../services/user.service"
@@ -99,44 +98,26 @@ app.post("/register", limitBody(REGISTER_BODY_LIMIT_BYTES), async (c) => {
   if (!body) return invalidRequest(c, "body must be {url, reported?: {packageName, name, version, ageRating?}}")
   const registrant = {mentraUserId: user.mentraUserId, tenantId: user.tenantId}
 
-  // Archived, or not a miniapp URL at all: answered for every signed-in phone, before the gates on reading a URL.
-  let early: RegisterMiniappUrlResult | null
+  // Archived, or not a miniapp URL at all, is answered for every signed-in phone, before the gates on reading a URL.
+  let registration: PersonRegistration
   try {
-    early = await answerWithoutReading({url: body.url, reportedPackageName: body.reported?.packageName, registrant})
+    registration = await registerForPerson({url: body.url, reported: body.reported, registrant})
   } catch (error) {
     if (error instanceof RegistryRequestError) return invalidRequest(c, error.message)
     throw error
   }
-  if (early) {
-    c.header("cache-control", "no-store")
-    return c.json(toResponse(early))
+  switch (registration.kind) {
+    case "account_unavailable":
+      return c.json({error: "unavailable", error_description: "could not confirm your email; try again"}, 503)
+    case "email_unverified":
+      return c.json({error: "email_unverified", error_description: "registering a miniapp needs a verified email"}, 403)
+    case "rate_limited":
+      c.header("retry-after", String(registration.retryAfterSeconds))
+      return c.json({error: "rate_limited", error_description: "too many miniapps registered in the last hour"}, 429)
+    case "answered":
+      c.header("cache-control", "no-store")
+      return c.json(toResponse(registration.result))
   }
-
-  let verified: boolean
-  try {
-    verified = await accountIsVerified(registrant)
-  } catch {
-    return c.json({error: "unavailable", error_description: "could not confirm your email; try again"}, 503)
-  }
-  if (!verified) {
-    return c.json({error: "email_unverified", error_description: "registering a miniapp needs a verified email"}, 403)
-  }
-
-  const retryAfter = await consumeRegistration(user.mentraUserId)
-  if (retryAfter !== null) {
-    c.header("retry-after", String(retryAfter))
-    return c.json({error: "rate_limited", error_description: "too many miniapps registered in the last hour"}, 429)
-  }
-
-  let result: RegisterMiniappUrlResult
-  try {
-    result = await registerMiniappUrl({url: body.url, reported: body.reported, registrant})
-  } catch (error) {
-    if (error instanceof RegistryRequestError) return invalidRequest(c, error.message)
-    throw error
-  }
-  c.header("cache-control", "no-store")
-  return c.json(toResponse(result))
 })
 
 app.post("/status", limitBody(STATUS_BODY_LIMIT_BYTES), async (c) => {

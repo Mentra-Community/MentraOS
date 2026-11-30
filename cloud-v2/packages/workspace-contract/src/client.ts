@@ -14,6 +14,8 @@ import {
   INVALID_TOKEN_ERROR,
   REGISTRY_CHECK_STATUSES,
   REGISTRY_ENTRY_NOT_FOUND_ERROR,
+  REGISTRY_RATE_LIMITED_ERROR,
+  REGISTRY_REGISTER_OUTCOMES,
   REGISTRY_VERSIONS_UNREADABLE_REASONS,
   SERVICE_UNAUTHORIZED_ERROR,
   USER_NOT_FOUND_ERROR,
@@ -38,6 +40,8 @@ import type {
   RegistryLookupEntry,
   RegistryLookupRequest,
   RegistryMiniappBuild,
+  RegistryRegisterAnswer,
+  RegistryRegisterOutcome,
   RegistryVersionsRequest,
   RegistryVersionsResponse,
   WorkspaceChangeEvent,
@@ -195,6 +199,14 @@ export interface CoreWorkspaceClient {
    * entry is `bad_request`.
    */
   archiveRegistry(input: RegistryArchiveRequest): Promise<RegistryArchiveResponse>
+  /**
+   * Register a miniapp URL for the person whose Core access token is `token` (the Store only), as their own install
+   * would: Core reads and verifies the URL itself, with the person as the one registering, under the same archive
+   * rules, verified-email gate and hourly allowance. Answers Core's outcome, or why Core registered nothing for the
+   * person. Like a check it waits at least `REGISTRY_CHECK_TIMEOUT_MS`. Core unreachable or failing is
+   * `core_unavailable`; any other answer the Store can't trust throws.
+   */
+  registerRegistryUrl(token: string, url: string): Promise<RegistryRegisterAnswer>
   /**
    * A developer's own miniapp websites (the Store only): list, register, change, re-key or remove, as the
    * person whose Core access token is `token`. Core's answer comes back as it gave it, a refusal the person
@@ -792,6 +804,35 @@ export function createCoreWorkspaceClient(opts: CoreWorkspaceClientOptions): Cor
       )
       if (raw === null) return null
       return checkRegistryEntry(path, checkRecord(path, raw, "the entry response").entry)
+    },
+
+    async registerRegistryUrl(token, url) {
+      const path = `${REGISTRY_PREFIX}/register`
+      // One read of the URL by Core's fetcher, under the same deadline as a check.
+      const {status, text} = await send("POST", path, {token, url}, Math.max(timeoutMs, REGISTRY_CHECK_TIMEOUT_MS))
+      let parsed: unknown = null
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        // Judged below.
+      }
+      const body = isRecord(parsed) ? parsed : null
+      if (status === 200) {
+        if (!body || !REGISTRY_REGISTER_OUTCOMES.includes(body.outcome as RegistryRegisterOutcome)) {
+          throw badResponse(path, "outcome is not a registration outcome")
+        }
+        return {outcome: body.outcome as RegistryRegisterOutcome}
+      }
+      // A refusal about the person, which they can act on. Any other is this service being refused, or Core failing.
+      if (status === 401 && body?.error === INVALID_TOKEN_ERROR) return {refused: "invalid_token"}
+      if (status === 403 && (body?.reason === "email_unverified" || body?.reason === "not_a_person")) {
+        return {refused: body.reason}
+      }
+      if (status === 429 && body?.error === REGISTRY_RATE_LIMITED_ERROR) {
+        const retryAfterSeconds = typeof body.retryAfterSeconds === "number" ? body.retryAfterSeconds : undefined
+        return retryAfterSeconds === undefined ? {refused: "rate_limited"} : {refused: "rate_limited", retryAfterSeconds}
+      }
+      throw httpError(path, status, text)
     },
 
     async websiteClients(token, request) {
