@@ -133,20 +133,39 @@ public enum WifiStatus: CustomStringConvertible, Equatable {
 public struct WifiStatusEvent: CustomStringConvertible {
     public let status: WifiStatus
 
-    public init(status: WifiStatus) {
+    /// Glasses-reported provisioning failure reason when THIS event is the verdict of a
+    /// failed connect attempt; nil for routine link-state updates. An attempt property,
+    /// not a link property — which is why it lives on the event and not on `WifiStatus`:
+    /// "connect_timeout" arrives with a disconnected status (never associated), while
+    /// "connected_to_other_network" arrives with a *connected* status — the attempt
+    /// failed and Android's auto-join left the glasses on (or returned them to) a
+    /// different SSID than requested, so the link is genuinely up while the request
+    /// genuinely failed. Sent by ASG client builds that include the WiFi error
+    /// surfacing (v40+); older glasses never set it.
+    public let error: String?
+
+    public init(status: WifiStatus, error: String? = nil) {
         self.status = status
+        self.error = error
     }
 
     init(connected: Bool, ssid: String?, localIp: String?) {
         status = WifiStatus.fromStoreFields(connected: connected, ssid: ssid, localIp: localIp) ?? .disconnected
+        error = nil
     }
 
     init(values: [String: Any]) {
         status = WifiStatus(values: values) ?? .disconnected
+        let rawError = stringValue(values, "error")
+        error = rawError?.isEmpty == false ? rawError : nil
     }
 
     public var values: [String: Any] {
-        status.values.merging(["type": "wifi_status_change"]) { _, new in new }
+        var body = status.values.merging(["type": "wifi_status_change"]) { _, new in new }
+        if let error {
+            body["error"] = error
+        }
+        return body
     }
 
     public var description: String {
@@ -161,9 +180,10 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
     }
 
     case disabled
-    case enabled(ssid: String, password: String, localIp: String)
+    /// `frequency`: the AP's channel in MHz when the glasses know it (their station's, which the AP shares).
+    case enabled(ssid: String, password: String, localIp: String, frequency: Int?)
 
-    public init?(enabled: Bool, ssid: String?, password: String?, localIp: String?) {
+    public init?(enabled: Bool, ssid: String?, password: String?, localIp: String?, frequency: Int? = nil) {
         if enabled {
             guard
                 let ssid = ssid?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -175,7 +195,7 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
             else {
                 return nil
             }
-            self = .enabled(ssid: ssid, password: password, localIp: localIp)
+            self = .enabled(ssid: ssid, password: password, localIp: localIp, frequency: frequency.flatMap { $0 > 0 ? $0 : nil })
         } else {
             self = .disabled
         }
@@ -197,7 +217,8 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
                 enabled: true,
                 ssid: nonEmptyStringValue(values, "ssid"),
                 password: nonEmptyStringValue(values, "password"),
-                localIp: nonEmptyStringValue(values, "localIp")
+                localIp: nonEmptyStringValue(values, "localIp"),
+                frequency: intValue(values["frequency"])
             )
         case State.disabled.rawValue:
             self = .disabled
@@ -214,12 +235,13 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
             enabled: enabled,
             ssid: nonEmptyStringValue(values, "hotspotSsid"),
             password: nonEmptyStringValue(values, "hotspotPassword"),
-            localIp: nonEmptyStringValue(values, "hotspotGatewayIp")
+            localIp: nonEmptyStringValue(values, "hotspotGatewayIp"),
+            frequency: intValue(values["hotspotFrequency"])
         )
     }
 
-    static func fromStoreFields(enabled: Bool, ssid: String?, password: String?, localIp: String?) -> HotspotStatus? {
-        HotspotStatus(enabled: enabled, ssid: ssid, password: password, localIp: localIp)
+    static func fromStoreFields(enabled: Bool, ssid: String?, password: String?, localIp: String?, frequency: Int? = nil) -> HotspotStatus? {
+        HotspotStatus(enabled: enabled, ssid: ssid, password: password, localIp: localIp, frequency: frequency)
     }
 
     var storeValues: [String: Any] {
@@ -230,13 +252,15 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
                 "hotspotSsid": "",
                 "hotspotPassword": "",
                 "hotspotGatewayIp": "",
+                "hotspotFrequency": 0,
             ]
-        case let .enabled(ssid, password, localIp):
+        case let .enabled(ssid, password, localIp, frequency):
             [
                 "hotspotEnabled": true,
                 "hotspotSsid": ssid,
                 "hotspotPassword": password,
                 "hotspotGatewayIp": localIp,
+                "hotspotFrequency": frequency ?? 0,
             ]
         }
     }
@@ -245,13 +269,13 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
         switch self {
         case .disabled:
             ["state": State.disabled.rawValue]
-        case let .enabled(ssid, password, localIp):
-            [
+        case let .enabled(ssid, password, localIp, frequency):
+            ([
                 "state": State.enabled.rawValue,
                 "ssid": ssid,
                 "password": password,
                 "localIp": localIp,
-            ]
+            ] as [String: Any]).merging(frequency.map { ["frequency": $0] as [String: Any] } ?? [:]) { _, new in new }
         }
     }
 
@@ -275,7 +299,7 @@ public enum HotspotStatus: CustomStringConvertible, Equatable {
         switch self {
         case .disabled:
             "HotspotStatus(disabled)"
-        case let .enabled(ssid, _, localIp):
+        case let .enabled(ssid, _, localIp, _):
             "HotspotStatus(enabled: \(ssid), localIp: \(localIp))"
         }
     }

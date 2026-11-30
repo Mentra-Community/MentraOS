@@ -1,19 +1,17 @@
-import {getModelCapabilities} from "@/../../cloud/packages/types/src"
+import {getModelCapabilities, SETTINGS, useSetting, engine} from "@mentra/engine"
 import {useState} from "react"
-import {Alert, ScrollView, View} from "react-native"
+import {ScrollView, View} from "react-native"
 
 import {Header, Screen} from "@/components/ignite"
 import HeadUpAngleComponent from "@/components/settings/HeadUpAngleComponent"
 import ToggleSetting from "@/components/settings/ToggleSetting"
 import {RouteButton} from "@/components/ui/RouteButton"
-import {useAppTheme} from "@/contexts/ThemeContext"
+import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {useNavigationStore} from "@/stores/navigation"
+import showAlert from "@/utils/AlertUtils"
 import {translate} from "@/i18n/translate"
-import {selectGlassesConnected, useGlassesStore} from "@/stores/glasses"
-import {SETTINGS, useSetting} from "@/stores/settings"
 
 export default function DashboardSettingsScreen() {
-  const {theme} = useAppTheme()
   const {goBack} = useNavigationStore.getState()
   const [headUpAngleComponentVisible, setHeadUpAngleComponentVisible] = useState(false)
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
@@ -22,12 +20,13 @@ export default function DashboardSettingsScreen() {
   const [metricSystemEnabled, setMetricSystemEnabled] = useSetting(SETTINGS.metric_system.key)
   const [twelveHourTimeEnabled, setTwelveHourTimeEnabled] = useSetting(SETTINGS.twelve_hour_time.key)
   const features = getModelCapabilities(defaultWearable)
-  const glassesConnected = useGlassesStore(selectGlassesConnected)
+  const glassesConnected =
+    useEngineSnapshot(engine.glasses.status, (onChange) => engine.glasses.onStatus(onChange)).state === "connected"
 
   // -- Handlers --
   const onSaveHeadUpAngle = async (newHeadUpAngle: number) => {
     if (!glassesConnected) {
-      Alert.alert("Glasses not connected", "Please connect your smart glasses first.")
+      showAlert("Glasses not connected", "Please connect your smart glasses first.")
       return
     }
     if (newHeadUpAngle == null) {
@@ -68,7 +67,7 @@ export default function DashboardSettingsScreen() {
             onValueChange={() => setTwelveHourTimeEnabled(!twelveHourTimeEnabled)}
           />
 
-          {defaultWearable && features?.hasIMU && (
+          {defaultWearable && features?.imu?.headUpAngle && (
             <RouteButton
               label={translate("settings:adjustHeadAngleLabel")}
               subtitle={translate("settings:adjustHeadAngleSubtitle")}
@@ -76,10 +75,11 @@ export default function DashboardSettingsScreen() {
             />
           )}
 
-          {headUpAngle !== null && (
+          {headUpAngle !== null && features?.imu?.headUpAngle && (
             <HeadUpAngleComponent
               visible={headUpAngleComponentVisible}
-              initialAngle={headUpAngle}
+              initialAngle={Math.min(features.imu.headUpAngle.max, Math.max(features.imu.headUpAngle.min, headUpAngle))}
+              maxAngle={features.imu.headUpAngle.max}
               onCancel={onCancelHeadUpAngle}
               onSave={onSaveHeadUpAngle}
             />

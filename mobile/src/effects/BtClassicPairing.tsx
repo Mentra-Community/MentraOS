@@ -1,56 +1,60 @@
 import {useEffect, useRef} from "react"
-import {Platform} from "react-native"
 
-import {SETTINGS, useSetting} from "@/stores/settings"
-import {isGlassesConnected, selectGlassesConnected, useGlassesStore} from "@/stores/glasses"
+import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
+import {SETTINGS, useSetting} from "@mentra/engine"
 import {usePathname} from "expo-router"
-import {DeviceTypes} from "@/../../cloud/packages/types/src"
-import showAlert from "@/utils/AlertUtils"
+import {DeviceTypes} from "@mentra/engine"
+import showAlert, {dismissAlert} from "@/utils/AlertUtils"
 import {translate} from "@/i18n"
+import {BT_CLASSIC_ROUTE} from "@/utils/pairing/pairAudio"
 import {useNavigationStore} from "@/stores/navigation"
+import {engine} from "@mentra/engine"
 
+/**
+ * Home's "Glasses audio disconnected" prompt. The Bluetooth SDK decides when glasses audio needs the
+ * user (`audioSetup.state === "needs_user"`, after its own reconnect grace); this only renders it.
+ */
 export function BtClassicPairing() {
-  const bluetoothClassicConnected = useGlassesStore((state) => state.bluetoothClassicConnected)
-  const glassesConnected = useGlassesStore(selectGlassesConnected)
+  const {audioSetup} = useEngineSnapshot(engine.pairing.readiness, (onChange) => engine.pairing.onReadiness(onChange))
+  const needsUser = audioSetup.state === "needs_user"
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
-  const [deviceName] = useSetting(SETTINGS.device_name.key)
   const {push} = useNavigationStore.getState()
 
   const pathname = usePathname()
   const ignoreRef = useRef(false)
+  const alertShownRef = useRef(false)
 
-  // iOS only
   useEffect(() => {
-    if (Platform.OS !== "ios") return
-    if (ignoreRef.current) return
+    // The prompt is only true while the SDK says audio needs the user. Audio can come up (or the
+    // glasses can drop) while it is on screen, so take it down instead of leaving a stale message.
+    if (alertShownRef.current && !needsUser) {
+      alertShownRef.current = false
+      dismissAlert(translate("pairing:btClassicDisconnected"))
+    }
+
+    if (ignoreRef.current || alertShownRef.current) return
     if (pathname !== "/home") return // only run on the home screen
     if (defaultWearable !== DeviceTypes.LIVE) return
-    if (!glassesConnected || bluetoothClassicConnected) return
+    if (!needsUser) return
 
-    const timeout = setTimeout(() => {
-      // re-check the glasses state after 2 seconds to see if it's still in this state:
-      const glassesState = useGlassesStore.getState()
-      const connected = isGlassesConnected(glassesState.connection)
-      if (ignoreRef.current || !connected || glassesState.bluetoothClassicConnected) return
-
-      showAlert(translate("pairing:btClassicDisconnected"), translate("pairing:btClassicDisconnectedMessage"), [
-        {
-          text: translate("common:ignore"),
-          onPress: () => {
-            ignoreRef.current = true
-          },
+    alertShownRef.current = true
+    showAlert(translate("pairing:btClassicDisconnected"), translate("pairing:btClassicDisconnectedMessage"), [
+      {
+        text: translate("common:ignore"),
+        onPress: () => {
+          alertShownRef.current = false
+          ignoreRef.current = true
         },
-        {
-          text: translate("common:connect"),
-          onPress: () => {
-            push("/pairing/btclassic")
-          },
+      },
+      {
+        text: translate("common:connect"),
+        onPress: () => {
+          alertShownRef.current = false
+          push(BT_CLASSIC_ROUTE)
         },
-      ])
-    }, 2000)
-
-    return () => clearTimeout(timeout)
-  }, [pathname, defaultWearable, glassesConnected, bluetoothClassicConnected])
+      },
+    ])
+  }, [pathname, defaultWearable, needsUser])
 
   return null
 }

@@ -1,5 +1,8 @@
 package com.mentra.bluetoothsdk
 
+import com.mentra.bluetoothsdk.sgcs.GlassesAudioSetupPolicy
+import com.mentra.bluetoothsdk.sgcs.GlassesAudioSetupState
+
 data class WifiScanResult(
     val ssid: String,
     val requiresPassword: Boolean,
@@ -35,6 +38,8 @@ internal data class GlassesStatus(
     val voiceActivityDetectionEnabled: Boolean,
     val connectionState: GlassesConnectionState,
     val bluetoothClassicConnected: Boolean,
+    val bluetoothClassicProfilesConnected: Boolean,
+    val bluetoothAudioRouted: Boolean,
     val signalStrength: Int,
     val signalStrengthUpdatedAt: Long,
     val deviceModel: String,
@@ -43,12 +48,23 @@ internal data class GlassesStatus(
     val besFirmwareVersion: String,
     val mtkFirmwareVersion: String,
     val bluetoothMacAddress: String,
+    val wifiMacAddress: String,
     val leftMacAddress: String,
     val rightMacAddress: String,
     val macAddress: String,
     val buildNumber: String,
+    val systemTimeMs: Long?,
     val otaVersionUrl: String,
     val appVersion: String,
+    /**
+     * Package the glasses client actually runs as, from version_info_1. Empty on glasses whose
+     * client predates the field. "com.mentra.asg_client" is the stock client; anything else is a
+     * sideloaded build that OTA must not drive.
+     */
+    val packageName: String,
+    val hotspotOtaVersion: Int,
+    /** Deferred photos (capturePhoto): the glasses' version, 0 without. */
+    val deferredPhotosVersion: Int = 0,
     val bluetoothName: String,
     val serialNumber: String,
     val style: String,
@@ -68,13 +84,24 @@ internal data class GlassesStatus(
     val controllerBatteryLevel: Int,
     val controllerSignalStrength: Int,
     val ringSignalStrength: Int,
+    /** Mentra Live `MentraLivePairingState` map (`{state, windowId?, endsAtMs?}`); absent for other glasses. */
+    val pairingState: Map<String, Any>? = null,
+    /**
+     * `GlassesAudioSetupState` map, on every model. Derived from [fullyBooted] by
+     * [GlassesAudioSetupPolicy] rather than stored, so a snapshot that reports ready never
+     * carries a stale `idle`.
+     */
+    val audioSetup: Map<String, Any> = GlassesAudioSetupPolicy.state(fullyBooted).toMap(),
 ) {
-    internal fun toMap(): Map<String, Any> =
-        mapOf(
+    internal fun toMap(): Map<String, Any> {
+        val values =
+            mutableMapOf<String, Any>(
             "connection" to connectionState.toStatusMap(connected, fullyBooted),
             "micEnabled" to micEnabled,
             "voiceActivityDetectionEnabled" to voiceActivityDetectionEnabled,
             "bluetoothClassicConnected" to bluetoothClassicConnected,
+            "bluetoothClassicProfilesConnected" to bluetoothClassicProfilesConnected,
+            "bluetoothAudioRouted" to bluetoothAudioRouted,
             "signalStrength" to signalStrength,
             "signalStrengthUpdatedAt" to signalStrengthUpdatedAt,
             "deviceModel" to deviceModel,
@@ -83,12 +110,16 @@ internal data class GlassesStatus(
             "besFirmwareVersion" to besFirmwareVersion,
             "mtkFirmwareVersion" to mtkFirmwareVersion,
             "bluetoothMacAddress" to bluetoothMacAddress,
+            "wifiMacAddress" to wifiMacAddress,
             "leftMacAddress" to leftMacAddress,
             "rightMacAddress" to rightMacAddress,
             "macAddress" to macAddress,
             "buildNumber" to buildNumber,
             "otaVersionUrl" to otaVersionUrl,
             "appVersion" to appVersion,
+            "packageName" to packageName,
+            "hotspotOtaVersion" to hotspotOtaVersion,
+            "deferredPhotosVersion" to deferredPhotosVersion,
             "bluetoothName" to bluetoothName,
             "serialNumber" to serialNumber,
             "style" to style,
@@ -109,6 +140,11 @@ internal data class GlassesStatus(
             "controllerSignalStrength" to controllerSignalStrength,
             "ringSignalStrength" to ringSignalStrength,
         )
+        systemTimeMs?.let { values["systemTimeMs"] = it }
+        pairingState?.let { values["pairingState"] = it }
+        values["audioSetup"] = audioSetup
+        return values
+    }
 
     companion object {
         internal fun fromMap(values: Map<String, Any>): GlassesStatus =
@@ -121,6 +157,9 @@ internal data class GlassesStatus(
                         ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED,
                 connectionState = GlassesConnectionState.fromValue(stringValue(values, "connectionState")),
                 bluetoothClassicConnected = boolValue(values, "bluetoothClassicConnected") ?: false,
+                // Android has no separate profile/route signal; both mirror the Classic audio state.
+                bluetoothClassicProfilesConnected = boolValue(values, "bluetoothClassicConnected") ?: false,
+                bluetoothAudioRouted = boolValue(values, "bluetoothClassicConnected") ?: false,
                 signalStrength = numberValue(values, "signalStrength") ?: -1,
                 signalStrengthUpdatedAt = longValue(values, "signalStrengthUpdatedAt") ?: 0L,
                 deviceModel = stringValue(values, "deviceModel") ?: "",
@@ -129,12 +168,17 @@ internal data class GlassesStatus(
                 besFirmwareVersion = stringValue(values, "besFirmwareVersion") ?: "",
                 mtkFirmwareVersion = stringValue(values, "mtkFirmwareVersion") ?: "",
                 bluetoothMacAddress = stringValue(values, "bluetoothMacAddress") ?: "",
+                wifiMacAddress = stringValue(values, "wifiMacAddress") ?: "",
                 leftMacAddress = stringValue(values, "leftMacAddress") ?: "",
                 rightMacAddress = stringValue(values, "rightMacAddress") ?: "",
                 macAddress = stringValue(values, "macAddress") ?: "",
                 buildNumber = stringValue(values, "buildNumber") ?: "",
+                systemTimeMs = longValue(values, "systemTimeMs"),
                 otaVersionUrl = stringValue(values, "otaVersionUrl") ?: "",
                 appVersion = stringValue(values, "appVersion") ?: "",
+                packageName = stringValue(values, "packageName") ?: "",
+                hotspotOtaVersion = numberValue(values, "hotspotOtaVersion") ?: 0,
+                deferredPhotosVersion = numberValue(values, "deferredPhotosVersion") ?: 0,
                 bluetoothName = stringValue(values, "bluetoothName") ?: "",
                 serialNumber = stringValue(values, "serialNumber") ?: "",
                 style = stringValue(values, "style") ?: "",
@@ -154,6 +198,97 @@ internal data class GlassesStatus(
                 controllerBatteryLevel = numberValue(values, "controllerBatteryLevel") ?: -1,
                 controllerSignalStrength = numberValue(values, "controllerSignalStrength") ?: -1,
                 ringSignalStrength = numberValue(values, "ringSignalStrength") ?: -1,
+                pairingState = pairingStateValue(values),
+            )
+    }
+}
+
+/** `audioSetup` from an event or update map, keeping only a known state and its action. */
+internal fun audioSetupValue(values: Map<String, Any>): Map<String, Any>? =
+    GlassesAudioSetupState.fromMap(values["audioSetup"])?.toMap()
+
+/** `pairingState` from a store or event map, keeping only string keys. */
+internal fun pairingStateValue(values: Map<String, Any>): Map<String, Any>? {
+    val raw = values["pairingState"] as? Map<*, *> ?: return null
+    val state = raw["state"] as? String ?: return null
+    val result = mutableMapOf<String, Any>("state" to state)
+    (raw["windowId"] as? Number)?.let { result["windowId"] = it.toInt() }
+    (raw["endsAtMs"] as? Number)?.let { result["endsAtMs"] = it.toLong() }
+    return result
+}
+
+data class VersionInfoResult(
+    val androidVersion: String,
+    val firmwareVersion: String,
+    val besFirmwareVersion: String,
+    val mtkFirmwareVersion: String,
+    val buildNumber: String,
+    val systemTimeMs: Long?,
+    val otaVersionUrl: String,
+    val appVersion: String,
+    val packageName: String,
+    val hotspotOtaVersion: Int,
+    val wifiForgetResultVersion: Int? = null,
+    val savedWifiNetworksVersion: Int? = null,
+    val versionInfoType: String? = null,
+    val sid: String? = null,
+) {
+    internal fun toMap(): Map<String, Any> =
+        buildMap {
+            put("androidVersion", androidVersion)
+            put("firmwareVersion", firmwareVersion)
+            put("besFirmwareVersion", besFirmwareVersion)
+            put("mtkFirmwareVersion", mtkFirmwareVersion)
+            put("buildNumber", buildNumber)
+            systemTimeMs?.let { put("systemTimeMs", it) }
+            put("otaVersionUrl", otaVersionUrl)
+            put("appVersion", appVersion)
+            // Only when known: per-chunk events may omit package identity. Emitting an empty
+            // value would overwrite a known identity, which the OTA guard uses to identify stock.
+            if (packageName.isNotEmpty()) {
+                put("packageName", packageName)
+            }
+            put("hotspotOtaVersion", hotspotOtaVersion)
+            wifiForgetResultVersion?.let { put("wifiForgetResultVersion", it) }
+            savedWifiNetworksVersion?.let { put("savedWifiNetworksVersion", it) }
+            versionInfoType?.let { put("versionInfoType", it) }
+            sid?.let { put("sid", it) }
+        }
+
+    companion object {
+        internal fun from(status: GlassesStatus): VersionInfoResult =
+            VersionInfoResult(
+                androidVersion = status.androidVersion,
+                firmwareVersion = status.firmwareVersion,
+                besFirmwareVersion = status.besFirmwareVersion,
+                mtkFirmwareVersion = status.mtkFirmwareVersion,
+                buildNumber = status.buildNumber,
+                systemTimeMs = status.systemTimeMs,
+                otaVersionUrl = status.otaVersionUrl,
+                appVersion = status.appVersion,
+                packageName = status.packageName,
+                hotspotOtaVersion = status.hotspotOtaVersion,
+            )
+
+        internal fun fromMap(values: Map<String, Any>): VersionInfoResult =
+            VersionInfoResult(
+                androidVersion = stringValue(values, "androidVersion", "android_version") ?: "",
+                firmwareVersion = stringValue(values, "firmwareVersion", "firmware_version") ?: "",
+                besFirmwareVersion = stringValue(values, "besFirmwareVersion", "bes_fw_version") ?: "",
+                mtkFirmwareVersion = stringValue(values, "mtkFirmwareVersion", "mtk_fw_version") ?: "",
+                buildNumber = stringValue(values, "buildNumber", "build_number") ?: "",
+                systemTimeMs = longValue(values, "systemTimeMs", "system_time_ms"),
+                otaVersionUrl = stringValue(values, "otaVersionUrl", "ota_version_url") ?: "",
+                appVersion = stringValue(values, "appVersion", "app_version") ?: "",
+                packageName = stringValue(values, "packageName", "package_name") ?: "",
+                hotspotOtaVersion =
+                    numberValue(values, "hotspotOtaVersion", "hotspot_ota_version") ?: 0,
+                wifiForgetResultVersion =
+                    numberValue(values, "wifiForgetResultVersion", "wifi_forget_result_version"),
+                savedWifiNetworksVersion =
+                    numberValue(values, "savedWifiNetworksVersion", "saved_wifi_networks_version"),
+                versionInfoType = stringValue(values, "versionInfoType", "version_info_type"),
+                sid = stringValue(values, "sid"),
             )
     }
 }
@@ -193,7 +328,6 @@ internal data class BluetoothStatus(
     val contextualDashboard: Boolean,
     val galleryModeEnabled: Boolean,
     val buttonPhotoSize: ButtonPhotoSize,
-    val buttonCameraLed: Boolean,
     val buttonMaxRecordingTime: Int,
     val buttonVideoWidth: Int,
     val buttonVideoHeight: Int,
@@ -201,7 +335,6 @@ internal data class BluetoothStatus(
     val shouldSendPcm: Boolean,
     val shouldSendLc3: Boolean,
     val shouldSendTranscript: Boolean,
-    val offlineCaptionsRunning: Boolean,
     val localSttFallbackActive: Boolean,
     val shouldSendBootingMessage: Boolean,
 ) {
@@ -246,7 +379,6 @@ internal data class BluetoothStatus(
             "contextual_dashboard" to contextualDashboard,
             "galleryModeEnabled" to galleryModeEnabled,
             "button_photo_size" to buttonPhotoSize.value,
-            "button_camera_led" to buttonCameraLed,
             "button_max_recording_time" to buttonMaxRecordingTime,
             "button_video_width" to buttonVideoWidth,
             "button_video_height" to buttonVideoHeight,
@@ -254,7 +386,6 @@ internal data class BluetoothStatus(
             "should_send_pcm" to shouldSendPcm,
             "should_send_lc3" to shouldSendLc3,
             "should_send_transcript" to shouldSendTranscript,
-            "offline_captions_running" to offlineCaptionsRunning,
             "local_stt_fallback_active" to localSttFallbackActive,
             "shouldSendBootingMessage" to shouldSendBootingMessage,
         )
@@ -294,7 +425,6 @@ internal data class BluetoothStatus(
                 galleryModeEnabled =
                     boolValue(values, "gallery_mode") ?: boolValue(values, "galleryModeEnabled") ?: true,
                 buttonPhotoSize = ButtonPhotoSize.fromValue(stringValue(values, "button_photo_size")),
-                buttonCameraLed = boolValue(values, "button_camera_led") ?: true,
                 buttonMaxRecordingTime = numberValue(values, "button_max_recording_time") ?: 10,
                 buttonVideoWidth = numberValue(values, "button_video_width") ?: 1280,
                 buttonVideoHeight = numberValue(values, "button_video_height") ?: 720,
@@ -302,7 +432,6 @@ internal data class BluetoothStatus(
                 shouldSendPcm = boolValue(values, "should_send_pcm") ?: false,
                 shouldSendLc3 = boolValue(values, "should_send_lc3") ?: false,
                 shouldSendTranscript = boolValue(values, "should_send_transcript") ?: false,
-                offlineCaptionsRunning = boolValue(values, "offline_captions_running") ?: false,
                 localSttFallbackActive = boolValue(values, "local_stt_fallback_active") ?: false,
                 shouldSendBootingMessage = boolValue(values, "shouldSendBootingMessage") ?: true,
             )
@@ -316,6 +445,8 @@ internal data class GlassesStatusUpdate(
     val voiceActivityDetectionEnabled: Boolean? = null,
     val connectionState: GlassesConnectionState? = null,
     val bluetoothClassicConnected: Boolean? = null,
+    val bluetoothClassicProfilesConnected: Boolean? = null,
+    val bluetoothAudioRouted: Boolean? = null,
     val signalStrength: Int? = null,
     val signalStrengthUpdatedAt: Long? = null,
     val deviceModel: String? = null,
@@ -324,12 +455,16 @@ internal data class GlassesStatusUpdate(
     val besFirmwareVersion: String? = null,
     val mtkFirmwareVersion: String? = null,
     val bluetoothMacAddress: String? = null,
+    val wifiMacAddress: String? = null,
     val leftMacAddress: String? = null,
     val rightMacAddress: String? = null,
     val macAddress: String? = null,
     val buildNumber: String? = null,
     val otaVersionUrl: String? = null,
     val appVersion: String? = null,
+    val packageName: String? = null,
+    val hotspotOtaVersion: Int? = null,
+    val deferredPhotosVersion: Int? = null,
     val bluetoothName: String? = null,
     val serialNumber: String? = null,
     val style: String? = null,
@@ -349,6 +484,9 @@ internal data class GlassesStatusUpdate(
     val controllerBatteryLevel: Int? = null,
     val controllerSignalStrength: Int? = null,
     val ringSignalStrength: Int? = null,
+    val pairingState: Map<String, Any>? = null,
+    /** Explicit `GlassesAudioSetupState` map. When absent, an update that sets [fullyBooted] carries the matching state. */
+    val audioSetup: Map<String, Any>? = null,
 ) {
     internal fun toMap(): Map<String, Any> =
         buildMap {
@@ -365,6 +503,8 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("micEnabled", micEnabled)
             putIfNotNull("voiceActivityDetectionEnabled", voiceActivityDetectionEnabled)
             putIfNotNull("bluetoothClassicConnected", bluetoothClassicConnected)
+            putIfNotNull("bluetoothClassicProfilesConnected", bluetoothClassicProfilesConnected)
+            putIfNotNull("bluetoothAudioRouted", bluetoothAudioRouted)
             putIfNotNull("signalStrength", signalStrength)
             putIfNotNull("signalStrengthUpdatedAt", signalStrengthUpdatedAt)
             putIfNotNull("deviceModel", deviceModel)
@@ -373,12 +513,16 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("besFirmwareVersion", besFirmwareVersion)
             putIfNotNull("mtkFirmwareVersion", mtkFirmwareVersion)
             putIfNotNull("bluetoothMacAddress", bluetoothMacAddress)
+            putIfNotNull("wifiMacAddress", wifiMacAddress)
             putIfNotNull("leftMacAddress", leftMacAddress)
             putIfNotNull("rightMacAddress", rightMacAddress)
             putIfNotNull("macAddress", macAddress)
             putIfNotNull("buildNumber", buildNumber)
             putIfNotNull("otaVersionUrl", otaVersionUrl)
             putIfNotNull("appVersion", appVersion)
+            putIfNotNull("packageName", packageName)
+            putIfNotNull("hotspotOtaVersion", hotspotOtaVersion)
+            putIfNotNull("deferredPhotosVersion", deferredPhotosVersion)
             putIfNotNull("bluetoothName", bluetoothName)
             putIfNotNull("serialNumber", serialNumber)
             putIfNotNull("style", style)
@@ -402,6 +546,10 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("controllerBatteryLevel", controllerBatteryLevel)
             putIfNotNull("controllerSignalStrength", controllerSignalStrength)
             putIfNotNull("ringSignalStrength", ringSignalStrength)
+            pairingState?.let { put("pairingState", it) }
+            (audioSetup ?: fullyBooted?.let { GlassesAudioSetupPolicy.state(it).toMap() })?.let {
+                put("audioSetup", it)
+            }
         }
 
     companion object {
@@ -413,6 +561,8 @@ internal data class GlassesStatusUpdate(
                 voiceActivityDetectionEnabled = optionalBoolValue(values, "voiceActivityDetectionEnabled"),
                 connectionState = GlassesConnectionState.optionalFromValue(optionalStringValue(values, "connectionState")),
                 bluetoothClassicConnected = optionalBoolValue(values, "bluetoothClassicConnected"),
+                bluetoothClassicProfilesConnected = optionalBoolValue(values, "bluetoothClassicProfilesConnected"),
+                bluetoothAudioRouted = optionalBoolValue(values, "bluetoothAudioRouted"),
                 signalStrength = optionalNumberValue(values, "signalStrength"),
                 signalStrengthUpdatedAt = optionalLongValue(values, "signalStrengthUpdatedAt"),
                 deviceModel = optionalStringValue(values, "deviceModel"),
@@ -421,12 +571,16 @@ internal data class GlassesStatusUpdate(
                 besFirmwareVersion = optionalStringValue(values, "besFirmwareVersion"),
                 mtkFirmwareVersion = optionalStringValue(values, "mtkFirmwareVersion"),
                 bluetoothMacAddress = optionalStringValue(values, "bluetoothMacAddress"),
+                wifiMacAddress = optionalStringValue(values, "wifiMacAddress"),
                 leftMacAddress = optionalStringValue(values, "leftMacAddress"),
                 rightMacAddress = optionalStringValue(values, "rightMacAddress"),
                 macAddress = optionalStringValue(values, "macAddress"),
                 buildNumber = optionalStringValue(values, "buildNumber"),
                 otaVersionUrl = optionalStringValue(values, "otaVersionUrl"),
                 appVersion = optionalStringValue(values, "appVersion"),
+                packageName = optionalStringValue(values, "packageName"),
+                hotspotOtaVersion = optionalNumberValue(values, "hotspotOtaVersion"),
+                deferredPhotosVersion = optionalNumberValue(values, "deferredPhotosVersion"),
                 bluetoothName = optionalStringValue(values, "bluetoothName"),
                 serialNumber = optionalStringValue(values, "serialNumber"),
                 style = optionalStringValue(values, "style"),
@@ -460,6 +614,8 @@ internal data class GlassesStatusUpdate(
                 controllerBatteryLevel = optionalNumberValue(values, "controllerBatteryLevel"),
                 controllerSignalStrength = optionalNumberValue(values, "controllerSignalStrength"),
                 ringSignalStrength = optionalNumberValue(values, "ringSignalStrength"),
+                pairingState = pairingStateValue(values),
+                audioSetup = audioSetupValue(values),
             )
     }
 }
@@ -499,7 +655,6 @@ internal data class BluetoothStatusUpdate(
     val contextualDashboard: Boolean? = null,
     val galleryModeEnabled: Boolean? = null,
     val buttonPhotoSize: ButtonPhotoSize? = null,
-    val buttonCameraLed: Boolean? = null,
     val buttonMaxRecordingTime: Int? = null,
     val buttonVideoWidth: Int? = null,
     val buttonVideoHeight: Int? = null,
@@ -507,7 +662,6 @@ internal data class BluetoothStatusUpdate(
     val shouldSendPcm: Boolean? = null,
     val shouldSendLc3: Boolean? = null,
     val shouldSendTranscript: Boolean? = null,
-    val offlineCaptionsRunning: Boolean? = null,
     val localSttFallbackActive: Boolean? = null,
     val shouldSendBootingMessage: Boolean? = null,
 ) {
@@ -542,7 +696,6 @@ internal data class BluetoothStatusUpdate(
             putIfNotNull("contextual_dashboard", contextualDashboard)
             putIfNotNull("galleryModeEnabled", galleryModeEnabled)
             buttonPhotoSize?.let { put("button_photo_size", it.value) }
-            putIfNotNull("button_camera_led", buttonCameraLed)
             putIfNotNull("button_max_recording_time", buttonMaxRecordingTime)
             putIfNotNull("button_video_width", buttonVideoWidth)
             putIfNotNull("button_video_height", buttonVideoHeight)
@@ -550,7 +703,6 @@ internal data class BluetoothStatusUpdate(
             putIfNotNull("should_send_pcm", shouldSendPcm)
             putIfNotNull("should_send_lc3", shouldSendLc3)
             putIfNotNull("should_send_transcript", shouldSendTranscript)
-            putIfNotNull("offline_captions_running", offlineCaptionsRunning)
             putIfNotNull("local_stt_fallback_active", localSttFallbackActive)
             putIfNotNull("shouldSendBootingMessage", shouldSendBootingMessage)
         }
@@ -593,7 +745,6 @@ internal data class BluetoothStatusUpdate(
                     optionalBoolValue(values, "gallery_mode") ?: optionalBoolValue(values, "galleryModeEnabled"),
                 buttonPhotoSize =
                     optionalStringValue(values, "button_photo_size")?.let(ButtonPhotoSize::fromValue),
-                buttonCameraLed = optionalBoolValue(values, "button_camera_led"),
                 buttonMaxRecordingTime = optionalNumberValue(values, "button_max_recording_time"),
                 buttonVideoWidth = optionalNumberValue(values, "button_video_width"),
                 buttonVideoHeight = optionalNumberValue(values, "button_video_height"),
@@ -601,7 +752,6 @@ internal data class BluetoothStatusUpdate(
                 shouldSendPcm = optionalBoolValue(values, "should_send_pcm"),
                 shouldSendLc3 = optionalBoolValue(values, "should_send_lc3"),
                 shouldSendTranscript = optionalBoolValue(values, "should_send_transcript"),
-                offlineCaptionsRunning = optionalBoolValue(values, "offline_captions_running"),
                 localSttFallbackActive = optionalBoolValue(values, "local_stt_fallback_active"),
                 shouldSendBootingMessage = optionalBoolValue(values, "shouldSendBootingMessage"),
             )

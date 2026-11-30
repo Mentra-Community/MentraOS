@@ -25,10 +25,11 @@
  *     const tailwind = (await import("bun-plugin-tailwind")).default
  *     uiBuild.plugins.push(tailwind)
  *
- * Output goes to ./dist with the shape `mentra-miniapp release` expects.
+ * Output goes to ./dist with the shape `mentra-miniapp pack` expects.
  */
 
 import {rm} from "fs/promises"
+import {backgroundRuntimeGuardPlugin, reactSingletonPlugin} from "@mentra/miniapp-cli/build-helpers"
 
 const distDir = "./dist"
 
@@ -49,6 +50,7 @@ const backgroundResult = await Bun.build({
   outdir: `${distDir}/background`,
   target: "browser",
   format: "iife",
+  plugins: [backgroundRuntimeGuardPlugin(import.meta.url)],
   minify: false,
   define,
 })
@@ -63,7 +65,7 @@ const uiResult = await Bun.build({
   entrypoints: ["./src/ui/index.html"],
   outdir: `${distDir}/ui`,
   target: "browser",
-  plugins: [],
+  plugins: [reactSingletonPlugin(import.meta.url)],
   minify: true,
   define,
 })

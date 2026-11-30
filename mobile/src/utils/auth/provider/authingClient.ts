@@ -4,9 +4,9 @@ import {AuthenticationClient, EmailScene} from "authing-js-sdk"
 import type {AuthenticationClientOptions, User} from "authing-js-sdk"
 import {Result, result as Res, AsyncResult} from "typesafe-ts"
 
+import {ACCOUNT_CREDENTIAL_KEYS, accountCredentials} from "@/utils/auth/accountCredentials"
 import {AuthClient} from "@/utils/auth/authClient"
 import {MentraAuthSession, MentraAuthUser, MentraSigninResponse} from "@/utils/auth/authProvider.types"
-import {storage} from "@/utils/storage/storage"
 
 interface Session {
   access_token?: string
@@ -15,7 +15,31 @@ interface Session {
   user?: User
 }
 
-const SESSION_KEY = "authing_session"
+// The session (with its tokens) lives in the platform secure store, as JSON.
+const SESSION_KEY = ACCOUNT_CREDENTIAL_KEYS.authingSession
+
+/**
+ * The authing-js-sdk's GraphQLClient rejects with a plain `{code, message, data}`
+ * object rather than an `Error` (see node_modules/authing-js-sdk GraphQLClient,
+ * `throw { code, message, data }`). `Res.try_async`'s default wrapping turns a
+ * non-Error into `new Error(String(value))`, which for an object collapses to
+ * the useless `"[object Object]"` — discarding the code/message that
+ * `mapAuthError` needs to show a real message.
+ *
+ * This mapper preserves the payload by serializing it into an Error whose
+ * `.message` is the JSON string `parseAuthingError` already knows how to read.
+ */
+const toAuthingError = (e: unknown): Error => {
+  if (e instanceof Error) return e
+  if (e && typeof e === "object") {
+    try {
+      return new Error(JSON.stringify(e))
+    } catch {
+      return new Error(String(e))
+    }
+  }
+  return new Error(String(e))
+}
 
 type AuthChangeEvent =
   | "SIGNED_IN"
@@ -133,7 +157,7 @@ export class AuthingWrapperClient extends AuthClient {
         user: mentraUser,
       }
       return mentraSigninResponse
-    })
+    }, toAuthingError)
   }
 
   public signInWithPassword(credentials: {email: string; password: string}): AsyncResult<MentraSigninResponse, Error> {
@@ -176,7 +200,7 @@ export class AuthingWrapperClient extends AuthClient {
       }
 
       throw new Error("Failed to sign in")
-    })
+    }, toAuthingError)
   }
 
   public signOut(): AsyncResult<void, Error> {
@@ -190,25 +214,30 @@ export class AuthingWrapperClient extends AuthClient {
 
   public getSession(): AsyncResult<MentraAuthSession, Error> {
     console.log("AuthingWrapperClient: getSession()")
-    const res = this.readSessionFromStorage()
-    if (res.is_error()) {
-      console.error("Error loading session:", res.error)
-      return Res.error_async(res.error)
-    }
-    const session = res.value
-    return Res.ok_async({
-      token: session.access_token,
-      user: {
-        id: session.user!.id,
-        email: session.user!.email!,
-        name: session.user!.name || "",
-      },
+    return Res.try_async(async () => {
+      const res = await this.readSessionFromStorage()
+      if (res.is_error()) {
+        console.error("Error loading session:", res.error)
+        throw res.error
+      }
+      const session = res.value
+      return {
+        token: session.access_token,
+        user: {
+          id: session.user!.id,
+          email: session.user!.email!,
+          name: session.user!.name || "",
+        },
+      }
     })
   }
 
-  private readSessionFromStorage(): Result<Session, Error> {
-    const res = storage.load<Session>(SESSION_KEY)
-    return res
+  private async readSessionFromStorage(): Promise<Result<Session, Error>> {
+    return Res.try_async(async () => {
+      const text = await accountCredentials.get(SESSION_KEY)
+      if (!text) throw new Error(`No value found for ${SESSION_KEY}`)
+      return JSON.parse(text) as Session
+    })
   }
 
   private async setupTokenRefresh() {
@@ -293,9 +322,10 @@ export class AuthingWrapperClient extends AuthClient {
   }
 
   private async saveSession(session: Session): Promise<void> {
-    const res = await storage.save(SESSION_KEY, session)
-    if (res.is_error()) {
-      console.error("Failed to save session", res.error)
+    try {
+      await accountCredentials.set(SESSION_KEY, JSON.stringify(session))
+    } catch (error) {
+      console.error("Failed to save session", error)
     }
   }
 
@@ -304,9 +334,10 @@ export class AuthingWrapperClient extends AuthClient {
       clearTimeout(this.refreshTimeout)
       this.refreshTimeout = null
     }
-    const res = await storage.remove(SESSION_KEY)
-    if (res.is_error()) {
-      console.error("Failed to clear session", res.error)
+    try {
+      await accountCredentials.delete(SESSION_KEY)
+    } catch (error) {
+      console.error("Failed to clear session", error)
     }
     // clears the session and user
     this.authing.logout()
@@ -315,20 +346,16 @@ export class AuthingWrapperClient extends AuthClient {
   public resetPasswordForEmail(email: string): AsyncResult<void, Error> {
     return Res.try_async(async () => {
       await this.authing.sendEmail(email, EmailScene.ResetPassword)
-    })
+    }, toAuthingError)
   }
 
   public resetPasswordByCode(email: string, code: string, newPassword: string): AsyncResult<void, Error> {
     return Res.try_async(async () => {
       await this.authing.resetPasswordByEmailCode(email, code, newPassword)
-    })
+    }, toAuthingError)
   }
 
   public updateUserPassword(_password: string): AsyncResult<void, Error> {
-    return Res.error_async(new Error("Method not implemented"))
-  }
-
-  public updateSessionWithTokens(_tokens: {access_token: string; refresh_token: string}): AsyncResult<void, Error> {
     return Res.error_async(new Error("Method not implemented"))
   }
 
@@ -338,6 +365,22 @@ export class AuthingWrapperClient extends AuthClient {
 
   public googleSignIn(): AsyncResult<string, Error> {
     return Res.error_async(new Error("Method not implemented"))
+  }
+
+  /** cloud-client subject token for the China deployment. Reproduces the
+   * pre-cutover MantleManager behavior exactly: hand over the session token
+   * with the "supabase" type tag, which the China cloud's exchange accepts.
+   * (The 019 cutover moved this seam from MantleManager into the providers;
+   * without this override China sign-in worked but cloud-client could never
+   * authenticate.) */
+  public getSubjectToken(): AsyncResult<{token: string; type: string}, Error> {
+    return Res.try_async(async () => {
+      const res = await this.getSession()
+      if (res.is_error() || !res.value.token) {
+        throw new Error("getSubjectToken: no session token available")
+      }
+      return {token: res.value.token, type: "supabase"}
+    })
   }
 }
 

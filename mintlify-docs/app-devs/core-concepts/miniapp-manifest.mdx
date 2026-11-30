@@ -1,0 +1,125 @@
+---
+title: "The manifest (miniapp.json)"
+description: "Declare your miniapp's identity, entry points, permissions, and hardware requirements."
+icon: "file-code"
+---
+
+import BetaNote from '/snippets/beta-note.mdx'
+
+<BetaNote />
+
+Every miniapp has a `miniapp.json` at its root. It declares who the miniapp is,
+where its two layers are built to, what permissions it needs, and what hardware
+it requires. The CLI validates it on every `dev` and `pack`: bad
+values fail on your laptop, not on the phone.
+
+```json miniapp.json
+{
+  "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
+  "packageName": "com.example.notes",
+  "version": "1.0.0",
+  "name": "Notes",
+  "description": "Hands-free note taking",
+  "icon": "icon.png",
+  "type": "standard",
+  "minHostVersion": "1.42.0",
+  "entry": {
+    "background": "background/index.js",
+    "ui": "ui/index.html"
+  },
+  "permissions": [
+    { "type": "MICROPHONE", "description": "Capture notes you dictate." }
+  ],
+  "hardwareRequirements": [
+    { "type": "DISPLAY", "level": "REQUIRED", "description": "Shows your notes." },
+    { "type": "MICROPHONE", "level": "REQUIRED" }
+  ]
+}
+```
+
+## Fields
+
+**Required:** `packageName`, `version`, `name`, `hardwareRequirements`. Everything
+else is optional.
+
+| Field | Type | Notes |
+|---|---|---|
+| `packageName` | string | Reverse-DNS, e.g. `com.example.notes`. Your miniapp's unique identity. To install from a URL it must be lowercase parts of letters, digits and underscores (`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`) and start with the reversed domain the URL is served from. See [Publish your miniapp](/app-devs/getting-started/publish#3-match-the-package-name-to-your-domain). |
+| `version` | string | Semver, e.g. `1.0.0`. |
+| `name` | string | Display name in the launcher and the Mentra Miniapp Store. |
+| `hardwareRequirements` | array | What the glasses must (or may) have. See below. **Required.** |
+| `description` | string | Short summary. |
+| `icon` | string | Path to the icon, relative to the project root (e.g. `icon.png`). Packed into the bundle. |
+| `type` | string | `"standard"`. |
+| `minHostVersion` | string | Minimum Mentra App version required to run this miniapp. |
+| `minApiLevel` | integer | Written by `mentra-miniapp pack` and `dev`: the API level of the `@mentra/miniapp` you built with. A Mentra App that doesn't run that level refuses to install the miniapp and asks to be updated. Don't set it yourself. |
+| `entry` | object | `{ "background": "background/index.js", "ui": "ui/index.html" }`: built output paths for the two layers. Declaring `entry.background` is what makes a miniapp two-layer (and gives you `session.ui`). |
+| `ageRating` | string | `4+`, `9+`, `13+`, `16+` or `18+`. A rating above the Mentra App's own App Store rating gates install and open on the person's declared age. Without it a miniapp is never gated; an unrecognized value counts as `18+`. |
+| `listing` | object | For the Mentra Miniapp Store: `{ "category": "productivity" }`. The phone ignores it. There are no screenshots. |
+| `port` | number | Dev-server starting port (default `3000`). Used only by `dev`, with or without `--production`. |
+| `permissions` | array | Runtime permissions you request. See below. |
+| `actions` | array | Capabilities other miniapps / Mentra AI can invoke. See [Interop & Actions](/app-devs/core-concepts/miniapp-interop). |
+
+Don't write `bundle` or `versions` yourself: `mentra-miniapp pack` adds them to
+the `miniapp.json` it serves. `bundle: {url, sha256}` names the ZIP and its
+SHA-256, and `versions` lists the versions a phone can be pinned to. See
+[Publish your miniapp](/app-devs/getting-started/publish).
+
+The `$schema` line points editors at the JSON Schema shipped with the CLI, so you
+get autocomplete and validation as you type. `create-mentra-miniapp` adds it for
+you; you can also print the schema with `mentra-miniapp schema print`.
+
+## Permissions
+
+Each entry is `{ "type": "...", "description": "..." }`. The optional description
+is shown to the user in the OS permission prompt.
+
+| `type` | Grants |
+|---|---|
+| `MICROPHONE` | Audio input, transcription, translation |
+| `CAMERA` | Photos and video on camera glasses |
+| `CALENDAR` | Calendar events via `session.phone.calendar` |
+| `LOCATION` | GPS via `session.location` (and `session.navigation` / `session.heading`) |
+| `BACKGROUND_LOCATION` | Location while the user isn't in your miniapp |
+| `READ_NOTIFICATIONS` | Phone notifications via `session.phone.notifications` |
+| `POST_NOTIFICATIONS` | Posting notifications |
+
+<Note>
+Declaring a permission is not the same as the user granting it.
+`session.permissions.has(type)` reports what you **declared** in the manifest, not
+the live OS grant. If the user denied the OS prompt, your subscriptions simply
+receive nothing. See [Permissions](/app-devs/core-concepts/permissions).
+</Note>
+
+## Hardware requirements
+
+Each entry is `{ "type": "...", "level": "...", "description"?: "..." }`.
+
+| `type` | `LEVEL` |
+|---|---|
+| `CAMERA`, `DISPLAY`, `MICROPHONE`, `SPEAKER`, `IMU`, `BUTTON`, `LIGHT`, `WIFI` | `REQUIRED` or `OPTIONAL` |
+
+- **`REQUIRED`**: glasses without this hardware can't run the miniapp. It still
+  installs, with or without glasses paired, and the install sheet says which
+  glasses it needs.
+- **`OPTIONAL`**: incompatible glasses still run the miniapp, in a degraded state.
+
+<Note>
+`MICROPHONE` means that the miniapp needs audio input. MentraOS satisfies this
+requirement with the connected glasses microphone when one is available and
+falls back to the phone microphone otherwise. A miniapp that requires audio is
+therefore compatible with glasses such as the Vuzix Z100 that do not have an
+onboard microphone.
+</Note>
+
+## Editing the manifest
+
+You can edit `miniapp.json` by hand, or use the CLI's guided commands:
+
+```bash
+mentra-miniapp manifest                  # interactive wizard
+mentra-miniapp permission add MICROPHONE
+mentra-miniapp hardware add DISPLAY REQUIRED
+```
+
+See the [CLI reference](/app-devs/reference/cli) for all of them.

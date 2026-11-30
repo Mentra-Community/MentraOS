@@ -1,18 +1,25 @@
+import {createScanSession} from "./scanSession"
 import {NativeModule, requireNativeModule} from "expo"
+import {Platform} from "react-native"
+
+import {installNativeLogConsole, installSdkUpdateNotice} from "./nativeLogConsole"
 
 import {
   BluetoothSettingsUpdate,
-  BluetoothSdkPublicModule,
   BluetoothSdkModuleEvents,
   BluetoothStatus,
-  ButtonPhotoSize,
+  PhotoCaptureDefaults,
   CalendarEvent,
   CAMERA_FOV_DEFAULT,
   CAMERA_FOV_MAX,
   CAMERA_FOV_MIN,
-  CameraFov,
   CameraFovPreset,
+  CameraFovRequest,
+  CameraFovOverrideRequest,
+  CameraFovResult,
   CameraFovSetting,
+  CameraRoiPosition,
+  CameraStatusEvent,
   ConnectOptions,
   DashboardMenuItem,
   Device,
@@ -20,19 +27,51 @@ import {
   GlassesMediaVolumeGetResult,
   GlassesMediaVolumeSetResult,
   GlassesStatus,
+  GalleryStatusEvent,
+  HotspotStatusChangeEvent,
   MicPreference,
+  NativePhoneNotification,
+  NativeNotificationConfig,
+  NativeNotificationStatus,
+  MicTuning,
   ObservableStoreCategory,
-  PhotoRequestParams,
+  OtaQueryResult,
+  OtaStartAckEvent,
+  CapturePhotoParams,
+  PhotoCapture,
+  PhotoCaptureParams,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoTaken,
+  PhotoThumbnail,
+  PhotoUploadParams,
+  PhotoSuccessResponseEvent,
   PublicBluetoothStatus,
   RgbLedAction,
   RgbLedColor,
+  RgbLedControlSuccessResponseEvent,
+  ScanDiagnostic,
   ScanModelOptions,
   ScanOptions,
-  StreamKeepAliveRequest,
+  SettingsAckSuccessEvent,
   StreamStartRequest,
+  StreamStatusEvent,
+  TouchGesture,
+  VideoRecordingStartedStatusEvent,
   VideoRecordingSettings,
+  VideoRecordingStoppedStatusEvent,
+  VideoRecordingStatusEvent,
+  VersionInfoResult,
+  WarmUpCameraParams,
+  SavedWifiNetworksResult,
+  WifiForgetResult,
+  WifiSearchResult,
+  WifiStatusChangeEvent,
 } from "../BluetoothSdk.types"
-import {photoRequestParamsForNative} from "./photoRequestPayload"
+import {fetchGlassesFileOverWifi} from "../glasses-wifi/files"
+import {warmUpCameraParamsForNative} from "./cameraRequestPayload"
+import {photoCaptureParamsForNative, photoUploadParamsForNative} from "./photoRequestPayload"
+import {streamRequestParamsForNative} from "./streamRequestPayload"
 
 /**
  * Private React Native native-module facade.
@@ -58,13 +97,16 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   displayEvent(params: Record<string, unknown>): Promise<void>
   displayText(text: string, x?: number, y?: number, size?: number): Promise<void>
   clearDisplay(): Promise<void>
+  setDashboardContent(content: string): Promise<void>
 
   // Connection Commands
   requestStatus(): Promise<void>
   connectDefault(options?: ConnectOptions): Promise<void>
   connectDefaultWithOptions(options: Required<ConnectOptions>): Promise<void>
   setDefaultDevice(device: Device | null): Promise<void>
-  clearDefaultDevice(): Promise<void>
+  /** Android only: iOS cannot read its Bluetooth bonds. */
+  getBondedGlasses?: () => Promise<{name: string; address: string} | null>
+  getScanDiagnostic?: (model: DeviceModel) => Promise<ScanDiagnostic | null>
   startScan(model: DeviceModel): Promise<void>
   stopScan(): Promise<void>
   scan(options: ScanOptions): Promise<Device[]>
@@ -77,6 +119,8 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   connectSimulated(): Promise<void>
   disconnect(): Promise<void>
   forget(): Promise<void>
+  /** Explicit Unpair also resets connected NIMO glasses before forgetting. */
+  unpair(): Promise<void>
   forgetController(): Promise<void>
   showDashboard(): Promise<void>
   setBrightness(level: number, autoMode?: boolean | null): Promise<void>
@@ -85,6 +129,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setDashboardMenu(items: DashboardMenuItem[]): Promise<void>
   setCalendarEvents(events: CalendarEvent[]): Promise<void>
   setHeadUpAngle(angleDegrees: number): Promise<void>
+  setImuEnabled(enabled: boolean): Promise<void>
   setScreenDisabled(disabled: boolean): Promise<void>
   ping(): Promise<void>
   dbg1(): Promise<void>
@@ -92,38 +137,114 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
 
   // Incident Reporting
   sendIncidentId(incidentId: string, apiBaseUrl?: string | null): Promise<void>
+  /**
+   * Tell Mentra Live that Cloud recorded `reportId` for the BES crash incident
+   * `incidentKey`. Resolves only on the glasses' matching `ok:true` ack; rejects
+   * on `ok:false`, disconnect, or after 10 s. Call `sendIncidentId` only after it resolves.
+   */
+  sendBesCrashReported(incidentKey: string, reportId: string): Promise<void>
 
   // WiFi Commands
-  requestWifiScan(): Promise<void>
-  sendWifiCredentials(ssid: string, password: string): Promise<void>
-  forgetWifiNetwork(ssid: string): Promise<void>
-  setHotspotState(enabled: boolean): Promise<void>
-  /** Set glasses system clock (Mentra Live only) when phone detects clock skew. */
+  requestWifiScan(): Promise<WifiSearchResult[]>
+  getSavedWifiNetworks(): Promise<SavedWifiNetworksResult>
+  sendWifiCredentials(ssid: string, password: string): Promise<WifiStatusChangeEvent>
+  forgetWifiNetwork(ssid: string): Promise<WifiForgetResult>
+  setHotspotState(enabled: boolean): Promise<HotspotStatusChangeEvent>
+  /** Enable or disable Wi-Fi ADB on Mentra Live (no-op on other devices). */
+  setWifiAdbState(enabled: boolean, expectedBluetoothMac?: string): Promise<void>
+  /** Set the glasses system clock when phone detects clock skew (Mentra Live and G2). */
   setSystemTime(timestampMs: number): Promise<void>
   /** Logs current WiFi frequency (MHz) and 5 GHz band to Android logcat. */
   logCurrentWifiFrequency(): Promise<void>
 
   // Gallery Commands
-  setGalleryModeEnabled(enabled: boolean): Promise<void>
+  setGalleryServerEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
+  setTouchGestureDefaultBehaviorEnabled(gesture: TouchGesture, enabled: boolean): Promise<SettingsAckSuccessEvent>
+  setGalleryModeEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
-  setButtonPhotoSettings(size: ButtonPhotoSize): Promise<void>
-  setButtonVideoRecordingSettings(width: number, height: number, fps: number): Promise<void>
-  setButtonCameraLed(enabled: boolean): Promise<void>
-  setButtonMaxRecordingTime(minutes: number): Promise<void>
-  setCameraFov(fov: CameraFov): Promise<void>
-  queryGalleryStatus(): Promise<void>
-  requestPhoto(params: PhotoRequestParams): Promise<void>
+  /** Mentra Live center-mic loudness / Barrier gate (cs_swit type 10). */
+  setLoudnessGateEnabled(enabled: boolean): Promise<void>
+  /** Mentra Live power-off after ~20 min unworn (cs_swit type 11). */
+  setAutoPowerOffEnabled(enabled: boolean): Promise<void>
+  /**
+   * Mentra Live mic tuning. `null` clears every override and returns the
+   * glasses to firmware defaults.
+   *
+   * Deliberately absent from the public SDK surface: it is a super-mode
+   * calibration aid whose values only make sense next to a live RMS readout.
+   */
+  setMicTuning(tuning: MicTuning | null): Promise<void>
+  /**
+   * Ask the glasses to report the tuning they are actually running. The answer
+   * arrives as a `mic_tuning_state` event, which is also emitted unprompted
+   * after every set, so a screen that subscribes on mount and calls this on
+   * focus never has to guess.
+   */
+  requestMicTuningState(): Promise<void>
+  /** Enable or disable the `mic_rms` readout. Auto-disabled on disconnect. */
+  setMicRmsTelemetry(enabled: boolean): Promise<void>
+  /**
+   * Mentra Live wear detection. Internal / Super Mode only.
+   *
+   * Reporting is RAM-only on the glasses and must not go through `cs_swit`
+   * type 1 (that bit is NV-backed). `resetWearTuning` both restores the
+   * firmware vote defaults and turns reporting off.
+   */
+  queryWearState(): Promise<void>
+  setWearReporting(enabled: boolean): Promise<void>
+  /** Negative values leave that field unchanged. */
+  setWearTuning(intervalMs: number, count: number, majority: number): Promise<void>
+  requestWearTuning(): Promise<void>
+  resetWearTuning(): Promise<void>
+  /**
+   * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
+   * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop).
+   */
+  setPhotoCaptureDefaults(settings: PhotoCaptureDefaults): Promise<SettingsAckSuccessEvent>
+  setVideoRecordingDefaults(width: number, height: number, fps: number): Promise<SettingsAckSuccessEvent>
+  setMaxVideoRecordingDuration(minutes: number): Promise<SettingsAckSuccessEvent>
+  setCameraFov(request: CameraFovRequest): Promise<CameraFovResult>
+  setLegacyCameraFov(request: CameraFovRequest): Promise<CameraFovResult>
+  restoreLegacyCameraFov(): Promise<void>
+  setCameraFovOverride(request: CameraFovOverrideRequest): Promise<CameraFovResult>
+  releaseCameraFovOverride(leaseId: string): Promise<SettingsAckSuccessEvent>
+  /**
+   * Configure camera HAL tuning (ANR / gain) on Mentra Live glasses.
+   * Sends a {@code camera_tuning_config} BLE message; the ASG client relays it as a
+   * {@code camconfig} broadcast so the HAL picks up new parameters without a reboot.
+   *
+   * Scan-mode convention: pass `{anr: false, gain: false}` when activating scan mode
+   * (disables ANR and pixsmart gain) and `{anr: true, gain: true}` to restore defaults.
+   */
+  setCameraTuningConfig(anrOn: boolean, gainOn: boolean): Promise<SettingsAckSuccessEvent>
+  queryGalleryStatus(): Promise<GalleryStatusEvent>
+  uploadPhoto(params: PhotoUploadParams): Promise<PhotoSuccessResponseEvent>
+  capturePhoto(params: CapturePhotoParams & {preview: true}): PhotoCaptureWithPreview
+  capturePhoto(params: CapturePhotoParams): PhotoCapture
+  takePhoto(params: PhotoCaptureParams): Promise<PhotoTaken>
+  makePhotoThumbnail(fileUri: string): Promise<PhotoThumbnail | null>
+  warmUpCamera(params: WarmUpCameraParams): Promise<CameraStatusEvent>
+  stopCameraWarmUp(requestId: string): Promise<void>
 
   // OTA Commands
-  sendOtaStart(): Promise<void>
-  sendOtaQueryStatus(): Promise<void>
-  /** Re-run glasses-side OTA version check (called after a clock fix invalidates a TLS failure). */
-  retryOtaVersionCheck(): Promise<void>
-  checkForOtaUpdate(): Promise<void>
-  startOtaUpdate(): Promise<void>
+  setOtaVersionUrl(otaVersionUrl: string): void
+  getOtaVersionUrl(): string
+  checkForOtaUpdate(): Promise<boolean>
+  startOtaUpdate(otaVersionUrl?: string | null): Promise<OtaStartAckEvent>
+  sendOtaQueryStatus(): Promise<OtaQueryResult>
+  startAr99OtaFromFile(path: string): Promise<boolean>
+  cancelAr99Ota(): Promise<void>
+  sendAr99FactoryReset(): Promise<void>
+  buildAr99OtaSignature(
+    secret: string,
+    appName: string,
+    currentVersion: string,
+    serialNumber: string,
+    nonce: string,
+  ): string
 
   // Version Info Commands
-  requestVersionInfo(): Promise<void>
+  requestVersionInfo(): Promise<VersionInfoResult>
 
   // Video Recording Commands
   startVideoRecording(
@@ -131,28 +252,99 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     save: boolean,
     sound: boolean,
     settings?: VideoRecordingSettings,
-  ): Promise<void>
-  stopVideoRecording(requestId: string): Promise<void>
+  ): Promise<VideoRecordingStartedStatusEvent>
+  stopVideoRecording(
+    requestId: string,
+    webhookUrl?: string,
+    authToken?: string,
+  ): Promise<VideoRecordingStoppedStatusEvent>
+  queryVideoRecordingStatus(requestId: string): Promise<VideoRecordingStatusEvent>
 
   // Stream Commands
-  startStream(params: StreamStartRequest): Promise<void>
-  startExternallyManagedStream(params: StreamStartRequest): Promise<void>
-  stopStream(): Promise<void>
-  sendExternallyManagedStreamKeepAlive(params: StreamKeepAliveRequest): Promise<void>
+  startStream(params: StreamStartRequest): Promise<StreamStatusEvent>
+  stopStream(): Promise<StreamStatusEvent>
 
   // Microphone Commands
   setMicState(enabled: boolean, useGlassesMic?: boolean, sendTranscript?: boolean, sendLc3Data?: boolean): Promise<void>
   setPreferredMic(preferredMic: MicPreference): Promise<void>
+  /**
+   * Lock microphone selection to one source (`"glasses"`) until released with `null`.
+   *
+   * Stronger than [setPreferredMic]: a preference is a ranking the SDK falls through when a source
+   * is unavailable, while a pin has no fallback and reports `mic_health` with
+   * `reason: "pinned-source-unavailable"` instead. Android only; the iOS implementation is a no-op,
+   * so a caller that depends on the guarantee must gate on platform.
+   */
+  setMicSourcePin(source: string | null): Promise<void>
+  /** See the public `setWakeWordDetection`. `modelDir` is required when enabling. */
+  setWakeWordDetection(enabled: boolean, modelDir?: string | null): Promise<void>
+  /** Whether the active recognizer has `path` loaded. Never blocks on a model load. */
+  isSttModelLoaded(path: string): Promise<boolean>
+  /** See the public `finishTranscription`. */
+  finishTranscription(): Promise<string | null>
+  /** See the public `restartTranscriber`. */
   restartTranscriber(): Promise<void>
+  /** See the public `setSpeechActivityDetection`. */
+  setSpeechActivityDetection(enabled: boolean, options?: {minSilenceMs?: number}): Promise<void>
 
   // Audio Playback Monitoring
   // Notify native side when our app starts/stops playing audio
   // Used to suspend LC3 mic during audio playback to avoid MCU overload
   setOwnAppAudioPlaying(playing: boolean): Promise<void>
 
+  // Live PCM output stream (miniapp speaker.createStream). MentraOS-internal
+  // ? 16-bit LE PCM chunks into a streaming AudioTrack (USAGE_MEDIA, so it
+  // follows the phone's media route, e.g. A2DP to glasses). Implemented with
+  // AudioTrack on Android and AVAudioEngine on iOS.
+  /**
+   * Open a PCM stream session. One AudioTrack per id; caller manages ids.
+   *
+   * `jitterMs` (default 500) is how much audio is queued before playback starts, and the playout
+   * cushion after that. Omit it for one-way media, where the default cushion is inaudible; pass a
+   * small value for conversational audio, where the same cushion is delay before the far end is
+   * heard. Both platforms honor it: playback starts once `jitterMs` is queued or the stream is
+   * closed, so a sound shorter than `jitterMs` still plays.
+   *
+   * A stream that has not received audio yet is aborted when the audio route changes (Bluetooth
+   * or glasses connect/disconnect, a call starting or ending, an audio-session interruption), so
+   * its next write rejects with "stream not open" instead of playing on a stale route.
+   */
+  pcmStreamOpen(
+    streamId: string,
+    sampleRate: number,
+    channels: number,
+    volume: number,
+    jitterMs?: number,
+  ): Promise<void>
+  /**
+   * Append base64 PCM. Resolves with the queued-but-unplayed backlog in ms;
+   * blocks (on a background dispatcher) while the backlog is above the
+   * backpressure ceiling, so awaited writes self-throttle to realtime.
+   */
+  pcmStreamWrite(streamId: string, base64: string): Promise<{bufferedMs: number}>
+  /** Drain the backlog, then stop. Resolves with the total played duration. */
+  pcmStreamClose(streamId: string): Promise<{durationMs: number}>
+  /** Stop immediately, dropping any backlog. Idempotent. */
+  pcmStreamAbort(streamId: string): Promise<void>
+  /**
+   * Fetch `url` (HTTP GET) and play its body as raw 16-bit little-endian mono PCM at `sampleRate`
+   * while it downloads, through the same stream player as `pcmStreamOpen`. Native code reads the
+   * body; audio never crosses into JavaScript. Resolves with the played duration after the whole
+   * body has played. Rejects on a non-2xx response or a network error (whatever already played
+   * stays played), and with "aborted" after `pcmStreamAbort(streamId)`. Must not block the shared
+   * module queue while it runs.
+   */
+  pcmStreamPlayUrl(
+    streamId: string,
+    url: string,
+    sampleRate: number,
+    volume: number,
+    jitterMs?: number,
+  ): Promise<{durationMs: number}>
+
   /** Mentra Live only: K900 `cs_getvol` / `sr_getvol`. */
   getGlassesMediaVolume(): Promise<GlassesMediaVolumeGetResult>
-  /** Mentra Live only: K900 `cs_vol` / `sr_vol`; level clamped 0–15 on native. */
+  /** Mentra Live only: K900 `cs_vol` / `sr_vol`; level clamped 0??5 on native. */
   setGlassesMediaVolume(level: number): Promise<GlassesMediaVolumeSetResult>
 
   // RGB LED Control
@@ -164,7 +356,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     onDurationMs: number,
     offDurationMs: number,
     count: number,
-  ): Promise<void>
+  ): Promise<RgbLedControlSuccessResponseEvent>
 
   // STT Commands
   setSttModelDetails(path: string, languageCode: string): Promise<void>
@@ -187,6 +379,11 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
     speed: number,
   ): Promise<boolean>
 
+  /** Android G2 content upload. iOS receives ANCS directly and rejects uploads. */
+  sendPhoneNotification(notification: NativePhoneNotification): Promise<void>
+  configureNativeNotifications(config: NativeNotificationConfig): Promise<void>
+  getNativeNotificationStatus(): Promise<NativeNotificationStatus>
+
   // Helper methods for type-safe observable store access
   updateGlasses(values: Partial<GlassesStatus>): Promise<void>
   updateBluetoothSettings(values: BluetoothSettingsUpdate): Promise<void>
@@ -202,22 +399,42 @@ export type BluetoothSdkInternalModule = BluetoothSdkNativeModule
 // This call loads the native module object from the JSI.
 // NativeModule<BluetoothSdkModuleEvents> already extends EventEmitter<BluetoothSdkModuleEvents>
 const NativeBluetoothSdkModule = requireNativeModule<BluetoothSdkNativeModule>("BluetoothSdk")
+installNativeLogConsole(NativeBluetoothSdkModule, Platform.OS)
+installSdkUpdateNotice(NativeBluetoothSdkModule)
 
 const DEFAULT_CONNECT_OPTIONS: Required<ConnectOptions> = {
   saveAsDefault: true,
   cancelExistingConnectionAttempt: true,
+  requiresAncs: true,
+  enableTransportBridging: true,
 }
 
 const DEFAULT_SCAN_TIMEOUT_MS = 15_000
 
+function bindNativeMethod<T extends (...args: never[]) => unknown>(module: Record<string, unknown>, name: string): T {
+  const method = module[name]
+  if (typeof method !== "function") {
+    console.warn(`[BluetoothSdk] Native method "${name}" is unavailable ??rebuild the app (bun android / bun ios)`)
+    return (async () => {
+      throw new Error(`BluetoothSdk.${name} is not available in this native build. Rebuild the app.`)
+    }) as T
+  }
+  return method.bind(module) as T
+}
+
 const CAMERA_ROI_MIN = 0
 const CAMERA_ROI_MAX = 2
+const CAMERA_ROI_POSITION_VALUES: Record<CameraRoiPosition, CameraFovSetting["roiPosition"]> = {
+  center: 0,
+  bottom: 1,
+  top: 2,
+}
 
 // Named presets are a convenience layer over the numeric {fov, roiPosition} API.
-// "narrow" uses 82, a device-tested FOV; "standard" matches CAMERA_FOV_DEFAULT.
+// The default is the full sensor; "standard" preserves the historical 102° crop.
 const CAMERA_FOV_PRESETS: Record<CameraFovPreset, CameraFovSetting> = {
   narrow: {fov: 82, roiPosition: 0},
-  standard: {fov: CAMERA_FOV_DEFAULT, roiPosition: 0},
+  standard: {fov: 102, roiPosition: 0},
   wide: {fov: CAMERA_FOV_MAX, roiPosition: 0},
 }
 
@@ -225,22 +442,19 @@ function clampInteger(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(value)))
 }
 
-function normalizeCameraFov(setting: CameraFov): CameraFovSetting {
-  if (typeof setting === "string") {
-    return CAMERA_FOV_PRESETS[setting] ?? CAMERA_FOV_PRESETS.standard
+function normalizeCameraFov(request: CameraFovRequest): CameraFovSetting {
+  if ("preset" in request) {
+    return CAMERA_FOV_PRESETS[request.preset] ?? CAMERA_FOV_PRESETS.standard
   }
 
+  const roiPosition = request.roiPosition ?? "center"
+
   return {
-    fov: clampInteger(
-      Number.isFinite(setting.fov) ? setting.fov : CAMERA_FOV_DEFAULT,
-      CAMERA_FOV_MIN,
-      CAMERA_FOV_MAX,
-    ),
-    roiPosition: clampInteger(
-      Number.isFinite(setting.roiPosition ?? 0) ? (setting.roiPosition ?? 0) : 0,
-      CAMERA_ROI_MIN,
-      CAMERA_ROI_MAX,
-    ) as CameraFovSetting["roiPosition"],
+    fov: clampInteger(Number.isFinite(request.fov) ? request.fov : CAMERA_FOV_DEFAULT, CAMERA_FOV_MIN, CAMERA_FOV_MAX),
+    roiPosition: clampInteger(CAMERA_ROI_POSITION_VALUES[roiPosition] ?? 0, CAMERA_ROI_MIN, CAMERA_ROI_MAX) as
+      | 0
+      | 1
+      | 2,
   }
 }
 
@@ -313,6 +527,7 @@ function adaptGlassesUpdateToNative(values: Partial<GlassesStatus>): Record<stri
       hotspotSsid: hotspot.ssid,
       hotspotPassword: hotspot.password,
       hotspotGatewayIp: hotspot.localIp,
+      hotspotFrequency: hotspot.frequency ?? 0,
     }
   } else if (hotspot?.state === "disabled") {
     update = {
@@ -321,6 +536,7 @@ function adaptGlassesUpdateToNative(values: Partial<GlassesStatus>): Record<stri
       hotspotSsid: "",
       hotspotPassword: "",
       hotspotGatewayIp: "",
+      hotspotFrequency: 0,
     }
   }
   return update
@@ -404,43 +620,83 @@ NativeBluetoothSdkModule.setHeadUpAngle = function (angleDegrees: number) {
   return this.updateBluetoothSettings({head_up_angle: angleDegrees})
 }
 
-NativeBluetoothSdkModule.setScreenDisabled = function (disabled: boolean) {
-  return this.updateBluetoothSettings({screen_disabled: disabled})
+NativeBluetoothSdkModule.setImuEnabled = function (enabled: boolean) {
+  return this.updateBluetoothSettings({imu_enabled: enabled})
 }
 
-NativeBluetoothSdkModule.setGalleryModeEnabled = function (enabled: boolean) {
-  return this.updateBluetoothSettings({gallery_mode: enabled})
+NativeBluetoothSdkModule.setScreenDisabled = function (disabled: boolean) {
+  return this.updateBluetoothSettings({screen_disabled: disabled})
 }
 
 NativeBluetoothSdkModule.setVoiceActivityDetectionEnabled = function (enabled: boolean) {
   return this.updateBluetoothSettings({voice_activity_detection_enabled: enabled})
 }
 
-NativeBluetoothSdkModule.setButtonPhotoSettings = function (size: ButtonPhotoSize) {
-  return this.updateBluetoothSettings({button_photo_size: size})
+NativeBluetoothSdkModule.setLoudnessGateEnabled = function (enabled: boolean) {
+  return this.updateBluetoothSettings({loudness_gate_enabled: enabled})
 }
 
-NativeBluetoothSdkModule.setButtonVideoRecordingSettings = function (width: number, height: number, fps: number) {
-  return this.updateBluetoothSettings({
-    button_video_width: width,
-    button_video_height: height,
-    button_video_fps: fps,
-  })
+NativeBluetoothSdkModule.setAutoPowerOffEnabled = function (enabled: boolean) {
+  return this.updateBluetoothSettings({auto_power_off_enabled: enabled})
 }
 
-NativeBluetoothSdkModule.setButtonCameraLed = function (enabled: boolean) {
-  return this.updateBluetoothSettings({button_camera_led: enabled})
+NativeBluetoothSdkModule.setMicTuning = function (tuning: MicTuning | null) {
+  // `{}` rather than null: the store drops null writes, and the native side
+  // reads an empty object as "no overrides" and sends an explicit reset.
+  return this.updateBluetoothSettings({mic_tuning: tuning ?? {}})
 }
 
-NativeBluetoothSdkModule.setButtonMaxRecordingTime = function (minutes: number) {
-  return this.updateBluetoothSettings({button_max_recording_time: minutes})
+const nativeMicModule = NativeBluetoothSdkModule as unknown as Record<string, unknown>
+NativeBluetoothSdkModule.requestMicTuningState = bindNativeMethod<() => Promise<void>>(
+  nativeMicModule,
+  "requestMicTuningState",
+)
+NativeBluetoothSdkModule.setMicRmsTelemetry = bindNativeMethod<(enabled: boolean) => Promise<void>>(
+  nativeMicModule,
+  "setMicRmsTelemetry",
+)
+
+const nativeSetCameraFov = bindNativeMethod<(fov: CameraFovSetting) => MaybePromise<CameraFovResult>>(
+  NativeBluetoothSdkModule as unknown as Record<string, unknown>,
+  "setCameraFov",
+)
+NativeBluetoothSdkModule.setCameraFov = function (request: CameraFovRequest) {
+  const setting = normalizeCameraFov(request)
+  return Promise.resolve(nativeSetCameraFov(setting))
 }
 
-NativeBluetoothSdkModule.setCameraFov = function (fov: CameraFov) {
-  const setting = normalizeCameraFov(fov)
-  return this.updateBluetoothSettings({
-    camera_fov: {fov: setting.fov, roi_position: setting.roiPosition},
-  })
+const nativeSetLegacyCameraFov = bindNativeMethod<(fov: CameraFovSetting) => MaybePromise<CameraFovResult>>(
+  NativeBluetoothSdkModule as unknown as Record<string, unknown>,
+  "setLegacyCameraFov",
+)
+NativeBluetoothSdkModule.setLegacyCameraFov = function (request: CameraFovRequest) {
+  return Promise.resolve(nativeSetLegacyCameraFov(normalizeCameraFov(request)))
+}
+
+const nativeRestoreLegacyCameraFov = bindNativeMethod<() => MaybePromise<void>>(
+  NativeBluetoothSdkModule as unknown as Record<string, unknown>,
+  "restoreLegacyCameraFov",
+)
+NativeBluetoothSdkModule.restoreLegacyCameraFov = function () {
+  return Promise.resolve(nativeRestoreLegacyCameraFov())
+}
+
+const nativeSetCameraFovOverride = bindNativeMethod<
+  (request: CameraFovSetting & {leaseId: string; ttlMs: number}) => MaybePromise<CameraFovResult>
+>(NativeBluetoothSdkModule as unknown as Record<string, unknown>, "setCameraFovOverride")
+NativeBluetoothSdkModule.setCameraFovOverride = function (request: CameraFovOverrideRequest) {
+  const setting = normalizeCameraFov(request)
+  const requestedTtl =
+    typeof request.ttlMs === "number" && Number.isFinite(request.ttlMs) && request.ttlMs > 0
+      ? Math.round(request.ttlMs)
+      : 300_000
+  return Promise.resolve(
+    nativeSetCameraFovOverride({
+      ...setting,
+      leaseId: request.leaseId,
+      ttlMs: Math.min(requestedTtl, 600_000),
+    }),
+  )
 }
 
 NativeBluetoothSdkModule.setMicState = function (
@@ -480,78 +736,198 @@ NativeBluetoothSdkModule.connect = function (device: Device, options?: ConnectOp
   return this.connectWithOptions(device, {...DEFAULT_CONNECT_OPTIONS, ...options})
 }
 
+const nativeStopScan = NativeBluetoothSdkModule.stopScan.bind(NativeBluetoothSdkModule)
+const activeScanCancellations = new Set<() => Promise<void>>()
+NativeBluetoothSdkModule.stopScan = async function () {
+  if (activeScanCancellations.size === 0) return nativeStopScan()
+  await Promise.all([...activeScanCancellations].map((cancel) => cancel()))
+}
+
 NativeBluetoothSdkModule.scan = async function (modelOrOptions: DeviceModel | ScanOptions, options?: ScanModelOptions) {
+  if (activeScanCancellations.size > 0) await this.stopScan()
   const scanOptions = normalizeScanArgs(modelOrOptions, options)
   const timeoutMs = normalizeTimeoutMs(scanOptions.timeoutMs ?? scanOptions.timeout, DEFAULT_SCAN_TIMEOUT_MS)
-  let latestResults: Device[] = []
-
-  return new Promise<Device[]>((resolve, reject) => {
-    let timeout: ReturnType<typeof setTimeout> | null = null
-    let removeBluetoothListener = () => {}
-    let settled = false
-    let scanStarted = false
-
-    const emitResults = (devices: Device[]) => {
-      latestResults = devices
-      scanOptions.onResults?.([...devices])
-    }
-
-    const cleanup = () => {
-      if (timeout) {
-        clearTimeout(timeout)
-      }
-      removeBluetoothListener()
-      if (scanStarted) {
-        void Promise.resolve(this.stopScan()).catch(() => undefined)
-      }
-    }
-
-    const settle = (error?: Error) => {
-      if (settled) {
-        return
-      }
-      settled = true
-      cleanup()
-      if (error) {
-        reject(error)
-      } else {
-        resolve([...latestResults])
-      }
-    }
-
-    const handleBluetoothStatus = (status: Partial<BluetoothStatus>) => {
-      if (!Array.isArray(status.searchResults)) {
-        return
-      }
-      emitResults(searchResultsForModel(status, scanOptions.model))
-    }
-
-    removeBluetoothListener = this.onBluetoothStatus(handleBluetoothStatus)
-    emitResults([])
-
-    timeout = setTimeout(() => settle(), timeoutMs)
-
-    Promise.resolve(this.startScan(scanOptions.model))
-      .then(() => {
-        scanStarted = true
-        return this.getBluetoothStatus()
-      })
-      .then(handleBluetoothStatus)
-      .catch((error) => settle(error instanceof Error ? error : new Error(String(error))))
-  })
+  const session = createScanSession(
+    {
+      start: (model) => this.startScan(model),
+      stop: nativeStopScan,
+      subscribe: (onResults) =>
+        this.onBluetoothStatus((status) => {
+          if (Array.isArray(status.searchResults)) onResults(searchResultsForModel(status, scanOptions.model))
+        }),
+      getResults: async () => searchResultsForModel(await this.getBluetoothStatus(), scanOptions.model),
+      // Older native binaries simply omit diagnostics until the host is rebuilt.
+      getDiagnostic:
+        typeof this.getScanDiagnostic === "function" ? () => this.getScanDiagnostic!(scanOptions.model) : undefined,
+    },
+    {...scanOptions, timeoutMs},
+  )
+  activeScanCancellations.add(session.cancel)
+  try {
+    return await session.result
+  } finally {
+    activeScanCancellations.delete(session.cancel)
+  }
 }
 
-const nativeRequestPhoto = NativeBluetoothSdkModule.requestPhoto.bind(NativeBluetoothSdkModule)
-NativeBluetoothSdkModule.requestPhoto = function (params: PhotoRequestParams) {
-  return nativeRequestPhoto(photoRequestParamsForNative(params) as unknown as PhotoRequestParams)
+const nativeRequestPhoto = NativeBluetoothSdkModule.uploadPhoto.bind(NativeBluetoothSdkModule)
+NativeBluetoothSdkModule.uploadPhoto = function (params: PhotoUploadParams) {
+  return nativeRequestPhoto(photoUploadParamsForNative(params) as unknown as PhotoUploadParams)
 }
 
-const nativeStartStream = NativeBluetoothSdkModule.startStream.bind(NativeBluetoothSdkModule)
-NativeBluetoothSdkModule.startExternallyManagedStream = function (params: StreamStartRequest) {
-  return nativeStartStream({...params, keepAliveMode: "external"} as StreamStartRequest)
+const nativeModule = NativeBluetoothSdkModule as unknown as Record<string, unknown>
+const nativeCapturePhoto = bindNativeMethod<(params: Record<string, unknown>) => Promise<string>>(nativeModule, "capturePhoto")
+const nativePhotoCaptureStage = bindNativeMethod<(requestId: string, stage: string) => Promise<unknown>>(
+  nativeModule,
+  "photoCaptureStage",
+)
+const nativeReleasePhotoCapture = bindNativeMethod<(requestId: string) => Promise<void>>(nativeModule, "releasePhotoCapture")
+const nativeMakePhotoThumbnail = bindNativeMethod<(fileUri: string) => Promise<Record<string, unknown> | null>>(
+  nativeModule,
+  "makePhotoThumbnail",
+)
+
+/** A thumbnail as the native SDKs give it, or undefined when there is none. */
+export function photoThumbnailOf(value: unknown): PhotoThumbnail | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const t = value as Record<string, unknown>
+  if (typeof t.fileUri !== "string" || !t.fileUri || typeof t.width !== "number" || typeof t.height !== "number") {
+    return undefined
+  }
+  return {
+    fileUri: t.fileUri,
+    width: t.width,
+    height: t.height,
+    mimeType: typeof t.mimeType === "string" ? t.mimeType : "image/jpeg",
+    size: typeof t.size === "number" ? t.size : -1,
+  }
 }
-NativeBluetoothSdkModule.checkForOtaUpdate = NativeBluetoothSdkModule.sendOtaQueryStatus.bind(NativeBluetoothSdkModule)
-NativeBluetoothSdkModule.startOtaUpdate = NativeBluetoothSdkModule.sendOtaStart.bind(NativeBluetoothSdkModule)
+
+NativeBluetoothSdkModule.makePhotoThumbnail = async function (fileUri: string): Promise<PhotoThumbnail | null> {
+  return photoThumbnailOf(await nativeMakePhotoThumbnail(fileUri)) ?? null
+}
+
+/** A photo's thumbnail; a photo still counts without one. */
+async function thumbnailFor(fileUri: string): Promise<PhotoThumbnail | undefined> {
+  try {
+    return (await NativeBluetoothSdkModule.makePhotoThumbnail(fileUri)) ?? undefined
+  } catch (err) {
+    console.warn(`[BluetoothSdk] No thumbnail for ${fileUri}:`, err)
+    return undefined
+  }
+}
+
+/** Each stage is a promise the caller may never await: none of them is an unhandled rejection. */
+function quiet<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => undefined)
+  return promise
+}
+
+NativeBluetoothSdkModule.takePhoto = async function (params: PhotoCaptureParams): Promise<PhotoTaken> {
+  const capture = NativeBluetoothSdkModule.capturePhoto({...params, preview: false})
+  try {
+    return await capture.photo()
+  } finally {
+    void capture.release().catch(() => undefined)
+  }
+}
+
+/** Glasses from this `deferredPhotosVersion` on keep the full photo; the native SDKs decide the same way. */
+const DEFERRED_PHOTOS_VERSION = 2
+
+NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): PhotoCapture {
+  const requestId =
+    params.requestId?.trim() || `photo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const started = quiet(
+    nativeCapturePhoto({
+      ...photoCaptureParamsForNative(params),
+      requestId,
+      ...(params.preview ? {preview: true} : {}),
+      ...(params.queue ? {queue: true} : {}),
+    }),
+  )
+  const stage = (name: "captured" | "preview" | "photo") =>
+    quiet(started.then(() => nativePhotoCaptureStage(requestId, name)))
+  const overBluetooth = () =>
+    stage("photo").then((value): PhotoTaken => {
+      const response = value as PhotoSuccessResponseEvent & {thumbnail?: unknown}
+      // The native capture makes the thumbnail when the photo arrives.
+      const thumbnail = photoThumbnailOf(response.thumbnail)
+      return {
+        requestId,
+        fileUri: response.photoUrl ?? "",
+        mimeType: response.contentType || "image/jpeg",
+        size: response.fileSizeBytes ?? -1,
+        ...(thumbnail ? {thumbnail} : {}),
+      }
+    })
+  // Glasses that keep the full photo serve it by ID, over the glasses Wi-Fi link when it is up.
+  const fetchPhoto = async (): Promise<PhotoTaken> => {
+    const status = await NativeBluetoothSdkModule.getGlassesStatus().catch(() => null)
+    if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return overBluetooth()
+    await stage("captured")
+    const overWifi = await fetchGlassesFileOverWifi(requestId)
+    if (!overWifi) return overBluetooth()
+    const thumbnail = await thumbnailFor(overWifi.uri)
+    return {
+      requestId,
+      fileUri: overWifi.uri,
+      mimeType: "image/jpeg",
+      size: overWifi.bytes,
+      ...(thumbnail ? {thumbnail} : {}),
+    }
+  }
+  // Each stage is asked for when first awaited, once.
+  let captured: Promise<void> | undefined
+  let preview: Promise<PhotoPreview> | undefined
+  let photo: Promise<PhotoTaken> | undefined
+  const capture: PhotoCapture = {
+    requestId,
+    get captured() {
+      return (captured ??= quiet(stage("captured").then(() => undefined)))
+    },
+    photo: () => (photo ??= fetchPhoto()),
+    release: () => started.then(() => nativeReleasePhotoCapture(requestId)),
+  }
+  // Without `preview: true` the glasses send none, and the capture has no preview.
+  if (!params.preview) return capture
+  return Object.defineProperty(capture, "preview", {
+    enumerable: true,
+    get: () => (preview ??= stage("preview") as Promise<PhotoPreview>),
+  }) as PhotoCaptureWithPreview
+} as BluetoothSdkInternalModule["capturePhoto"]
+
+const nativeWarmUpCamera = NativeBluetoothSdkModule.warmUpCamera.bind(NativeBluetoothSdkModule)
+NativeBluetoothSdkModule.warmUpCamera = function (params: WarmUpCameraParams) {
+  return nativeWarmUpCamera(warmUpCameraParamsForNative(params) as unknown as WarmUpCameraParams)
+}
+
+const nativeStartStream = bindNativeMethod<(params: StreamStartRequest) => Promise<StreamStatusEvent>>(
+  NativeBluetoothSdkModule as unknown as Record<string, unknown>,
+  "startStream",
+)
+NativeBluetoothSdkModule.startStream = function (params: StreamStartRequest) {
+  return nativeStartStream(streamRequestParamsForNative(params) as unknown as StreamStartRequest)
+}
+
+const nativeWearModule = NativeBluetoothSdkModule as unknown as Record<string, unknown>
+NativeBluetoothSdkModule.queryWearState = bindNativeMethod<() => Promise<void>>(nativeWearModule, "queryWearState")
+NativeBluetoothSdkModule.setWearReporting = bindNativeMethod<(enabled: boolean) => Promise<void>>(
+  nativeWearModule,
+  "setWearReporting",
+)
+NativeBluetoothSdkModule.setWearTuning = bindNativeMethod<
+  (intervalMs: number, count: number, majority: number) => Promise<void>
+>(nativeWearModule, "setWearTuning")
+NativeBluetoothSdkModule.requestWearTuning = bindNativeMethod<() => Promise<void>>(
+  nativeWearModule,
+  "requestWearTuning",
+)
+NativeBluetoothSdkModule.resetWearTuning = bindNativeMethod<() => Promise<void>>(nativeWearModule, "resetWearTuning")
+
+NativeBluetoothSdkModule.sendBesCrashReported = bindNativeMethod<
+  (incidentKey: string, reportId: string) => Promise<void>
+>(NativeBluetoothSdkModule as unknown as Record<string, unknown>, "sendBesCrashReported")
 
 export default NativeBluetoothSdkModule
-export const BluetoothSdk = NativeBluetoothSdkModule as BluetoothSdkPublicModule
+export const BluetoothSdk = NativeBluetoothSdkModule as BluetoothSdkInternalModule

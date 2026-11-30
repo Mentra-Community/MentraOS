@@ -8,19 +8,21 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {
   sortAppsByLastOpenTime,
-  useActiveApps,
   useActiveBackgroundApps,
   useActiveForegroundApp,
+  useForegroundApp,
   type ClientApp,
-} from "@mentra/island"
-import {RefObject, useEffect, useRef, useState} from "react"
+} from "@mentra/engine"
+import {RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react"
 import {scheduleOnRN} from "react-native-worklets"
 import {BlurView} from "expo-blur"
 import {LinearGradient} from "expo-linear-gradient"
 import MaskedView from "@react-native-masked-view/masked-view"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
-import {SETTINGS, useSetting} from "@/stores/settings"
+import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
+import {OPEN_SPRING, SWIPE_DISTANCE_THRESHOLD, SWIPE_PERCENT_THRESHOLD} from "@/stores/appSwitcher"
+import {SETTINGS, useSetting} from "@mentra/engine"
 import {hapticBuzz} from "@/utils/utils"
 import showAlert from "@/contexts/ModalContext"
 
@@ -30,33 +32,53 @@ interface AppSwitcherButtonProps {
   blurTargetRef: RefObject<View | null>
 }
 
-const SWIPE_DISTANCE_THRESHOLD = 300 // Distance needed to trigger open
 const SWIPE_DISTANCE_MULTIPLIER = 1
-const SWIPE_PERCENT_THRESHOLD = 0.2
 // const SWIPE_VELOCITY_THRESHOLD = 800 // Velocity threshold for quick swipes
 
 export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blurTargetRef}: AppSwitcherButtonProps) {
   const {theme} = useAppTheme()
-  const backgroundApps = useActiveBackgroundApps()
+  const activeBackgroundApps = useActiveBackgroundApps()
+  const closingPackageName = useMiniappPresentationStore((s) => s.closingPackageName)
+  const backgroundApps = useMemo(
+    () => activeBackgroundApps.filter((app) => app.packageName !== closingPackageName),
+    [activeBackgroundApps, closingPackageName],
+  )
   const foregroundApp = useActiveForegroundApp()
-  const apps = useActiveApps()
-  const appsCount = apps.length
+  const trayForegroundApp = foregroundApp?.packageName === closingPackageName ? null : foregroundApp
+  const overlayApp = useForegroundApp()
+  const revealedPackageName = useMiniappPresentationStore((s) => s.revealedPackageName)
+  const freezeTray =
+    !!overlayApp && revealedPackageName !== overlayApp.packageName && closingPackageName !== overlayApp.packageName
+  const liveAppsCount = backgroundApps.length + (trayForegroundApp ? 1 : 0)
+  const lastHomeCount = useRef(liveAppsCount)
+  useLayoutEffect(() => {
+    if (!freezeTray) lastHomeCount.current = liveAppsCount
+  }, [freezeTray, liveAppsCount])
+  // Freeze only through launch; update behind the fully revealed miniapp.
+  const appsCount = freezeTray ? lastHomeCount.current : liveAppsCount
   const hasBuzzedRef = useRef(false)
-  const [appsList, setAppsList] = useState<ClientApp[]>([])
+  const [sortedAppsList, setAppsList] = useState<ClientApp[]>([])
+  const appsList = sortedAppsList.filter(
+    (app) =>
+      app.packageName !== closingPackageName &&
+      (backgroundApps.some((active) => active.packageName === app.packageName) ||
+        trayForegroundApp?.packageName === app.packageName),
+  )
   const insets = useSaferAreaInsets()
   const translateY = useSharedValue(0)
   const [androidBlur] = useSetting(SETTINGS.android_blur.key)
 
   useEffect(() => {
+    if (freezeTray) return
     let cancelled = false
-    const list = foregroundApp ? [...backgroundApps, foregroundApp] : [...backgroundApps]
+    const list = trayForegroundApp ? [...backgroundApps, trayForegroundApp] : [...backgroundApps]
     sortAppsByLastOpenTime(list).then((sorted) => {
       if (!cancelled) setAppsList(sorted)
     })
     return () => {
       cancelled = true
     }
-  }, [backgroundApps, foregroundApp])
+  }, [backgroundApps, trayForegroundApp, freezeTray])
 
   const panGesture = Gesture.Pan()
     .activeOffsetY([-10, 10])
@@ -94,12 +116,7 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
       const shouldOpen = swipeProgress.value > SWIPE_PERCENT_THRESHOLD || swipeDistance > SWIPE_DISTANCE_THRESHOLD
 
       if (shouldOpen) {
-        swipeProgress.value = withSpring(1, {
-          damping: 20,
-          stiffness: 2000,
-          overshootClamping: true,
-          // velocity: velocity,
-        })
+        swipeProgress.value = withSpring(1, OPEN_SPRING)
       } else {
         swipeProgress.value = withSpring(0, {
           damping: 20,
@@ -113,9 +130,12 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
       translateY.value = 0
     })
 
-  const tapGesture = Gesture.Tap().onEnd(() => {
+  const openSwitcher = () => {
+    "worklet"
     swipeProgress.value = withSpring(1, {damping: 20, stiffness: 1000, overshootClamping: true})
-  })
+  }
+
+  const tapGesture = Gesture.Tap().onEnd(openSwitcher)
 
   // let composedGesture
   // if (Platform.OS === "android") {
@@ -162,7 +182,7 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
         maskElement={
           <LinearGradient
             colors={["black", "transparent"]}
-            locations={linGradientOnly ? [0.2, 20] : [0.4, 1]}
+            locations={[0.4, 1]}
             start={{x: 0, y: 1}}
             end={{x: 0, y: 0}}
             style={{
@@ -205,17 +225,26 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
     })
   }
 
-  let paddingTop: number = Platform.OS === "android" ? theme.spacing.s14 : theme.spacing.s16
-  if (Platform.OS === "android" && !androidBlur) {
-    paddingTop = theme.spacing.s10
-  }
+  let paddingTop: number = Platform.OS === "android" ? 0 : theme.spacing.s16
+
+  // Make the home action buttons (the running-apps pill + the grid button) read
+  // as ~20pp less transparent than the default glass — Android only. iOS keeps
+  // its native liquid glass untouched. Alpha F2 ≈ 95% opaque (default is C9 ≈ 79%).
+  const buttonTint = Platform.OS === "android" ? theme.colors.primary_foreground + "F2" : undefined
 
   const renderGridButton = () => {
     return (
-      <GlassView className={`h-16 rounded-2xl`} style={{marginBottom: bottomPadding}}>
-        <TouchableOpacity onPress={onGridButtonPress} className="items-center justify-center w-16 h-16">
+      <GlassView className={`h-16 rounded-2xl`} tintColor={buttonTint} style={{marginBottom: bottomPadding}}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={translate("home:openAllApps")}
+          testID="home.allApps.open"
+          onAccessibilityTap={onGridButtonPress}
+          onPress={onGridButtonPress}
+          style={({pressed}) => ({opacity: pressed ? 0.2 : 1})}
+          className="items-center justify-center w-16 h-16">
           <Icon name="grid" color={theme.colors.foreground} size={26} />
-        </TouchableOpacity>
+        </Pressable>
       </GlassView>
     )
   }
@@ -226,9 +255,16 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
         className="w-screen flex-row justify-between items-center gap-4 bottom-0 -ml-6 px-6 absolute"
         style={{paddingTop: paddingTop}}>
         {renderBackground()}
-        <TouchableOpacity onPress={handleNoAppsPress} className="flex-1">
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={translate("appSwitcher:open")}
+          testID="home.runningApps.open"
+          onPress={handleNoAppsPress}
+          className="flex-1">
           <View className="flex-1" style={{paddingBottom: bottomPadding}}>
-            <GlassView className={`flex-1 py-1.5 pl-3 h-16 rounded-2xl flex-row justify-between items-center`}>
+            <GlassView
+              tintColor={buttonTint}
+              className={`flex-1 py-1.5 pl-3 h-16 rounded-2xl flex-row justify-between items-center`}>
               <View className="flex-row items-center justify-center flex-1">
                 <Text className="text-muted-foreground text-md" tx="home:appletPlaceholder2" />
               </View>
@@ -247,8 +283,21 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
         style={{paddingTop: paddingTop}}>
         {renderBackground()}
         <GestureDetector gesture={composedGesture}>
-          <View className="flex-1" style={{paddingBottom: bottomPadding}}>
-            <GlassView className={`flex-1 py-1.5 pl-3 min-h-16 rounded-2xl flex-row justify-between items-center`}>
+          <View
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={translate("appSwitcher:open")}
+            testID="home.runningApps.open"
+            onAccessibilityTap={openSwitcher}
+            accessibilityActions={[{name: "activate"}]}
+            onAccessibilityAction={({nativeEvent}) => {
+              if (nativeEvent.actionName === "activate") openSwitcher()
+            }}
+            className="flex-1"
+            style={{paddingBottom: bottomPadding}}>
+            <GlassView
+              tintColor={buttonTint}
+              className={`flex-1 py-1.5 pl-3 min-h-16 rounded-2xl flex-row justify-between items-center`}>
               <View className="flex-row items-center justify-center flex-1">
                 <Text className="text-muted-foreground text-md" tx="home:appletPlaceholder2" />
               </View>
@@ -267,9 +316,26 @@ export default function AppSwitcherButton({swipeProgress, onGridButtonPress, blu
       style={{paddingTop: paddingTop}}>
       {renderBackground()}
       <GestureDetector gesture={composedGesture}>
-        <View className="flex-1" style={{paddingBottom: bottomPadding}}>
-          <GlassView className={`flex-1 pl-5 pr-1.5 rounded-2xl flex-row justify-between items-center min-h-16`}>
-            <Pressable style={({pressed}) => [{opacity: pressed ? 0.7 : 1}]} className="flex-1 flex-row">
+        <View
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={translate("appSwitcher:open")}
+          testID="home.runningApps.open"
+          onAccessibilityTap={openSwitcher}
+          accessibilityValue={{text: translate("home:appsCount", {count: appsCount})}}
+          accessibilityActions={[{name: "activate"}]}
+          onAccessibilityAction={({nativeEvent}) => {
+            if (nativeEvent.actionName === "activate") openSwitcher()
+          }}
+          className="flex-1"
+          style={{paddingBottom: bottomPadding}}>
+          <GlassView
+            tintColor={buttonTint}
+            className={`flex-1 pl-5 pr-1.5 rounded-2xl flex-row justify-between items-center min-h-16`}>
+            <Pressable
+              accessible={false}
+              style={({pressed}) => [{opacity: pressed ? 0.7 : 1}]}
+              className="flex-1 flex-row">
               <View className="flex-row flex-1">
                 <View className="flex-col gap-1 flex-1 justify-center">
                   <Text

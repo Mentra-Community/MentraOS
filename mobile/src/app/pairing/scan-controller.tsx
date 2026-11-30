@@ -1,4 +1,5 @@
-import BluetoothSdk, {type Device, type DeviceModel} from "@mentra/bluetooth-sdk-internal"
+import {type Device, type DeviceModel} from "@mentra/bluetooth-sdk-internal"
+import {engine} from "@mentra/engine"
 import {useLocalSearchParams} from "expo-router"
 import {useEffect, useState} from "react"
 import {ActivityIndicator, Image, Platform, ScrollView, TouchableOpacity, View} from "react-native"
@@ -10,11 +11,11 @@ import Divider from "@/components/ui/Divider"
 import {Group} from "@/components/ui/Group"
 import {focusEffectPreventBack} from "@/contexts/NavigationHistoryContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {translate} from "@/i18n"
 import showAlert from "@/utils/AlertUtils"
 import {PermissionFeatures, requestFeaturePermissions} from "@/utils/PermissionsUtils"
 import {getGlassesOpenImage} from "@/utils/getGlassesImage"
-import {useCoreStore} from "@/stores/core"
 import GlassView from "@/components/ui/GlassView"
 import {useNavigationStore} from "@/stores/navigation"
 
@@ -23,7 +24,7 @@ export default function SelectGlassesBluetoothScreen() {
   const {theme} = useAppTheme()
   const {goBack, replace} = useNavigationStore.getState()
   const [showTroubleshootingModal, setShowTroubleshootingModal] = useState(false)
-  const searchResults = useCoreStore((state) => state.searchResults)
+  const searchResults = useEngineSnapshot(engine.pairing.searchResults, (onChange) => engine.pairing.onFound(onChange))
   const [rememberedSearchResults, setRememberedSearchResults] = useState<Device[]>(searchResults)
 
   // useFocusEffect(
@@ -37,9 +38,11 @@ export default function SelectGlassesBluetoothScreen() {
     if (event && event.actionType !== "GO_BACK" && event.actionType !== "POP") {
       return
     }
-    BluetoothSdk.disconnectController()
-    BluetoothSdk.forgetController()
-    goBack()
+    engine.glasses.controller.disconnect()
+    engine.glasses.controller.forget()
+    // An event means iOS is already removing this screen; expo-router would run
+    // a goBack() here after that removal and pop the screen underneath too.
+    if (!event) goBack()
   }, true)
 
   useEffect(() => {
@@ -53,7 +56,7 @@ export default function SelectGlassesBluetoothScreen() {
   useEffect(() => {
     const initializeAndSearchForDevices = async () => {
       try {
-        await BluetoothSdk.startScan(deviceModel)
+        await engine.pairing.scan(deviceModel)
       } catch (error) {
         console.error("Failed to start controller scan:", error)
       }
@@ -76,27 +79,15 @@ export default function SelectGlassesBluetoothScreen() {
       }
     }
 
-    const hasMicPermission = await requestFeaturePermissions(PermissionFeatures.MICROPHONE)
-
-    if (!hasMicPermission) {
-      showAlert(
-        "Microphone Permission Required",
-        "Microphone permission is required to connect to smart glasses. Voice control and audio features are essential for the AR experience.",
-        [{text: "OK"}],
-      )
-      return
-    }
-
     await startPairing(device)
   }
 
   const startPairing = async (device: Device) => {
-    setTimeout(() => {
-      BluetoothSdk.connect(device).catch((error) => {
-        console.error("Failed to connect to controller:", error)
-      })
-    }, 2000)
-    replace("/pairing/loading", {deviceModel: device.model, deviceName: device.name})
+    replace("/pairing/loading", {
+      device: JSON.stringify(device),
+      deviceModel: device.model,
+      deviceName: device.name,
+    })
   }
 
   const filterDeviceName = (deviceName: string) => {
@@ -144,10 +135,10 @@ export default function SelectGlassesBluetoothScreen() {
                 {visibleResults.map((res: Device) => {
                   let deviceName = filterDeviceName(res.name)
                   return (
-                    <View key={res.id} className="flex-row items-center justify-between px-4 py-3 bg-primary-foreground">
-                      <TouchableOpacity
-                        className="flex-1"
-                        onPress={() => triggerGlassesPairingGuide(res)}>
+                    <View
+                      key={res.id}
+                      className="flex-row items-center justify-between px-4 py-3 bg-primary-foreground">
+                      <TouchableOpacity className="flex-1" onPress={() => triggerGlassesPairingGuide(res)}>
                         <View className="flex-1 px-2.5 flex-col">
                           <Text text={deviceModel} className="flex-wrap text-sm font-semibold" numberOfLines={2} />
                           <Text text={deviceName} className="text-xs text-muted-foreground" numberOfLines={1} />

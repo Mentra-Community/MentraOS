@@ -7,8 +7,8 @@
 
 import Combine
 import CoreBluetooth
+import CoreGraphics
 import Foundation
-import UIKit
 
 extension Data {
     func chunked(into size: Int) -> [Data] {
@@ -232,7 +232,8 @@ actor ReconnectionManager {
     }
 
     func start(onAttempt: @escaping @Sendable () async -> Bool) {
-        stop()
+        // Multiple command failures must not restart the delay between attempts.
+        guard !isRunning else { return }
         attempts = 0
 
         task = Task {
@@ -258,6 +259,9 @@ actor ReconnectionManager {
                     break
                 }
             }
+            if !Task.isCancelled {
+                task = nil
+            }
         }
     }
 
@@ -276,10 +280,7 @@ class G1: NSObject, SGCManager {
 
     func sendButtonMaxRecordingTime(_: Int) {}
 
-    func requestPhoto(
-        _: String, appId _: String, size _: String?, webhookUrl _: String?, authToken _: String?,
-        compress _: String?, flash _: Bool, save _: Bool, sound _: Bool, exposureTimeNs _: Double?, iso _: Int?
-    ) {}
+    func uploadPhoto(_: PhotoRequest) {}
 
     func startStream(_: [String: Any]) {}
 
@@ -287,7 +288,7 @@ class G1: NSObject, SGCManager {
 
     func sendStreamKeepAlive(_: [String: Any]) {}
 
-    func startVideoRecording(requestId _: String, save _: Bool, flash _: Bool, sound _: Bool) {}
+    func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
 
     func stopVideoRecording(requestId _: String) {}
 
@@ -297,15 +298,13 @@ class G1: NSObject, SGCManager {
 
     func sendButtonMaxRecordingTime() {}
 
-    func sendButtonCameraLedSetting() {}
-
     func sendCameraFovSetting() {}
 
     func showDashboard() {}
 
     func setSilentMode(_: Bool) {}
 
-    func requestWifiScan() {}
+    func requestWifiScan(scanId _: String?) {}
 
     func sendWifiCredentials(_: String, _: String) {}
 
@@ -317,7 +316,7 @@ class G1: NSObject, SGCManager {
 
     func queryGalleryStatus() {}
 
-    func sendOtaStart() {}
+    func sendOtaStart(otaVersionUrl _: String?) {}
     func sendOtaQueryStatus() {}
 
     func ping() {}
@@ -455,13 +454,12 @@ class G1: NSObject, SGCManager {
     }
 
     private var centralManager: CBCentralManager?
+    private var scanRequested = false
 
     private var leftPeripheral: CBPeripheral?
     private var rightPeripheral: CBPeripheral?
     private var connectedDevices: [String: (CBPeripheral?, CBPeripheral?)] = [:]
     var lastConnectionTimestamp: Date = .distantPast
-    private var leftInitialized: Bool = false
-    private var rightInitialized: Bool = false
 
     private var leftGlassUUID: UUID? {
         get {
@@ -473,8 +471,10 @@ class G1: NSObject, SGCManager {
         set {
             if let newValue = newValue {
                 UserDefaults.standard.set(newValue.uuidString, forKey: "leftGlassUUID")
+                UserDefaults.standard.set(DEVICE_SEARCH_ID, forKey: "leftGlassSearchID")
             } else {
                 UserDefaults.standard.removeObject(forKey: "leftGlassUUID")
+                UserDefaults.standard.removeObject(forKey: "leftGlassSearchID")
             }
         }
     }
@@ -489,8 +489,10 @@ class G1: NSObject, SGCManager {
         set {
             if let newValue = newValue {
                 UserDefaults.standard.set(newValue.uuidString, forKey: "rightGlassUUID")
+                UserDefaults.standard.set(DEVICE_SEARCH_ID, forKey: "rightGlassSearchID")
             } else {
                 UserDefaults.standard.removeObject(forKey: "rightGlassUUID")
+                UserDefaults.standard.removeObject(forKey: "rightGlassSearchID")
             }
         }
     }
@@ -502,6 +504,8 @@ class G1: NSObject, SGCManager {
     }
 
     func forget() {
+        isDisconnecting = true
+        stopScan()
         Task {
             await heartbeatManager.stop()
             await reconnectionManager.stop()
@@ -705,11 +709,13 @@ class G1: NSObject, SGCManager {
 
     func connectById(_ id: String) {
         DEVICE_SEARCH_ID = "_" + id + "_"
+        scanRequested = true
         startScan()
     }
 
     func findCompatibleDevices() {
         DEVICE_SEARCH_ID = "NOT_SET"
+        scanRequested = true
         startScan()
     }
 
@@ -737,14 +743,13 @@ class G1: NSObject, SGCManager {
         )
         stopScan()
 
-        // get battery status:
-        getBatteryStatus()
+        // Battery requests start after both arms acknowledge initialization.
         return true
     }
 
     @objc func RN_sendText(_ text: String) {
         Task {
-            let displayText = "\(text)"
+            let displayText = G1Text.sanitizeForDisplay(text)
             guard let textData = displayText.data(using: .utf8) else { return }
 
             var command: [UInt8] = [
@@ -786,7 +791,56 @@ class G1: NSObject, SGCManager {
         //    }
     }
 
-    func sendTextWall(_ text: String) {
+    func sendText(_ text: String) async {
+        await sendTextWall(text)
+    }
+
+    // G1-specific display throttle (300ms, last-wins). G1 firmware can't absorb rapid text-wall
+    // updates; coalesce to the latest within a 300ms window. This used to live in the cloud
+    // DisplayManager (which fronted G1 before captions moved on-device); it belongs in the G1 SGC
+    // because it's a G1 hardware quirk — G2 deliberately does NOT throttle (it must show every
+    // caption). The trailing flush always sends the most recent text, so the final caption is never
+    // dropped — only intermediate frames within a window are coalesced.
+    private var g1TextThrottlePending: String?
+    private var g1TextThrottleLastSent: Date = .distantPast
+    private var g1TextThrottleScheduled = false
+    private let g1TextThrottleWindow: TimeInterval = 0.3
+
+    /// Drop any pending throttled text-wall flush so it can't later overwrite a newer, non-text
+    /// display write (a clear, double-text-wall, or bitmap). The scheduled flush no-ops when
+    /// `g1TextThrottlePending` is nil. Called from every G1 display path that bypasses the throttle.
+    private func cancelPendingThrottledText() {
+        g1TextThrottlePending = nil
+    }
+
+    func sendTextWall(_ text: String) async {
+        let now = Date()
+        let sinceLast = now.timeIntervalSince(g1TextThrottleLastSent)
+        if sinceLast >= g1TextThrottleWindow {
+            // Past the window — send now.
+            g1TextThrottleLastSent = now
+            g1TextThrottlePending = nil
+            await flushTextWall(text)
+        } else {
+            // Inside the window — keep only the latest and schedule one trailing flush.
+            g1TextThrottlePending = text
+            if !g1TextThrottleScheduled {
+                g1TextThrottleScheduled = true
+                let wait = g1TextThrottleWindow - sinceLast
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    guard let self = self else { return }
+                    self.g1TextThrottleScheduled = false
+                    guard let pending = self.g1TextThrottlePending else { return }
+                    self.g1TextThrottlePending = nil
+                    self.g1TextThrottleLastSent = Date()
+                    await self.flushTextWall(pending)
+                }
+            }
+        }
+    }
+
+    private func flushTextWall(_ text: String) async {
         let chunks = textHelper.createTextWallChunks(text)
         queueChunks(chunks, sleepAfterMs: 10)
     }
@@ -799,7 +853,8 @@ class G1: NSObject, SGCManager {
         }
     }
 
-    func sendDoubleTextWall(_ top: String, _ bottom: String) {
+    func sendDoubleTextWall(_ top: String, _ bottom: String) async {
+        cancelPendingThrottledText() // a newer layout supersedes any pending caption text
         let chunks = textHelper.createDoubleTextWallChunks(textTop: top, textBottom: bottom)
         queueChunks(chunks, sleepAfterMs: 10)
 
@@ -936,11 +991,15 @@ class G1: NSObject, SGCManager {
         connected = leftReady && rightReady
         if fullyBooted {
             stopReconnectionTimer()
+            if !prevLeftReady || !prevRightReady {
+                getBatteryStatus()
+            }
         }
     }
 
     func stopScan() {
-        centralManager!.stopScan()
+        scanRequested = false
+        centralManager?.stopScan()
         Bridge.log("G1: Stopped scanning for devices")
     }
 
@@ -962,6 +1021,7 @@ class G1: NSObject, SGCManager {
 
     func disconnect() {
         isDisconnecting = true
+        stopScan()
         leftGlassUUID = nil
         rightGlassUUID = nil
         stopReconnectionTimer()
@@ -993,10 +1053,13 @@ class G1: NSObject, SGCManager {
             let data = Data(chunks[0])
             // CoreCommsService.log("SEND (\(side)) \(data.hexEncodedString())")
 
-            if isDisconnecting {
-                // forget whatever we were doing since we're disconnecting:
-                break
-            }
+            // A queued command can outlive the link that enqueued it. Missing
+            // transport during discovery/pairing is not an ACK timeout and must
+            // not start a reconnect loop before CoreBluetooth finishes connecting.
+            let peripheral = side == "L" ? leftPeripheral : rightPeripheral
+            guard !isDisconnecting, peripheral?.state == .connected,
+                  getWriteCharacteristic(for: peripheral) != nil
+            else { return }
 
             for i in 0 ..< chunks.count - 1 {
                 let chunk = chunks[i]
@@ -1457,18 +1520,9 @@ extension G1 {
     /// don't call semaphore signals here as it's handled elswhere:
     private func handleInitResponse(from peripheral: CBPeripheral, success: Bool) {
         if peripheral == leftPeripheral {
-            leftInitialized = success
-            // CoreCommsService.log("G1: Left arm initialized: \(success)")
-            setReadiness(left: true, right: nil)
+            setReadiness(left: success, right: nil)
         } else if peripheral == rightPeripheral {
-            rightInitialized = success
-            // CoreCommsService.log("G1: Right arm initialized: \(success)")
-            setReadiness(left: nil, right: true)
-        }
-
-        // Only proceed if both glasses are initialized
-        if leftInitialized, rightInitialized {
-            setReadiness(left: true, right: true)
+            setReadiness(left: nil, right: success)
         }
     }
 
@@ -1632,7 +1686,7 @@ extension G1 {
         Task {
             let success = await setBrightnessRaw(brightnessLevel, autoMode: autoMode)
             if !success {
-                NSLog("Failed to set brightness to level \(level)% (mapped to \(mappedLevel))")
+                Bridge.log("Failed to set brightness to level \(level)% (mapped to \(mappedLevel))")
             }
         }
     }
@@ -1688,6 +1742,7 @@ extension G1 {
     }
 
     func getBatteryStatus() {
+        guard !isDisconnecting, leftReady, rightReady else { return }
         Bridge.log("G1: getBatteryStatus()")
         let command: [UInt8] = [Commands.BLE_REQ_BATTERY.rawValue, 0x01]
         queueChunks([command])
@@ -1777,7 +1832,7 @@ extension G1 {
     /// Mirrors G2.convertToG2Bmp() for local miniapp bitmap display support.
     /// G1 uses 1-bit monochrome BMP at 640x400 (576x135 active area).
     func convertToG1Bmp(_ imageData: Data, width: Int = 576, height: Int = 135) -> Data? {
-        guard let image = UIImage(data: imageData), let cgImage = image.cgImage else {
+        guard let image = SdkImage(data: imageData), let cgImage = image.cgImage else {
             Bridge.log("G1: convertToG1Bmp - could not decode image")
             return nil
         }
@@ -1872,6 +1927,7 @@ extension G1 {
     // MARK: - Enhanced BMP Display Methods
 
     func displayBitmap(base64ImageData: String, x _: Int32? = nil, y _: Int32? = nil, width _: Int32? = nil, height _: Int32? = nil) async -> Bool {
+        cancelPendingThrottledText() // a bitmap supersedes any pending caption text
         guard let bmpData = Data(base64Encoded: base64ImageData) else {
             Bridge.log("G1: Failed to decode base64 image data")
             return false
@@ -1886,7 +1942,10 @@ extension G1 {
 
     func clearDisplay() {
         Bridge.log("G1: clearDisplay() - Using space")
-        sendTextWall(" ")
+        // Bypass the throttle (a clear must always land) and drop any pending caption so it can't
+        // overwrite the clear after the fact.
+        cancelPendingThrottledText()
+        Task { await flushTextWall(" ") }
     }
 
     /// Create a simple test BMP pattern in hex format
@@ -2315,6 +2374,7 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     private func startReconnectionTimer() {
         Task {
+            guard !isDisconnecting else { return }
             await reconnectionManager.start { [weak self] in
                 guard let self else { return false }
 
@@ -2328,6 +2388,8 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
 
                 // Attempt to reconnect
                 await MainActor.run {
+                    guard !self.isDisconnecting else { return }
+                    self.scanRequested = true
                     self.startScan()
                 }
 
@@ -2352,17 +2414,22 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
 
         Bridge.log("G1: 🔵 Attempting to connect by UUID")
-        var foundAny = false
+        var foundSides = 0
 
         if let leftUUID = leftGlassUUID {
             Bridge.log("G1: 🔵 Found stored left glass UUID: \(leftUUID.uuidString)")
             let leftDevices = centralManager!.retrievePeripherals(withIdentifiers: [leftUUID])
 
-            if let leftDevice = leftDevices.first {
+            if let leftDevice = leftDevices.first,
+               G1ConnectionTarget.matchesCachedPeripheral(
+                   name: leftDevice.name, searchID: DEVICE_SEARCH_ID,
+                   cachedSearchID: UserDefaults.standard.string(forKey: "leftGlassSearchID")
+               )
+            {
                 Bridge.log(
                     "G1: 🔵 Successfully retrieved left glass: \(leftDevice.name ?? "Unknown")"
                 )
-                foundAny = true
+                foundSides += 1
                 leftPeripheral = leftDevice
                 leftDevice.delegate = self
                 centralManager!.connect(
@@ -2379,11 +2446,16 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
             Bridge.log("G1: 🔵 Found stored right glass UUID: \(rightUUID.uuidString)")
             let rightDevices = centralManager!.retrievePeripherals(withIdentifiers: [rightUUID])
 
-            if let rightDevice = rightDevices.first {
+            if let rightDevice = rightDevices.first,
+               G1ConnectionTarget.matchesCachedPeripheral(
+                   name: rightDevice.name, searchID: DEVICE_SEARCH_ID,
+                   cachedSearchID: UserDefaults.standard.string(forKey: "rightGlassSearchID")
+               )
+            {
                 Bridge.log(
                     "G1: 🔵 Successfully retrieved right glass: \(rightDevice.name ?? "Unknown")"
                 )
-                foundAny = true
+                foundSides += 1
                 rightPeripheral = rightDevice
                 rightDevice.delegate = self
                 centralManager!.connect(
@@ -2396,7 +2468,8 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
         }
 
-        return foundAny
+        // Continue scanning if only one matching cached half was available.
+        return foundSides == 2
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices _: Error?) {
@@ -2453,18 +2526,24 @@ extension G1: CBCentralManagerDelegate, CBPeripheralDelegate {
     /// called whenever bluetooth is initialized / turned on or off:
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            self?.handleBluetoothState(central.state)
+        }
+    }
 
-            if central.state == .poweredOn {
-                Bridge.log("G1: Bluetooth was powered on")
-                self.setReadiness(left: false, right: false)
+    func handleBluetoothState(_ state: CBManagerState) {
+        if state == .poweredOn {
+            Bridge.log("G1: Bluetooth was powered on")
+            setReadiness(left: false, right: false)
 
-                if self.DEVICE_SEARCH_ID != "NOT_SET", !self.DEVICE_SEARCH_ID.isEmpty {
-                    self.startScan()
-                }
-            } else {
-                Bridge.log("G1: Bluetooth was turned off.")
+            // Discovery has no search ID, but still needs to resume after the
+            // central manager's initial .unknown state. Preserve selected-pair
+            // reconnects after a power cycle, unless intentionally disconnected.
+            let hasConnectionTarget = DEVICE_SEARCH_ID != "NOT_SET" && !DEVICE_SEARCH_ID.isEmpty
+            if !isDisconnecting, scanRequested || hasConnectionTarget {
+                startScan()
             }
+        } else {
+            Bridge.log("G1: Bluetooth was turned off.")
         }
     }
 

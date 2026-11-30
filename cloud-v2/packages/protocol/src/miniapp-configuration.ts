@@ -1,0 +1,384 @@
+/**
+ * @fileoverview Managed miniapp settings: what a miniapp declares in its `miniapp.json` `configuration`, the values
+ * each layer gives it, and how they merge (design: design_docs/platform/enterprise/managed-miniapp-settings/spec.md).
+ *
+ * Layers, lowest first: **shipped** (each key's `default`, in the bundle), **deployment** (the manifest's
+ * `miniapps.configuration`, or Core's on Mentra's clouds), **workspace** (an admin's values on the miniapp's Fleet
+ * assignment). A key takes the highest layer its `setBy` allows; a `merge: "append"` list takes every allowed layer's
+ * items, lowest first, each tagged with its layer as `source`. The person's own values are the miniapp's to keep.
+ *
+ * MFM checks the values an admin saves, the engine checks every layer against the installed bundle's declaration,
+ * and both use the functions here.
+ */
+import {z} from "zod"
+
+import {FORM_ID, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
+
+export * from "./miniapp-configuration-types"
+
+export type ConfigurationLayer = "shipped" | "deployment" | "workspace"
+/** The layers above `shipped` a key may name in `setBy`; `person` lets the miniapp offer the person their own. */
+export type ConfigurationSetter = "deployment" | "workspace" | "person"
+
+export const CONFIGURATION_LIMITS = {
+  maxEntries: 32,
+  maxFields: 16,
+  maxListItems: 100,
+  maxStringBytes: 2_048,
+  /** A file as MFM stores it: Core forwards requests of at most 1 MiB, and a file travels as base64 in JSON. */
+  maxFileBytes: 700 * 1024,
+  maxFilesPerAssignment: 20,
+  /** A form template's single fields, tables, a table's columns and a choice's options, each at most. */
+  maxFormFields: 200,
+  maxFormTables: 20,
+  maxFormColumns: 50,
+  maxFormOptions: 200,
+  maxFormInstructionsBytes: 8_192,
+} as const
+
+export const ConfigurationFileSchema: z.ZodType<ConfigurationFile> = z
+  .object({
+    name: z.string().min(1).max(200),
+    type: z.string().max(200),
+    size: z.number().int().min(0).max(CONFIGURATION_LIMITS.maxFileBytes),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict()
+
+/** The blob key a configuration file is kept under in its miniapp's store. */
+export function configurationFileKey(sha256: string): string {
+  return `configuration/${sha256}`
+}
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).byteLength
+}
+
+// -- Form templates -------------------------------------------------------------------------------------------
+
+
+const FormFieldSchema = z
+  .object({
+    id: z.string().regex(FORM_ID),
+    label: z.string().min(1).max(200),
+    type: z.enum(["text", "number", "date", "checkbox", "choice"]),
+    options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
+    required: z.literal(true).optional(),
+    perSession: z.literal(true).optional(),
+  })
+  .strict()
+  .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+
+const unique = (ids: string[]) => new Set(ids).size === ids.length
+
+/** The template format, with its rules: unique ids, `perSession` on table columns only, options on choices only. */
+export const FormTemplateSchema: z.ZodType<FormTemplate> = z
+  .object({
+    fields: z
+      .array(FormFieldSchema)
+      .max(CONFIGURATION_LIMITS.maxFormFields)
+      .refine((fields) => fields.every((field) => !field.perSession), "perSession is for table columns only"),
+    tables: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(FORM_ID),
+            label: z.string().min(1).max(200),
+            columns: z
+              .array(FormFieldSchema)
+              .min(1)
+              .max(CONFIGURATION_LIMITS.maxFormColumns)
+              .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table"),
+          })
+          .strict(),
+      )
+      .max(CONFIGURATION_LIMITS.maxFormTables),
+    file: ConfigurationFileSchema.optional(),
+    instructions: z
+      .string()
+      .refine((text) => utf8Bytes(text) <= CONFIGURATION_LIMITS.maxFormInstructionsBytes, "instructions are too long")
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (template) => unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
+    "field and table ids are unique in the template",
+  ) as z.ZodType<FormTemplate>
+
+const KEY = z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,63}$/)
+const LABEL = z.string().min(1).max(100)
+
+const fieldBase = {
+  key: KEY,
+  label: LABEL.optional(),
+  description: z.string().max(500).optional(),
+}
+
+const ScalarFieldSchema = z.discriminatedUnion("type", [
+  z.object({...fieldBase, type: z.literal("string"), maxLength: z.number().int().min(1).max(2_048).optional()}).strict(),
+  z.object({...fieldBase, type: z.literal("url")}).strict(),
+  z.object({...fieldBase, type: z.literal("number")}).strict(),
+  z.object({...fieldBase, type: z.literal("boolean")}).strict(),
+  z.object({...fieldBase, type: z.literal("choice"), options: z.array(z.string().min(1).max(200)).min(1).max(100)}).strict(),
+  z
+    .object({
+      ...fieldBase,
+      type: z.literal("file"),
+      /** MIME types or extensions (`.xlsx`), as an `<input accept>` takes them. */
+      accept: z.array(z.string().min(1).max(200)).max(20).optional(),
+      maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...fieldBase,
+      type: z.literal("form"),
+      /**
+       * The path on the miniapp's `backendUrl` that processes a source document into a template. Without it, the
+       * setting takes a template only, with no source document.
+       */
+      process: z.string().regex(/^\/[A-Za-z0-9._~\/-]{0,199}$/).optional(),
+      /** The source document's types, as a `file` setting's. */
+      accept: z.array(z.string().min(1).max(200)).max(20).optional(),
+      maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
+    })
+    .strict(),
+])
+
+export type ConfigurationField = z.infer<typeof ScalarFieldSchema>
+
+const entryExtras = {
+  setBy: z.array(z.enum(["deployment", "workspace", "person"])).max(3).optional(),
+  default: z.unknown().optional(),
+}
+
+const ListEntrySchema = z
+  .object({
+    ...fieldBase,
+    ...entryExtras,
+    type: z.literal("list"),
+    merge: z.enum(["replace", "append"]).optional(),
+    fields: z
+      .array(ScalarFieldSchema)
+      .min(1)
+      .max(CONFIGURATION_LIMITS.maxFields)
+      .refine((fields) => fields.every((field) => field.key !== "source"), "`source` is the layer an item came from"),
+    maxItems: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxListItems).optional(),
+  })
+  .strict()
+
+const ScalarEntrySchema = z.union(
+  ScalarFieldSchema.options.map((option) => option.extend(entryExtras)) as unknown as [
+    z.ZodTypeAny,
+    z.ZodTypeAny,
+    ...z.ZodTypeAny[],
+  ],
+)
+
+export type ConfigurationEntry =
+  | (ConfigurationField & {setBy?: ConfigurationSetter[]; default?: unknown})
+  | z.infer<typeof ListEntrySchema>
+
+/** A `miniapp.json` `configuration`: unique keys, each default valid for its entry. */
+export const ConfigurationDeclarationSchema: z.ZodType<ConfigurationEntry[]> = z
+  .array(z.union([ListEntrySchema, ScalarEntrySchema]))
+  .max(CONFIGURATION_LIMITS.maxEntries)
+  .superRefine((entries, ctx) => {
+    const keys = new Set<string>()
+    for (const [index, entry] of (entries as ConfigurationEntry[]).entries()) {
+      if (keys.has(entry.key)) ctx.addIssue({code: "custom", path: [index, "key"], message: "duplicate key"})
+      keys.add(entry.key)
+      if (entry.default !== undefined && checkValue(entry, entry.default, "shipped") === undefined) {
+        ctx.addIssue({code: "custom", path: [index, "default"], message: "default does not match its type"})
+      }
+    }
+  }) as z.ZodType<ConfigurationEntry[]>
+
+export type ConfigurationDeclaration = ConfigurationEntry[]
+
+/** The declaration a `miniapp.json` holds, or null when it has none or it is invalid. */
+export function readConfigurationDeclaration(manifest: unknown): ConfigurationDeclaration | null {
+  const raw = (manifest as {configuration?: unknown} | null)?.configuration
+  if (raw === undefined) return null
+  const parsed = ConfigurationDeclarationSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+/** The layers a key may come from above `shipped`. `backendUrl` comes from a deployment only, whatever it says. */
+export function setByOf(entry: ConfigurationEntry): ConfigurationSetter[] {
+  if (entry.key === "backendUrl") return ["deployment"]
+  return entry.setBy ?? ["deployment"]
+}
+
+function checkScalar(field: ConfigurationField, value: unknown, layer: ConfigurationLayer): unknown {
+  switch (field.type) {
+    case "string":
+      return typeof value === "string" &&
+        utf8Bytes(value) <= CONFIGURATION_LIMITS.maxStringBytes &&
+        (field.maxLength === undefined || value.length <= field.maxLength)
+        ? value
+        : undefined
+    case "url": {
+      if (typeof value !== "string" || utf8Bytes(value) > CONFIGURATION_LIMITS.maxStringBytes) return undefined
+      try {
+        const url = new URL(value)
+        return url.protocol === "https:" && !url.username && !url.password && !url.hash ? value : undefined
+      } catch {
+        return undefined
+      }
+    }
+    case "number":
+      return typeof value === "number" && Number.isFinite(value) ? value : undefined
+    case "boolean":
+      return typeof value === "boolean" ? value : undefined
+    case "choice":
+      return typeof value === "string" && field.options.includes(value) ? value : undefined
+    case "file": {
+      // A shipped file is a path inside the bundle; the engine does not deliver those yet.
+      if (layer === "shipped") return undefined
+      const parsed = ConfigurationFileSchema.safeParse(value)
+      if (!parsed.success) return undefined
+      if (field.maxBytes !== undefined && parsed.data.size > field.maxBytes) return undefined
+      return parsed.data
+    }
+    case "form": {
+      const parsed = FormTemplateSchema.safeParse(value)
+      if (!parsed.success) return undefined
+      const file = parsed.data.file
+      if (file) {
+        // A source document is processed by the declared route, and a shipped one would be a bundle path.
+        if (layer === "shipped" || field.process === undefined) return undefined
+        if (field.maxBytes !== undefined && file.size > field.maxBytes) return undefined
+      }
+      return parsed.data
+    }
+  }
+}
+
+/** The value as the entry accepts it from this layer, or undefined when it doesn't match. */
+export function checkValue(entry: ConfigurationEntry, value: unknown, layer: ConfigurationLayer): unknown {
+  if (entry.type !== "list") return checkScalar(entry, value, layer)
+  if (!Array.isArray(value) || value.length > (entry.maxItems ?? CONFIGURATION_LIMITS.maxListItems)) return undefined
+  const items: Record<string, unknown>[] = []
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return undefined
+    const record = item as Record<string, unknown>
+    if (Object.keys(record).some((key) => !entry.fields.some((field) => field.key === key))) return undefined
+    const checked: Record<string, unknown> = {}
+    for (const field of entry.fields) {
+      if (record[field.key] === undefined) continue
+      const fieldValue = checkScalar(field, record[field.key], layer)
+      if (fieldValue === undefined) return undefined
+      checked[field.key] = fieldValue
+    }
+    items.push(checked)
+  }
+  return items
+}
+
+/**
+ * Check one layer's values against the declaration: only declared keys that layer may set, each of the right type.
+ * `rejected` names the keys left out.
+ */
+export function checkLayer(
+  declaration: ConfigurationDeclaration,
+  values: Readonly<Record<string, unknown>>,
+  layer: Exclude<ConfigurationLayer, "shipped">,
+): {values: Record<string, unknown>; rejected: string[]} {
+  const checked: Record<string, unknown> = {}
+  const rejected: string[] = []
+  for (const [key, value] of Object.entries(values)) {
+    const entry = declaration.find((item) => item.key === key)
+    const accepted = entry && setByOf(entry).includes(layer) ? checkValue(entry, value, layer) : undefined
+    if (accepted === undefined) rejected.push(key)
+    else checked[key] = accepted
+  }
+  return {values: checked, rejected}
+}
+
+export interface MergedConfiguration {
+  values: Record<string, unknown>
+  /** The layer each key's value came from; an appended list's items carry theirs as `source`. */
+  sources: Record<string, ConfigurationLayer>
+  /** By layer, the keys that layer set and the declaration refused. */
+  rejected: Partial<Record<ConfigurationLayer, string[]>>
+}
+
+/**
+ * The values a miniapp reads. Without a declaration (a bundle from before it), the deployment's string values pass
+ * as they are, which is what Mentra Apps before managed settings handed every miniapp, and nothing else does.
+ */
+export function mergeConfiguration(
+  declaration: ConfigurationDeclaration | null,
+  layers: {deployment?: Readonly<Record<string, unknown>>; workspace?: Readonly<Record<string, unknown>>},
+): MergedConfiguration {
+  const values: Record<string, unknown> = {}
+  const sources: Record<string, ConfigurationLayer> = {}
+  const rejected: MergedConfiguration["rejected"] = {}
+  if (!declaration) {
+    for (const [key, value] of Object.entries(layers.deployment ?? {})) {
+      if (typeof value !== "string") continue
+      values[key] = value
+      sources[key] = "deployment"
+    }
+    return {values, sources, rejected}
+  }
+  const checked: Partial<Record<ConfigurationLayer, Record<string, unknown>>> = {}
+  for (const layer of ["deployment", "workspace"] as const) {
+    const given = layers[layer]
+    if (!given) continue
+    const result = checkLayer(declaration, given, layer)
+    checked[layer] = result.values
+    if (result.rejected.length > 0) rejected[layer] = result.rejected
+  }
+  for (const entry of declaration) {
+    const shipped = entry.default === undefined ? undefined : checkValue(entry, entry.default, "shipped")
+    const byLayer: [ConfigurationLayer, unknown][] = [
+      ["shipped", shipped],
+      ["deployment", checked.deployment?.[entry.key]],
+      ["workspace", checked.workspace?.[entry.key]],
+    ]
+    const present = byLayer.filter(([, value]) => value !== undefined)
+    if (present.length === 0) continue
+    if (entry.type === "list" && entry.merge === "append") {
+      values[entry.key] = present.flatMap(([layer, items]) =>
+        (items as Record<string, unknown>[]).map((item) => ({...item, source: layer})),
+      )
+      sources[entry.key] = present[present.length - 1][0]
+      continue
+    }
+    const [layer, value] = present[present.length - 1]
+    values[entry.key] = value
+    sources[entry.key] = layer
+  }
+  return {values, sources, rejected}
+}
+
+/** The file a checked value of this field names: a `file` value, or a `form` template's source document. */
+function fileOf(field: ConfigurationField, value: unknown): ConfigurationFile | undefined {
+  if (!value) return undefined
+  if (field.type === "file") return value as ConfigurationFile
+  if (field.type === "form") return (value as FormTemplate).file
+  return undefined
+}
+
+/** Every file a set of checked values names, by SHA-256: `file` values and `form` templates' source documents. */
+export function configurationFiles(
+  declaration: ConfigurationDeclaration,
+  values: Readonly<Record<string, unknown>>,
+): ConfigurationFile[] {
+  const files = new Map<string, ConfigurationFile>()
+  const add = (file: ConfigurationFile | undefined) => file && files.set(file.sha256, file)
+  for (const entry of declaration) {
+    const value = values[entry.key]
+    if (value === undefined) continue
+    if (entry.type !== "list") {
+      add(fileOf(entry, value))
+      continue
+    }
+    for (const item of value as Record<string, unknown>[]) {
+      for (const field of entry.fields) add(fileOf(field, item[field.key]))
+    }
+  }
+  return [...files.values()]
+}

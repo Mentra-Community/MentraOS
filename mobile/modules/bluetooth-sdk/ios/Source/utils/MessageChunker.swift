@@ -24,6 +24,8 @@ class MessageChunker {
     private static let MIN_CHUNK_DATA_SIZE = 4
     private static let MAX_PACKED_CHUNK_SIZE = 253
     private static let K900_FRAME_OVERHEAD = 7
+    private static let MAX_BINARY_FRAGMENT_PAYLOAD = BleWireProtocol.maxFragmentPayload
+    private static let MAX_BINARY_FRAME_SIZE = BleWireProtocol.mtuTarget
 
     /**
      * Check if a message needs to be chunked
@@ -39,7 +41,7 @@ class MessageChunker {
         let needsChunking = messageBytes > MESSAGE_SIZE_THRESHOLD
 
         if needsChunking {
-            print("MessageChunker: Message size \(messageBytes) exceeds threshold \(MESSAGE_SIZE_THRESHOLD), will chunk")
+            Bridge.log("MessageChunker: Message size \(messageBytes) exceeds threshold \(MESSAGE_SIZE_THRESHOLD), will chunk")
         }
 
         return needsChunking
@@ -54,7 +56,7 @@ class MessageChunker {
      */
     static func createChunks(originalJson: String, messageId: Int64 = -1, wakeUp: Bool = false) -> [[String: Any]] {
         guard let messageData = originalJson.data(using: .utf8) else {
-            print("MessageChunker: Failed to convert message to data")
+            Bridge.log("MessageChunker: Failed to convert message to data")
             return []
         }
 
@@ -66,12 +68,12 @@ class MessageChunker {
         for chunkSize in stride(from: INITIAL_CHUNK_DATA_SIZE, through: MIN_CHUNK_DATA_SIZE, by: -1) {
             let chunks = buildChunks(messageData, chunkId: chunkId, messageId: messageId, chunkSize: chunkSize)
             if allChunksFit(chunks, wakeUp: wakeUp) {
-                print("MessageChunker: Creating \(chunks.count) chunks for message of size \(totalBytes) bytes using \(chunkSize)-byte UTF-8 slices")
+                Bridge.log("MessageChunker: Creating \(chunks.count) chunks for message of size \(totalBytes) bytes using \(chunkSize)-byte UTF-8 slices")
                 return chunks
             }
         }
 
-        print("MessageChunker: Unable to create K900 chunks within \(MAX_PACKED_CHUNK_SIZE) bytes")
+        Bridge.log("MessageChunker: Unable to create K900 chunks within \(MAX_PACKED_CHUNK_SIZE) bytes")
         return []
     }
 
@@ -99,7 +101,7 @@ class MessageChunker {
 
             chunks.append(chunk)
 
-            print("MessageChunker: Created chunk \(i)/\(totalChunks - 1) with \(chunkString.data(using: .utf8)?.count ?? 0) bytes")
+            Bridge.log("MessageChunker: Created chunk \(i)/\(totalChunks - 1) with \(chunkString.data(using: .utf8)?.count ?? 0) bytes")
         }
 
         return chunks
@@ -109,7 +111,7 @@ class MessageChunker {
         for (index, chunk) in chunks.enumerated() {
             let packedLength = packedK900Length(chunk, wakeUp: wakeUp && index == 0)
             if packedLength == nil || packedLength! > MAX_PACKED_CHUNK_SIZE {
-                print("MessageChunker: Chunk \(index) packed to \(packedLength ?? 0) bytes, exceeding \(MAX_PACKED_CHUNK_SIZE)")
+                Bridge.log("MessageChunker: Chunk \(index) packed to \(packedLength ?? 0) bytes, exceeding \(MAX_PACKED_CHUNK_SIZE)")
                 return false
             }
         }
@@ -189,7 +191,7 @@ class MessageChunker {
               let totalChunks = (json["total"] as? Int) ?? (json["n"] as? Int),
               let data = (json["data"] as? String) ?? (json["d"] as? String)
         else {
-            print("MessageChunker: Failed to extract chunk info from JSON")
+            Bridge.log("MessageChunker: Failed to extract chunk info from JSON")
             return nil
         }
 
@@ -202,6 +204,77 @@ class MessageChunker {
             data: data,
             messageId: messageId
         )
+    }
+
+    static func needsBinaryFragmenting(_ payload: Data) -> Bool {
+        payload.count > MAX_BINARY_FRAGMENT_PAYLOAD
+    }
+
+    static func needsBinaryFragmenting(_ json: String) -> Bool {
+        guard let data = json.data(using: .utf8) else { return false }
+        return needsBinaryFragmenting(data)
+    }
+
+    struct BinaryFragment {
+        let flags: UInt8
+        let msgId: UInt16
+        let fragIdx: UInt8
+        let fragCount: UInt8
+        let payload: Data
+    }
+
+    static func createBinaryFragments(
+        payload: Data,
+        msgId: UInt16 = 0,
+        wakeUp: Bool = false,
+        ackRequested: Bool = false
+    ) -> [BinaryFragment] {
+        let fragCount = max(1, (payload.count + MAX_BINARY_FRAGMENT_PAYLOAD - 1) / MAX_BINARY_FRAGMENT_PAYLOAD)
+        guard fragCount <= 255 else { return [] }
+
+        var fragments: [BinaryFragment] = []
+        for i in 0 ..< fragCount {
+            let offset = i * MAX_BINARY_FRAGMENT_PAYLOAD
+            let end = min(offset + MAX_BINARY_FRAGMENT_PAYLOAD, payload.count)
+            let fragPayload = payload.subdata(in: offset ..< end)
+
+            var flags: UInt8 = 0
+            if i == 0 { flags |= BleWireProtocol.flagFirstFrag }
+            if i == fragCount - 1 { flags |= BleWireProtocol.flagLastFrag }
+            if wakeUp, i == 0 { flags |= BleWireProtocol.flagWake }
+            if ackRequested, i == fragCount - 1 { flags |= BleWireProtocol.flagAckRequested }
+
+            fragments.append(
+                BinaryFragment(
+                    flags: flags,
+                    msgId: msgId,
+                    fragIdx: UInt8(i),
+                    fragCount: UInt8(fragCount),
+                    payload: fragPayload
+                )
+            )
+        }
+
+        Bridge.log("MessageChunker: Created \(fragments.count) binary fragments for \(payload.count) bytes")
+        return fragments
+    }
+
+    static func allBinaryFragmentsFit(_ fragments: [BinaryFragment]) -> Bool {
+        for fragment in fragments {
+            guard let packed = BleWireProtocol.packBinaryFragment(
+                flags: fragment.flags,
+                msgId: fragment.msgId,
+                fragIdx: fragment.fragIdx,
+                fragCount: fragment.fragCount,
+                payload: fragment.payload
+            ) else {
+                return false
+            }
+            if packed.count > MAX_BINARY_FRAME_SIZE {
+                return false
+            }
+        }
+        return true
     }
 
     /**

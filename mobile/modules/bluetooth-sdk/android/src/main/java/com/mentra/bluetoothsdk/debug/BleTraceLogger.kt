@@ -3,7 +3,7 @@ package com.mentra.bluetoothsdk.debug
 import android.content.Context
 import android.os.Build
 import android.os.Process
-import android.util.Log
+import com.mentra.bluetoothsdk.utils.NativeLog as Log
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,7 +12,7 @@ object BleTraceLogger {
     private const val MAX_PAYLOAD_CHARS = 3000
     private const val K900_TYPE = "k900"
     private val sensitiveKeyParts =
-        listOf("password", "pass", "token", "secret", "authorization", "auth", "email")
+        listOf("password", "pass", "token", "secret", "authorization", "auth", "email", "serial")
 
     @JvmStatic
     fun logJson(direction: String, layer: String, payload: JSONObject?, bytes: Int? = null) {
@@ -21,8 +21,10 @@ object BleTraceLogger {
             return
         }
 
+        val type = extractType(payload)
+        if (isQuietType(type)) return
         val sanitized = sanitize(payload)
-        Log.i(TAG, format(direction, layer, caller(), extractType(payload), bytes, sanitized.toString()))
+        Log.i(TAG, format(direction, layer, caller(), type, bytes, sanitized.toString()))
     }
 
     @JvmStatic
@@ -74,6 +76,13 @@ object BleTraceLogger {
         return "BLE_TRACE direction=$direction layer=$layer source=$source type=$type$bytesText payload=${truncate(payload)}"
     }
 
+    /**
+     * Messages sent every few seconds (the glasses' hotspot keepalive); tracing each would push
+     * everything else out of the logs attached to bug reports.
+     */
+    @JvmStatic
+    fun isQuietType(type: String?): Boolean = type == "hotspot_keepalive"
+
     private fun extractType(payload: JSONObject): String {
         payload.optString("type").takeIf { it.isNotBlank() }?.let { return it }
         payload.optString("C").takeIf { it.isNotBlank() }?.let { cValue ->
@@ -108,6 +117,9 @@ object BleTraceLogger {
     }
 
     private fun sanitizeValue(key: String?, value: Any?): Any? {
+        // Scan security metadata is a boolean, not a credential. Keep the exact
+        // typed field while still redacting string/unknown values under this key.
+        if (key == "requiresPassword" && value is Boolean) return value
         if (key != null && sensitiveKeyParts.any { key.contains(it, ignoreCase = true) }) {
             return "<redacted>"
         }

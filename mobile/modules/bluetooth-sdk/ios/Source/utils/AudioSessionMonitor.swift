@@ -6,11 +6,15 @@
 //  Used to detect when Mentra Live glasses are paired/connected for audio
 //
 
-import AVFoundation
 import Foundation
+
+#if !os(macOS)
+import AVFoundation
+import OSLog
 import UIKit
 
 class AudioSessionMonitor {
+    private static let readinessLog = Logger(subsystem: "com.mentra.bluetooth-sdk", category: "AudioReadiness")
     /// Singleton instance
     private static var instance: AudioSessionMonitor?
 
@@ -18,6 +22,14 @@ class AudioSessionMonitor {
     static var isMonitoring = false
     static var devicePattern: String?
     static var callback: ((Bool, String?) -> Void)?
+    /// Last pair-audio decision line. The check runs on a timer; log only changes.
+    private static var lastPairFlow = ""
+    /// SoloAmbient hides paired HFP inputs. One short category probe per second is enough.
+    private static var lastBluetoothProbe: (at: Date, outputs: [AVAudioSessionPortDescription], inputs: [AVAudioSessionPortDescription]?)?
+    /// The glasses sent `classic_link` in the current BLE session. Their report replaces the
+    /// category probe, which can see a route that is not the glasses'. Old firmware never sends
+    /// it and keeps the probe.
+    static var glassesReportClassicLink = false
 
     private init() {
         Bridge.log("AudioMonitor: Initialized")
@@ -56,11 +68,14 @@ class AudioSessionMonitor {
         Bridge.log("AudioMonitor: Checking active route, output count: \(outputs.count)")
         for output in outputs {
             Bridge.log("AudioMonitor:   - \(output.portName) (type: \(output.portType.rawValue))")
-            if output.portType == .bluetoothHFP || output.portType == .bluetoothA2DP {
-                if output.portName.localizedCaseInsensitiveContains(devicePattern) {
-                    Bridge.log("AudioMonitor: ✅ Found active audio device: \(output.portName)")
-                    return true
-                }
+            if BluetoothAudioRoute.matches(
+                name: output.portName,
+                portType: output.portType.rawValue,
+                target: devicePattern,
+                isIOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac
+            ) {
+                Bridge.log("AudioMonitor: ✅ Found active audio device: \(output.portName)")
+                return true
             }
         }
 
@@ -86,20 +101,156 @@ class AudioSessionMonitor {
         return false
     }
 
+    private struct BluetoothSessionSnapshot {
+        let categoryLabel: String
+        let outputs: [AVAudioSessionPortDescription]
+        let availableInputs: [AVAudioSessionPortDescription]?
+    }
+
+    /// The default SoloAmbient session lists only the built-in mic, so glasses that are
+    /// already connected in Settings look absent and pairing waits out the auto-audio timer.
+    /// Read HFP inputs with a category that can see them, then put the previous category back.
+    /// Does not activate the session or select an input.
+    private static func bluetoothSessionSnapshot() -> BluetoothSessionSnapshot {
+        if !Thread.isMainThread {
+            return DispatchQueue.main.sync { bluetoothSessionSnapshot() }
+        }
+        let session = AVAudioSession.sharedInstance()
+        if categoryShowsBluetoothInputs(session.category) {
+            return BluetoothSessionSnapshot(
+                categoryLabel: session.category.rawValue,
+                outputs: session.currentRoute.outputs,
+                availableInputs: session.availableInputs
+            )
+        }
+        if glassesReportClassicLink {
+            // Passive route observation only: never switch the category.
+            return BluetoothSessionSnapshot(
+                categoryLabel: "passive:\(session.category.rawValue)",
+                outputs: session.currentRoute.outputs,
+                availableInputs: session.availableInputs
+            )
+        }
+        if let lastBluetoothProbe, Date().timeIntervalSince(lastBluetoothProbe.at) < 1 {
+            return BluetoothSessionSnapshot(
+                categoryLabel: "probed:\(AVAudioSession.Category.playAndRecord.rawValue)",
+                outputs: lastBluetoothProbe.outputs,
+                availableInputs: lastBluetoothProbe.inputs
+            )
+        }
+        let savedCategory = session.category
+        let savedMode = session.mode
+        let savedOptions = session.categoryOptions
+        do {
+            try session.setCategory(
+                .playAndRecord, mode: .default, options: [.allowBluetooth, .allowBluetoothA2DP]
+            )
+        } catch {
+            return BluetoothSessionSnapshot(
+                categoryLabel: session.category.rawValue,
+                outputs: session.currentRoute.outputs,
+                availableInputs: session.availableInputs
+            )
+        }
+        let outputs = session.currentRoute.outputs
+        let inputs = session.availableInputs
+        lastBluetoothProbe = (Date(), outputs, inputs)
+        try? session.setCategory(savedCategory, mode: savedMode, options: savedOptions)
+        return BluetoothSessionSnapshot(
+            categoryLabel: "probed:\(AVAudioSession.Category.playAndRecord.rawValue)",
+            outputs: outputs,
+            availableInputs: inputs
+        )
+    }
+
+    private static func categoryShowsBluetoothInputs(_ category: AVAudioSession.Category) -> Bool {
+        category == .playAndRecord || category == .record || category == .multiRoute
+    }
+
+    /// Glasses' Classic audio facts without selecting an input or activating the session.
+    /// `profilesConnected` matches `isDevicePaired`; `audioRouted` is the stricter
+    /// "audio is flowing to the glasses" signal.
+    static func observeProfiles(devicePattern: String) -> BluetoothAudioRoute.ProfileObservation {
+        let snapshot = bluetoothSessionSnapshot()
+        let profiles = profileObservation(
+            devicePattern: devicePattern, outputs: snapshot.outputs, availableInputs: snapshot.availableInputs
+        )
+        logPairFlow(
+            category: snapshot.categoryLabel, devicePattern: devicePattern, outputs: snapshot.outputs,
+            availableInputs: snapshot.availableInputs, profiles: profiles
+        )
+        return profiles
+    }
+
+    private static func profileObservation(
+        devicePattern: String,
+        outputs: [AVAudioSessionPortDescription],
+        availableInputs: [AVAudioSessionPortDescription]?
+    ) -> BluetoothAudioRoute.ProfileObservation {
+        BluetoothAudioRoute.observeProfiles(
+            outputs: outputs.map { (name: $0.portName, portType: $0.portType.rawValue) },
+            inputs: availableInputs?.map { (name: $0.portName, portType: $0.portType.rawValue) },
+            target: devicePattern, isIOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac
+        )
+    }
+
+    /// One PAIRFLOW line per transition of category, inputs availability, ports, and both facts.
+    /// Port names are the glasses' advertised name or other audio devices; no credentials are logged.
+    private static func logPairFlow(
+        category: String,
+        devicePattern: String,
+        outputs: [AVAudioSessionPortDescription],
+        availableInputs: [AVAudioSessionPortDescription]?,
+        profiles: BluetoothAudioRoute.ProfileObservation
+    ) {
+        let decision = profiles.audioRouted
+            ? "advance_active_output"
+            : (profiles.profilesConnected ? "advance_hfp_input" : "wait_no_route")
+        let outputNames = outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        let inputNames = (availableInputs ?? []).map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        let pairFlow =
+            "PAIRFLOW: pair_audio decision=\(decision) pattern=\(devicePattern) category=\(category) inputsNil=\(availableInputs == nil) outputs=[\(outputNames)] inputs=[\(inputNames)] profilesConnected=\(profiles.profilesConnected) audioRouted=\(profiles.audioRouted)"
+        if pairFlow != lastPairFlow {
+            lastPairFlow = pairFlow
+            Bridge.log(pairFlow)
+        }
+    }
+
     /// Check if a Bluetooth device matching the pattern is paired (appears in availableInputs)
     /// Returns true if device is found (paired), WITHOUT activating it
     /// This avoids switching A2DP music playback to HFP microphone mode
     static func isDevicePaired(devicePattern: String) -> Bool {
-        let session = AVAudioSession.sharedInstance()
+        let snapshot = bluetoothSessionSnapshot()
+        let outputs = snapshot.outputs
+        let route = BluetoothAudioRoute.observe(
+            outputs: outputs.map { (name: $0.portName, portType: $0.portType.rawValue) },
+            target: devicePattern, isIOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac
+        )
+        let activeTarget = route.matchingOutputCount > 0
+        let availableInputs = snapshot.availableInputs
+        let profiles = profileObservation(devicePattern: devicePattern, outputs: outputs, availableInputs: availableInputs)
+        let bluetoothInput = availableInputs?.first { input in
+            input.portType == .bluetoothHFP
+                && input.portName.localizedCaseInsensitiveContains(devicePattern)
+        }
+
+        // NSLog messages redact the native route checks in retained Mac logs.
+        // Keep categorical evidence at notice level without exposing names or
+        // selecting an input or activating the session.
+        readinessLog.notice("Pair audio: iosOnMac=\(ProcessInfo.processInfo.isiOSAppOnMac, privacy: .public) targetPresent=\(!devicePattern.isEmpty, privacy: .public) category=\(snapshot.categoryLabel, privacy: .public) outputs=\(outputs.count, privacy: .public) bluetoothOutputs=\(route.bluetoothOutputCount, privacy: .public) targetNameOutputs=\(route.targetNameOutputCount, privacy: .public) inputs=\(availableInputs?.count ?? -1, privacy: .public) activeTarget=\(activeTarget, privacy: .public) hfpTarget=\(bluetoothInput != nil, privacy: .public)")
+        logPairFlow(
+            category: snapshot.categoryLabel, devicePattern: devicePattern, outputs: outputs,
+            availableInputs: availableInputs, profiles: profiles
+        )
 
         // Check if already active (using A2DP for music or HFP for calls)
-        if isAudioDeviceConnected(devicePattern: devicePattern) {
+        if activeTarget {
             Bridge.log("AudioMonitor: Device '\(devicePattern)' already active")
             return true
         }
 
         // Try to find in availableInputs (includes paired devices)
-        guard let availableInputs = session.availableInputs else {
+        guard let availableInputs else {
             Bridge.log("AudioMonitor: ❌ availableInputs is nil")
             return false
         }
@@ -107,11 +258,6 @@ class AudioSessionMonitor {
         Bridge.log("AudioMonitor: availableInputs count: \(availableInputs.count)")
         for input in availableInputs {
             Bridge.log("AudioMonitor:   - \(input.portName) (type: \(input.portType.rawValue))")
-        }
-
-        let bluetoothInput = availableInputs.first { input in
-            input.portType == .bluetoothHFP
-                && input.portName.localizedCaseInsensitiveContains(devicePattern)
         }
 
         if let btInput = bluetoothInput {
@@ -279,5 +425,64 @@ class AudioSessionMonitor {
                 )
             }
         }
+    }
+}
+#endif
+
+/// AVAudioSession preserves the route name on iOS-on-Mac but reports the
+/// CoreAudio transport "Bluetooth" instead of iPhone's profile-specific port.
+enum BluetoothAudioRoute {
+    struct Observation: Equatable {
+        let bluetoothOutputCount: Int
+        let targetNameOutputCount: Int
+        let matchingOutputCount: Int
+    }
+
+    static func observe(outputs: [(name: String, portType: String)], target: String, isIOSAppOnMac: Bool) -> Observation {
+        Observation(
+            bluetoothOutputCount: outputs.filter { isBluetoothTransport($0.portType, isIOSAppOnMac: isIOSAppOnMac) }.count,
+            targetNameOutputCount: outputs.filter { matchesName($0.name, target: target) }.count,
+            matchingOutputCount: outputs.filter {
+                matches(name: $0.name, portType: $0.portType, target: target, isIOSAppOnMac: isIOSAppOnMac)
+            }.count
+        )
+    }
+
+    /// Separate facts about the glasses' Classic audio link. Neither implies a bond:
+    /// a bonded device with no connected audio profile is invisible to AVAudioSession.
+    struct ProfileObservation: Equatable {
+        /// An HFP input is available, or a matching Bluetooth output is active.
+        let profilesConnected: Bool
+        /// A matching Bluetooth output is the active route (A2DP or HFP).
+        let audioRouted: Bool
+    }
+
+    /// `inputs` is nil when `AVAudioSession.availableInputs` is nil (it depends on the session category).
+    static func observeProfiles(
+        outputs: [(name: String, portType: String)],
+        inputs: [(name: String, portType: String)]?,
+        target: String,
+        isIOSAppOnMac: Bool
+    ) -> ProfileObservation {
+        let audioRouted = outputs.contains {
+            matches(name: $0.name, portType: $0.portType, target: target, isIOSAppOnMac: isIOSAppOnMac)
+        }
+        let hfpInput = inputs?.contains {
+            $0.portType == "BluetoothHFP" && matchesName($0.name, target: target)
+        } ?? false
+        return ProfileObservation(profilesConnected: audioRouted || hfpInput, audioRouted: audioRouted)
+    }
+
+    static func matches(name: String, portType: String, target: String, isIOSAppOnMac: Bool) -> Bool {
+        matchesName(name, target: target) && isBluetoothTransport(portType, isIOSAppOnMac: isIOSAppOnMac)
+    }
+
+    private static func matchesName(_ name: String, target: String) -> Bool {
+        !target.isEmpty && name.localizedCaseInsensitiveContains(target)
+    }
+
+    private static func isBluetoothTransport(_ portType: String, isIOSAppOnMac: Bool) -> Bool {
+        return portType == "BluetoothHFP" || portType == "BluetoothA2DPOutput"
+            || (isIOSAppOnMac && portType == "Bluetooth")
     }
 }

@@ -3,7 +3,7 @@ package com.mentra.bluetoothsdk.utils;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Build;
-import android.util.Log;
+import com.mentra.bluetoothsdk.utils.NativeLog;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -11,7 +11,7 @@ import androidx.exifinterface.media.ExifInterface;
 
 import com.mentra.bluetoothsdk.debug.BleTraceLogger;
 import com.mentra.bluetoothsdk.photoreceiver.LocalPhotoReceiverRegistry;
-import com.radzivon.bartoshyk.avif.coder.HeifCoder;
+import com.radzivon.bartoshyk.avif.coder.Coder;
 import com.radzivon.bartoshyk.avif.coder.PreferredColorConfig;
 
 import org.json.JSONArray;
@@ -37,10 +37,13 @@ import org.json.JSONObject;
  */
 public class BlePhotoUploadService {
     private static final String TAG = "BlePhotoUploadService";
-    private static final int JPEG_QUALITY = 90;
+    // AVIF sources already went through a lossy pass on the glasses; re-encode at
+    // high-but-not-max quality to avoid inflating upload size. JPEG fast-path
+    // payloads from text mode are uploaded as-is.
+    private static final int AVIF_TO_JPEG_QUALITY = 90;
 
     public interface UploadCallback {
-        void onSuccess(String requestId);
+        void onSuccess(String requestId, String responseBody);
         void onError(String requestId, String error);
     }
 
@@ -57,19 +60,58 @@ public class BlePhotoUploadService {
                                             UploadCallback callback) {
         new Thread(() -> {
             try {
-                Log.d(TAG, "Processing BLE photo for upload. Image size: " + imageData.length + " bytes");
+                NativeLog.d(TAG, "Processing BLE photo for upload. Image size: " + imageData.length + " bytes");
 
                 byte[] jpegData = convertToJpegPreservingExif(imageData);
-                Log.d(TAG, "Converted to JPEG for upload. Size: " + jpegData.length + " bytes");
+                NativeLog.d(TAG, "Converted to JPEG for upload. Size: " + jpegData.length + " bytes");
 
                 // 3. Upload to webhook
-                uploadToWebhook(jpegData, imageData.length, requestId, webhookUrl, authToken);
+                String responseBody =
+                        uploadToWebhook(jpegData, imageData.length, requestId, webhookUrl, authToken);
 
-                Log.d(TAG, "Photo uploaded successfully for requestId: " + requestId);
-                callback.onSuccess(requestId);
+                NativeLog.d(TAG, "Photo uploaded successfully for requestId: " + requestId);
+                callback.onSuccess(requestId, responseBody);
 
             } catch (Exception e) {
-                Log.e(TAG, "Error processing BLE photo for requestId: " + requestId, e);
+                NativeLog.e(TAG, "Error processing BLE photo for requestId: " + requestId, e);
+                callback.onError(requestId, e.getMessage());
+            }
+        }).start();
+    }
+
+    public interface SaveCallback {
+        void onSaved(String requestId, File file);
+        void onError(String requestId, String error);
+    }
+
+    /**
+     * Process image data and keep it on the phone as a JPEG file in {@code directory}.
+     * Nothing is uploaded; the caller owns the file from then on.
+     * @param imageData Raw image data (AVIF or JPEG)
+     * @param requestId Original request ID for tracking
+     * @param directory Where the file goes; created when missing
+     * @param callback Callback with the saved file, or the error
+     */
+    public static void processAndSavePhoto(byte[] imageData, String requestId,
+                                           File directory, SaveCallback callback) {
+        new Thread(() -> {
+            try {
+                byte[] jpegData = convertToJpegPreservingExif(imageData);
+                if (!directory.isDirectory() && !directory.mkdirs()) {
+                    throw new IOException("Could not create " + directory.getAbsolutePath());
+                }
+                File file = File.createTempFile("photo_", ".jpg", directory);
+                try (FileOutputStream fos = new FileOutputStream(file)) {
+                    fos.write(jpegData);
+                } catch (IOException e) {
+                    file.delete();
+                    throw e;
+                }
+                NativeLog.d(TAG, "Saved BLE photo on the phone for requestId: " + requestId
+                        + " (" + jpegData.length + " bytes)");
+                callback.onSaved(requestId, file);
+            } catch (Exception e) {
+                NativeLog.e(TAG, "Error saving BLE photo for requestId: " + requestId, e);
                 callback.onError(requestId, e.getMessage());
             }
         }).start();
@@ -80,6 +122,18 @@ public class BlePhotoUploadService {
      */
     @VisibleForTesting
     static byte[] convertToJpegPreservingExif(byte[] imageData) throws Exception {
+        long conversionStartMs = System.currentTimeMillis();
+        if (isJpeg(imageData)) {
+            NativeLog.d(
+                    TAG,
+                    "BLE relay pass-through: input already JPEG ("
+                            + imageData.length
+                            + " bytes), skipping decode/re-encode in "
+                            + (System.currentTimeMillis() - conversionStartMs)
+                            + "ms");
+            return imageData;
+        }
+
         File inputFile = File.createTempFile("ble_photo_in_", guessExtension(imageData));
         File outputFile = File.createTempFile("ble_photo_out_", ".jpg");
         try {
@@ -91,32 +145,52 @@ public class BlePhotoUploadService {
 
             String imuJson = readImuJsonFromBleImage(imageData, inputFile.getAbsolutePath());
 
+            long decodeStartMs = System.currentTimeMillis();
             Bitmap bitmap = decodeImage(imageData);
+            long decodeDurationMs = System.currentTimeMillis() - decodeStartMs;
             if (bitmap == null) {
                 throw new Exception("Failed to decode image data");
             }
 
-            Log.d(TAG, "Decoded image to bitmap: " + bitmap.getWidth() + "x" + bitmap.getHeight());
+            NativeLog.d(
+                    TAG,
+                    "AVIF decode complete: "
+                            + bitmap.getWidth()
+                            + "x"
+                            + bitmap.getHeight()
+                            + " in "
+                            + decodeDurationMs
+                            + "ms");
 
+            long encodeStartMs = System.currentTimeMillis();
             try (FileOutputStream fos = new FileOutputStream(outputFile)) {
-                bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos);
+                bitmap.compress(Bitmap.CompressFormat.JPEG, AVIF_TO_JPEG_QUALITY, fos);
             } finally {
                 bitmap.recycle();
             }
+            long encodeDurationMs = System.currentTimeMillis() - encodeStartMs;
+            NativeLog.d(
+                    TAG,
+                    "AVIF->JPEG encode complete: quality="
+                            + AVIF_TO_JPEG_QUALITY
+                            + " in "
+                            + encodeDurationMs
+                            + "ms");
 
+            long metadataStartMs = System.currentTimeMillis();
             if (imuJson != null && !imuJson.isEmpty()) {
                 logImuData(imuJson);
                 // IMU EXIF is enrichment, not the payload: a write failure must not drop the
                 // already-decoded photo. Log and upload the plain JPEG instead.
                 try {
                     writeImuJsonToJpeg(outputFile.getAbsolutePath(), imuJson);
-                    Log.d(TAG, "Re-attached IMU EXIF UserComment on output JPEG (" + imuJson.length() + " chars)");
+                    NativeLog.d(TAG, "Re-attached IMU EXIF UserComment on output JPEG (" + imuJson.length() + " chars)");
                 } catch (Exception e) {
-                    Log.w(TAG, "Failed to attach IMU EXIF; uploading photo without it", e);
+                    NativeLog.w(TAG, "Failed to attach IMU EXIF; uploading photo without it", e);
                 }
             } else {
                 boolean rawHasExif = containsExifMarkerInBytes(imageData);
-                Log.w(
+                NativeLog.w(
                         TAG,
                         "No IMU from ExifInterface on "
                                 + inputFile.getName()
@@ -127,8 +201,27 @@ public class BlePhotoUploadService {
                                 + "). If rawHasExifMarker=true, EXIF may be present but unreadable via"
                                 + " ExifInterface on this container.");
             }
+            NativeLog.d(
+                    TAG,
+                    "AVIF metadata handling complete in "
+                            + (System.currentTimeMillis() - metadataStartMs)
+                            + "ms");
 
-            return java.nio.file.Files.readAllBytes(outputFile.toPath());
+            byte[] jpegData = java.nio.file.Files.readAllBytes(outputFile.toPath());
+            NativeLog.d(
+                    TAG,
+                    "Phone image conversion complete: AVIF "
+                            + imageData.length
+                            + " bytes -> JPEG "
+                            + jpegData.length
+                            + " bytes in "
+                            + (System.currentTimeMillis() - conversionStartMs)
+                            + "ms (decode="
+                            + decodeDurationMs
+                            + "ms, encode="
+                            + encodeDurationMs
+                            + "ms)");
+            return jpegData;
         } finally {
             if (!inputFile.delete()) {
                 inputFile.deleteOnExit();
@@ -149,7 +242,7 @@ public class BlePhotoUploadService {
         if (containsExifMarkerInBytes(imageData)) {
             String fromTiff = HeifExifTagReader.readImuJson(imageData);
             if (fromTiff != null && !fromTiff.isEmpty()) {
-                Log.d(
+                NativeLog.d(
                         TAG,
                         "Read IMU UserComment via TIFF scan ("
                                 + fromTiff.length()
@@ -168,7 +261,7 @@ public class BlePhotoUploadService {
             ExifInterface exif = new ExifInterface(imagePath);
             String userComment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT);
             String imageDescription = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION);
-            Log.d(
+            NativeLog.d(
                     TAG,
                     "ExifInterface on "
                             + imagePath
@@ -181,13 +274,13 @@ public class BlePhotoUploadService {
             }
             return imageDescription;
         } catch (IOException e) {
-            Log.w(TAG, "Could not read EXIF from BLE image: " + imagePath, e);
+            NativeLog.w(TAG, "Could not read EXIF from BLE image: " + imagePath, e);
             return null;
         }
     }
 
     private static void logIncomingImageDiagnostics(byte[] imageData, String tempPath) {
-        Log.d(
+        NativeLog.d(
                 TAG,
                 "BLE image diagnostics: size="
                         + imageData.length
@@ -250,6 +343,12 @@ public class BlePhotoUploadService {
         exif.saveAttributes();
     }
 
+    private static boolean isJpeg(byte[] imageData) {
+        return imageData.length >= 2
+                && (imageData[0] & 0xFF) == 0xFF
+                && (imageData[1] & 0xFF) == 0xD8;
+    }
+
     private static String guessExtension(byte[] imageData) {
         if (imageData.length > 12
                 && imageData[4] == 'f'
@@ -275,12 +374,12 @@ public class BlePhotoUploadService {
                            && imageData[10] == 'i' && imageData[11] == 'f';
 
             if (isAvif) {
-                Log.d(TAG, "Detected AVIF image format");
+                NativeLog.d(TAG, "Detected AVIF image format");
                 byte[] strippedBytes = imageData;
                 if (containsExifMarkerInBytes(imageData)) {
                     try {
                         strippedBytes = AvifExifStripper.stripForDecode(imageData);
-                        Log.d(
+                        NativeLog.d(
                                 TAG,
                                 "Stripped Exif metadata item for decode: "
                                         + imageData.length
@@ -288,21 +387,21 @@ public class BlePhotoUploadService {
                                         + strippedBytes.length
                                         + " bytes");
                     } catch (Exception e) {
-                        Log.w(TAG, "stripForDecode failed, using raw AVIF: " + e.getMessage());
+                        NativeLog.w(TAG, "stripForDecode failed, using raw AVIF: " + e.getMessage());
                         strippedBytes = imageData;
                     }
                 }
                 Bitmap bmp = decodeAvifBytes(strippedBytes);
                 if (bmp == null && strippedBytes != imageData) {
-                    Log.w(TAG, "Stripped AVIF decode failed; retrying original BLE bytes");
+                    NativeLog.w(TAG, "Stripped AVIF decode failed; retrying original BLE bytes");
                     bmp = decodeAvifBytes(imageData);
                 }
                 return bmp;
             }
-            Log.d(TAG, "Detected JPEG image format");
+            NativeLog.d(TAG, "Detected JPEG image format");
             return BitmapFactory.decodeByteArray(imageData, 0, imageData.length);
         } catch (Exception e) {
-            Log.e(TAG, "Failed to decode image", e);
+            NativeLog.e(TAG, "Failed to decode image", e);
             return null;
         }
     }
@@ -310,17 +409,17 @@ public class BlePhotoUploadService {
     @Nullable
     private static Bitmap decodeAvifBytes(byte[] avifBytes) {
         try {
-            Bitmap bmp = new HeifCoder().decode(avifBytes, PreferredColorConfig.RGBA_8888);
+            Bitmap bmp = new Coder().decode(avifBytes, PreferredColorConfig.RGBA_8888);
             if (bmp != null) {
                 return bmp;
             }
-        } catch (Exception e) {
-            Log.w(TAG, "HeifCoder AVIF decode failed, trying BitmapFactory: " + e.getMessage());
+        } catch (Exception | LinkageError e) {
+            NativeLog.w(TAG, "AVIF Coder decode unavailable/failed, trying BitmapFactory: " + e.getMessage());
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return BitmapFactory.decodeByteArray(avifBytes, 0, avifBytes.length);
         }
-        Log.e(TAG, "AVIF decoding requires Android 12+ (API 31+). Current API: " + Build.VERSION.SDK_INT);
+        NativeLog.e(TAG, "AVIF decoding requires Android 12+ (API 31+). Current API: " + Build.VERSION.SDK_INT);
         return null;
     }
 
@@ -341,7 +440,7 @@ public class BlePhotoUploadService {
                     .append(" rate=").append(samplingRateHz).append("Hz")
                     .append(" duration=").append(durationMs).append("ms")
                     .append(" startNs=").append(startTimeNs);
-            Log.d(TAG, sb.toString());
+            NativeLog.d(TAG, sb.toString());
 
             if (samples != null && samples.length() > 0) {
                 // Log first and last sample: [timestampMs, ax, ay, az, gx, gy, gz]
@@ -351,14 +450,14 @@ public class BlePhotoUploadService {
                 }
             }
         } catch (Exception e) {
-            Log.w(TAG, "logImuData: failed to parse IMU JSON: " + e.getMessage());
+            NativeLog.w(TAG, "logImuData: failed to parse IMU JSON: " + e.getMessage());
         }
     }
 
     private static void logSample(String label, @Nullable JSONArray sample) {
         if (sample == null || sample.length() < 7) return;
         try {
-            Log.d(
+            NativeLog.d(
                     TAG,
                     "IMU " + label + " sample:"
                             + " t=" + sample.optLong(0) + "ms"
@@ -369,16 +468,16 @@ public class BlePhotoUploadService {
                             + ", " + String.format("%.3f", sample.optDouble(5))
                             + ", " + String.format("%.3f", sample.optDouble(6)) + "]rad/s");
         } catch (Exception e) {
-            Log.w(TAG, "logSample: " + e.getMessage());
+            NativeLog.w(TAG, "logSample: " + e.getMessage());
         }
     }
 
-    private static void uploadToWebhook(byte[] jpegData, String requestId,
+    private static String uploadToWebhook(byte[] jpegData, String requestId,
                                        String webhookUrl, @Nullable String authToken) throws IOException {
-        uploadToWebhook(jpegData, -1, requestId, webhookUrl, authToken);
+        return uploadToWebhook(jpegData, -1, requestId, webhookUrl, authToken);
     }
 
-    private static void uploadToWebhook(byte[] jpegData, int sourceImageBytes, String requestId,
+    private static String uploadToWebhook(byte[] jpegData, int sourceImageBytes, String requestId,
                                        String webhookUrl, @Nullable String authToken) throws IOException {
         String effectiveWebhookUrl = resolvePhoneRelayWebhookUrl(webhookUrl);
         OkHttpClient client = new OkHttpClient.Builder()
@@ -406,9 +505,9 @@ public class BlePhotoUploadService {
         Request request = requestBuilder.build();
 
         if (!effectiveWebhookUrl.equals(webhookUrl)) {
-            Log.d(TAG, "Uploading BLE fallback photo to local receiver via loopback: " + effectiveWebhookUrl);
+            NativeLog.d(TAG, "Uploading BLE fallback photo to local receiver via loopback: " + effectiveWebhookUrl);
         } else {
-            Log.d(TAG, "Uploading photo to webhook: " + webhookUrl);
+            NativeLog.d(TAG, "Uploading photo to webhook: " + webhookUrl);
         }
         long startMs = System.currentTimeMillis();
         traceRelayUploadStart(requestId, effectiveWebhookUrl, webhookUrl, authToken, sourceImageBytes, jpegData.length, startMs);
@@ -431,6 +530,7 @@ public class BlePhotoUploadService {
                 throw new IOException("Upload failed with code " + response.code() + ": " + errorBody);
             }
 
+            String responseBody = response.body() != null ? response.body().string() : "";
             traceRelayUploadEnd(
                 requestId,
                 effectiveWebhookUrl,
@@ -442,7 +542,8 @@ public class BlePhotoUploadService {
                 true,
                 "uploaded");
             responseTraced = true;
-            Log.d(TAG, "Upload successful. Response code: " + response.code());
+            NativeLog.d(TAG, "Upload successful. Response code: " + response.code());
+            return responseBody;
         } catch (IOException e) {
             if (!responseTraced) {
                 traceRelayUploadError(
@@ -602,11 +703,11 @@ public class BlePhotoUploadService {
                                       UploadCallback callback) {
         new Thread(() -> {
             try {
-                Log.d(TAG, "Uploading pre-decoded JPEG. Size: " + jpegData.length + " bytes");
-                uploadToWebhook(jpegData, requestId, webhookUrl, authToken);
-                callback.onSuccess(requestId);
+                NativeLog.d(TAG, "Uploading pre-decoded JPEG. Size: " + jpegData.length + " bytes");
+                String responseBody = uploadToWebhook(jpegData, requestId, webhookUrl, authToken);
+                callback.onSuccess(requestId, responseBody);
             } catch (Exception e) {
-                Log.e(TAG, "Error uploading JPEG photo", e);
+                NativeLog.e(TAG, "Error uploading JPEG photo", e);
                 callback.onError(requestId, e.getMessage());
             }
         }).start();

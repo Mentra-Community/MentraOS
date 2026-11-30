@@ -5,18 +5,23 @@ on:
     paths:
       - "mobile/**"
       - ".github/workflows/augmentos-manager-jest.yml"
-  push:
-    branches:
-      - main
-      - dev
-    paths:
-      - "mobile/**"
-      - ".github/workflows/augmentos-manager-jest.yml"
   workflow_dispatch:
+
+# Cancel a branch's in-flight check when a newer commit is pushed to it.
+# Scoped per-ref so branches never cancel each other; keeps the runner
+# queue from filling with superseded runs.
+concurrency:
+  group: mobile-quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: self-hosted
+    # Blacksmith Linux, not the shared self-hosted Macs. Everything here is
+    # TypeScript, Jest and bun tests (no Maestro, simulators or Xcode). On
+    # the Mac this job competed with the iOS compile check for CPU and uplink
+    # and spent 75–300 s per run uploading a 1.8 GB Bun cache into the repo's
+    # 10 GB Actions cache quota.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
 
     steps:
       - name: Checkout code
@@ -42,14 +47,64 @@ jobs:
 
       - name: Install dependencies
         working-directory: ./mobile
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Run TypeScript type check
         working-directory: ./mobile
         run: bun run compile
 
+      - name: Run release tooling tests
+        working-directory: ./mobile
+        run: node --test scripts/*.test.mjs
+
       - name: Run Jest tests
         working-directory: ./mobile
         run: bun run test
+        env:
+          CI: true
+
+      # jest.config.js ignores modules/engine and modules/miniapp because those
+      # suites are bun:test, which Jest cannot resolve. They ran nowhere in CI
+      # until now, so they get their own steps.
+      - name: Run engine module tests (bun)
+        working-directory: ./mobile/modules/engine
+        run: bun run test
+        env:
+          CI: true
+
+      - name: Run miniapp SDK tests (bun)
+        working-directory: ./mobile/modules/miniapp
+        run: bun test
+        env:
+          CI: true
+
+      # Android ships the committed assets/startup.js, which postinstall has just
+      # rebuilt from src/startup.ts; any difference means the bundle is stale.
+      - name: Check MentraJS polyfill bundle is current
+        working-directory: ./mobile/modules/jspolyfill
+        run: git diff --exit-code -- assets/startup.js
+
+      # jest.config.js ignores modules/jspolyfill as well; its suite is bun:test.
+      - name: Run MentraJS polyfill tests (bun)
+        working-directory: ./mobile/modules/jspolyfill
+        run: bun test
+        env:
+          CI: true
+
+      # Also ignored by jest.config.js: the host-side StreamPreview coordinator is bun:test.
+      - name: Run StreamPreview coordinator tests (bun)
+        working-directory: ./mobile
+        run: bun test ./src/services/streamPreview
+        env:
+          CI: true
+
+      # Kotlin, Swift and TypeScript all assert these files, so a stale checked-in
+      # fixture would pass every suite while hiding generator drift.
+      - name: Check frame-preview golden fixtures
+        run: node mobile/modules/frame-preview/fixtures/generate.mjs --check
+
+      - name: Run frame-preview gate tool tests (bun)
+        if: hashFiles('mobile/modules/frame-preview/tools/**/*.test.ts') != ''
+        run: bun test mobile/modules/frame-preview/tools
         env:
           CI: true

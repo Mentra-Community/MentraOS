@@ -15,10 +15,7 @@ import UltraliteSDK
 class Mach1: UltraliteBaseViewController, SGCManager {
     func sendIncidentId(_: String, apiBaseUrl _: String?) {}
 
-    func requestPhoto(
-        _: String, appId _: String, size _: String?, webhookUrl _: String?, authToken _: String?,
-        compress _: String?, flash _: Bool, save _: Bool, sound _: Bool, exposureTimeNs _: Double?, iso _: Int?
-    ) {}
+    func uploadPhoto(_: PhotoRequest) {}
 
     func sendGalleryMode() {}
 
@@ -26,7 +23,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
 
     var connectionState: String = ConnTypes.DISCONNECTED
 
-    func sendOtaStart() {}
+    func sendOtaStart(otaVersionUrl: String?) {}
     func sendOtaQueryStatus() {}
 
     func sendJson(_: [String: Any], wakeUp _: Bool, requireAck _: Bool) {}
@@ -36,8 +33,6 @@ class Mach1: UltraliteBaseViewController, SGCManager {
     func sendButtonVideoRecordingSettings() {}
 
     func sendButtonMaxRecordingTime(_: Int) {}
-
-    func sendButtonCameraLedSetting() {}
 
     func sendCameraFovSetting() {}
 
@@ -60,7 +55,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
         )
     }
 
-    func requestWifiScan() {}
+    func requestWifiScan(scanId _: String?) {}
 
     func sendWifiCredentials(_: String, _: String) {}
 
@@ -90,7 +85,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
 
     func sendStreamKeepAlive(_: [String: Any]) {}
 
-    func startVideoRecording(requestId _: String, save _: Bool, flash _: Bool, sound _: Bool) {}
+    func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
 
     func stopVideoRecording(requestId _: String) {}
 
@@ -138,6 +133,15 @@ class Mach1: UltraliteBaseViewController, SGCManager {
 
     /// Store discovered peripherals by their identifier
     private var discoveredPeripherals: [String: CBPeripheral] = [:]
+    private var selectedPeripheralID: String?
+
+    private var currentDeviceMatchesSelection: Bool {
+        guard let selectedPeripheralID else { return true }
+        let currentDevice = UltraliteManager.shared.currentDevice
+        return VuzixConnectionTarget.matches(
+            name: currentDevice?.peripheral?.name ?? currentDevice?.getName(), target: selectedPeripheralID
+        )
+    }
 
     private var textHandle: Int?
     private var tapTextHandle: Int?
@@ -151,6 +155,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
         if setupDone { return }
         isConnectedListener = BondListener(listener: { [weak self] value in
             guard let self else { return }
+            guard !value || self.currentDeviceMatchesSelection else { return }
             Bridge.log("MACH1: isConnectedListener: \(value)")
 
             if value {
@@ -176,6 +181,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
 
         batteryLevelListener = BondListener(listener: { [weak self] value in
             guard let self else { return }
+            guard self.currentDeviceMatchesSelection else { return }
             Bridge.log("MACH1: batteryLevelListener: \(value)")
             batteryLevel = value
             DeviceStore.shared.apply("glasses", "batteryLevel", value)
@@ -243,23 +249,22 @@ class Mach1: UltraliteBaseViewController, SGCManager {
 
         // Extract the ID from the device name if it contains brackets
         // e.g., "Vuzix Z100 [f1b87c]" -> "f1b87c"
-        var peripheralId = id
-        if let deviceId = id.split(separator: "[").last?.split(separator: "]").first {
-            peripheralId = String(deviceId)
-        }
+        let peripheralId = VuzixConnectionTarget.identifier(id)
+        selectedPeripheralID = peripheralId
 
         let isLinked = UltraliteManager.shared.isLinked.value
         let currentDevice = UltraliteManager.shared.currentDevice
         let isConnected =
             isLinked && currentDevice != nil && currentDevice!.isPaired
                 && currentDevice!.isConnected.value
-        let peripheral = discoveredPeripherals[peripheralId] ?? currentDevice?.peripheral
+        let matchesSelection = currentDeviceMatchesSelection
+        let peripheral = discoveredPeripherals[peripheralId] ?? (matchesSelection ? currentDevice?.peripheral : nil)
 
         // Bind listeners to get notified when device connects
         UltraliteManager.shared.currentDevice?.isConnected.bind(listener: isConnectedListener!)
         UltraliteManager.shared.currentDevice?.batteryLevel.bind(listener: batteryLevelListener!)
 
-        if isConnected {
+        if isConnected && matchesSelection {
             // Already connected, request control now
             let gotControl = currentDevice?.requestControl(
                 layout: UltraliteSDK.Ultralite.Layout.textBottomLeftAlign, timeout: 0,
@@ -271,7 +276,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
             return
         }
 
-        if !isLinked {
+        if !isLinked || !matchesSelection {
             if peripheral == nil {
                 Bridge.log("Mach1Manager: No peripheral found or stored with ID: \(peripheralId)")
                 CONNECTING_DEVICE = peripheralId
@@ -284,6 +289,8 @@ class Mach1: UltraliteBaseViewController, SGCManager {
             UltraliteManager.shared.stopScan()
             CONNECTING_DEVICE = ""
 
+            // Replace the SDK link only after finding the explicitly selected device.
+            if isLinked { UltraliteManager.shared.unlink() }
             UltraliteManager.shared.link(device: peripheral!, callback: linked)
             UltraliteManager.shared.currentDevice?.isConnected.bind(listener: isConnectedListener!)
             UltraliteManager.shared.currentDevice?.batteryLevel.bind(
@@ -325,7 +332,11 @@ class Mach1: UltraliteBaseViewController, SGCManager {
         UltraliteManager.shared.stopScan()
     }
 
-    func sendTextWall(_ text: String) {
+    func sendText(_ text: String) async {
+        await sendTextWall(text)
+    }
+
+    func sendTextWall(_ text: String) async {
         //    displayTextWall(text)
         guard let device = UltraliteManager.shared.currentDevice else {
             Bridge.log("Mach1Manager: No current device")
@@ -355,7 +366,7 @@ class Mach1: UltraliteBaseViewController, SGCManager {
     ///
     /// Column composition is handled by DisplayProcessor in React Native.
     /// This method is a "dumb pipe" - it just combines and sends the text.
-    func sendDoubleTextWall(_ topText: String, _ bottomText: String) {
+    func sendDoubleTextWall(_ topText: String, _ bottomText: String) async {
         guard let device = UltraliteManager.shared.currentDevice else {
             Bridge.log("Mach1Manager: No current device")
             ready = false

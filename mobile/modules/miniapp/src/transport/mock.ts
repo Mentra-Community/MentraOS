@@ -23,6 +23,12 @@ import type {Transport, TransportDisconnectHandler, TransportMessageHandler} fro
 
 const LOG_PREFIX = "[mock-transport]"
 
+/** The one photo the mock ever takes: a 1×1 transparent PNG, so consumers that render it don't 404. */
+const MOCK_PHOTO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII="
+const MOCK_PHOTO_KEY = "photo/mock-photo"
+const MOCK_PHOTO_HANDLE = "mock-photo-read"
+const MOCK_PHOTO_BYTES = 68
+
 /**
  * Returns true if the current environment requested the mock transport
  * explicitly. Checks `?mentra=mock` query param and `localStorage.MENTRA_MOCK`.
@@ -50,10 +56,16 @@ export function isMockExplicitlyRequested(): boolean {
 export interface MockTransportOptions {
   /** Override the synthetic userId. Default "mock-user". */
   userId?: string
+  /** Override the synthetic miniapp auth token. Default "mock-miniapp-token". */
+  authToken?: string
   /** Override the synthetic packageName when window.MentraOS isn't set. */
   packageName?: string
   /** Suppress the [mock-transport] console logs. Default false. */
   silent?: boolean
+  /** Package-scoped host configuration returned in CONNECT_ACK. */
+  configuration?: Readonly<Record<string, unknown>>
+  /** The layer each configuration key came from, returned in CONNECT_ACK. */
+  configurationSources?: Readonly<Record<string, string>>
 }
 
 export class MockTransport implements Transport {
@@ -61,13 +73,19 @@ export class MockTransport implements Transport {
   private disconnectHandler: TransportDisconnectHandler | null = null
   private open_ = false
   private readonly userId: string
+  private readonly authToken: string
   private readonly packageName: string | null
   private readonly silent: boolean
+  private readonly configuration: Readonly<Record<string, unknown>>
+  private readonly configurationSources: Readonly<Record<string, string>>
 
   constructor(options: MockTransportOptions = {}) {
     this.userId = options.userId ?? "mock-user"
+    this.authToken = options.authToken ?? "mock-miniapp-token"
     this.packageName = options.packageName ?? null
     this.silent = options.silent === true
+    this.configuration = {...(options.configuration ?? {})}
+    this.configurationSources = {...(options.configurationSources ?? {})}
   }
 
   async open(): Promise<void> {
@@ -109,7 +127,7 @@ export class MockTransport implements Transport {
         // Anything that has a requestId expects a REQUEST_RESULT. Reply with a
         // synthetic empty success so app code that awaits the promise resolves.
         if (envelope.requestId) {
-          this.deliverSyntheticResult(envelope.requestId, type ?? "<unknown>")
+          this.deliverSyntheticResult(envelope.requestId, type ?? "<unknown>", payload)
         }
         return
     }
@@ -144,6 +162,14 @@ export class MockTransport implements Transport {
       capabilities: null,
       visibility: "foreground",
       colorScheme: "light",
+      configuration: {...this.configuration},
+      configurationSources: {...this.configurationSources},
+      auth: {
+        mentraUserId: this.userId,
+        oemId: "mock",
+        token: this.authToken,
+        expiresAt: Date.now() + 60 * 60 * 1000,
+      },
     }
     const envelope: MiniappEnvelope = {payload: ackPayload}
     this.log(`-> CONNECT_ACK userId=${this.userId} pkg=${incomingPackage}`)
@@ -151,8 +177,18 @@ export class MockTransport implements Transport {
     queueMicrotask(() => this.messageHandler?.(serializeEnvelope(envelope)))
   }
 
-  private deliverSyntheticResult(requestId: string, requestType: string): void {
-    const data = syntheticDataFor(requestType)
+  /** Deliver a push from the host, as the Mentra App sends one with no requestId (tests). */
+  push(payload: Record<string, unknown>): void {
+    const envelope: MiniappEnvelope = {payload}
+    queueMicrotask(() => this.messageHandler?.(serializeEnvelope(envelope)))
+  }
+
+  private deliverSyntheticResult(
+    requestId: string,
+    requestType: string,
+    requestPayload: Record<string, unknown>,
+  ): void {
+    const data = syntheticDataFor(requestId, requestType, requestPayload)
     const responsePayload = {
       type: MiniappResponseType.REQUEST_RESULT,
       ok: true,
@@ -174,20 +210,71 @@ export class MockTransport implements Transport {
  * Synthetic payload for an unrecognized request that nonetheless awaits a
  * REQUEST_RESULT. Returns enough shape to satisfy callers without crashing.
  */
-function syntheticDataFor(requestType: string): unknown {
+function syntheticDataFor(requestId: string, requestType: string, requestPayload: Record<string, unknown>): unknown {
   switch (requestType) {
-    case MiniappRequestType.PHOTO:
-      // 1×1 transparent PNG so consumers that try to render don't 404.
+    case MiniappRequestType.CAMERA_FOV: {
+      const presetFov =
+        requestPayload.preset === "narrow"
+          ? 82
+          : requestPayload.preset === "wide"
+            ? 118
+            : requestPayload.preset === "standard"
+              ? 102
+              : undefined
+      const fov = typeof requestPayload.fov === "number" ? requestPayload.fov : (presetFov ?? 102)
+      const roi = requestPayload.roiPosition
+      const roiPosition = roi === "bottom" ? "bottom" : roi === "top" ? "top" : "center"
       return {
-        photoUrl:
-          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=",
-        requestId: "mock-photo",
+        requestId,
+        fov,
+        roiPosition,
+        timestamp: Date.now(),
       }
+    }
+
+    case MiniappRequestType.PHOTO: {
+      const dataUrl = `data:image/png;base64,${MOCK_PHOTO_BASE64}`
+      // `takePhoto()` asks for the photo on the phone; `takeCloudPhoto()` still expects a download URL.
+      if (requestPayload.delivery !== "local") return {photoUrl: dataUrl, requestId: "mock-photo"}
+      return {
+        requestId: "mock-photo",
+        key: MOCK_PHOTO_KEY,
+        url: dataUrl,
+        mimeType: "image/png",
+        size: MOCK_PHOTO_BYTES,
+      }
+    }
+
+    // Enough of `session.blob` to read the mock photo back: `session.blob.bytes(photo.key)`.
+    case MiniappRequestType.BLOB_OPEN_READ: {
+      if (requestPayload.key !== MOCK_PHOTO_KEY) return null
+      const now = Date.now()
+      return {
+        handle: MOCK_PHOTO_HANDLE,
+        meta: {
+          key: MOCK_PHOTO_KEY,
+          mimeType: "image/png",
+          bytes: MOCK_PHOTO_BYTES,
+          createdAt: now,
+          updatedAt: now,
+          uri: `data:image/png;base64,${MOCK_PHOTO_BASE64}`,
+        },
+      }
+    }
+
+    case MiniappRequestType.BLOB_READ:
+      return requestPayload.handle === MOCK_PHOTO_HANDLE ? {base64: MOCK_PHOTO_BASE64, done: true} : null
+
+    case MiniappRequestType.RGB_LED:
+      return {type: "rgb_led_control_response", state: "success", requestId}
 
     case MiniappRequestType.LOCATION_POLL:
       // San Francisco fallback — using 0,0 puts dev sessions in the
       // Atlantic, which makes maps/navigation unusable in the WebView.
       return {lat: 37.7956, lng: -122.3933, accuracy: 0, timestamp: Date.now()}
+
+    case MiniappRequestType.CALENDAR_LIST_EVENTS:
+      return {events: [], truncated: false}
 
     case MiniappRequestType.STORAGE_GET:
       return {value: null}
@@ -202,7 +289,12 @@ function syntheticDataFor(requestType: string): unknown {
     case MiniappRequestType.OPEN_URL:
     case MiniappRequestType.COPY_CLIPBOARD:
     case MiniappRequestType.DOWNLOAD:
+    case MiniappRequestType.REQUEST_WIFI_SETUP:
+    case MiniappRequestType.SET_WIFI_ADB_STATE:
       return {ok: true}
+
+    case MiniappRequestType.SCAN_QR:
+      return {cancelled: true}
 
     default:
       return null

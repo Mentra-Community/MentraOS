@@ -2,11 +2,16 @@
 
 import { setBuildEnv } from './set-build-env.mjs';
 import { withRetry, isSentryTransientError, writeSummary } from './release-utils.mjs';
+import { validateReleaseArchive } from './release-bundle-config.mjs';
+import { validateAndroidSdkAnalyticsMetadata } from './release-sdk-metadata.mjs';
 import { getBuildNumber } from './build-number.mjs';
 import { cp, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import path from 'path';
 import os from 'os';
+
+const APK_ARCHITECTURES = 'arm64-v8a';
+const AAB_ARCHITECTURES = 'armeabi-v7a,arm64-v8a,x86,x86_64';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -30,9 +35,9 @@ function apkPrefix(version) {
 console.log('\n━━━ Step 1: Reading version from .env ━━━');
 await setBuildEnv();
 
-const version = process.env.EXPO_PUBLIC_MENTRAOS_VERSION;
+const version = process.env.MENTRA_APP_IDENTITY;
 if (!version) {
-  console.error('EXPO_PUBLIC_MENTRAOS_VERSION not found in .env');
+  console.error('MENTRA_APP_IDENTITY not found in .env');
   process.exit(1);
 }
 
@@ -53,7 +58,17 @@ console.log(`versionCode: ${versionCode}`);
 // ── Step 3: Prebuild + bundle ────────────────────────────────────────────────
 
 console.log('\n━━━ Step 3: Prebuild + bundle ━━━');
-process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures = 'arm64-v8a';
+// GitHub APKs are sideloaded onto physical phones, so keep the prebuild and
+// APK arm64-only. The Play AAB is built separately with every supported ABI;
+// Google Play then serves only the matching split to each device.
+process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures = APK_ARCHITECTURES;
+console.log(`APK architectures: ${APK_ARCHITECTURES}`);
+// The gradlew client JVM defaults to a 64 MB heap, and it relays every line the
+// daemon prints. A cold build prints thousands of D8 Kotlin-metadata stack
+// traces, and once that backlog outgrew 64 MB the client died with
+// OutOfMemoryError mid-build (release for b52e7660ba, 2026-11-23). The daemon's
+// own heap is org.gradle.jvmargs in gradle.properties; this is only the client.
+process.env.GRADLE_OPTS = `${process.env.GRADLE_OPTS ?? ''} -Xmx1g`.trim();
 
 // Clean android/ to avoid cached version number issues
 await $({ stdio: 'inherit' })`rm -rf android`;
@@ -87,7 +102,7 @@ console.log('\n━━━ Step 5: Building APK ━━━');
 await withRetry(
   'gradlew assembleRelease',
   () => {
-    const p = $({ cwd: 'android' })`./gradlew assembleRelease`;
+    const p = $({ cwd: 'android' })`./gradlew assembleRelease -PreactNativeArchitectures=${APK_ARCHITECTURES} --build-cache`;
     p.stdout.pipe(process.stdout);
     p.stderr.pipe(process.stderr);
     return p;
@@ -101,6 +116,45 @@ if (!existsSync(apkPath)) {
   process.exit(1);
 }
 console.log('APK built successfully');
+
+// Keep the same artifact-level contract as iOS. Android currently exports with
+// a clean Metro cache, but this prevents a future release-script regression
+// from publishing an APK with missing runtime configuration.
+validateReleaseArchive(apkPath, 'Android');
+validateAndroidSdkAnalyticsMetadata(apkPath);
+console.log('Verified Android release JS bundle configuration and Bluetooth SDK analytics metadata');
+
+// Coordinated release CI owns immutable artifact naming and distribution. Keep
+// the established build/sign/validation path, but return both store and
+// sideload artifacts before the legacy mutable GitHub release logic runs.
+const coordinatedOutputDir = process.env.MENTRA_COORDINATED_OUTPUT_DIR;
+if (coordinatedOutputDir) {
+  const releaseIdentity = process.env.MENTRA_COORDINATED_RELEASE_IDENTITY;
+  if (!releaseIdentity) {
+    throw new Error('MENTRA_COORDINATED_RELEASE_IDENTITY is required with MENTRA_COORDINATED_OUTPUT_DIR');
+  }
+  console.log('\n━━━ Coordinated release: building AAB ━━━');
+  console.log(`AAB architectures: ${AAB_ARCHITECTURES}`);
+  await withRetry(
+    'gradlew bundleRelease',
+    () => {
+      const p = $({ cwd: 'android' })`./gradlew bundleRelease -PreactNativeArchitectures=${AAB_ARCHITECTURES} --build-cache`;
+      p.stdout.pipe(process.stdout);
+      p.stderr.pipe(process.stderr);
+      return p;
+    },
+    { shouldRetry: isSentryTransientError }
+  );
+  const coordinatedAabPath = path.resolve('android/app/build/outputs/bundle/release/app-release.aab');
+  if (!existsSync(coordinatedAabPath)) throw new Error(`AAB not found at ${coordinatedAabPath}`);
+  await mkdir(coordinatedOutputDir, { recursive: true });
+  const coordinatedApk = path.resolve(coordinatedOutputDir, `mentraos-${releaseIdentity}-android.apk`);
+  const coordinatedAab = path.resolve(coordinatedOutputDir, `mentraos-${releaseIdentity}-android.aab`);
+  await cp(apkPath, coordinatedApk);
+  await cp(coordinatedAabPath, coordinatedAab);
+  console.log(`Coordinated Android artifacts: ${coordinatedApk}, ${coordinatedAab}`);
+  process.exit(0);
+}
 
 // ── Step 6: Determine beta number & rename APK ───────────────────────────────
 
@@ -163,10 +217,11 @@ console.log(`Uploaded ${apkName} to release ${tag}`);
 // ── Step 8: Build AAB ─────────────────────────────────────────────────────────
 
 console.log('\n━━━ Step 8: Building AAB ━━━');
+console.log(`AAB architectures: ${AAB_ARCHITECTURES}`);
 await withRetry(
   'gradlew bundleRelease',
   () => {
-    const p = $({ cwd: 'android' })`./gradlew bundleRelease`;
+    const p = $({ cwd: 'android' })`./gradlew bundleRelease -PreactNativeArchitectures=${AAB_ARCHITECTURES} --build-cache`;
     p.stdout.pipe(process.stdout);
     p.stderr.pipe(process.stderr);
     return p;

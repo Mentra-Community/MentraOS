@@ -102,9 +102,7 @@ public class Bridge private constructor() {
         /** Log a message and send it to JavaScript */
         @JvmStatic
         fun log(message: String) {
-            val data = HashMap<String, Any>()
-            data["message"] = message
-            sendTypedMessage("log", data as Map<String, Any>)
+            com.mentra.bluetoothsdk.utils.NativeLog.i(TAG, message)
         }
 
         /** Report tar.bz2 extraction progress to JavaScript. */
@@ -127,10 +125,34 @@ public class Bridge private constructor() {
 
         /** Send pair failure event */
         @JvmStatic
-        fun sendPairFailureEvent(error: String) {
+        fun sendPairFailureEvent(error: String, code: String? = null) {
             val data = HashMap<String, Any>()
             data["error"] = error
+            if (code != null) data["code"] = code
             sendTypedMessage("pair_failure", data as Map<String, Any>)
+        }
+
+        @JvmStatic
+        fun sendPairingInfo(
+            hadPreviousBond: Boolean,
+            pairingCode: String? = null,
+            classicBondReady: Boolean = false,
+            securePairingCapable: Boolean = true,
+            protocolVersion: Int = 1,
+            ownershipTransfer: Boolean = false,
+            ownerCommitted: Boolean = false,
+            autoAudio: Boolean = false,
+        ) {
+            val data = HashMap<String, Any>()
+            data["had_previous_bond"] = hadPreviousBond
+            if (pairingCode != null) data["pairing_code"] = pairingCode
+            data["classic_bond_ready"] = classicBondReady
+            data["secure_pairing_capable"] = securePairingCapable
+            data["protocol_version"] = protocolVersion
+            data["ownership_transfer"] = ownershipTransfer
+            data["owner_committed"] = ownerCommitted
+            data["auto_audio"] = autoAudio
+            sendTypedMessage("pairing_info", data as Map<String, Any>)
         }
 
         /** Send audio connected event - matches iOS implementation for platform parity */
@@ -160,6 +182,14 @@ public class Bridge private constructor() {
             sendTypedMessage("mic_lc3", body as Map<String, Any>)
         }
 
+        @JvmStatic
+        internal fun sendMicHealth(health: MicHealth, reason: String) {
+            val body = HashMap(health.toMap())
+            body["reason"] = reason
+            body["timestamp"] = System.currentTimeMillis()
+            sendTypedMessage("mic_health", body)
+        }
+
         private fun micPcmEventBody(data: ByteArray): HashMap<String, Any> {
             val voiceActivityDetectionEnabled =
                     DeviceStore.get("glasses", "voiceActivityDetectionEnabled") as? Boolean
@@ -171,6 +201,10 @@ public class Bridge private constructor() {
             body["channels"] = MIC_CHANNELS
             body["encoding"] = "pcm_s16le"
             body["voiceActivityDetectionEnabled"] = voiceActivityDetectionEnabled
+            // Stamped per frame so a consumer that pinned the source can verify it rather than
+            // assume it. Read from the store, not from a captured value: the whole point is to
+            // report the microphone that is selected right now.
+            body["source"] = DeviceStore.store.get("bluetooth", "currentMic") as? String ?: ""
             return body
         }
 
@@ -221,6 +255,33 @@ public class Bridge private constructor() {
             sendTypedMessage("speaking_status", body as Map<String, Any>)
         }
 
+        /**
+         * Send a phone-side speech activity transition from the on-device Silero detector.
+         * [silentForMs] is 0 while speaking; on a silence transition, how long it has been quiet.
+         */
+        @JvmStatic
+        fun sendSpeechActivity(speaking: Boolean, silentForMs: Long) {
+            val body = HashMap<String, Any>()
+            body["speaking"] = speaking
+            body["silentForMs"] = silentForMs
+            body["timestamp"] = System.currentTimeMillis()
+            sendTypedMessage("speech_activity", body as Map<String, Any>)
+        }
+
+        /**
+         * Send on-device keyword spotter state or a detection. [kind] is "loading", "ready",
+         * "detected" or "error"; it describes only the wake-word model.
+         */
+        @JvmStatic
+        fun sendWakeWord(kind: String, phrase: String, message: String? = null) {
+            val body = HashMap<String, Any>()
+            body["kind"] = kind
+            body["phrase"] = phrase
+            body["timestamp"] = System.currentTimeMillis()
+            if (message != null) body["message"] = message
+            sendTypedMessage("wake_word", body as Map<String, Any>)
+        }
+
         /** Send battery status */
         @JvmStatic
         fun sendBatteryStatus(level: Int, charging: Boolean) {
@@ -238,7 +299,11 @@ public class Bridge private constructor() {
                 deviceModel: String,
                 deviceName: String,
                 deviceAddress: String = "",
-                rssi: Int? = null
+                rssi: Int? = null,
+                projectName: String? = null,
+                pairingMode: Boolean? = null,
+                pairingCode: String? = null,
+                securePairingCapable: Boolean? = null,
         ) {
             val searchResults =
                     (DeviceStore.store.getCategory("bluetooth")["searchResults"] as? List<*>)
@@ -250,7 +315,7 @@ public class Bridge private constructor() {
                                         ?.toMap()
                             }
                             ?: emptyList()
-            val id = "$deviceModel:$deviceName"
+            val id = listOfNotNull(deviceModel, projectName?.takeIf { it.isNotBlank() }, deviceName).joinToString(":")
             val newResult =
                     buildMap<String, Any> {
                         put("id", id)
@@ -259,12 +324,30 @@ public class Bridge private constructor() {
                         if (deviceAddress.isNotBlank()) {
                             put("address", deviceAddress)
                         }
+                        projectName?.takeIf { it.isNotBlank() }?.let { put("projectName", it) }
                         rssi?.let { put("rssi", it) }
+                        pairingMode?.let { put("pairingMode", it) }
+                        pairingCode?.takeIf { it.isNotBlank() }?.let { put("pairingCode", it) }
+                        securePairingCapable?.let { put("securePairingCapable", it) }
                     }
             // Keep the public searchResults array stable as glasses are added or removed.
             // Duplicate discoveries refresh their existing row; only new glasses append.
             val uniqueResults = mergeStableSearchResults(searchResults, newResult, deviceModel)
             DeviceStore.set("bluetooth", "searchResults", uniqueResults)
+        }
+
+        /** Drop glasses from the search results, for example when their pairing window closed. */
+        @JvmStatic
+        fun removeDiscoveredDevice(deviceModel: String, deviceName: String) {
+            val searchResults =
+                    DeviceStore.store.getCategory("bluetooth")["searchResults"] as? List<*> ?: return
+            val remaining =
+                    searchResults.filterNot { result ->
+                        val values = result as? Map<*, *>
+                        values?.get("model") == deviceModel && values["name"] == deviceName
+                    }
+            if (remaining.size == searchResults.size) return
+            DeviceStore.set("bluetooth", "searchResults", remaining)
         }
 
         private fun mergeStableSearchResults(
@@ -356,6 +439,41 @@ public class Bridge private constructor() {
             sendTypedMessage("switch_status", body)
         }
 
+        /**
+         * Mic tuning values the glasses report as actually in force (post-clamp),
+         * from sr_mictun / sr_micst.
+         */
+        @JvmStatic
+        fun sendMicTuningState(state: Map<String, Any>) {
+            sendTypedMessage("mic_tuning_state", HashMap(state))
+        }
+
+        /** Wear state from sr_wrst, or from a wear transition on the glasses. */
+        @JvmStatic
+        fun sendWearState(worn: Boolean, extras: Map<String, Any> = emptyMap()) {
+            val body = HashMap<String, Any>()
+            body["worn"] = worn
+            body.putAll(extras)
+            sendTypedMessage("wear_state", body)
+        }
+
+        /** Wear vote config the glasses report as in force, from sr_weartun. */
+        @JvmStatic
+        fun sendWearTuningState(state: Map<String, Any>) {
+            sendTypedMessage("wear_tuning", HashMap(state))
+        }
+
+        /** Disposable mic RMS sample from sr_micrms. */
+        @JvmStatic
+        fun sendMicRms(rms: Int, gateOpen: Boolean, speakerElevated: Boolean, generation: Int) {
+            val body = HashMap<String, Any>()
+            body["rms"] = rms
+            body["gateOpen"] = gateOpen
+            body["speakerElevated"] = speakerElevated
+            body["generation"] = generation
+            sendTypedMessage("mic_rms", body)
+        }
+
         @JvmStatic
         fun sendPhotoError(requestId: String, errorCode: String, errorMessage: String) {
             val timestamp = System.currentTimeMillis()
@@ -374,6 +492,16 @@ public class Bridge private constructor() {
             sendTypedMessage("photo_status", statusJson)
         }
 
+        @JvmStatic
+        fun sendCameraStatus(statusJson: Map<String, Any>) {
+            sendTypedMessage("camera_status", statusJson)
+        }
+
+        @JvmStatic
+        fun sendPhotoResponse(responseJson: Map<String, Any>) {
+            sendTypedMessage("photo_response", responseJson)
+        }
+
         /** Send RGB LED control response */
         @JvmStatic
         fun sendRgbLedControlResponse(requestId: String, success: Boolean, error: String?) {
@@ -390,6 +518,87 @@ public class Bridge private constructor() {
             } catch (e: Exception) {
                 log("Bridge: Error sending rgb_led_control_response: $e")
             }
+        }
+
+        @JvmStatic
+        fun sendSettingsAck(values: Map<String, Any>) {
+            val body = HashMap<String, Any>()
+            body["type"] = "settings_ack"
+            values.forEach { (key, value) ->
+                body[key] = value
+            }
+            sendTypedMessage("settings_ack", body)
+        }
+
+        @JvmStatic
+        fun sendVideoRecordingStatus(values: Map<String, Any>) {
+            val body = HashMap<String, Any>()
+            body["type"] = "video_recording_status"
+            values.forEach { (key, value) ->
+                body[key] = value
+            }
+            sendTypedMessage("video_recording_status", body)
+        }
+
+        @JvmStatic
+        fun sendMediaUploadEvent(type: String, values: Map<String, Any>) {
+            val body = HashMap<String, Any>()
+            body["type"] = type
+            values.forEach { (key, value) ->
+                body[key] = value
+            }
+            sendTypedMessage(type, body)
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun sendVersionInfo(values: Map<String, Any>, responseChunk: String = "version_info") {
+            fun stringField(vararg keys: String): String =
+                    keys.firstNotNullOfOrNull { key -> values[key] as? String } ?: ""
+            val body = HashMap<String, Any>()
+            body["type"] = "version_info"
+            body[VersionInfoResponseAccumulator.RESPONSE_CHUNK_KEY] = responseChunk
+            mapOf(
+                "chunkIndex" to VersionInfoResponseAccumulator.RESPONSE_INDEX_KEY,
+                "chunkCount" to VersionInfoResponseAccumulator.RESPONSE_COUNT_KEY,
+                "final" to VersionInfoResponseAccumulator.RESPONSE_FINAL_KEY,
+                "sid" to VersionInfoResponseAccumulator.RESPONSE_SID_KEY,
+            ).forEach { (wireKey, internalKey) -> values[wireKey]?.let { body[internalKey] = it } }
+            (values["requestId"] as? String ?: values["request_id"] as? String)
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let {
+                        body[VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY] = it
+                    }
+            body["versionInfoType"] = stringField("versionInfoType", "version_info_type")
+            body["sid"] = stringField("sid")
+            body["androidVersion"] = stringField("androidVersion", "android_version")
+            body["firmwareVersion"] = stringField("firmwareVersion", "firmware_version")
+            body["besFirmwareVersion"] = stringField("besFirmwareVersion", "bes_fw_version")
+            body["mtkFirmwareVersion"] = stringField("mtkFirmwareVersion", "mtk_fw_version")
+            body["buildNumber"] = stringField("buildNumber", "build_number")
+            // Only when present: this event fires per version_info chunk and only chunk 1
+            // carries package_name, so an unconditional "" would clobber a known identity.
+            stringField("packageName", "package_name").takeIf { it.isNotEmpty() }?.let {
+                body["packageName"] = it
+            }
+            (values["systemTimeMs"] as? Number ?: values["system_time_ms"] as? Number)?.let {
+                body["systemTimeMs"] = it.toLong()
+            }
+            body["otaVersionUrl"] = stringField("otaVersionUrl", "ota_version_url")
+            body["appVersion"] = stringField("appVersion", "app_version")
+            (values["hotspotOtaVersion"] as? Number
+                            ?: values["hotspot_ota_version"] as? Number)
+                    ?.let { body["hotspotOtaVersion"] = it.toInt() }
+            for ((key, wireKey) in listOf(
+                "wifiForgetResultVersion" to "wifi_forget_result_version",
+                "savedWifiNetworksVersion" to "saved_wifi_networks_version",
+            )) {
+                if (values.containsKey(key) || values.containsKey(wireKey)) {
+                    // Preserve malformed presence: it must not become legacy or be rounded to v1.
+                    body[key] = values[key] ?: values[wireKey] ?: -1
+                }
+            }
+            sendTypedMessage("version_info", body)
         }
 
         /**
@@ -449,27 +658,134 @@ public class Bridge private constructor() {
             sendTypedMessage("glasses_serial_number", body as Map<String, Any>)
         }
 
-        /** Send WiFi status change */
+        /**
+         * Send WiFi status change. [error] is the glasses' provisioning failure reason
+         * (e.g. "connect_timeout", "connected_to_other_network") when this status is the
+         * verdict of a failed connect attempt; null for routine link-state updates.
+         */
         @JvmStatic
-        fun sendWifiStatusChange(connected: Boolean, ssid: String?, localIp: String?) {
+        @JvmOverloads
+        fun sendWifiStatusChange(
+                connected: Boolean,
+                ssid: String?,
+                localIp: String?,
+                error: String? = null
+        ) {
             val status = WifiStatus.fromStoreFields(connected, ssid, localIp) ?: return
-            sendTypedMessage("wifi_status_change", status.toMap())
+            val payload =
+                    if (error != null) status.toMap() + mapOf("error" to error)
+                    else status.toMap()
+            sendTypedMessage("wifi_status_change", payload)
+        }
+
+        @JvmStatic
+        fun sendWifiForgetResult(
+                requestId: String,
+                sid: String,
+                ssid: String,
+                protocolVersion: Int,
+                outcome: String,
+                legacyDispatched: Boolean?,
+                connected: Boolean?,
+                currentSsid: String,
+                localIp: String,
+                error: String?,
+        ) {
+            val body =
+                    normalizeWifiForgetResultEvent(
+                            requestId,
+                            sid,
+                            ssid,
+                            protocolVersion,
+                            outcome,
+                            legacyDispatched,
+                            connected,
+                            currentSsid,
+                            localIp,
+                            error,
+                    )
+            if (body == null) {
+                log("Dropping malformed wifi_forget_result without modern or legacy fields")
+                return
+            }
+            sendTypedMessage("wifi_forget_result", body)
+        }
+
+        @JvmStatic
+        fun sendSavedWifiNetworks(
+                requestId: String,
+                sid: String,
+                protocolVersion: Int,
+                outcome: String,
+                networks: List<String>,
+                error: String?,
+        ) {
+            val body = HashMap<String, Any>()
+            body["requestId"] = requestId
+            body["sid"] = sid
+            body["protocolVersion"] = protocolVersion
+            body["outcome"] = outcome
+            body["networks"] = networks
+            if (error != null) body["error"] = error
+            sendTypedMessage("saved_wifi_networks", body)
+        }
+
+        /**
+         * Claim the WiFi scan-results store for a newly requested scan. Called by the
+         * SDK when it generates the scanId, BEFORE the scan command goes out: store
+         * ownership is decided at request time, not by whichever chunk arrives first,
+         * so a delayed chunk from an older, abandoned scan can never reset or clobber
+         * the current scan's accumulator.
+         */
+        @JvmStatic
+        fun claimWifiScanResults(scanId: String) {
+            DeviceStore.apply("bluetooth", "wifiScanActiveScanId", scanId)
         }
 
         /** Send WiFi scan results */
         @JvmStatic
-        fun updateWifiScanResults(networks: List<Map<String, Any>>) {
-            var storedNetworks: List<Map<String, Any>> =
-                    DeviceStore.get("bluetooth", "wifiScanResults") as? List<Map<String, Any>>
-                            ?: emptyList()
-            // add the networks to the storedNetworks array, removing duplicates by ssid
-            val updatedNetworks = storedNetworks.toMutableList()
-            for (network in networks) {
-                if (!updatedNetworks.any { it["ssid"] as? String == network["ssid"] as? String }) {
-                    updatedNetworks.add(network)
+        fun updateWifiScanResults(
+                networks: List<Map<String, Any>>,
+                scanComplete: Boolean,
+                scanId: String? = null
+        ) {
+            // Only chunks echoing the active scanId claimed at request time may mutate
+            // the store; foreign chunks are still forwarded to the SDK sink, which
+            // drops stale ids itself. Scan-id-less chunks (old firmware) keep the
+            // legacy accumulate-forever store behavior.
+            val ownsStore =
+                    scanId == null || scanId == DeviceStore.get("bluetooth", "wifiScanActiveScanId")
+            var updatedNetworks: List<Map<String, Any>> = networks
+            if (ownsStore) {
+                var storedNetworks: List<Map<String, Any>> =
+                        DeviceStore.get("bluetooth", "wifiScanResults") as? List<Map<String, Any>>
+                                ?: emptyList()
+                val lastScanId = DeviceStore.get("bluetooth", "wifiScanResultsScanId")
+                if (scanId != null && scanId != lastScanId) {
+                    // First chunk of a new scan: drop networks accumulated for a previous scan
+                    // so stale entries never carry over into this scan's store.
+                    storedNetworks = emptyList()
+                    DeviceStore.apply("bluetooth", "wifiScanResultsScanId", scanId)
                 }
+                // add the networks to the storedNetworks array, removing duplicates by ssid
+                val merged = storedNetworks.toMutableList()
+                for (network in networks) {
+                    if (!merged.any { it["ssid"] as? String == network["ssid"] as? String }) {
+                        merged.add(network)
+                    }
+                }
+                DeviceStore.apply("bluetooth", "wifiScanResults", merged)
+                updatedNetworks = merged
             }
-            DeviceStore.apply("bluetooth", "wifiScanResults", updatedNetworks)
+            val body = HashMap<String, Any>()
+            // Correlated scans: the SDK accumulates and dedupes chunks per scanId itself,
+            // so forward only this chunk; the merged store list is for UI consumers.
+            body["networks"] = if (scanId != null) networks else updatedNetworks
+            body["scanComplete"] = scanComplete
+            if (scanId != null) {
+                body["scanId"] = scanId
+            }
+            sendTypedMessage("wifi_scan_result", body)
         }
 
         /** Send gallery status - matches iOS MentraLive.swift handleGalleryStatus pattern */
@@ -479,14 +795,21 @@ public class Bridge private constructor() {
                 videoCount: Int,
                 totalCount: Int,
                 totalSize: Long,
-                hasContent: Boolean
+                hasContent: Boolean,
+                cameraBusy: Boolean,
+                cameraBusyReason: String?
         ) {
             val galleryData = HashMap<String, Any>()
+            galleryData["type"] = "gallery_status"
             galleryData["photos"] = photoCount
             galleryData["videos"] = videoCount
             galleryData["total"] = totalCount
             galleryData["totalSize"] = totalSize
             galleryData["hasContent"] = hasContent
+            galleryData["cameraBusy"] = cameraBusy
+            if (!cameraBusyReason.isNullOrBlank()) {
+                galleryData["cameraBusyReason"] = cameraBusyReason
+            }
 
             sendTypedMessage("gallery_status", galleryData as Map<String, Any>)
         }
@@ -522,26 +845,6 @@ public class Bridge private constructor() {
             sendTypedMessage("mtk_update_complete", eventBody as Map<String, Any>)
         }
 
-        /**
-         * Send OTA update available notification - glasses have detected an available update
-         * (background mode)
-         */
-        @JvmStatic
-        fun sendOtaUpdateAvailable(
-                versionCode: Long,
-                versionName: String,
-                updates: List<String>,
-                totalSize: Long
-        ) {
-            val eventBody = HashMap<String, Any>()
-            eventBody["version_code"] = versionCode
-            eventBody["version_name"] = versionName
-            eventBody["updates"] = updates
-            eventBody["total_size"] = totalSize
-
-            sendTypedMessage("ota_update_available", eventBody as Map<String, Any>)
-        }
-
         /** Send ota_start_ack — glasses confirmed receipt of ota_start command */
         @JvmStatic
         fun sendOtaStartAck() {
@@ -563,6 +866,7 @@ public class Bridge private constructor() {
                 status: String,
                 errorMessage: String? = null,
                 glassesTimeMs: Long? = null,
+                bytesDownloaded: Long? = null,
         ) {
             val eventBody = HashMap<String, Any>()
             eventBody["session_id"] = sessionId
@@ -573,6 +877,7 @@ public class Bridge private constructor() {
             eventBody["step_percent"] = stepPercent
             eventBody["overall_percent"] = overallPercent
             eventBody["status"] = status
+            bytesDownloaded?.let { eventBody["bytes_downloaded"] = it }
             errorMessage?.let { eventBody["error_message"] = it }
             if (glassesTimeMs != null && glassesTimeMs > 0) {
                 eventBody["glasses_time_ms"] = glassesTimeMs
@@ -626,6 +931,20 @@ public class Bridge private constructor() {
             sendTypedMessage("imu_gesture_event", eventBody as Map<String, Any>)
         }
 
+        /**
+         * Send a single accelerometer reading from the glasses IMU - matches iOS
+         * Bridge.sendAccelEvent. A richer combined IMU event (gyro + magnetometer) is future work.
+         */
+        @JvmStatic
+        fun sendAccelEvent(x: Float, y: Float, z: Float, timestamp: Long) {
+            val body = HashMap<String, Any>()
+            body["x"] = x
+            body["y"] = y
+            body["z"] = z
+            body["timestamp"] = timestamp
+            sendTypedMessage("accel_event", body as Map<String, Any>)
+        }
+
         // Arbitrary WS Comms (don't use these, make a dedicated function for your use case):
 
         /** Send WebSocket text message */
@@ -667,13 +986,14 @@ public class Bridge private constructor() {
                     return
                 }
 
-                if (shouldTraceTypedMessage(type)) {
+                val tracePayload = tracePayloadForTypedMessage(type, mutableBody as Map<String, Any>)
+                if (tracePayload != null) {
                     try {
                         BleTraceLogger.logMap(
                             "phone_to_app",
                             "sdk_event_dispatch",
                             type,
-                            mutableBody as Map<String, Any>,
+                            tracePayload,
                         )
                     } catch (e: Exception) {
                         Log.d(TAG, "BLE trace logging failed for typed message '$type'", e)
@@ -698,8 +1018,29 @@ public class Bridge private constructor() {
             }
         }
 
-        private fun shouldTraceTypedMessage(type: String): Boolean =
-                type != "log" && type != "mic_pcm" && type != "mic_lc3"
+        /**
+         * Returns null for events that must not be traced.
+         *
+         * "log" is excluded so tracing never recurses back through NativeLog. Audio payload
+         * events are excluded because they arrive at frame rate: tracing them turned every
+         * microphone frame into a second bridge event, and each of those pins a JNI global
+         * reference until JavaScript drains it. A JavaScript thread busy with call audio
+         * cannot keep up, so the references accumulated until the process-wide table
+         * overflowed and the runtime aborted. Audio faults (sequence gaps, decode failures)
+         * are still reported through "mic_health", and healthy frames need no trace.
+         */
+        private fun tracePayloadForTypedMessage(
+                type: String,
+                body: Map<String, Any>
+        ): Map<String, Any>? =
+                when {
+                    type == "log" -> null
+                    isAudioPayloadEvent(type) -> null
+                    else -> body
+                }
+
+        private fun isAudioPayloadEvent(type: String): Boolean =
+                type == "mic_pcm" || type == "mic_lc3"
     }
 
     init {

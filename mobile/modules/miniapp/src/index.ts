@@ -3,26 +3,33 @@
  *
  * Public entry point. Consumers do:
  *
- *   import {MiniappSession} from "@mentra/miniapp"
- *   import {useSession} from "@mentra/miniapp/react"
+ *   import {MiniappSession} from "@mentra/miniapp"            // background JSContext
+ *   import {useColorScheme} from "@mentra/miniapp/react"      // UI WebView hooks
  *   import {MiniappRequestType} from "@mentra/miniapp/protocol"
  */
 
-import {installDevReloadListenerIfDevMode} from "./dev-reload"
-
-// Auto-install the dev-reload listener on module import so authors get live
-// reload for free in dev builds. No-op in production (gated on
-// window.MentraOS.miniappDeveloperMode).
-installDevReloadListenerIfDevMode()
-
 export {MiniappSession, NotConnectedError} from "./session"
 export type {
+  AuthUpdatePayload,
   ConnectAckPayload,
+  DisplayCapabilities,
   GlassesCapabilities,
+  HostFeatures,
+  MiniappAuthState,
   MiniappRequestError,
   MiniappSessionOptions,
   MiniappVisibility,
 } from "./session"
+export type {AuthFetchOptions, AuthModule} from "./modules/auth"
+export {MiniappConfigurationError} from "./modules/configuration"
+export type {
+  ConfigurationFile,
+  ConfigurationModule,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
@@ -31,13 +38,22 @@ export {getMentraOSGlobals} from "./globals"
 export type {MentraOSGlobals, MiniappCapsuleMenuRect, MiniappColorScheme, MiniappSafeAreaInsets} from "./globals"
 
 export {MiniappErrorCode, MiniappRequestType, MiniappResponseType, MiniappStreamType} from "./protocol"
+export {CLOUD_STATUS_STREAM} from "./modules/cloud"
 
-// Hardware requirement types — re-exported from @mentra/types so miniapp
-// authors can type their miniapp.json manifest without pulling in the types
-// package directly. Keep explicit exports (enums as value, interfaces as
-// type) per @mentra/types' Bun-compat convention.
-export {HardwareType, HardwareRequirementLevel} from "@mentra/types"
-export type {HardwareRequirement} from "@mentra/types"
+// Language registry (issue 021): canonical language types + the validation
+// error the typed transcription/translation surfaces throw.
+export {
+  MiniappValidationError,
+  SUPPORTED_LANGUAGE_HINTS,
+  SUPPORTED_TRANSCRIPTION_LANGUAGES,
+  isTranscriptionLanguage,
+} from "./modules/languages"
+export type {LanguageHint, TranscriptionLanguage} from "./modules/languages"
+export type {CloudClientAudioTransport, CloudClientConnectionStatus, CloudClientStatus} from "./modules/cloud"
+
+// Canonical miniapp manifest hardware contract.
+export {HardwareType, HardwareRequirementLevel} from "./hardware"
+export type {HardwareRequirement} from "./hardware"
 
 // Transports — exported for advanced uses (forced transport injection, tests)
 export {createTransport} from "./transport/auto"
@@ -51,22 +67,22 @@ export type {Transport, TransportDisconnectHandler, TransportMessageHandler} fro
 
 // Module types — useful for typing handlers in consumer code
 export type {
-  BitmapView,
-  ClearView,
-  DashboardCard,
-  DisplayOptions,
-  DoubleTextWall,
-  Layout,
-  LayoutType,
-  ReferenceCard,
-  TextWall,
+  DisplayBreakMode,
+  RenderBox,
+  RenderElement,
+  RenderOptions,
+  RenderRectStyle,
+  RenderResult,
+  RenderTextStyle,
+  RenderTextLayout,
+  RenderTextLine,
   ViewType,
 } from "./modules/display"
 export type {
+  AccelData,
   AudioChunkData,
   BatteryData,
   ButtonPressData,
-  CalendarEventData,
   ConnectionData,
   HeadingData,
   HeadPositionData,
@@ -78,23 +94,93 @@ export type {
   TranslationData,
   UnsubscribeFn,
   VadData,
+  WifiData,
 } from "./modules/events"
-export type {PlayAudioOptions, SpeakOptions, SpeakResult, SpeakerState, SpeakerStateEvent} from "./modules/speaker"
+export type {CalendarEvent, CalendarListOptions, CalendarListResult, PhoneWifiEnableResult} from "./modules/phone"
 export type {
+  PlayAudioOptions,
+  SpeakOptions,
+  SpeakResult,
+  SpeakerState,
+  SpeakerStateEvent,
+  SpeakerStreamOptions,
+  SpeakerStreamSampleRate,
+  SpeakerStreamWriteResult,
+} from "./modules/speaker"
+export {SpeakerStreamWriter, SPEAKER_STREAM_MAX_BUFFERED_MS, SPEAKER_WRITE_CHUNK_BYTES} from "./modules/speaker"
+export type {SpeechProcessing} from "./modules/speechProcessing"
+export type {
+  CameraFovPreset,
+  CameraFovRequest,
+  CameraFovResult,
+  CameraRoiPosition,
+  CameraSession,
+  CameraWarmUp,
+  CloudPhotoTaken,
+  CaptureOptions,
+  PhotoCapture,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoThumbnail,
+  PhotoSize,
   PhotoTaken,
+  SessionPhotoOptions,
   SetCameraFovOptions,
   StartVideoRecordingOptions,
+  StopVideoRecordingOptions,
+  TakeCloudPhotoOptions,
   TakePhotoOptions,
   VideoRecordingStarted,
 } from "./modules/camera"
 export type {DashboardMode} from "./modules/dashboard"
+export type {CloudModule} from "./modules/cloud"
 export type {LedColor, LedControlOptions} from "./modules/led"
-export type {StartUnmanagedOptions, StartManagedOptions, ManagedStreamResult, StreamStatus} from "./modules/stream"
-export type {ShareOptions, ShareResult, DownloadOptions, DownloadResult} from "./modules/system"
+export type {
+  RestreamDestination,
+  StartStreamOptions,
+  StreamAudioConfig,
+  StreamResolvedConfig,
+  StreamResult,
+  StreamLiveStats,
+  StreamStatus,
+  StreamStatusSource,
+  StreamVideoConfig,
+  StreamPreviewOptions,
+  PreviewHandle,
+  PreviewHandleState,
+  PreviewHandleStatus,
+} from "./modules/stream"
+export {PreviewError} from "./modules/stream"
+export {PREVIEW_ERROR_CODES, PREVIEW_UI_CHANNEL, isPreviewErrorCode} from "./protocol"
+export type {PreviewErrorCode, PreviewSource, PreviewStatus} from "./protocol"
+export type {
+  ShareOptions,
+  ShareResult,
+  DownloadOptions,
+  DownloadResult,
+  ScanQrOptions,
+  ScanQrResult,
+} from "./modules/system"
+export type {
+  MiniappInfo,
+  MiniappActionInfo,
+  MiniappCompatibility,
+  ListMiniappsOptions,
+  InstallMiniappCompatibility,
+  InstallMiniappCompatibilityRequest,
+  InstallMiniappRequest,
+  InstallMiniappResult,
+  InstallMiniappFailureReason,
+  MiniappHardwareRequirement,
+} from "./modules/miniapps"
+export type {ActionContext, ActionHandler, InvokeOptions} from "./modules/actions"
 
 // Domain module types — exported so consumers can type module references
 // (rare; most authors interact via session.<module>.<method> directly).
 export type {DisplayManager} from "./modules/display"
+export type {MiniappsModule} from "./modules/miniapps"
+export type {ActionsModule} from "./modules/actions"
+export type {TelemetryModule, TelemetryProperties, TelemetryValue} from "./modules/telemetry"
 export type {GlassesModule} from "./modules/glasses"
 export type {HeadingModule} from "./modules/heading"
 export type {ImuModule} from "./modules/imu"
@@ -113,6 +199,8 @@ export type {
   NavManeuver,
   NavOffRoute,
   NavPermissionResult,
+  NavPlaceDetails,
+  NavPlaceSuggestion,
   NavRerouting,
   NavRoute,
   NavState,
@@ -127,9 +215,57 @@ export type {
 } from "./modules/navigation"
 export type {PermissionsModule, PermissionErrorEvent} from "./modules/permissions"
 export type {PhoneModule, PhoneNotificationsModule, PhoneCalendarModule} from "./modules/phone"
-export type {TranscriptionModule, TranscriptionConfig} from "./modules/transcription"
+export type {
+  TranscriptionModule,
+  TranscriptionConfig,
+  TranscriptionModelStatus,
+  TranscriptionOptions,
+} from "./modules/transcription"
 export type {TranslationModule} from "./modules/translation"
 export type {SpeakerModule} from "./modules/speaker"
+export type {
+  MeetingModule,
+  MeetingJoinOptions,
+  MeetingCreateOptions,
+  CreatedMeeting,
+  MeetingConfiguration,
+  MeetingIdentity,
+  MeetingIdentityMode,
+  MeetingGuestReason,
+  MeetingState,
+  MeetingEndReason,
+  MeetingPhase,
+  MeetingProvider,
+  MeetingVideoSource,
+  MeetingWhepVideoSource,
+  MeetingSoftApVideoSource,
+  MeetingParticipant,
+  MeetingParticipantState,
+  MeetingMediaSource,
+  MeetingCapability,
+  MeetingCapabilities,
+  MeetingSoftApProgress,
+  MeetingSoftApRecovery,
+  MeetingSoftApStep,
+  MeetingSoftApStepState,
+  MeetingSoftApStepStatus,
+  MeetingStillError,
+  MeetingStillFailure,
+  MeetingStillPhase,
+  MeetingStillResult,
+} from "./modules/meeting"
+export {
+  MEETING_HOST_UPDATE_MESSAGE,
+  parseMeetingCapabilities,
+  parseMeetingEndReason,
+  parseMeetingMediaSource,
+  parseMeetingParticipants,
+  parseMeetingRecovery,
+  parseMeetingSoftApProgress,
+  validateMeetingVideoSource,
+} from "./modules/meeting"
 
 // Permission types
 export type {PermissionType, PermissionRecord} from "./session"
+
+export type {WakeWordEvent} from "./modules/mic"

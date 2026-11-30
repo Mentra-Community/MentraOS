@@ -1,23 +1,247 @@
 name: MentraOS ASG Client Build
+run-name: "${{ inputs.routine_pr && format('Routine PR #{0} {1} {2}{3}', inputs.routine_pr, inputs.routine_head_sha, inputs.routine_base, inputs.routine_operation && format(' {0}', inputs.routine_operation) || '') || '' }}"
+
+# Pull requests: publish the ASG client a PR mobile build pins for glasses OTA.
+#
+# Every Android PR APK and signed iPhone/Mac PR app embeds the OTA manifest URL
+# https://artifactscdn.mentraglass.com/<repo>/releases/pr-builds/ota-pr-<n>-<head sha>.json
+# and this workflow is the only producer of that manifest, so its pull_request
+# paths must stay a superset of both mobile workflows'. The manifest points at an ASG
+# client built from the PR's own ASG sources: the `select` job fingerprints
+# those sources exactly like the coordinated release lane and reuses the
+# coordinated artifact when one exists (the common case for PRs that leave
+# asg_client untouched); otherwise the `build` job builds one and publishes it
+# next to the manifest on the pr-builds release.
+#
+# Pushes to main and manual dispatches only compile-check the ASG client.
 
 on:
   pull_request:
+    branches-ignore: [dev, main]
     paths:
+      - "mobile/**"
+      - "android_core/**"
+      - "cloud-v2/packages/cloud-client/src/**"
+      - "cloud-v2/packages/cloud-client/react-native/**"
+      - "cloud-v2/packages/cloud-client/package.json"
+      - "cloud-v2/packages/protocol/src/**"
+      - "cloud-v2/packages/protocol/package.json"
+      - "cloud-v2/packages/runtime/src/protocol/**"
+      - "cloud-v2/bun.lock"
+      - "package.json"
+      - "bun.lock"
       - "asg_client/**"
+      - ".github/workflows/mentra-app-android-build.yml"
       - ".github/workflows/mentra-asg-client-build.yml"
-  push:
-    branches:
-      - main
-      - dev
+      - ".github/actions/inject-signing/**"
+      - ".github/scripts/pr-mobile-build*"
+      - ".github/scripts/mobile-build-inputs*"
+      - ".github/scripts/ensure-android-ndk*"
+      - ".github/scripts/install-android-sdk*"
+      - ".github/scripts/pr_mobile_config.py"
+      - ".github/scripts/prepare-pr-mobile*"
+      - ".github/scripts/resolve-android-version-code*"
+      - ".github/scripts/repackage-pr-apk*"
+      - ".github/scripts/test_repackage_pr_apk.py"
+      - ".github/scripts/notify-pr-builds*"
+      - ".github/workflows/mentra-app-ios-build.yml"
+      - ".github/workflows/reusable-pr-build-notification.yml"
+      - ".github/scripts/pr-ios-artifacts*"
+      - ".github/scripts/ios-*"
+      - ".github/actions/disk-guard/**"
+      - ".github/scripts/pr-android-artifacts*"
+      - ".github/scripts/select-pr-asg.mjs"
+      - ".github/scripts/compute-asg-build-identity.mjs"
+      - ".github/scripts/allocate-asg-version.mjs"
+      - ".github/scripts/build-bluetooth-sdk-ota-manifest.mjs"
   workflow_dispatch:
+    inputs:
+      routine_pr:
+        description: Trusted routine coverage PR number
+        type: string
+        required: false
+      routine_operation:
+        description: Retained Core producer correlation ID
+        required: false
+        type: string
+      routine_head_sha:
+        description: Exact selected PR head
+        type: string
+        required: false
+      routine_base:
+        description: Exact selected PR base
+        type: string
+        required: false
+
+# A PR event and routine intake share one immutable publication for the exact head.
+# Serialize redelivery rather than cancelling a publisher after it committed bytes.
+concurrency:
+  group: asg-client-build-${{ github.event.pull_request.number || inputs.routine_pr || github.ref }}-${{ github.event.pull_request.head.sha || inputs.routine_head_sha || github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
   pull-requests: write
 
+env:
+  ARTIFACTS_R2_ACCOUNT_ID: ${{ vars.ARTIFACTS_R2_ACCOUNT_ID }}
+  ARTIFACTS_R2_BUCKET: artifactscdn
+  # Content-addressed ASG artifacts of the coordinated release lane
+  # (reusable-coordinated-ota.yml): mentra-live-asg-<versionCode>-<fingerprint>.{apk,json}.
+  ASG_RELEASE_TAG: mentra-coordinated-asg
+  PR_BUILDS_TAG: pr-builds
+
 jobs:
+  routine-pr:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      merge_sha: ${{ steps.resolve.outputs.merge_sha }}
+      head_ref: ${{ steps.resolve.outputs.head_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          persist-credentials: false
+      - name: Validate explicit routine PR metadata
+        id: resolve
+        if: inputs.routine_pr != ''
+        uses: actions/github-script@v7
+        env:
+          ROUTINE_PR: ${{ inputs.routine_pr }}
+          ROUTINE_HEAD_SHA: ${{ inputs.routine_head_sha }}
+          ROUTINE_BASE: ${{ inputs.routine_base }}
+        with:
+          script: |
+            if (context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/dev') throw new Error('Explicit PR builds require trusted dev dispatch');
+            const {prepareExplicitRoutinePr} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/prepare-explicit-routine-pr.mjs`);
+            await prepareExplicitRoutinePr({github, context, core});
+
+  select:
+    needs: routine-pr
+    if: (github.event_name == 'pull_request' || inputs.routine_pr != '')
+    # Blacksmith like the build itself: a GitHub-hosted gate stalls every ASG
+    # PR build whenever GitHub-hosted runners are unavailable.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      fingerprint: ${{ steps.select.outputs.fingerprint }}
+    env:
+      MENTRA_PR_BUILD_SHA: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
+          # The fingerprint script needs the commit history for its
+          # path-limited `git log`; trees are enough, blobs stay remote.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Select the ASG client for this pull request
+        id: select
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.routine_pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.routine_head_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p pr-asg-work
+          release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${ASG_RELEASE_TAG}" --jq .id)
+          node .github/scripts/release-assets.mjs list --repository "${GITHUB_REPOSITORY}" --release-id "${release_id}" > pr-asg-work/coordinated-asg-assets.json
+          pr_release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${PR_BUILDS_TAG}" --jq .id)
+          node .github/scripts/release-assets.mjs list --repository "${GITHUB_REPOSITORY}" --release-id "${pr_release_id}" > pr-asg-work/pr-assets.json
+          node .github/scripts/select-pr-asg.mjs \
+            --pr "$PR_NUMBER" --head "$HEAD_SHA" --pr-assets pr-asg-work/pr-assets.json \
+            --source-commit "${MENTRA_PR_BUILD_SHA:-$GITHUB_SHA}" \
+            --assets pr-asg-work/coordinated-asg-assets.json \
+            --output pr-asg-work/selection.json
+
+      - name: Publish the OTA manifest for the reused ASG client
+        if: steps.select.outputs.mode == 'reuse'
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE_ASSET: ${{ steps.select.outputs.provenance_asset }}
+          ASG_SOURCE_FINGERPRINT: ${{ steps.select.outputs.fingerprint }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.routine_pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.routine_head_sha }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/release-assets.mjs download --tag "$ASG_RELEASE_TAG" --pattern "$PROVENANCE_ASSET" --dir pr-asg-work
+          provenance="pr-asg-work/${PROVENANCE_ASSET}"
+          ASG_APK_URL=$(jq -er .apk.url "$provenance")
+          ASG_APK_SHA256=$(jq -er .apk.sha256 "$provenance")
+          ASG_APK_SIZE=$(jq -er .apk.size "$provenance")
+          ASG_VERSION_CODE=$(jq -er .versionCode "$provenance")
+          ASG_VERSION_NAME=$(jq -er .versionName "$provenance")
+          RELEASE_VERSION="pr-${PR_NUMBER}-${HEAD_SHA}"
+          FIRMWARE_MANIFEST=asg_client/ota_manifests/firmware_live.json
+          OUTPUT_PATH="pr-asg-work/ota-pr-${PR_NUMBER}-${HEAD_SHA}.json"
+          export ASG_APK_URL ASG_APK_SHA256 ASG_APK_SIZE ASG_VERSION_CODE ASG_VERSION_NAME
+          export RELEASE_VERSION FIRMWARE_MANIFEST OUTPUT_PATH
+          node .github/scripts/build-bluetooth-sdk-ota-manifest.mjs
+          node .github/scripts/publish-immutable-release-asset.mjs --file "$OUTPUT_PATH" --name "${OUTPUT_PATH##*/}" --release-id "$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$PR_BUILDS_TAG" --jq .id)" --repository "$GITHUB_REPOSITORY"
+          echo "Published ${OUTPUT_PATH##*/} pinning coordinated ASG ${ASG_VERSION_CODE} (${ASG_VERSION_NAME})."
+
+      - name: Update PR comment - Reused coordinated build
+        if: github.event_name == 'pull_request' && steps.select.outputs.mode == 'reuse'
+        uses: actions/github-script@v7
+        env:
+          ASG_VERSION_CODE: ${{ steps.select.outputs.version_code }}
+        with:
+          script: |
+            const comments = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const marker = '<!-- pr-review-helper -->';
+            const comment = comments.data.find(c => c.body.includes(marker));
+            if (!comment) return;
+
+            const prNumber = context.payload.pull_request.number;
+            const headSha = context.payload.pull_request.head.sha;
+            const sha = headSha.substring(0, 7);
+            const manifestName = `ota-pr-${prNumber}-${headSha}.json`;
+            const manifestUrl = `https://artifactscdn.mentraglass.com/${context.repo.owner}/${context.repo.repo}/releases/pr-builds/${manifestName}`;
+
+            const buildStatus = `### 🕶️ ASG Client Build\n♻️ **Unchanged in this PR** (commit \`${sha}\`) - reusing coordinated ASG build \`${process.env.ASG_VERSION_CODE}\`\n\n🔄 **OTA manifest:** [${manifestName}](${manifestUrl}) - the Mobile App PR build updates Mentra Live glasses to this ASG client.`;
+
+            const newBody = comment.body.replace(
+              /<!-- asg-build-status -->[\s\S]*?<!-- \/asg-build-status -->/,
+              `<!-- asg-build-status -->\n${buildStatus}\n<!-- /asg-build-status -->`
+            );
+
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: comment.id,
+              body: newBody
+            });
+
   build:
-    runs-on: self-hosted
+    env:
+      MENTRA_PR_BUILD_SHA: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
+    needs: [select, routine-pr]
+    # Pushes and dispatches always build; a pull request builds only when no
+    # coordinated ASG artifact matches its sources (select decided "build").
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && inputs.routine_pr == '') || needs.select.outputs.mode == 'build') }}
+    # Blacksmith 4 vCPU Ubuntu. Signing creds come from secrets via inject-signing
+    # (no longer needs the mac runners' ~/.mentra/credentials), keeping mac
+    # capacity free for iOS + staging/release builds. Faster than the free
+    # ubuntu-latest tier (more vCPU + NVMe); same provider as our cloud builds.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
 
     steps:
       - name: Update PR comment - Build started
@@ -38,7 +262,7 @@ jobs:
             const sha = context.payload.pull_request.head.sha.substring(0, 7);
 
             // Check for existing working build link to preserve
-            const existingDownloadMatch = comment.body.match(/\[📥 \*\*Download ASG APK\*\*\]\((https:\/\/github\.com[^)]+\.apk)\)/);
+            const existingDownloadMatch = comment.body.match(/\[📥 \*\*Download ASG APK\*\*\]\((https:\/\/(?:github\.com|artifactscdn\.mentraglass\.com)\/[^)]+\.apk)\)/);
             const existingShaMatch = comment.body.match(/🕶️ ASG Client[\s\S]*?✅ \*\*Ready to test!\*\* \(commit `([a-f0-9]+)`\)/);
 
             let buildStatus = `### 🕶️ ASG Client Build\n⏳ **Building...** (commit \`${sha}\`)`;
@@ -62,7 +286,7 @@ jobs:
 
       - name: Get cache week number
         id: cache-week
-        run: echo "week=$(date +%Y-%U)" >> $GITHUB_OUTPUT
+        run: echo "week=$(date +%Y-%U)" >> "$GITHUB_OUTPUT"
 
       - name: Clean build artifacts (preserve caches)
         run: |
@@ -71,15 +295,44 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
+
+      - name: Init StreamPackLite submodule
+        # Path-scoped on purpose: .gitmodules also carries a dangling
+        # mcu_client/peripheral_uart_next/nrf5340 entry with an unfetchable relative
+        # self-URL; a blanket recursive init would break if its gitlink ever lands.
+        run: git submodule update --init asg_client/StreamPackLite
+
+      - name: Free up disk space
+        # GitHub-hosted ubuntu ships ~14GB free; a full ASG release build (NDK +
+        # Gradle + StreamPackLite) can exhaust it. Drop unused preinstalled
+        # toolchains to reclaim ~15GB+. Keep the Android SDK.
+        run: |
+          echo "Before:"; df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules 2>/dev/null || true
+          sudo docker image prune --all --force 2>/dev/null || true
+          echo "After:"; df -h / | tail -1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
       - name: Setup Java
-        uses: actions/setup-java@v3
+        uses: actions/setup-java@v4
         with:
           java-version: "17"
           distribution: "temurin"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v2
+        uses: android-actions/setup-android@v3
+        with:
+          # The retired `tools` package (the action's default) is no longer a
+          # valid download; name what the build needs, as the app build does.
+          packages: platform-tools build-tools;36.0.0 platforms;android-36
 
       - name: Setup environment
         working-directory: ./asg_client
@@ -87,15 +340,19 @@ jobs:
           # Create .env from example
           cp .env.example .env
 
-      - name: Clone StreamPackLite dependency
-        working-directory: ./asg_client
+      - name: Pin the ASG version code
+        # CI pins the code the mobile app derives for this commit
+        # (mobile/scripts/build-number.mjs: the family's non-release band from
+        # the HEAD committer time), so the APK, the app built for the same PR
+        # head and the OTA manifest written below agree, and the build is
+        # OTA-installable above every release of the family. The versionName is
+        # the family (asg_client/app/build.gradle's default), as every ASG build.
         run: |
-          # Clone StreamPackLite repository
-          git clone https://github.com/Mentra-Community/StreamPackLite.git
-
-          # Checkout the working branch
-          cd StreamPackLite
-          git checkout working
+          set -euo pipefail
+          code=$(node --input-type=module -e "import('./mobile/scripts/build-number.mjs').then(m => console.log(m.getBuildNumber()))")
+          [[ "$code" =~ ^[1-9][0-9]*$ ]]
+          echo "ASG_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "ASG versionCode pinned to $code"
 
       - name: Cache Gradle dependencies
         uses: actions/cache@v4
@@ -103,10 +360,33 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: asg-gradle-${{ runner.os }}-${{ steps.cache-week.outputs.week }}-${{ hashFiles('asg_client/**/*.gradle*', 'asg_client/gradle/wrapper/gradle-wrapper.properties') }}
+          # Scope by runner.environment so a cache saved on self-hosted (absolute
+          # symlinks) can't break tar-restore on a github-hosted runner.
+          key: asg-gradle-${{ runner.environment }}-${{ runner.os }}-${{ steps.cache-week.outputs.week }}-${{ hashFiles('asg_client/**/*.gradle*', 'asg_client/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
-            asg-gradle-${{ runner.os }}-${{ steps.cache-week.outputs.week }}-
-            asg-gradle-${{ runner.os }}-
+            asg-gradle-${{ runner.environment }}-${{ runner.os }}-${{ steps.cache-week.outputs.week }}-
+            asg-gradle-${{ runner.environment }}-${{ runner.os }}-
+
+      # Inject BEFORE the recovery worker build: build_and_deploy.sh links its
+      # recovery keystore from asg_client/credentials/asg-keystore.jks (the repo-
+      # local fallback this action writes) and signs with the ASG_* gradle props,
+      # so it must run after injection or it falls back to ~/.mentra (the disk
+      # dependency this PR removes) and fails on a clean runner.
+      - name: Inject release signing key
+        uses: ./.github/actions/inject-signing
+        with:
+          asg: "true"
+          asg-keystore-b64: ${{ secrets.ASG_KEYSTORE_B64 }}
+          asg-store-password: ${{ secrets.ASG_STORE_PASSWORD }}
+          asg-key-password: ${{ secrets.ASG_KEY_PASSWORD }}
+          asg-key-alias: ${{ secrets.ASG_KEY_ALIAS }}
+
+      - name: Build recovery worker asset
+        working-directory: ./asg_client/recovery_worker
+        run: |
+          chmod +x ./build_and_deploy.sh
+          ./build_and_deploy.sh
+          test -f ../app/src/main/assets/recovery_worker.apk
 
       - name: Build Release APK
         id: gradle-build
@@ -133,18 +413,43 @@ jobs:
             exit 1
           fi
 
+      - name: Verify release signature (not debug)
+        # Guard against silent debug-key fallback: the APK MUST be signed with the
+        # production key, never CN=Android Debug. Fail the build if it is.
+        run: |
+          APK=asg_client/app/build/outputs/apk/release/app-release.apk
+          # Any build-tools apksigner can verify; pick the last one. Avoid
+          # `sort -V` (not portable to older BSD/macOS sort) — plain sort of the
+          # build-tools paths is fine for selecting one that exists.
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort | tail -1)
+          [ -n "$APKSIGNER" ] || { echo "::error::apksigner not found"; exit 1; }
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERTS"
+          if echo "$CERTS" | grep -qi "CN=Android Debug"; then
+            echo "::error::Release APK is DEBUG-signed — release keystore was not injected."
+            exit 1
+          fi
+          echo "Release APK is signed with the production key."
+
       - name: Run unit tests
         working-directory: ./asg_client
         run: ./gradlew testDebugUnitTest
 
-     # Temporarily disabled while ASG Java files are reformatted in a follow-up.
+      - name: Upload unit test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: asg-unit-test-reports
+          path: |
+            asg_client/**/build/test-results/testDebugUnitTest/*.xml
+            asg_client/**/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Temporarily disabled while ASG Java files are reformatted in a follow-up.
       # - name: Spotless check
       #   working-directory: ./asg_client
       #   run: ./gradlew spotlessCheck
-
-      - name: Mark build succeeded
-        id: build-ok
-        run: echo "ok=true" >> $GITHUB_OUTPUT
 
       - name: Upload Release APK (artifact)
         uses: actions/upload-artifact@v4
@@ -152,86 +457,79 @@ jobs:
           name: asg-client-release
           path: asg_client/app/build/outputs/apk/release/app-release.apk
 
-      - name: Upload APK to pr-builds release
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const path = require('path');
+      - name: Upload APK to the public artifact CDN
+        if: (github.event_name == 'pull_request' || inputs.routine_pr != '')
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.routine_pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.routine_head_sha }}
+        run: |
+          set -euo pipefail
+          release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/pr-builds" --jq .id)
+          digest=$(sha256sum asg_client/app/build/outputs/apk/release/app-release.apk | cut -d' ' -f1)
+          name="asg-pr-${PR_NUMBER}-${HEAD_SHA}-${digest}.apk"
+          echo "ASG_APK_NAME=$name" >> "$GITHUB_ENV"
+          node .github/scripts/publish-immutable-release-asset.mjs \
+            --file asg_client/app/build/outputs/apk/release/app-release.apk --name "$name" --release-id "$release_id" \
+            --repository "$GITHUB_REPOSITORY"
 
-            const prNumber = context.payload.pull_request.number;
-            const sha = context.payload.pull_request.head.sha.substring(0, 7);
-            const apkName = `asg-pr-${prNumber}-${sha}.apk`;
-            const apkPath = 'asg_client/app/build/outputs/apk/release/app-release.apk';
+      - name: Publish the OTA manifest for this build
+        # Runs after the APK it points at is on the release; push and dispatch
+        # runs have no PR manifest to publish.
+        if: (github.event_name == 'pull_request' || inputs.routine_pr != '')
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.routine_pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.routine_head_sha }}
+          ASG_SOURCE_FINGERPRINT: ${{ needs.select.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          apk=asg_client/app/build/outputs/apk/release/app-release.apk
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt -perm -111 | LC_ALL=C sort | tail -1)
+          test -n "$aapt"
+          badging=$("$aapt" dump badging "$apk" | sed -n '1p')
+          version_code=$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<< "$badging")
+          version_name=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$badging")
+          if [[ "$version_code" != "$ASG_VERSION_CODE" ]]; then
+            echo "::error::Built APK carries versionCode ${version_code:-<missing>}, expected the pinned ${ASG_VERSION_CODE}."
+            exit 1
+          fi
+          mkdir -p pr-asg-work
+          ASG_APK_URL="https://artifactscdn.mentraglass.com/${GITHUB_REPOSITORY}/releases/${PR_BUILDS_TAG}/${ASG_APK_NAME}"
+          ASG_APK_SHA256=$(sha256sum "$apk" | cut -d' ' -f1)
+          ASG_APK_SIZE=$(stat -c %s "$apk")
+          ASG_VERSION_NAME="$version_name"
+          RELEASE_VERSION="pr-${PR_NUMBER}-${HEAD_SHA}"
+          FIRMWARE_MANIFEST=asg_client/ota_manifests/firmware_live.json
+          OUTPUT_PATH="pr-asg-work/ota-pr-${PR_NUMBER}-${HEAD_SHA}.json"
+          export ASG_APK_URL ASG_APK_SHA256 ASG_APK_SIZE ASG_VERSION_CODE ASG_VERSION_NAME
+          export RELEASE_VERSION FIRMWARE_MANIFEST OUTPUT_PATH
+          node .github/scripts/build-bluetooth-sdk-ota-manifest.mjs
+          node .github/scripts/publish-immutable-release-asset.mjs --file "$OUTPUT_PATH" --name "${OUTPUT_PATH##*/}" --release-id "$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$PR_BUILDS_TAG" --jq .id)" --repository "$GITHUB_REPOSITORY"
+          echo "Published ${OUTPUT_PATH##*/} pinning ASG ${ASG_VERSION_CODE} (${ASG_VERSION_NAME})."
 
-            // Get the pr-builds release
-            const release = await github.rest.repos.getReleaseByTag({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              tag: 'pr-builds'
-            });
-
-            // Delete existing asset with same name if it exists
-            for (const asset of release.data.assets) {
-              if (asset.name === apkName) {
-                console.log(`Deleting existing asset: ${asset.name}`);
-                await github.rest.repos.deleteReleaseAsset({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  asset_id: asset.id
-                });
-                break;
-              }
-            }
-
-            // Read the APK file
-            const apkData = fs.readFileSync(apkPath);
-
-            // Upload the APK
-            console.log(`Uploading ${apkName} (${apkData.length} bytes)...`);
-            await github.rest.repos.uploadReleaseAsset({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id: release.data.id,
-              name: apkName,
-              data: apkData
-            });
-
-            console.log(`Successfully uploaded ${apkName}`);
+      - name: Mark build published
+        # Everything a tester needs exists from here on: the APK, its release
+        # asset and the OTA manifest (on PRs). Later steps are best-effort.
+        id: build-ok
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Cleanup old release assets
-        if: github.event_name == 'pull_request'
+        if: (github.event_name == 'pull_request' || inputs.routine_pr != '')
         continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-
-            try {
-              const release = await github.rest.repos.getReleaseByTag({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                tag: 'pr-builds'
-              });
-
-              for (const asset of release.data.assets) {
-                const createdAt = new Date(asset.created_at);
-                if (createdAt < sevenDaysAgo) {
-                  console.log(`Deleting old asset: ${asset.name} (created ${asset.created_at})`);
-                  await github.rest.repos.deleteReleaseAsset({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    asset_id: asset.id
-                  });
-                }
-              }
-            } catch (error) {
-              console.log('Cleanup skipped:', error.message);
-            }
+        env:
+          ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
+          ARTIFACTS_R2_SECRET_ACCESS_KEY: ${{ secrets.ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release-assets.mjs sweep --tag pr-builds --days 7
 
       - name: Update PR comment - Build succeeded
+        env:
+          ASG_APK_NAME: ${{ env.ASG_APK_NAME }}
         if: steps.build-ok.outputs.ok == 'true' && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
@@ -247,11 +545,15 @@ jobs:
             if (!comment) return;
 
             const prNumber = context.payload.pull_request.number;
-            const sha = context.payload.pull_request.head.sha.substring(0, 7);
-            const apkName = `asg-pr-${prNumber}-${sha}.apk`;
-            const downloadUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/pr-builds/${apkName}`;
+            const headSha = context.payload.pull_request.head.sha;
+            const sha = headSha.substring(0, 7);
+            const apkName = process.env.ASG_APK_NAME;
+            if (!apkName) throw new Error('Missing exact published ASG APK name');
+            const releaseBase = `https://artifactscdn.mentraglass.com/${context.repo.owner}/${context.repo.repo}/releases/pr-builds`;
+            const downloadUrl = `${releaseBase}/${apkName}`;
+            const manifestName = `ota-pr-${prNumber}-${headSha}.json`;
 
-            const buildStatus = `### 🕶️ ASG Client Build\n✅ **Ready to test!** (commit \`${sha}\`)\n\n[📥 **Download ASG APK**](${downloadUrl})`;
+            const buildStatus = `### 🕶️ ASG Client Build\n✅ **Ready to test!** (commit \`${sha}\`)\n\n[📥 **Download ASG APK**](${downloadUrl})\n\n🔄 **OTA manifest:** [${manifestName}](${releaseBase}/${manifestName}) - the Mobile App PR build updates Mentra Live glasses to this ASG build.`;
 
             const newBody = comment.body.replace(
               /<!-- asg-build-status -->[\s\S]*?<!-- \/asg-build-status -->/,
@@ -284,11 +586,11 @@ jobs:
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
 
             // Check if there was a previous working build
-            const previousDownloadMatch = comment.body.match(/\[📥 \*\*Download ASG APK\*\*\]\((https:\/\/github\.com[^)]+\.apk)\)/);
+            const previousDownloadMatch = comment.body.match(/\[📥 \*\*Download ASG APK\*\*\]\((https:\/\/(?:github\.com|artifactscdn\.mentraglass\.com)\/[^)]+\.apk)\)/);
             const previousShaMatch = comment.body.match(/🕶️ ASG Client[\s\S]*?✅ \*\*Ready to test!\*\* \(commit `([a-f0-9]+)`\)/)
                                   || comment.body.match(/📦 \*\*Previous build:\*\* \(commit `([a-f0-9]+)`\)/);
 
-            let buildStatus = `### 🕶️ ASG Client Build\n❌ **Build failed** (commit \`${sha}\`) - [View logs](${runUrl})`;
+            let buildStatus = `### 🕶️ ASG Client Build\n❌ **Build or publication failed** (commit \`${sha}\`) - [View logs](${runUrl})`;
 
             if (previousDownloadMatch && previousShaMatch && previousShaMatch[1] !== sha) {
               buildStatus += `\n\n📦 **Previous build:** (commit \`${previousShaMatch[1]}\`) - [📥 **Download ASG APK**](${previousDownloadMatch[1]})`;
@@ -305,3 +607,14 @@ jobs:
               comment_id: comment.id,
               body: newBody
             });
+
+  notify-pr-builds:
+    needs: [select, build]
+    if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: ./.github/workflows/reusable-pr-build-notification.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    secrets:
+      SLACK_WEBHOOK_PR_BUILDS: ${{ secrets.SLACK_WEBHOOK_PR_BUILDS }}

@@ -1,19 +1,24 @@
+import {SETTINGS, useSetting} from "@mentra/engine"
+import {useMemo} from "react"
+import {Platform} from "react-native"
+
 import {Screen} from "@/components/ignite"
 import {OnboardingGuide, OnboardingStep} from "@/components/onboarding/OnboardingGuide"
 import {waitForButtonPress, waitForTouchGesture} from "@/components/onboarding/waitForGlassesEvent"
-import {useNavigationStore} from "@/stores/navigation"
-import {translate} from "@/i18n"
-import {SETTINGS, useSetting} from "@/stores/settings"
-import showAlert from "@/utils/AlertUtils"
-import {useMemo} from "react"
-import {Platform} from "react-native"
 import {CDN_BASE_URL} from "@/constants/appConfig"
+import {translate} from "@/i18n"
+import {useNavigationStore} from "@/stores/navigation"
+import showAlert from "@/utils/AlertUtils"
+import {getNextOnboardingRoute} from "@/utils/onboarding/getNextOnboardingRoute"
+import {deploymentStore} from "@/services/deployment"
 
 const CDN_BASE = `${CDN_BASE_URL}/onboarding/mentra-live/light`
 
 export default function MentraLiveOnboarding() {
-  const {clearHistoryAndGoHome} = useNavigationStore.getState()
+  const {clearHistoryAndGoHome, replace} = useNavigationStore.getState()
   const [_onboardingLiveCompleted, setOnboardingLiveCompleted] = useSetting(SETTINGS.onboarding_live_completed.key)
+  const [onboardingOsCompleted] = useSetting<boolean>(SETTINGS.onboarding_os_completed.key)
+  const useRemoteMedia = deploymentStore.getActive().kind === "consumer"
 
   // NOTE: you can't have 2 transition videos in a row or things will break:
   // Memoized so each step's `waitFn` keeps a stable identity across re-renders.
@@ -21,7 +26,7 @@ export default function MentraLiveOnboarding() {
   // every render the effect would re-subscribe and leak a BLE listener each time,
   // which broke photo/video detection during onboarding.
   const steps: OnboardingStep[] = useMemo(() => {
-    const built: OnboardingStep[] = [
+    let built: OnboardingStep[] = [
       {
         type: "video",
         source: `${CDN_BASE}/ONB0_start_onboarding.mp4`,
@@ -160,33 +165,52 @@ export default function MentraLiveOnboarding() {
       built.splice(4, 1)
     }
 
+    if (!useRemoteMedia) {
+      built = built.map((step) => {
+        if (step.type !== "video") return step
+        const {poster, playCount: _playCount, replayable: _replayable, ...base} = step
+        return {...base, type: "image", source: poster}
+      })
+    }
+
     return built
-  }, [])
+  }, [useRemoteMedia])
 
   // reduce down to 2 steps if __DEV__
   // if (__DEV__) {
   //   steps = steps.slice(0, 2)
   // }
 
+  const continueToNextOnboarding = () => {
+    const nextRoute = getNextOnboardingRoute({
+      includeMentraLive: false,
+      onboardingLiveCompleted: true,
+      onboardingOsCompleted,
+    })
+    if (nextRoute) {
+      replace(nextRoute)
+      return
+    }
+    clearHistoryAndGoHome()
+  }
+
+  const completeMentraLiveOnboarding = () => {
+    setOnboardingLiveCompleted(true)
+    continueToNextOnboarding()
+  }
+
   const handleCloseButton = () => {
-    showAlert(translate("onboarding:liveEndOnboardingTitle"), translate("onboarding:liveEndOnboardingMessage"), [
+    const messageKey = onboardingOsCompleted
+      ? "onboarding:liveEndOnboardingHomeMessage"
+      : "onboarding:liveEndOnboardingMessage"
+
+    showAlert(translate("onboarding:liveEndOnboardingTitle"), translate(messageKey), [
       {text: translate("common:no"), onPress: () => {}},
       {
         text: translate("onboarding:confirmSkip"),
-        onPress: () => {
-          handleExit()
-        },
+        onPress: completeMentraLiveOnboarding,
       },
     ])
-  }
-
-  const handleExit = () => {
-    clearHistoryAndGoHome()
-  }
-
-  const handleEndButton = () => {
-    setOnboardingLiveCompleted(true)
-    clearHistoryAndGoHome()
   }
 
   return (
@@ -198,7 +222,7 @@ export default function MentraLiveOnboarding() {
         preventBack={true}
         requiresGlassesConnection={true}
         skipFn={handleCloseButton}
-        endButtonFn={handleEndButton}
+        endButtonFn={completeMentraLiveOnboarding}
         startButtonText={translate("onboarding:continueOnboarding")}
         endButtonText={translate("common:continue")}
       />

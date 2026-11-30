@@ -1,7 +1,6 @@
 import {BottomSheetModalProvider} from "@gorhom/bottom-sheet"
 import * as Sentry from "@sentry/react-native"
 import {Stack} from "expo-router"
-import {PostHogProvider} from "posthog-react-native"
 import {Suspense, FunctionComponent, PropsWithChildren, useMemo} from "react"
 import {Platform, View} from "react-native"
 import ErrorBoundary from "react-native-error-boundary"
@@ -12,16 +11,15 @@ import Toast from "react-native-toast-message"
 
 // import {ErrorBoundary} from "@/components/error"
 import {Text} from "@/components/ignite"
-import {AppStoreProvider} from "@/contexts/AppStoreContext"
 import {AuthProvider} from "@/contexts/AuthContext"
 import {DeeplinkProvider} from "@/contexts/DeeplinkContext"
 import {SplashLoaderProvider} from "@/contexts/SplashLoaderProvider"
 import {ThemeProvider} from "@/contexts/ThemeContext"
-import {SETTINGS, useSetting, useSettingsStore} from "@/stores/settings"
-import {ModalProvider as LegacyModalProvider} from "@/utils/AlertUtils"
+import {SETTINGS, useSetting} from "@mentra/engine"
 import {ModalProvider} from "@/contexts/ModalContext"
 import {KonamiCodeProvider} from "@/utils/dev/konami"
 import ConnectionOverlayProvider from "@/contexts/ConnectionOverlayContext"
+import {DeploymentProvider} from "@/services/deployment"
 import {SaferAreaProvider, useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import CoreStatusBar from "@/components/dev/CoreStatusBar"
 import {useShallow} from "zustand/shallow"
@@ -79,37 +77,15 @@ export const AllProviders = withWrappers(
   SafeAreaProvider,
   SaferAreaProvider,
   KeyboardProvider,
+  DeploymentProvider,
   AuthProvider,
-  AppStoreProvider,
   SplashLoaderProvider,
   DeeplinkProvider,
   (props) => {
     return <GestureHandlerRootView style={{flex: 1}}>{props.children}</GestureHandlerRootView>
   },
   ModalProvider,
-  LegacyModalProvider,
   BottomSheetModalProvider,
-  (props) => {
-    const posthogApiKey = process.env.EXPO_PUBLIC_POSTHOG_API_KEY
-    const isChina = useSettingsStore.getState().getSetting(SETTINGS.china_deployment.key)
-
-    // If no API key is provided, disable PostHog to prevent errors
-    if (!posthogApiKey) {
-      console.log("PostHog API key not found, disabling PostHog analytics")
-      return <>{props.children}</>
-    }
-
-    if (isChina) {
-      console.log("PostHog is disabled for China")
-      return <>{props.children}</>
-    }
-
-    return (
-      <PostHogProvider apiKey={posthogApiKey} options={{disabled: false}}>
-        {props.children}
-      </PostHogProvider>
-    )
-  },
   // props => {
   //   return (
   //     <View style={{flex: 1}}>

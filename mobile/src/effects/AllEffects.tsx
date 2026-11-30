@@ -1,42 +1,61 @@
-import {ButtonActions} from "@/effects/ButtonActions"
 import {GalleryModeSync} from "@/effects/GalleryModeSync"
 import {MemoryWarningMonitor} from "@/effects/MemoryWarningMonitor"
 import {MtkUpdateAlert} from "@/effects/MtkUpdateAlert"
-import {NetworkMonitoring} from "@/effects/NetworkMonitoring"
 import {Reconnect} from "@/effects/Reconnect"
 import {ConsoleLogger} from "@/utils/dev/console"
 import {FirebaseAnalyticsSetup} from "@/effects/FirebaseAnalyticsSetup"
 import {OtaUpdateChecker} from "@/effects/OtaUpdateChecker"
 import {BtClassicPairing} from "@/effects/BtClassicPairing"
+import {PairingModePopup} from "@/effects/PairingModePopup"
 import {ScreenshotFeedbackPrompt} from "@/effects/ScreenshotFeedbackPrompt"
 import NavigationHost from "@/effects/NavigationHost"
 import CapsuleMenu from "@/effects/CapsuleMenu"
 import Compositor from "@/effects/Compositor"
+import {MiniappOpenWait} from "@/effects/MiniappOpenWait"
+import {MiniappLinkOpen} from "@/effects/MiniappLinkOpen"
+import {QrScanOverlay} from "@/effects/QrScanOverlay"
+import {PhoneWifiOverlay} from "@/effects/PhoneWifiOverlay"
+import {FleetSheets} from "@/effects/FleetSheets"
+import {RunningUpdatePrompt} from "@/effects/RunningUpdatePrompt"
+import {useDeployment} from "@/services/deployment"
 // import TranscriptionsListener from "@/effects/TranscriptionsListener"
 // import SherpaTest from "@/effects/SherpaTest"
 // import WhisperTest from "@/effects/WhisperTest"
 // import SherpaTest from "@/effects/SherpaTest"
 
 export const AllEffects = () => {
+  const {selectionResolved} = useDeployment()
+
   return (
     <>
-      <Reconnect />
-      <BtClassicPairing />
       <NavigationHost />
-      {/* <WhisperTest /> */}
-      {/* <SherpaTest /> */}
-      {/* <TranscriptionsListener /> */}
-      <MtkUpdateAlert />
-      <OtaUpdateChecker />
-      <NetworkMonitoring />
-      <ButtonActions />
-      <GalleryModeSync />
-      <ConsoleLogger />
       <FirebaseAnalyticsSetup />
-      <ScreenshotFeedbackPrompt />
-      <CapsuleMenu forceShow={false} />
-      <Compositor />
-      <MemoryWarningMonitor />
+      {selectionResolved && (
+        <>
+          <Reconnect />
+          <BtClassicPairing />
+          <PairingModePopup />
+          {/* <WhisperTest /> */}
+          {/* <SherpaTest /> */}
+          {/* <TranscriptionsListener /> */}
+          <MtkUpdateAlert />
+          <OtaUpdateChecker />
+          <GalleryModeSync />
+          <ConsoleLogger />
+          <ScreenshotFeedbackPrompt />
+          <CapsuleMenu forceShow={false} />
+          {/* Below the Compositor: a miniapp that waited opens over its waiting splash. */}
+          <MiniappOpenWait />
+          <Compositor />
+          {/* Above the Compositor: a miniapp opened from a link opens under its splash, which then closes. */}
+          <MiniappLinkOpen />
+          <QrScanOverlay />
+          <PhoneWifiOverlay />
+          <RunningUpdatePrompt />
+          <FleetSheets />
+          <MemoryWarningMonitor />
+        </>
+      )}
     </>
   )
 }

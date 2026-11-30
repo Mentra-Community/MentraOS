@@ -1,3 +1,4 @@
+import {useEffect, useRef} from "react"
 import {ScrollView, View} from "react-native"
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
 
@@ -5,24 +6,41 @@ import {Header, Screen} from "@/components/ignite"
 import ToggleSetting from "@/components/settings/ToggleSetting"
 import {Group} from "@/components/ui/Group"
 import {useNavigationStore} from "@/stores/navigation"
-import {SETTINGS, useSetting} from "@/stores/settings"
+import {SETTINGS, useSetting} from "@mentra/engine"
+import {micSessionManager} from "@mentra/engine-host-internal"
+import {SettingsCommandButton} from "@/components/glasses/settings/SettingsCommandButton"
+import {WifiAdbCommands} from "@/components/glasses/settings/WifiAdbCommands"
 import {RouteButton} from "@/components/ui/RouteButton"
+import {useDeployment} from "@/services/deployment"
+import {isMiniappDevelopmentAllowed} from "@/services/deployment/miniappDevelopmentPolicy"
 
 export default function SuperSettingsScreen() {
-  const {goBack} = useNavigationStore.getState()
+  const {goBack, push} = useNavigationStore.getState()
   const [superMode, setSuperMode] = useSetting(SETTINGS.super_mode.key)
+  const {activeDeployment} = useDeployment()
   const [useNativeDashboard, setUseNativeDashboard] = useSetting(SETTINGS.use_native_dashboard.key)
   const [debugNavigationHistoryEnabled, setDebugNavigationHistoryEnabled] = useSetting(
     SETTINGS.debug_navigation_history.key,
   )
   const [debugCoreStatusBarEnabled, setDebugCoreStatusBarEnabled] = useSetting(SETTINGS.debug_core_status_bar.key)
-  const {push} = useNavigationStore.getState()
+  const [iosAppSwitcherBottomSwipe, setIosAppSwitcherBottomSwipe] = useSetting(
+    SETTINGS.ios_app_switcher_bottom_swipe.key,
+  )
+
+  // Only the on -> off edge should reset the glasses. Firing on mount with
+  // super mode already off sent a cs_weartun reset every time this screen
+  // opened, whether or not anything had been tuned.
+  const previousSuperMode = useRef<boolean>(!!superMode)
+  useEffect(() => {
+    if (previousSuperMode.current && !superMode) void BluetoothSdk.resetWearTuning()
+    previousSuperMode.current = !!superMode
+  }, [superMode])
 
   return (
     <Screen preset="fixed">
       <Header title="Super Settings" leftIcon="chevron-left" onLeftPress={() => goBack()} />
 
-      <ScrollView className="flex px-6 -mx-6">
+      <ScrollView testID="glasses.settings.super" className="flex px-6 -mx-6">
         <View className="flex gap-6 mt-6">
           <Group title="Settings">
             <ToggleSetting
@@ -49,6 +67,12 @@ export default function SuperSettingsScreen() {
               value={useNativeDashboard}
               onValueChange={(value) => setUseNativeDashboard(value)}
             />
+
+            <ToggleSetting
+              label="Enable iOS App Switcher Bottom Swipe"
+              value={iosAppSwitcherBottomSwipe}
+              onValueChange={(value) => setIosAppSwitcherBottomSwipe(value)}
+            />
           </Group>
 
           <Group title="Debug">
@@ -57,8 +81,24 @@ export default function SuperSettingsScreen() {
             <RouteButton label="Stress Test (Jetsam)" onPress={() => push("/miniapps/settings/stress-test")} />
           </Group>
 
-          <Group title="Mini Apps">
-            <RouteButton label="Miniapp Developer" onPress={() => push("/miniapps/settings/miniapp-developer")} />
+          <Group title="Mentra Live">
+            {superMode && <WifiAdbCommands />}
+            <RouteButton label="Mic Tuning" onPress={() => push("/miniapps/settings/mic-tuning")} />
+            <SettingsCommandButton
+              label="Call gain sweep 15 → 14 → 15 → 13"
+              subtitle="Needs a live Mentra Call. Talk normally for ~100s. Watch CALL_GAIN_SWEEP logs."
+              onPress={() => {
+                if (!micSessionManager.startCallGainSweep()) {
+                  console.warn("CALL_GAIN_SWEEP: join Mentra Call first, then tap again")
+                }
+              }}
+            />
+          </Group>
+
+          <Group title="Miniapps">
+            {isMiniappDevelopmentAllowed(activeDeployment) && (
+              <RouteButton label="Miniapp Developer" onPress={() => push("/miniapps/settings/miniapp-dev")} />
+            )}
           </Group>
         </View>
         <View className="flex h-16" />

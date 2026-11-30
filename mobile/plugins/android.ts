@@ -9,12 +9,22 @@ import {
   withSettingsGradle,
   withGradleProperties,
   withAndroidManifest,
+  withMainActivity,
 } from "@expo/config-plugins"
+import {mergeContents} from "@expo/config-plugins/build/utils/generateCode"
+
+import {withDebugAbiFilters} from "../scripts/android-abi-filters.mjs"
 
 /**
  * Expo Config Plugin to apply android-working modifications
  * This ensures that after running expo prebuild, all custom Android configurations are preserved
  */
+const ANDROIDX_BROWSER_VERSION = "1.6.0"
+const ANDROIDX_ACTIVITY_VERSION = "1.9.3"
+const ANDROIDX_ANNOTATION_VERSION = "1.3.0"
+const ANDROIDX_BROWSER_PIN_MARKER = "androidXBrowserVersion = "
+const ANDROIDX_RESOLUTION_MARKER = "force 'androidx.browser:browser:"
+
 const withAndroidWorkingConfig: ConfigPlugin = (config) => {
   // Apply all modifications in sequence
   config = withProjectBuildGradleModifications(config)
@@ -23,8 +33,119 @@ const withAndroidWorkingConfig: ConfigPlugin = (config) => {
   config = withXmlResourceFiles(config)
   config = withGradlePropertiesModifications(config)
   config = withSettingsGradleModifications(config)
+  config = withLargeScreenRotation(config)
 
   return config
+}
+
+/**
+ * MSAL's `common` dependency still references the Surface Duo display-mask
+ * artifact, which Microsoft publishes outside Maven Central. Restrict this
+ * repository to that one group so other dependencies continue resolving from
+ * the normal repositories. The same hook also pins AndroidX dependencies used
+ * by react-native-inappbrowser-reborn.
+ *
+ * react-native-inappbrowser-reborn requests androidx.browser:browser:1.4.+.
+ * That dynamic range requires maven-metadata.xml from Google Maven. When the
+ * listing is missing or unreachable, Gradle fails with "no versions of
+ * androidx.browser:browser are available". Pin a concrete cached version
+ * through the library's rootProject.ext hook and force it for every
+ * configuration. Browser 1.9.0 also pulls androidx.activity:activity:1.9.0,
+ * which is not in the local cache and 404s on Google Maven — keep activity
+ * on 1.9.3 when that exact version is requested.
+ */
+function withProjectBuildGradleModifications(config: any) {
+  return withProjectBuildGradle(config, (config) => {
+    if (config.modResults.language !== "groovy") {
+      return config
+    }
+
+    let gradle = config.modResults.contents
+    const msalRepositoryMarker = "entra-auth: Microsoft display-mask Maven repository"
+    if (!gradle.includes(msalRepositoryMarker)) {
+      const repository = `    maven {
+      // ${msalRepositoryMarker}
+      url 'https://pkgs.dev.azure.com/MicrosoftDeviceSDK/DuoSDK-Public/_packaging/Duo-SDK-Feed/maven/v1'
+      content {
+        includeGroup("com.microsoft.device.display")
+      }
+    }`
+      const repositories = gradle.match(/allprojects\s*\{[\s\S]*?repositories\s*\{/)
+
+      if (repositories) {
+        const insertionPoint = (repositories.index ?? 0) + repositories[0].length
+        gradle = gradle.slice(0, insertionPoint) + "\n" + repository + gradle.slice(insertionPoint)
+      } else {
+        gradle += `\nallprojects {\n  repositories {\n${repository}\n  }\n}\n`
+      }
+    }
+
+    const resolutionBlock = `
+allprojects {
+  configurations.all {
+    resolutionStrategy {
+      eachDependency { details ->
+        if (details.requested.group == 'androidx.browser' && details.requested.name == 'browser') {
+          details.useVersion '${ANDROIDX_BROWSER_VERSION}'
+        }
+        if (details.requested.group == 'androidx.activity' && details.requested.name == 'activity' && details.requested.version == '1.9.0') {
+          details.useVersion '${ANDROIDX_ACTIVITY_VERSION}'
+        }
+        if (details.requested.group == 'androidx.annotation' && details.requested.name == 'annotation' && details.requested.version.endsWith('+')) {
+          details.useVersion '${ANDROIDX_ANNOTATION_VERSION}'
+        }
+      }
+      force 'androidx.browser:browser:${ANDROIDX_BROWSER_VERSION}'
+    }
+  }
+}
+`
+
+    if (gradle.includes(ANDROIDX_BROWSER_PIN_MARKER)) {
+      gradle = gradle.replace(
+        /androidXBrowserVersion = "[^"]+"/,
+        `androidXBrowserVersion = "${ANDROIDX_BROWSER_VERSION}"`,
+      )
+      if (gradle.includes("androidXAnnotationVersion = ")) {
+        gradle = gradle.replace(
+          /androidXAnnotationVersion = "[^"]+"/,
+          `androidXAnnotationVersion = "${ANDROIDX_ANNOTATION_VERSION}"`,
+        )
+      } else {
+        gradle = gradle.replace(
+          /androidXBrowserVersion = "[^"]+"/,
+          `androidXBrowserVersion = "${ANDROIDX_BROWSER_VERSION}"\n  androidXAnnotationVersion = "${ANDROIDX_ANNOTATION_VERSION}"`,
+        )
+      }
+    } else {
+      const extBlock = `
+// Pin AndroidX Browser/Annotation for react-native-inappbrowser-reborn (avoids 1.4.+/1.5.+ metadata lookup).
+ext {
+  androidXBrowserVersion = "${ANDROIDX_BROWSER_VERSION}"
+  androidXAnnotationVersion = "${ANDROIDX_ANNOTATION_VERSION}"
+}
+`
+
+      const applyPluginIndex = gradle.indexOf("apply plugin")
+      if (applyPluginIndex !== -1) {
+        gradle = `${gradle.slice(0, applyPluginIndex)}${extBlock}\n${gradle.slice(applyPluginIndex)}`
+      } else {
+        gradle = `${gradle}\n${extBlock}`
+      }
+    }
+
+    if (gradle.includes(ANDROIDX_RESOLUTION_MARKER)) {
+      gradle = gradle.replace(
+        /\nallprojects \{\n  configurations.all \{\n    resolutionStrategy \{[\s\S]*?force 'androidx.browser:browser:[^']+'[\s\S]*?\n  \}\n\}\n?/,
+        resolutionBlock,
+      )
+    } else {
+      gradle += resolutionBlock
+    }
+
+    config.modResults.contents = gradle
+    return config
+  })
 }
 
 // Derive the active Android applicationId. Honors MENTRAOS_BUILD_NAME so that
@@ -32,30 +153,6 @@ const withAndroidWorkingConfig: ConfigPlugin = (config) => {
 // hardcode the base package (e.g. the DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION).
 function getAndroidPackageName(config: any): string {
   return config?.android?.package || "com.mentra.mentra"
-}
-
-/**
- * Modify root build.gradle to exclude protobuf-javalite globally
- * (conflicts with protobuf-java required by core module's MentraosBle)
- */
-function withProjectBuildGradleModifications(config: any) {
-  return withProjectBuildGradle(config, (config) => {
-    let buildGradle = config.modResults.contents
-
-    if (!buildGradle.includes("exclude group: 'com.google.protobuf', module: 'protobuf-javalite'")) {
-      buildGradle = buildGradle.replace(
-        /(allprojects\s*\{[^}]*repositories\s*\{[^}]*\})/s,
-        `$1
-  // Exclude protobuf-javalite globally to avoid conflicts with protobuf-java
-  configurations.all {
-    exclude group: 'com.google.protobuf', module: 'protobuf-javalite'
-  }`,
-      )
-    }
-
-    config.modResults.contents = buildGradle
-    return config
-  })
 }
 
 /**
@@ -134,10 +231,7 @@ if (project.hasProperty("sentryUploadEnabled") && project.property("sentryUpload
       )
     }
 
-    // 2. Update versionName to 2.11.0
-    buildGradle = buildGradle.replace(/versionName\s+["'][^"']*["']/, 'versionName "2.11.0"')
-
-    // 3. Add externalNativeBuild configuration in defaultConfig
+    // 2. Add externalNativeBuild configuration in defaultConfig
     if (!buildGradle.includes("externalNativeBuild")) {
       buildGradle = buildGradle.replace(
         /(buildConfigField\s+"String",\s+"REACT_NATIVE_RELEASE_LEVEL"[^}]+)/,
@@ -153,31 +247,7 @@ if (project.hasProperty("sentryUploadEnabled") && project.property("sentryUpload
       )
     }
 
-    // 4a. Enable Core Library Desugaring (required by :crust → Google Nav SDK).
-    if (!buildGradle.includes("coreLibraryDesugaringEnabled")) {
-      buildGradle = buildGradle.replace(
-        /(namespace\s+['"]com\.mentra\.mentra['"])/,
-        `$1
-    compileOptions {
-        coreLibraryDesugaringEnabled true
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }`,
-      )
-    }
-
-    // 4b. Add desugar_jdk_libs dependency (paired with coreLibraryDesugaringEnabled).
-    if (!buildGradle.includes("coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs")) {
-      buildGradle = buildGradle.replace(
-        /(implementation\("com\.facebook\.react:react-android"\))/,
-        `$1
-
-    // Required by :crust (Google Navigation SDK uses Java 8+ APIs).
-    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'`,
-      )
-    }
-
-    // 4. Add additional packagingOptions
+    // 3. Add additional packagingOptions
     if (!buildGradle.includes("pickFirst '**/libjsc.so'")) {
       buildGradle = buildGradle.replace(
         /(packagingOptions\s*{[^}]*jniLibs\s*{[^}]*})/,
@@ -226,6 +296,9 @@ if (project.hasProperty("sentryUploadEnabled") && project.property("sentryUpload
         "release {\n            // signingConfigs.release has built-in fallback to debug keystore\n            signingConfig signingConfigs.release",
       )
     }
+
+    // 8. Filter debug APK native libs to reactNativeArchitectures. Release/AAB stay unfiltered.
+    buildGradle = withDebugAbiFilters(buildGradle)
 
     config.modResults.contents = buildGradle
     return config
@@ -308,6 +381,7 @@ function withAndroidManifestModifications(config: any) {
       {name: "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"},
       {name: "android.permission.FOREGROUND_SERVICE_DATA_SYNC"},
       {name: "android.permission.FOREGROUND_SERVICE_LOCATION"},
+      {name: "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"},
       {name: "android.permission.FOREGROUND_SERVICE_MICROPHONE"},
       {name: "android.permission.NEARBY_DEVICES"},
       {name: "android.permission.POST_NOTIFICATIONS"},
@@ -376,41 +450,72 @@ function withAndroidManifestModifications(config: any) {
         app.$["android:enableOnBackInvokedCallback"] = "true"
       }
 
-      // Inject Google Navigation SDK API key from env. Read at build time.
-      // The Nav SDK reads this meta-data tag from the merged manifest at runtime.
-      //
-      // If the key is missing, navigation is broken at runtime with a
-      // cryptic Google SDK error. Fail loudly in CI/EAS so the broken
-      // build never ships; warn (don't fail) in local-dev so new
-      // contributors who aren't touching nav can still build.
-      const navApiKey = process.env.EXPO_PUBLIC_GOOGLE_NAV_API_KEY ?? ""
-      if (!navApiKey) {
-        const isCiOrEas =
-          process.env.CI === "true" ||
-          process.env.CI === "1" ||
-          process.env.EAS_BUILD === "true" ||
-          process.env.NODE_ENV === "production"
-        const msg =
-          "EXPO_PUBLIC_GOOGLE_NAV_API_KEY is not set. Navigation will fail at runtime — " +
-          "set it in mobile/.env (see mobile/.env.example) before building."
-        if (isCiOrEas) {
-          throw new Error(msg)
-        }
-        console.warn(`[mobile/plugins/android] ${msg}`)
-      }
+      // Android navigation runs on the Mapbox Navigation SDK (migrated off
+      // the Google Navigation SDK), so the Google geo API_KEY meta-data is
+      // no longer injected here. iOS still uses the Google Nav SDK
+      // (GoogleNavigation pod + GOOGLE_NAV_API_KEY in Info.plist) until the
+      // iOS migration lands -- that path is untouched. See
+      // issues/mapbox-navigation-migration.md.
+      const isChinaBuild = process.env.EXPO_PUBLIC_DEPLOYMENT_REGION === "china"
       if (!app["meta-data"]) {
         app["meta-data"] = []
       }
-      const existing = app["meta-data"].find((m: any) => m.$["android:name"] === "com.google.android.geo.API_KEY")
-      if (existing) {
-        existing.$["android:value"] = navApiKey
+
+      // The official binary can be enrolled into a workspace that disables
+      // telemetry. Keep Firebase Analytics off during native startup; the
+      // JavaScript deployment gate enables collection only after the embedded
+      // consumer profile or an opted-in workspace has been resolved.
+      const analyticsCollection = app["meta-data"].find(
+        (m: any) => m.$["android:name"] === "firebase_analytics_collection_enabled",
+      )
+      if (analyticsCollection) {
+        analyticsCollection.$["android:value"] = "false"
+        analyticsCollection.$["tools:replace"] = "android:value"
       } else {
         app["meta-data"].push({
           $: {
-            "android:name": "com.google.android.geo.API_KEY",
-            "android:value": navApiKey,
+            "android:name": "firebase_analytics_collection_enabled",
+            "android:value": "false",
+            "tools:replace": "android:value",
           },
         })
+      }
+
+      // Inject the Mapbox runtime token (pk....) as manifest meta-data
+      // `com.mapbox.token`. NavigationManager.kt reads this tag from the
+      // merged manifest at boot and passes it to MapboxOptions.accessToken —
+      // the same provisioning shape the Google geo key above uses. Public
+      // token, safe to ship. The secret Downloads:Read token (sk....) is
+      // build-time-only (~/.gradle/gradle.properties) and never reaches the
+      // manifest. Fail loudly in CI/EAS; warn in local dev.
+      // See issues/mapbox-navigation-migration.md.
+      if (!isChinaBuild) {
+        const mapboxToken = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN ?? ""
+        if (!mapboxToken) {
+          const isCiOrEas =
+            process.env.CI === "true" ||
+            process.env.CI === "1" ||
+            process.env.EAS_BUILD === "true" ||
+            process.env.NODE_ENV === "production"
+          const msg =
+            "EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN is not set. Android navigation will fail at runtime -- " +
+            "set it in mobile/.env (see mobile/.env.example) before building."
+          if (isCiOrEas) {
+            throw new Error(msg)
+          }
+          console.warn(`[mobile/plugins/android] ${msg}`)
+        }
+        const existingMapbox = app["meta-data"].find((m: any) => m.$["android:name"] === "com.mapbox.token")
+        if (existingMapbox) {
+          existingMapbox.$["android:value"] = mapboxToken
+        } else {
+          app["meta-data"].push({
+            $: {
+              "android:name": "com.mapbox.token",
+              "android:value": mapboxToken,
+            },
+          })
+        }
       }
     }
 
@@ -534,6 +639,12 @@ function withGradlePropertiesModifications(config: any) {
       })
     }
 
+    // On Windows, leave node resolution to PATH to avoid malformed JVM args under Program Files.
+    if (process.platform === "win32") {
+      config.modResults = props
+      return config
+    }
+
     // Get node path and add to org.gradle.jvmargs
     try {
       const nodeExecutable = execSync("which node", {encoding: "utf-8"}).trim()
@@ -593,6 +704,65 @@ project(':lc3Lib').projectDir = new File(rootDir, '../modules/bluetooth-sdk/andr
     }
 
     config.modResults.contents = settingsGradle
+    return config
+  })
+}
+
+/**
+ * Phones keep the manifest's portrait lock. Tablets and unfolded foldables
+ * (smallest width of at least 600dp) follow the user's rotation setting.
+ * MainActivity applies this before React Native's first frame and re-applies
+ * it when a foldable folds or unfolds; configChanges keeps the activity alive.
+ */
+function withLargeScreenRotation(config: any) {
+  return withMainActivity(config, (config) => {
+    if (config.modResults.language !== "kt") {
+      throw new Error("withLargeScreenRotation expects a Kotlin MainActivity")
+    }
+    let contents = config.modResults.contents
+    contents = mergeContents({
+      src: contents,
+      newSrc: ["import android.content.pm.ActivityInfo", "import android.content.res.Configuration"].join("\n"),
+      tag: "mentra-large-screen-rotation-imports",
+      anchor: /^import android\.os\.Bundle$/,
+      offset: 1,
+      comment: "//",
+    }).contents
+    contents = mergeContents({
+      src: contents,
+      newSrc: [
+        "  private fun applyScreenOrientationPolicy(configuration: Configuration) {",
+        "    // A split-screen or picture-in-picture window does not describe the device.",
+        "    if (isInMultiWindowMode) return",
+        "    val orientation =",
+        "      if (configuration.smallestScreenWidthDp >= 600) {",
+        "        ActivityInfo.SCREEN_ORIENTATION_FULL_USER",
+        "      } else {",
+        "        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT",
+        "      }",
+        "    if (requestedOrientation != orientation) requestedOrientation = orientation",
+        "  }",
+        "",
+        "  override fun onConfigurationChanged(newConfig: Configuration) {",
+        "    super.onConfigurationChanged(newConfig)",
+        "    applyScreenOrientationPolicy(newConfig)",
+        "  }",
+        "",
+      ].join("\n"),
+      tag: "mentra-large-screen-rotation",
+      anchor: /^class MainActivity\b.*\{$/,
+      offset: 1,
+      comment: "//",
+    }).contents
+    contents = mergeContents({
+      src: contents,
+      newSrc: "    applyScreenOrientationPolicy(resources.configuration)",
+      tag: "mentra-large-screen-rotation-oncreate",
+      anchor: /super\.onCreate\(/,
+      offset: 0,
+      comment: "//",
+    }).contents
+    config.modResults.contents = contents
     return config
   })
 }

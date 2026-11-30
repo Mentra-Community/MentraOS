@@ -1,7 +1,7 @@
-import {AppletInterface, AppletPermission} from "@/../../cloud/packages/types/src"
-import BluetoothSdk from "@mentra/bluetooth-sdk"
-import CrustModule from "crust"
-import {Alert, Linking, PermissionsAndroid, Platform} from "react-native"
+import {AppletInterface, AppletPermission} from "@mentra/engine"
+import CrustModule from "@mentra/crust"
+import * as ExpoCalendar from "expo-calendar"
+import {Linking, PermissionsAndroid, Platform} from "react-native"
 import BleManager from "react-native-ble-manager"
 import {check, PERMISSIONS, request, RESULTS} from "react-native-permissions"
 
@@ -9,6 +9,7 @@ import {translate} from "@/i18n"
 import {Theme} from "@/theme"
 import showAlert, {showBluetoothAlert, showLocationAlert, showLocationServicesAlert} from "@/utils/AlertUtils"
 import {checkAndRequestNotificationAccessSpecialPermission} from "@/utils/NotificationServiceUtils"
+import {logPermissionAlert, permissionKind} from "@/utils/permissionLog"
 import {storage} from "@/utils/storage/storage"
 
 export type UiPermission =
@@ -78,7 +79,7 @@ const PERMISSION_CONFIG: Record<string, PermissionConfig> = {
   },
   [PermissionFeatures.CAMERA]: {
     name: "Camera",
-    description: "Used for the fullscreen mirror mode",
+    description: "Used for fullscreen mirror mode and for miniapps that publish video from this phone",
     ios: [PERMISSIONS.IOS.CAMERA],
     android: [PermissionsAndroid.PERMISSIONS.CAMERA],
     critical: false,
@@ -92,15 +93,16 @@ const PERMISSION_CONFIG: Record<string, PermissionConfig> = {
   },
   [PermissionFeatures.MICROPHONE]: {
     name: "Microphone",
-    description: "Used for audio and voice commands on your glasses",
+    description: "Used by features that capture audio through this phone",
     ios: [PERMISSIONS.IOS.MICROPHONE],
     android: [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO],
     critical: false,
   },
   [PermissionFeatures.CALENDAR]: {
     name: "Calendar",
-    description: "Used to display your events on your glasses",
+    description: "Allows miniapps to read your calendar events",
     ios: [PERMISSIONS.IOS.CALENDARS],
+    // Expo Calendar requires both Android grants even when only calling read APIs.
     android: [PermissionsAndroid.PERMISSIONS.READ_CALENDAR, PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR],
     critical: false,
   },
@@ -200,7 +202,7 @@ export const hasPermissionBeenRequested = async (featureKey: string): Promise<bo
     console.log("Failed to get permission requested status, assuming it has not been requested", res.error)
     return false
   }
-  return true
+  return res.value === true
 }
 
 export const markPermissionGranted = async (featureKey: string): Promise<void> => {
@@ -216,7 +218,7 @@ export const hasPermissionBeenGranted = async (featureKey: string): Promise<bool
     console.log("Failed to get permission granted status", res.error)
     return false
   }
-  return true
+  return res.value === true
 }
 
 // Battery optimization permission temporarily disabled
@@ -293,8 +295,13 @@ export const requestBackgroundLocationPermission = async (): Promise<boolean> =>
     }
 
     // Need to show dialog first explaining why we need background location
+    logPermissionAlert(
+      "location",
+      `ACCESS_BACKGROUND_LOCATION check=${hasPermission}`,
+      "background_location_explanation",
+    )
     return new Promise((resolve) => {
-      Alert.alert(
+      showAlert(
         "Background Location Permission",
         "MentraOS needs access to your location when the app is in the background " +
           "to provide continuous tracking and location-based features. " +
@@ -333,6 +340,11 @@ export interface PermissionRequestResult {
   previouslyDenied: boolean
 }
 
+// Android's check API cannot distinguish denied from "Don't ask again". Remember
+// only an observed blocked result so Settings is offered on a subsequent attempt,
+// never immediately after the user declines the native prompt.
+const ANDROID_MICROPHONE_BLOCKED_KEY = "PERMISSION_BLOCKED_microphone"
+
 // Request permissions for a specific feature - the main entry point
 export const requestFeaturePermissions = async (featureKey: string): Promise<boolean> => {
   const config = PERMISSION_CONFIG[featureKey]
@@ -348,6 +360,23 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
   if (Platform.OS === "ios" && config.ios.length > 0) {
     for (const permission of config.ios) {
       try {
+        // Calendar reads and their permission prompt both belong to
+        // expo-calendar. Keeping the check, request, and eventual reads on
+        // the same EventKit bridge avoids a first-grant race where
+        // react-native-permissions resolves before expo-calendar observes the
+        // updated authorization state.
+        if (permission === PERMISSIONS.IOS.CALENDARS) {
+          const currentPermission = await ExpoCalendar.getCalendarPermissionsAsync()
+          if (currentPermission.status === "denied" && !currentPermission.canAskAgain) {
+            await handlePreviouslyDeniedPermission(config, {
+              status: currentPermission.status,
+              canAskAgain: currentPermission.canAskAgain,
+            })
+            return false
+          }
+          continue
+        }
+
         // Check current status before requesting
         const currentStatus = await check(permission)
         console.log(`Current status for ${permission}:`, currentStatus)
@@ -360,7 +389,7 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
         if (permission === PERMISSIONS.IOS.LOCATION_ALWAYS && currentStatus === RESULTS.BLOCKED) {
           // if we've already requested this permission before, show the dialog to direct user to Settings
           if (await hasPermissionBeenRequested(permission)) {
-            await handlePreviouslyDeniedPermission(config)
+            await handlePreviouslyDeniedPermission(config, `${permission} check=${currentStatus}`)
             return false
           }
           await markPermissionRequested(permission)
@@ -375,7 +404,7 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
         if (currentStatus === RESULTS.BLOCKED) {
           console.log(`Permission ${permission} is BLOCKED by system`)
           // Show dialog to direct user to Settings
-          await handlePreviouslyDeniedPermission(config)
+          await handlePreviouslyDeniedPermission(config, `${permission} check=${currentStatus}`)
           return false // Just return false since we've handled the alert internally
         }
       } catch (error) {
@@ -397,6 +426,21 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
   // For Android
   if (Platform.OS === "android" && config.android.length > 0) {
     try {
+      if (featureKey === PermissionFeatures.MICROPHONE) {
+        if (await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO)) {
+          await storage.remove(ANDROID_MICROPHONE_BLOCKED_KEY)
+          return true
+        }
+        const blocked = storage.load<boolean>(ANDROID_MICROPHONE_BLOCKED_KEY)
+        if (!blocked.is_error() && blocked.value === true) {
+          await handlePreviouslyDeniedPermission(
+            config,
+            "RECORD_AUDIO check=false; an earlier request returned never_ask_again",
+          )
+          return false
+        }
+      }
+
       // Filter out any null/undefined permissions before requesting
       console.log(`${featureKey} original permissions:`, config.android)
       console.log(
@@ -435,8 +479,12 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 
       // Handle "Never Ask Again" case similar to iOS previouslyDenied
       if (anyNeverAskAgain) {
+        if (featureKey === PermissionFeatures.MICROPHONE) {
+          await storage.save(ANDROID_MICROPHONE_BLOCKED_KEY, true)
+          return false
+        }
         // Handle the previously denied permission by showing the alert
-        await handlePreviouslyDeniedPermission(config)
+        await handlePreviouslyDeniedPermission(config, results)
         // Just return false, since we've handled the alert internally
         return false
       }
@@ -447,13 +495,13 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 
       if (allDenied && config.critical) {
         // Show critical permission denied message for essential features
-        await displayCriticalPermissionDeniedWarning(config.name)
+        await displayCriticalPermissionDeniedWarning(config.name, results)
         return false
       }
 
       if (!hasGranted && config.critical) {
         // Show warning for critical features
-        await displayPermissionDeniedWarning(config.name)
+        await displayPermissionDeniedWarning(config.name, results)
         return false
       }
 
@@ -468,10 +516,31 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
   if (Platform.OS === "ios" && config.ios.length > 0) {
     for (const permission of config.ios) {
       try {
+        if (permission === PERMISSIONS.IOS.CALENDARS) {
+          // Use the permission response returned by the same native module
+          // that reads calendars. A separate immediate get call can still
+          // observe the pre-prompt state during the app's first session.
+          const eventKit = await ExpoCalendar.requestCalendarPermissionsAsync()
+          if (eventKit.status === "granted") {
+            partiallyGranted = true
+            await markPermissionGranted(featureKey)
+          } else {
+            allGranted = false
+            if (!eventKit.canAskAgain) {
+              await handlePreviouslyDeniedPermission(config, {
+                status: eventKit.status,
+                canAskAgain: eventKit.canAskAgain,
+              })
+              return false
+            }
+          }
+          continue
+        }
+
         const result = await request(permission)
         if (result === RESULTS.GRANTED) {
           partiallyGranted = true
-          await markPermissionGranted(permission)
+          await markPermissionGranted(featureKey)
         } else if (result === RESULTS.LIMITED) {
           partiallyGranted = true
           allGranted = false
@@ -481,14 +550,14 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 
           // This shouldn't happen as we checked before, but just in case
           if (config.critical) {
-            await handlePreviouslyDeniedPermission(config)
+            await handlePreviouslyDeniedPermission(config, `${permission} request=${result}`)
             return false // Just return false since we've handled the alert internally
           }
         } else {
           allGranted = false
 
           if (config.critical) {
-            await displayPermissionDeniedWarning(config.name)
+            await displayPermissionDeniedWarning(config.name, `${permission} request=${result}`)
             return false
           }
         }
@@ -512,9 +581,10 @@ export const requestFeaturePermissions = async (featureKey: string): Promise<boo
 }
 
 // Display appropriate warning messages
-export const displayPermissionDeniedWarning = (permissionName: string): Promise<boolean> => {
+export const displayPermissionDeniedWarning = (permissionName: string, systemAnswer?: unknown): Promise<boolean> => {
+  logPermissionAlert(permissionKind(permissionName), systemAnswer, "permission_limited")
   return new Promise((resolve) => {
-    Alert.alert(
+    showAlert(
       `${permissionName} Permission Limited`,
       `Some features related to ${permissionName.toLowerCase()} may be limited or unavailable. You can enable full access in your device settings.`,
       [
@@ -535,7 +605,11 @@ export const displayPermissionDeniedWarning = (permissionName: string): Promise<
   })
 }
 
-export const displayCriticalPermissionDeniedWarning = (permissionName: string): Promise<boolean> => {
+export const displayCriticalPermissionDeniedWarning = (
+  permissionName: string,
+  systemAnswer?: unknown,
+): Promise<boolean> => {
+  logPermissionAlert(permissionKind(permissionName), systemAnswer, "permission_required_critical")
   return new Promise((resolve) => {
     showAlert(
       `${permissionName} Required`,
@@ -552,8 +626,9 @@ export const displayCriticalPermissionDeniedWarning = (permissionName: string): 
 }
 
 // Helper function to handle permissions that were previously denied at the system level
-export const handlePreviouslyDeniedPermission = (config: PermissionConfig): Promise<boolean> => {
+export const handlePreviouslyDeniedPermission = (config: PermissionConfig, systemAnswer?: unknown): Promise<boolean> => {
   console.log("handlePreviouslyDeniedPermission: config", config)
+  logPermissionAlert(permissionKind(config.name), systemAnswer, "permission_previously_denied")
   if (Platform.OS === "ios" && config.name === PERMISSION_CONFIG[PermissionFeatures.BACKGROUND_LOCATION].name) {
     // guide the user on how to enable the background location permission:
     return new Promise((resolve) => {
@@ -583,7 +658,9 @@ export const handlePreviouslyDeniedPermission = (config: PermissionConfig): Prom
   return new Promise((resolve) => {
     showAlert(
       translate("permissions:permissionRequired"),
-      translate("permissions:permissionRequiredMessage", {name: config.name}),
+      config === PERMISSION_CONFIG[PermissionFeatures.MICROPHONE]
+        ? translate("permissions:phoneMicrophoneDeniedMessage")
+        : translate("permissions:permissionRequiredMessage", {name: config.name}),
       [
         {
           text: translate("common:cancel"),
@@ -647,23 +724,25 @@ export const checkFeaturePermissions = async (featureKey: string): Promise<boole
           return true
         }
 
+        if (permission === PERMISSIONS.IOS.CALENDARS) {
+          // EventKit is the source of truth for calendar reads: react-native-
+          // permissions can report a scoped (write-only/limited) grant as
+          // granted, while expo-calendar — what the runtime reads events with —
+          // requires full access.
+          const eventKit = await ExpoCalendar.getCalendarPermissionsAsync()
+          if (eventKit.status !== "granted") {
+            allGranted = false
+          }
+          continue
+        }
+
         const status = await check(permission)
         if (status != RESULTS.GRANTED && status != RESULTS.LIMITED) {
           allGranted = false
         }
-
-        if (permission === PERMISSIONS.IOS.CALENDARS) {
-          // this permission is wierd and we should assume it's granted if we've been granted it before, but check for sure by requesting it:
-          if (await hasPermissionBeenGranted(permission)) {
-            // request the permission again to be sure (will do nothing if already granted)
-            const result = await request(permission)
-            if (result === RESULTS.GRANTED) {
-              return true
-            }
-          }
-        }
       } catch (error) {
         console.error(`Error checking iOS permission ${permission}:`, error)
+        allGranted = false
       }
     }
     return allGranted
@@ -677,13 +756,18 @@ export const checkFeaturePermissions = async (featureKey: string): Promise<boole
   return false
 }
 
-export const askPermissionsUI = async (app: AppletInterface, _theme: Theme): Promise<number> => {
+export const askPermissionsUI = async (app: AppletInterface, _theme?: Theme): Promise<number> => {
   const neededPermissions = await checkPermissionsUI(app)
 
   if (neededPermissions.length == 0) {
     return 1
   }
 
+  logPermissionAlert(
+    "permissions",
+    neededPermissions.map((perm) => `${perm} checkFeaturePermissions=false`).join(", "),
+    "miniapp_permissions_required",
+  )
   // Create a promise that resolves based on user action
   return new Promise<number>((resolve) => {
     showAlert(
@@ -704,23 +788,20 @@ export const askPermissionsUI = async (app: AppletInterface, _theme: Theme): Pro
         {
           text: translate("common:next"),
           onPress: async () => {
-            await requestPermissionsUI(neededPermissions)
+            const requestResult = await requestPermissionsUI(neededPermissions)
+            if (requestResult === "cancelled") {
+              resolve(-1)
+              return
+            }
 
             // Check if permissions were actually granted
             const stillNeededPermissions = await checkPermissionsUI(app)
 
-            // If we still need READ_NOTIFICATIONS, don't auto-retry
-            if (stillNeededPermissions.includes(PermissionFeatures.READ_NOTIFICATIONS) && Platform.OS === "android") {
-              // Permission flow is in progress, user needs to complete it manually
-              resolve(-1) // Return 0 to indicate "in progress" state
-              return
-            }
-
-            // For other permissions that were granted, proceed
+            // The notification-listener request waits for the Settings
+            // round-trip, so any permission still missing here was denied.
             if (stillNeededPermissions.length === 0) {
               resolve(1) // Success
             } else {
-              // Still have missing permissions (other than READ_NOTIFICATIONS)
               resolve(0) // Failed to get all permissions
             }
           },
@@ -767,6 +848,15 @@ export const checkPermissionsUI = async (app: AppletInterface) => {
         //   neededPermissions.push(PermissionFeatures.GLASSES_CAMERA)
         // }
         break
+      // This phone's own camera, which is a real OS permission — unlike CAMERA above. Prompted
+      // here, when the wearer opens the miniapp, rather than mid-join: an ACS Teams call is
+      // refused outright without it, and a permission dialog on top of a half-built call is both
+      // confusing and too late to explain why it is being asked for.
+      case "PHONE_CAMERA":
+        if (!(await checkFeaturePermissions(PermissionFeatures.CAMERA))) {
+          neededPermissions.push(PermissionFeatures.CAMERA)
+        }
+        break
       case "CALENDAR":
         const hasCalendar = await checkFeaturePermissions(PermissionFeatures.CALENDAR)
         if (!hasCalendar) {
@@ -806,15 +896,27 @@ export const checkPermissionsUI = async (app: AppletInterface) => {
   return neededPermissions
 }
 
-export const requestPermissionsUI = async (permissions: string[]) => {
+export const requestPermissionsUI = async (permissions: string[]): Promise<"completed" | "cancelled"> => {
   for (const permission of permissions) {
-    await requestFeaturePermissions(permission)
+    const granted = await requestFeaturePermissions(permission)
+    // Respect microphone denial immediately. In particular, do not let
+    // launch callers follow it with another prompt directing users to Settings.
+    if (permission === PermissionFeatures.MICROPHONE && !granted) {
+      return "cancelled"
+    }
   }
 
   if (permissions.includes(PermissionFeatures.READ_NOTIFICATIONS) && Platform.OS === "android") {
-    await checkAndRequestNotificationAccessSpecialPermission()
+    const result = await checkAndRequestNotificationAccessSpecialPermission()
+    if (result === "cancelled") return "cancelled"
   }
+
+  return "completed"
 }
+
+/** The system answers behind the last connectivity check, for the alert's `[Permission]` line. */
+let lastBluetoothAnswer = "unknown"
+let lastLocationPermissionAnswer = "unknown"
 
 // Utility methods for checking permissions and device capabilities
 async function isBluetoothEnabled(): Promise<boolean> {
@@ -827,6 +929,7 @@ async function isBluetoothEnabled(): Promise<boolean> {
       const state = await BleManager.checkState()
       console.log(`Bluetooth state check ${attempt + 1}:`, state)
 
+      lastBluetoothAnswer = `BleManager.checkState=${state}`
       if (state !== "unknown") {
         console.log("Bluetooth state determined:", state)
         return state === "on"
@@ -841,6 +944,7 @@ async function isBluetoothEnabled(): Promise<boolean> {
     return true
   } catch (error) {
     console.error("Error checking Bluetooth state:", error)
+    lastBluetoothAnswer = `BleManager.checkState threw ${error instanceof Error ? error.message : String(error)}`
     return false
   }
 }
@@ -849,6 +953,7 @@ async function isLocationPermissionGranted(): Promise<boolean> {
   try {
     if (Platform.OS === "android") {
       const result = await check(PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION)
+      lastLocationPermissionAnswer = `ACCESS_FINE_LOCATION check=${result}`
       return result === RESULTS.GRANTED
     } else if (Platform.OS === "ios") {
       // iOS doesn't require location permission for BLE scanning since iOS 13
@@ -857,17 +962,48 @@ async function isLocationPermissionGranted(): Promise<boolean> {
     return false
   } catch (error) {
     console.error("Error checking location permission:", error)
+    lastLocationPermissionAnswer = `ACCESS_FINE_LOCATION check threw ${error instanceof Error ? error.message : String(error)}`
     return false
   }
+}
+
+const LOCATION_SERVICES_CHECK_TIMEOUT_MS = 5000
+const LOCATION_SERVICES_CACHE_MS = 3000
+
+let locationServicesCache: {value: boolean; at: number} | null = null
+let locationServicesCheckPromise: Promise<boolean> | null = null
+
+async function readLocationServicesEnabled(): Promise<boolean> {
+  const locationServicesEnabled = await Promise.race([
+    CrustModule.isLocationServicesEnabled(),
+    new Promise<boolean>((_, reject) => {
+      setTimeout(() => reject(new Error("Location services check timed out")), LOCATION_SERVICES_CHECK_TIMEOUT_MS)
+    }),
+  ])
+  console.log("Location services enabled (native check):", locationServicesEnabled)
+  return locationServicesEnabled
 }
 
 async function isLocationServicesEnabled(): Promise<boolean> {
   try {
     if (Platform.OS === "android") {
-      // Use our native module to check if location services are enabled
-      const locationServicesEnabled = await CrustModule.isLocationServicesEnabled()
-      console.log("Location services enabled (native check):", locationServicesEnabled)
-      return locationServicesEnabled
+      const now = Date.now()
+      if (locationServicesCache && now - locationServicesCache.at < LOCATION_SERVICES_CACHE_MS) {
+        return locationServicesCache.value
+      }
+
+      if (!locationServicesCheckPromise) {
+        locationServicesCheckPromise = readLocationServicesEnabled()
+          .then((enabled) => {
+            locationServicesCache = {value: enabled, at: Date.now()}
+            return enabled
+          })
+          .finally(() => {
+            locationServicesCheckPromise = null
+          })
+      }
+
+      return await locationServicesCheckPromise
     } else if (Platform.OS === "ios") {
       // iOS doesn't require location for BLE scanning since iOS 13
       return true
@@ -875,6 +1011,11 @@ async function isLocationServicesEnabled(): Promise<boolean> {
     return true
   } catch (error) {
     console.error("Error checking if location services are enabled:", error)
+    if (error instanceof Error && error.message.includes("timed out")) {
+      console.warn("Location services check timed out — assuming enabled so sync can proceed")
+      locationServicesCache = {value: true, at: Date.now()}
+      return true
+    }
     return false
   }
 }
@@ -886,6 +1027,7 @@ async function checkConnectivityRequirements(): Promise<{
   isReady: boolean
   message?: string
   requirement?: "bluetooth" | "location" | "locationServices" | "permissions"
+  systemAnswer?: string
 }> {
   console.log("Checking connectivity requirements")
 
@@ -898,6 +1040,7 @@ async function checkConnectivityRequirements(): Promise<{
       isReady: false,
       message: "Bluetooth is required to connect to glasses. Please enable Bluetooth and try again.",
       requirement: "bluetooth",
+      systemAnswer: lastBluetoothAnswer,
     }
   }
 
@@ -912,6 +1055,7 @@ async function checkConnectivityRequirements(): Promise<{
         isReady: false,
         message: translate("connectivity:locationPermissionRequiredMessage"),
         requirement: "location",
+        systemAnswer: lastLocationPermissionAnswer,
       }
     }
 
@@ -925,6 +1069,7 @@ async function checkConnectivityRequirements(): Promise<{
         message:
           "Location services are disabled. Please enable location services in your device settings and try again.",
         requirement: "locationServices",
+        systemAnswer: `isLocationServicesEnabled=${locationServicesEnabled}`,
       }
     }
   }
@@ -936,6 +1081,15 @@ async function checkConnectivityRequirements(): Promise<{
 export async function checkConnectivityRequirementsUI() {
   const requirementsCheck = await checkConnectivityRequirements()
   if (!requirementsCheck.isReady) {
+    logPermissionAlert(
+      requirementsCheck.requirement === "bluetooth"
+        ? "bluetooth"
+        : requirementsCheck.requirement?.startsWith("location")
+          ? "location"
+          : "permissions",
+      requirementsCheck.systemAnswer,
+      `connectivity_${requirementsCheck.requirement ?? "unknown"}`,
+    )
     switch (requirementsCheck.requirement) {
       case "bluetooth":
         showBluetoothAlert(

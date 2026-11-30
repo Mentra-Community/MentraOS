@@ -1,0 +1,314 @@
+---
+title: "Speaker"
+description: "Play URLs, text-to-speech, and live PCM audio through the phone or connected glasses."
+icon: "volume"
+---
+
+import BetaNote from '/snippets/beta-note.mdx'
+
+<BetaNote />
+
+`session.speaker` is audio output: play a URL, speak text, or stream live PCM.
+Playback follows the phone's media route, including connected Bluetooth audio
+glasses. For audio _input_ (mic frames, voice activity), use
+[`session.mic`](/app-devs/core-concepts/microphone/audio-chunks) instead.
+
+```typescript src/background/index.ts
+import {registerMiniapp} from "@mentra/miniapp/background"
+
+registerMiniapp((session) => {
+  session.transcription.on(async (data) => {
+    await session.speaker.speak(`You said: ${data.text}`)
+  })
+})
+```
+
+## Methods
+
+| Method                   | Returns                        | Notes                                                                 |
+| ------------------------ | ------------------------------ | --------------------------------------------------------------------- |
+| `play(options)`          | `Promise<void>`                | Play a URL. Resolves when playback completes on the phone.            |
+| `speak(text, options?)`  | `Promise<SpeakResult>`         | Speak text. Resolves when playback completes; rejects on TTS failure. |
+| `createStream(options?)` | `Promise<SpeakerStreamWriter>` | Open a bounded live PCM stream. Android and iOS.                      |
+| `stop()`                 | `void`                         | Stop any audio this miniapp is playing. Fire-and-forget.              |
+| `state`                  | `SpeakerState`                 | Current playback state (sync getter).                                 |
+| `isPlaying`              | `boolean`                      | `true` when `state === "playing"`.                                    |
+| `onStateChange(handler)` | `UnsubscribeFn`                | Fires on every state transition.                                      |
+
+## Playing a URL
+
+`play` streams an audio URL through the phone's playback service and resolves
+when it finishes.
+
+```typescript
+await session.speaker.play({
+  audioUrl: "https://example.com/chime.mp3",
+  volume: 0.8, // optional
+  stopOtherAudio: true, // optional, defaults to false
+})
+```
+
+`PlayAudioOptions`:
+
+| Field            | Type       | Notes                                        |
+| ---------------- | ---------- | -------------------------------------------- |
+| `audioUrl`       | `string`   | The URL to play.                             |
+| `volume`         | `number?`  | Playback volume.                             |
+| `stopOtherAudio` | `boolean?` | Stop other audio first. Defaults to `false`. |
+
+## Text-to-speech
+
+`speak` sends the text to the phone, which by default streams cloud TTS when
+connected and falls back to its on-device voice when the cloud is unavailable
+(see [Cloud or on-device](#cloud-or-on-device)). Cloud speech starts playing
+while it is still being synthesized, the same way on Android and iOS. It resolves when playback completes. If the connection drops in the
+middle of a sentence, the part that already played stays played and `speak`
+rejects with `TTS_UPSTREAM_ERROR`. Offline playback may segment longer text
+internally to reduce latency; callers use the same `speak()` API and receive
+the same interruption behavior in either mode.
+
+By default, the Mentra App converts display-oriented markup and symbols into
+natural spoken words before either TTS path runs. For example, `68°F (20°C)`
+becomes "68 degrees Fahrenheit or 20 degrees Celsius." Set
+`enableSanitization: false` when the TTS engine must receive the exact input,
+such as code, equations, or character-by-character content.
+
+```typescript
+const result = await session.speaker.speak("Turn left in 200 meters", {
+  voice_id: "rachel",
+  volume: 1.0,
+})
+
+if (!result.completed) {
+  // Playback was interrupted before finishing.
+}
+```
+
+`SpeakOptions`:
+
+| Field                | Type                       | Notes                                             |
+| -------------------- | -------------------------- | ------------------------------------------------- |
+| `voice_id`           | `string?`                  | Voice to use.                                     |
+| `voice_settings`     | `Record<string, unknown>?` | Provider-specific voice tuning.                   |
+| `volume`             | `number?`                  | Playback volume.                                  |
+| `stopOtherAudio`     | `boolean?`                 | Interrupt, don't queue. Defaults to `false`.      |
+| `enableSanitization` | `boolean?`                 | Normalize markup and symbols. Defaults to `true`. |
+| `processing`         | `SpeechProcessing?`        | Cloud or on-device. Defaults to `"preferCloud"`.  |
+
+`SpeakResult` has one field, `completed`: `true` if playback finished, `false`
+if it was interrupted.
+
+### Queued by default
+
+Each `speak()` waits for your miniapp's earlier speech to finish, so calling it
+three times in a row says all three sentences in order:
+
+```typescript
+void session.speaker.speak("Report saved.")
+void session.speaker.speak("Starting the next section.") // said after the first
+```
+
+To interrupt instead, as for a new answer that replaces the one being said,
+pass `stopOtherAudio: true`: it cuts off your miniapp's speech in progress and
+queued, stops other audio, and speaks at once. The cut-off calls resolve with
+`{completed: false}`. `speaker.stop()` also clears the queue.
+
+### Cloud or on-device
+
+`processing` takes the same values as for
+[transcription](/app-devs/core-concepts/microphone/speech-to-text#cloud-or-on-device):
+
+| `processing`              | Behavior                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `"preferCloud"` (default) | Cloud TTS while the cloud is connected, otherwise the phone's on-device voice.                                      |
+| `"preferLocal"`           | The on-device voice when its model is ready and can say it, otherwise cloud TTS. A cloud `voice_id` uses cloud TTS. |
+| `"localOnly"`             | The on-device voice only. Rejects with `TTS_LOCAL_UNAVAILABLE` when its model isn't ready.                          |
+
+```typescript
+await session.speaker.speak("Battery low", {processing: "preferLocal"})
+```
+
+<Note>
+  `processing` replaces `{forceLocal: true}`, which still works as `processing: "localOnly"` until SDK 4.0. When both
+  are set, `processing` wins. Mentra App versions before 3.4.0 don't know `processing`: there, `"preferLocal"` behaves
+  like `"preferCloud"`, and `"localOnly"` keeps working.
+</Note>
+
+## Live PCM streaming
+
+Use `createStream()` when audio arrives incrementally and cannot be exposed as
+a complete file or URL—for example, live meeting audio received over a
+WebSocket. The stream accepts signed 16-bit little-endian mono PCM on Android
+and iOS.
+
+<Warning>
+  Live PCM requires Mentra App 2.13.0 or newer. Set `minHostVersion: "2.13.0"` in a miniapp that depends on
+  `createStream()` so older hosts reject installation instead of failing during a call.
+</Warning>
+
+```typescript src/background/index.ts
+const writer = await session.speaker.createStream({
+  sampleRate: 24000,
+  volume: 1,
+  stopOtherAudio: true,
+})
+
+try {
+  for await (const pcmChunk of livePcmChunks) {
+    // Await every write. The host applies backpressure when its native queue
+    // reaches roughly two seconds, keeping memory bounded and audio ordered.
+    const {bufferedMs} = await writer.write(pcmChunk)
+    console.debug("speaker buffer", bufferedMs)
+  }
+  await writer.close() // drains queued audio before resolving
+} catch (error) {
+  await writer.abort() // immediately drops queued audio
+  throw error
+}
+```
+
+`SpeakerStreamOptions`:
+
+| Field            | Type                      | Notes                                                                                                                  |
+| ---------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `sampleRate`     | `16000 \| 24000 \| 48000` | Defaults to `16000`.                                                                                                   |
+| `channels`       | `1`                       | Version 1 supports mono only.                                                                                          |
+| `volume`         | `number?`                 | `0` through `1`. Defaults to `1`.                                                                                      |
+| `stopOtherAudio` | `boolean?`                | Stop other playback when the stream starts. Defaults to `true`.                                                       |
+| `jitterMs`       | `number?`                 | Audio queued before playback starts, and the cushion against gaps after that. `80` through `500`. Defaults to `500`. |
+| `prewarm`        | `boolean?`                | Open the stream now and keep it idle until the first write. Defaults to `false`.                                      |
+
+### Start delay
+
+Playback starts once `jitterMs` of audio is queued, or when you call
+`close()`, so a sound shorter than `jitterMs` still plays. The same value then
+protects against gaps when chunks arrive unevenly. The default `500` suits
+one-way audio such as music or a recording. For conversational audio or a
+short cue that should start right away, pass a small value:
+
+```typescript
+const cue = await session.speaker.createStream({sampleRate: 48000, jitterMs: 80, stopOtherAudio: false})
+await cue.writeBase64(chimePcmBase64)
+await cue.close()
+```
+
+Android and iOS treat `jitterMs` the same way.
+
+### Prewarming a stream
+
+Opening an audio stream takes time. When you know a sound is coming, for
+example a "listening" chime after a wake word, open the stream early with
+`prewarm: true` so the sound only has to write samples:
+
+```typescript
+let ready = session.speaker.createStream({sampleRate: 48000, jitterMs: 80, stopOtherAudio: false, prewarm: true})
+
+async function playChime() {
+  const stream = await ready
+  try {
+    await stream.writeBase64(chimePcmBase64)
+    await stream.close()
+  } catch (error) {
+    // The audio route changed before the chime played; open a fresh stream.
+    if (!String((error as {message?: string})?.message).includes("not open")) throw error
+    const fresh = await session.speaker.createStream({sampleRate: 48000, jitterMs: 80, stopOtherAudio: false})
+    await fresh.writeBase64(chimePcmBase64)
+    await fresh.close()
+  } finally {
+    ready = session.speaker.createStream({sampleRate: 48000, jitterMs: 80, stopOtherAudio: false, prewarm: true})
+  }
+}
+```
+
+Until its first write, a prewarmed stream is silent: the speaker state stays
+`idle`, it doesn't interrupt other audio, and other sounds (including your own
+`speak()`, `play()`, and `stop()`) leave it open. Its first write starts it,
+applying `stopOtherAudio` at that moment. If the audio route changes before
+the first write (Bluetooth or glasses connect or disconnect, a phone or Teams
+call, an audio interruption), the phone closes the stream, because it would
+otherwise play on the old route. The next write then fails with "not open";
+open a fresh stream on the current route, as above. Opening another stream
+still closes the previous one, since a miniapp has one stream at a time.
+
+The returned `SpeakerStreamWriter` has:
+
+| Method                             | Behavior                                                              |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| `write(Uint8Array \| ArrayBuffer)` | Encodes, chunks, orders, and writes raw PCM. Returns `{bufferedMs}`.  |
+| `writeBase64(string)`              | Writes already base64-encoded PCM without decoding it in the miniapp. |
+| `close()`                          | Drains scheduled audio and returns `{durationMs?}`.                   |
+| `abort()`                          | Immediately stops playback and drops the queue. Idempotent.           |
+
+<Warning>
+  Always await writes and call either `close()` or `abort()`. The host also aborts the stream when the miniapp
+  disconnects, but explicit teardown gives the best call-end latency. Compressed MP3, AAC, and Opus frames are not
+  accepted; decode them to PCM before writing.
+</Warning>
+
+### Errors
+
+`speak` rejects with an object carrying a `code` field on cloud-side TTS
+failure. Catch it and branch on `code`:
+
+```typescript
+try {
+  await session.speaker.speak(longText)
+} catch (err) {
+  if (err.code === "TTS_TEXT_TOO_LONG") {
+    // split the text and retry
+  }
+}
+```
+
+| Code                    | Meaning                                                 |
+| ----------------------- | ------------------------------------------------------- |
+| `TTS_TEXT_TOO_LONG`     | The text exceeded the provider's length limit.          |
+| `TTS_INVALID_VOICE`     | The `voice_id` isn't a known voice.                     |
+| `TTS_UPSTREAM_ERROR`    | The TTS provider returned an error.                     |
+| `TTS_LOCAL_UNAVAILABLE` | `localOnly` was requested without a ready local model.  |
+| `INTERNAL`              | Any other failure.                                      |
+
+## State
+
+Five states, read synchronously via `state` or `isPlaying`, or observed as
+transitions via `onStateChange`:
+
+| State     | Meaning                                                               |
+| --------- | --------------------------------------------------------------------- |
+| `idle`    | Nothing has played yet.                                               |
+| `loading` | A `speak()`, `play()`, or `createStream()` request is being prepared. |
+| `playing` | Audio is playing.                                                     |
+| `stopped` | Playback ended, by completion or `stop()`.                            |
+| `error`   | A failure occurred. Transient.                                        |
+
+A request moves `idle` → `loading` → `playing` → `stopped`. On failure the
+speaker fires `error` once with `errorCode` set, then settles to `stopped` so
+`isPlaying` reads `false`.
+
+```typescript
+const off = session.speaker.onStateChange((event) => {
+  if (event.state === "error") {
+    console.warn(event.errorCode, event.errorMessage)
+  }
+  if (event.state === "stopped") {
+    console.log("ran for", event.durationMs, "ms")
+  }
+})
+
+off() // unsubscribe
+```
+
+`SpeakerStateEvent`:
+
+| Field          | Type           | Notes                                                                |
+| -------------- | -------------- | -------------------------------------------------------------------- |
+| `state`        | `SpeakerState` | The new state.                                                       |
+| `errorCode`    | `string?`      | Set when `state === "error"` (`TTS_*` or `INTERNAL`).                |
+| `errorMessage` | `string?`      | Human-readable detail on error.                                      |
+| `durationMs`   | `number?`      | Set when `state === "stopped"`: how long playback ran (best-effort). |
+
+<Note>
+  `onStateChange` does not fire immediately with the current value. Read `state` separately if you want the starting
+  value. Audio *input* (mic frames and voice-activity detection) lives on
+  [`session.mic`](/app-devs/core-concepts/microphone/audio-chunks).
+</Note>

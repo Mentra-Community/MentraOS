@@ -2,6 +2,7 @@ package com.mentra.bluetoothsdk
 
 import android.os.Handler
 import android.os.Looper
+import com.mentra.bluetoothsdk.sgcs.GlassesAudioSetupPolicy
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.utils.ConnTypes
 import com.mentra.bluetoothsdk.utils.MicMap
@@ -29,6 +30,16 @@ object DeviceStore {
         if (oldValue == null) return false
         return JSONObject(mapOf("v" to oldValue)).toString() ==
                 JSONObject(mapOf("v" to newValue)).toString()
+    }
+
+    /**
+     * Empty/`reset` mic tuning must still be written to the glasses. Native
+     * `update` drops null, and equal empty maps would otherwise skip BLE.
+     */
+    private fun isMicTuningReset(value: Any): Boolean {
+        val map = value as? Map<*, *> ?: return true
+        if (map.isEmpty()) return true
+        return map.entries.none { (key, field) -> key != "reset" && field is Number }
     }
 
     private fun scheduleDashboardHeightToGlasses() {
@@ -65,14 +76,23 @@ object DeviceStore {
         store.set("glasses", "connectionState", ConnTypes.DISCONNECTED)
         store.set("glasses", "deviceModel", "")
         store.set("glasses", "firmwareVersion", "")
+        store.set("glasses", "hotspotOtaVersion", 0)
+        store.set("glasses", "deferredPhotosVersion", 0)
         store.set("glasses", "micEnabled", false)
         store.set("glasses", "voiceActivityDetectionEnabled", BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED)
         store.set("glasses", "bluetoothClassicConnected", false)
+        store.set("glasses", "bluetoothClassicProfilesConnected", false)
+        store.set("glasses", "bluetoothAudioRouted", false)
         store.set("glasses", "caseRemoved", true)
         store.set("glasses", "caseOpen", true)
         store.set("glasses", "caseCharging", false)
         store.set("glasses", "caseBatteryLevel", -1)
         store.set("glasses", "headUp", false)
+        store.set("glasses", "bluetoothMacAddress", "")
+        store.set("glasses", "wifiMacAddress", "")
+        store.set("glasses", "leftMacAddress", "")
+        store.set("glasses", "rightMacAddress", "")
+        store.set("glasses", "macAddress", "")
         store.set("glasses", "serialNumber", "")
         store.set("glasses", "style", "")
         store.set("glasses", "color", "")
@@ -121,12 +141,14 @@ object DeviceStore {
         store.set("bluetooth", "dashboard_height", 4)
         store.set("bluetooth", "dashboard_depth", 2)
         store.set("bluetooth", "head_up_angle", 30)
+        store.set("bluetooth", "imu_enabled", false)
         store.set("bluetooth", "contextual_dashboard", true)
         store.set("bluetooth", "gallery_mode", true)
         store.set("bluetooth", "voice_activity_detection_enabled", BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED)
+        store.set("bluetooth", "loudness_gate_enabled", BluetoothSdkDefaults.LOUDNESS_GATE_ENABLED)
+        store.set("bluetooth", "auto_power_off_enabled", BluetoothSdkDefaults.AUTO_POWER_OFF_ENABLED)
         store.set("bluetooth", "screen_disabled", false)
-        store.set("bluetooth", "button_photo_size", "medium")
-        store.set("bluetooth", "button_camera_led", true)
+        store.set("bluetooth", "button_photo_size", "max")
         store.set("bluetooth", "button_max_recording_time", 10)
         store.set("bluetooth", "camera_fov", mapOf("fov" to 118, "roi_position" to 0))
         store.set("bluetooth", "button_video_width", 1280)
@@ -142,11 +164,21 @@ object DeviceStore {
         store.set("bluetooth", "use_native_dashboard", false)
         // Mentra Nex feature flags (off by default; toggled from Nex Developer Settings):
         store.set("bluetooth", "nex_chinese_captions", false)
-        store.set("bluetooth", "nex_audio_playback", false)
+        store.set("bluetooth", "nex_lc3_audio_playback", false)
     }
 
     fun get(category: String, key: String): Any? {
         return store.get(category, key)
+    }
+
+    /**
+     * `GlassesStatus.audioSetup` follows readiness on every model ([GlassesAudioSetupPolicy]), so
+     * the snapshot that changed `fullyBooted` already carries the new state. Announce it like
+     * `pairing_state_changed`, only when it changed.
+     */
+    private fun publishAudioSetupChange(wasReady: Boolean, ready: Boolean) {
+        val state = GlassesAudioSetupPolicy.change(wasReady, ready) ?: return
+        Bridge.sendTypedMessage("audio_setup_changed", mapOf("state" to state.toMap()))
     }
 
     fun set(category: String, key: String, value: Any) {
@@ -157,8 +189,19 @@ object DeviceStore {
     fun apply(category: String, key: String, value: Any) {
         val oldValue = store.get(category, key)
         store.set(category, key, value)
-        if (observableStoreWouldHaveSkipped(oldValue, value)) {
+        if (category == "glasses" && key == "bluetoothClassicConnected") {
+            // Android has no separate profile/route signal; keep both equal to the Classic audio state.
+            store.set(category, "bluetoothClassicProfilesConnected", value)
+            store.set(category, "bluetoothAudioRouted", value)
+        }
+        val skipped = observableStoreWouldHaveSkipped(oldValue, value)
+        val forceMicReset =
+                category == ObservableStore.BLUETOOTH_CATEGORY && key == "mic_tuning" && isMicTuningReset(value)
+        if (skipped && !forceMicReset) {
             return
+        }
+        if (category == "glasses" && key == "fullyBooted" && value is Boolean) {
+            publishAudioSetupChange(oldValue as? Boolean ?: false, value)
         }
 
         // Trigger hardware updates based on setting changes
@@ -199,14 +242,30 @@ object DeviceStore {
             }
 
             // BLUETOOTH:
+            "bluetooth" to "contextual_dashboard" -> {
+                if (value is Boolean) {
+                    CoroutineScope(Dispatchers.Main.immediate).launch {
+                        // The setting changes the selected view even without a new head event.
+                        // Re-read state on Main and retain the manager's readiness/display guards.
+                        if (store.get("glasses", "headUp") == true) {
+                            DeviceManager.getInstance().sendCurrentState()
+                        }
+                    }
+                }
+            }
             "bluetooth" to "brightness" -> {
                 val b = (value as? Number)?.toInt()  ?: 50
                 val auto = (store.get("bluetooth", "auto_brightness") as? Boolean) ?: true
                 CoroutineScope(Dispatchers.Main).launch {
-                    DeviceManager.getInstance().sgc?.setBrightness(b, auto)
-                    DeviceManager.getInstance().sgc?.sendTextWall("Set brightness to $b%")
-                    delay(800) // 0.8 seconds
-                    DeviceManager.getInstance().sgc?.clearDisplay()
+                    val device = DeviceManager.getInstance().sgc ?: return@launch
+                    device.setBrightness(b, auto)
+                    if (device.showBrightnessConfirmation) {
+                        device.sendTextWall("Set brightness to $b%")
+                        delay(800) // 0.8 seconds
+                        if (DeviceManager.getInstance().sgc === device) {
+                            device.clearDisplay()
+                        }
+                    }
                 }
             }
             "bluetooth" to "auto_brightness" -> {
@@ -214,16 +273,17 @@ object DeviceStore {
                 val auto = (value as? Boolean) ?: true
                 val autoBrightnessChanged = (oldValue as? Boolean) != auto
                 CoroutineScope(Dispatchers.Main).launch {
-                    DeviceManager.getInstance().sgc?.setBrightness(b, auto)
-                    if (autoBrightnessChanged) {
-                        DeviceManager.getInstance()
-                                .sgc
-                                ?.sendTextWall(
-                                        if (auto) "Enabled auto brightness"
-                                        else "Disabled auto brightness"
-                                )
+                    val device = DeviceManager.getInstance().sgc ?: return@launch
+                    device.setBrightness(b, auto)
+                    if (autoBrightnessChanged && device.showBrightnessConfirmation) {
+                        device.sendTextWall(
+                                if (auto) "Enabled auto brightness"
+                                else "Disabled auto brightness"
+                        )
                         delay(800) // 0.8 seconds
-                        DeviceManager.getInstance().sgc?.clearDisplay()
+                        if (DeviceManager.getInstance().sgc === device) {
+                            device.clearDisplay()
+                        }
                     }
                 }
             }
@@ -236,6 +296,13 @@ object DeviceStore {
             "bluetooth" to "head_up_angle" -> {
                 (value as? Int)?.let { angle ->
                     DeviceManager.getInstance().sgc?.setHeadUpAngle(angle)
+                }
+            }
+            "bluetooth" to "imu_enabled" -> {
+                (value as? Boolean)?.let { enabled ->
+                    CoroutineScope(Dispatchers.Main).launch {
+                        DeviceManager.getInstance().sgc?.setImuEnabled(enabled)
+                    }
                 }
             }
             "bluetooth" to "menu_apps" -> {
@@ -261,9 +328,24 @@ object DeviceStore {
             "bluetooth" to "voice_activity_detection_enabled" -> {
                 DeviceManager.getInstance().sgc?.sendVoiceActivityDetectionSetting()
             }
-            "bluetooth" to "nex_audio_playback" -> {
+            "bluetooth" to "loudness_gate_enabled" -> {
+                DeviceManager.getInstance().sgc?.sendLoudnessGateSetting()
+            }
+            "bluetooth" to "auto_power_off_enabled" -> {
+                Bridge.log(
+                        "DeviceStore: auto_power_off_enabled changed to $value — sending cs_swit type 11"
+                )
+                DeviceManager.getInstance().sgc?.sendAutoPowerOffSetting()
+            }
+            // Deliberately has no seeded default above: the key starts absent so
+            // that a session where the engine has not authorized tuning can only
+            // ever send a reset.
+            "bluetooth" to "mic_tuning" -> {
+                DeviceManager.getInstance().sgc?.sendMicTuningSetting()
+            }
+            "bluetooth" to "nex_lc3_audio_playback" -> {
                 (value as? Boolean)?.let { enabled ->
-                    Bridge.log("DeviceStore: nex_audio_playback changed to $enabled")
+                    Bridge.log("DeviceStore: nex_lc3_audio_playback changed to $enabled")
                     DeviceManager.getInstance().sgc?.applyNexAudioPlaybackSetting()
                 }
             }
@@ -279,15 +361,17 @@ object DeviceStore {
             "bluetooth" to "button_photo_size" -> {
                 DeviceManager.getInstance().sgc?.sendButtonPhotoSettings()
             }
-            "bluetooth" to "button_camera_led" -> {
-                DeviceManager.getInstance().sgc?.sendButtonCameraLedSetting()
-            }
             "bluetooth" to "button_max_recording_time" -> {
                 DeviceManager.getInstance().sgc?.sendButtonMaxRecordingTime()
             }
             "bluetooth" to "camera_fov" -> {
                 DeviceManager.getInstance().sgc?.sendCameraFovSetting()
             }
+            "bluetooth" to "button_video_settings" -> {
+                DeviceManager.getInstance().sgc?.sendButtonVideoRecordingSettings()
+            }
+            // Legacy scalar keys remain supported for older hosts. New code should write the
+            // canonical button_video_settings object so width/height/fps update atomically.
             "bluetooth" to "button_video_width",
             "bluetooth" to "button_video_height",
             "bluetooth" to "button_video_fps" -> {
@@ -296,12 +380,6 @@ object DeviceStore {
             "bluetooth" to "preferred_mic" -> {
                 (value as? String)?.let { mic ->
                     apply("bluetooth", "micRanking", MicMap.map[mic] ?: MicMap.map["auto"]!!)
-                    DeviceManager.getInstance().setMicState()
-                }
-            }
-            "bluetooth" to "offline_captions_running" -> {
-                (value as? Boolean)?.let { running ->
-                    Bridge.log("DeviceStore: offline_captions_running changed to $running")
                     DeviceManager.getInstance().setMicState()
                 }
             }

@@ -1,30 +1,44 @@
 import {FontAwesome} from "@expo/vector-icons"
-import * as WebBrowser from "expo-web-browser"
+import {useLocalSearchParams} from "expo-router"
 import {useState} from "react"
-import {ActivityIndicator, Keyboard, Modal, Platform, ScrollView, TextInput, TouchableOpacity, View} from "react-native"
+import {
+  ActivityIndicator,
+  Keyboard,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native"
 
 import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
 import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {useDeeplink} from "@/contexts/DeeplinkContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
-import {SETTINGS, useSetting} from "@/stores/settings"
+import {SETTINGS, useSetting} from "@mentra/engine"
 import {spacing} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 import mentraAuth from "@/utils/auth/authClient"
 import {mapAuthError} from "@/utils/auth/authErrors"
+import {openAuthBrowser} from "@/utils/auth/openAuthBrowser"
 
 import AppleIcon from "assets/icons/component/AppleIcon"
 import GoogleIcon from "assets/icons/component/GoogleIcon"
 
 export default function EmailLoginScreen() {
-  const [email, setEmail] = useState("")
+  const {email: initialEmail} = useLocalSearchParams<{email?: string}>()
+  const [email, setEmail] = useState(initialEmail ?? "")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [isAuthLoading, setIsAuthLoading] = useState(false)
 
   const {goBack, replace, push} = useNavigationStore.getState()
+  const {processUrl} = useDeeplink()
   const {theme} = useAppTheme()
   const [isChina] = useSetting(SETTINGS.china_deployment.key)
 
@@ -65,43 +79,21 @@ export default function EmailLoginScreen() {
     replace("/")
   }
 
-  const handleGoogleSignIn = async () => {
+  const handleSocialSignIn = async (provider: "google" | "apple") => {
     setIsAuthLoading(true)
-
-    setTimeout(() => {
+    try {
+      const res = await (provider === "google" ? mentraAuth.googleSignIn() : mentraAuth.appleSignIn())
+      if (res.is_error()) throw res.error
+      await openAuthBrowser(res.value, processUrl)
+    } catch (error) {
+      showAlert(translate("common:error"), mapAuthError(error instanceof Error ? error : String(error)))
+    } finally {
       setIsAuthLoading(false)
-    }, 5000)
-
-    const res = await mentraAuth.googleSignIn()
-
-    if (res.is_error()) {
-      setIsAuthLoading(false)
-      return
     }
-    const url = res.value
-
-    console.log("Opening browser with:", url)
-    await WebBrowser.openBrowserAsync(url)
-
-    setIsAuthLoading(false)
   }
-
-  const handleAppleSignIn = async () => {
-    setIsAuthLoading(true)
-
-    const res = await mentraAuth.appleSignIn()
-    if (res.is_error()) {
-      console.error("Apple sign in failed:", res.error)
-      setIsAuthLoading(false)
-      return
-    }
-    const url = res.value
-
-    console.log("Opening browser with:", url)
-    await WebBrowser.openBrowserAsync(url)
-
-    setIsAuthLoading(false)
-  }
+  const handleGoogleSignIn = () => handleSocialSignIn("google")
+  const handleAppleSignIn = () => handleSocialSignIn("apple")
+  const handleForgotPassword = () => push("/auth/forgot-password", {email: email.trim()})
 
   return (
     <Screen preset="fixed">
@@ -119,7 +111,7 @@ export default function EmailLoginScreen() {
             {/* Email Input */}
             <View className="mb-3">
               <Text tx="login:email" className="text-sm font-medium text-foreground mb-2" />
-              <View className="flex-row items-center h-12 border border-border rounded-lg px-3 bg-background">
+              <View className="flex-row items-center min-h-12 border border-border rounded-lg px-3 bg-background">
                 <TextInput
                   hitSlop={{top: 16, bottom: 16}}
                   className="flex-1 text-base text-foreground"
@@ -138,7 +130,7 @@ export default function EmailLoginScreen() {
             {/* Password Input */}
             <View className="mb-3">
               <Text tx="login:password" className="text-sm font-medium text-foreground mb-2" />
-              <View className="flex-row items-center h-12 border border-border rounded-lg px-3 bg-background dark:bg-transparent dark:shadow-sm">
+              <View className="flex-row items-center min-h-12 border border-border rounded-lg px-3 bg-background dark:bg-transparent dark:shadow-sm">
                 <TextInput
                   hitSlop={{top: 16, bottom: 16}}
                   className="flex-1 text-base text-foreground"
@@ -170,9 +162,13 @@ export default function EmailLoginScreen() {
 
             <Text className="text-xs text-muted-foreground text-center mt-3">{translate("login:termsTextSignIn")}</Text>
 
-            <TouchableOpacity onPress={() => push("/auth/forgot-password")} className="self-center mt-4">
+            <Pressable
+              onPress={handleForgotPassword}
+              onAccessibilityTap={handleForgotPassword}
+              style={({pressed}) => ({opacity: pressed ? 0.2 : 1})}
+              className="self-center mt-4">
               <Text tx="login:forgotPassword" className="text-sm text-primary" />
-            </TouchableOpacity>
+            </Pressable>
 
             {/* Divider */}
             <View className="flex-row items-center my-6">

@@ -39,22 +39,24 @@ data class SpeakingStatusEvent(
     val values: Map<String, Any>,
 )
 
-data class OtaUpdateAvailableEvent(
-    val versionCode: Long?,
-    val versionName: String?,
-    val updates: List<String>,
-    val totalSize: Long?,
-    val cacheReady: Boolean?,
+data class MicHealthEvent(
+    val reason: String,
+    val sequenceGapEvents: Long,
+    val decodeFailures: Long,
+    val lastLc3ReceivedAt: Long?,
+    val lastPcmProducedAt: Long?,
+    val timestamp: Long,
     val values: Map<String, Any>,
 ) {
     companion object {
-        internal fun fromMap(values: Map<String, Any>): OtaUpdateAvailableEvent =
-            OtaUpdateAvailableEvent(
-                versionCode = longValue(values, "version_code"),
-                versionName = stringValue(values, "version_name"),
-                updates = (values["updates"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
-                totalSize = longValue(values, "total_size"),
-                cacheReady = boolValue(values, "cache_ready"),
+        internal fun fromMap(values: Map<String, Any>): MicHealthEvent =
+            MicHealthEvent(
+                reason = stringValue(values, "reason") ?: "",
+                sequenceGapEvents = longValue(values, "sequenceGapEvents") ?: 0,
+                decodeFailures = longValue(values, "decodeFailures") ?: 0,
+                lastLc3ReceivedAt = longValue(values, "lastLc3ReceivedAt"),
+                lastPcmProducedAt = longValue(values, "lastPcmProducedAt"),
+                timestamp = longValue(values, "timestamp") ?: System.currentTimeMillis(),
                 values = values,
             )
     }
@@ -104,6 +106,57 @@ data class OtaStatusEvent(
     }
 }
 
+/** Mentra Live stored a BES crash incident; [values] is the glasses message with JSON nulls omitted. */
+data class BesCrashDetectedEvent(
+    val values: Map<String, Any>,
+) {
+    val incidentKey: String get() = stringValue(values, "incidentKey").orEmpty()
+    val reason: String get() = stringValue(values, "reason").orEmpty()
+    val state: String get() = stringValue(values, "state").orEmpty()
+    val reportId: String? get() = stringValue(values, "reportId")?.takeIf { it.isNotEmpty() }
+    @Suppress("UNCHECKED_CAST")
+    val summary: Map<String, Any> get() = values["summary"] as? Map<String, Any> ?: emptyMap()
+
+    /** Event body for JavaScript; `reportId` is null rather than absent before a report exists. */
+    fun toEventMap(): Map<String, Any?> = values + ("reportId" to reportId)
+}
+
+data class OtaQueryResult(
+    val values: Map<String, Any>,
+) {
+    val type: String get() = stringValue(values, "type").orEmpty()
+    val status: String? get() = stringValue(values, "status")
+}
+
+data class SettingsAckEvent(
+    val values: Map<String, Any>,
+) {
+    val requestId: String get() = stringValue(values, "requestId").orEmpty()
+    val setting: String get() = stringValue(values, "setting").orEmpty()
+    val status: String get() = stringValue(values, "status") ?: "applied"
+    val timestamp: Long get() = longValue(values, "timestamp") ?: System.currentTimeMillis()
+    val fov: Int? get() = numberValue(values, "fov")
+    val roiPosition: Int? get() = numberValue(values, "roiPosition", "roi_position")
+    val hardwareApplied: Boolean get() = boolValue(values, "hardwareApplied", "hardware_applied") ?: false
+    val errorCode: String? get() = stringValue(values, "errorCode")
+    val errorMessage: String? get() = stringValue(values, "errorMessage")
+    /** Saved setting value, when included in the acknowledgement. */
+    val enabled: Boolean? get() = values["enabled"] as? Boolean
+    /** Whether the persistent gallery server is currently available over station Wi-Fi. */
+    val listening: Boolean? get() = values["listening"] as? Boolean
+    /** Current gallery base URL, available only with a running server and station Wi-Fi. */
+    val url: String? get() = stringValue(values, "url")
+
+}
+
+data class RgbLedControlResponseEvent(
+    val values: Map<String, Any>,
+) {
+    val requestId: String get() = stringValue(values, "requestId").orEmpty()
+    val state: String get() = stringValue(values, "state") ?: "error"
+    val errorCode: String? get() = stringValue(values, "errorCode")
+}
+
 interface MentraBluetoothSdkListener {
     fun onStateChanged(state: MentraBluetoothState) {}
     fun onGlassesChanged(glasses: GlassesRuntimeState) {}
@@ -124,13 +177,20 @@ interface MentraBluetoothSdkListener {
     fun onGalleryStatus(event: GalleryStatusEvent) {}
     fun onPhotoResponse(event: PhotoResponseEvent) {}
     fun onPhotoStatus(event: PhotoStatusEvent) {}
+    fun onCameraStatus(event: CameraStatusEvent) {}
+    fun onVideoRecordingStatus(event: VideoRecordingStatusEvent) {}
+    fun onMediaUpload(event: MediaUploadEvent) {}
+    fun onRgbLedControlResponse(event: RgbLedControlResponseEvent) {}
     fun onStreamStatus(event: StreamStatusEvent) {}
     fun onKeepAliveAck(event: KeepAliveAckEvent) {}
-    fun onOtaUpdateAvailable(event: OtaUpdateAvailableEvent) {}
     fun onOtaStartAck(event: OtaStartAckEvent) {}
     fun onOtaStatus(event: OtaStatusEvent) {}
+    fun onBesCrashDetected(event: BesCrashDetectedEvent) {}
+    fun onSettingsAck(event: SettingsAckEvent) {}
+    fun onVersionInfo(event: VersionInfoResult) {}
     fun onMicPcm(event: MicPcmEvent) {}
     fun onMicLc3(event: MicLc3Event) {}
+    fun onMicHealth(event: MicHealthEvent) {}
     fun onLocalTranscription(event: LocalTranscriptionEvent) {}
     fun onDefaultDeviceChanged(device: Device?) {}
     fun onLog(message: String) {}

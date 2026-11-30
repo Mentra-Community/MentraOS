@@ -1,16 +1,30 @@
 package com.mentra.crust
 
+import android.content.BroadcastReceiver
 import android.util.Log
 import com.mentra.crust.services.NotificationListener
+import com.mentra.crust.services.NotificationProcessBridge
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.functions.Coroutine
 import java.net.URL
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 
 import com.mentra.crust.navigation.NavigationManager
 import com.mentra.crust.heading.HeadingManager
+import com.mentra.crust.preview.PixelCopyPreview
 import com.mentra.crust.jsc.JSCRuntime
 import com.mentra.crust.jsc.InstalledMiniappManifest
 import com.mentra.crust.jsc.JSCPolyfillBridge
+import com.mentra.crust.http.NativeHttpRequests
+import com.mentra.crust.http.nativeHttpFailureCode
+import com.mentra.crust.utils.CanonicalFilePath
 
 class CrustModule : Module() {
   companion object {
@@ -19,38 +33,33 @@ class CrustModule : Module() {
     @Volatile private var eventEmitter: ((String, Map<String, Any>) -> Unit)? = null
 
     fun emitPhoneNotification(
+            context: android.content.Context,
             notificationKey: String,
             packageName: String,
             appName: String,
             title: String,
             text: String,
             timestamp: Long,
+            priority: Int,
     ) {
-      val data =
-              mapOf(
-                      "notificationId" to "$packageName-$notificationKey",
-                      "app" to appName,
-                      "title" to title.ifEmpty { appName },
-                      "content" to text,
-                      "priority" to "normal",
-                      "timestamp" to timestamp,
-                      "packageName" to packageName,
-              )
-      emitEvent("phone_notification", data)
+      NotificationProcessBridge.emitPosted(
+        context,
+        notificationKey,
+        packageName,
+        appName,
+        title,
+        text,
+        timestamp,
+        priority,
+      )
     }
 
-    fun emitPhoneNotificationDismissed(notificationKey: String, packageName: String) {
-      val data =
-              mapOf(
-                      "notificationId" to "$packageName-$notificationKey",
-                      "notificationKey" to notificationKey,
-                      "packageName" to packageName,
-              )
-      emitEvent("phone_notification_dismissed", data)
-    }
-
-    fun emitCaptionsTesterIncident(data: Map<String, Any>) {
-      emitEvent("captions_tester_incident", data)
+    fun emitPhoneNotificationDismissed(
+      context: android.content.Context,
+      notificationKey: String,
+      packageName: String,
+    ) {
+      NotificationProcessBridge.emitDismissed(context, notificationKey, packageName)
     }
 
     private fun emitEvent(eventName: String, data: Map<String, Any>) {
@@ -75,6 +84,40 @@ class CrustModule : Module() {
   // __dispatch from a per-miniapp QuickJS context (SUBSCRIBE, mic, location,
   // display, send, etc.) would be silently dropped on Android.
   @Volatile private var runtimeInstalled: Boolean = false
+
+  // MentraJS calls get their own serial queue. Expo runs every module's default-queue
+  // AsyncFunction on one shared thread, so a blocking call in another module held every
+  // host→miniapp message behind it: the ACS scoped Wi-Fi join waits on the glasses hotspot for
+  // tens of seconds, the miniapp never saw the host's PING, and the host respawned Mentra Call
+  // mid-join. Serial, so spawn, dispatch and kill still run in the order JS issued them.
+  private val mentraJsExecutor =
+          Executors.newSingleThreadExecutor { r ->
+            Thread(r, "MentraJS-bridge").apply { isDaemon = true }
+          }
+  private val mentraJsQueue =
+          CoroutineScope(
+                  mentraJsExecutor.asCoroutineDispatcher() +
+                          SupervisorJob() +
+                          CoroutineName("MentraJS-bridge"),
+          )
+  private var notificationEventReceiver: BroadcastReceiver? = null
+  private var notificationBridgeContext: android.content.Context? = null
+  private val nativeHttpRequests = NativeHttpRequests(JSCPolyfillBridge.httpClient)
+
+  private fun registerNotificationBridgeIfPossible(): Boolean {
+    if (notificationEventReceiver != null) return true
+    val context = appContext.reactContext ?: appContext.currentActivity ?: return false
+    val applicationContext = context.applicationContext
+    notificationEventReceiver =
+      NotificationProcessBridge.register(applicationContext) { eventName, data ->
+        emitEvent(eventName, data)
+      }
+    // Keep the exact long-lived context used to register the receiver. Expo may
+    // clear reactContext/currentActivity before OnDestroy, but Android still
+    // requires this receiver to be unregistered when the module is recreated.
+    notificationBridgeContext = applicationContext
+    return true
+  }
 
   private fun installRuntimeIfPossible(reason: String): Boolean {
     if (runtimeInstalled) return true
@@ -102,7 +145,6 @@ class CrustModule : Module() {
       "onChange",
       "phone_notification",
       "phone_notification_dismissed",
-      "captions_tester_incident",
       "onNavManeuver",
       "onNavRerouting",
       "onNavArrived",
@@ -118,7 +160,22 @@ class CrustModule : Module() {
 
     OnCreate {
       eventEmitter = { eventName, data -> sendEvent(eventName, data) }
+      registerNotificationBridgeIfPossible()
       installRuntimeIfPossible("OnCreate")
+    }
+
+    OnDestroy {
+      val context = notificationBridgeContext
+      val receiver = notificationEventReceiver
+      if (context != null && receiver != null) {
+        NotificationProcessBridge.unregister(context, receiver)
+      }
+      notificationEventReceiver = null
+      notificationBridgeContext = null
+      eventEmitter = null
+      nativeHttpRequests.cancelAll()
+      mentraJsQueue.cancel()
+      mentraJsExecutor.shutdown()
     }
 
     Function("hello") {
@@ -127,6 +184,46 @@ class CrustModule : Module() {
 
     AsyncFunction("setValueAsync") { value: String ->
       sendEvent("onChange", mapOf("value" to value))
+    }
+
+    // Where a path really is, symlinks resolved; the engine checks miniapp-named paths with it.
+    Function("canonicalFilePath") { path: String ->
+      CanonicalFilePath.of(path)
+    }
+
+    AsyncFunction("captureMiniappPreview") Coroutine { viewTag: Int ->
+      val activity = appContext.currentActivity ?: error("No activity available for screenshot")
+      PixelCopyPreview.capture(activity, viewTag)
+    }
+
+    AsyncFunction("nativeHttpRequest") {
+      requestId: String, method: String, url: String, headers: Map<String, String>, body: String?, promise: expo.modules.kotlin.Promise ->
+      val request = try {
+        JSCPolyfillBridge.buildHttpRequest(method, url, headers, body)
+      } catch (error: Throwable) {
+        promise.reject("E_NATIVE_HTTP", error.message ?: "Native HTTP request failed", error)
+        return@AsyncFunction
+      }
+      nativeHttpRequests.enqueue(
+        requestId,
+        request,
+        onResult = { result ->
+          promise.resolve(
+            mapOf(
+              "status" to result.status,
+              "statusText" to result.statusText,
+              "headers" to result.headers,
+              "body" to result.body,
+            )
+          )
+        },
+        onError = { error -> promise.reject(nativeHttpFailureCode(error), error.message ?: "Native HTTP request failed", error) },
+      )
+    }
+
+    // Same serial Expo queue as nativeHttpRequest: cancellation cannot precede registration.
+    AsyncFunction("cancelNativeHttpRequest") { requestId: String ->
+      nativeHttpRequests.cancel(requestId)
     }
 
     Function("showAVRoutePicker") { _: String? ->
@@ -141,12 +238,18 @@ class CrustModule : Module() {
 
     // MARK: - MentraOS Notification Commands
 
-    AsyncFunction("setNotificationConfig") { enabled: Boolean, blocklist: List<String> ->
+    AsyncFunction("setNotificationConfig") {
+      listenerEnabled: Boolean, blocklist: List<String> ->
+      registerNotificationBridgeIfPossible()
       val context =
               appContext.reactContext
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("No context available")
-      NotificationListener.getInstance(context).setNotificationConfig(enabled, blocklist)
+      NotificationListener.setNotificationConfig(
+        context,
+        listenerEnabled,
+        blocklist,
+      )
     }
 
     AsyncFunction("getInstalledApps") {
@@ -154,7 +257,7 @@ class CrustModule : Module() {
               appContext.reactContext
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("No context available")
-      NotificationListener.getInstance(context).getInstalledApps()
+      NotificationListener.getInstalledApps(context)
     }
 
     AsyncFunction("getInstalledAppsForNotifications") {
@@ -162,7 +265,7 @@ class CrustModule : Module() {
               appContext.reactContext
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("No context available")
-      NotificationListener.getInstance(context).getInstalledApps()
+      NotificationListener.getInstalledApps(context)
     }
 
     AsyncFunction("hasNotificationListenerPermission") {
@@ -170,7 +273,15 @@ class CrustModule : Module() {
               appContext.reactContext
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("No context available")
-      NotificationListener.getInstance(context).hasNotificationListenerPermission()
+      NotificationListener.hasNotificationListenerPermission(context)
+    }
+
+    AsyncFunction("refreshNotificationListener") {
+      val context =
+              appContext.reactContext
+                      ?: appContext.currentActivity
+                              ?: throw IllegalStateException("No context available")
+      NotificationListener.refreshComponentForPermission(context)
     }
 
     AsyncFunction("openNotificationListenerSettings") {
@@ -178,7 +289,7 @@ class CrustModule : Module() {
               appContext.reactContext
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("No context available")
-      NotificationListener.getInstance(context).openNotificationListenerSettings()
+      NotificationListener.openNotificationListenerSettings(context)
       true
     }
 
@@ -199,7 +310,7 @@ class CrustModule : Module() {
           polyfillBundleOverride = polyfillBundle.takeIf { it.isNotEmpty() },
           miniappJs = miniappJs,
       )
-    }
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsEvaluate") { packageName: String, source: String ->
       val ctx =
@@ -207,7 +318,7 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("MentraJS: no context")
       JSCRuntime.shared(ctx).evaluate(packageName, source)
-    }
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsKill") { packageName: String ->
       val ctx =
@@ -215,7 +326,7 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("MentraJS: no context")
       JSCRuntime.shared(ctx).kill(packageName)
-    }
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsDispatchToJs") { packageName: String, envelope: Map<String, Any?> ->
       val ctx =
@@ -223,8 +334,9 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: throw IllegalStateException("MentraJS: no context")
       val json = org.json.JSONObject(envelope as Map<*, *>).toString()
-      JSCRuntime.shared(ctx).dispatchToJs(packageName, json)
-    }
+      val deliveryId = (envelope["deliveryId"] as? Number)?.toLong()?.takeIf { it > 0 }
+      JSCRuntime.shared(ctx).dispatchToJs(packageName, json, deliveryId)
+    }.runOnQueue(mentraJsQueue)
 
     AsyncFunction("mentraJsSetManifest") { packageName: String, permissions: List<String> ->
       val ctx =
@@ -235,7 +347,7 @@ class CrustModule : Module() {
           packageName,
           InstalledMiniappManifest(permissions.toSet()),
       )
-    }
+    }.runOnQueue(mentraJsQueue)
 
     Function("mentraJsAlivePackages") {
       val ctx =
@@ -253,7 +365,7 @@ class CrustModule : Module() {
                       ?: appContext.currentActivity
                               ?: return@AsyncFunction false
       JSCRuntime.shared(ctx).debugForceGC(packageName)
-    }
+    }.runOnQueue(mentraJsQueue)
 
     Function("mentraJsLoadPolyfillBundle") {
       val ctx =
@@ -268,6 +380,8 @@ class CrustModule : Module() {
     // MARK: - Build Environment
 
     AsyncFunction("isBetaBuild") { false }
+
+    AsyncFunction("isScreenCaptured") { false }
 
     View(CrustView::class) {
       Prop("url") { view: CrustView, url: URL -> view.webView.loadUrl(url.toString()) }
@@ -514,7 +628,11 @@ class CrustModule : Module() {
 
     // MARK: - Media Library Commands
 
-    AsyncFunction("saveToGalleryWithDate") { filePath: String, captureTimeMillis: Long? ->
+    AsyncFunction("saveToGalleryWithDate") {
+            filePath: String,
+            captureTimeMillis: Long?,
+            displayName: String?
+      ->
       val context =
               appContext.reactContext
                       ?: appContext.currentActivity
@@ -555,9 +673,74 @@ class CrustModule : Module() {
                   }
                 }
 
+        val mediaDisplayName =
+                displayName?.takeIf { it.isNotBlank() }
+                        ?: run {
+                          val parentName = file.parentFile?.name
+                          if (parentName != null &&
+                                          (parentName.startsWith("IMG_") ||
+                                                  parentName.startsWith("VID_")) &&
+                                          (file.name == "base.jpg" || file.name == "base.mp4")
+                          ) {
+                            val ext = if (mimeType.startsWith("video/")) "mp4" else "jpg"
+                            "$parentName.$ext"
+                          } else {
+                            file.name
+                          }
+                        }
+
+        val relativePath =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                  if (isVideo) "Movies/Mentra" else "Pictures/Mentra"
+                } else {
+                  null
+                }
+        val resolver = context.contentResolver
+        val stableDisplayName =
+                mediaDisplayName.takeIf {
+                  it.startsWith("IMG_") || it.startsWith("VID_")
+                }
+        val existingUri =
+                stableDisplayName?.let {
+                  findExistingGalleryAsset(
+                          resolver,
+                          collection,
+                          listOf(it),
+                          file.length(),
+                          captureTimeMillis,
+                          relativePath,
+                          context.packageName,
+                          requireUniqueMatch = false,
+                  )
+                }
+                        ?: findExistingGalleryAsset(
+                                resolver,
+                                collection,
+                                listOfNotNull(
+                                                mediaDisplayName.takeIf { stableDisplayName == null },
+                                                file.name.takeIf {
+                                                  it.isNotBlank() && it != stableDisplayName
+                                                },
+                                        )
+                                        .distinct(),
+                                file.length(),
+                                captureTimeMillis,
+                                relativePath,
+                                context.packageName,
+                                requireUniqueMatch = true,
+                        )
+        if (existingUri != null) {
+          android.util.Log.d("CrustModule", "Reusing existing gallery asset")
+          return@AsyncFunction mapOf(
+                  "success" to true,
+                  "uri" to existingUri.toString(),
+                  "existing" to true,
+          )
+        }
+
         val values =
                 android.content.ContentValues().apply {
-                  put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                  put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, mediaDisplayName)
                   put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
                   put(android.provider.MediaStore.MediaColumns.SIZE, file.length())
 
@@ -573,19 +756,12 @@ class CrustModule : Module() {
                     )
                   }
 
-                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    val relativePath =
-                            if (isVideo) {
-                              "Movies/Mentra"
-                            } else {
-                              "Pictures/Mentra"
-                            }
+                  if (relativePath != null) {
                     put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                     put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
                   }
                 }
 
-        val resolver = context.contentResolver
         val uri =
                 resolver.insert(collection, values)
                         ?: throw IllegalStateException("Failed to create MediaStore entry")
@@ -604,7 +780,7 @@ class CrustModule : Module() {
 
           android.util.Log.d(
                   "CrustModule",
-                  "Successfully saved to gallery with proper DATE_TAKEN: ${file.name}"
+                  "Successfully saved to gallery with proper DATE_TAKEN: $mediaDisplayName"
           )
           mapOf("success" to true, "uri" to uri.toString())
         } catch (e: Exception) {
@@ -623,7 +799,7 @@ class CrustModule : Module() {
       val activity = appContext.currentActivity
         ?: return@AsyncFunction mapOf("ok" to false, "error" to "no current activity (app backgrounded?)")
       val simulate = (options?.get("simulate") as? Boolean) ?: false
-      val speed = (options?.get("speedMultiplier") as? Number)?.toFloat() ?: 5f
+      val speed = (options?.get("speedMultiplier") as? Number)?.toFloat() ?: 1f
       val mode = (options?.get("mode") as? String) ?: "driving"
 
       // Prefer the v2 `stops` array when present. Fall back to lat/lng for
@@ -663,6 +839,7 @@ class CrustModule : Module() {
               "currentSpeedMps" to payload.currentSpeedMps,
               "speedLimitMps" to payload.speedLimitMps,
               "routeHeadingDeg" to payload.routeHeadingDeg,
+              "instruction" to payload.instruction,
             ),
           )
         }
@@ -673,7 +850,7 @@ class CrustModule : Module() {
           sendEvent("onNavArrived", emptyMap<String, Any?>())
         }
         override fun onError(message: String) {
-          sendEvent("onNavError", mapOf("message" to message))
+          sendEvent("onNavError", mapOf("message" to message, "terminal" to true))
         }
         override fun onLocation(payload: NavigationManager.LocationPayload) {
           sendEvent(
@@ -733,7 +910,10 @@ class CrustModule : Module() {
           )
           sendEvent(
             "onNavError",
-            mapOf("message" to "ACCESS_FINE_LOCATION not granted — accept the prompt and tap Start again"),
+            mapOf(
+              "message" to "ACCESS_FINE_LOCATION not granted — accept the prompt and tap Start again",
+              "terminal" to true,
+            ),
           )
           return@runOnUiThread
         }
@@ -776,6 +956,26 @@ class CrustModule : Module() {
       }
     }
 
+    // Dev-only: clear the cached "terms accepted" flags (SDK + on-disk
+    // pref + in-process) so the next requestNavigationPermission() call
+    // re-shows the dialog. Used by the dev-settings re-trigger button.
+    AsyncFunction("resetNavigationPermission") { promise: expo.modules.kotlin.Promise ->
+      val activity = appContext.currentActivity
+      if (activity == null) {
+        promise.resolve(mapOf("ok" to false, "error" to "no current activity"))
+        return@AsyncFunction
+      }
+      activity.runOnUiThread {
+        try {
+          NavigationManager.resetTermsAccepted(activity)
+          promise.resolve(mapOf("ok" to true))
+        } catch (e: Exception) {
+          android.util.Log.e("CrustModule", "resetNavigationPermission failed", e)
+          promise.resolve(mapOf("ok" to false, "error" to (e.message ?: "reset failed")))
+        }
+      }
+    }
+
     AsyncFunction("stopNavigation") {
       try {
         NavigationManager.stop()
@@ -784,7 +984,7 @@ class CrustModule : Module() {
         android.util.Log.e("CrustModule", "stopNavigation failed", e)
         mapOf("ok" to false, "error" to (e.message ?: "stop failed"))
       }
-    }
+    }.runOnQueue(Queues.MAIN)
 
     // Dev-only: nudge the simulated position ~offsetMeters off-route to
     // exercise the Nav SDK's onRerouting() pipeline without having to
@@ -836,6 +1036,113 @@ class CrustModule : Module() {
     AsyncFunction("stopHeading") {
       HeadingManager.stop()
       mapOf("ok" to true)
+    }
+  }
+
+  /**
+   * Find a completed export from a previous attempt. A crash can happen after MediaStore commits
+   * but before JavaScript persists the URI receipt; the stable capture display name, size, and
+   * capture time, and Mentra album path let the retry return that receipt instead of inserting a
+   * duplicate. Scoping by album is also important before deleting interrupted pending rows: a
+   * same-named asset owned by another album must never be treated as ours.
+   */
+  private fun findExistingGalleryAsset(
+          resolver: android.content.ContentResolver,
+          collection: android.net.Uri,
+          displayNames: List<String>,
+          size: Long,
+          captureTimeMillis: Long?,
+          relativePath: String?,
+          ownerPackageName: String,
+          requireUniqueMatch: Boolean,
+  ): android.net.Uri? {
+    val dateColumn = android.provider.MediaStore.Images.ImageColumns.DATE_TAKEN
+    if (displayNames.isEmpty()) return null
+    val namePlaceholders = displayNames.joinToString(",") { "?" }
+    val selectionParts =
+            mutableListOf(
+                    "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} IN ($namePlaceholders)",
+            )
+    val selectionArgs = displayNames.toMutableList()
+    if (captureTimeMillis != null) {
+      selectionParts.add("$dateColumn = ?")
+      selectionArgs.add(captureTimeMillis.toString())
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                    relativePath != null
+    ) {
+      val pathWithoutTrailingSlash = relativePath.trimEnd('/')
+      selectionParts.add(
+              "(${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                      "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+      )
+      // MediaProvider normally canonicalizes RELATIVE_PATH with a trailing slash. Accept the
+      // caller's original representation too so exports created by older Android builds remain
+      // reconcilable, while still requiring an exact Mentra album match.
+      selectionArgs.add(pathWithoutTrailingSlash)
+      selectionArgs.add("$pathWithoutTrailingSlash/")
+      // Never reconcile or delete another application's pending MediaStore row.
+      selectionParts.add("${android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?")
+      selectionArgs.add(ownerPackageName)
+    }
+    val projection =
+            mutableListOf(
+                            android.provider.BaseColumns._ID,
+                            android.provider.MediaStore.MediaColumns.SIZE,
+                    )
+                    .apply {
+              if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                add(android.provider.MediaStore.MediaColumns.IS_PENDING)
+              }
+            }
+
+    return try {
+      resolver
+              .query(
+                      collection,
+                      projection.toTypedArray(),
+                      selectionParts.joinToString(" AND "),
+                      selectionArgs.toTypedArray(),
+                      "${android.provider.BaseColumns._ID} DESC",
+              )
+              ?.use { cursor ->
+                val candidates = mutableListOf<android.net.Uri>()
+                val idColumn = cursor.getColumnIndexOrThrow(android.provider.BaseColumns._ID)
+                val sizeColumn =
+                        cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.SIZE)
+                val pendingColumn =
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                          cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.IS_PENDING)
+                        } else {
+                          -1
+                        }
+                while (cursor.moveToNext()) {
+                  val uri =
+                          android.content.ContentUris.withAppendedId(
+                                  collection,
+                                  cursor.getLong(idColumn),
+                          )
+                  if (pendingColumn >= 0 && cursor.getInt(pendingColumn) != 0) {
+                    // This app owns the row and it was never published. Remove the interrupted
+                    // placeholder before retrying the copy, even if it contains only a prefix.
+                    resolver.delete(uri, null, null)
+                    continue
+                  }
+                  if (cursor.getLong(sizeColumn) == size) candidates.add(uri)
+                }
+                if (requireUniqueMatch) {
+                  // A legacy `base.jpg`/`base.mp4` match is safe only when the complete
+                  // name/date/size/path/owner fingerprint identifies exactly one asset.
+                  candidates.singleOrNull()
+                } else {
+                  // Capture-derived display names are stable. If an older retry already made
+                  // duplicates, reuse the newest completed row instead of creating another.
+                  candidates.firstOrNull()
+                }
+              }
+    } catch (error: Exception) {
+      android.util.Log.w("CrustModule", "Unable to reconcile existing gallery asset", error)
+      null
     }
   }
 }

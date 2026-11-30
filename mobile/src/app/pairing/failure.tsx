@@ -1,4 +1,4 @@
-import BluetoothSdk from "@mentra/bluetooth-sdk"
+import {engine} from "@mentra/engine"
 import {useLocalSearchParams} from "expo-router"
 import {useEffect} from "react"
 import {View} from "react-native"
@@ -30,7 +30,10 @@ export default function PairingFailureScreen() {
   }, [])
 
   const handleRetry = () => {
-    BluetoothSdk.forget()
+    // Clears the failed attempt; a pre-existing pairing (re-pair) is preserved.
+    void engine.pairing.abandonAttempt().catch((error) => {
+      console.warn("Pairing retry cleanup failed:", error)
+    })
     clearHistoryAndGoHome()
     push("/pairing/select-glasses-model")
   }
@@ -39,8 +42,10 @@ export default function PairingFailureScreen() {
     clearHistoryAndGoHome()
   }
 
+  const routeDeviceModel = Array.isArray(deviceModel) ? deviceModel[0] : deviceModel
+
   return (
-    <Screen preset="fixed" className="" safeAreaEdges={["top", "bottom"]}>
+    <Screen preset="scroll" className="" safeAreaEdges={["top", "bottom"]}>
       <Header />
 
       <Animated.View style={animatedContainerStyle} className="flex-1 items-center justify-center px-4">
@@ -57,9 +62,9 @@ export default function PairingFailureScreen() {
         />
 
         <Text
-          text={translate(error as TxKeyPath, {glassesModel: deviceModel || "glasses"})}
+          text={translate(error as TxKeyPath, {glassesModel: routeDeviceModel || "glasses"})}
           preset="default"
-          className="text-[16px] text-center mb-12 leading-6 px-4 text-text-dim"
+          className="text-[16px] mb-12 leading-6 px-4 text-text-dim text-center"
         />
 
         <View className="w-full gap-3 flex-grow items-end justify-end">

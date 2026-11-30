@@ -1,166 +1,298 @@
-import {File} from "expo-file-system"
-import {forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState} from "react"
-import {ActivityIndicator, Image, Platform, View} from "react-native"
-import {useSafeAreaInsets} from "react-native-safe-area-context"
-import {WebView, type WebViewMessageEvent} from "react-native-webview"
+import {useCallback, useEffect, useRef, useState} from "react"
+import {findNodeHandle, Platform, View} from "react-native"
+import type {WebView} from "react-native-webview"
 
 import {Text} from "@/components/ignite"
+import {translate} from "@/i18n"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {getMentraJS} from "@/services/mentraJsBootstrap"
+import {useMiniappStartWait} from "@/hooks/useMiniappStartWait"
 import {useStressTestStore} from "@/stores/stressTest"
-import {storage} from "@/utils/storage/storage"
+import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
 import MiniappSplash from "@/components/miniapp/MiniappSplash"
+import {BgTimer, engine, SETTINGS, useSetting} from "@mentra/engine"
 import {
-  appRegistry,
-  BgTimer,
-  buildMentraUiShim,
-  buildMiniappGlobalsScript,
-  devServerBridge,
-  useAppStatusStore,
-} from "@mentra/island"
-import {useNavigationStore} from "@/stores/navigation"
-import CapsuleMenu, {captureScreenshot} from "@/effects/CapsuleMenu"
+  MiniappView,
+  type MiniappScreen,
+  type MiniappViewHandle,
+  type MiniappViewStatus,
+} from "@mentra/engine/miniapp-view"
+import {localMiniappRuntime, useAppStatusStore} from "@mentra/engine-host-internal"
+import {useNavigationStore, type NavInterceptor} from "@/stores/navigation"
+import CapsuleMenu from "@/effects/CapsuleMenu"
 import {useRegisterCapsule} from "@/stores/capsule"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {getStreamPreviewCoordinator, STREAM_PREVIEW_BIND_TIMEOUT_MS} from "@/services/streamPreview"
+import {
+  applyWebStorageReport,
+  openWebStorageKeeper,
+  parseWebStorageReport,
+  webStorageKeeperAfterLoad,
+  type WebStorageKeeper,
+} from "@/services/miniapps/webStorageMigration"
+import {useOldWebStorageReader} from "./OldWebStorageReader"
 
 /**
- * LocalMiniappView — the UI half of a local (or dev) miniapp.
+ * LocalMiniappView — the Mentra App's presentation of a local miniapp (a
+ * development build included) around the engine's MiniappView: the splash, the
+ * capsule, back handling, the stream preview binding and the kept
+ * localStorage. The engine's view owns the WebView, the background launch and
+ * the ready handshake; the always-on JSContext survives this component
+ * unmounting.
  *
- * Renders the miniapp's WebView and owns its lifecycle: dev-snapshot install,
- * JSContext spawn (idempotent), WebView mount + UI-router binding, loading
- * affordance, and dev hot-reload. The always-on JSContext lives in
- * MentraJSRouter and survives this component unmounting — only the WebView is
- * torn down (see the launch effect's cleanup, which unbinds the WebView).
- *
- * This was previously the body of the `/applet/local` route; it's now a
- * component so the <Compositor /> overlay can mount/unmount it as a miniapp is
- * foregrounded/backgrounded. The Compositor owns the opening animation,
- * back-swipe gesture, and capsule button — this component just exposes a
- * `goBack()` handle so the gesture can pop in-WebView history before
- * backgrounding.
+ * The <Compositor /> overlay mounts/unmounts it as a miniapp is
+ * foregrounded/backgrounded, and owns the opening animation, back-swipe
+ * gesture, and capsule button. This component drives the navigation store's
+ * `forceGestureEnabled` flag from the WebView's history state so the
+ * Compositor only arms its edge-swipe once the WebView is at page 0.
  */
 
-export interface LocalMiniappViewHandle {
-  /** Pop the WebView's in-app history. Returns true if it had history to pop. */
-  goBack: () => boolean
-  /** Whether the WebView currently has back history. */
-  canGoBack: boolean
-}
+const MAX_LOAD_ATTEMPTS = 10
 
 interface LocalMiniappViewProps {
   packageName: string
   appName?: string
   version?: string
-  devUrl?: string
+  /** A development build (one installed from a local address): the splash says so. */
+  devBuild?: boolean
   iconUrl?: string
-  devPort?: string
   /** Called when the WebView's content process terminates / errors fatally. */
   onExit: () => void
-  /** Notified whenever the WebView's in-app back history availability changes. */
-  onCanGoBackChange?: (canGoBack: boolean) => void
+  onClose: () => void
+  onMinimize: () => void
   onShouldCapture?: () => void
+  showCapsule?: boolean
+  openingComplete?: boolean
 }
 
-const LocalMiniappView = forwardRef<LocalMiniappViewHandle, LocalMiniappViewProps>(({
+function LocalMiniappView({
   packageName,
   appName,
   version,
-  devUrl,
+  devBuild = false,
   iconUrl,
-  devPort,
   onExit,
-  onCanGoBackChange,
+  onClose,
+  onMinimize,
   onShouldCapture = () => undefined,
-}, ref) => {
+  showCapsule = false,
+  openingComplete = false,
+}: LocalMiniappViewProps) {
   const {theme} = useAppTheme()
   const insets = useSaferAreaInsets()
-  const colorScheme = theme.isDark ? "dark" : "light"
 
   const onExitRef = useRef(onExit)
   onExitRef.current = onExit
 
+  // Read inside status handling without re-rendering the view on their own —
+  // they're display-only (e.g. a store refresh resolving a lazy icon).
+  const appNameRef = useRef(appName)
+  appNameRef.current = appName
+
   const viewShotRef = useRef<View | null>(null)
+  const miniappViewRef = useRef<MiniappViewHandle | null>(null)
   const webViewRef = useRef<WebView | null>(null)
   const [webViewCanGoBack, setWebViewCanGoBack] = useState(false)
-  const [uiUri, setUiUri] = useState<string | null>(null)
-  const [uiBaseDir, setUiBaseDir] = useState<string | null>(null)
-  const [isLoaded, setIsLoaded] = useState(false)
-  const [androidGatePassed, setAndroidGatePassed] = useState(false)
-
-  // Phase machine for the pre-WebView affordance. "ready" means we have a
-  // uiUri and the WebView is mounted; the loading card is rendered for
-  // every phase prior so the user always sees something happening.
-  const [phase, setPhase] = useState<"installing" | "spawning" | "opening" | "ready" | "error">(
-    devUrl || version ? "installing" : "error",
-  )
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      goBack: () => {
-        if (!webViewCanGoBack || !webViewRef.current) return false
-        webViewRef.current.goBack()
-        return true
-      },
-      canGoBack: webViewCanGoBack,
-    }),
-    [webViewCanGoBack],
-  )
-
-  useEffect(() => {
-    if (Platform.OS !== "android") return
-    // android is slow to start (and doesn't handle opacity properly) so we need to wait for the animation to complete
-    // before attempting to load the webview or we'll get visual jank
-    BgTimer.setTimeout(() => {
-      setAndroidGatePassed(true)
-    }, 1000)
+  // Moving a first-party miniapp's web storage to its own origin.
+  const {
+    reader: oldWebStorageReader,
+    read: readOldWebStorage,
+    cancel: cancelOldWebStorageRead,
+  } = useOldWebStorageReader()
+  // The host's copy of the screen's localStorage, and the keeper script this launch's WebView gets.
+  const [storageKeeperScript, setStorageKeeperScript] = useState("")
+  const storageKeeperRef = useRef<WebStorageKeeper | null>(null)
+  const setStorageKeeper = useCallback((next: {keeper: WebStorageKeeper | null; script: string} | null) => {
+    storageKeeperRef.current = next?.keeper ?? null
+    setStorageKeeperScript(next?.script ?? "")
   }, [])
+  // The keeper reported its load before the page's scripts run. Changing the injected script makes iOS remove and re-add
+  // the WebView's message handler, which would lose a `ready` posted meanwhile, so the change waits for `ready`.
+  const keeperLoadedRef = useRef(false)
+  const pageReadyRef = useRef(false)
+  const settleKeeperAfterLoad = useCallback(() => {
+    const keeper = storageKeeperRef.current
+    if (!keeperLoadedRef.current || !pageReadyRef.current || keeper?.session.mode !== "replace") return
+    keeperLoadedRef.current = false
+    setStorageKeeper(webStorageKeeperAfterLoad(keeper))
+  }, [setStorageKeeper])
+  const [devMode] = useSetting(SETTINGS.dev_mode.key)
+  const updating = useMiniappStartWait(packageName) === "update"
+  // Stream preview. For a CAMERA miniapp on Android the WebView is first rendered without its real
+  // source: the preview's WebMessageListener only appears in documents that start loading after
+  // it is installed, so the source is set once the binding resolves (or its timeout passes).
+  const previewEligibleRef = useRef(false)
+  const previewBoundInstanceRef = useRef<WebView | null>(null)
+  const [holdSource, setHoldSource] = useState(false)
+  const holdSourceRef = useRef(holdSource)
+  holdSourceRef.current = holdSource
+
+  // Splash state, from the view's status: `ready` lifts it, a failure replaces
+  // it with an error line, reload attempts label it in developer mode.
+  const [ready, setReady] = useState(false)
+  const [loadAttempts, setLoadAttempts] = useState(0)
+  const [errorMessage, setErrorMessage] = useState<string | undefined>(undefined)
+  const [contentRevealed, setContentRevealed] = useState(false)
+  const handleSplashHidden = useCallback(() => {
+    setContentRevealed(true)
+    useMiniappPresentationStore.getState().setRevealedPackageName(packageName)
+  }, [packageName])
+
+  const handleStatus = useCallback(
+    (status: MiniappViewStatus) => {
+      if (status.state === "loading") {
+        keeperLoadedRef.current = false
+        pageReadyRef.current = false
+        setReady(false)
+        setErrorMessage(undefined)
+        setLoadAttempts(status.attempt)
+        return
+      }
+      if (status.state === "ready") {
+        pageReadyRef.current = true
+        settleKeeperAfterLoad()
+        setReady(true)
+        return
+      }
+      if (status.reason === "never_ready") {
+        setErrorMessage(translate(devMode || devBuild ? "common:miniappNeverReady" : "common:miniappFailedToLoad"))
+        return
+      }
+      if (status.reason === "load_timeout") {
+        setErrorMessage(translate("common:miniappFailedToLoad"))
+        return
+      }
+      if (status.reason !== "launch") {
+        setErrorMessage(translate("common:miniappUiUnavailable"))
+        return
+      }
+      const {error} = status
+      // The age gate kept it from opening (MiniappAgeRestrictedError): the person answered the age question, or was
+      // told why on the alert sheet. Close the screen instead of showing an error on it, while this miniapp is still
+      // the one in front: a refusal that arrives after the person moved on leaves the screen they're on alone.
+      // The same for a miniapp stopped while its start waited for its update check (MiniappStartCancelledError):
+      // nothing started, and there is nothing to say.
+      if (error.name === "MiniappAgeRestrictedError" || error.name === "MiniappStartCancelledError") {
+        if (useAppStatusStore.getState().foregroundedPackage === packageName) engine.miniapps.clearForeground()
+        return
+      }
+      // A build this Mentra App can't run says why on its screen, as its install would have; a development build too.
+      if (error.name === "MiniappIncompatibleHostError") {
+        console.warn(`LocalMiniappView: ${error.message}`)
+        const {miniappName} = error as Error & {miniappName?: string}
+        setErrorMessage(
+          translate("miniappInstall:needsNewerApp", {name: miniappName || appNameRef.current || packageName}),
+        )
+        return
+      }
+      setErrorMessage(error.message)
+    },
+    [packageName, devBuild, devMode, settleKeeperAfterLoad],
+  )
+
+  // Every screen's localStorage: the host keeps a copy in the miniapp's data
+  // partition, restores it before the page's own scripts and takes the page's
+  // changes. A first-party miniapp's first open on its own origin also moves
+  // its keys from the old shared file:// store (the hidden reader runs before
+  // the miniapp's page loads).
+  const prepareScreen = useCallback(
+    async (screen: MiniappScreen, checkpoint: () => void) => {
+      const keeper = await openWebStorageKeeper({
+        packageName,
+        origin: screen.uiOrigin,
+        devBuild: screen.devBuild,
+        previous: storageKeeperRef.current,
+        readOldStore: readOldWebStorage,
+        checkpoint,
+      })
+      checkpoint()
+      setStorageKeeper(keeper)
+      const previewEligible = localMiniappRuntime.hasManifestPermission(packageName, "CAMERA")
+      previewEligibleRef.current = previewEligible
+      // Set before the view takes the screen, so the WebView's first render already has no source.
+      setHoldSource(previewEligible && Platform.OS === "android")
+    },
+    [packageName, readOldWebStorage, setStorageKeeper],
+  )
+
+  // Each (re)launch gets a fresh preview binding; the keeper stays with the
+  // WebView that is still showing until the next launch replaces it.
+  useEffect(() => {
+    previewBoundInstanceRef.current = null
+    return () => {
+      cancelOldWebStorageRead()
+      getStreamPreviewCoordinator().viewDestroyed(packageName, "miniapp-unmounted")
+    }
+  }, [packageName, version, cancelOldWebStorageRead])
+
+  // The page changing its localStorage, which the host keeps a copy of.
+  const handleMessage = useCallback(
+    (data: string) => {
+      const keeper = storageKeeperRef.current
+      const report = keeper ? parseWebStorageReport(data, keeper) : null
+      if (!keeper || !report) return false
+      applyWebStorageReport(keeper, report)
+      if (report.loaded) {
+        keeperLoadedRef.current = true
+        settleKeeperAfterLoad()
+      }
+      return true
+    },
+    [settleKeeperAfterLoad],
+  )
 
   const {setForceGestureEnabled} = useNavigationStore.getState()
 
-  // Back press handler for CapsuleMenu/Header buttons and Android back button.
-  const handleWebViewBack = useCallback(async () => {
-    console.log("WEBVIEW: handleWebViewBack()")
-    if (Platform.OS === "ios") {
-      // await captureScreenshot(viewShotRef, packageName.toString(), insets.top)
-      onShouldCapture()
+  // Use the same priority interceptor as OfflineAppHost (PR #3266).
+  // The home screen remains mounted and can overwrite androidBackFn.
+  const navigationActive = useRef(true)
+  const beginExit = useCallback(() => {
+    navigationActive.current = false
+    onExitRef.current()
+  }, [])
+  const handleWebViewBack = useCallback(() => {
+    if (miniappViewRef.current?.goBack()) return
+    if (Platform.OS === "ios") onShouldCapture()
+    else beginExit()
+  }, [beginExit, onShouldCapture])
+  const handleWebViewBackRef = useRef(handleWebViewBack)
+  handleWebViewBackRef.current = handleWebViewBack
+  useEffect(() => {
+    if (Platform.OS !== "android") return
+    // Register once per mount. Changing presentation callbacks during dismissal
+    // must not reactivate the departing miniapp on the next screen.
+    navigationActive.current = true
+    const interceptor: NavInterceptor = {
+      goBack: () => {
+        if (!navigationActive.current) return false
+        handleWebViewBackRef.current()
+        return true
+      },
+      push: () => {
+        if (navigationActive.current) beginExit()
+        return false
+      },
+      replace: () => {
+        if (navigationActive.current) beginExit()
+        return false
+      },
     }
-    // if (!hasValidParams) {
-    //   if (Platform.OS === "android") {
-    //     goBack()
-    //   }
-    //   return
-    // }
-    if (webViewCanGoBack && webViewRef.current) {
-      webViewRef.current.goBack()
-    } else {
-      if (Platform.OS === "android") {
-        // captureScreenshot(viewShotRef, packageName.toString(), insets.top)
-        onShouldCapture()
-        useAppStatusStore.getState().clearForeground()
+    useNavigationStore.getState().setInterceptor(interceptor)
+    return () => {
+      navigationActive.current = false
+      if (useNavigationStore.getState().interceptor === interceptor) {
+        useNavigationStore.getState().setInterceptor(null)
       }
     }
-  }, [webViewCanGoBack])
+  }, [beginExit])
 
-  // Block native back gesture/button — route through handleWebViewBack for Android.
-  // focusEffectPreventBack(handleWebViewBack, false)
-
-  // Dynamically toggle gesture handling based on webview navigation state:
-  // - Page 0 (no history): disable WebView's gesture, force-enable React Navigation's
-  //   native swipe-back so user can exit miniapp with the real iOS animation.
-  // - Has history: enable WebView's gesture for in-webview navigation,
-  //   React Navigation's gesture stays blocked by focusEffectPreventBack.
+  // Dynamically toggle the Compositor's left-edge swipe-to-back gesture based on
+  // the WebView's navigation state (via the shared `forceGestureEnabled` flag):
+  // - Page 0 (no history): enable the Compositor swipe so a back-swipe
+  //   backgrounds the miniapp with the real iOS animation.
+  // - Has history: disable the Compositor swipe so the WebView's own
+  //   allowsBackForwardNavigationGestures handles in-webview back navigation.
   useEffect(() => {
-    if (!webViewCanGoBack) {
-      // Page 0: force React Navigation gesture on, WebView gesture off
-      setForceGestureEnabled(true)
-    } else {
-      // Has history: let focusEffectPreventBack handle it (gesture disabled),
-      // WebView's allowsBackForwardNavigationGestures handles in-webview swipe
-      setForceGestureEnabled(false)
-    }
-
+    setForceGestureEnabled(!webViewCanGoBack)
     return () => setForceGestureEnabled(false)
   }, [webViewCanGoBack, setForceGestureEnabled])
 
@@ -169,377 +301,155 @@ const LocalMiniappView = forwardRef<LocalMiniappViewHandle, LocalMiniappViewProp
     viewShotRef,
     visibleOnRoutes: ["/intentionally-not-a-real-route"],
     onBackPress: handleWebViewBack,
+    onClosePress: () => {
+      navigationActive.current = false
+      onClose()
+    },
+    onMinimizePress: () => {
+      navigationActive.current = false
+      onMinimize()
+    },
   })
 
-  useEffect(() => {
-    if (!packageName) return
-    let cancelled = false
-
-    const fail = (msg: string) => {
-      if (cancelled) return
-      console.warn(`LocalMiniappView: ${packageName} ${msg}`)
-      setErrorMessage(msg)
-      setPhase("error")
-    }
-
-    const launch = async () => {
-      let resolvedVersion: string | null = null
-
-      if (devUrl) {
-        setPhase("installing")
-        const portNum = resolveDevPort(devPort, packageName)
-        if (portNum === null) {
-          fail("no dev port configured")
-          return
-        }
-        const sidecarBase = buildSidecarBaseUrl(devUrl, portNum)
-        if (!sidecarBase) {
-          fail(`bad dev URL "${devUrl}"`)
-          return
-        }
-        const versionOverride = `dev-${Date.now()}`
-        const installRes = await appRegistry.installFromUrl(`${sidecarBase}/__mentra_dev/bundle.zip`, {versionOverride})
-        if (installRes.is_error()) {
-          fail(`dev snapshot failed: ${installRes.error?.message ?? installRes.error}`)
-          return
-        }
-        appRegistry.gcDevVersions(packageName, 2)
-        devServerBridge.connect(packageName, devUrl, portNum)
-        storage.save(`${packageName}_dev_last_reachable`, Date.now())
-        resolvedVersion = await appRegistry.getActiveVersion(packageName)
-      } else if (version) {
-        resolvedVersion = version
-      } else {
-        fail("no devUrl or version — cannot launch")
+  const bindStreamPreview = useCallback(
+    (instance: WebView) => {
+      if (webViewRef.current !== instance) return
+      // The WebView's own ref is an imperative handle, not a host component, so native is given
+      // this wrapper's tag and walks down to the real WebView.
+      const hostViewTag = viewShotRef.current ? findNodeHandle(viewShotRef.current) : null
+      if (hostViewTag == null) {
+        console.warn(`LocalMiniappView: no native tag for the stream-preview binding of ${packageName}`)
+        setHoldSource(false)
         return
       }
-
-      if (!resolvedVersion || cancelled) return
-
-      const entryPaths = appRegistry.getMiniappEntryPaths(packageName, resolvedVersion)
-      if (!entryPaths?.background) {
-        fail(`${resolvedVersion} missing entry.background`)
-        return
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        setHoldSource(false)
       }
-      const manifest = appRegistry.getMiniappManifest(packageName, resolvedVersion) as {
-        permissions?: Array<{type: string; required?: boolean; description?: string}>
-        hardwareRequirements?: Array<{type: string; level: string; description?: string}>
-      } | null
-      const declaredPermissions = (manifest?.permissions ?? [])
-        .map((p) => p.type)
-        .filter((t): t is string => typeof t === "string")
-      const installedManifest = manifest
-        ? {
-            permissions: manifest.permissions,
-            hardwareRequirements: manifest.hardwareRequirements,
-          }
-        : undefined
-
-      const mj = getMentraJS()
-      if (!mj) {
-        fail("MentraJS runtime not bootstrapped")
-        return
-      }
-
-      if (cancelled) return
-      setPhase("spawning")
-
-      // Spawn the JSContext if it isn't already alive. Re-foregrounding a
-      // running miniapp just rebuilds the WebView half.
-      if (!mj.router.registeredPackages().includes(packageName)) {
-        const bgSource = new File(entryPaths.background).textSync()
-        const ok = await mj.router.spawnAndRegister(packageName, bgSource, {
-          permissions: declaredPermissions,
-          installedManifest,
-        })
-        if (!ok) {
-          fail("spawn failed — see logs")
+      const timer = BgTimer.setTimeout(() => {
+        console.warn(`LocalMiniappView: stream-preview bind for ${packageName} is slow; loading without it`)
+        release()
+      }, STREAM_PREVIEW_BIND_TIMEOUT_MS)
+      // The native WebView is often not a child of this wrapper on the first tick, and a miss is
+      // permanent: the coordinator keeps that failed binding and every later handshake is refused
+      // as unsupported. Retry while this instance is still the mounted one.
+      const retryDelaysMs = [0, 50, 150, 400, 800]
+      const attempt = (index: number) => {
+        if (released || webViewRef.current !== instance) return
+        const tag = viewShotRef.current ? findNodeHandle(viewShotRef.current) : hostViewTag
+        if (tag == null) {
+          if (index + 1 < retryDelaysMs.length) BgTimer.setTimeout(() => attempt(index + 1), retryDelaysMs[index + 1])
           return
         }
+        void getStreamPreviewCoordinator()
+          .bindView({packageName, hostViewTag: tag})
+          .then((result) => {
+            if (webViewRef.current !== instance) return
+            if (!result.available && index + 1 < retryDelaysMs.length) {
+              BgTimer.setTimeout(() => attempt(index + 1), retryDelaysMs[index + 1])
+              return
+            }
+            BgTimer.clearTimeout(timer)
+            release()
+            // Native answers from the WebView itself: a real document that loaded before the
+            // listener existed has no port and needs this, while a held source never loaded one.
+            if (result.installReloadRequired && webViewRef.current === instance) {
+              getStreamPreviewCoordinator().noteInstallReload(packageName)
+              instance.reload()
+            }
+          })
       }
+      attempt(0)
+    },
+    [packageName],
+  )
 
-      // If the user backgrounded the app while we were spawning, leave the
-      // JSContext alive — background miniapps keep running across UI close.
-      // The only cleanup this component owes is unbinding the WebView
-      // (handled by the effect's return).
-      if (cancelled) return
-
-      setPhase("opening")
-      if (entryPaths.ui) {
-        setUiUri(entryPaths.ui)
-        setUiBaseDir(entryPaths.ui.replace(/\/[^/]+$/, "/"))
-      }
-      if (!cancelled) setPhase("ready")
-    }
-
-    launch()
-
-    return () => {
-      cancelled = true
-      const mj = getMentraJS()
-      mj?.uiRouter.unbindWebView(packageName)
-    }
-  }, [packageName, version, devUrl, devPort])
-
-  // ----- WebView bindings ----------------------------------------------------
-
-  // Bind UI router on ref attach so mentra.send/on routes outbound messages
-  // through `webViewRef.current.injectJavaScript(...)`. Unbinds on cleanup
-  // (see the launch effect's return) so backgrounding fires UI_CLOSE on the
-  // JSContext side and clears the inject hook.
-  const handleRef = useCallback(
+  const handleWebView = useCallback(
     (instance: WebView | null) => {
       webViewRef.current = instance
-      if (!instance || !packageName) return
-      const mj = getMentraJS()
-      if (!mj) return
-      mj.uiRouter.bindWebView(packageName, (js: string) => {
-        try {
-          instance.injectJavaScript(js)
-        } catch (e) {
-          console.warn(`LocalMiniappView: inject failed for ${packageName}:`, e)
-        }
-      })
+      if (!instance || !previewEligibleRef.current || previewBoundInstanceRef.current === instance) return
+      previewBoundInstanceRef.current = instance
+      // Next tick: React attaches refs child-first, so viewShotRef is still null right now.
+      BgTimer.setTimeout(() => bindStreamPreview(instance), 0)
     },
-    [packageName],
+    [bindStreamPreview],
   )
-
-  const handleMessage = useCallback(
-    (event: WebViewMessageEvent) => {
-      if (!packageName) return
-      const mj = getMentraJS()
-      mj?.uiRouter.routeFromWebView(packageName, event.nativeEvent.data)
-    },
-    [packageName],
-  )
-
-  const handleNavStateChange = useCallback(
-    ({canGoBack}: {canGoBack: boolean}) => {
-      setWebViewCanGoBack(canGoBack)
-      onCanGoBackChange?.(canGoBack)
-    },
-    [onCanGoBackChange],
-  )
-
-  const handleLoadEnd = useCallback(() => {
-    setIsLoaded(true)
-  }, [])
 
   const handleTerminate = useCallback(() => {
-    if (!packageName) return
-    useStressTestStore.getState().recordEvent({
-      packageName,
-      at: Date.now(),
-      kind: "terminate",
-    })
+    getStreamPreviewCoordinator().documentEnded(packageName, "content_process_terminated")
+    useStressTestStore.getState().recordEvent({packageName, at: Date.now(), kind: "terminate"})
     onExitRef.current()
   }, [packageName])
 
-  const handleError = useCallback(() => {
-    if (!packageName) return
-    useStressTestStore.getState().recordEvent({
-      packageName,
-      at: Date.now(),
-      kind: "error",
-    })
+  const handleLoadError = useCallback(() => {
+    useStressTestStore.getState().recordEvent({packageName, at: Date.now(), kind: "error"})
   }, [packageName])
-
-  // Dev hot-reload: when the dev server signals a reload for THIS miniapp
-  // (e.g. a file under src/ui/ changed), refresh the WebView. The JSContext
-  // respawn for src/background/ changes is handled by mentraJsBootstrap via
-  // devServerBridge.onRespawnBackground.
-  useEffect(() => {
-    if (!packageName || !devUrl) return
-    devServerBridge.onReload((pkg) => {
-      if (pkg !== packageName) return
-      try {
-        webViewRef.current?.reload()
-      } catch (e) {
-        console.warn(`LocalMiniappView: reload(${packageName}) failed:`, e)
-      }
-    })
-  }, [packageName, devUrl])
 
   if (!packageName) {
     return <Text text="Missing required parameters" />
   }
 
-  // if (Platform.OS === "android" && !androidGatePassed) {
-  //   return (
-  //     <View className="flex-1">
-  //       <MiniappSplash iconUrl={iconUrl} bgColor={theme.colors.background} isLoaded={false} />
-  //     </View>
-  //   )
-  // }
-
-  // Loading affordance: the WebView only mounts once entry resolution +
-  // JSContext spawn complete. The splash covers the early frames where the
-  // WebView is mounted but hasn't painted yet.
-  let androidGateNotPassed = Platform.OS === "android" && !androidGatePassed
-
-  if (phase !== "ready" || !uiUri) {
-    // return (
-    //   <View className="flex-1">
-    //     <MiniappSplash iconUrl={iconUrl} bgColor={theme.colors.background} isLoaded={false} />
-    //   </View>
-    // )
-    let label
-    switch (phase) {
-      case "installing":
-        label = "Downloading..."
-        break
-      case "spawning":
-        label = "Starting…"
-        break
-      case "opening":
-        label = "Opening…"
-        break
-      default:
-        label = "Couldn't open"
-        break
-    }
-    return (
-      <View className="flex-1 items-center justify-center px-8 bg-background">
-        <View className="items-center gap-4">
-          {iconUrl ? (
-            <Image source={{uri: iconUrl}} style={{width: 72, height: 72, borderRadius: 16}} resizeMode="cover" />
-          ) : (
-            <View
-              style={{
-                width: 72,
-                height: 72,
-                borderRadius: 16,
-                backgroundColor: "rgba(120,120,120,0.2)",
-              }}
-            />
-          )}
-          {appName ? <Text className="text-base font-semibold text-center" text={appName} /> : null}
-          {phase === "error" ? (
-            <Text
-              className="text-[13px] text-center text-red-500 max-w-[280px]"
-              text={errorMessage ?? "Couldn't open"}
-            />
-          ) : (
-            <View className="flex-row items-center gap-2">
-              <ActivityIndicator />
-              <Text className="text-[13px] text-muted-foreground" text={label} />
-            </View>
-          )}
-        </View>
-      </View>
-    )
+  // While the WebView is mounted but the miniapp hasn't sent `ready` yet,
+  // show retry progress on the splash. Once ready, the splash hides; once
+  // the retry budget is spent, errorMessage replaces the label.
+  let connectingLabel = undefined
+  if (loadAttempts > 0 && devMode && !errorMessage) {
+    connectingLabel = `Loading… (attempt ${loadAttempts + 1} of ${MAX_LOAD_ATTEMPTS})`
   }
-
-  const globalsScript = buildMiniappGlobalsScript({
-    packageName,
-    miniappLocal: true,
-    miniappDeveloperMode: !!devUrl,
-    safeAreaInsets: {
-      top: insets.top,
-      bottom: Platform.OS === "android" ? insets.bottom : 0,
-      left: insets.left,
-      right: insets.right,
-    },
-    webviewFillsStatusBar: true,
-    colorScheme,
-  })
-  const uiShim = buildMentraUiShim({packageName})
-  const injectedJS = `${globalsScript}\n${uiShim}`
-
-  if (androidGateNotPassed) {
-    return (
-      <View className="flex-1 bg-transparent" style={{borderRadius: theme.spacing.s12}}>
-        <View className="w-1 h-1">
-          <WebView
-            ref={handleRef}
-            source={{uri: uiUri}}
-            originWhitelist={["*"]}
-            allowFileAccess={true}
-            allowFileAccessFromFileURLs={true}
-            allowingReadAccessToURL={uiBaseDir ?? undefined}
-            javaScriptEnabled={true}
-            domStorageEnabled={true}
-            injectedJavaScriptBeforeContentLoaded={injectedJS}
-            onMessage={handleMessage}
-            onLoadEnd={handleLoadEnd}
-            onContentProcessDidTerminate={handleTerminate}
-            onError={handleError}
-            onNavigationStateChange={handleNavStateChange}
-            allowsBackForwardNavigationGestures={true}
-            bounces={false}
-            overScrollMode="never"
-            automaticallyAdjustContentInsets={false}
-            contentInsetAdjustmentBehavior="never"
-            scalesPageToFit={false}
-            setBuiltInZoomControls={false}
-            setDisplayZoomControls={false}
-            webviewDebuggingEnabled={__DEV__}
-            style={{flex: 1, borderRadius: theme.spacing.s12}}
-          />
-        </View>
-        <MiniappSplash iconUrl={iconUrl} bgColor={theme.colors.background} isLoaded={false} />
-        <CapsuleMenu forceShow={true} />
-      </View>
-    )
-  }
+  // Before the miniapp starts, an update found as it opened installs behind the splash, which says so. The check
+  // that finds it shows nothing: the splash looks as it always does.
+  if (updating && !errorMessage) connectingLabel = translate("home:miniappUpdating")
+  // The capsule sits under the splash until the page shows. It comes above it for a loading error, and while an
+  // update installs, which can take a while: the person can leave either. Leaving an update cancels the open.
+  const capsuleOverSplash = (!!errorMessage || updating) && !contentRevealed
 
   return (
-    <View className="flex-1 bg-black" style={{borderRadius: theme.spacing.s12}}>
-      <WebView
-        ref={handleRef}
-        source={{uri: uiUri}}
-        originWhitelist={["*"]}
-        allowFileAccess={true}
-        allowFileAccessFromFileURLs={true}
-        allowingReadAccessToURL={uiBaseDir ?? undefined}
-        javaScriptEnabled={true}
-        domStorageEnabled={true}
-        injectedJavaScriptBeforeContentLoaded={injectedJS}
-        onMessage={handleMessage}
-        onLoadEnd={handleLoadEnd}
-        onContentProcessDidTerminate={handleTerminate}
-        onError={handleError}
-        onNavigationStateChange={handleNavStateChange}
-        // ALWAYS true — matches /applet/webview. WKWebView only arms its
-        // back-forward snapshot system when this is true at *mount* time.
-        // The Compositor's back-swipe gesture pops in-WebView history first
-        // (via the imperative goBack handle) and only backgrounds the app
-        // once there's no history left.
-        allowsBackForwardNavigationGestures={true}
-        bounces={false}
-        overScrollMode="never"
-        automaticallyAdjustContentInsets={false}
-        contentInsetAdjustmentBehavior="never"
-        scalesPageToFit={false}
-        setBuiltInZoomControls={false}
-        setDisplayZoomControls={false}
-        webviewDebuggingEnabled={__DEV__}
-        style={{flex: 1, borderRadius: theme.spacing.s12}}
+    <View ref={viewShotRef} collapsable={false} className="flex-1" style={{backgroundColor: theme.colors.background}}>
+      {/* The splash uncovers the page and capsule together in the same fade. */}
+      <View className="flex-1" style={{zIndex: 0}} pointerEvents={contentRevealed ? "auto" : "none"}>
+        {oldWebStorageReader}
+        <MiniappView
+          ref={miniappViewRef}
+          packageName={packageName}
+          version={version}
+          colorScheme={theme.isDark ? "dark" : "light"}
+          safeAreaInsets={{
+            top: insets.top,
+            bottom: Platform.OS === "android" ? insets.bottom : 0,
+            left: insets.left,
+            right: insets.right,
+          }}
+          onStatus={handleStatus}
+          onExit={handleTerminate}
+          onCanGoBackChange={setWebViewCanGoBack}
+          prepareScreen={prepareScreen}
+          beforeContentScript={storageKeeperScript}
+          holdSource={holdSource}
+          onMessage={handleMessage}
+          onWebView={handleWebView}
+          onLoadError={handleLoadError}
+        />
+        {showCapsule && !capsuleOverSplash && <CapsuleMenu forceShow={true} />}
+      </View>
+      {/* Keep one splash mounted as the WebView arrives so its icon and timer do not restart. */}
+      <MiniappSplash
+        name={appName}
+        iconUrl={iconUrl}
+        bgColor={theme.colors.background}
+        isLoaded={ready && openingComplete}
+        error={errorMessage}
+        label={connectingLabel}
+        devApp={devBuild}
+        disableFadeIn={true}
+        onHidden={handleSplashHidden}
       />
-      <MiniappSplash iconUrl={iconUrl} bgColor={theme.colors.background} isLoaded={isLoaded} />
-      {/* <View className="flex-1 bg-red-500"/> */}
-      <CapsuleMenu forceShow={true} />
+      {/* Loading errors, and a wait for an update, need an escape route above the splash, while the WebView stays
+          untouchable. */}
+      {showCapsule && capsuleOverSplash && <CapsuleMenu forceShow={true} />}
     </View>
   )
-})
+}
 
 export default LocalMiniappView
-
-function resolveDevPort(searchParam: string | undefined, packageName: string): number | null {
-  if (searchParam) {
-    const n = parseInt(searchParam, 10)
-    if (Number.isFinite(n)) return n
-  }
-  const stored = storage.load<number>(`${packageName}_dev_port`)
-  if (stored.is_ok()) return stored.value
-  return null
-}
-
-function buildSidecarBaseUrl(devUrl: string, sidecarPort: number): string | null {
-  try {
-    const url = new URL(devUrl)
-    return `${url.protocol}//${url.hostname}:${sidecarPort}`
-  } catch {
-    return null
-  }
-}

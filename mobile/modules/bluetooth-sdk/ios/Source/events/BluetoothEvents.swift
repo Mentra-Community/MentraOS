@@ -73,25 +73,27 @@ public struct SpeakingStatusEvent: CustomStringConvertible {
     }
 }
 
-public struct OtaUpdateAvailableEvent: CustomStringConvertible {
-    public let versionCode: Int?
-    public let versionName: String?
-    public let updates: [String]
-    public let totalSize: Int?
-    public let cacheReady: Bool?
+public struct MicHealthEvent: CustomStringConvertible {
+    public let reason: String
+    public let sequenceGapEvents: Int
+    public let decodeFailures: Int
+    public let lastLc3ReceivedAt: Int?
+    public let lastPcmProducedAt: Int?
+    public let timestamp: Int
     public let values: [String: Any]
 
     public init(values: [String: Any]) {
-        versionCode = intValue(values["version_code"])
-        versionName = stringValue(values, "version_name")
-        updates = values["updates"] as? [String] ?? []
-        totalSize = intValue(values["total_size"])
-        cacheReady = boolValue(values, "cache_ready")
+        reason = stringValue(values, "reason") ?? ""
+        sequenceGapEvents = intValue(values["sequenceGapEvents"]) ?? 0
+        decodeFailures = intValue(values["decodeFailures"]) ?? 0
+        lastLc3ReceivedAt = intValue(values["lastLc3ReceivedAt"])
+        lastPcmProducedAt = intValue(values["lastPcmProducedAt"])
+        timestamp = intValue(values["timestamp"]) ?? Int(Date().timeIntervalSince1970 * 1000)
         self.values = values
     }
 
     public var description: String {
-        "OtaUpdateAvailableEvent(versionName: \(versionName ?? "unknown"), updates: \(updates.joined(separator: ",")))"
+        "MicHealthEvent(reason: \(reason), sequenceGapEvents: \(sequenceGapEvents), decodeFailures: \(decodeFailures))"
     }
 }
 
@@ -141,21 +143,177 @@ public struct OtaStatusEvent: CustomStringConvertible {
     }
 }
 
+/// Mentra Live stored a BES crash incident; `values` is the glasses message unchanged.
+public struct BesCrashDetectedEvent: CustomStringConvertible {
+    public let values: [String: Any]
+
+    public init(values: [String: Any]) {
+        var values = values
+        // JavaScript sees null, not undefined, before the incident has a report.
+        if stringValue(values, "reportId")?.isEmpty ?? true {
+            values["reportId"] = NSNull()
+        }
+        self.values = values
+    }
+
+    public var incidentKey: String {
+        stringValue(values, "incidentKey") ?? ""
+    }
+
+    public var reason: String {
+        stringValue(values, "reason") ?? ""
+    }
+
+    public var state: String {
+        stringValue(values, "state") ?? ""
+    }
+
+    public var reportId: String? {
+        stringValue(values, "reportId")
+    }
+
+    public var summary: [String: Any] {
+        values["summary"] as? [String: Any] ?? [:]
+    }
+
+    public var description: String {
+        "BesCrashDetectedEvent(incidentKey: \(incidentKey), state: \(state))"
+    }
+}
+
+public struct OtaQueryResult: CustomStringConvertible {
+    public let values: [String: Any]
+
+    public init(values: [String: Any]) {
+        self.values = values
+    }
+
+    public var type: String {
+        stringValue(values, "type") ?? ""
+    }
+
+    public var status: String? {
+        stringValue(values, "status")
+    }
+
+    public var description: String {
+        "OtaQueryResult(type: \(type), status: \(status ?? "unknown"))"
+    }
+}
+
+public struct SettingsAckEvent: CustomStringConvertible {
+    public let values: [String: Any]
+
+    public init(values: [String: Any]) {
+        self.values = values
+    }
+
+    public var requestId: String {
+        stringValue(values, "requestId") ?? ""
+    }
+
+    public var gesture: TouchGesture? {
+        stringValue(values, "gesture").flatMap(TouchGesture.init(rawValue:))
+    }
+
+    public var setting: String {
+        stringValue(values, "setting") ?? ""
+    }
+
+    public var status: String {
+        stringValue(values, "status") ?? "applied"
+    }
+
+    public var timestamp: Int {
+        intValue(values["timestamp"]) ?? Int(Date().timeIntervalSince1970 * 1000)
+    }
+
+    public var fov: Int? {
+        intValue(values["fov"])
+    }
+
+    public var roiPosition: Int? {
+        intValue(values["roiPosition"]) ?? intValue(values["roi_position"])
+    }
+
+    public var hardwareApplied: Bool {
+        boolValue(values, "hardwareApplied") ?? boolValue(values, "hardware_applied") ?? false
+    }
+
+    public var errorCode: String? {
+        stringValue(values, "errorCode")
+    }
+
+    public var errorMessage: String? {
+        stringValue(values, "errorMessage")
+    }
+
+    /// Saved setting value, when included in the acknowledgement.
+    public var enabled: Bool? {
+        boolValue(values, "enabled")
+    }
+
+    /// Whether the persistent gallery server is currently available over station Wi-Fi.
+    public var listening: Bool? {
+        boolValue(values, "listening")
+    }
+
+    /// Current gallery base URL, available only with a running server and station Wi-Fi.
+    public var url: String? {
+        stringValue(values, "url")
+    }
+
+    public var description: String {
+        "SettingsAckEvent(setting: \(setting), status: \(status))"
+    }
+}
+
+public struct RgbLedControlResponseEvent: CustomStringConvertible {
+    public let values: [String: Any]
+
+    public init(values: [String: Any]) {
+        self.values = values
+    }
+
+    public var requestId: String {
+        stringValue(values, "requestId") ?? ""
+    }
+
+    public var state: String {
+        stringValue(values, "state") ?? "error"
+    }
+
+    public var errorCode: String? {
+        stringValue(values, "errorCode")
+    }
+
+    public var description: String {
+        "RgbLedControlResponseEvent(requestId: \(requestId), state: \(state))"
+    }
+}
+
 public enum BluetoothEvent: CustomStringConvertible {
     case buttonPress(ButtonPressEvent)
     case touch(TouchEvent)
     case voiceActivityDetectionStatus(VoiceActivityDetectionStatusEvent)
     case speakingStatus(SpeakingStatusEvent)
+    case micHealth(MicHealthEvent)
     case wifiStatus(WifiStatusEvent)
     case hotspotStatus(HotspotStatusEvent)
     case hotspotError(HotspotErrorEvent)
     case photoResponse(PhotoResponseEvent)
     case photoStatus(PhotoStatusEvent)
+    case cameraStatus(CameraStatusEvent)
+    case videoRecordingStatus(VideoRecordingStatusEvent)
+    case mediaUpload(MediaUploadEvent)
+    case rgbLedControlResponse(RgbLedControlResponseEvent)
     case streamStatus(StreamStatusEvent)
     case keepAliveAck(KeepAliveAckEvent)
-    case otaUpdateAvailable(OtaUpdateAvailableEvent)
     case otaStartAck(OtaStartAckEvent)
     case otaStatus(OtaStatusEvent)
+    case besCrashDetected(BesCrashDetectedEvent)
+    case settingsAck(SettingsAckEvent)
+    case versionInfo(VersionInfoResult)
     case localTranscription(LocalTranscriptionEvent)
     case raw(name: String, values: [String: Any])
 
@@ -169,6 +327,8 @@ public enum BluetoothEvent: CustomStringConvertible {
             event.description
         case let .speakingStatus(event):
             event.description
+        case let .micHealth(event):
+            event.description
         case let .wifiStatus(event):
             event.description
         case let .hotspotStatus(event):
@@ -179,15 +339,27 @@ public enum BluetoothEvent: CustomStringConvertible {
             event.description
         case let .photoStatus(event):
             event.description
+        case let .cameraStatus(event):
+            event.description
+        case let .videoRecordingStatus(event):
+            event.description
+        case let .mediaUpload(event):
+            event.description
+        case let .rgbLedControlResponse(event):
+            event.description
         case let .streamStatus(event):
             event.description
         case let .keepAliveAck(event):
             event.description
-        case let .otaUpdateAvailable(event):
-            event.description
         case let .otaStartAck(event):
             event.description
         case let .otaStatus(event):
+            event.description
+        case let .besCrashDetected(event):
+            event.description
+        case let .settingsAck(event):
+            event.description
+        case let .versionInfo(event):
             event.description
         case let .localTranscription(event):
             event.description
@@ -210,7 +382,7 @@ public protocol MentraBluetoothSDKDelegate: AnyObject {
     func mentraBluetoothSDK(_ sdk: MentraBluetoothSDK, didReceiveMicLc3 event: MicLc3Event)
     func mentraBluetoothSDK(_ sdk: MentraBluetoothSDK, didChangeDefaultDevice device: Device?)
     func mentraBluetoothSDK(_ sdk: MentraBluetoothSDK, didLog message: String)
-    func mentraBluetoothSDK(_ sdk: MentraBluetoothSDK, didFail error: BluetoothError)
+    func mentraBluetoothSDK(_ sdk: MentraBluetoothSDK, didFail error: BluetoothSdkError)
 }
 
 @MainActor
@@ -226,5 +398,5 @@ public extension MentraBluetoothSDKDelegate {
     func mentraBluetoothSDK(_: MentraBluetoothSDK, didReceiveMicLc3 _: MicLc3Event) {}
     func mentraBluetoothSDK(_: MentraBluetoothSDK, didChangeDefaultDevice _: Device?) {}
     func mentraBluetoothSDK(_: MentraBluetoothSDK, didLog _: String) {}
-    func mentraBluetoothSDK(_: MentraBluetoothSDK, didFail _: BluetoothError) {}
+    func mentraBluetoothSDK(_: MentraBluetoothSDK, didFail _: BluetoothSdkError) {}
 }

@@ -13,10 +13,10 @@ import type {
   Device,
   DeviceModel,
   GlassesConnectionStatus,
-  HotspotStatus,
   PublicBluetoothStatus,
   PublicGlassesStatus,
   MicMode,
+  SettingsAckSuccessEvent,
   WifiSearchResult,
   WifiStatus,
 } from "../BluetoothSdk.types"
@@ -75,7 +75,6 @@ export type GlassesRuntimeState =
       connection: Extract<GlassesConnectionStatus, {state: "connected"}>
       device: ConnectedGlassesInfo
       firmware: FirmwareInfo
-      hotspot: HotspotStatus
       ready: boolean
       signal: SignalState
       voiceActivityDetectionEnabled: boolean
@@ -105,6 +104,7 @@ export type ScanController = {
   active: boolean
   clear: () => void
   devices: Device[]
+  diagnostic: GlassesConnectionHookResult["scan"]["diagnostic"]
   error: unknown | null
   model: DeviceModel
   selectedDevice: Device | null
@@ -119,12 +119,17 @@ export type UseMentraBluetoothOptions = {
   defaultDeviceStorage?: DefaultDeviceStorage
   defaultModel?: DeviceModel
   onError?: (error: unknown) => void
+  /**
+   * Whether iOS should require ANCS authorization when automatically connecting.
+   * Defaults to true. Android accepts this option as a no-op.
+   */
+  requiresAncs?: boolean
   scanTimeoutMs?: number
 }
 
 export type MentraBluetoothSession = {
   busy: boolean
-  clearDefaultDevice: () => Promise<void>
+  unpair: () => Promise<void>
   connect: (device?: Device, options?: ConnectOptions) => Promise<void>
   connectDefault: (options?: ConnectOptions) => Promise<void>
   defaultDevice: Device | null
@@ -135,7 +140,7 @@ export type MentraBluetoothSession = {
   scan: ScanController
   sdk: PhoneSdkRuntimeState
   setDefaultDevice: (device: Device | null) => Promise<void>
-  setGalleryModeEnabled: (enabled: boolean) => Promise<void>
+  setGalleryModeEnabled: (enabled: boolean) => Promise<SettingsAckSuccessEvent>
   setVoiceActivityDetectionEnabled: (enabled: boolean) => Promise<void>
 }
 
@@ -216,7 +221,6 @@ function runtimeGlassesState(status: Partial<PublicGlassesStatus>): GlassesRunti
     connection,
     device: connectedGlassesInfo(status),
     firmware: firmwareInfo(status),
-    hotspot: status.hotspot ?? {state: "disabled"},
     ready: isReadyGlassesConnectionStatus(connection),
     signal: {
       strengthDbm: numberValue((status as Record<string, unknown>).signalStrength),
@@ -251,6 +255,7 @@ function scanController(connection: GlassesConnectionHookResult): ScanController
     active: connection.scan.scanning,
     clear: connection.scan.clearResults,
     devices: connection.scan.devices,
+    diagnostic: connection.scan.diagnostic,
     error: connection.scan.error,
     model: connection.scan.model,
     selectedDevice: connection.scan.selectedDevice,
@@ -266,17 +271,18 @@ export function useMentraBluetooth(options: UseMentraBluetoothOptions = {}): Men
     autoConnectDefault: options.autoConnectDefault,
     defaultDeviceStorage: options.defaultDeviceStorage,
     onError: options.onError,
+    requiresAncs: options.requiresAncs,
     scanModel: options.defaultModel ?? DeviceModels.MentraLive,
     scanTimeoutMs: options.scanTimeoutMs,
   })
   const [galleryModeApplying, setGalleryModeApplying] = useState(false)
   const [galleryModeError, setGalleryModeError] = useState<unknown | null>(null)
 
-  async function setGalleryModeEnabled(enabled: boolean) {
+  async function setGalleryModeEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent> {
     setGalleryModeApplying(true)
     setGalleryModeError(null)
     try {
-      await BluetoothSdk.setGalleryModeEnabled(enabled)
+      return await BluetoothSdk.setGalleryModeEnabled(enabled)
     } catch (error) {
       setGalleryModeError(error)
       options.onError?.(error)
@@ -303,7 +309,7 @@ export function useMentraBluetooth(options: UseMentraBluetoothOptions = {}): Men
 
   return {
     busy: connection.busy || galleryModeApplying,
-    clearDefaultDevice: connection.clearDefaultDevice,
+    unpair: connection.unpair,
     connect: connection.connect,
     connectDefault: connection.connectDefault,
     defaultDevice: connection.defaultDevice,

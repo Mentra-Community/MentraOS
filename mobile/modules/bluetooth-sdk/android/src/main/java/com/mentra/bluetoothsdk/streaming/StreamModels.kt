@@ -5,12 +5,20 @@ data class StreamVideoConfig @JvmOverloads constructor(
     val height: Int? = null,
     val bitrate: Int? = null,
     val fps: Int? = null,
+    val minBitrateBps: Int? = null,
+    val initialBitrateBps: Int? = null,
+    /** WHIP adaptation policy; null preserves the glasses' MAINTAIN_FRAMERATE default. */
+    val degradationPreference: String? = null,
 ) {
     fun toMap(): Map<String, Any> =
         listOfNotNull(
             width?.let { "width" to it },
             height?.let { "height" to it },
             bitrate?.let { "bitrate" to it },
+            minBitrateBps?.let { "minBitrateBps" to it },
+            initialBitrateBps?.let { "initialBitrateBps" to it },
+            degradationPreference?.let { "degradationPreference" to it },
+            // ASG stream parsers shipped with the BLE key named "frameRate".
             fps?.let { "frameRate" to it },
         ).toMap()
 
@@ -23,6 +31,9 @@ data class StreamVideoConfig @JvmOverloads constructor(
                 height = numberValue(values, "height"),
                 bitrate = numberValue(values, "bitrate"),
                 fps = numberValue(values, "fps"),
+                minBitrateBps = numberValue(values, "minBitrateBps"),
+                initialBitrateBps = numberValue(values, "initialBitrateBps"),
+                degradationPreference = stringValue(values, "degradationPreference", "dp"),
             )
         }
     }
@@ -56,6 +67,37 @@ data class StreamAudioConfig @JvmOverloads constructor(
     }
 }
 
+/** STUN server for a WHIP stream whose caller names none: the glasses have none of their own. */
+private const val DEFAULT_WHIP_STUN_SERVER = "stun:stun.cloudflare.com:3478"
+
+/** ICE overrides for a WHIP stream. Ignored by the RTMP and SRT paths. */
+data class StreamIceConfig @JvmOverloads constructor(
+    /**
+     * STUN server the glasses use while gathering candidates.
+     *
+     * Null and empty are different answers. Null sends the default Cloudflare STUN server; an
+     * empty string is SoftAP calling's explicit request for host-only gathering, because the
+     * phone's WHIP server sits on the glasses' own hotspot where a reflexive candidate is
+     * meaningless and unreachable.
+     */
+    val stun: String? = null,
+) {
+    fun toMap(): Map<String, Any> =
+        buildMap {
+            // Not filtered on blankness, unlike the other optional string fields here: "" is the
+            // host-only signal, so dropping it would silently send the default STUN server.
+            stun?.let { put("stun", it) }
+        }
+
+    companion object {
+        @JvmStatic
+        fun fromMap(values: Map<String, Any>?): StreamIceConfig? {
+            values ?: return null
+            return StreamIceConfig(stun = stringValue(values, "stun", "s"))
+        }
+    }
+}
+
 /** Effective video settings reported by the glasses after defaults and clamps. */
 data class StreamResolvedVideoConfig @JvmOverloads constructor(
     /** Encoded output width sent to the stream endpoint. */
@@ -70,6 +112,8 @@ data class StreamResolvedVideoConfig @JvmOverloads constructor(
     val bitrate: Int,
     /** Resolved capture/encode frame rate. */
     val fps: Double,
+    /** Applied WHIP adaptation policy; absent on older firmware and other transports. */
+    val degradationPreference: String? = null,
 ) {
     fun toMap(): Map<String, Any> =
         buildMap {
@@ -79,6 +123,7 @@ data class StreamResolvedVideoConfig @JvmOverloads constructor(
             captureHeight?.let { put("captureHeight", it) }
             put("bitrate", bitrate)
             put("fps", fps)
+            degradationPreference?.let { put("degradationPreference", it) }
         }
 
     companion object {
@@ -92,6 +137,7 @@ data class StreamResolvedVideoConfig @JvmOverloads constructor(
                 captureHeight = numberValue(values, "captureHeight"),
                 bitrate = numberValue(values, "bitrate") ?: return null,
                 fps = doubleValue(values, "fps") ?: return null,
+                degradationPreference = stringValue(values, "degradationPreference", "dp"),
             )
         }
     }
@@ -167,31 +213,76 @@ data class StreamResolvedConfig @JvmOverloads constructor(
     }
 }
 
+/** Live encoder and device telemetry reported by the glasses while streaming. */
+data class StreamLiveStats @JvmOverloads constructor(
+    val bitrate: Long? = null,
+    val fps: Double? = null,
+    val droppedFrames: Long? = null,
+    val duration: Long? = null,
+    val temperatureC: Double? = null,
+) {
+    fun toMap(): Map<String, Any> =
+        buildMap {
+            bitrate?.let { put("bitrate", it) }
+            fps?.let { put("fps", it) }
+            droppedFrames?.let { put("droppedFrames", it) }
+            duration?.let { put("duration", it) }
+            temperatureC?.let { put("temperatureC", it) }
+        }
+
+    companion object {
+        @JvmStatic
+        fun fromMap(values: Map<String, Any>?): StreamLiveStats? {
+            values ?: return null
+            return StreamLiveStats(
+                bitrate = longValue(values, "bitrate"),
+                fps = doubleValue(values, "fps"),
+                droppedFrames = longValue(values, "droppedFrames"),
+                duration = longValue(values, "duration"),
+                temperatureC = doubleValue(values, "temperatureC"),
+            )
+        }
+    }
+}
+
 data class StreamRequest @JvmOverloads constructor(
     val streamUrl: String,
     val streamId: String = "",
-    val keepAlive: Boolean = true,
-    val keepAliveIntervalSeconds: Int = 5,
     val sound: Boolean = true,
     val video: StreamVideoConfig? = null,
     val audio: StreamAudioConfig? = null,
-    val extraValues: Map<String, Any> = emptyMap(),
+    val authToken: String? = null,
+    val captureAudio: Boolean = true,
+    val ice: StreamIceConfig? = null,
+    /**
+     * Correlation id the glasses echo in every SOFTAP_TRACE line, so phone and glasses logs can be
+     * joined despite unsynchronised clocks.
+     */
+    val traceId: String? = null,
+    val telemetry: Boolean? = null,
 ) {
-    fun toMap(): Map<String, Any> {
-        val values = extraValues.toMutableMap()
-        values.remove("keepAliveMode")
-        values["type"] = "start_stream"
-        values["streamUrl"] = streamUrl
-        values["streamId"] = streamId
-        values["keepAlive"] = keepAlive
-        values["keepAliveIntervalSeconds"] = keepAliveIntervalSeconds
-        // The camera light is a privacy indicator and cannot be disabled by SDK callers.
-        values["flash"] = true
-        values["sound"] = sound
-        video?.toMap()?.takeIf { it.isNotEmpty() }?.let { values["video"] = it }
-        audio?.toMap()?.takeIf { it.isNotEmpty() }?.let { values["audio"] = it }
-        return values
-    }
+    fun toMap(): Map<String, Any> =
+        buildMap {
+            put("type", "start_stream")
+            put("streamUrl", streamUrl)
+            put("streamId", streamId)
+            put("sound", sound)
+            video?.toMap()?.takeIf { it.isNotEmpty() }?.let { put("video", it) }
+            audio?.toMap()?.takeIf { it.isNotEmpty() }?.let { put("audio", it) }
+            authToken?.takeIf { it.isNotEmpty() }?.let { put("authToken", it) }
+            if (!captureAudio) put("captureAudio", false)
+            iceToSend()?.toMap()?.takeIf { it.isNotEmpty() }?.let { put("ice", it) }
+            traceId?.takeIf { it.isNotEmpty() }?.let { put("traceId", it) }
+            telemetry?.let { put("telemetry", it) }
+        }
+
+    /** The glasses read an http(s) URL as WHIP, the only protocol that uses ICE. */
+    private fun iceToSend(): StreamIceConfig? =
+        if (ice?.stun == null && (streamUrl.startsWith("https://") || streamUrl.startsWith("http://"))) {
+            StreamIceConfig(stun = DEFAULT_WHIP_STUN_SERVER)
+        } else {
+            ice
+        }
 
     companion object {
         @JvmStatic
@@ -201,31 +292,28 @@ data class StreamRequest @JvmOverloads constructor(
                     (values["streamUrl"] ?: values["rtmpUrl"] ?: values["srtUrl"] ?: values["whipUrl"]) as? String
                         ?: "",
                 streamId = values["streamId"] as? String ?: "",
-                keepAlive = values["keepAlive"] as? Boolean ?: true,
-                keepAliveIntervalSeconds = (values["keepAliveIntervalSeconds"] as? Number)?.toInt() ?: 5,
                 sound = values["sound"] as? Boolean ?: true,
                 video = StreamVideoConfig.fromMap(stringMapValue(values["video"])),
                 audio = StreamAudioConfig.fromMap(stringMapValue(values["audio"])),
-                extraValues = values,
+                authToken = values["authToken"] as? String ?: values["auth_token"] as? String,
+                captureAudio = boolValue(values, "captureAudio") ?: boolValue(values, "ca") ?: true,
+                ice = StreamIceConfig.fromMap(stringMapValue(values["ice"] ?: values["i"])),
+                traceId = stringValue(values, "traceId"),
+                telemetry = (values["telemetry"] as? Boolean) ?: (values["tl"] as? Boolean),
             )
     }
 }
 
-internal fun StreamRequest.isExternallyManagedKeepAlive(): Boolean =
-    stringValue(extraValues, "keepAliveMode") == "external"
-
 internal data class StreamKeepAliveRequest @JvmOverloads constructor(
     val streamId: String,
     val ackId: String,
-    val extraValues: Map<String, Any> = emptyMap(),
 ) {
-    fun toMap(): Map<String, Any> {
-        val values = extraValues.toMutableMap()
-        values["type"] = "keep_stream_alive"
-        values["streamId"] = streamId
-        values["ackId"] = ackId
-        return values
-    }
+    fun toMap(): Map<String, Any> =
+        mapOf(
+            "type" to "keep_stream_alive",
+            "streamId" to streamId,
+            "ackId" to ackId,
+        )
 
     companion object {
         @JvmStatic
@@ -233,7 +321,6 @@ internal data class StreamKeepAliveRequest @JvmOverloads constructor(
             StreamKeepAliveRequest(
                 streamId = values["streamId"] as? String ?: "",
                 ackId = values["ackId"] as? String ?: "",
-                extraValues = values,
             )
     }
 }
@@ -452,13 +539,47 @@ sealed interface StreamStatus {
 
 data class StreamStatusEvent(
     val status: StreamStatus,
+    val stats: StreamLiveStats? = null,
 ) {
-    constructor(values: Map<String, Any>) : this(StreamStatus.fromMap(values))
+    var processSessionId: String? = null
+        private set
+    var revision: Long? = null
+        private set
+    var terminal: Boolean? = null
+        private set
+    var errorDetails: String? = null
+        private set
+    // True when the glasses will retry the failed publisher themselves
+    // (emitting side lands in PR #3488); absent on older firmware and on
+    // events not parsed from a glasses status map. Carried here instead of
+    // on StreamStatus.Error so the public Error shape stays unchanged.
+    var willRetry: Boolean? = null
+        private set
+
+    constructor(values: Map<String, Any>) : this(
+        status = StreamStatus.fromMap(values),
+        stats = StreamLiveStats.fromMap(stringMapValue(values["stats"])),
+    ) {
+        willRetry = boolValue(values, "willRetry")
+        processSessionId = stringValue(values, "sid")
+        revision = longValue(values, "revision")
+        terminal = boolValue(values, "terminal")
+        errorDetails = stringValue(values, "errorDetails")
+    }
 
     val state: StreamState get() = status.state
     val streamId: String? get() = status.streamId
     val resolvedConfig: StreamResolvedConfig? get() = status.resolvedConfig
-    val values: Map<String, Any> get() = status.toEventMap()
+    val values: Map<String, Any>
+        get() = buildMap {
+            putAll(status.toEventMap())
+            processSessionId?.let { put("sid", it) }
+            revision?.let { put("revision", it) }
+            terminal?.let { put("terminal", it) }
+            errorDetails?.let { put("errorDetails", it) }
+            stats?.let { put("stats", it.toMap()) }
+            willRetry?.let { put("willRetry", it) }
+        }
 }
 
 data class KeepAliveAckEvent(

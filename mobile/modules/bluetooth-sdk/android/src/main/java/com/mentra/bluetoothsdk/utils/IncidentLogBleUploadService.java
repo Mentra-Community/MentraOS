@@ -1,6 +1,6 @@
 package com.mentra.bluetoothsdk.utils;
 
-import android.util.Log;
+import com.mentra.bluetoothsdk.utils.NativeLog;
 
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
@@ -13,7 +13,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 /**
- * POSTs incident log JSON (from BLE relay) using the same path as glasses direct upload.
+ * POSTs report artifact JSON from the BLE relay using the same path as glasses direct upload.
  */
 public final class IncidentLogBleUploadService {
 
@@ -24,7 +24,14 @@ public final class IncidentLogBleUploadService {
     private IncidentLogBleUploadService() {}
 
     public interface Callback {
-        void onDone(boolean success, String message);
+        /** @param httpStatus Cloud's status code, or 0 when no response arrived. */
+        void onDone(boolean success, int httpStatus, String message);
+    }
+
+    /** Cloud will refuse these bytes every time: missing report, invalid, conflicting or oversized body. */
+    public static boolean isPermanentRejection(int httpStatus) {
+        return httpStatus == 400 || httpStatus == 404 || httpStatus == 409 || httpStatus == 410
+                || httpStatus == 413 || httpStatus == 422;
     }
 
     public static void upload(String apiBaseUrl, String incidentId, String authToken,
@@ -32,19 +39,20 @@ public final class IncidentLogBleUploadService {
         new Thread(() -> {
             try {
                 if (authToken == null || authToken.isEmpty()) {
-                    callback.onDone(false, "no auth token");
+                    callback.onDone(false, 0, "no auth token");
                     return;
                 }
                 HttpUrl baseHttpUrl = HttpUrl.parse(apiBaseUrl != null ? apiBaseUrl.trim() : "");
                 if (baseHttpUrl == null) {
-                    callback.onDone(false, "empty or malformed api base url");
+                    callback.onDone(false, 0, "empty or malformed api base url");
                     return;
                 }
                 HttpUrl url = baseHttpUrl.newBuilder()
                         .addPathSegment("api")
-                        .addPathSegment("incidents")
+                        .addPathSegment("client")
+                        .addPathSegment("reports")
                         .addPathSegment(incidentId)
-                        .addPathSegment("logs")
+                        .addPathSegment("artifacts")
                         .build();
                 RequestBody body = RequestBody.create(jsonUtf8, JSON);
                 OkHttpClient client = new OkHttpClient.Builder()
@@ -59,17 +67,17 @@ public final class IncidentLogBleUploadService {
                         .build();
                 try (Response response = client.newCall(request).execute()) {
                     if (response.isSuccessful()) {
-                        Log.i(TAG, "Incident BLE relay upload OK: " + url);
-                        callback.onDone(true, null);
+                        NativeLog.i(TAG, "Incident BLE relay upload OK: " + url);
+                        callback.onDone(true, response.code(), null);
                     } else {
                         String msg = "HTTP " + response.code();
-                        Log.e(TAG, "Incident BLE relay upload failed: " + msg + " " + url);
-                        callback.onDone(false, msg);
+                        NativeLog.e(TAG, "Incident BLE relay upload failed: " + msg + " " + url);
+                        callback.onDone(false, response.code(), msg);
                     }
                 }
             } catch (IOException e) {
-                Log.e(TAG, "Incident BLE relay upload IO error", e);
-                callback.onDone(false, e.getMessage());
+                NativeLog.e(TAG, "Incident BLE relay upload IO error", e);
+                callback.onDone(false, 0, e.getMessage());
             }
         }).start();
     }

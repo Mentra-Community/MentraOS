@@ -19,6 +19,24 @@ within a second after about 10 of them were spawned. The fix:
   zero direct native access — talks to its own background layer
   through a typed message bus.
 
+## Background runtime contract
+
+The background is not a browser and not Node. Do not rely on an API just
+because TypeScript or Bun accepts it during a build. MentraOS explicitly
+provides `console`, timers (`setTimeout`, `setInterval`, and
+`queueMicrotask`), `fetch`, `WebSocket`, per-miniapp `localStorage`,
+`crypto.getRandomValues`, `crypto.randomUUID`, `TextEncoder`, `TextDecoder`,
+`atob`, `btoa`, and the SDK-supported `AbortController` subset.
+
+It does **not** provide `window`, `document`, DOM elements, `performance`,
+`XMLHttpRequest`, `crypto.subtle`, Node built-ins (`fs`, `path`, and so on),
+`process`, or a runtime module resolver. Use `Date.now()` for elapsed time.
+
+Keep `session.*` calls, hardware subscriptions, durable state, and work that
+must survive UI closure in `src/background/`. Keep rendering, browser APIs,
+and UI-only libraries in `src/ui/`. Pass serializable data between them over
+the typed message bus.
+
 ## File layout
 
 ```
@@ -30,7 +48,7 @@ my-miniapp/
 │   │   └── controllers/      # optional — split logic here as it grows
 │   ├── ui/                   # WebView entry — opens on demand
 │   │   ├── index.html
-│   │   ├── main.tsx          # mounts <App/>, calls mentra.ready()
+│   │   ├── main.tsx          # mounts <App/> inside <MentraProvider>
 │   │   └── App.tsx
 │   └── shared/
 │       ├── channels.ts       # typed channel registry — both sides import
@@ -48,7 +66,6 @@ my-miniapp/
   "version": "1.0.0",
   "name": "Notes",
   "type": "standard",
-  "sdkVersion": "0.3.0",
   "minHostVersion": "1.42.0",
   "entry": {
     "background": "dist/background/index.js",
@@ -111,8 +128,9 @@ The CLI's `mentra-miniapp pack` zips both folders into one bundle.
 1. **Install** — host downloads bundle, unzips, validates manifest,
    spawns the JSContext, runs `init(session)`. Background is alive.
 2. **User opens UI tile** — host creates a fresh WebView, injects the
-   `mentra` shim, loads `dist/ui/index.html`. WebView calls
-   `mentra.ready()`. `session.ui.onOpen` handlers fire in background.
+   `mentra` shim, loads `dist/ui/index.html`. Once the app mounts,
+   `<MentraProvider>` calls `mentra.ready()`. `session.ui.onOpen`
+   handlers fire in background.
 3. **User navigates away** — host destroys the WebView. JSContext
    stays alive. `session.ui.onClose` fires.
 4. **Disable / uninstall** — host calls `session.onBeforeDisconnect`
@@ -134,5 +152,5 @@ A clean 60s window in `RUNNING` resets the retry counter.
 - [session.ui](./ui.md) — the background-side message bus reference.
 - [agents/mentrajs-two-layer-miniapp-architecture.md](../../agents/mentrajs-two-layer-miniapp-architecture.md)
   — full architecture spec, including memory profile and engine choice.
-- The example miniapp (`sdk/example-miniapp/`) — canonical
+- The example miniapp (`examples/miniapp/`) — canonical
   implementation following Appendix A of the architecture spec.

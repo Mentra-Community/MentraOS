@@ -22,6 +22,11 @@ export type UseGlassesConnectionOptions = {
   autoConnectDefault?: boolean
   defaultDeviceStorage?: DefaultDeviceStorage
   onError?: (error: unknown) => void
+  /**
+   * Whether iOS should require ANCS authorization when automatically connecting.
+   * Defaults to true. Android accepts this option as a no-op.
+   */
+  requiresAncs?: boolean
   scanModel?: DeviceModel
   scanTimeoutMs?: number
 }
@@ -29,7 +34,7 @@ export type UseGlassesConnectionOptions = {
 export type GlassesConnectionHookResult = BluetoothStatusHookResult & {
   action: GlassesConnectionAction
   busy: boolean
-  clearDefaultDevice: () => Promise<void>
+  unpair: () => Promise<void>
   connect: (device?: Device, options?: ConnectOptions) => Promise<void>
   connectDefault: (options?: ConnectOptions) => Promise<void>
   defaultDevice: Device | null
@@ -117,8 +122,8 @@ export function useGlassesConnection(
     }
 
     autoConnectAttemptedRef.current = true
-    void connectDefault().catch(() => undefined)
-  }, [defaultDevice, options.autoConnectDefault, status.connected])
+    void connectDefault({requiresAncs: options.requiresAncs ?? true}).catch(() => undefined)
+  }, [defaultDevice, options.autoConnectDefault, options.requiresAncs, status.connected])
 
   async function runConnectionAction<T>(
     nextAction: Exclude<GlassesConnectionAction, "idle" | "scanning">,
@@ -147,9 +152,9 @@ export function useGlassesConnection(
     })
   }
 
-  async function clearDefaultDevice() {
+  async function unpair() {
     await runConnectionAction("forgetting", async () => {
-      await BluetoothSdk.clearDefaultDevice()
+      await BluetoothSdk.unpair()
       await defaultDeviceStorageRef.current?.save(null)
       setDefaultDeviceState(null)
       scan.selectDevice(null)
@@ -196,7 +201,7 @@ export function useGlassesConnection(
     ...status,
     action: scan.scanning ? "scanning" : action,
     busy,
-    clearDefaultDevice,
+    unpair,
     connect,
     connectDefault,
     defaultDevice,

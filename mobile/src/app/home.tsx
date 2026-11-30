@@ -1,39 +1,58 @@
 import {useFocusEffect} from "@react-navigation/native"
-import {useCallback, useEffect, useRef} from "react"
+import {useCallback, useEffect, useRef, useState} from "react"
 import {Platform, ScrollView, View} from "react-native"
-import {useSharedValue} from "react-native-reanimated"
 import {LinearGradient} from "expo-linear-gradient"
 import MaskedView from "@react-native-masked-view/masked-view"
 
 import {CustomBackground} from "@/components/home/CustomBackground"
 import {AppsGrid} from "@/components/home/AppsGrid"
 import {PairGlassesCard} from "@/components/home/PairGlassesCard"
+import {MiniappInstallStatus} from "@/components/home/MiniappInstallStatus"
 import {Screen} from "@/components/ignite"
 import {Group} from "@/components/ui"
-import {BgTimer, useRefresh} from "@mentra/island"
-import {SETTINGS, useSetting} from "@/stores/settings"
-import {selectGlassesConnected, useGlassesStore} from "@/stores/glasses"
-import {useCoreStore} from "@/stores/core"
+import {BgTimer, engine, useRefresh} from "@mentra/engine"
+import {SETTINGS, useSetting} from "@mentra/engine"
+import {appSwitcherProgress} from "@/stores/appSwitcher"
+import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import AppSwitcherButton from "@/components/home/AppSwitcherButtton"
 import AppSwitcher from "@/components/home/AppSwitcher"
 import {GlassesStatus, ControllerStatus} from "@/components/home/DeviceStatus"
 import {attemptReconnectToDefaultWearable} from "@/effects/Reconnect"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {cancelLeftoverPairing} from "@/utils/PairingUtils"
 import AllAppsGridSheet from "@/components/home/AllAppsGridSheet"
 import BottomSheet from "@gorhom/bottom-sheet"
 import {BlurTargetView, BlurView} from "expo-blur"
 
 export default function Homepage() {
   const refreshApps = useRefresh()
-  const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
-  const glassesConnected = useGlassesStore(selectGlassesConnected)
-  const isSearching = useCoreStore((state) => state.searching)
+  // Pairing-identity read-model: none | pending (chosen, never paired) | paired.
+  const identity = useEngineSnapshot(engine.pairing.identity, (onChange) => engine.pairing.onIdentity(onChange))
+  const pairedModel = identity.kind === "paired" ? identity.model : ""
+  const glassesState = useEngineSnapshot(engine.glasses.status, (onChange) => engine.glasses.onStatus(onChange)).state
+  const glassesConnected = glassesState === "connected"
+  const isSearching = useEngineSnapshot(engine.pairing.scanning, (onChange) => engine.pairing.onScanning(onChange))
+  // A pending selection is a pairing in progress. While the link is connecting or bonding it may
+  // still finish (Android keeps the service running when the app is swiped away), and connected
+  // means it just promoted with the identity echo still landing. Only an idle link means the user
+  // left the flow without finishing it.
+  const leftoverPairingModel = identity.kind === "pending" && glassesState === "disconnected" ? identity.model : ""
+  // One cancel per model per visit: a failed save restores the marker, which must not retry in a loop.
+  const cancelledLeftoverRef = useRef("")
   const hasAttemptedInitialConnect = useRef(false)
-  const swipeProgress = useSharedValue(0)
+  const swipeProgress = appSwitcherProgress
   const insets = useSaferAreaInsets()
   const bottomSheetRef = useRef<BottomSheet>(null)
   const blurTargetRef = useRef<View | null>(null)
   const [androidBlur] = useSetting(SETTINGS.android_blur.key)
+  const [homePackageNames, setHomePackageNames] = useState<string[]>([])
+  const handleHomeAppsChange = useCallback((packageNames: string[]) => {
+    setHomePackageNames((current) =>
+      current.length === packageNames.length && current.every((pkg) => packageNames.includes(pkg))
+        ? current
+        : packageNames,
+    )
+  }, [])
 
   useFocusEffect(
     useCallback(() => {
@@ -42,6 +61,22 @@ export default function Homepage() {
         refreshApps()
       }, 250)
     }, [refreshApps]),
+  )
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!leftoverPairingModel || cancelledLeftoverRef.current === leftoverPairingModel) return
+      cancelledLeftoverRef.current = leftoverPairingModel
+      void cancelLeftoverPairing()
+    }, [leftoverPairingModel]),
+  )
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        cancelledLeftoverRef.current = ""
+      },
+      [],
+    ),
   )
 
   useEffect(() => {
@@ -56,10 +91,11 @@ export default function Homepage() {
     }
 
     attemptInitialConnect()
-  }, [glassesConnected, isSearching, defaultWearable])
+  }, [glassesConnected, isSearching, pairedModel])
 
   const renderContent = () => {
-    if (!defaultWearable) {
+    // A selection left unfinished gets the first-run card while it is cancelled.
+    if (identity.kind === "none" || leftoverPairingModel) {
       return (
         <>
           <Group>
@@ -67,7 +103,8 @@ export default function Homepage() {
           </Group>
           <View className="h-2" />
           <View className="flex-1" />
-          <AppsGrid />
+          <MiniappInstallStatus />
+          <AppsGrid onHomeAppsChange={handleHomeAppsChange} />
         </>
       )
     }
@@ -81,7 +118,8 @@ export default function Homepage() {
           <ControllerStatus />
         </Group>
         <View className="h-2" />
-        <AppsGrid />
+        <MiniappInstallStatus />
+        <AppsGrid onHomeAppsChange={handleHomeAppsChange} />
       </>
     )
   }
@@ -176,7 +214,7 @@ export default function Homepage() {
 
         <AppSwitcher swipeProgress={swipeProgress} blurTargetRef={blurTargetRef} />
       </Screen>
-      <AllAppsGridSheet bottomSheetRef={bottomSheetRef} />
+      <AllAppsGridSheet bottomSheetRef={bottomSheetRef} homePackageNames={homePackageNames} />
     </>
   )
 }

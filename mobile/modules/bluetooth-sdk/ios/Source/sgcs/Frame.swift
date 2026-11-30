@@ -75,8 +75,6 @@
 
 //     func sendButtonMaxRecordingTime(_: Int) {}
 
-//     func sendButtonCameraLedSetting() {}
-
 func exit() {}
 
 func sendRgbLedControl(requestId: String, packageName _: String?, action _: String, color _: String?, onDurationMs _: Int, offDurationMs _: Int, count _: Int) {
@@ -113,7 +111,7 @@ func sendRgbLedControl(requestId: String, packageName _: String?, action _: Stri
 
 //     func sendJson(_: [String: Any], wakeUp _: Bool) {}
 
-//     func requestPhoto(_: String, appId _: String, size _: String?, webhookUrl _: String?) {}
+//     func uploadPhoto(_: String, appId _: String, size _: String?, webhookUrl _: String?) {}
 
 //     func forget() {}
 

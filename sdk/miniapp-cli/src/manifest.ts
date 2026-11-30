@@ -1,19 +1,25 @@
-// Note: these enum string values must stay in sync with @mentra/types.
-// We cannot depend on @mentra/types here because this lightweight CLI package
+// Note: these enum string values must stay in sync with @mentra/engine and
+// @mentra/miniapp. We cannot depend on them here because this lightweight CLI package
 // is intentionally dependency-minimal (so `bunx @mentra/miniapp-cli` starts
 // fast). Mirror string lists manually; failing validations point authors at
 // the allowed values directly.
 //
 // Sources of truth:
-//   - AppPermissionType: cloud/packages/types/src/applet.ts
-//   - HardwareType:      cloud/packages/types/src/enums.ts
+//   - AppPermissionType: mobile/modules/engine/src/types/applet.ts
+//   - HardwareType:      mobile/modules/miniapp/src/hardware.ts
 //   - HardwareRequirementLevel: same
 //   - AppletPermission shape: {type, required?, description?}
 //   - HardwareRequirement shape: {type, level, description?}
 
+import { createRequire } from 'node:module';
+import { join } from 'path';
+
 export const ALLOWED_PERMISSIONS = [
   'MICROPHONE',
+  // The glasses camera. For this phone's own camera — which a miniapp needs when it publishes
+  // video from the phone rather than capturing it on the glasses — declare PHONE_CAMERA.
   'CAMERA',
+  'PHONE_CAMERA',
   'CALENDAR',
   'LOCATION',
   'BACKGROUND_LOCATION',
@@ -63,6 +69,48 @@ export interface ManifestEntry {
   ui?: string;
 }
 
+// Action parameter types — the MCP-compatible subset. "number" (not
+// "integer") since the runtime is JavaScript; arrays of primitives allowed.
+export const ALLOWED_ACTION_PARAM_TYPES = ['string', 'number', 'boolean', 'array'] as const;
+export type AllowedActionParamType = (typeof ALLOWED_ACTION_PARAM_TYPES)[number];
+
+export interface ManifestActionParameter {
+  type: AllowedActionParamType;
+  description?: string;
+  enum?: Array<string | number | boolean>;
+  /** For type: "array" — the primitive item type. */
+  items?: { type: 'string' | 'number' | 'boolean' };
+}
+
+/** JSON-Schema input descriptor for an action. Maps to an MCP tool inputSchema. */
+export interface ManifestActionParameters {
+  type: 'object';
+  properties?: Record<string, ManifestActionParameter>;
+  required?: string[];
+}
+
+/**
+ * A declared action this miniapp exposes for other (system) miniapps to invoke
+ * via session.actions. Shape maps 1:1 onto an MCP tool.
+ */
+export interface ManifestAction {
+  /** Unique-within-app id, ^[a-z][a-z0-9_]*$, ≤64 chars. */
+  id: string;
+  /** AI-facing contract — when to use the action. Required, non-empty. */
+  description: string;
+  parameters?: ManifestActionParameters;
+  /** JSON-Schema descriptor for the structured value returned by the handler. */
+  outputSchema?: Record<string, unknown>;
+  /**
+   * Runtime lifecycle after a headless invocation. `persistent` starts normal,
+   * user-visible miniapp activity; `transient` keeps the wake invisible and
+   * tears it down after the invocation settles. Defaults to `persistent`.
+   */
+  lifecycle?: 'persistent' | 'transient';
+  /** Restrict an internal action to direct host invocation. Defaults to `system`. */
+  audience?: 'system' | 'host';
+}
+
 export interface MiniappManifestV1 {
   packageName: string;
   version: string;
@@ -72,14 +120,108 @@ export interface MiniappManifestV1 {
   port?: number;
   permissions?: ManifestPermission[];
   hardwareRequirements: ManifestHardwareRequirement[];
-  /** Semver of the @mentra/miniapp SDK ABI this bundle targets. */
-  sdkVersion?: string;
   /** Lowest MentraOS Manager host version that can run this bundle. */
   minHostVersion?: string;
+  /** The @mentra/miniapp API level the bundle was built with. Written by `pack` and `dev`. */
+  minApiLevel?: number;
   /** Two-layer bundle entry points. */
   entry?: ManifestEntry;
   /** Miniapp shape — defaults to "standard" (background + on-demand UI). */
   type?: "standard" | "background";
+  /** Actions other (system) miniapps can invoke via session.actions. */
+  actions?: ManifestAction[];
+  /**
+   * Managed settings: what a deployment or a workspace admin may set, read with session.configuration. Each entry has
+   * a key, a type (string, url, number, boolean, choice, file, or list of records of those), who may set it (`setBy`,
+   * deployment only by default), and an optional shipped `default`. The Mentra App checks values against it.
+   */
+  configuration?: unknown[];
+}
+
+const CONFIGURATION_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'choice', 'file'];
+const CONFIGURATION_SETTERS = ['deployment', 'workspace', 'person'];
+
+/** The shape of `configuration`; the Mentra App checks values and defaults in full (@mentra/cloud-protocol). */
+function validateConfiguration(configuration: unknown, errors: string[]): void {
+  if (!Array.isArray(configuration)) {
+    errors.push('configuration must be an array of settings');
+    return;
+  }
+  const keys = new Set<string>();
+  const checkField = (field: unknown, at: string, list: boolean) => {
+    if (typeof field !== 'object' || field === null) return void errors.push(`${at} must be an object`);
+    const f = field as Record<string, unknown>;
+    if (typeof f.key !== 'string' || !CONFIGURATION_KEY_RE.test(f.key)) errors.push(`${at}.key must match ${CONFIGURATION_KEY_RE}`);
+    const types = list ? [...CONFIGURATION_FIELD_TYPES, 'list'] : CONFIGURATION_FIELD_TYPES;
+    if (typeof f.type !== 'string' || !types.includes(f.type)) errors.push(`${at}.type must be one of ${types.join(', ')}`);
+    if (f.type === 'choice' && (!Array.isArray(f.options) || f.options.length === 0)) errors.push(`${at}.options must list the choices`);
+    if (f.type === 'list') {
+      if (!Array.isArray(f.fields) || f.fields.length === 0) errors.push(`${at}.fields must list the fields of an item`);
+      else f.fields.forEach((inner, j) => checkField(inner, `${at}.fields[${j}]`, false));
+    }
+  };
+  configuration.forEach((entry, i) => {
+    const at = `configuration[${i}]`;
+    checkField(entry, at, true);
+    const e = (entry ?? {}) as Record<string, unknown>;
+    if (typeof e.key === 'string') {
+      if (keys.has(e.key)) errors.push(`${at}.key ${e.key} is declared twice`);
+      keys.add(e.key);
+    }
+    if (e.setBy !== undefined && (!Array.isArray(e.setBy) || e.setBy.some((s) => !CONFIGURATION_SETTERS.includes(s as string)))) {
+      errors.push(`${at}.setBy must list some of ${CONFIGURATION_SETTERS.join(', ')}`);
+    }
+  });
+}
+
+const ACTION_ID_RE = /^[a-z][a-z0-9_]*$/;
+
+function validateActionParameters(parameters: unknown, actionIndex: number, errors: string[]): void {
+  if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters)) {
+    errors.push(`actions[${actionIndex}].parameters must be a JSON-Schema object with "type": "object"`);
+    return;
+  }
+  const p = parameters as Record<string, unknown>;
+  if (p.type !== 'object') {
+    errors.push(`actions[${actionIndex}].parameters.type must be "object"`);
+  }
+  if (p.properties !== undefined) {
+    if (typeof p.properties !== 'object' || p.properties === null || Array.isArray(p.properties)) {
+      errors.push(`actions[${actionIndex}].parameters.properties must be an object`);
+    } else {
+      for (const [key, prop] of Object.entries(p.properties as Record<string, unknown>)) {
+        if (typeof prop !== 'object' || prop === null) {
+          errors.push(`actions[${actionIndex}].parameters.properties.${key} must be an object`);
+          continue;
+        }
+        const pr = prop as Record<string, unknown>;
+        if (typeof pr.type !== 'string' || !(ALLOWED_ACTION_PARAM_TYPES as readonly string[]).includes(pr.type)) {
+          errors.push(
+            `actions[${actionIndex}].parameters.properties.${key}.type must be one of: ${ALLOWED_ACTION_PARAM_TYPES.join(', ')} (use "number", not "integer")`,
+          );
+        }
+        if (pr.type === 'array') {
+          const items = pr.items as Record<string, unknown> | undefined;
+          const itemType = items?.type;
+          if (typeof itemType !== 'string' || !['string', 'number', 'boolean'].includes(itemType)) {
+            errors.push(
+              `actions[${actionIndex}].parameters.properties.${key}.items.type must be "string" | "number" | "boolean" for an array param`,
+            );
+          }
+        }
+        if (pr.description !== undefined && typeof pr.description !== 'string') {
+          errors.push(`actions[${actionIndex}].parameters.properties.${key}.description must be a string if set`);
+        }
+        if (pr.enum !== undefined && !Array.isArray(pr.enum)) {
+          errors.push(`actions[${actionIndex}].parameters.properties.${key}.enum must be an array if set`);
+        }
+      }
+    }
+  }
+  if (p.required !== undefined && (!Array.isArray(p.required) || !p.required.every((x) => typeof x === 'string'))) {
+    errors.push(`actions[${actionIndex}].parameters.required must be an array of strings if set`);
+  }
 }
 
 export function validateManifest(manifest: unknown): { valid: boolean; errors: string[] } {
@@ -173,15 +315,13 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
     });
   }
 
-  // Optional sdkVersion / minHostVersion (semver-coercible strings).
-  // We don't enforce strict semver — many real-world manifests use a
-  // shorthand like "0.2" that semver.coerce normalises to "0.2.0". Reject
-  // only if the field is present and not a non-empty string.
-  if (m.sdkVersion !== undefined && (typeof m.sdkVersion !== 'string' || !m.sdkVersion)) {
-    errors.push('sdkVersion must be a non-empty string when set');
-  }
+  // Optional minHostVersion (a semver-coercible string such as "3.5" or "3.5.0").
   if (m.minHostVersion !== undefined && (typeof m.minHostVersion !== 'string' || !m.minHostVersion)) {
     errors.push('minHostVersion must be a non-empty string when set');
+  }
+
+  if (m.minApiLevel !== undefined && (!Number.isInteger(m.minApiLevel) || (m.minApiLevel as number) < 1)) {
+    errors.push('minApiLevel must be a positive integer when set');
   }
 
   // Optional entry object. When set, entry.background is required.
@@ -205,5 +345,71 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
     }
   }
 
+  // actions — optional array of {id, description, parameters?}. The MCP-shaped
+  // capability surface other (system) miniapps invoke via session.actions.
+  if (m.actions !== undefined) {
+    if (!Array.isArray(m.actions)) {
+      errors.push('actions must be an array of {id, description, parameters?} objects');
+    } else {
+      const seenIds = new Set<string>();
+      m.actions.forEach((action, i) => {
+        if (typeof action !== 'object' || action === null) {
+          errors.push(`actions[${i}] must be an object like {"id": "add_todo", "description": "..."}`);
+          return;
+        }
+        const a = action as Record<string, unknown>;
+        if (typeof a.id !== 'string' || !ACTION_ID_RE.test(a.id)) {
+          errors.push(
+            `actions[${i}].id must match ^[a-z][a-z0-9_]*$ (lowercase, start with a letter). Got: ${JSON.stringify(a.id)}`,
+          );
+        } else if (a.id.length > 64) {
+          errors.push(`actions[${i}].id must be 64 characters or fewer`);
+        } else if (seenIds.has(a.id)) {
+          errors.push(`actions[${i}].id "${a.id}" is duplicated — action ids must be unique within a miniapp`);
+        } else {
+          seenIds.add(a.id);
+        }
+        if (typeof a.description !== 'string' || !a.description.trim()) {
+          errors.push(
+            `actions[${i}].description is required and must be a non-empty string (it's the AI-facing contract — say when to use the action)`,
+          );
+        }
+        if (a.parameters !== undefined) {
+          validateActionParameters(a.parameters, i, errors);
+        }
+        if (
+          a.outputSchema !== undefined &&
+          (typeof a.outputSchema !== 'object' || a.outputSchema === null || Array.isArray(a.outputSchema))
+        ) {
+          errors.push(`actions[${i}].outputSchema must be a JSON-Schema object when set`);
+        }
+        if (a.lifecycle !== undefined && a.lifecycle !== 'persistent' && a.lifecycle !== 'transient') {
+          errors.push(`actions[${i}].lifecycle must be "persistent" or "transient" when set`);
+        }
+        if (a.audience !== undefined && a.audience !== 'system' && a.audience !== 'host') {
+          errors.push(`actions[${i}].audience must be "system" or "host" when set`);
+        }
+      });
+    }
+  }
+
+  if (m.configuration !== undefined) validateConfiguration(m.configuration, errors);
+
   return { valid: errors.length === 0, errors };
+}
+
+/**
+ * The manifest a build ships: `minApiLevel` set to the API level of the @mentra/miniapp the project at `cwd` builds
+ * with, so a Mentra App that doesn't implement that level refuses it instead of failing its requests. Unchanged when
+ * the project has no @mentra/miniapp with a level.
+ */
+export function withApiLevel(manifest: Record<string, unknown>, cwd: string): Record<string, unknown> {
+  let apiLevel: unknown;
+  try {
+    apiLevel = (createRequire(join(cwd, 'package.json'))('@mentra/miniapp/package.json') as { apiLevel?: unknown })
+      .apiLevel;
+  } catch {
+    return manifest;
+  }
+  return Number.isInteger(apiLevel) ? { ...manifest, minApiLevel: apiLevel } : manifest;
 }

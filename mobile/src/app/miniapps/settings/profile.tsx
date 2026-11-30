@@ -1,20 +1,25 @@
-import {useState, useEffect} from "react"
-import {View, Image, ActivityIndicator, ScrollView, ImageStyle, ViewStyle, Modal} from "react-native"
+import {engine, SETTINGS} from "@mentra/engine"
+import {useState} from "react"
+import {View, Image, ActivityIndicator, ScrollView, ImageStyle, ViewStyle, Modal, Platform} from "react-native"
 import Svg, {Path} from "react-native-svg"
 
+import {WorkspaceBrand} from "@/components/auth/WorkspaceBrand"
 import {Header, Screen, Text} from "@/components/ignite"
 import {Group} from "@/components/ui/Group"
 import {RouteButton} from "@/components/ui/RouteButton"
 import {Spacer} from "@/components/ui/Spacer"
 import {useAuth} from "@/contexts/AuthContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {useCapsuleStore} from "@/stores/capsule"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
-import restComms from "@/services/RestComms"
+import {useDeployment} from "@/services/deployment"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
-import {LogoutUtils} from "@/utils/LogoutUtils"
 import mentraAuth from "@/utils/auth/authClient"
+import {mapAuthError} from "@/utils/auth/authErrors"
+import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
+import {settleFrame} from "@/utils/settleFrame"
 
 // Default user icon component for profile pictures
 const DefaultUserIcon = ({size = 100, color = "#999"}: {size?: number; color?: string}) => {
@@ -30,53 +35,22 @@ const DefaultUserIcon = ({size = 100, color = "#999"}: {size?: number; color?: s
 }
 
 export default function ProfileSettingsPage() {
-  const [userData, setUserData] = useState<{
-    fullName: string | null
-    avatarUrl: string | null
-    email: string | null
-    createdAt: string | null
-    provider: string | null
-  } | null>(null)
-  const [loading, setLoading] = useState<boolean>(true)
   const [isSigningOut, setIsSigningOut] = useState(false)
 
-  const {goBack, push, replace} = useNavigationStore.getState()
-  const {logout} = useAuth()
-
-  useEffect(() => {
-    const fetchUserData = async () => {
-      setLoading(true)
-      const res = await mentraAuth.getUser()
-      if (res.is_error()) {
-        console.error(res.error)
-        setUserData(null)
-        return
+  const {goBack, push, replaceAll} = useNavigationStore.getState()
+  const {loading, logout, user} = useAuth()
+  const {activeDeployment} = useDeployment()
+  const userData = user
+    ? {
+        fullName: user.name || null,
+        avatarUrl: user.avatarUrl || null,
+        email: user.email || null,
+        createdAt: user.createdAt || null,
+        provider: user.provider || null,
       }
-      const user = res.value
-      if (!user) {
-        setUserData(null)
-        setLoading(false)
-        return
-      }
+    : null
 
-      const fullName = user.name || null
-      const avatarUrl = user.avatarUrl || null
-      const email = user.email || null
-      const createdAt = user.createdAt || null
-      const provider = user.provider || null
-
-      setUserData({
-        fullName,
-        avatarUrl,
-        email,
-        createdAt,
-        provider,
-      })
-      setLoading(false)
-    }
-
-    fetchUserData()
-  }, [])
+  const workspaceName = activeDeployment.manifest.displayName
 
   const handleRequestDataExport = () => {
     console.log("Profile: Navigating to data export screen")
@@ -152,82 +126,89 @@ export default function ProfileSettingsPage() {
   const proceedWithAccountDeletion = async () => {
     console.log("Profile: User confirmed account deletion - proceeding")
 
-    let deleteRequestSuccessful = false
-
-    console.log("Profile: Requesting account deletion from server")
-    const result = await restComms.requestAccountDeletion()
-
-    // Check if the result indicates success
-    if (result.is_ok()) {
-      deleteRequestSuccessful = true
-      console.log("Profile: Account deletion request successful")
-    } else {
+    // Account backend flow (issue 019): request emails a one-time code; the
+    // account is only destroyed when the code is confirmed. Keep the session
+    // alive here — the confirm call needs it — and finish (including logout)
+    // on the confirm-deletion screen.
+    const result = await mentraAuth.requestAccountDeletion()
+    if (result.is_error()) {
       console.error("Profile: Error requesting account deletion:", result.error)
-      deleteRequestSuccessful = false
+      showAlert(translate("common:error"), mapAuthError(result.error), [{text: translate("common:ok")}])
+      return
     }
-
-    // Always perform logout regardless of deletion request success
-    try {
-      console.log("Profile: Starting comprehensive logout")
-      await LogoutUtils.performCompleteLogout()
-      console.log("Profile: Logout completed successfully")
-    } catch (logoutError) {
-      console.error("Profile: Error during logout:", logoutError)
-      // Continue with navigation even if logout fails
-    }
-
-    // Show appropriate message based on deletion request result
-    if (deleteRequestSuccessful) {
-      showAlert(
-        translate("profileSettings:deleteAccountSuccessTitle"),
-        translate("profileSettings:deleteAccountSuccessMessage"),
-        [
-          {
-            text: translate("common:ok"),
-            onPress: () => replace("/"),
-          },
-        ],
-        {cancelable: false},
-      )
-    } else {
-      showAlert(
-        translate("profileSettings:deleteAccountPendingTitle"),
-        translate("profileSettings:deleteAccountPendingMessage"),
-        [
-          {
-            text: translate("common:ok"),
-            onPress: () => replace("/"),
-          },
-        ],
-        {cancelable: false},
-      )
-    }
+    push("/miniapps/settings/confirm-deletion")
   }
 
   const handleSignOut = async () => {
     try {
       console.log("Profile: Starting sign-out process")
       setIsSigningOut(true)
+      // Sign-out unpairs the glasses; on iOS and the Mac the person then forgets them in Settings.
+      const forget = askToForgetIosPairing(
+        Platform.OS,
+        engine.settings.get<string>(SETTINGS.default_wearable.key) ?? "",
+        engine.settings.get<string>(SETTINGS.device_name.key) ?? "",
+        "sign-in",
+        engine.settings.get<boolean>(SETTINGS.mentra_live_former_owner_keys.key) === true,
+      )
+
+      // Leave the miniapp surface BEFORE logging out, not after.
+      //
+      // This screen renders inside the Settings miniapp, and logout destroys
+      // that runtime (LogoutUtils → mantle.cleanup() → localMiniappRuntime
+      // .cleanup()). Navigating afterwards meant this component was still
+      // mounted in a container that no longer existed, so Fabric tried to
+      // reparent a view that still had a parent:
+      //
+      //   addViewAt: failed to insert view [N] into parent [M] at index 0
+      //
+      // React Native escalates that to a host exception and destroys the
+      // ReactHost. The app is then a white screen that navigation cannot fix
+      // and only a force-quit clears — which is what users described as
+      // "SSO sends me back to login until I close and reopen the app"
+      // (OS-1834). Navigating first means this screen is already gone by the
+      // time its runtime is torn down.
+      //
+      // Close this miniapp the way its own X button does. Router navigation is
+      // not enough on its own: the miniapp is an overlay above the router, so
+      // moving the root stack underneath it leaves this screen sitting on top,
+      // still showing the account we just signed out of.
+      // Awaited, not fire-and-forget. The only implementation today is
+      // synchronous, but the contract is `Promise<void> | void` and it is
+      // documented as capturing a screenshot first. If an async one lands, an
+      // unawaited close would still be running while the teardown below starts
+      // — putting us right back in the race this exists to prevent.
+      await useCapsuleStore.getState().active?.handleRightPress(true)
+      await settleFrame()
+
+      // Straight to the login route, not to "/": going home remounts index.tsx,
+      // which starts its whole boot sequence against the session we are about
+      // to destroy and then fires clearHistoryAndGoHome() from inside that
+      // flow — landing back on a signed-out home shell no matter where we
+      // navigate afterwards. /auth/start has no session check, so it is stable
+      // to sit on while the teardown runs, and it is where we want to end up.
+      replaceAll("/auth/start")
+      await settleFrame()
 
       await logout()
+      if (forget) push(forget.route, forget.params)
 
-      console.log("Profile: Logout completed, navigating to login")
-
-      // Reset the loading state before navigation
+      console.log("Profile: Logout completed")
       setIsSigningOut(false)
-
-      // Navigate to Login screen directly instead of SplashScreen
-      // This ensures we skip the SplashScreen logic that might detect stale user data
-      replace("/")
     } catch (err) {
       console.error("Profile: Error during sign-out:", err)
       setIsSigningOut(false)
 
-      // Show user-friendly error but still navigate to login to prevent stuck state
+      // Still get the user to the login screen rather than leaving them stuck,
+      // but to /auth/start like the success path — not "/". A logout that threw
+      // may have torn down some of the runtime already, and "/" remounts
+      // index.tsx, which boots against exactly that half-destroyed session.
+      // That is the flow the happy path deliberately avoids, so the error path
+      // must not walk back into it.
       showAlert(translate("common:error"), translate("settings:signOutError"), [
         {
           text: translate("common:ok"),
-          onPress: () => replace("/"),
+          onPress: () => replaceAll("/auth/start"),
         },
       ])
     }
@@ -256,7 +237,12 @@ export default function ProfileSettingsPage() {
         ) : userData ? (
           <>
             <View style={themed($profileSection)}>
-              {userData.avatarUrl ? (
+              {activeDeployment.kind === "workspace" ? (
+                <WorkspaceBrand
+                  displayName={activeDeployment.manifest.displayName}
+                  logoUrls={activeDeployment.manifest.branding?.logoUrls}
+                />
+              ) : userData.avatarUrl ? (
                 <Image source={{uri: userData.avatarUrl}} style={themed($profileImage)} />
               ) : (
                 <View style={themed($profilePlaceholder)}>
@@ -268,28 +254,37 @@ export default function ProfileSettingsPage() {
             <Group>
               <RouteButton label={translate("profileSettings:name")} text={userData.fullName || "N/A"} />
               <RouteButton label={translate("profileSettings:email")} text={userData.email || "N/A"} />
-              <RouteButton
-                label={translate("profileSettings:createdAt")}
-                text={userData.createdAt ? new Date(userData.createdAt).toLocaleString() : "N/A"}
-              />
+              {activeDeployment.kind === "consumer" && (
+                <RouteButton
+                  label={translate("profileSettings:createdAt")}
+                  text={userData.createdAt ? new Date(userData.createdAt).toLocaleString() : "N/A"}
+                />
+              )}
             </Group>
 
             <Spacer height={theme.spacing.s6} />
 
             <Group title={translate("account:appSettings")}>
-              {/* Show password/email options only for email/password users (not OAuth) */}
-              {userData.provider !== "google" && userData.provider !== "apple" && (
-                <RouteButton label={translate("profileSettings:changePassword")} onPress={handleChangePassword} />
+              {activeDeployment.kind === "consumer" &&
+                userData.provider !== "google" &&
+                userData.provider !== "apple" && (
+                  <RouteButton label={translate("profileSettings:changePassword")} onPress={handleChangePassword} />
+                )}
+              {activeDeployment.kind === "consumer" &&
+                userData.provider !== "google" &&
+                userData.provider !== "apple" && (
+                  <RouteButton label={translate("profileSettings:changeEmail")} onPress={handleChangeEmail} />
+                )}
+              {activeDeployment.kind === "consumer" && (
+                <RouteButton label={translate("profileSettings:requestDataExport")} onPress={handleRequestDataExport} />
               )}
-              {userData.provider !== "google" && userData.provider !== "apple" && (
-                <RouteButton label={translate("profileSettings:changeEmail")} onPress={handleChangeEmail} />
+              {activeDeployment.kind === "consumer" && (
+                <RouteButton
+                  label={translate("profileSettings:deleteAccount")}
+                  onPress={handleDeleteAccount}
+                  preset="destructive"
+                />
               )}
-              <RouteButton label={translate("profileSettings:requestDataExport")} onPress={handleRequestDataExport} />
-              <RouteButton
-                label={translate("profileSettings:deleteAccount")}
-                onPress={handleDeleteAccount}
-                preset="destructive"
-              />
               <RouteButton label={translate("common:logOut")} onPress={confirmSignOut} preset="destructive" />
             </Group>
           </>
@@ -300,6 +295,17 @@ export default function ProfileSettingsPage() {
             <Text tx="profileSettings:errorGettingUserInfo" />
           </>
         )}
+
+        {activeDeployment.kind === "workspace" && (
+          <>
+            <Spacer height={theme.spacing.s6} />
+            <Group title={translate("workspace:workspaceLabel")}>
+              <RouteButton label={translate("profileSettings:workspaceName")} text={workspaceName} />
+              <RouteButton label={translate("profileSettings:workspaceUrl")} text={activeDeployment.workspaceOrigin} />
+            </Group>
+          </>
+        )}
+        <Spacer height={theme.spacing.s16} />
       </ScrollView>
 
       {/* Loading overlay for sign out */}

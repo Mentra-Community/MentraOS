@@ -9,7 +9,7 @@ import {focusEffectPreventBack} from "@/contexts/NavigationHistoryContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {captureScreenshot} from "@/effects/CapsuleMenu"
-import { BgTimer, useAppStatusStore } from "@mentra/island"
+import {BgTimer, engine} from "@mentra/engine"
 
 export interface CapsuleRegistration {
   packageName: string
@@ -18,7 +18,7 @@ export interface CapsuleRegistration {
   iconUrlOverride?: string
   /** Routes on which the visible capsule button should render. Empty/undefined = always visible while registered. */
   visibleOnRoutes?: string[]
-  /** Called when the user taps the close button. Captures screenshot + navigates back. */
+  /** Close and stop the miniapp without capturing a switcher preview. */
   handleRightPress: (shouldGoBack?: boolean) => Promise<void> | void
   handleLeftPress: (shouldGoBack?: boolean) => Promise<void> | void
   offsetTop?: number
@@ -43,6 +43,9 @@ interface UseRegisterCapsuleArgs {
   visibleOnRoutes?: string[]
   /** Override the default screenshot+goBack behavior on Android back press. */
   onBackPress?: () => void
+  /** Overlay hosts coordinate closing with their own exit animation. */
+  onClosePress?: () => void
+  onMinimizePress?: () => void
   offsetTop?: number
   offsetRight?: number
 }
@@ -64,6 +67,8 @@ export function useRegisterCapsule({
   offsetTop,
   offsetRight,
   onBackPress,
+  onClosePress,
+  onMinimizePress,
 }: UseRegisterCapsuleArgs) {
   const insets = useSaferAreaInsets()
   const {goBack} = useNavigationStore.getState()
@@ -73,30 +78,36 @@ export function useRegisterCapsule({
   insetsTopRef.current = insets.top
 
   const handleRightPress = useCallback(
-    async (shouldGoBack?: boolean) => {
+    (shouldGoBack?: boolean) => {
+      if (onClosePress) {
+        onClosePress()
+        return
+      }
       console.log(`CAPSULE MENU: handleRightPress() called ${shouldGoBack}`)
-      captureScreenshot(viewShotRef, packageName, insets.top)
       if (shouldGoBack) {
         goBack()
       }
-      useAppStatusStore.getState().clearForeground()
-      // Stop the app after a short delay to ensure the screenshot is captured and navigation went smooth:
-      useAppStatusStore.getState().stop(packageName)
+      engine.miniapps.clearForeground()
+      engine.miniapps.stop(packageName)
     },
-    [packageName, viewShotRef, goBack],
+    [packageName, goBack, onClosePress],
   )
 
   const handleLeftPress = useCallback(
     async (shouldGoBack?: boolean) => {
+      if (onMinimizePress) {
+        onMinimizePress()
+        return
+      }
       console.log(`CAPSULE MENU: handleLeftPress() called ${shouldGoBack}`)
 
-      captureScreenshot(viewShotRef, packageName, insets.top)
+      await captureScreenshot(viewShotRef, packageName, insetsTopRef.current, {settle: true})
       if (shouldGoBack) {
         goBack()
       }
-      useAppStatusStore.getState().clearForeground()
+      engine.miniapps.clearForeground()
     },
-    [packageName, viewShotRef, goBack],
+    [packageName, viewShotRef, goBack, onMinimizePress],
   )
 
   // Always run focusEffectPreventBack with the same shape every render to keep
@@ -106,7 +117,7 @@ export function useRegisterCapsule({
   // only, app stays running:true). The explicit "X" (right) button is the only
   // thing that fully stops the app via handleRightPress. Screens that pass an
   // onBackPress (webview/local) own their own exit and never stop on back;
-  // hardcoded miniapp screens (settings, lmaInstaller, …) rely on this default,
+  // hardcoded miniapp screens (settings, store, …) rely on this default,
   // so it must minimize — not stop — to match.
   focusEffectPreventBack(
     onBackPress

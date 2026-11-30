@@ -1,8 +1,24 @@
+import CryptoKit
 import ExpoModulesCore
 import Foundation
 
+/// Carry the SDK's own error code across the Expo bridge.
+///
+/// `BluetoothSdkError` is a plain `Error`, not an Expo `Exception`, so `Promise.reject`
+/// wraps it in `UnexpectedException` and every code JS branches on arrives as
+/// `ERR_UNEXPECTED`. Android keeps the code because `DecoratedException` forwards
+/// `cause.code`; this is the iOS half of that guarantee.
+private func codedBridgeError(_ error: BluetoothSdkError) -> Exception {
+    Exception(name: error.code, description: error.message, code: error.code)
+}
+
+/// Offline model archives take tens of seconds to extract. Android runs this on Dispatchers.IO;
+/// on Expo's shared default queue it would hold every other module's AsyncFunction behind it.
+private let modelExtractionQueue = DispatchQueue(label: "com.mentra.model-extraction", qos: .utility)
+
 public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
     private var sdk: MentraBluetoothSDK?
+    @MainActor private var photoCaptures: [String: PhotoCapture] = [:]
 
     public func definition() -> ModuleDefinition {
         Name("BluetoothSdk")
@@ -12,51 +28,80 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "glasses_status",
             "bluetooth_status",
             "log",
+            "sdk_update_notice",
             "device_discovered",
             "default_device_changed",
             // Individual event handlers
             "glasses_not_ready",
             "button_press",
             "touch_event",
+            "accel_event",
+            "CompassHeadingEvent",
+            "CompassCalibrationEvent",
             "head_up",
             "voice_activity_detection_status",
             "speaking_status",
             "battery_status",
             "wifi_status_change",
+            "wifi_scan_result",
+            "wifi_forget_result",
+            "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
             "photo_response",
             "photo_status",
+            "camera_status",
+            "video_recording_status",
+            "media_success",
+            "media_error",
             "gallery_status",
             "compatible_glasses_search_stop",
             "heartbeat_sent",
             "heartbeat_received",
             "swipe_volume_status",
             "switch_status",
+            "mic_tuning_state",
+            "mic_rms",
+            "wear_state",
+            "wear_tuning",
             "rgb_led_control_response",
+            "settings_ack",
+            "version_info",
             "pair_failure",
+            "pairing_info",
+            "entering_pairing_mode",
+            "pairing_mode_ended",
+            "pairing_state_changed",
+            "audio_setup_changed",
+            "owner_replaced",
             "audio_pairing_needed",
             "audio_connected",
             "audio_disconnected",
             "save_setting",
             "local_transcription",
+            "wake_word",
+            "speech_activity",
             "phone_notification",
+            "native_notification_status",
+            "native_notification_delivery",
             "phone_notification_dismissed",
             "ws_text",
             "ws_bin",
             "mic_pcm",
             "mic_lc3",
+            "mic_health",
             "stream_status",
             "keep_alive_ack",
             "mtk_update_complete",
-            "ota_update_available",
+            "glasses_session_changed",
             "ota_progress",
             "ota_start_ack",
             "ota_status",
+            "ar99_ota_status",
+            "bes_crash_detected",
             "send_command_to_ble",
             "receive_command_from_ble",
             "miniapp_selected",
-            "captions_tester_incident",
             "extraction_progress"
         )
 
@@ -68,6 +113,9 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         }
 
         OnDestroy {
+            Task {
+                await PcmStreamManager.abortAll()
+            }
             Task { @MainActor [weak self] in
                 self?.sdk?.invalidate()
                 self?.sdk = nil
@@ -116,6 +164,11 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             try? await sdk.displayText(text, x: x ?? 0, y: y ?? 0, size: size ?? 24)
         }
 
+        AsyncFunction("setDashboardContent") { (content: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            await sdk.setDashboardContent(content)
+        }
+
         // MARK: - Connection Commands
 
         AsyncFunction("connectDefault") {
@@ -136,16 +189,10 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        AsyncFunction("clearDefaultDevice") {
-            await MainActor.run {
-                self.bluetoothSdk().clearDefaultDevice()
-            }
-        }
-
         AsyncFunction("connectWithOptions") { (device: [String: Any], options: [String: Any]) in
             try await MainActor.run {
                 guard let target = Device(dictionary: device) else {
-                    throw BluetoothError(
+                    throw BluetoothSdkError(
                         code: "invalid_device",
                         message: "connect requires a Device with model and name."
                     )
@@ -184,6 +231,10 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
+        AsyncFunction("unpair") {
+            try await self.bluetoothSdk().unpair()
+        }
+
         AsyncFunction("forgetController") {
             await MainActor.run {
                 DeviceManager.shared.forgetController()
@@ -193,6 +244,13 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         AsyncFunction("startScan") { (model: String) in
             try await MainActor.run {
                 try self.bluetoothSdk().startScan(model: DeviceModel.fromDeviceType(model))
+            }
+        }
+
+        AsyncFunction("getScanDiagnostic") { (model: String) -> [String: String]? in
+            await MainActor.run {
+                guard let diagnostic = self.bluetoothSdk().scanDiagnostic(for: DeviceModel.fromDeviceType(model)) else { return nil }
+                return ["code": diagnostic.code, "message": diagnostic.message]
             }
         }
 
@@ -238,6 +296,57 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             MemoryMonitor.currentMemoryMB()
         }
 
+        // MARK: - Mic tuning (internal SDK surface only)
+
+        AsyncFunction("setMicRmsTelemetry") { (enabled: Bool) in
+            await MainActor.run {
+                DeviceManager.shared.sgc?.setMicRmsTelemetry(enabled)
+            }
+        }
+
+        // Fire-and-forget: the answer arrives as a mic_tuning_state event, which
+        // the screen is subscribed to anyway.
+        AsyncFunction("requestMicTuningState") {
+            await MainActor.run {
+                DeviceManager.shared.sgc?.requestMicTuningState()
+            }
+        }
+
+        // MARK: - Wear detection (internal SDK surface only)
+
+        // All fire-and-forget; answers arrive as wear_state / wear_tuning events.
+        // Call through DeviceManager so the SGCManager-typed reference hits the
+        // protocol requirement (extension-only methods would silently no-op).
+        AsyncFunction("queryWearState") {
+            await MainActor.run {
+                DeviceManager.shared.queryWearState()
+            }
+        }
+
+        AsyncFunction("setWearReporting") { (enabled: Bool) in
+            await MainActor.run {
+                DeviceManager.shared.setWearReporting(enabled)
+            }
+        }
+
+        AsyncFunction("setWearTuning") { (intervalMs: Int, count: Int, majority: Int) in
+            await MainActor.run {
+                DeviceManager.shared.setWearTuning(intervalMs: intervalMs, count: count, majority: majority)
+            }
+        }
+
+        AsyncFunction("requestWearTuning") {
+            await MainActor.run {
+                DeviceManager.shared.requestWearTuning()
+            }
+        }
+
+        AsyncFunction("resetWearTuning") {
+            await MainActor.run {
+                DeviceManager.shared.resetWearTuning()
+            }
+        }
+
         Function("jscSpawn") { (count: Int) -> Int in
             JSCExperiment.spawn(count: count)
         }
@@ -261,35 +370,74 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // MARK: - Incident Reporting
 
         AsyncFunction("sendIncidentId") { (incidentId: String, apiBaseUrl: String?) in
-            await MainActor.run {
-                self.bluetoothSdk().sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
+            try await MainActor.run {
+                try self.bluetoothSdk().sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
             }
+        }
+
+        AsyncFunction("sendBesCrashReported") { (incidentKey: String, reportId: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.sendBesCrashReported(incidentKey: incidentKey, reportId: reportId)
+        }
+
+        AsyncFunction("configureNativeNotifications") { (values: [String: Any]) in
+            try await MainActor.run {
+                try self.bluetoothSdk().configureNativeNotifications(NativeNotificationConfig(
+                    enabled: values["enabled"] as? Bool ?? false,
+                    autoDisplay: values["autoDisplay"] as? Bool ?? true,
+                    durationSeconds: (values["durationSeconds"] as? NSNumber)?.intValue ?? 5,
+                    doNotDisturb: values["doNotDisturb"] as? Bool ?? false,
+                    blockedApps: values["blockedApps"] as? [String] ?? []
+                ))
+            }
+        }
+        AsyncFunction("getNativeNotificationStatus") {
+            await MainActor.run { self.bluetoothSdk().getNativeNotificationStatus().dictionary }
+        }
+
+        // MARK: - Native Notification Centre
+
+        AsyncFunction("sendPhoneNotification") { (_: [String: Any]) in
+            throw NativeNotificationError.unsupported
         }
 
         // MARK: - WiFi Commands
 
         AsyncFunction("requestWifiScan") {
-            await MainActor.run {
-                self.bluetoothSdk().requestWifiScan()
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.requestWifiScan().map(\.dictionary)
+        }
+
+        AsyncFunction("getSavedWifiNetworks") {
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.getSavedWifiNetworks().values
         }
 
         AsyncFunction("sendWifiCredentials") { (ssid: String, password: String) in
-            await MainActor.run {
-                self.bluetoothSdk().sendWifiCredentials(ssid: ssid, password: password)
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.sendWifiCredentials(ssid: ssid, password: password).values
         }
 
         AsyncFunction("forgetWifiNetwork") { (ssid: String) in
-            await MainActor.run {
-                self.bluetoothSdk().forgetWifiNetwork(ssid: ssid)
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.forgetWifiNetwork(ssid: ssid).values
+        }
+
+        // The host retries a hotspot command that a Wi-Fi protocol session refresh
+        // cancelled, and branches on the code to tell that apart from a real failure,
+        // so this one has to reach JS with its code intact.
+        AsyncFunction("setHotspotState") { (enabled: Bool) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            do {
+                return try await sdk.setHotspotState(enabled: enabled).values
+            } catch let error as BluetoothSdkError {
+                throw codedBridgeError(error)
             }
         }
 
-        AsyncFunction("setHotspotState") { (enabled: Bool) in
-            await MainActor.run {
-                self.bluetoothSdk().setHotspotState(enabled: enabled)
-            }
+        AsyncFunction("setWifiAdbState") { (enabled: Bool, expectedBluetoothMac: String?) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.setWifiAdbState(enabled: enabled, expectedBluetoothMac: expectedBluetoothMac)
         }
 
         AsyncFunction("setSystemTime") { (timestampMs: Double) in
@@ -298,7 +446,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                   timestampMs >= Double(Int64.min),
                   timestampMs <= maxTimestamp
             else {
-                throw BluetoothError(
+                throw BluetoothSdkError(
                     code: "invalid_timestamp",
                     message: "setSystemTime timestampMs must be a finite Int64 millisecond timestamp."
                 )
@@ -311,9 +459,22 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // MARK: - Gallery Commands
 
+        AsyncFunction("setGalleryServerEnabled") { (enabled: Bool) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setGalleryServerEnabled(enabled).values
+        }
+
+        AsyncFunction("setTouchGestureDefaultBehaviorEnabled") { (gesture: String, enabled: Bool) in
+            guard let gesture = TouchGesture(rawValue: gesture) else {
+                throw BluetoothSdkError(code: "invalid_touch_gesture", message: "Unknown touch gesture: \(gesture)")
+            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setTouchGestureDefaultBehaviorEnabled(gesture, enabled: enabled).values
+        }
+
         AsyncFunction("setGalleryModeEnabled") { (enabled: Bool) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            try await sdk.setGalleryModeEnabled(enabled)
+            return try await sdk.setGalleryModeEnabled(enabled).values
         }
 
         AsyncFunction("setVoiceActivityDetectionEnabled") { (enabled: Bool) in
@@ -321,94 +482,235 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             try await sdk.setVoiceActivityDetectionEnabled(enabled)
         }
 
-        AsyncFunction("queryGalleryStatus") {
-            await MainActor.run {
-                self.bluetoothSdk().queryGalleryStatus()
-            }
+        AsyncFunction("setLoudnessGateEnabled") { (enabled: Bool) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.setLoudnessGateEnabled(enabled)
         }
 
-        AsyncFunction("requestPhoto") { (params: [String: Any]) in
-            let requestId = params["requestId"] as? String ?? ""
-            let appId = params["appId"] as? String ?? ""
-            Bridge.log(
-                "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.requestPhoto requestId=\(requestId) appId=\(appId)"
+        AsyncFunction("setAutoPowerOffEnabled") { (enabled: Bool) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.setAutoPowerOffEnabled(enabled)
+        }
+
+        AsyncFunction("setPhotoCaptureDefaults") { (params: [String: Any]) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setPhotoCaptureDefaults(PhotoCaptureDefaults.from(params: params)).values
+        }
+
+        AsyncFunction("setVideoRecordingDefaults") { (width: Int, height: Int, fps: Int) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setVideoRecordingDefaults(VideoRecordingDefaults(width: width, height: height, fps: fps)).values
+        }
+
+        AsyncFunction("setMaxVideoRecordingDuration") { (minutes: Int) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setMaxVideoRecordingDuration(minutes: minutes).values
+        }
+
+        AsyncFunction("setCameraFov") { (fov: [String: Any]) in
+            let value = intValue(fov["fov"]) ?? CameraFov.defaultFov
+            let roiPosition = CameraRoiPosition.from(
+                rawValue: intValue(fov["roiPosition"]) ?? intValue(fov["roi_position"])
             )
-            let size = params["size"] as? String ?? "medium"
-            let webhookUrl = params["webhookUrl"] as? String ?? ""
-            let authToken = params["authToken"] as? String ?? ""
-            let compress = params["compress"] as? String ?? "none"
-            let flash = params["flash"] as? Bool ?? true
-            let save = params["save"] as? Bool ?? params["saveToGallery"] as? Bool ?? false
-            let sound = params["sound"] as? Bool ?? true
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setCameraFov(CameraFov(fov: value, roiPosition: roiPosition)).values
+        }
+
+        AsyncFunction("setLegacyCameraFov") { (fov: [String: Any]) in
+            let value = intValue(fov["fov"]) ?? CameraFov.defaultFov
+            let roiPosition = CameraRoiPosition.from(
+                rawValue: intValue(fov["roiPosition"]) ?? intValue(fov["roi_position"])
+            )
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try sdk.setLegacyCameraFov(CameraFov(fov: value, roiPosition: roiPosition)).values
+        }
+
+        AsyncFunction("restoreLegacyCameraFov") {
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try sdk.restoreLegacyCameraFov()
+        }
+
+        AsyncFunction("setCameraFovOverride") { (params: [String: Any]) in
+            guard let leaseId = params["leaseId"] as? String, !leaseId.isEmpty else {
+                throw BluetoothSdkError(code: "invalid_request", message: "leaseId is required")
+            }
+            let value = intValue(params["fov"]) ?? CameraFov.defaultFov
+            let roiPosition = CameraRoiPosition.from(
+                rawValue: intValue(params["roiPosition"]) ?? intValue(params["roi_position"])
+            )
+            let ttlMs = intValue(params["ttlMs"]) ?? 300_000
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setCameraFovOverride(
+                leaseId: leaseId,
+                fov: CameraFov(fov: value, roiPosition: roiPosition),
+                ttlMs: ttlMs
+            ).values
+        }
+
+        AsyncFunction("releaseCameraFovOverride") { (leaseId: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.releaseCameraFovOverride(leaseId: leaseId).values
+        }
+
+        AsyncFunction("setCameraTuningConfig") { (anrOn: Bool, gainOn: Bool) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setCameraTuningConfig(anrOn: anrOn, gainOn: gainOn).values
+        }
+
+        AsyncFunction("queryGalleryStatus") {
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.queryGalleryStatus().values
+        }
+
+        AsyncFunction("uploadPhoto") { (params: [String: Any]) in
+            let req = try PhotoRequest.from(params: params)
+            Bridge.log(
+                "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.uploadPhoto requestId=\(req.requestId) size=\(req.size.rawValue) compress=\(req.compress.rawValue) aeDivisor=\(req.aeExposureDivisor.map { String($0) } ?? "nil")"
+            )
+
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.uploadPhoto(req).values
+        }
+
+        AsyncFunction("warmUpCamera") { (params: [String: Any]) in
+            let requestId = params["requestId"] as? String
+            let sizeRaw = params["size"] as? String ?? "medium"
+            let size = PhotoSize(normalizedRawValue: sizeRaw)
+            let mode = PhotoMode(normalizedRawValue: params["mode"] as? String)
             let exposureTimeNs: Double?
             switch params["exposureTimeNs"] {
             case let value as Double:
-                exposureTimeNs = value
+                exposureTimeNs = value.isFinite && value > 0 ? value : nil
             case let value as Int:
-                exposureTimeNs = Double(value)
+                exposureTimeNs = value > 0 ? Double(value) : nil
             case let value as NSNumber:
-                exposureTimeNs = value.doubleValue
+                let d = value.doubleValue
+                exposureTimeNs = d.isFinite && d > 0 ? d : nil
             default:
                 exposureTimeNs = nil
             }
-            let iso: Int?
-            switch params["iso"] {
-            case let value as Int:
-                iso = value > 0 ? value : nil
-            case let value as Double:
-                // Guard against Int(Double) trapping on out-of-range values.
-                iso = (value.isFinite && value > 0 && value < Double(Int.max)) ? Int(value) : nil
-            case let value as NSNumber:
-                let intValue = value.intValue
-                iso = intValue > 0 ? intValue : nil
-            default:
-                iso = nil
-            }
+            let durationRaw = intValue(params["durationMs"]) ?? 0
+            let durationMs = durationRaw > 0 ? durationRaw : 15000
+            let zsl = params["zsl"] as? Bool
+            let mfnr = params["mfnr"] as? Bool
 
-            await MainActor.run {
-                self.bluetoothSdk().requestPhoto(
-                    PhotoRequest(
-                        requestId: requestId,
-                        appId: appId,
-                        size: PhotoSize(rawValue: size) ?? .medium,
-                        webhookUrl: webhookUrl,
-                        authToken: authToken,
-                        compress: PhotoCompression(rawValue: compress),
-                        flash: flash,
-                        save: save,
-                        sound: sound,
-                        exposureTimeNs: exposureTimeNs,
-                        iso: iso
-                    )
-                )
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.warmUpCamera(
+                requestId: requestId,
+                size: size,
+                mode: mode,
+                exposureTimeNs: exposureTimeNs,
+                durationMs: durationMs,
+                zsl: zsl,
+                mfnr: mfnr
+            ).values
+        }
+
+        AsyncFunction("stopCameraWarmUp") { (requestId: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try sdk.stopCameraWarmUp(requestId: requestId)
+        }
+
+        // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
+        AsyncFunction("capturePhoto") { (params: [String: Any]) in
+            let request = try PhotoRequest.from(params: params)
+            return try await MainActor.run {
+                let capture = try self.bluetoothSdk().capturePhoto(request)
+                let cutoff = Date().addingTimeInterval(-30 * 60)
+                self.photoCaptures = self.photoCaptures.filter { $0.value.createdAt > cutoff }
+                self.photoCaptures[capture.requestId] = capture
+                return capture.requestId
             }
+        }
+
+        AsyncFunction("photoCaptureStage") { (requestId: String, stage: String) -> [String: Any]? in
+            guard let capture = await MainActor.run(body: { self.photoCaptures[requestId] }) else {
+                throw BluetoothSdkError(code: "photo_released", message: "No photo capture \(requestId).")
+            }
+            switch stage {
+            case "captured":
+                try await capture.captured()
+                return nil
+            case "preview":
+                return try await capture.preview().values
+            default:
+                return try await capture.photo().values
+            }
+        }
+
+        AsyncFunction("releasePhotoCapture") { (requestId: String) in
+            await MainActor.run { self.photoCaptures.removeValue(forKey: requestId)?.release() }
+        }
+
+        // A photo file on the phone (from the glasses Wi-Fi link, or a stream frame): its thumbnail beside it.
+        AsyncFunction("makePhotoThumbnail") { (fileUri: String) -> [String: Any]? in
+            PhotoThumbnails.make(fileUri)?.values
         }
 
         // MARK: - OTA Commands
 
-        AsyncFunction("sendOtaStart") {
-            await MainActor.run {
-                self.bluetoothSdk().sendOtaStart()
+        Function("setOtaVersionUrl") { (otaVersionUrl: String) in
+            try self.readOnMainActor {
+                let sdk = self.bluetoothSdk()
+                try sdk.setOtaVersionUrl(otaVersionUrl)
             }
+        }
+
+        Function("getOtaVersionUrl") {
+            try self.readOnMainActor {
+                let sdk = self.bluetoothSdk()
+                return try sdk.getOtaVersionUrl()
+            }
+        }
+
+        AsyncFunction("checkForOtaUpdate") {
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.checkForOtaUpdate()
+        }
+
+        AsyncFunction("startOtaUpdate") { (otaVersionUrl: String?) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            if let otaVersionUrl, !otaVersionUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return try await sdk.startOtaUpdate(otaVersionUrl: otaVersionUrl).values
+            }
+            return try await sdk.startOtaUpdate().values
         }
 
         AsyncFunction("sendOtaQueryStatus") {
-            await MainActor.run {
-                self.bluetoothSdk().sendOtaQueryStatus()
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.sendOtaQueryStatus().values
         }
 
-        AsyncFunction("retryOtaVersionCheck") {
-            await MainActor.run {
-                self.bluetoothSdk().retryOtaVersionCheck()
-            }
+        AsyncFunction("startAr99OtaFromFile") { (path: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await MainActor.run { try sdk.startAr99OtaFromFile(path) }
+        }
+
+        AsyncFunction("cancelAr99Ota") {
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            await MainActor.run { sdk.cancelAr99Ota() }
+        }
+
+        AsyncFunction("sendAr99FactoryReset") {
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await MainActor.run { try sdk.sendAr99FactoryReset() }
+        }
+
+        Function("buildAr99OtaSignature") { (secret: String, appName: String, currentVersion: String, serialNumber: String, nonce: String) in
+            let raw = secret + appName + "juxinOTA" + currentVersion + serialNumber.trimmingCharacters(in: .whitespacesAndNewlines) + nonce
+            let digest = Insecure.MD5.hash(data: Data(raw.utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
         }
 
         // MARK: - Version Info Commands
 
+        // The OTA check asks again after request_timeout, so the code has to reach JS intact.
         AsyncFunction("requestVersionInfo") {
-            await MainActor.run {
-                self.bluetoothSdk().requestVersionInfo()
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            do {
+                return try await sdk.requestVersionInfo().dictionary
+            } catch let error as BluetoothSdkError {
+                throw codedBridgeError(error)
             }
         }
 
@@ -430,46 +732,47 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("startVideoRecording") {
             (requestId: String, save: Bool, sound: Bool, settings: [String: Any]?) in
-            // Optional per-recording {width,height,fps}. Absent fields stay 0, which
-            // the glasses treat as "use the saved button-video default". JS numbers
-            // arrive as Double across the bridge, so coerce to Int.
+            /// Optional per-recording {width,height,fps}. Absent fields stay 0, which
+            /// the glasses treat as "use the saved button-video default". JS numbers
+            /// arrive as Double across the bridge, so coerce to Int.
             func dim(_ key: String) -> Int {
                 (settings?[key] as? NSNumber)?.intValue ?? 0
             }
-            await MainActor.run {
-                self.bluetoothSdk().startVideoRecording(
-                    VideoRecordingRequest(
-                        requestId: requestId, save: save, sound: sound,
-                        width: dim("width"), height: dim("height"), fps: dim("fps")
-                    )
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.startVideoRecording(
+                VideoRecordingRequest(
+                    requestId: requestId, save: save, sound: sound,
+                    width: dim("width"), height: dim("height"), fps: dim("fps"),
+                    maxRecordingTimeMinutes: dim("maxRecordingTimeMinutes")
                 )
-            }
+            ).values
         }
 
-        AsyncFunction("stopVideoRecording") { (requestId: String) in
-            await MainActor.run {
-                self.bluetoothSdk().stopVideoRecording(requestId: requestId)
-            }
+        // webhookUrl/authToken are supplied at stop (not start) so the token is
+        // fresh when the upload runs. Empty/nil webhook = keep on device.
+        AsyncFunction("stopVideoRecording") {
+            (requestId: String, webhookUrl: String?, authToken: String?) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.stopVideoRecording(
+                requestId: requestId, webhookUrl: webhookUrl, authToken: authToken
+            ).values
+        }
+
+        AsyncFunction("queryVideoRecordingStatus") { (requestId: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.queryVideoRecordingStatus(requestId: requestId).values
         }
 
         // MARK: - Stream Commands
 
         AsyncFunction("startStream") { (params: [String: Any]) in
-            await MainActor.run {
-                self.bluetoothSdk().startStream(StreamRequest(values: params))
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.startStream(StreamRequest(values: params)).values
         }
 
         AsyncFunction("stopStream") {
-            await MainActor.run {
-                self.bluetoothSdk().stopStream()
-            }
-        }
-
-        AsyncFunction("sendExternallyManagedStreamKeepAlive") { (params: [String: Any]) in
-            await MainActor.run {
-                self.bluetoothSdk().sendExternallyManagedStreamKeepAlive(StreamKeepAliveRequest(values: params))
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.stopStream().values
         }
 
         // MARK: - Audio Playback Monitoring
@@ -478,6 +781,48 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             await MainActor.run {
                 self.bluetoothSdk().setOwnAppAudioPlaying(playing)
             }
+        }
+
+        // MARK: - Live PCM output stream (miniapp speaker.createStream)
+
+        // jitterMs (default 500, 80-500 as on Android): playback starts once that much audio is
+        // queued, or on close, so a sound shorter than the cushion still plays.
+        AsyncFunction("pcmStreamOpen") {
+            (streamId: String, sampleRate: Int, channels: Int, volume: Double, jitterMs: Int?) async throws in
+            try PcmStreamManager.open(
+                streamId: streamId,
+                sampleRate: sampleRate,
+                channels: channels,
+                volume: Float(volume),
+                jitterMs: jitterMs
+            )
+        }
+
+        AsyncFunction("pcmStreamWrite") {
+            (streamId: String, base64: String) async throws -> [String: Int64] in
+            try ["bufferedMs": await PcmStreamManager.write(streamId: streamId, base64: base64)]
+        }
+
+        AsyncFunction("pcmStreamClose") {
+            (streamId: String) async throws -> [String: Int64] in
+            try ["durationMs": await PcmStreamManager.close(streamId: streamId)]
+        }
+
+        AsyncFunction("pcmStreamAbort") { (streamId: String) async in
+            await PcmStreamManager.abort(streamId: streamId)
+        }
+
+        // Native HTTP GET of raw s16le mono PCM, played as it downloads. Async, so the download
+        // and playback never hold Expo's shared module queue.
+        AsyncFunction("pcmStreamPlayUrl") {
+            (streamId: String, url: String, sampleRate: Int, volume: Double, jitterMs: Int?) async throws -> [String: Int64] in
+            try ["durationMs": await PcmStreamManager.playUrl(
+                streamId: streamId,
+                url: url,
+                sampleRate: sampleRate,
+                volume: Float(volume),
+                jitterMs: jitterMs
+            )]
         }
 
         AsyncFunction("getGlassesMediaVolume") { () async throws -> [String: Any] in
@@ -495,19 +840,18 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                 requestId: String, packageName: String?, action: String, color: String?,
                 onDurationMs: Int, offDurationMs: Int, count: Int
             ) in
-            await MainActor.run {
-                self.bluetoothSdk().rgbLedControl(
-                    RgbLedRequest(
-                        requestId: requestId,
-                        packageName: packageName,
-                        action: RgbLedAction(rawValue: action) ?? .off,
-                        color: color.flatMap(RgbLedColor.init(rawValue:)),
-                        onDurationMs: onDurationMs,
-                        offDurationMs: offDurationMs,
-                        count: count
-                    )
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.rgbLedControl(
+                RgbLedRequest(
+                    requestId: requestId,
+                    packageName: packageName,
+                    action: RgbLedAction(rawValue: action) ?? .off,
+                    color: color.flatMap(RgbLedColor.init(rawValue:)),
+                    onDurationMs: onDurationMs,
+                    offDurationMs: offDurationMs,
+                    count: count
                 )
-            }
+            ).values
         }
 
         // MARK: - Microphone Commands
@@ -528,10 +872,56 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        AsyncFunction("restartTranscriber") {
-            await MainActor.run {
-                DeviceManager.shared.restartTranscriber()
+        /**
+         * Android-only today. Present so a host that pins the microphone for a call does not have
+         * to branch on platform, and so a caller cannot mistake a missing function for a pin that
+         * was taken: the ACS capability gate excludes iOS precisely because this cannot honour it.
+         */
+        AsyncFunction("setMicSourcePin") { (source: String?) in
+            if source != nil {
+                Bridge.log("BluetoothSdkModule: setMicSourcePin(\(source ?? "")) is not implemented on iOS; ignoring")
             }
+        }
+
+        // Loads the keyword spotter from the Speech-page model directory; disabling releases it.
+        AsyncFunction("setWakeWordDetection") { (enabled: Bool, modelDir: String?) async throws in
+            #if !os(macOS)
+                try await WakeWordDetector.shared.configure(enabled: enabled, modelDir: modelDir)
+            #else
+                if enabled {
+                    throw NSError(domain: "WakeWordDetector", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Native wake-word detection is not available on macOS"])
+                }
+            #endif
+        }
+
+        AsyncFunction("isSttModelLoaded") { (path: String) async -> Bool in
+            await DeviceManager.shared.isSttModelLoaded(path)
+        }
+
+        // Final text after its local_transcription event was sent, or null. Never throws.
+        AsyncFunction("finishTranscription") { () async -> String? in
+            await DeviceManager.shared.finishTranscription()
+        }
+
+        AsyncFunction("restartTranscriber") { () async throws in
+            guard await DeviceManager.shared.restartTranscriber() else {
+                throw NSError(domain: "SherpaOnnxTranscriber", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Could not load the speech model"])
+            }
+        }
+
+        // Phone-side Silero speech activity on microphone PCM; disabling releases the model.
+        AsyncFunction("setSpeechActivityDetection") { (enabled: Bool, options: [String: Any]?) async throws in
+            #if !os(macOS)
+                let minSilenceMs = (options?["minSilenceMs"] as? NSNumber)?.intValue
+                try await SpeechActivityMonitor.shared.setEnabled(enabled, minSilenceMs: minSilenceMs)
+            #else
+                if enabled {
+                    throw NSError(domain: "SpeechActivity", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Native speech activity detection is not available on macOS"])
+                }
+            #endif
         }
 
         // MARK: - Display Commands
@@ -543,6 +933,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // MARK: - STT Model Management
 
+        #if !os(macOS)
         AsyncFunction("setSttModelDetails") { (path: String, languageCode: String) in
             STTTools.setSttModelDetails(path, languageCode)
         }
@@ -561,7 +952,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("extractTarBz2") { (sourcePath: String, destinationPath: String) -> Bool in
             return STTTools.extractTarBz2(sourcePath: sourcePath, destinationPath: destinationPath)
-        }
+        }.runOnQueue(modelExtractionQueue)
 
         // MARK: - TTS Model Management
 
@@ -595,6 +986,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                 speed: speed
             )
         }
+        #endif
     }
 
     @MainActor
@@ -603,22 +995,26 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             return sdk
         }
 
-        let sdk = MentraBluetoothSDK()
+        let sdk = MentraBluetoothSDK(
+            configuration: MentraBluetoothSDKConfiguration(
+                analytics: BluetoothSdkAnalyticsConfiguration().withSurface("react_native")
+            )
+        )
         sdk.delegate = self
         self.sdk = sdk
         return sdk
     }
 
-    private func readOnMainActor<T>(_ body: @MainActor () -> T) -> T {
+    private func readOnMainActor<T>(_ body: @MainActor () throws -> T) rethrows -> T {
         if Thread.isMainThread {
-            return MainActor.assumeIsolated {
-                body()
+            return try MainActor.assumeIsolated {
+                try body()
             }
         }
 
-        return DispatchQueue.main.sync {
-            MainActor.assumeIsolated {
-                body()
+        return try DispatchQueue.main.sync {
+            try MainActor.assumeIsolated {
+                try body()
             }
         }
     }
@@ -670,6 +1066,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             sendEvent("voice_activity_detection_status", status.values)
         case let .speakingStatus(status):
             sendEvent("speaking_status", status.values)
+        case let .micHealth(health):
+            sendEvent("mic_health", health.values)
         case let .wifiStatus(status):
             sendEvent("wifi_status_change", status.values)
         case let .hotspotStatus(status):
@@ -680,16 +1078,30 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             sendEvent("photo_response", response.values)
         case let .photoStatus(status):
             sendEvent("photo_status", status.values)
+        case let .cameraStatus(status):
+            sendEvent("camera_status", status.values)
+        case let .videoRecordingStatus(status):
+            sendEvent("video_recording_status", status.values)
+        case let .mediaUpload(event):
+            sendEvent(event.type, event.values)
+        case let .rgbLedControlResponse(response):
+            sendEvent("rgb_led_control_response", response.values)
         case let .streamStatus(status):
             sendEvent("stream_status", status.values)
         case let .keepAliveAck(ack):
             sendEvent("keep_alive_ack", ack.values)
-        case let .otaUpdateAvailable(event):
-            sendEvent("ota_update_available", event.values)
         case let .otaStartAck(event):
             sendEvent("ota_start_ack", event.values)
         case let .otaStatus(event):
             sendEvent("ota_status", event.values)
+        case let .besCrashDetected(event):
+            sendEvent("bes_crash_detected", event.values)
+        case let .settingsAck(event):
+            sendEvent("settings_ack", event.values)
+        case let .versionInfo(event):
+            var values = event.dictionary
+            values["type"] = "version_info"
+            sendEvent("version_info", values)
         case let .localTranscription(transcription):
             sendEvent("local_transcription", transcription.values)
         case let .raw(name, values):
@@ -722,8 +1134,10 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
     }
 
     @MainActor
-    public func mentraBluetoothSDK(_: MentraBluetoothSDK, didFail error: BluetoothError) {
-        sendEvent("pair_failure", ["error": error.message])
+    public func mentraBluetoothSDK(_: MentraBluetoothSDK, didFail error: BluetoothSdkError) {
+        var body: [String: Any] = ["error": error.message]
+        if let failureCode = error.failureCode { body["code"] = failureCode }
+        sendEvent("pair_failure", body)
     }
 }
 
@@ -749,8 +1163,13 @@ private extension Device {
             model: DeviceModel.fromDeviceType(model),
             name: name,
             identifier: identifier?.isEmpty == true ? nil : identifier,
+            projectName: (values["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             rssi: rssi,
-            id: id
+            id: id,
+            pairingMode: values["pairingMode"] as? Bool,
+            pairingCode: (values["pairingCode"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            // The pairing flow reads it to tell a declined secure pair from a failed legacy one.
+            securePairingCapable: values["securePairingCapable"] as? Bool
         )
     }
 }
@@ -759,7 +1178,9 @@ private extension ConnectOptions {
     init(dictionary values: [String: Any]?) {
         self.init(
             saveAsDefault: values?["saveAsDefault"] as? Bool ?? true,
-            cancelExistingConnectionAttempt: values?["cancelExistingConnectionAttempt"] as? Bool ?? true
+            cancelExistingConnectionAttempt: values?["cancelExistingConnectionAttempt"] as? Bool ?? true,
+            requiresAncs: values?["requiresAncs"] as? Bool ?? true,
+            enableTransportBridging: values?["enableTransportBridging"] as? Bool ?? true
         )
     }
 }

@@ -13,7 +13,7 @@
  *     bus via `mentra.send(channel, payload)`.
  *
  * The `mentra` global is injected into every UI WebView at mount time
- * by the host's `mentraUiShim` (see `@mentra/island/services/mentraUiShim`).
+ * by the host's `mentraUiShim` (see `@mentra/engine/services/mentraUiShim`).
  * This entry point exports its TypeScript declaration so authors get
  * autocomplete and compile-time errors on channel names + payloads.
  */
@@ -71,10 +71,13 @@ export interface MentraUiGlobal<TChannels extends object = Record<string, unknow
   onClose(cb: () => void): () => void
 
   /**
-   * MUST be called once on UI bootstrap. Tells the host the WebView is
-   * mounted and ready to receive messages from background. Idempotent
-   * — subsequent calls no-op. Background's `session.ui.onOpen` handlers
-   * fire after this lands.
+   * Tells the host the WebView is mounted and ready to receive messages
+   * from background. `<MentraProvider>` calls it once the app has mounted;
+   * call it yourself only without the provider (or with `autoReady={false}`).
+   * The host's splash stays up until it lands, and a page that loads
+   * without calling it is reported as failed. Idempotent — subsequent
+   * calls no-op. Background's `session.ui.onOpen` handlers fire after this
+   * lands.
    */
   ready(): void
 }
@@ -87,14 +90,18 @@ export {
   type MentraProviderProps,
 } from "../react/MentraProvider"
 export {MiniappHeader} from "../react/MiniappHeader"
-export {useSession} from "../react/useSession"
 export {useColorScheme} from "../react/useColorScheme"
 export {useCapabilities} from "../react/useCapabilities"
 export {useConnected} from "../react/useConnected"
 export {useSafeArea} from "../react/useSafeArea"
-export {useVisibility} from "../react/useVisibility"
 export {useCapsuleHeaderStyle} from "../react/useCapsuleHeaderStyle"
 export {useRpc, type RpcCallable} from "../react/useRpc"
+export {useHistoryState, type SetHistoryState} from "../react/useHistoryState"
+export {StreamPreview} from "../react/StreamPreview"
+export {emptyFormTemplate, FORM_PREVIEW_COPY, FormPreview, freshFormId} from "../react/FormPreview"
+export type {FormPreviewProps, FormSource} from "../react/FormPreview"
+export type {ConfigurationFile, FormField, FormFieldType, FormTable, FormTemplate} from "../modules/configuration"
+export type {StreamPreviewProps, StreamPreviewStatus, PreviewFit, PreviewConnectionState} from "../react/StreamPreview"
 
 /**
  * Type helper for declaring a typed `mentra` global inside a miniapp.

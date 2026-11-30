@@ -1,7 +1,6 @@
 import AVKit
 import CoreLocation
 import ExpoModulesCore
-import GoogleNavigation
 import Photos
 
 /// User-visible album in Apple Photos for glasses sync (matches dedicated-folder behavior on Android).
@@ -9,9 +8,78 @@ private enum MentraSyncedMediaAlbum {
     static let localizedTitle = "Mentra"
 }
 
+/// Serializes callback and timeout delivery for PhotoKit APIs that may call back more than once.
+private final class CheckedContinuationGate<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: Value) {
+        lock.lock()
+        guard let continuation else {
+            lock.unlock()
+            return
+        }
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(returning: value)
+    }
+}
+
+private final class PhotoLibrarySaveState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var assetIdentifier: String?
+    private var creationFailed = false
+
+    func setAssetIdentifier(_ identifier: String) {
+        lock.lock()
+        assetIdentifier = identifier
+        lock.unlock()
+    }
+
+    func markCreationFailed() {
+        lock.lock()
+        creationFailed = true
+        lock.unlock()
+    }
+
+    func snapshot() -> (assetIdentifier: String?, creationFailed: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (assetIdentifier, creationFailed)
+    }
+}
+
+private struct PhotoLibrarySaveResult {
+    let succeeded: Bool
+    let assetIdentifier: String?
+    let creationFailed: Bool
+    let errorMessage: String?
+    let timedOut: Bool
+}
+
+/// MentraJS calls get their own serial queue. Expo runs every module's default-queue
+/// AsyncFunction on one shared serial queue, so a blocking call in another module held every
+/// host→miniapp message behind it: the ~25s offline STT model extraction after login kept
+/// miniapps from spawning and starved running ones of PINGs until the host respawned them.
+/// Serial, so spawn, dispatch and kill still run in the order JS issued them.
+private let mentraJsQueue = DispatchQueue(label: "com.mentra.mentrajs-bridge", qos: .userInitiated)
+
 public class CrustModule: Module {
     public func definition() -> ModuleDefinition {
         Name("Crust")
+
+        Constant("isIOSAppOnMac") {
+            ProcessInfo.processInfo.isiOSAppOnMac
+        }
+
+        AsyncFunction("getPermissionStatus") { (requestId: String?) -> [String: Any] in
+            if let requestId { return try await PermissionStatusReceipt.publish(requestId: requestId) }
+            return await PermissionStatusReceipt.current()
+        }
 
         Constant("PI") {
             Double.pi
@@ -21,7 +89,6 @@ public class CrustModule: Module {
             "onChange",
             "phone_notification",
             "phone_notification_dismissed",
-            "captions_tester_incident",
             "onNavManeuver",
             "onNavRerouting",
             "onNavArrived",
@@ -54,6 +121,11 @@ public class CrustModule: Module {
             "Hello world! 👋"
         }
 
+        // Where a path really is, symlinks resolved; the engine checks miniapp-named paths with it.
+        Function("canonicalFilePath") { (path: String) -> String? in
+            CanonicalFilePath.of(path)
+        }
+
         AsyncFunction("setValueAsync") { (value: String) in
             self.sendEvent("onChange", [
                 "value": value,
@@ -62,10 +134,22 @@ public class CrustModule: Module {
 
         AsyncFunction("requestNavigationPermission") { () -> [String: Any] in
             await withCheckedContinuation { continuation in
-                NavigationManager.shared.requestPermission { accepted in
-                    continuation.resume(returning: ["ok": true, "accepted": accepted])
+                // NavigationManager is @MainActor-isolated; hop onto the main
+                // actor before touching it from this nonisolated AsyncFunction.
+                Task { @MainActor in
+                    NavigationManager.shared.requestPermission { accepted in
+                        continuation.resume(returning: ["ok": true, "accepted": accepted])
+                    }
                 }
             }
+        }
+
+        // Mapbox has no Terms & Conditions dialog (that was Google-specific),
+        // so there's nothing to reset. No-op for parity with Android, whose
+        // resetTermsAccepted is also a Mapbox no-op. Returns ok:true since the
+        // "reset" is trivially satisfied (no accepted-terms state exists).
+        AsyncFunction("resetNavigationPermission") { () -> [String: Any] in
+            return ["ok": true]
         }
 
         AsyncFunction("startNavigation") { (lat: Double, lng: Double, options: [String: Any]?) -> [String: Any] in
@@ -91,6 +175,9 @@ public class CrustModule: Module {
             if stops.isEmpty { stops = [(lat: lat, lng: lng)] }
 
             return await withCheckedContinuation { continuation in
+              // NavigationManager is @MainActor-isolated; hop onto the main actor
+              // before calling start() from this nonisolated AsyncFunction.
+              Task { @MainActor in
                 NavigationManager.shared.start(
                     stops: stops,
                     mode: mode,
@@ -120,16 +207,17 @@ public class CrustModule: Module {
                     if let error { result["error"] = error }
                     continuation.resume(returning: result)
                 }
+              }
             }
         }
 
         AsyncFunction("stopNavigation") { () -> [String: Any] in
-            NavigationManager.shared.stop()
+            await MainActor.run { NavigationManager.shared.stop() }
             return ["ok": true]
         }
 
         AsyncFunction("simulateDeviation") { (offsetMeters: Double?) -> [String: Any] in
-            NavigationManager.shared.simulateDeviation(offsetMeters: offsetMeters ?? 50)
+            await MainActor.run { NavigationManager.shared.simulateDeviation(offsetMeters: offsetMeters ?? 50) }
             return ["ok": true]
         }
 
@@ -191,6 +279,10 @@ public class CrustModule: Module {
             return false
         }
 
+        AsyncFunction("refreshNotificationListener") { () -> Bool in
+            return false
+        }
+
         AsyncFunction("openNotificationListenerSettings") { () -> Bool in
             return false
         }
@@ -207,7 +299,7 @@ public class CrustModule: Module {
                 polyfillBundle: polyfillBundle,
                 miniappJs: miniappJs
             )
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Evaluate an arbitrary script inside the named context. Returns
         /// the JS return value bridged to a JSON-friendly Swift type, or
@@ -215,19 +307,19 @@ public class CrustModule: Module {
         /// + tests; production code paths use mentraJsDispatchToJs.
         AsyncFunction("mentraJsEvaluate") { (packageName: String, source: String) -> Any? in
             return JSCRuntime.shared.evaluate(packageName: packageName, source: source)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Tear down a JS context. Cancels timers, drops refs, forces GC.
         AsyncFunction("mentraJsKill") { (packageName: String) -> Void in
             JSCRuntime.shared.kill(packageName: packageName)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Push an event / response envelope into the named context's
         /// globalThis.__deliver. Used by MentraJSRouter for
         /// glasses-status broadcasts and request/response correlation.
         AsyncFunction("mentraJsDispatchToJs") { (packageName: String, envelope: [String: Any]) -> Void in
             JSCRuntime.shared.dispatchToJs(packageName: packageName, envelope: envelope)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Set the installed manifest for a miniapp so the dispatcher's
         /// permission gate can authorize sensitive `__dispatch` calls.
@@ -236,7 +328,7 @@ public class CrustModule: Module {
                 packageName: packageName,
                 manifest: InstalledMiniappManifest(permissions: Set(permissions))
             )
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Diagnostic: list all live packageNames.
         Function("mentraJsAlivePackages") { () -> [String] in
@@ -248,7 +340,7 @@ public class CrustModule: Module {
         /// the context is dead.
         AsyncFunction("mentraJsDebugForceGC") { (packageName: String) -> Bool in
             return JSCRuntime.shared.debugForceGC(packageName: packageName)
-        }
+        }.runOnQueue(mentraJsQueue)
 
         /// Read the bundled MentraJS polyfill (startup.js) from the iOS
         /// pod's resource bundle. The host calls this once on app boot,
@@ -266,6 +358,18 @@ public class CrustModule: Module {
             #else
                 return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
             #endif
+        }
+
+        // Whether the app's screen is being recorded, mirrored (AirPlay,
+        // iPhone Mirroring) or otherwise captured right now.
+        AsyncFunction("isScreenCaptured") { () async -> Bool in
+            await MainActor.run {
+                let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                if #available(iOS 17.0, *) {
+                    return scenes.contains { $0.traitCollection.sceneCaptureState == .active }
+                }
+                return scenes.contains { $0.screen.isCaptured }
+            }
         }
 
         // Configure which screen edges defer iOS system gestures
@@ -396,66 +500,135 @@ public class CrustModule: Module {
         // MARK: - Media Library Commands
 
         AsyncFunction("saveToGalleryWithDate") {
-            (filePath: String, captureTimeMillis: Int64?) -> [String: Any] in
+            (
+                filePath: String,
+                captureTimeMillis: Int64?,
+                displayName: String?
+            ) -> [String: Any] in
             let fileURL = URL(fileURLWithPath: filePath)
 
             guard FileManager.default.fileExists(atPath: filePath) else {
                 return ["success": false, "error": "File does not exist"]
             }
 
-            var assetIdentifier: String?
-            let semaphore = DispatchSemaphore(value: 0)
-            var resultError: Error?
-            var creationFailed = false
+            let pathExtension = fileURL.pathExtension.lowercased()
+            let isVideo = ["mp4", "mov", "avi", "m4v"].contains(pathExtension)
+            let assetFileName = displayName?.isEmpty == false
+                ? displayName!
+                : fileURL.lastPathComponent
+            let captureDate = captureTimeMillis.map {
+                Date(timeIntervalSince1970: TimeInterval($0) / 1000.0)
+            }
+            let candidateFileNames = [assetFileName, fileURL.lastPathComponent]
+                .filter { !$0.isEmpty }
+            let stableFileName = assetFileName.hasPrefix("IMG_") || assetFileName.hasPrefix("VID_")
+                ? assetFileName
+                : nil
+            let fileAttributes = try? FileManager.default.attributesOfItem(atPath: filePath)
+            let expectedFileSize = (fileAttributes?[.size] as? NSNumber)?.int64Value
+            let authorizationStatus: PHAuthorizationStatus
+            if #available(iOS 14, *) {
+                authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            } else {
+                authorizationStatus = PHPhotoLibrary.authorizationStatus()
+            }
+            let hasLimitedAccess: Bool
+            if #available(iOS 14, *) {
+                hasLimitedAccess = authorizationStatus == .limited
+            } else {
+                hasLimitedAccess = false
+            }
+
+            // The JS ledger normally supplies the previous PhotoKit receipt. If the app was
+            // terminated after Photos committed but before that receipt was persisted, reconcile
+            // by our stable capture filename/date before creating another asset.
+            if let existingIdentifier = await self.findExistingGalleryAssetIdentifier(
+                fileNames: candidateFileNames,
+                stableFileName: stableFileName,
+                expectedFileSize: expectedFileSize,
+                captureDate: captureDate,
+                isVideo: isVideo
+            ) {
+                NSLog("CrustModule: Reusing existing gallery asset")
+                return [
+                    "success": true,
+                    "identifier": existingIdentifier,
+                    "existing": true,
+                ]
+            }
+
+            let saveResult = await self.createGalleryAsset(
+                fileURL: fileURL,
+                assetFileName: assetFileName,
+                captureDate: captureDate,
+                isVideo: isVideo,
+                hasLimitedAccess: hasLimitedAccess
+            )
+            if saveResult.timedOut {
+                return [
+                    "success": false,
+                    "error": "Photo library save timed out; retry will reconcile the result",
+                ]
+            }
+            if saveResult.creationFailed {
+                return ["success": false, "error": "Failed to create PhotoKit asset placeholder"]
+            }
+            if let errorMessage = saveResult.errorMessage {
+                NSLog("CrustModule: Error saving to gallery: \(errorMessage)")
+                return ["success": false, "error": errorMessage]
+            }
+            guard saveResult.succeeded else {
+                return ["success": false, "error": "Photo library did not commit the asset"]
+            }
+
+            NSLog("CrustModule: Successfully saved to gallery with proper creation date")
+            return ["success": true, "identifier": saveResult.assetIdentifier ?? ""]
+        }
+    }
+
+    private func createGalleryAsset(
+        fileURL: URL,
+        assetFileName: String,
+        captureDate: Date?,
+        isVideo: Bool,
+        hasLimitedAccess: Bool
+    ) async -> PhotoLibrarySaveResult {
+        await withCheckedContinuation { continuation in
+            let gate = CheckedContinuationGate(continuation)
+            let state = PhotoLibrarySaveState()
 
             PHPhotoLibrary.shared().performChanges {
-                let pathExtension = fileURL.pathExtension.lowercased()
+                let creationRequest = PHAssetCreationRequest.forAsset()
+                let resourceOptions = PHAssetResourceCreationOptions()
+                resourceOptions.originalFilename = assetFileName
+                creationRequest.addResource(
+                    with: isVideo ? .video : .photo,
+                    fileURL: fileURL,
+                    options: resourceOptions
+                )
 
-                let creationRequest: PHAssetChangeRequest
-                if ["mp4", "mov", "avi", "m4v"].contains(pathExtension) {
-                    guard let req = PHAssetChangeRequest.creationRequestForAssetFromVideo(
-                        atFileURL: fileURL
-                    )
-                    else {
-                        NSLog("CrustModule: Failed to create video asset request for: \(filePath)")
-                        creationFailed = true
-                        return
-                    }
-                    creationRequest = req
-                } else {
-                    guard let req = PHAssetChangeRequest.creationRequestForAssetFromImage(
-                        atFileURL: fileURL
-                    )
-                    else {
-                        NSLog("CrustModule: Failed to create image asset request for: \(filePath)")
-                        creationFailed = true
-                        return
-                    }
-                    creationRequest = req
-                }
-
-                if let captureMillis = captureTimeMillis {
-                    let captureDate = Date(
-                        timeIntervalSince1970: TimeInterval(captureMillis) / 1000.0
-                    )
+                if let captureDate {
                     creationRequest.creationDate = captureDate
                     NSLog("CrustModule: Setting creation date to: \(captureDate)")
                 }
 
                 guard let assetPlaceholder = creationRequest.placeholderForCreatedAsset else {
                     NSLog("CrustModule: Missing placeholder for created asset")
-                    creationFailed = true
+                    state.markCreationFailed()
                     return
                 }
+                state.setAssetIdentifier(assetPlaceholder.localIdentifier)
 
-                assetIdentifier = assetPlaceholder.localIdentifier
+                // Limited-library access permits creating an asset, but does not reliably
+                // permit enumerating or mutating arbitrary user albums. Save to the camera
+                // roll and skip Mentra album mutation in that mode.
+                guard !hasLimitedAccess else { return }
 
                 let albumFetch = PHFetchOptions()
                 albumFetch.predicate = NSPredicate(
                     format: "localizedTitle == %@", MentraSyncedMediaAlbum.localizedTitle
                 )
                 albumFetch.fetchLimit = 1
-
                 let existingAlbums = PHAssetCollection.fetchAssetCollections(
                     with: .album,
                     subtype: .albumRegular,
@@ -476,26 +649,141 @@ public class CrustModule: Module {
                         "CrustModule: Mentra album exists but is not writable; asset saved to library only"
                     )
                 }
-            } completionHandler: { _, error in
-                resultError = error
-                semaphore.signal()
+            } completionHandler: { succeeded, error in
+                let snapshot = state.snapshot()
+                gate.resume(returning: PhotoLibrarySaveResult(
+                    succeeded: succeeded,
+                    assetIdentifier: snapshot.assetIdentifier,
+                    creationFailed: snapshot.creationFailed,
+                    errorMessage: error?.localizedDescription,
+                    timedOut: false
+                ))
             }
 
-            semaphore.wait()
-
-            if creationFailed {
-                return ["success": false, "error": "Failed to create asset request - file may be corrupted or unsupported"]
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 120) {
+                let snapshot = state.snapshot()
+                gate.resume(returning: PhotoLibrarySaveResult(
+                    succeeded: false,
+                    assetIdentifier: snapshot.assetIdentifier,
+                    creationFailed: snapshot.creationFailed,
+                    errorMessage: nil,
+                    timedOut: true
+                ))
             }
+        }
+    }
 
-            if let error = resultError {
-                NSLog("CrustModule: Error saving to gallery: \(error.localizedDescription)")
-                return ["success": false, "error": error.localizedDescription]
+    private func findExistingGalleryAssetIdentifier(
+        fileNames: [String],
+        stableFileName: String?,
+        expectedFileSize: Int64?,
+        captureDate: Date?,
+        isVideo: Bool
+    ) async -> String? {
+        guard !fileNames.isEmpty else { return nil }
+        let options = PHFetchOptions()
+        let mediaType = isVideo ? PHAssetMediaType.video : PHAssetMediaType.image
+        if let captureDate {
+            options.predicate = NSPredicate(
+                format: "mediaType == %d AND creationDate >= %@ AND creationDate <= %@",
+                mediaType.rawValue,
+                captureDate.addingTimeInterval(-1) as NSDate,
+                captureDate.addingTimeInterval(1) as NSDate
+            )
+        } else {
+            options.predicate = NSPredicate(format: "mediaType == %d", mediaType.rawValue)
+            options.fetchLimit = 200
+        }
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+
+        let assets = PHAsset.fetchAssets(with: options)
+        var stableCandidates: [PHAsset] = []
+        var legacyCandidates: [PHAsset] = []
+        assets.enumerateObjects { asset, _, _ in
+            let resources = PHAssetResource.assetResources(for: asset)
+            let stableMatch = stableFileName.map { stableName in
+                resources.contains { $0.originalFilename == stableName }
+            } ?? false
+            if stableMatch {
+                stableCandidates.append(asset)
+                return
             }
-
-            NSLog("CrustModule: Successfully saved to gallery with proper creation date")
-            return ["success": true, "identifier": assetIdentifier ?? ""]
+            let legacyNameMatch = resources.contains {
+                guard fileNames.contains($0.originalFilename), $0.originalFilename != stableFileName else {
+                    return false
+                }
+                return true
+            }
+            if legacyNameMatch { legacyCandidates.append(asset) }
+        }
+        guard let expectedFileSize else { return nil }
+        // PhotoKit's original-resource lookups are asynchronous. Resolve candidates after
+        // enumeration so the fetch callback never blocks the Photos framework. Stable names
+        // may repeat across a restored/older library; require the generation's exact byte size
+        // and reuse the newest matching completed asset.
+        for asset in stableCandidates {
+            if await self.assetOriginalFile(asset, matchesByteCount: expectedFileSize) {
+                return asset.localIdentifier
+            }
         }
 
+        var legacyIdentifiers: [String] = []
+        for asset in legacyCandidates {
+            if await self.assetOriginalFile(asset, matchesByteCount: expectedFileSize) {
+                legacyIdentifiers.append(asset.localIdentifier)
+            }
+        }
+        // Legacy base names remain safe only when name + capture time + media type + exact
+        // original byte size identify one asset.
+        return legacyIdentifiers.count == 1 ? legacyIdentifiers[0] : nil
+    }
+
+    /// PhotoKit does not expose resource byte size on the deployment targets we support.
+    /// Inspect a video's local original URL or an image's original bytes asynchronously.
+    /// Network access stays disabled: if the original is only in iCloud, reconciliation fails
+    /// closed and the caller creates a fresh local-library asset instead of risking data loss.
+    private func assetOriginalFile(
+        _ asset: PHAsset,
+        matchesByteCount expectedByteCount: Int64
+    ) async -> Bool {
+        let manager = PHImageManager.default()
+        if asset.mediaType == .video {
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = false
+            options.version = .original
+            return await withCheckedContinuation { continuation in
+                let gate = CheckedContinuationGate(continuation)
+                let requestID = manager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+                    guard let originalURL = (avAsset as? AVURLAsset)?.url,
+                          let attributes = try? FileManager.default.attributesOfItem(atPath: originalURL.path),
+                          let byteCount = attributes[.size] as? NSNumber else {
+                        gate.resume(returning: false)
+                        return
+                    }
+                    gate.resume(returning: byteCount.int64Value == expectedByteCount)
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
+                    manager.cancelImageRequest(requestID)
+                    gate.resume(returning: false)
+                }
+            }
+        }
+
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = false
+        options.version = .original
+        options.deliveryMode = .highQualityFormat
+        return await withCheckedContinuation { continuation in
+            let gate = CheckedContinuationGate(continuation)
+            let requestID = manager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
+                if info?[PHImageResultIsDegradedKey] as? Bool == true { return }
+                gate.resume(returning: data.map { Int64($0.count) == expectedByteCount } ?? false)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
+                manager.cancelImageRequest(requestID)
+                gate.resume(returning: false)
+            }
+        }
     }
 }
 

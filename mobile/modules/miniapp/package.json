@@ -1,9 +1,11 @@
 {
   "name": "@mentra/miniapp",
-  "version": "0.3.0",
+  "version": "3.5.0",
+  "apiLevel": 6,
+  "oldestApiLevel": 1,
   "description": "SDK for building MentraOS local miniapps (browser/WebView)",
   "author": "Mentra Labs",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -29,7 +31,19 @@
       "types": "./dist/protocol.d.ts",
       "default": "./dist/protocol.js"
     },
+    "./hardware": {
+      "types": "./dist/hardware.d.ts",
+      "default": "./dist/hardware.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "dev"
   },
   "sideEffects": false,
   "scripts": {
@@ -49,22 +63,37 @@
     }
   },
   "dependencies": {
-    "@mentra/types": "1.0.0-beta.2",
+    "@mentra/cloud-protocol": "3.5.0",
     "eventemitter3": "^5.0.1"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "^17.6.3",
     "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.0",
+    "happy-dom": "^17.6.3",
     "react": "^19.1.0",
+    "react-dom": "^19.2.0",
     "typescript": "^5.0.0"
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "!src/**/*.test.ts",
+    "!src/**/*.test.tsx"
   ],
   "keywords": [
     "mentra",
     "mentraos",
     "miniapp",
     "smart-glasses"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mentra-Community/MentraOS.git",
+    "directory": "mobile/modules/miniapp"
+  },
+  "homepage": "https://github.com/Mentra-Community/MentraOS/tree/dev/mobile/modules/miniapp#readme",
+  "bugs": {
+    "url": "https://github.com/Mentra-Community/MentraOS/issues"
+  }
 }

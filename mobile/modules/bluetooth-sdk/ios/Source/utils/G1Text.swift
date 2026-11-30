@@ -24,6 +24,11 @@ class G1Text {
 
     init() {}
 
+    /// Preserve supported G1 Latin glyphs before BLE encoding.
+    static func sanitizeForDisplay(_ text: String) -> String {
+        G1TextSanitizer.sanitizeForDisplay(text)
+    }
+
     // MARK: - Text Wall Methods
 
     //    func displayTextWall(_ text: String) {
@@ -72,7 +77,9 @@ class G1Text {
     func chunkTextForTransmission(_ text: String) -> [[UInt8]] {
         // Handle empty or whitespace-only text by sending at least a space
         // This ensures the display gets updated/cleared properly
-        let textToSend = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " " : text
+        let textToSend = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? " "
+            : G1Text.sanitizeForDisplay(text)
         guard let textData = textToSend.data(using: .utf8) else { return [] }
         let textBytes = [UInt8](textData)
         let totalChunks = Int(ceil(Double(textBytes.count) / Double(G1Text.MAX_CHUNK_SIZE)))
@@ -2048,7 +2055,7 @@ class G1FontLoader {
             fontMap[character] = FontGlyph(width: width, height: height)
         }
 
-        print("Hardcoded font data loaded successfully! \(fontMap.count) glyphs mapped.")
+        Bridge.log("Hardcoded font data loaded successfully! \(fontMap.count) glyphs mapped.")
     }
 
     func getGlyph(_ character: Character) -> FontGlyph {

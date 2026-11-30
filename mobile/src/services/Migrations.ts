@@ -1,7 +1,6 @@
 import {AsyncResult, result as Res} from "typesafe-ts"
-
 import {storage} from "@/utils/storage"
-import {SETTINGS, useSettingsStore} from "@/stores/settings"
+import {SETTINGS, engine} from "@mentra/engine"
 
 interface Migration {
   version: number // the version this migration brings you TO
@@ -15,7 +14,7 @@ const migrations: Migration[] = [
     version: 1,
     run: async () => {
       // migrates from 0 → 1 turns on the new app switcher ui!
-      // useSettingsStore.getState().setSetting("app_switcher_ui", true)
+      // engine.settings.set("app_switcher_ui", true)
     },
   },
   {
@@ -27,22 +26,52 @@ const migrations: Migration[] = [
         return
       }
       if (Number(dashboardDepthRes.value) > 3) {
-        const res = await useSettingsStore.getState().setSetting(SETTINGS.dashboard_depth.key, 3, false)
+        const res = await engine.settings.set(SETTINGS.dashboard_depth.key, 3, false)
         if (res.is_error()) {
           throw res.error
         }
       }
     },
   },
-  // {
-  //   version: 3,
-  //   run: async () => {
-  //     // migrates from 2 → 3
-  //   },
-  // },
+  {
+    version: 3,
+    run: async () => {
+      // migrates from 2 → 3: the hardcoded Offline Captions built-in
+      // (com.mentra.offline_captions) was removed — the SDK Captions miniapp
+      // auto-switches between online and offline transcription now. Clear its
+      // persisted state: the offline_captions_running setting (BLE-synced into
+      // the native mic gate on older builds) and the app-tray running flag
+      // that would otherwise resurrect a now-nonexistent app on boot.
+      storage.remove("offline_captions_running")
+      storage.remove("com.mentra.offline_captions_running")
+      storage.remove("com.mentra.offline_captions_screenshot")
+    },
+  },
+  {
+    version: 4,
+    run: async () => {
+      // MentraOS onboarding was disabled while its content was out of date.
+      // Reset completion once so every user sees the replacement flow after
+      // their next pairing, including users who completed the old version.
+      const res = await engine.settings.set(SETTINGS.onboarding_os_completed.key, false, false)
+      if (res.is_error()) {
+        throw res.error
+      }
+    },
+  },
+  {
+    version: 5,
+    run: async () => {
+      // Reserved: earlier PR builds unconditionally unhid iOS Call here.
+      // Current visibility is reconciled at every boot and explicit opt-in,
+      // including on devices that already ran this migration.
+    },
+  },
 ]
 
-const migration_version_key = "migration_version"
+/** The storage key of the last migration this phone ran. Logout keeps it: see LogoutUtils. */
+export const MIGRATION_VERSION_KEY = "migration_version"
+const migration_version_key = MIGRATION_VERSION_KEY
 const current_version = migrations.length
 
 const runMigrations = (fromVersion: number): AsyncResult<void, Error> => {
