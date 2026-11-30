@@ -206,7 +206,7 @@
             "description": "For a list: append keeps every layer's items."
           },
           "default": {
-            "description": "The shipped value, used when no deployment or workspace sets one."
+            "description": "The shipped value, used when no deployment or workspace sets one. \"${NAME}\" is filled from the build's environment variable NAME by pack and the dev server."
           },
           "options": {
             "type": "array",

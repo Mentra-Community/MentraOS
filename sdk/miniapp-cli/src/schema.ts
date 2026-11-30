@@ -160,7 +160,10 @@ export function generateSchema(): Record<string, unknown> {
               items: { type: 'string', enum: ['deployment', 'workspace', 'person'] },
             },
             merge: { type: 'string', enum: ['replace', 'append'], description: 'For a list: append keeps every layer\'s items.' },
-            default: { description: 'The shipped value, used when no deployment or workspace sets one.' },
+            default: {
+              description:
+                'The shipped value, used when no deployment or workspace sets one. "${NAME}" is filled from the build\'s environment variable NAME by pack and the dev server.',
+            },
             options: { type: 'array', items: { type: 'string' } },
             accept: { type: 'array', items: { type: 'string' } },
             maxBytes: { type: 'integer' },

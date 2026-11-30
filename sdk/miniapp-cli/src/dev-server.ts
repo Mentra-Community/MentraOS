@@ -19,7 +19,7 @@
 import {createHash} from "node:crypto"
 import {readdirSync, readFileSync, statSync, watch} from "fs"
 import {join, relative, sep} from "path"
-import {withApiLevel} from "./manifest.js"
+import {withApiLevel, withEnvironmentDefaults} from "./manifest.js"
 import type {ServerWebSocket} from "bun"
 import {buildReproducibleZip, type ZipFile} from "./reproducible-zip.js"
 
@@ -519,17 +519,27 @@ export async function buildProjectSnapshot(rootDir: string): Promise<ProjectSnap
     try {
       let buf: Buffer = readFileSync(abs)
       if (entry === "miniapp.json") {
-        // The SDK's API level, as `pack` writes it: a development build is refused where its release would be.
+        // The SDK's API level and the environment's defaults, as `pack` writes them: a development build is refused
+        // where its release would be, and reads the same settings.
         // One that doesn't parse ships as it is, for the dev server to refuse.
         manifest = buf.toString("utf-8")
+        let parsed: Record<string, unknown> | null = null
         try {
-          const parsed = JSON.parse(manifest) as Record<string, unknown>
-          const stamped = withApiLevel(parsed, rootDir)
+          parsed = JSON.parse(manifest) as Record<string, unknown>
+        } catch {}
+        if (parsed) {
+          let stamped = withApiLevel(parsed, rootDir)
+          try {
+            stamped = withEnvironmentDefaults(stamped)
+          } catch (error) {
+            // Shipped as written, the default doesn't match its setting and the Mentra App says so.
+            console.error(`[__mentra_dev] ${(error as Error).message}`)
+          }
           if (stamped !== parsed) {
             manifest = `${JSON.stringify(stamped, null, 2)}\n`
             buf = Buffer.from(manifest, "utf-8")
           }
-        } catch {}
+        }
       }
       files.push({entry, bytes: buf})
     } catch (err) {

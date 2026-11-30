@@ -416,3 +416,28 @@ export function withApiLevel(manifest: Record<string, unknown>, cwd: string): Re
   }
   return Number.isInteger(apiLevel) ? { ...manifest, minApiLevel: apiLevel } : manifest;
 }
+
+/** A configuration default the build fills from its environment: `"${NAME}"`, the whole string. */
+const ENV_DEFAULT_RE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
+
+/**
+ * The manifest a build ships with each configuration `default` written as `"${NAME}"` filled from the build's
+ * environment: a value only the build knows, like the backend a deployment's build talks to, shipped as the setting's
+ * default so the miniapp and Mentra's servers read it as any value. Throws, naming the variable, when it isn't set.
+ */
+export function withEnvironmentDefaults(
+  manifest: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+  if (!Array.isArray(manifest.configuration)) return manifest;
+  let filled = false;
+  const configuration = manifest.configuration.map((entry) => {
+    const name = typeof entry?.default === 'string' ? ENV_DEFAULT_RE.exec(entry.default)?.[1] : undefined;
+    if (!name) return entry;
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`configuration ${entry.key}'s default names ${name}, which isn't set`);
+    filled = true;
+    return { ...entry, default: value };
+  });
+  return filled ? { ...manifest, configuration } : manifest;
+}

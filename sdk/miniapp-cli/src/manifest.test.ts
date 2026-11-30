@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {validateManifest} from './manifest';
+import {validateManifest, withEnvironmentDefaults} from './manifest';
 
 const minimalValid = {
   packageName: 'com.example.app',
@@ -356,5 +356,32 @@ describe('validateManifest', () => {
       expect(errors.some((e) => e.includes('declared twice'))).toBe(true);
       expect(errors.some((e) => e.includes('setBy'))).toBe(true);
     });
+  });
+});
+
+describe('withEnvironmentDefaults', () => {
+  const manifest = {
+    packageName: 'com.example.app',
+    configuration: [
+      {key: 'backendUrl', type: 'url', default: '${EXAMPLE_BACKEND_URL}'},
+      {key: 'mode', type: 'string', default: 'auto'},
+    ],
+  };
+
+  test('fills a default written as ${NAME} from the environment, and leaves the rest', () => {
+    const shipped = withEnvironmentDefaults(manifest, {EXAMPLE_BACKEND_URL: ' https://api.example.com '});
+    expect(shipped.configuration).toEqual([
+      {key: 'backendUrl', type: 'url', default: 'https://api.example.com'},
+      {key: 'mode', type: 'string', default: 'auto'},
+    ]);
+  });
+
+  test('names the variable a build left unset', () => {
+    expect(() => withEnvironmentDefaults(manifest, {})).toThrow("names EXAMPLE_BACKEND_URL, which isn't set");
+  });
+
+  test('a manifest without one is the same object', () => {
+    const plain = {packageName: 'com.example.app', configuration: [{key: 'mode', type: 'string', default: 'auto'}]};
+    expect(withEnvironmentDefaults(plain, {})).toBe(plain);
   });
 });
