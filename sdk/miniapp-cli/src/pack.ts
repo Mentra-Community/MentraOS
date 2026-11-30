@@ -17,7 +17,7 @@ import JSZip from 'jszip';
 import { buildProduction } from './build.js';
 import { signBundleArchive, verifySignedBundleArchive } from './bundle-signing.js';
 import { warnIfPlaceholderIcon } from './icon.js';
-import { validateManifest, withApiLevel, withEnvironmentDefaults } from './manifest.js';
+import { validateManifest, withHostVersion, withEnvironmentDefaults } from './manifest.js';
 import { missingSigningKeyError, resolvePackageSigningKey, type PackageSigningKey } from './package-signing-key.js';
 import { buildReproducibleZip, type ZipFile } from './reproducible-zip.js';
 import { isSemver, listedVersions, mergeVersions, type VersionEntry } from './versions.js';
@@ -286,8 +286,8 @@ export async function buildBundle(opts: PackOptions = {}): Promise<PackedBundle>
     checkRelative('ui', entry.ui, false);
   }
 
-  // miniapp.json into dist/, with the SDK's API level and the defaults the build's environment fills
-  manifest = withApiLevel(manifest, cwd);
+  // miniapp.json into dist/, with the Mentra App release its SDK belongs to and the defaults the build's environment fills
+  manifest = withHostVersion(manifest, cwd);
   try {
     manifest = withEnvironmentDefaults(manifest);
   } catch (error) {

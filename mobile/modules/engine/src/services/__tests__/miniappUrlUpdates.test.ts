@@ -830,12 +830,6 @@ describe("updates from a miniapp's own URL", () => {
     expect(installs).toHaveLength(0)
   })
 
-  test("skips, before downloading it, a release built at a Miniapp SDK API level this app doesn't run", async () => {
-    responses = [served(manifest("1.1.0", {minApiLevel: 1_000}))]
-    await updater().checkAll()
-    expect(installs).toHaveLength(0)
-  })
-
   test("leaves development builds, manual installs and workspace pins alone", async () => {
     active = {
       [pkg]: "1.0.0",

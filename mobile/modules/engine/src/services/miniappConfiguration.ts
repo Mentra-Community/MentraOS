@@ -142,9 +142,23 @@ export function createMiniappConfiguration(deps: MiniappConfigurationDeps) {
       }
     },
 
-    /** What the miniapp reads, from its installed `miniapp.json` and the layers held now. */
+    /**
+     * What the miniapp reads, from its installed `miniapp.json` and the layers held now. A declaration these rules
+     * can't read was written for a newer Mentra App: every key it names is unsupported, never read as no declaration.
+     */
     merged(packageName: string, manifest: unknown, deployment: Record<string, unknown>): MergedConfiguration {
-      return mergeConfiguration(readConfigurationDeclaration(manifest), {
+      const declaration = readConfigurationDeclaration(manifest)
+      const raw = (manifest as {configuration?: unknown} | null)?.configuration
+      if (raw !== undefined && !declaration) {
+        const keys = Array.isArray(raw) ? raw.map((entry) => (entry as {key?: unknown} | null)?.key) : []
+        return {
+          values: {},
+          sources: {},
+          rejected: {},
+          unsupported: keys.filter((key): key is string => typeof key === "string"),
+        }
+      }
+      return mergeConfiguration(declaration, {
         deployment,
         workspace: workspaceLayer(packageName),
       })

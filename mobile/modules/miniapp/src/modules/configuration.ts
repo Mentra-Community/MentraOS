@@ -1,5 +1,6 @@
 import type {ConfigurationFile} from "@mentra/cloud-protocol/miniapp-configuration-types"
 
+import {needsNewerMentraApp} from "../needsNewerApp"
 import type {MiniappSession} from "../session"
 import type {UnsubscribeFn} from "./events"
 
@@ -34,9 +35,13 @@ export class MiniappConfigurationError extends Error {
 export class ConfigurationModule {
   constructor(private readonly session: MiniappSession) {}
 
-  /** One value, or undefined when no layer sets it. A string unless the declaration says otherwise. */
+  /**
+   * One value, or undefined when no layer sets it. A string unless the declaration says otherwise. Throws
+   * `NeedsNewerMentraAppError` when a value is set that this Mentra App doesn't understand.
+   */
   async get<T = string>(key: string): Promise<T | undefined> {
     await this.session.waitForReady()
+    if (this.session._getConfigurationUnsupported().has(key)) throw needsNewerMentraApp(`setting "${key}"`)
     const configuration = this.session._getConfiguration()
     return Object.prototype.hasOwnProperty.call(configuration, key) ? (configuration[key] as T) : undefined
   }
@@ -48,7 +53,7 @@ export class ConfigurationModule {
     return value
   }
 
-  /** A defensive snapshot of every value. */
+  /** A defensive snapshot of every value. A key whose value this Mentra App doesn't understand is left out; `get` it to throw. */
   async getAll(): Promise<Readonly<Record<string, unknown>>> {
     await this.session.waitForReady()
     return Object.assign(Object.create(null) as Record<string, unknown>, this.session._getConfiguration())

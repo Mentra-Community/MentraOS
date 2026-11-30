@@ -189,6 +189,7 @@ export type {
 } from "../session"
 export type {AuthFetchOptions, AuthModule} from "../modules/auth"
 export {MiniappConfigurationError} from "../modules/configuration"
+export {NeedsNewerMentraAppError} from "../needsNewerApp"
 export type {
   ConfigurationFile,
   ConfigurationModule,

@@ -3,7 +3,7 @@
 import {afterEach, describe, expect, test} from "bun:test"
 import {spawnSync} from "node:child_process"
 import {createHash} from "node:crypto"
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import JSZip from "jszip"
@@ -37,6 +37,8 @@ function project(): string {
   roots.push(root)
   writeFileSync(join(root, "miniapp.json"), JSON.stringify(MANIFEST))
   writeFileSync(join(root, "icon.png"), "png bytes")
+  mkdirSync(join(root, "node_modules", "@mentra", "miniapp"), {recursive: true})
+  writeFileSync(join(root, "node_modules", "@mentra", "miniapp", "package.json"), JSON.stringify({version: "3.5.2"}))
   writeFileSync(join(root, "package.json"), JSON.stringify({name: "fixture", scripts: {build: "bun build.ts"}}))
   // Its lockfile makes Bun the package manager the production build runs.
   writeFileSync(join(root, "bun.lock"), "")
@@ -102,7 +104,7 @@ describe("mentra-miniapp dev --production", () => {
     const bytes = new Uint8Array(await (await fetch(new URL(served.bundle.url, base))).arrayBuffer())
     expect(sha256(bytes)).toBe(served.bundle.sha256)
     const zip = await JSZip.loadAsync(bytes)
-    expect(JSON.parse(await zip.file("miniapp.json")!.async("string"))).toEqual(MANIFEST)
+    expect(JSON.parse(await zip.file("miniapp.json")!.async("string"))).toEqual({...MANIFEST, minHostVersion: "3.5.0"})
     expect(await zip.file("background/index.js")!.async("string")).toBe('export const mode = "production"')
     expect(await zip.file("icon.png")!.async("string")).toBe("png bytes")
     expect(zip.file("META-INF/MENTRA.SIG")).toBeNull()

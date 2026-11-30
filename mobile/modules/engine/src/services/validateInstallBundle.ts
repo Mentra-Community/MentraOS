@@ -23,7 +23,6 @@ export async function validateInstallBundleArchive(
   packageName: string
   version: string
   minHostVersion?: string
-  minApiLevel?: number
   hardwareRequirements: HardwareRequirement[]
   publisherKeyFingerprint?: string
 }> {
@@ -90,8 +89,6 @@ export async function validateInstallBundleArchive(
   const packageName = typeof manifest.packageName === "string" ? manifest.packageName : ""
   const version = typeof manifest.version === "string" ? manifest.version : ""
   const minHostVersion = typeof manifest.minHostVersion === "string" ? manifest.minHostVersion : undefined
-  // Kept as found: the version gate refuses one that isn't a level.
-  const minApiLevel = manifest.minApiLevel as number | undefined
   validateManifestPermissions(manifest.permissions)
   const hardwareRequirements = validateManifestHardwareRequirements(manifest.hardwareRequirements)
   if (!PACKAGE_NAME_PATTERN.test(packageName)) throw new Error("bundle manifest has an invalid packageName")
@@ -122,7 +119,6 @@ export async function validateInstallBundleArchive(
     packageName,
     version,
     minHostVersion,
-    minApiLevel,
     hardwareRequirements,
     ...(publisherKeyFingerprint ? {publisherKeyFingerprint} : {}),
   }

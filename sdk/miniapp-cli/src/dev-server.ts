@@ -19,7 +19,7 @@
 import {createHash} from "node:crypto"
 import {readdirSync, readFileSync, statSync, watch} from "fs"
 import {join, relative, sep} from "path"
-import {withApiLevel, withEnvironmentDefaults} from "./manifest.js"
+import {withHostVersion, withEnvironmentDefaults} from "./manifest.js"
 import type {ServerWebSocket} from "bun"
 import {buildReproducibleZip, type ZipFile} from "./reproducible-zip.js"
 
@@ -519,7 +519,7 @@ export async function buildProjectSnapshot(rootDir: string): Promise<ProjectSnap
     try {
       let buf: Buffer = readFileSync(abs)
       if (entry === "miniapp.json") {
-        // The SDK's API level and the environment's defaults, as `pack` writes them: a development build is refused
+        // The Mentra App release and the environment's defaults, as `pack` writes them: a development build is refused
         // where its release would be, and reads the same settings.
         // One that doesn't parse ships as it is, for the dev server to refuse.
         manifest = buf.toString("utf-8")
@@ -528,7 +528,7 @@ export async function buildProjectSnapshot(rootDir: string): Promise<ProjectSnap
           parsed = JSON.parse(manifest) as Record<string, unknown>
         } catch {}
         if (parsed) {
-          let stamped = withApiLevel(parsed, rootDir)
+          let stamped = withHostVersion(parsed, rootDir)
           try {
             stamped = withEnvironmentDefaults(stamped)
           } catch (error) {

@@ -1,5 +1,8 @@
 import {describe, expect, test} from 'bun:test';
-import {validateManifest, withEnvironmentDefaults} from './manifest';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {validateManifest, withEnvironmentDefaults, withHostVersion} from './manifest';
 
 const minimalValid = {
   packageName: 'com.example.app',
@@ -356,6 +359,37 @@ describe('validateManifest', () => {
       expect(errors.some((e) => e.includes('declared twice'))).toBe(true);
       expect(errors.some((e) => e.includes('setBy'))).toBe(true);
     });
+  });
+});
+
+describe('withHostVersion', () => {
+  const projectWithSdk = (version: string) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'mentra-host-version-'));
+    mkdirSync(join(cwd, 'node_modules', '@mentra', 'miniapp'), {recursive: true});
+    writeFileSync(join(cwd, 'node_modules', '@mentra', 'miniapp', 'package.json'), JSON.stringify({version}));
+    return cwd;
+  };
+
+  test("writes the SDK's release line, raising a lower minHostVersion", () => {
+    const cwd = projectWithSdk('3.5.4-dev.2');
+    try {
+      expect(withHostVersion({...minimalValid}, cwd).minHostVersion).toBe('3.5.0');
+      expect(withHostVersion({...minimalValid, minHostVersion: '1.42.0'}, cwd).minHostVersion).toBe('3.5.0');
+      expect(withHostVersion({...minimalValid, minHostVersion: '3.5'}, cwd).minHostVersion).toBe('3.5.0');
+    } finally {
+      rmSync(cwd, {recursive: true, force: true});
+    }
+  });
+
+  test('keeps a higher minHostVersion set by hand', () => {
+    const cwd = projectWithSdk('3.5.0');
+    try {
+      expect(withHostVersion({...minimalValid, minHostVersion: '3.5.2'}, cwd).minHostVersion).toBe('3.5.2');
+      expect(withHostVersion({...minimalValid, minHostVersion: '3.6.0'}, cwd).minHostVersion).toBe('3.6.0');
+      expect(withHostVersion({...minimalValid, minHostVersion: '4.0.0'}, cwd).minHostVersion).toBe('4.0.0');
+    } finally {
+      rmSync(cwd, {recursive: true, force: true});
+    }
   });
 });
 

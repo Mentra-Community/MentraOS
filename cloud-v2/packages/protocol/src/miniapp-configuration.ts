@@ -305,6 +305,11 @@ export interface MergedConfiguration {
   sources: Record<string, ConfigurationLayer>
   /** By layer, the keys that layer set and the declaration refused. */
   rejected: Partial<Record<ConfigurationLayer, string[]>>
+  /**
+   * Declared keys a layer allowed to set them gave a value these rules don't accept. The server checked it with its
+   * own rules before it was saved, so these rules are older: the Mentra App reading it needs updating.
+   */
+  unsupported: string[]
 }
 
 /**
@@ -318,13 +323,14 @@ export function mergeConfiguration(
   const values: Record<string, unknown> = {}
   const sources: Record<string, ConfigurationLayer> = {}
   const rejected: MergedConfiguration["rejected"] = {}
+  const unsupported = new Set<string>()
   if (!declaration) {
     for (const [key, value] of Object.entries(layers.deployment ?? {})) {
       if (typeof value !== "string") continue
       values[key] = value
       sources[key] = "deployment"
     }
-    return {values, sources, rejected}
+    return {values, sources, rejected, unsupported: []}
   }
   const checked: Partial<Record<ConfigurationLayer, Record<string, unknown>>> = {}
   for (const layer of ["deployment", "workspace"] as const) {
@@ -341,6 +347,15 @@ export function mergeConfiguration(
       ["deployment", checked.deployment?.[entry.key]],
       ["workspace", checked.workspace?.[entry.key]],
     ]
+    // A permitted layer's value these rules refused, unless a higher layer's own value replaces it: what the
+    // miniapp would read is a value it can't be given.
+    const appends = entry.type === "list" && entry.merge === "append"
+    for (const layer of ["workspace", "deployment"] as const) {
+      const given = layers[layer]?.[entry.key]
+      if (given === undefined || !setByOf(entry).includes(layer)) continue
+      if (checked[layer]?.[entry.key] === undefined) unsupported.add(entry.key)
+      if (!appends) break
+    }
     const present = byLayer.filter(([, value]) => value !== undefined)
     if (present.length === 0) continue
     if (entry.type === "list" && entry.merge === "append") {
@@ -354,7 +369,7 @@ export function mergeConfiguration(
     values[entry.key] = value
     sources[entry.key] = layer
   }
-  return {values, sources, rejected}
+  return {values, sources, rejected, unsupported: [...unsupported]}
 }
 
 /** The file a checked value of this field names: a `file` value, or a `form` template's source document. */

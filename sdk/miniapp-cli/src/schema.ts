@@ -65,12 +65,7 @@ export function generateSchema(): Record<string, unknown> {
       },
       minHostVersion: {
         type: 'string',
-        description: 'Semver of the lowest MentraOS Manager host version that can run this bundle. The host re-validates this on every install and after host upgrades; bundles that no longer meet the bar are disabled (not deleted) with a clear UI.',
-      },
-      minApiLevel: {
-        type: 'integer',
-        minimum: 1,
-        description: 'API level of the @mentra/miniapp SDK this bundle was built with. Written by `pack` and `dev`; the Mentra App refuses a bundle above its own level and asks to be updated.',
+        description: 'The lowest Mentra App release that runs this bundle. `pack` and `dev` write the release line of the @mentra/miniapp it builds with (3.5.0 for SDK 3.5.x) unless this names a higher one. The Mentra App refuses a bundle that needs a newer release, before downloading it.',
       },
       entry: {
         type: 'object',

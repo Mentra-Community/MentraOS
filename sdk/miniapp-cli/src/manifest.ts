@@ -120,10 +120,11 @@ export interface MiniappManifestV1 {
   port?: number;
   permissions?: ManifestPermission[];
   hardwareRequirements: ManifestHardwareRequirement[];
-  /** Lowest MentraOS Manager host version that can run this bundle. */
+  /**
+   * The lowest Mentra App release that runs this bundle. `pack` and `dev` write the release line of the
+   * @mentra/miniapp it builds with (`3.5.0` for SDK 3.5.x), unless this names a higher one.
+   */
   minHostVersion?: string;
-  /** The @mentra/miniapp API level the bundle was built with. Written by `pack` and `dev`. */
-  minApiLevel?: number;
   /** Two-layer bundle entry points. */
   entry?: ManifestEntry;
   /** Miniapp shape — defaults to "standard" (background + on-demand UI). */
@@ -323,10 +324,6 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
     errors.push('minHostVersion must be a non-empty string when set');
   }
 
-  if (m.minApiLevel !== undefined && (!Number.isInteger(m.minApiLevel) || (m.minApiLevel as number) < 1)) {
-    errors.push('minApiLevel must be a positive integer when set');
-  }
-
   // Optional entry object. When set, entry.background is required.
   if (m.entry !== undefined) {
     if (typeof m.entry !== 'object' || m.entry === null || Array.isArray(m.entry)) {
@@ -401,20 +398,35 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
   return { valid: errors.length === 0, errors };
 }
 
+/** `major.minor.patch` of a version such as "3.5", "3.5.0" or "3.5.0-dev.12", or null when it has none. */
+function versionParts(version: unknown): [number, number, number] | null {
+  const match = typeof version === 'string' ? /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(version.trim()) : null;
+  return match ? [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)] : null;
+}
+
 /**
- * The manifest a build ships: `minApiLevel` set to the API level of the @mentra/miniapp the project at `cwd` builds
- * with, so a Mentra App that doesn't implement that level refuses it instead of failing its requests. Unchanged when
- * the project has no @mentra/miniapp with a level.
+ * The manifest a build ships: `minHostVersion` at least the Mentra App release the project's @mentra/miniapp belongs
+ * to. The SDK's version follows the app's release line, so SDK 3.5.x writes `3.5.0`: every build of a release line
+ * says the same, and a rebuild never asks for a newer app. A higher `minHostVersion` set by hand is kept. Unchanged
+ * when the project has no @mentra/miniapp.
  */
-export function withApiLevel(manifest: Record<string, unknown>, cwd: string): Record<string, unknown> {
-  let apiLevel: unknown;
+export function withHostVersion(manifest: Record<string, unknown>, cwd: string): Record<string, unknown> {
+  let sdkVersion: unknown;
   try {
-    apiLevel = (createRequire(join(cwd, 'package.json'))('@mentra/miniapp/package.json') as { apiLevel?: unknown })
-      .apiLevel;
+    sdkVersion = (createRequire(join(cwd, 'package.json'))('@mentra/miniapp/package.json') as { version?: unknown })
+      .version;
   } catch {
     return manifest;
   }
-  return Number.isInteger(apiLevel) ? { ...manifest, minApiLevel: apiLevel } : manifest;
+  const sdk = versionParts(sdkVersion);
+  if (!sdk) return manifest;
+  const release = `${sdk[0]}.${sdk[1]}.0`;
+  const declared = versionParts(manifest.minHostVersion);
+  const higher =
+    declared !== null &&
+    (declared[0] !== sdk[0] ? declared[0] > sdk[0] : declared[1] !== sdk[1] ? declared[1] > sdk[1] : declared[2] > 0);
+  if (higher || manifest.minHostVersion === release) return manifest;
+  return { ...manifest, minHostVersion: release };
 }
 
 /** A configuration default the build fills from its environment: `"${NAME}"`, the whole string. */

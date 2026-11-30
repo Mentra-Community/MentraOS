@@ -176,7 +176,6 @@ describe("the served miniapp.json", () => {
     ["an empty icon", {icon: ""}],
     ["an age rating that isn't one of Apple's", {ageRating: "12+"}],
     ["an age rating that isn't text", {ageRating: 18}],
-    ["an API level that isn't a positive integer", {minApiLevel: 1.5}],
     ["hardware requirements that aren't a list", {hardwareRequirements: {type: "DISPLAY"}}],
     ["a hardware requirement without a level", {hardwareRequirements: [{type: "DISPLAY"}]}],
     ["no bundle", {bundle: undefined}],

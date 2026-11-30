@@ -8,7 +8,7 @@
  *    be reached, or Core refuses the call, the install goes on, as for an entry only the phone can reach.
  * 4. Ask the person, unless the install is headless. First the age gate: a miniapp rated above the host app's own
  *    rating needs the person's declared age to be old enough. A headless install meets the gate when it first opens.
- * 5. Check the phone can run it: `minHostVersion` and `minApiLevel`. `hardwareRequirements` describe the glasses, which
+ * 5. Check the phone can run it: `minHostVersion`. `hardwareRequirements` describe the glasses, which
  *    may not be paired yet, so they never refuse an install: the sheet says what the paired glasses lack.
  * 6. Download the ZIP (answering its server's challenge), check its SHA-256, and install it through the shared
  *    installer, which checks the ZIP's own package name and version and applies the signing rule. What the URL

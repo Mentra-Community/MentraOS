@@ -193,7 +193,6 @@ export interface InstalledMiniappManifest {
   name?: string
   version?: string
   minHostVersion?: string
-  minApiLevel?: number
   type?: string
   entry?: {background?: string; ui?: string}
   permissions?: Array<{type: string; required?: boolean; description?: string}>
@@ -1176,7 +1175,14 @@ class LocalMiniappRuntime {
     if (merged.rejected.deployment || merged.rejected.workspace) {
       console.warn(`[LocalMiniappRuntime] ${packageName}: configuration left out`, merged.rejected)
     }
-    return {configuration: merged.values, configurationSources: merged.sources}
+    if (merged.unsupported.length > 0) {
+      console.warn(`[LocalMiniappRuntime] ${packageName}: settings that need a newer Mentra App`, merged.unsupported)
+    }
+    return {
+      configuration: merged.values,
+      configurationSources: merged.sources,
+      configurationUnsupported: merged.unsupported,
+    }
   }
 
   /** Send a connected miniapp its configuration as it is now, naming the files fetched again with no value changed. */
@@ -1911,6 +1917,8 @@ class LocalMiniappRuntime {
         // the Mentra Apps before it answer NOT_PERMITTED.
         // telemetry: `session.telemetry.capture` reaches the workspace's Fleet Management (Phase 12).
         // videoPassthrough: the relay's native passthrough codecs exist on Android only.
+        // Every request type this runtime implements; the SDK refuses any other with "needs a newer Mentra App".
+        requestTypes: Object.values(MiniappRequestType),
         hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true, videoPassthrough: Platform.OS === "android"},
       },
       requestId,
@@ -7296,7 +7304,6 @@ class LocalMiniappRuntime {
     return checkMiniappInstallCompatibility(
       {
         minHostVersion: typeof payload.minHostVersion === "string" ? payload.minHostVersion.trim() : undefined,
-        minApiLevel: payload.minApiLevel as number | undefined,
         hardwareRequirements: payload.hardwareRequirements,
       },
       this.currentInstallCompatibilityPolicy(),

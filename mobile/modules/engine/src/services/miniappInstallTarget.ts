@@ -15,7 +15,7 @@ import {miniappPins, type MiniappPinReader} from "./miniappPins"
 export type MiniappInstallTarget =
   /**
    * The build to hold. `pinned`: a pin chose it, from `versions`. The served file's top-level fields
-   * (`minHostVersion`, `minApiLevel`, `hardwareRequirements`) describe the latest build, not this one, so a pinned
+   * (`minHostVersion`, `hardwareRequirements`) describe the latest build, not this one, so a pinned
    * build's compatibility is known only from its ZIP's own `miniapp.json`, which the installer checks.
    */
   | {ok: true; build: MiniappBuild; pinned: boolean}

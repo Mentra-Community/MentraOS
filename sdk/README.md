@@ -92,28 +92,41 @@ We keep these two steps explicit rather than chaining the watchers together:
 interleaved watcher output and racey rebuilds (the example bundling a
 half-written `dist/`) cost more in confusion than the manual `build` saves.
 
-## API level
+## Compatibility
 
-`apiLevel` in [`mobile/modules/miniapp/package.json`](../mobile/modules/miniapp/package.json)
-numbers the contract between the SDK and the Mentra App that runs it. **Raise it
-by one in the PR that changes that contract**: a new request type or stream (as
-`BLOB_COPY` and `BLOB_UPLOAD` did, level 2), a new argument or field (an older
-app ignores it and silently does something else), a changed or removed argument,
-a changed response shape or meaning. A change inside the SDK that the app never
-sees doesn't raise it.
+A miniapp and the Mentra App that runs it agree in two steps.
 
-`mentra-miniapp pack` and `dev` write the level into every built `miniapp.json`
-as `minApiLevel` (a manifest without one is level 1). The Mentra App runs the
-levels from `oldestApiLevel` to `apiLevel` of the SDK it ships, and refuses to
-install or update to a miniapp outside them: one built at a newer level needs
-the app updated, one at a level below `oldestApiLevel` needs rebuilding. Raise
-`oldestApiLevel` when the app stops supporting something miniapps of older
-levels rely on. Versions can't do this job: every dev build of a release family
-has the same version.
+**At install, the release.** The SDK's version follows the Mentra App release
+(`@mentra/miniapp` 3.5.x goes with app 3.5). `mentra-miniapp pack` and `dev`
+write that release's `x.y.0` into every built `miniapp.json` as
+`minHostVersion`, unless the miniapp sets a higher one by hand. Every build of a
+release line says the same, so rebuilding a miniapp against a newer SDK of the
+same line never asks for a newer app. The Mentra App refuses, before
+downloading it, a miniapp built for a newer release ("needs a newer Mentra
+App"), and one built for a release older than `OLDEST_MINIAPP_RELEASE`
+(`mobile/modules/engine/src/services/manifestVersionGate.ts`) ("needs an
+update"). Raise that constant only in a release that removes or renames a
+request older miniapps call.
 
-`src/apiLevel.test.ts` fails when `src/protocol.ts`, where the request, response
-and stream types are, changes without the level: raise the level, or, when the
-change doesn't touch the contract, record the file's new hash there.
+**At each call, the request.** In CONNECT_ACK the Mentra App lists every
+request type it implements (`requestTypes`). The SDK checks each request against
+that list before sending it, and refuses one the app doesn't list with
+`NeedsNewerMentraAppError` (code `NEEDS_NEWER_APP`), whose message names the
+request and asks the person to update the Mentra App. A miniapp needs no code of
+its own for this, and an older app never fails a call silently.
+
+So that "listed" means "supported with this exact shape", **a request whose
+arguments, fields or answer change gets a new name** (`miniapp_camera_capture`
+→ `miniapp_camera_capture_v2`); the app keeps the old name only while it still
+runs it. Adding a new request needs nothing more: an app without it doesn't
+list it.
+
+**Settings.** When the Mentra App meets a setting value it doesn't understand
+(a type or form field a newer release added), it reports the key as
+`configurationUnsupported` instead of dropping it, and
+`session.configuration.get(key)` throws `NeedsNewerMentraAppError`. A
+`miniapp.json` whose configuration declaration it can't read reports every key
+it names the same way.
 
 ## Useful scripts
 

@@ -9,6 +9,7 @@
  */
 
 export {MiniappSession, NotConnectedError} from "./session"
+export {NeedsNewerMentraAppError} from "./needsNewerApp"
 export type {
   AuthUpdatePayload,
   ConnectAckPayload,

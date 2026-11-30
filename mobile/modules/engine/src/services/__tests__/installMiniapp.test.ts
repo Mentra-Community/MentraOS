@@ -501,12 +501,6 @@ describe("what stops an install", () => {
     expect(installs).toEqual([])
   })
 
-  test("a release built at a Miniapp SDK API level this app doesn't run needs a newer Mentra App, and isn't downloaded", async () => {
-    served = manifest({minApiLevel: 1_000})
-    expect(await failure(install(url, {confirm: async () => true}))).toBe("needs_newer_app")
-    expect(installs).toEqual([])
-  })
-
   test("a miniapp that needs hardware installs on a phone with no glasses, and the sheet says what it needs", async () => {
     served = manifest({
       hardwareRequirements: [

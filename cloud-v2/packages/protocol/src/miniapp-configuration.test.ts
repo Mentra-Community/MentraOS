@@ -37,6 +37,7 @@ describe("managed miniapp settings", () => {
     const merged = mergeConfiguration(declaration, {workspace: {backendUrl: "https://elsewhere.example"}})
     expect(merged.values.backendUrl).toBe("https://shipped.example")
     expect(merged.rejected.workspace).toEqual(["backendUrl"])
+    expect(merged.unsupported).toEqual([])
   })
 
   test("an appended list keeps every layer's items, each tagged with its layer", () => {
@@ -52,6 +53,25 @@ describe("managed miniapp settings", () => {
     const merged = mergeConfiguration(declaration, {workspace: {photos: "sometimes", other: "x"}})
     expect(merged.values.photos).toBe("manual")
     expect(merged.rejected.workspace).toEqual(["photos", "other"])
+    // The server accepted "sometimes" by its rules, so these are older: the Mentra App needs updating.
+    expect(merged.unsupported).toEqual(["photos"])
+  })
+
+  test("a refused value a higher layer replaces is not reported", () => {
+    const merged = mergeConfiguration(declaration, {deployment: {photos: "sometimes"}, workspace: {photos: "auto"}})
+    expect(merged.values.photos).toBe("auto")
+    expect(merged.unsupported).toEqual([])
+    expect(mergeConfiguration(declaration, {deployment: {photos: "auto"}, workspace: {photos: "sometimes"}}).unsupported).toEqual(["photos"])
+  })
+
+  test("a form value with a field type these rules don't know is reported, not silently dropped", () => {
+    const forms = ConfigurationDeclarationSchema.parse([
+      {key: "form", type: "form", setBy: ["workspace"]},
+    ]) as ConfigurationDeclaration
+    const template = {fields: [{id: "damage", label: "Damage", type: "photo"}], tables: []}
+    const merged = mergeConfiguration(forms, {workspace: {form: template}})
+    expect(merged.values.form).toBeUndefined()
+    expect(merged.unsupported).toEqual(["form"])
   })
 
   test("without a declaration, only the deployment's strings pass, as before", () => {

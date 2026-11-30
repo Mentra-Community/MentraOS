@@ -28,15 +28,16 @@ afterEach(() => {
 })
 
 describe("pack", () => {
-  test("records the API level of the project's @mentra/miniapp as minApiLevel", async () => {
+  test("writes the Mentra App release of the project's @mentra/miniapp as minHostVersion", async () => {
     const cwd = createProject()
     mkdirSync(join(cwd, "node_modules", "@mentra", "miniapp"), {recursive: true})
-    writeFileSync(join(cwd, "node_modules", "@mentra", "miniapp", "package.json"), JSON.stringify({apiLevel: 7}))
+    writeFileSync(join(cwd, "node_modules", "@mentra", "miniapp", "package.json"), JSON.stringify({version: "3.7.4"}))
     const zipPath = await pack({cwd, silent: true})
 
     const zip = await JSZip.loadAsync(readFileSync(zipPath))
-    expect(JSON.parse(await zip.file("miniapp.json")!.async("string")).minApiLevel).toBe(7)
-    expect(JSON.parse(readFileSync(join(cwd, "build", "miniapp.json"), "utf-8")).minApiLevel).toBe(7)
+    const packed = JSON.parse(await zip.file("miniapp.json")!.async("string"))
+    expect(packed.minHostVersion).toBe("3.7.0")
+    expect(JSON.parse(readFileSync(join(cwd, "build", "miniapp.json"), "utf-8")).minHostVersion).toBe("3.7.0")
   })
 
   test("does not retain stale files from an older archive", async () => {

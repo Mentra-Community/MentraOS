@@ -97,7 +97,6 @@ export interface HostedMiniappManifest {
   name: string
   ageRating?: MiniappAgeRating
   minHostVersion?: string
-  minApiLevel?: number
   hardwareRequirements?: unknown
   bundle: {url: string; sha256: string}
   /** `development.reload`, as served: a local build's console connection, read with {@link developmentReloadUrl}. */
@@ -208,7 +207,6 @@ export function parseHostedManifest(body: string, packageName: string): HostedMi
     name: manifest.name,
     ...(manifest.ageRating ? {ageRating: manifest.ageRating} : {}),
     minHostVersion: manifest.minHostVersion,
-    minApiLevel: manifest.minApiLevel,
     hardwareRequirements: manifest.hardwareRequirements,
     bundle: {url: manifest.bundle.url.trim(), sha256: manifest.bundle.sha256},
     ...(manifest.versions ? {versions: manifest.versions} : {}),

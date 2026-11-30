@@ -34,9 +34,8 @@ let snapshotVersions: string[] = []
 let uiPath = "ui/index.html"
 /** The installed bundle's own `ageRating`; undefined declares none. */
 let manifestAgeRating: string | undefined
-/** The installed bundle's own `minHostVersion` and `minApiLevel`; undefined declares none. */
+/** The installed bundle's own `minHostVersion`; undefined declares none. */
 let manifestMinHostVersion: string | undefined
-let manifestApiLevel: number | undefined
 const revoked = new Set<string>()
 
 mock.module("../AppRegistry", () => ({
@@ -59,7 +58,6 @@ mock.module("../AppRegistry", () => ({
       hardwareRequirements: [],
       ...(manifestAgeRating === undefined ? {} : {ageRating: manifestAgeRating}),
       ...(manifestMinHostVersion === undefined ? {} : {minHostVersion: manifestMinHostVersion}),
-      ...(manifestApiLevel === undefined ? {} : {minApiLevel: manifestApiLevel}),
     }),
     getReleaseIdentity: () => ({
       source: releaseSource,
@@ -206,7 +204,6 @@ describe("MiniappLauncher", () => {
     uiPath = "ui/index.html"
     manifestAgeRating = undefined
     manifestMinHostVersion = undefined
-    manifestApiLevel = undefined
     reactNativeAppState.currentState = "active"
     ;(reactNative.Platform as {OS: string}).OS = "android"
     waitForConnectCalls = []
@@ -638,15 +635,8 @@ describe("MiniappLauncher", () => {
       expect(waitForConnectCalls).toEqual([])
     })
 
-    test("a release built at a Miniapp SDK API level this app doesn't run is refused", async () => {
-      manifestApiLevel = 1_000
-      await expect(miniappLauncher.ensureRunning("com.x")).rejects.toThrow(/can't run on this phone: Built at Miniapp SDK API level 1000/)
-      expect(mockRouter.spawnCalls).toEqual([])
-    })
-
     test("a release that needs this Mentra App or older launches", async () => {
       manifestMinHostVersion = "3.3.0"
-      manifestApiLevel = 1
       await miniappLauncher.ensureRunning("com.x")
       expect(mockRouter.spawnCalls.map((call) => call.packageName)).toEqual(["com.x"])
     })
