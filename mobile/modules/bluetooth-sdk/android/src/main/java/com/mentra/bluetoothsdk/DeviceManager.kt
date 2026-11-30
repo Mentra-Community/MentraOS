@@ -29,6 +29,8 @@ import com.mentra.bluetoothsdk.sgcs.MentraNex
 import com.mentra.bluetoothsdk.sgcs.Nimo
 import com.mentra.bluetoothsdk.sgcs.SGCManager
 import com.mentra.bluetoothsdk.sgcs.Simulated
+import com.mentra.bluetoothsdk.simulated.SimulatedDeviceProfile
+import com.mentra.bluetoothsdk.simulated.SimulatedDeviceProfiles
 import com.mentra.bluetoothsdk.utils.ControllerTypes
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.utils.MicMap
@@ -2519,10 +2521,14 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         Bridge.log("MAN: No compatible device model, returning")
     }
 
-    fun connectSimulated() {
+    fun connectSimulated(profile: SimulatedDeviceProfile = SimulatedDeviceProfiles.default()) {
+        if (sgc != null) {
+            disconnect(clearPendingIdentity = false)
+        }
         defaultWearable = DeviceTypes.SIMULATED
-        deviceName = DeviceTypes.SIMULATED
-        initSGC(defaultWearable)
+        deviceName = profile.name
+        sgc = Simulated(profile)
+        DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
         handleDeviceReady()
     }
 
