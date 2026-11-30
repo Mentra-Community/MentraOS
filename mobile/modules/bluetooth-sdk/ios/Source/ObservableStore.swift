@@ -31,7 +31,9 @@ class ObservableStore {
     }
 
     func configure(onEmit: @escaping (String, [String: Any]) -> Void) {
+        lock.lock()
         self.onEmit = onEmit
+        lock.unlock()
     }
 
     func addListener(_ listener: @escaping (String, [String: Any]) -> Void) -> String {
@@ -63,11 +65,12 @@ class ObservableStore {
         // Snapshot listeners under the lock, then release before emitting so a
         // listener that re-enters the store on another thread cannot deadlock.
         let listenersSnapshot = Array(listeners.values)
+        let emit = onEmit
         lock.unlock()
 
         // Emit immediately
         let changes = [key: value]
-        onEmit?(normalizedCategory, changes)
+        emit?(normalizedCategory, changes)
         for listener in listenersSnapshot {
             listener(normalizedCategory, changes)
         }
@@ -76,12 +79,20 @@ class ObservableStore {
     func remove(_ category: String, _ key: String) {
         let normalizedCategory = Self.normalizeCategory(category)
         let fullKey = "\(normalizedCategory).\(key)"
-        guard values[fullKey] != nil else { return }
+        lock.lock()
+        guard values[fullKey] != nil else {
+            lock.unlock()
+            return
+        }
         values.removeValue(forKey: fullKey)
         // Emit updated category snapshot so UI listeners clear the removed key
         let snapshot = getCategory(normalizedCategory)
-        onEmit?(normalizedCategory, snapshot)
-        for listener in Array(listeners.values) { listener(normalizedCategory, snapshot) }
+        let listenersSnapshot = Array(listeners.values)
+        let emit = onEmit
+        lock.unlock()
+
+        emit?(normalizedCategory, snapshot)
+        for listener in listenersSnapshot { listener(normalizedCategory, snapshot) }
     }
 
     func get(_ category: String, _ key: String) -> Any? {
