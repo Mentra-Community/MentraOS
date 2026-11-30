@@ -132,7 +132,11 @@ A miniapp installed from a local-network address (a developer's own machine)
 has no domain to vouch for its package name, so it could claim any name,
 yours included. Core marks the tokens it mints for such a build, and this
 package refuses them unless the backend allows local builds: a verification
-fails with a `MentraAuthError` whose `code` is `local_build_not_allowed`.
+fails with a `MentraAuthError` whose `code` is `local_build_not_allowed`, and
+whose message says how to allow them. The first refusal also logs that once,
+with the package name, so a development backend missing the setting says so
+instead of failing quietly. `miniappFiles` answers such a request `403` with
+`{error: "local_build_not_allowed", message}`.
 
 Allow them only on your development backend, by setting this in that
 deployment's environment and nowhere else:
