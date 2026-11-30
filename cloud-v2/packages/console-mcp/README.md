@@ -90,8 +90,9 @@ bun run start
 - `report_get_logs` — merged log bundles across the report's `logs` artifacts (bounded output, default 200 lines; `source`, `level`, `grep`, `limit`, `json` filters)
 - `report_get_artifact` — one artifact payload by `art_...` id: screenshots inline as images, JSON/text inline as text, binaries/oversized payloads as a ready-to-run `curl` command
 - `workspace_miniapps_list` — the workspace's managed miniapps with their assignment ids
-- `workspace_miniapp_settings_get` — one miniapp's declared workspace settings and the values saved now
-- `workspace_miniapp_settings_set` — change values (merged into the saved ones; `null` clears a key; `replace: true` replaces all), and attach files from local paths (`files: {key: "/path/to/file"}`), sent base64 as the Portal sends them
+- `workspace_miniapp_settings_get` — one miniapp's declared workspace settings and the values saved now; it adds `formTemplateSchema`, the form template format, when the miniapp declares a `form` setting
+- `workspace_miniapp_settings_set` — change values (merged into the saved ones; `null` clears a key; `replace: true` replaces all), and attach files from local paths (`files: {key: "/path/to/file"}`), sent base64 as the Portal sends them; `attach: ["/path"]` sends the bytes of files a value names elsewhere, such as a form template's source document
+- `workspace_miniapp_form_process` — Process for a `form` setting (`key`, and `field` and `item` for a list's): the miniapp's backend reads the source document (a new local `document`, or the saved one) with the instructions into a template, answered whole and saved by nothing. "Make the VIN required" is get, edit, set; a new document is process, then set with it in `attach`
 - `console_auth_status` — host + capability status; `verify: true` calls `/api/admin/me`
 
 Report ids look like `rep_01ARZ...` (ULID) and appear in reports Slack notifications and the admin console. Short prefixes are resolved against the most recent ~600 reports.

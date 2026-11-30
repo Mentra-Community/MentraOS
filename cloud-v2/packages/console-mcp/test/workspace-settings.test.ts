@@ -11,6 +11,7 @@ import { createMcpServer } from "../src/server";
 /** A fake Core: the saved values of one assignment, and every request it received. */
 const seen: { method: string; path: string; authorization: string | null; body: any }[] = [];
 let saved: Record<string, unknown> = { mode: "auto", note: "keep" };
+let declaration: unknown[] = [];
 const core = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -18,13 +19,17 @@ const core = Bun.serve({
     const url = new URL(request.url);
     const text = await request.text();
     seen.push({ method: request.method, path: url.pathname, authorization: request.headers.get("authorization"), body: text ? JSON.parse(text) : null });
-    if (url.pathname === "/api/portal/fleet/workspaces/ws_1/assignments") return Response.json({ items: [{ assignmentId: "asg_1" }] });
+    if (url.pathname === "/api/portal/fleet/workspaces/ws_1/assignments")
+      return Response.json({ assignments: [{ assignmentId: "asg_1", url: "https://miniapps.example.com/documentation/" }] });
+    if (url.pathname.startsWith("/api/portal/fleet/workspaces/ws_1/configuration-files/")) return Response.json({ data: Buffer.from("saved workbook").toString("base64") });
+    if (url.pathname === "/api/portal/fleet/workspaces/ws_1/miniapp-forms/process")
+      return Response.json({ fields: [{ id: "vin", label: "VIN", type: "text" }], tables: [] });
     if (url.pathname === "/api/portal/fleet/workspaces/ws_1/assignments/asg_1/configuration") {
       if (request.method === "PUT") {
         saved = JSON.parse(text).values;
         return Response.json({ assignmentId: "asg_1", values: saved, revision: 2, changed: true });
       }
-      return Response.json({ assignmentId: "asg_1", declaration: [], values: saved, updatedAt: null });
+      return Response.json({ assignmentId: "asg_1", declaration, values: saved, updatedAt: null });
     }
     return Response.json({ error: "not_found" }, { status: 404 });
   },
@@ -47,7 +52,13 @@ describe("workspace settings tools", () => {
     expect((await without.listTools()).tools.map((tool) => tool.name)).toEqual(["console_auth_status"]);
     const withKey = await connect(KEY);
     expect((await withKey.listTools()).tools.map((tool) => tool.name).sort()).toEqual(
-      ["console_auth_status", "workspace_miniapp_settings_get", "workspace_miniapp_settings_set", "workspace_miniapps_list"].sort(),
+      [
+        "console_auth_status",
+        "workspace_miniapp_form_process",
+        "workspace_miniapp_settings_get",
+        "workspace_miniapp_settings_set",
+        "workspace_miniapps_list",
+      ].sort(),
     );
   });
 
@@ -71,5 +82,51 @@ describe("workspace settings tools", () => {
       values: { mode: "dvi", form: { name: "form.pdf", type: "application/pdf", size: 13, sha256 } },
       files: { [sha256]: Buffer.from("%PDF-1.4 test").toString("base64") },
     });
+  });
+
+  test("a form template is processed from its saved document and instructions, saved with nothing, then set with its document attached", async () => {
+    const SAVED_FILE = { name: "dvi.xlsx", type: "", size: 14, sha256: "a".repeat(64) };
+    declaration = [{ key: "modes", type: "list", fields: [{ key: "form", type: "form", process: "/api/forms/process" }] }];
+    saved = { modes: [{ name: "DVI", form: { fields: [], tables: [], file: SAVED_FILE, instructions: "VIN is required" } }] };
+    const client = await connect(KEY);
+
+    const got = JSON.parse((await client.callTool({ name: "workspace_miniapp_settings_get", arguments: { assignmentId: "asg_1" } })).content[0].text);
+    expect(got.formTemplateSchema.required).toEqual(["fields", "tables"]);
+
+    seen.length = 0;
+    const result = await client.callTool({
+      name: "workspace_miniapp_form_process",
+      arguments: { assignmentId: "asg_1", key: "modes", field: "form", item: 0 },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(result.content[0].text)).toEqual({
+      fields: [{ id: "vin", label: "VIN", type: "text" }],
+      tables: [],
+      file: SAVED_FILE,
+      instructions: "VIN is required",
+    });
+    const posted = seen.find((r) => r.path.endsWith("/miniapp-forms/process"))!;
+    expect(posted.body).toEqual({
+      url: "https://miniapps.example.com/documentation/",
+      key: "modes",
+      field: "form",
+      document: { name: "dvi.xlsx", type: "", data: Buffer.from("saved workbook").toString("base64") },
+      instructions: "VIN is required",
+    });
+    expect(seen.some((r) => r.method === "PUT")).toBe(false);
+
+    // A new document's bytes go with the save that names it.
+    const dir = mkdtempSync(join(tmpdir(), "console-mcp-"));
+    const path = join(dir, "dvi.xlsx");
+    writeFileSync(path, "new workbook");
+    const fresh = JSON.parse((await client.callTool({ name: "workspace_miniapp_form_process", arguments: { assignmentId: "asg_1", key: "modes", field: "form", item: 0, document: path } })).content[0].text);
+    seen.length = 0;
+    await client.callTool({
+      name: "workspace_miniapp_settings_set",
+      arguments: { assignmentId: "asg_1", values: { modes: [{ name: "DVI", form: fresh }] }, attach: [path] },
+    });
+    const put = seen.find((r) => r.method === "PUT")!;
+    expect(put.body.values.modes[0].form.file.sha256).toBe(createHash("sha256").update("new workbook").digest("hex"));
+    expect(put.body.files).toEqual({ [fresh.file.sha256]: Buffer.from("new workbook").toString("base64") });
   });
 });

@@ -80,6 +80,7 @@
         "mentra-console-mcp": "./src/index.ts",
       },
       "dependencies": {
+        "@mentra/cloud-protocol": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.29.0",
         "zod": "^4.4.3",
       },

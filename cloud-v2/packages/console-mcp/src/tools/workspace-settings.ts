@@ -1,10 +1,14 @@
 /**
- * Workspace settings tools: list a workspace's managed miniapps, and read and set each one's settings, without the
- * Portal. Registered only when MENTRA_WORKSPACE_KEY and MENTRA_WORKSPACE_ID are set.
+ * Workspace settings tools: list a workspace's managed miniapps, read and set each one's settings, and press Process
+ * for a form setting, without the Portal. Registered only when MENTRA_WORKSPACE_KEY and MENTRA_WORKSPACE_ID are set.
+ *
+ * A form template is a setting's value like any other: get it, change it, set it. `settings_get` adds the template
+ * format's JSON Schema when the miniapp declares a form setting.
  */
 
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
+import { FORM_TEMPLATE_JSON_SCHEMA } from "@mentra/cloud-protocol/miniapp-configuration-types";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ConsoleMcpConfig } from "../config";
@@ -19,6 +23,16 @@ export async function fileValue(path: string): Promise<{ value: { name: string; 
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const type = file.type.split(";")[0] || "application/octet-stream";
   return { value: { name: basename(path), type, size: bytes.length, sha256 }, base64: bytes.toString("base64") };
+}
+
+type Declared = { key: string; type: string; fields?: { key: string; type: string }[] };
+
+/** Whether a declaration has a form setting, at the top level or as a list's field. */
+function declaresForm(declaration: unknown[] | null): boolean {
+  return (declaration ?? []).some((entry) => {
+    const declared = entry as Declared;
+    return declared.type === "form" || (declared.fields ?? []).some((field) => field.type === "form");
+  });
 }
 
 export function registerWorkspaceSettingsTools(server: McpServer, config: ConsoleMcpConfig, fetchImpl: typeof fetch = fetch): void {
@@ -40,10 +54,13 @@ export function registerWorkspaceSettingsTools(server: McpServer, config: Consol
     {
       description:
         "Read one managed miniapp's workspace settings: the settings it declares for the workspace (declaration) and the " +
-        "values saved now.",
+        "values saved now. A form setting's value is a form template; formTemplateSchema describes it when one is declared.",
       inputSchema: { assignmentId: z.string().min(1).describe("From workspace_miniapps_list") },
     },
-    async ({ assignmentId }) => textContent(await client().getConfiguration(assignmentId)),
+    async ({ assignmentId }) => {
+      const configuration = await client().getConfiguration(assignmentId);
+      return textContent(declaresForm(configuration.declaration) ? { ...configuration, formTemplateSchema: FORM_TEMPLATE_JSON_SCHEMA } : configuration);
+    },
   );
 
   server.registerTool(
@@ -51,15 +68,18 @@ export function registerWorkspaceSettingsTools(server: McpServer, config: Consol
     {
       description:
         "Change one managed miniapp's workspace settings. `values` are merged into the saved values (a null clears a key) " +
-        "unless replace: true. `files` maps a setting key to a local file path to attach, sent as the Portal sends it.",
+        "unless replace: true. `files` maps a setting key to a local file path to attach, sent as the Portal sends it. " +
+        "`attach` sends the bytes of local files that values name by SHA-256 elsewhere, such as a form template's `file` " +
+        "from workspace_miniapp_form_process: a value naming a file the workspace hasn't stored is refused.",
       inputSchema: {
         assignmentId: z.string().min(1).describe("From workspace_miniapps_list"),
         values: z.record(z.string(), z.unknown()).optional().describe("Setting values by key"),
         files: z.record(z.string(), z.string()).optional().describe("Setting key -> absolute local file path"),
+        attach: z.array(z.string()).optional().describe("Absolute local file paths whose bytes the values name"),
         replace: z.boolean().optional().describe("Replace every saved value instead of merging (keys left out are cleared)"),
       },
     },
-    async ({ assignmentId, values = {}, files = {}, replace = false }) => {
+    async ({ assignmentId, values = {}, files = {}, attach = [], replace = false }) => {
       const api = client();
       const next: Record<string, unknown> = replace ? {} : { ...(await api.getConfiguration(assignmentId)).values };
       for (const [key, value] of Object.entries(values)) {
@@ -72,8 +92,58 @@ export function registerWorkspaceSettingsTools(server: McpServer, config: Consol
         next[key] = value;
         bytes[value.sha256] = base64;
       }
+      for (const path of attach) {
+        const { value, base64 } = await fileValue(path);
+        bytes[value.sha256] = base64;
+      }
       const body = Object.keys(bytes).length > 0 ? { values: next, files: bytes } : { values: next };
       return textContent(await api.setConfiguration(assignmentId, body));
+    },
+  );
+
+  server.registerTool(
+    "workspace_miniapp_form_process",
+    {
+      description:
+        "Press Process for a form setting: the miniapp's backend reads the source document (with the instructions for " +
+        "its AI) into a form template's fields and tables. It saves nothing: it answers the whole template (fields, " +
+        "tables, the document as `file`, instructions) to show, change and save with workspace_miniapp_settings_set, " +
+        "passing the document's path in `attach` when it is a new one. Without `document`, the saved template's document " +
+        "is used; without `instructions`, its instructions.",
+      inputSchema: {
+        assignmentId: z.string().min(1).describe("From workspace_miniapps_list"),
+        key: z.string().min(1).describe("The form setting's key, or the key of the list it is a field of"),
+        field: z.string().min(1).optional().describe("For a list: the form field's key"),
+        item: z.number().int().min(0).optional().describe("For a list: the item whose saved template to start from"),
+        document: z.string().optional().describe("Absolute local path of a new source document (PDF or Excel)"),
+        instructions: z.string().optional().describe("Instructions for the AI; replaces the saved ones"),
+      },
+    },
+    async ({ assignmentId, key, field, item, document, instructions }) => {
+      const api = client();
+      const [assignments, configuration] = await Promise.all([
+        api.listAssignments() as Promise<{ assignments?: { assignmentId: string; url: string }[] }>,
+        api.getConfiguration(assignmentId),
+      ]);
+      const url = assignments.assignments?.find((entry) => entry.assignmentId === assignmentId)?.url;
+      if (!url) throw new Error(`No managed miniapp ${assignmentId} in this workspace.`);
+      const value = configuration.values[key];
+      const saved = (field === undefined ? value : Array.isArray(value) && item !== undefined ? (value[item] as Record<string, unknown> | undefined)?.[field] : undefined) as
+        | { file?: { name: string; type: string; size: number; sha256: string }; instructions?: string }
+        | undefined;
+      const picked = document ? await fileValue(document) : null;
+      const file = picked?.value ?? saved?.file;
+      if (!file) throw new Error("Give a document: this setting has no saved one to process.");
+      const data = picked?.base64 ?? (await api.readFile(file.sha256));
+      const said = instructions ?? saved?.instructions;
+      const processed = await api.processForm({
+        url,
+        key,
+        ...(field !== undefined ? { field } : {}),
+        document: { name: file.name, type: file.type, data },
+        ...(said ? { instructions: said } : {}),
+      });
+      return textContent({ ...processed, file, ...(said ? { instructions: said } : {}) });
     },
   );
 }

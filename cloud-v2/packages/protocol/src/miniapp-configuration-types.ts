@@ -48,3 +48,54 @@ export interface FormTemplate {
 
 /** A field, table or column id: what values are kept under. */
 export const FORM_ID = /^[a-z0-9_]{1,40}$/
+
+/**
+ * The form template format as JSON Schema, for agents writing templates by hand (`workspace_miniapp_settings_get`).
+ * `FormTemplateSchema` in `miniapp-configuration.ts` is what checks a template; it also requires unique ids (fields and
+ * tables in the template, columns in their table), `options` on a choice only, and `perSession` on columns only.
+ */
+export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
+  const field = (perSession: boolean) => ({
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "label", "type"],
+    properties: {
+      id: {type: "string", pattern: "^[a-z0-9_]{1,40}$", description: "Stable: values are kept by it; a rename keeps it."},
+      label: {type: "string", minLength: 1, maxLength: 200, description: "As printed"},
+      type: {enum: ["text", "number", "date", "checkbox", "choice"]},
+      options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
+      required: {const: true, description: "A report without it is incomplete"},
+      ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),
+    },
+  })
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["fields", "tables"],
+    properties: {
+      fields: {type: "array", maxItems: 200, items: field(false)},
+      tables: {
+        type: "array",
+        maxItems: 20,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["id", "label", "columns"],
+          properties: {
+            id: {type: "string", pattern: "^[a-z0-9_]{1,40}$"},
+            label: {type: "string", minLength: 1, maxLength: 200},
+            columns: {type: "array", minItems: 1, maxItems: 50, items: field(true)},
+          },
+        },
+      },
+      file: {
+        type: "object",
+        description: "The source document, by SHA-256; its bytes must be stored (attach it when saving)",
+        additionalProperties: false,
+        required: ["name", "type", "size", "sha256"],
+        properties: {name: {type: "string"}, type: {type: "string"}, size: {type: "integer"}, sha256: {type: "string", pattern: "^[0-9a-f]{64}$"}},
+      },
+      instructions: {type: "string", description: "For the AI that processes the document"},
+    },
+  } as const
+})()

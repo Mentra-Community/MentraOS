@@ -1,0 +1,135 @@
+/** FormPreview: the form template editor the Portal and miniapps share. */
+
+import {GlobalRegistrator} from "@happy-dom/global-registrator"
+import {afterAll, afterEach, beforeEach, expect, test} from "bun:test"
+import {act, type ReactElement} from "react"
+import {createRoot, type Root} from "react-dom/client"
+
+import type {FormTemplate} from "../modules/configuration"
+import {FormPreview, freshFormId} from "./FormPreview"
+
+GlobalRegistrator.register({url: "https://portal.test/"})
+Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true})
+
+let root: Root
+
+const DVI: FormTemplate = {
+  fields: [{id: "vin", label: "VIN", type: "text", required: true}],
+  tables: [
+    {
+      id: "damages",
+      label: "Damages",
+      columns: [
+        {id: "vin", label: "VIN", type: "text", perSession: true},
+        {id: "area", label: "Damage Area", type: "choice", options: ["01 - Hood"]},
+      ],
+    },
+  ],
+  file: {name: "DVI.xlsx", type: "", size: 10, sha256: "a".repeat(64)},
+}
+
+beforeEach(() => {
+  root = createRoot(document.body)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+})
+
+afterAll(async () => {
+  await GlobalRegistrator.unregister()
+})
+
+async function render(element: ReactElement) {
+  await act(async () => root.render(element))
+}
+
+const body = () => document.body
+const input = (label: string) => body().querySelector(`[aria-label="${label}"]`) as HTMLInputElement
+const textarea = (label: string) => body().querySelector(`[aria-label="${label}"]`) as HTMLTextAreaElement
+
+/**
+ * Types into an input: its `onChange` prop runs with the new value. React reads `input` events only when the DOM
+ * existed at its first import, which another test file's import of react-dom may have preceded.
+ */
+async function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const key = Object.keys(element).find((name) => name.startsWith("__reactProps$"))!
+  const props = (element as unknown as Record<string, {onChange(event: unknown): void}>)[key]!
+  await act(async () => props.onChange({target: {value}}))
+}
+
+async function click(element: Element) {
+  await act(async () => void (element as HTMLElement).click())
+}
+
+const button = (text: string) => Array.from(body().querySelectorAll("button")).find((item) => item.textContent === text)!
+
+test("read-only shows each field and column with its type, options and flags, and no inputs", async () => {
+  await render(<FormPreview template={DVI} />)
+  const text = body().textContent ?? ""
+  expect(text).toContain("VIN")
+  expect(text).toContain("Required")
+  expect(text).toContain("Once per session")
+  expect(text).toContain("01 - Hood")
+  expect(body().querySelectorAll("input, textarea, select")).toHaveLength(0)
+})
+
+test("a rename keeps the id; an added field gets a fresh one", async () => {
+  let template = DVI
+  const onChange = (next: FormTemplate) => (template = next)
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await type(body().querySelector(".mentra-form-fields input") as HTMLInputElement, "Vehicle VIN")
+  expect(template.fields[0]).toEqual({id: "vin", label: "Vehicle VIN", type: "text", required: true})
+
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await click(button("Add a field"))
+  expect(template.fields[1]).toEqual({id: "new_field", label: "New field", type: "text"})
+})
+
+test("the flags toggle on and off, and a choice keeps its options one per line", async () => {
+  let template = DVI
+  const onChange = (next: FormTemplate) => (template = next)
+  await render(<FormPreview template={template} onChange={onChange} />)
+  const flags = body().querySelectorAll(".mentra-form-table .mentra-form-flag input")
+  await click(flags[0]!) // VIN column: Required on
+  expect(template.tables[0]!.columns[0]).toEqual({id: "vin", label: "VIN", type: "text", perSession: true, required: true})
+
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await click(body().querySelectorAll(".mentra-form-table .mentra-form-flag input")[1]!) // VIN column: Once per session off
+  expect(template.tables[0]!.columns[0]).toEqual({id: "vin", label: "VIN", type: "text", required: true})
+
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await type(textarea("Damage Area Options, one per line"), "01 - Hood\n02 - Roof")
+  expect(template.tables[0]!.columns[1]!.options).toEqual(["01 - Hood", "02 - Roof"])
+
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await type(textarea("Damage Area Options, one per line"), "01 - Hood\n\n02 - Roof\n")
+  expect(template.tables[0]!.columns[1]!.options).toEqual(["01 - Hood", "", "02 - Roof", ""])
+  await render(<FormPreview template={template} onChange={onChange} />)
+  const options = textarea("Damage Area Options, one per line")
+  const key = Object.keys(options).find((name) => name.startsWith("__reactProps$"))!
+  await act(async () => (options as unknown as Record<string, {onBlur(): void}>)[key]!.onBlur())
+  expect(template.tables[0]!.columns[1]!.options).toEqual(["01 - Hood", "02 - Roof"])
+})
+
+test("with a source, Process says it replaces edits; while processing and on error the template gives way", async () => {
+  let processed = 0
+  const source = {onPick() {}, onProcess: () => processed++, processing: false}
+  await render(<FormPreview template={DVI} onChange={() => {}} source={source} />)
+  expect(body().textContent).toContain("Processing replaces the form template below, including your edits.")
+  await click(button("Process"))
+  expect(processed).toBe(1)
+
+  await render(<FormPreview template={DVI} onChange={() => {}} source={{...source, processing: true}} />)
+  expect(body().textContent).toContain("Processing the document…")
+  expect(body().querySelector(".mentra-form-fields")).toBeNull()
+
+  await render(<FormPreview template={DVI} onChange={() => {}} source={{...source, error: "No form in this workbook."}} />)
+  expect(body().querySelector('[role="alert"]')?.textContent).toBe("No form in this workbook.")
+})
+
+test("fresh ids come from the label, numbered past those taken", () => {
+  expect(freshFormId("Damage Area", [])).toBe("damage_area")
+  expect(freshFormId("Damage Area", ["damage_area"])).toBe("damage_area_2")
+  expect(freshFormId("!!!", [])).toBe("field")
+})

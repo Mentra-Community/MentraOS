@@ -4,6 +4,8 @@
  *   GET /api/portal/fleet/workspaces/:workspaceId/assignments                                — the managed miniapps
  *   GET /api/portal/fleet/workspaces/:workspaceId/assignments/:assignmentId/configuration    — declaration and values
  *   PUT /api/portal/fleet/workspaces/:workspaceId/assignments/:assignmentId/configuration    — {values, files}
+ *   GET /api/portal/fleet/workspaces/:workspaceId/configuration-files/:sha256               — a saved file's bytes
+ *   POST /api/portal/fleet/workspaces/:workspaceId/miniapp-forms/process                    — Process for a form setting
  *
  * Requests authenticate with "Authorization: Bearer <MENTRA_WORKSPACE_KEY>": a workspace key created with
  * `fleet.read` (reads) and `miniapps.assign` (writes). Core forwards them to Fleet as the member who created the key.
@@ -20,6 +22,14 @@ export interface AssignmentConfiguration {
   reason?: "not_declared" | "unreadable";
   values: Record<string, unknown>;
   updatedAt: string | null;
+}
+
+export interface ProcessFormRequest {
+  url: string;
+  key: string;
+  field?: string;
+  document: { name: string; type: string; data: string };
+  instructions?: string;
 }
 
 export interface SetConfigurationResult {
@@ -74,5 +84,10 @@ export function createWorkspaceSettingsClient(config: ConsoleMcpConfig, fetchImp
       call<AssignmentConfiguration>("GET", assignment(assignmentId), `reading ${assignmentId}'s settings`),
     setConfiguration: (assignmentId: string, body: { values: Record<string, unknown>; files?: Record<string, string> }) =>
       call<SetConfigurationResult>("PUT", assignment(assignmentId), `saving ${assignmentId}'s settings`, body),
+    /** A saved file's bytes, base64. */
+    readFile: async (sha256: string) =>
+      (await call<{ data: string }>("GET", `/configuration-files/${encodeURIComponent(sha256)}`, `reading file ${sha256}`)).data,
+    /** Process: the miniapp's backend reads the document into a template; nothing is saved. */
+    processForm: (body: ProcessFormRequest) => call<{ fields: unknown[]; tables: unknown[] }>("POST", "/miniapp-forms/process", "processing the form", body),
   };
 }
