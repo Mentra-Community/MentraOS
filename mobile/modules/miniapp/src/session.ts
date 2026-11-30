@@ -253,7 +253,6 @@ type SessionEmitterEvents = {
   meetingState: (event: import("./modules/meeting").MeetingState) => void
   meetingVideoPublisher: (event: import("./modules/meeting").MeetingVideoPublisherEvent) => void
   meetingStill: (event: import("./modules/meeting").MeetingStillProgressEvent) => void
-  continuousPhoto: (event: {runId: string; photoId: string}) => void
   auth: (auth: MiniappAuthState) => void
   configuration: (changed: string[]) => void
 }
@@ -973,12 +972,6 @@ export class MiniappSession<TChannels extends object = any> {
         const phase = payload.phase
         if (!stillId || (phase !== "card" && phase !== "uploading" && phase !== "shown")) return
         this.emitter.emit("meetingStill", {stillId, phase})
-        return
-      }
-
-      case MiniappResponseType.CAMERA_CONTINUOUS_PHOTO: {
-        if (typeof payload.runId !== "string" || typeof payload.photoId !== "string") return
-        this.emitter.emit("continuousPhoto", {runId: payload.runId, photoId: payload.photoId})
         return
       }
 

@@ -245,10 +245,8 @@ export enum MiniappRequestType {
   CAMERA_OPEN = "miniapp_camera_open",
   /** One photo in a camera session's turn (`camera.capture`): `{cameraId, photoId, ...photo options}`; answers once it started. */
   CAMERA_SESSION_CAPTURE = "miniapp_camera_session_capture",
-  /** Start a camera session's continuous trigger (`camera.continuous`): `{cameraId, runId, ...photo options}`. */
-  CAMERA_CONTINUOUS_START = "miniapp_camera_continuous_start",
-  /** Stop a continuous trigger (`run.stop`), keeping its session: `{cameraId, runId}`. */
-  CAMERA_CONTINUOUS_STOP = "miniapp_camera_continuous_stop",
+  /** Wait until a camera session has room for another photo (`camera.ready`): `{cameraId}`; fails once it closes. */
+  CAMERA_SESSION_READY = "miniapp_camera_session_ready",
   /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released and the link given back. */
   CAMERA_CLOSE = "miniapp_camera_close",
   VIDEO_RECORDING_START = "miniapp_video_recording_start",
@@ -410,9 +408,6 @@ export enum MiniappResponseType {
    * See PreviewHandle.onStatus().
    */
   STREAM_PREVIEW_STATUS = "miniapp_stream_preview_status",
-
-  /** Push: a photo a continuous trigger took on its own, `{runId, photoId}`; its stages are a capture's. */
-  CAMERA_CONTINUOUS_PHOTO = "miniapp_camera_continuous_photo",
 
   /**
    * Push: phone is about to tear down the miniapp's session. Gives the SDK

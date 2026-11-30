@@ -177,37 +177,47 @@ export interface CaptureOptions extends TakePhotoOptions {
   preview?: boolean
 }
 
-/** A camera session's continuous trigger ({@link CameraSession.continuous}). */
-export interface ContinuousCapture<C extends PhotoCapture = PhotoCapture> {
-  /** Each photo it took on its own, once the camera took it; release it when done. */
-  onPhoto(handler: (capture: C) => void): () => void
+/** A camera session photo's own options ({@link CameraSession.capture}), over the session's. */
+export interface SessionPhotoOptions extends TakePhotoOptions {
   /**
-   * Stop taking photos on their own; the one waiting for the camera is dropped, never taken. The
-   * session stays open: its link, camera and photos stay.
+   * Wait in the glasses camera's queue, behind the photo being taken, instead of for the camera to
+   * be free: for photos taken back to back, paced by {@link CameraSession.ready}. A press or a voice
+   * ask should not set it, so a photo is taken now or refused, never late.
    */
-  stop(): Promise<void>
+  queue?: boolean
 }
 
 /**
  * The glasses camera, opened for a stretch of work ({@link CameraModule.open}). From open to
  * {@link close} the Mentra App holds the glasses Wi-Fi link, so full photos come over it while it
  * is up (over Bluetooth otherwise), and keeps the camera warm, so each photo is taken at once.
- * Every photo goes through the session the same way, in order; its photos have a preview when the
- * session asked for one. Only the continuous trigger's next photo waits on the glasses while one is
- * being taken.
+ * Every photo goes through the session, in order; its photos have a preview when the session asked
+ * for one.
+ *
+ * To take photos back to back, as fast as the link brings them:
+ *
+ * ```ts
+ * while (running) {
+ *   await camera.ready()
+ *   const capture = await camera.capture({queue: true})
+ *   capture.captured.then(() => keep(capture)) // keep() releases it once it has the photo
+ * }
+ * ```
  */
 export interface CameraSession<C extends PhotoCapture = PhotoCapture> {
-  /** One photo (a tap), with these options over the session's, taken in the session's turn; resolves once started. */
-  capture(options?: TakePhotoOptions): Promise<C>
   /**
-   * Photos on their own, with these options over the session's, each handed to `onPhoto` once
-   * taken, until `stop()` or the session closes: about one a second while the glasses Wi-Fi is up,
-   * about one every 4 to 5 s over Bluetooth while it isn't (at Bluetooth's size). It never stops on its
-   * own; it waits only while the glasses are disconnected. Release each photo once you have it: the
-   * next is taken only once you have released enough (over Bluetooth, the previous one; over Wi-Fi,
-   * it waits once 12 are unreleased). Starting another stops this one.
+   * One photo, with these options over the session's, taken in the session's turn; resolves once
+   * started. Without `queue` it waits until the camera is free (a tap); with `queue: true` it waits
+   * in the glasses camera's queue (photos back to back).
    */
-  continuous(options?: TakePhotoOptions): ContinuousCapture<C>
+  capture(options?: SessionPhotoOptions): Promise<C>
+  /**
+   * Resolves once the session has room for another photo: the glasses are connected, and fewer than
+   * 12 of its photos are unreleased while the glasses Wi-Fi is up, or none while only Bluetooth is
+   * left (about one photo every 4 to 5 s, at Bluetooth's size). Release each photo once you have
+   * it. Rejects once the session closes.
+   */
+  ready(): Promise<void>
   /** Stop taking photos at once; resolves once the photos the session handed out are released and the link given back. */
   close(): Promise<void>
 }
@@ -375,9 +385,8 @@ export class CameraModule {
    * Open the camera for a stretch of work (documenting a site, a walk-through). From open to
    * `close()` the Mentra App holds the glasses Wi-Fi link, so full photos come over it while it is
    * up (over Bluetooth otherwise), and keeps the camera warm with these settings, so each photo is
-   * taken at once. `camera.capture(options)` takes one photo (a tap); `camera.continuous()` takes
-   * them back to back. Both are captures like {@link capture}'s, through the same session; release
-   * each when done.
+   * taken at once. `camera.capture(options)` takes one photo, a capture like {@link capture}'s;
+   * `camera.ready()` and `capture({queue: true})` take them back to back. Release each when done.
    * `preview: true` gives every photo a preview. A miniapp has one camera open at a time: open it
    * again only after `close()`. The miniapp closing closes it. Requires CAMERA permission.
    */
@@ -395,10 +404,8 @@ export class CameraModule {
       }),
     )
     let closing: Promise<void> | undefined
-    /** The current trigger's subscriptions: the host stops a trigger when another starts or the session closes. */
-    let silenceTrigger = () => {}
     return {
-      capture: async (extra: TakePhotoOptions = {}) => {
+      capture: async (extra: SessionPhotoOptions = {}) => {
         await opened
         const photoId = mintPhotoId()
         // The session takes it in its turn, after the photo the camera is taking now.
@@ -411,49 +418,13 @@ export class CameraModule {
         await taken
         return this.captureOf(photoId, taken, preview, timeout)
       },
-      continuous: (photoOptions: TakePhotoOptions = {}) => {
-        const runId = mintPhotoId()
-        const photoHandlers = new Set<(capture: PhotoCapture) => void>()
-        const offPhoto = this.session.on("continuousPhoto", (event) => {
-          if (event.runId !== runId) return
-          const capture = this.captureOf(event.photoId, Promise.resolve(), preview, timeout)
-          for (const handler of photoHandlers) handler(capture)
-        })
-        silenceTrigger()
-        silenceTrigger = offPhoto
-        const started = quiet(
-          opened.then(() =>
-            this.session.sendRequest<void>({
-              ...photoOverrides(photoOptions),
-              type: MiniappRequestType.CAMERA_CONTINUOUS_START,
-              cameraId,
-              runId,
-            }),
-          ),
-        )
-        let stopped: Promise<void> | undefined
-        return {
-          onPhoto(handler) {
-            photoHandlers.add(handler)
-            return () => {
-              photoHandlers.delete(handler)
-            }
-          },
-          stop: () => {
-            if (stopped) return stopped
-            offPhoto()
-            stopped = started
-              .catch(() => undefined)
-              .then(() =>
-                this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_CONTINUOUS_STOP, cameraId, runId}),
-              )
-            return stopped
-          },
-        }
+      ready: async () => {
+        await opened
+        // It waits as long as the glasses are away; the host answers once there is room, or rejects at close.
+        await this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_SESSION_READY, cameraId}, {timeoutMs: 0})
       },
       close: () => {
         if (closing) return closing
-        silenceTrigger()
         // The host answers once the session's photos are released, which can take a while on Bluetooth.
         closing = opened
           .catch(() => undefined)

@@ -83,7 +83,7 @@ export const glassesWifiMock = {
     capture: jest.fn(async () => {
       throw new Error("openCameraSession is not stubbed in this test")
     }),
-    continuous: jest.fn(() => ({state: "paused", onPhoto: () => () => {}, onState: () => () => {}, stop: () => {}})),
+    ready: jest.fn(async () => {}),
     close: jest.fn(async () => {}),
   })),
 }

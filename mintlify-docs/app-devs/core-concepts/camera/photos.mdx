@@ -135,12 +135,14 @@ const camera = session.camera.open({ size: "medium" });
 // A tap: one photo, in the session's turn, with its shutter sound.
 const tap = await camera.capture({ sound: true });
 
-// Or photos back to back on their own, silently.
-const run = camera.continuous({ sound: false });
-run.onPhoto((capture) => {        // a normal capture: release it, or no more come over Bluetooth
-  void capture.photo().then((photo) => show(photo.url)).finally(() => capture.release());
-});
-await run.stop();                 // the session stays open
+// Or photos back to back, silently, as fast as the link brings them.
+while (running) {
+  await camera.ready();           // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({ sound: false, queue: true });
+  void capture.captured.then(() =>
+    capture.photo().then((photo) => show(photo.url)).finally(() => capture.release()), // release it, or no more come
+  );
+}
 
 await camera.close();             // or close the miniapp
 ```
@@ -150,17 +152,23 @@ Mentra App holds the glasses Wi-Fi for it.
 
 - `await camera.capture(options)` takes one photo now (a tap), with its options
   over the session's. It works over Bluetooth too.
-- `camera.continuous(options)` takes photos on its own until `run.stop()`, and
-  hands each to `run.onPhoto` once it is taken:
-  - With the glasses Wi-Fi up, you get them about one a second.
-  - Without it (the glasses out of Wi-Fi range, or it couldn't connect), you get
-    about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size (1280x960 for
-    `size: "auto"`). Once Wi-Fi is back it speeds up again by itself.
-  - It never stops on its own. It only waits while the glasses are disconnected.
-- Release each photo once you have it, as the example does: the run takes the
-  next photo only once you have released enough. Over Bluetooth that is the
-  previous one; over Wi-Fi it waits once 12 are unreleased. A run whose photos
-  you never release stops taking them.
+- To take photos back to back, ask for each once the camera has room for it:
+  `await camera.ready()`, then `camera.capture({...options, queue: true})`. A
+  queued capture waits in the glasses camera's own queue behind the photo being
+  taken, so the camera goes as fast as it can; a capture without `queue` (a tap)
+  waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while fewer than 12 of the session's photos are
+    unreleased with the glasses Wi-Fi up, so you get about one a second.
+  - Without Wi-Fi (the glasses out of range, or it couldn't connect), it resolves
+    once none is: about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's
+    size (1280x960 for `size: "auto"`). Once Wi-Fi is back it speeds up again by
+    itself.
+  - It waits while the glasses are disconnected, and rejects once the camera
+    closes.
+- Release each photo once you have it, as the example does: `ready()` counts the
+  unreleased ones, so a loop whose photos you never release stops. Release a
+  queued capture you no longer want before the camera takes it, and the glasses
+  drop it.
 - `camera.close()` stops taking photos and resolves once every photo the session
   handed out is released; closing the miniapp closes it. A miniapp has one
   camera open at a time: open it again only after `close()`. It requires CAMERA

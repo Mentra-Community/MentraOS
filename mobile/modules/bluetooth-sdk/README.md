@@ -739,14 +739,14 @@ await capture.release() // the full photo isn't needed (any more): the glasses d
 
 `size` defaults to `"auto"`: the largest photo that arrives in about 2 seconds on the link it is sent over, which the glasses decide when they send it. Over Bluetooth that is 1280x960 at JPEG quality 60, whatever `compress` says; over the glasses Wi-Fi link, the full sensor as captured. `"low"` is 640x480, `"medium"` 1280x960, `"high"` 2560x1920 and `"max"` the full sensor, 4032x3024, except that over Bluetooth `"high"` arrives at 1600x1200 and `"max"` at 1920x1440. Glasses from before `auto` take it as `"medium"`.
 
-`preview: true` asks the glasses for a small preview (at most 500 px), sent over Bluetooth right after the capture and before any full photo; the capture then has `preview`. Without it the glasses send none and the capture has no `preview` (Kotlin's `preview()` and Swift's `preview()` fail with `preview_not_requested`), which leaves Bluetooth to the full photos: ask for a preview only when you show it before the full photo. For a preview only, await it and `release()` without calling `photo()`. The full photo waits on the glasses (deferred delivery) until the first `photo()` call asks for it, for 30 minutes at most; later calls return the same photo, and not calling `photo()` is how a photo is skipped. The file is in the app's cache folder and is yours to move or delete. It needs no internet connection. Any number of captures can be in flight: the glasses refuse one (`CAMERA_BUSY`) only while another is being taken, never because photos are being sent. With `queue: true`, a capture waits in the camera's queue instead, up to 10: for photos back to back, as a camera session's continuous trigger takes them, not for presses. After the glasses restart or reconnect, the SDK asks again for the previews and photos it still waits for. A preview that didn't arrive rejects `preview` with `PREVIEW_FAILED`; the full photo can still be asked for. Glasses without deferred photos (`deferredPhotosVersion` below 2 in the glasses status) send the whole photo at once: `photo()` resolves with it, and it is also the preview when one was asked for.
+`preview: true` asks the glasses for a small preview (at most 500 px), sent over Bluetooth right after the capture and before any full photo; the capture then has `preview`. Without it the glasses send none and the capture has no `preview` (Kotlin's `preview()` and Swift's `preview()` fail with `preview_not_requested`), which leaves Bluetooth to the full photos: ask for a preview only when you show it before the full photo. For a preview only, await it and `release()` without calling `photo()`. The full photo waits on the glasses (deferred delivery) until the first `photo()` call asks for it, for 30 minutes at most; later calls return the same photo, and not calling `photo()` is how a photo is skipped. The file is in the app's cache folder and is yours to move or delete. It needs no internet connection. Any number of captures can be in flight: the glasses refuse one (`CAMERA_BUSY`) only while another is being taken, never because photos are being sent. With `queue: true`, a capture waits in the camera's queue instead, up to 10: for photos back to back, as a camera session takes them with `ready()`, not for presses. After the glasses restart or reconnect, the SDK asks again for the previews and photos it still waits for. A preview that didn't arrive rejects `preview` with `PREVIEW_FAILED`; the full photo can still be asked for. Glasses without deferred photos (`deferredPhotosVersion` below 2 in the glasses status) send the whole photo at once: `photo()` resolves with it, and it is also the preview when one was asked for.
 
 ### Photos over Wi-Fi
 
 Full photos travel over the fast link (the glasses Wi-Fi) while it is up,
 whoever holds it, and over Bluetooth otherwise: `capture.photo()` and
 `takePhoto` pick the way by themselves. `BluetoothSdk.link` shows both links,
-and an app that takes many photos can run a continuous capture (below), or hold
+and an app that takes many photos can open a camera session (below), or hold
 the fast link itself for as long as it needs it:
 
 ```ts
@@ -782,32 +782,24 @@ taken at once, and the SDK holds the fast link for you: you don't call
 
 - `await session.capture(options)` takes one photo now (a tap), with these
   options over the session's. It works over Bluetooth too.
-- `session.continuous(options)` takes photos on its own until `stop()`, and
-  hands each to `onPhoto` once it is taken:
-  - With the fast link up, you get them about one a second.
-  - Without it (the glasses out of Wi-Fi range, or the link couldn't come up),
-    you get about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size
-    (1280x960 for `size: "auto"`). Once the link is back it speeds up again by
-    itself. `link.state.fast` and `link.onChange` tell you which.
-  - It never stops on its own. It only waits while the glasses are
-    disconnected.
-- Each photo is a capture like `capturePhoto`'s. Release each one once you have
-  it (`photo()`, then `release()`): the session takes the next photo only once
-  you have released enough. Over Bluetooth that is the previous one; over the
-  fast link it waits once 12 are unreleased. A run whose photos you never
-  release stops taking them.
-- `stop()` stops the run and keeps the session. `close()` stops taking photos,
-  and resolves once every photo the session handed out is released.
+- To take photos back to back, ask for each once the session has room for it: `await session.ready()`, then `session.capture({...options, queue: true})`. A queued capture waits in the glasses camera's own queue behind the photo being taken, so the camera goes as fast as it can with no round trip between photos; a capture without `queue` (a tap) waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while the glasses are connected and fewer than 12 of the session's photos are unreleased with the fast link up, or none over Bluetooth only. So with the fast link up you get about one photo a second; without it (the glasses out of Wi-Fi range, or the link couldn't come up), about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size (1280x960 for `size: "auto"`). Once the link is back it speeds up again by itself. `link.state.fast` and `link.onChange` tell you which.
+  - `ready()` waits while the glasses are disconnected, and rejects once the session closes.
+- Each photo is a capture like `capturePhoto`'s. Release each one once you have it (`photo()`, then `release()`): `ready()` counts the unreleased ones. Release a queued capture you no longer want before the camera takes it, and the glasses drop it.
+- `close()` stops taking photos, and resolves once every photo the session handed out is released.
 
 ```ts
 const camera = BluetoothSdk.openCamera({size: "medium"})
 const one = await camera.capture({sound: true}) // a tap
-const auto = camera.continuous({sound: false}) // silent
-auto.onPhoto(async (capture) => {
-  const photo = await capture.photo() // {fileUri, thumbnail, ...}
-  await capture.release() // over Bluetooth, the next photo waits for this
-})
-auto.stop()
+let running = true
+while (running) {
+  await camera.ready() // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({sound: false, queue: true}) // silent, queued on the glasses camera
+  capture.captured.then(async () => {
+    const photo = await capture.photo() // {fileUri, thumbnail, ...}
+    await capture.release() // over Bluetooth, the next photo waits for this
+  })
+}
 await camera.close()
 ```
 

@@ -248,7 +248,7 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
 export default BluetoothSdk
 
 export type {GlassesLink, LinkState} from "./glasses-wifi/link"
-export type {CameraSession, ContinuousCapture} from "./glasses-wifi/camera-session"
+export type {CameraSession} from "./glasses-wifi/camera-session"
 
 export {
   CAMERA_FOV_DEFAULT,

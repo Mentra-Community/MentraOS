@@ -10,12 +10,7 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {
-  holdGlassesWifi,
-  openCameraSession,
-  type CameraSession,
-  type ContinuousCapture,
-} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {holdGlassesWifi, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {AppState, Platform} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
@@ -643,16 +638,15 @@ const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
 // LocalMiniappRuntime
 // =============================================================================
 
-/** A miniapp's camera session (`camera.open`), with the continuous trigger running on it, if any. */
+/** A miniapp's camera session (`camera.open`). */
 interface MiniappCameraSession {
   camera: CameraSession<PhoneCapture>
-  run?: {runId: string; trigger: ContinuousCapture<PhoneCapture>}
 }
 
 class LocalMiniappRuntime {
   private static instance: LocalMiniappRuntime | null = null
 
-  /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID, with its continuous trigger. */
+  /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID. */
   private cameraSessions = new Map<string, Map<string, MiniappCameraSession>>()
 
   /**
@@ -1661,8 +1655,7 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.CAMERA_OPEN:
       case MiniappRequestType.CAMERA_SESSION_CAPTURE:
-      case MiniappRequestType.CAMERA_CONTINUOUS_START:
-      case MiniappRequestType.CAMERA_CONTINUOUS_STOP:
+      case MiniappRequestType.CAMERA_SESSION_READY:
       case MiniappRequestType.CAMERA_CLOSE:
         void this.handleCameraSession(packageName, requestType, payload, requestId)
         break
@@ -4167,8 +4160,8 @@ class LocalMiniappRuntime {
 
   /**
    * `camera.open()`: the Bluetooth SDK's camera session over this miniapp's captures. From open to
-   * close the session holds the glasses fast link and the warm camera; a tap (`capture`) and the
-   * continuous trigger take their photos through it the same way, as ordinary captures by photo ID.
+   * close the session holds the glasses fast link and the warm camera; every photo (`capture`, queued
+   * or not) goes through it as an ordinary capture by photo ID, and `ready` paces photos taken back to back.
    * The miniapp closing closes its sessions and gives the link back.
    */
   private async handleCameraSession(
@@ -4216,29 +4209,18 @@ class LocalMiniappRuntime {
         this.sendResult(packageName, requestId, true)
         return
       }
-      if (type === MiniappRequestType.CAMERA_CONTINUOUS_STOP) {
-        if (entry?.run && entry.run.runId === payload.runId) {
-          entry.run.trigger.stop()
-          entry.run = undefined
-        }
-        this.sendResult(packageName, requestId, true)
-        return
-      }
       if (!entry) throw new Error(`No camera session ${cameraId}`)
-      if (type === MiniappRequestType.CAMERA_CONTINUOUS_START) {
-        const runId = typeof payload.runId === "string" ? payload.runId : ""
-        if (!runId) throw new Error("A continuous capture needs a runId")
-        // Starting a trigger stops the session's previous one.
-        const trigger = entry.camera.continuous(this.photoOverrides(payload))
-        trigger.onPhoto((capture) =>
-          this.sendToMiniapp(packageName, {type: MiniappResponseType.CAMERA_CONTINUOUS_PHOTO, runId, photoId: capture.photoId}),
-        )
-        entry.run = {runId, trigger}
+      if (type === MiniappRequestType.CAMERA_SESSION_READY) {
+        await entry.camera.ready()
         this.sendResult(packageName, requestId, true)
         return
       }
       const photoId = typeof payload.photoId === "string" ? payload.photoId : undefined
-      await entry.camera.capture({...this.photoOverrides(payload), photoId})
+      await entry.camera.capture({
+        ...this.photoOverrides(payload),
+        ...(payload.queue === true ? {queue: true} : {}),
+        photoId,
+      })
       this.sendResult(packageName, requestId, true)
     } catch (err) {
       this.sendPhotoError(packageName, requestId, err, "Camera session failed")

@@ -840,7 +840,7 @@ export type CapturePhotoParams = PhotoCaptureParams & {
   /**
    * Wait in the glasses camera's queue while another photo is being taken, instead of being refused
    * (`CAMERA_BUSY`). Up to 10 wait; an 11th is refused. For back-to-back photos, such
-   * as a camera session's continuous trigger: a press should be refused, not taken late.
+   * as a camera session's photos paced by `ready()`: a press should be refused, not taken late.
    */
   queue?: boolean
 }
@@ -1756,8 +1756,8 @@ export interface BluetoothSdkPublicModule {
    * {@link import("./glasses-wifi/camera-session").CameraSession}. From open to `close()` the SDK
    * holds the fast link, so full photos come over Wi-Fi while it is up (over Bluetooth otherwise),
    * and keeps the camera warm with these settings, so each photo is taken at once.
-   * `session.capture(options)` takes one photo (a tap), `session.continuous()` takes them back to
-   * back; both are captures like `capturePhoto`'s, through the same session. `preview: true` gives every photo a preview.
+   * `session.capture(options)` takes one photo (a tap), a capture like `capturePhoto`'s; `ready()`
+   * and `capture({queue: true})` take them back to back. `preview: true` gives every photo a preview.
    */
   openCamera(
     options: CapturePhotoParams & {preview: true},
