@@ -549,6 +549,18 @@ class MentraBluetoothSdk private constructor(
     /** Connect the built-in simulated glasses and return a scriptable handle for native app tests. */
     fun connectSimulated(): SimulatedGlasses = connectSimulated(SimulatedDeviceProfiles.default())
 
+    /** Connect a built-in simulated model, such as [DeviceModel.NIMO] or [DeviceModel.SIMULATED]. */
+    fun connectSimulated(model: DeviceModel): SimulatedGlasses =
+        when (model) {
+            DeviceModel.NIMO -> connectSimulated(SimulatedDeviceProfiles.nimo())
+            DeviceModel.SIMULATED -> connectSimulated()
+            else ->
+                throw BluetoothSdkException(
+                    "unsupported_simulated_model",
+                    "Only NIMO and SIMULATED have built-in simulated profiles.",
+                )
+        }
+
     /** Connect the built-in simulated glasses using a custom capability profile. */
     fun connectSimulated(profile: SimulatedDeviceProfile): SimulatedGlasses {
         if (profile.behavior.offline || !profile.behavior.updateCheckEnabled) {

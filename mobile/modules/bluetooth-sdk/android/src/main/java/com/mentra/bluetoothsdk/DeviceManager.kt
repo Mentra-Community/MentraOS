@@ -102,6 +102,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     // Read by the welcome executor as well as device lifecycle handlers.
     @Volatile var sgc: SGCManager? = null
     var controller: ControllerManager? = null
+    private var simulatedProfile: SimulatedDeviceProfile? = null
 
     // settings:
     private var defaultWearable: String
@@ -1376,7 +1377,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             return
         }
 
-        if (wearable.contains(DeviceTypes.SIMULATED)) {
+        if (wearable == DeviceTypes.NIMO && simulatedProfile?.deviceType == DeviceTypes.NIMO) {
+            sgc = Simulated(simulatedProfile!!)
+        } else if (wearable.contains(DeviceTypes.SIMULATED)) {
             sgc = Simulated()
         } else if (wearable.contains(DeviceTypes.G1)) {
             sgc = G1()
@@ -2525,7 +2528,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         if (sgc != null) {
             disconnect(clearPendingIdentity = false)
         }
-        defaultWearable = DeviceTypes.SIMULATED
+        simulatedProfile = profile
+        defaultWearable = profile.deviceType
         deviceName = profile.name
         sgc = Simulated(profile)
         DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
@@ -2543,6 +2547,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         val device = sgc
         if (device is Nimo) device.cleanup() else device?.disconnect()
         sgc = null // Clear the SGC reference after disconnect
+        simulatedProfile = null
         // This cache belongs to the discarded connection. Keep consumer demand,
         // but require a new mic-enable command when replacement glasses are ready.
         DeviceStore.apply("glasses", "micEnabled", false)

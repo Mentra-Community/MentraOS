@@ -28,7 +28,7 @@ class Simulated(
     @Volatile private var audioStreamMode = profile.audio.streamMode
 
     init {
-        type = DeviceTypes.SIMULATED
+        type = profile.deviceType
         hasMic = profile.audio.hasMic
         DeviceStore.apply("glasses", "fullyBooted", profile.connection.initialConnected)
         DeviceStore.apply("glasses", "connected", profile.connection.initialConnected)
@@ -194,14 +194,14 @@ class Simulated(
 
     override fun forget() {
         Bridge.log("forget")
-        Bridge.removeDiscoveredDevice(DeviceTypes.SIMULATED, profile.name)
+        Bridge.removeDiscoveredDevice(type, profile.name)
     }
 
     override fun findCompatibleDevices() {
         Bridge.log("findCompatibleDevices outcome=$scanOutcome")
         when (scanOutcome) {
             SimulatedScanOutcome.FOUND -> Bridge.sendDiscoveredDevice(
-                deviceModel = DeviceTypes.SIMULATED,
+                deviceModel = type,
                 deviceName = profile.name,
                 deviceAddress = profile.scan.address,
                 rssi = profile.scan.rssi,
@@ -209,7 +209,7 @@ class Simulated(
             )
 
             SimulatedScanOutcome.NOT_FOUND -> Bridge.removeDiscoveredDevice(
-                DeviceTypes.SIMULATED,
+                type,
                 profile.name,
             )
         }
@@ -217,7 +217,7 @@ class Simulated(
 
     override fun stopScan() {
         Bridge.log("stopScan")
-        Bridge.removeDiscoveredDevice(DeviceTypes.SIMULATED, profile.name)
+        Bridge.removeDiscoveredDevice(type, profile.name)
     }
 
     override fun connectById(id: String) {

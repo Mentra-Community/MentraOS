@@ -12,6 +12,7 @@ import com.mentra.bluetoothsdk.utils.DeviceTypes
  */
 data class SimulatedDeviceProfile(
     val name: String = DeviceTypes.SIMULATED,
+    val deviceType: String = DeviceTypes.SIMULATED,
     val display: SimulatedDisplay = SimulatedDisplay(),
     val audio: SimulatedAudio = SimulatedAudio(),
     val connection: SimulatedConnection = SimulatedConnection(),
@@ -20,5 +21,6 @@ data class SimulatedDeviceProfile(
 ) {
     init {
         require(name.isNotBlank()) { "Simulated device name must not be blank" }
+        require(deviceType.isNotBlank()) { "Simulated device type must not be blank" }
     }
 }

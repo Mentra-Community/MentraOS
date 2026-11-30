@@ -8,6 +8,7 @@ object SimulatedDeviceProfiles {
     fun default(): SimulatedDeviceProfile =
         SimulatedDeviceProfile(
             name = DeviceTypes.SIMULATED,
+            deviceType = DeviceTypes.SIMULATED,
             display = SimulatedDisplay(),
             audio = SimulatedAudio(hasMic = false),
             connection = SimulatedConnection(),
@@ -19,6 +20,7 @@ object SimulatedDeviceProfiles {
     fun nimo(): SimulatedDeviceProfile =
         SimulatedDeviceProfile(
             name = "NIMO Simulator",
+            deviceType = DeviceTypes.NIMO,
             display = SimulatedDisplay(width = 500, height = 220, lineHeight = 20, charWidth = 10),
             audio = SimulatedAudio(hasMic = true, sampleRate = 16_000, frameDurationMs = 10),
             connection = SimulatedConnection(initialConnected = true),

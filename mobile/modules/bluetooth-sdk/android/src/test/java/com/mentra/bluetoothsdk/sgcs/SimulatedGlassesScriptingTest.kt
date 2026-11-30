@@ -49,6 +49,10 @@ class SimulatedGlassesScriptingTest {
             assertTrue(simulated.hasMic)
             assertEquals("NIMO Simulator", simulated.getConnectedBluetoothName())
             assertEquals(100, DeviceStore.get("glasses", "batteryLevel"))
+
+            simulated.findCompatibleDevices()
+            val results = DeviceStore.get("bluetooth", "searchResults") as List<*>
+            assertEquals(DeviceTypes.NIMO, (results.single() as Map<*, *>)["model"])
         } finally {
             saved.forEach { (category, values) ->
                 (DeviceStore.store.getCategory(category).keys - values.keys).forEach {
