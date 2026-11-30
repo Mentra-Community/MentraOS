@@ -1,6 +1,7 @@
 /**
  * @fileoverview The miniapp registry's signed service API: Fleet's `POST /api/internal/registry/check` and `/lookup`,
- * and the directory's `GET /api/internal/registry/entries` and `POST /archive`.
+ * and the directory's `GET /api/internal/registry/entries` and `POST /archive`; and a form setting's Process, which
+ * reads the miniapp's URL the same way before it posts to its backend.
  *
  * Everything runs through the real app against a local replica set, signed as Fleet and the Store sign, with a fake
  * in place of Core's fetcher (`fetchMiniappManifest`): each test says what each URL serves. Miniapp tokens for
@@ -48,6 +49,8 @@ import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
 import * as trustedEmail from "../packages/core/src/services/account/trusted-email.service"
 import * as fetcher from "../packages/core/src/services/registry/miniapp-fetcher"
 import type {MiniappFetchResult} from "../packages/core/src/services/registry/miniapp-fetcher"
+import {processMiniappForm} from "../packages/core/src/services/registry/form-process.service"
+import {WorkspaceError} from "../packages/core/src/services/workspaces/workspace-error"
 import {readMiniappVersions, registryChecksIdle} from "../packages/core/src/services/registry/registry-service-api.service"
 import {
   archive,
@@ -1246,5 +1249,82 @@ describe("the workspace contract's client", () => {
     await expect(store.lookupRegistry({workspaceId: "ws_acme", packageNames: [NOTES]})).rejects.toMatchObject({
       code: "forbidden",
     })
+  })
+})
+
+// --- Form process ------------------------------------------------------------
+
+describe("form process", () => {
+  const DOCS_URL = "https://miniapps.example.com/documentation/"
+  const DOCS = "com.example.documentation"
+  const docsManifest = () =>
+    manifest({
+      packageName: DOCS,
+      name: "Docs",
+      configuration: [
+        {key: "backendUrl", type: "url", default: "https://docs-backend.example.com"},
+        {
+          key: "modes",
+          type: "list",
+          setBy: ["workspace"],
+          fields: [{key: "form", type: "form", process: "/api/forms/process", accept: [".xlsx"]}],
+        },
+      ],
+    })
+  const document = {name: "DVI.xlsx", type: "", data: Buffer.from("a workbook").toString("base64")}
+  const TEMPLATE = {fields: [{id: "vin", label: "VIN", type: "text", required: true}], tables: []}
+  let posts: Array<{url: string; json: unknown; claims: jose.JWTPayload}>
+
+  beforeEach(async () => {
+    posts = []
+    serve(DOCS_URL, docsManifest())
+    await WorkspaceAssignedPackagesModel.create({workspaceId: "ws_acme", packageNames: [DOCS], revision: 1})
+  })
+
+  function backend(status: number, body: unknown) {
+    mocks.push(
+      spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (url, options) => {
+        posts.push({url, json: JSON.parse(options.json), claims: jose.decodeJwt(options.bearer)})
+        return {kind: "answered", status, body: JSON.stringify(body)}
+      }),
+    )
+  }
+
+  const press = (overrides: Partial<Parameters<typeof processMiniappForm>[0]> = {}) =>
+    processMiniappForm({workspaceId: "ws_acme", mentraUserId: ADMIN, url: DOCS_URL, key: "modes", field: "form", document, instructions: "VIN is required", ...overrides})
+
+  const failure = (promise: Promise<unknown>) =>
+    promise.then(
+      () => null,
+      (error: unknown) => (error instanceof WorkspaceError ? {code: error.code, status: error.status, message: error.message} : error),
+    )
+
+  test("posts the document and instructions to the declared route as the admin, and answers the template", async () => {
+    backend(200, TEMPLATE)
+    expect(await press()).toEqual(TEMPLATE)
+    expect(posts).toHaveLength(1)
+    expect(posts[0]!.url).toBe("https://docs-backend.example.com/api/forms/process")
+    expect(posts[0]!.json).toEqual({document, instructions: "VIN is required"})
+    expect(posts[0]!.claims).toMatchObject({sub: ADMIN, aud: DOCS, workspaceId: "ws_acme"})
+  })
+
+  test("the backend's own message reaches the admin", async () => {
+    backend(422, {error: "This workbook has no form in it."})
+    expect(await failure(press())).toEqual({code: "form_not_processed", status: 422, message: "This workbook has no form in it."})
+  })
+
+  test("an answer that isn't a template is refused", async () => {
+    backend(200, {fields: [{id: "Bad Id", label: "x", type: "text"}], tables: []})
+    expect(await failure(press())).toMatchObject({code: "miniapp_unavailable", status: 503})
+  })
+
+  test("nothing is posted for a miniapp the workspace doesn't assign, a key that isn't a processed form, or a document it doesn't take", async () => {
+    backend(200, TEMPLATE)
+    await WorkspaceAssignedPackagesModel.updateOne({workspaceId: "ws_acme"}, {$set: {packageNames: []}})
+    expect(await failure(press())).toMatchObject({code: "not_found"})
+    await WorkspaceAssignedPackagesModel.updateOne({workspaceId: "ws_acme"}, {$set: {packageNames: [DOCS]}})
+    expect(await failure(press({field: "name"}))).toMatchObject({code: "invalid_request"})
+    expect(await failure(press({document: {...document, name: "DVI.pdf"}}))).toMatchObject({code: "invalid_request"})
+    expect(posts).toEqual([])
   })
 })

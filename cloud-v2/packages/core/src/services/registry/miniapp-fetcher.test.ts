@@ -11,6 +11,7 @@ import {
   MINIAPP_FETCH_MAX_BYTES,
   MINIAPP_FETCH_MAX_REDIRECTS,
   MINIAPP_FETCH_TIMEOUT_MS,
+  postToMiniappBackend,
   type MiniappFetcherConfig,
 } from "./miniapp-fetcher"
 
@@ -618,5 +619,32 @@ describe("mentraChallengePackage", () => {
     ]) {
       expect({values, packageName: mentraChallengePackage(values)}).toEqual({values, packageName: null})
     }
+  })
+})
+
+describe("postToMiniappBackend", () => {
+  const config = (table: Record<string, string[]>): MiniappFetcherConfig => ({
+    resolve: async host => table[host] ?? [],
+    dial: address => (address === PUBLIC_A ? {host: "127.0.0.1", port: serverPort} : {host: "127.0.0.1", port: closedPort}),
+    ca: certificate.cert,
+  })
+  const post = (url: string, table: Record<string, string[]> = exampleDns) =>
+    postToMiniappBackend(url, {bearer: "token.abc", json: JSON.stringify({instructions: "VIN é"}), timeoutMs: 2_000}, config(table))
+
+  test("sends the JSON with the token and answers any status with its body", async () => {
+    handler = (_request, socket) => respond(socket, 422, {"Content-Type": "application/json"}, JSON.stringify({error: "not a form"}))
+    const result = await post("https://miniapp.example.com/api/forms/process")
+    expect(result).toEqual({kind: "answered", status: 422, body: JSON.stringify({error: "not a form"})})
+    expect(requests[0]!.requestLine).toBe("POST /api/forms/process HTTP/1.1")
+    expect(requests[0]!.headers.authorization).toBe("Bearer token.abc")
+    expect(requests[0]!.headers["content-length"]).toBe(String(Buffer.byteLength(JSON.stringify({instructions: "VIN é"}))))
+    expect(requests[0]!.headers["content-type"]).toBe("application/json")
+  })
+
+  test("refuses a private address, plain HTTP and a redirect", async () => {
+    expect(await post("https://miniapp.example.com/x", {"miniapp.example.com": ["10.0.0.5"]})).toEqual({kind: "unreachable", reason: "private_address"})
+    expect(await post("http://miniapp.example.com/x")).toEqual({kind: "unreachable", reason: "bad_url"})
+    handler = (_request, socket) => redirect(socket, "https://other.example.com/x")
+    expect(await post("https://miniapp.example.com/x")).toEqual({kind: "unreachable", reason: "bad_redirect"})
   })
 })

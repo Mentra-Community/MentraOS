@@ -46,6 +46,7 @@ import {WorkspaceAuditEventModel} from "../packages/core/src/models/workspace-au
 import {WorkspaceInvitationModel} from "../packages/core/src/models/workspace-invitation.model"
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
 import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
+import * as formProcess from "../packages/core/src/services/registry/form-process.service"
 import * as authorization from "../packages/core/src/services/workspaces/authorization.service"
 import {createWorkspace, deleteWorkspace, type Actor} from "../packages/core/src/services/workspaces/workspace.service"
 import {membershipRow} from "./support/membership-row"
@@ -1673,5 +1674,51 @@ describe("an Organization Admin's tools in the workspace portal", () => {
     restoreEnv()
     restoreEnv = applyEnv({...TEST_ENV, CLOUD_CORE_FLEET_URL: `http://127.0.0.1:${fleet.port}`, CLOUD_CORE_FLEET_SECRET: SECRET, CLOUD_CORE_ENVIRONMENT: "prod"})
     expect(await reset(admin)).toBe(false)
+  })
+})
+
+describe("a form setting's Process", () => {
+  const body = JSON.stringify({
+    url: "https://miniapps.example.com/documentation/",
+    key: "modes",
+    field: "form",
+    document: {name: "DVI.xlsx", type: "", data: "YQ=="},
+    instructions: "VIN is required",
+  })
+  const TEMPLATE = {fields: [{id: "vin", label: "VIN", type: "text" as const}], tables: []}
+
+  test("Core answers it itself as the admin, ahead of the forwarder; a Member is 403", async () => {
+    const owner = await portalPerson("p-owner")
+    const member = await portalPerson("p-member")
+    const ws = await workspaceWith(owner, {member})
+    const spy = spyOn(formProcess, "processMiniappForm").mockResolvedValue(TEMPLATE)
+    try {
+      const path = `/workspaces/${ws}/miniapp-forms/process`
+      const reply = await fromPortal(owner, "POST", path, {headers: {"content-type": "application/json"}, body})
+      expect(reply.status).toBe(200)
+      expect(reply.json).toEqual(TEMPLATE)
+      expect(spy.mock.calls[0]![0]).toEqual({
+        workspaceId: ws,
+        mentraUserId: owner.mentraUserId,
+        url: "https://miniapps.example.com/documentation/",
+        key: "modes",
+        field: "form",
+        document: {name: "DVI.xlsx", type: "", data: "YQ=="},
+        instructions: "VIN is required",
+      })
+      expect((await fromPortal(member, "POST", path, {headers: {"content-type": "application/json"}, body})).status).toBe(403)
+      expect(spy.mock.calls).toHaveLength(1)
+
+      // A workspace key presses it as the member who created it; a read-only key can't.
+      const token = (await keyOf(owner, ws, {scopes: ["fleet.read", "miniapps.assign"]})).json.token as string
+      expect((await fromKey(token, "POST", path, body)).status).toBe(200)
+      expect(spy.mock.calls[1]![0].mentraUserId).toBe(owner.mentraUserId)
+      const reader = (await keyOf(owner, ws, {scopes: ["fleet.read"]})).json.token as string
+      expect((await fromKey(reader, "POST", path, body)).status).toBe(403)
+      expect(spy.mock.calls).toHaveLength(2)
+      expect(received).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

@@ -32,6 +32,9 @@ export type WorkspaceErrorCode =
   | "license_not_found"
   | "license_ended"
   | "no_seats_available"
+  // A form setting's Process (`services/registry/form-process.service.ts`).
+  | "form_not_processed"
+  | "miniapp_unavailable"
 
 const STATUS_BY_CODE: Record<WorkspaceErrorCode, number> = {
   not_found: 404,
@@ -57,6 +60,8 @@ const STATUS_BY_CODE: Record<WorkspaceErrorCode, number> = {
   license_not_found: 404,
   license_ended: 409,
   no_seats_available: 409,
+  form_not_processed: 422,
+  miniapp_unavailable: 503,
 }
 
 /**

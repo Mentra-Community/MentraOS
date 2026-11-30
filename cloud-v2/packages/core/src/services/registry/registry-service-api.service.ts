@@ -161,7 +161,7 @@ export async function checkRegistryUrls(
 }
 
 /** The admin as the person registering, with their tenant, in an active workspace; and whether they are its member. */
-async function assigningAdmin(
+export async function assigningAdmin(
   workspaceId: string,
   mentraUserId: string,
 ): Promise<{registrant: RegistryRegistrant; member: boolean}> {
@@ -179,7 +179,7 @@ async function assigningAdmin(
  * The admin's miniapp token for a sign-in challenge's package. Only a member's token names the workspace: a claim is
  * never false.
  */
-function challengeTokens(registrant: RegistryRegistrant, member: boolean, workspaceId: string): ChallengeTokenSource {
+export function challengeTokens(registrant: RegistryRegistrant, member: boolean, workspaceId: string): ChallengeTokenSource {
   return async (packageName) =>
     (
       await mintMiniappTokenFor({

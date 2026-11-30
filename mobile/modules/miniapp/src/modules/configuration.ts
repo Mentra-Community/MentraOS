@@ -1,16 +1,22 @@
+import type {ConfigurationFile} from "@mentra/cloud-protocol/miniapp-configuration-types"
+
 import type {MiniappSession} from "../session"
 import type {UnsubscribeFn} from "./events"
 
+/**
+ * A file a configuration value names (a `file` value, or a `form` template's source document); its bytes are in the
+ * miniapp's blob store under `configuration/<sha256>`. A `form` value is a `FormTemplate`.
+ */
+export type {
+  ConfigurationFile,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+} from "@mentra/cloud-protocol/miniapp-configuration-types"
+
 /** Where a value came from: the bundle's own default, the deployment, or the person's workspace. */
 export type ConfigurationSource = "shipped" | "deployment" | "workspace"
-
-/** A file a configuration value names; its bytes are in the miniapp's blob store under `configuration/<sha256>`. */
-export interface ConfigurationFile {
-  name: string
-  type: string
-  size: number
-  sha256: string
-}
 
 export class MiniappConfigurationError extends Error {
   constructor(public readonly key: string) {

@@ -175,6 +175,7 @@
               "boolean",
               "choice",
               "file",
+              "form",
               "list"
             ]
           },
@@ -221,6 +222,11 @@
           },
           "maxBytes": {
             "type": "integer"
+          },
+          "process": {
+            "type": "string",
+            "pattern": "^/",
+            "description": "For a form: the path on the miniapp's backendUrl that reads a source document into a form template when a workspace admin presses Process."
           },
           "maxLength": {
             "type": "integer"

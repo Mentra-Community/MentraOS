@@ -12,6 +12,10 @@
  */
 import {z} from "zod"
 
+import {FORM_ID, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
+
+export * from "./miniapp-configuration-types"
+
 export type ConfigurationLayer = "shipped" | "deployment" | "workspace"
 /** The layers above `shipped` a key may name in `setBy`; `person` lets the miniapp offer the person their own. */
 export type ConfigurationSetter = "deployment" | "workspace" | "person"
@@ -24,15 +28,13 @@ export const CONFIGURATION_LIMITS = {
   /** A file as MFM stores it: Core forwards requests of at most 1 MiB, and a file travels as base64 in JSON. */
   maxFileBytes: 700 * 1024,
   maxFilesPerAssignment: 20,
+  /** A form template's single fields, tables, a table's columns and a choice's options, each at most. */
+  maxFormFields: 200,
+  maxFormTables: 20,
+  maxFormColumns: 50,
+  maxFormOptions: 200,
+  maxFormInstructionsBytes: 8_192,
 } as const
-
-/** A file value: the engine stores its bytes in the miniapp's blob store as `configurationFileKey(sha256)`. */
-export interface ConfigurationFile {
-  name: string
-  type: string
-  size: number
-  sha256: string
-}
 
 export const ConfigurationFileSchema: z.ZodType<ConfigurationFile> = z
   .object({
@@ -47,6 +49,61 @@ export const ConfigurationFileSchema: z.ZodType<ConfigurationFile> = z
 export function configurationFileKey(sha256: string): string {
   return `configuration/${sha256}`
 }
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).byteLength
+}
+
+// -- Form templates -------------------------------------------------------------------------------------------
+
+
+const FormFieldSchema = z
+  .object({
+    id: z.string().regex(FORM_ID),
+    label: z.string().min(1).max(200),
+    type: z.enum(["text", "number", "date", "checkbox", "choice"]),
+    options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
+    required: z.literal(true).optional(),
+    perSession: z.literal(true).optional(),
+  })
+  .strict()
+  .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+
+const unique = (ids: string[]) => new Set(ids).size === ids.length
+
+/** The template format, with its rules: unique ids, `perSession` on table columns only, options on choices only. */
+export const FormTemplateSchema: z.ZodType<FormTemplate> = z
+  .object({
+    fields: z
+      .array(FormFieldSchema)
+      .max(CONFIGURATION_LIMITS.maxFormFields)
+      .refine((fields) => fields.every((field) => !field.perSession), "perSession is for table columns only"),
+    tables: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(FORM_ID),
+            label: z.string().min(1).max(200),
+            columns: z
+              .array(FormFieldSchema)
+              .min(1)
+              .max(CONFIGURATION_LIMITS.maxFormColumns)
+              .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table"),
+          })
+          .strict(),
+      )
+      .max(CONFIGURATION_LIMITS.maxFormTables),
+    file: ConfigurationFileSchema.optional(),
+    instructions: z
+      .string()
+      .refine((text) => utf8Bytes(text) <= CONFIGURATION_LIMITS.maxFormInstructionsBytes, "instructions are too long")
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (template) => unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
+    "field and table ids are unique in the template",
+  ) as z.ZodType<FormTemplate>
 
 const KEY = z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,63}$/)
 const LABEL = z.string().min(1).max(100)
@@ -68,6 +125,20 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
       ...fieldBase,
       type: z.literal("file"),
       /** MIME types or extensions (`.xlsx`), as an `<input accept>` takes them. */
+      accept: z.array(z.string().min(1).max(200)).max(20).optional(),
+      maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...fieldBase,
+      type: z.literal("form"),
+      /**
+       * The path on the miniapp's `backendUrl` that processes a source document into a template. Without it, the
+       * setting takes a template only, with no source document.
+       */
+      process: z.string().regex(/^\/[A-Za-z0-9._~\/-]{0,199}$/).optional(),
+      /** The source document's types, as a `file` setting's. */
       accept: z.array(z.string().min(1).max(200)).max(20).optional(),
       maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
     })
@@ -139,10 +210,6 @@ export function setByOf(entry: ConfigurationEntry): ConfigurationSetter[] {
   return entry.setBy ?? ["deployment"]
 }
 
-function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength
-}
-
 function checkScalar(field: ConfigurationField, value: unknown, layer: ConfigurationLayer): unknown {
   switch (field.type) {
     case "string":
@@ -172,6 +239,17 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
       const parsed = ConfigurationFileSchema.safeParse(value)
       if (!parsed.success) return undefined
       if (field.maxBytes !== undefined && parsed.data.size > field.maxBytes) return undefined
+      return parsed.data
+    }
+    case "form": {
+      const parsed = FormTemplateSchema.safeParse(value)
+      if (!parsed.success) return undefined
+      const file = parsed.data.file
+      if (file) {
+        // A source document is processed by the declared route, and a shipped one would be a bundle path.
+        if (layer === "shipped" || field.process === undefined) return undefined
+        if (field.maxBytes !== undefined && file.size > field.maxBytes) return undefined
+      }
       return parsed.data
     }
   }
@@ -276,24 +354,30 @@ export function mergeConfiguration(
   return {values, sources, rejected}
 }
 
-/** Every file a set of values names, by SHA-256. */
+/** The file a checked value of this field names: a `file` value, or a `form` template's source document. */
+function fileOf(field: ConfigurationField, value: unknown): ConfigurationFile | undefined {
+  if (!value) return undefined
+  if (field.type === "file") return value as ConfigurationFile
+  if (field.type === "form") return (value as FormTemplate).file
+  return undefined
+}
+
+/** Every file a set of checked values names, by SHA-256: `file` values and `form` templates' source documents. */
 export function configurationFiles(
   declaration: ConfigurationDeclaration,
   values: Readonly<Record<string, unknown>>,
 ): ConfigurationFile[] {
   const files = new Map<string, ConfigurationFile>()
+  const add = (file: ConfigurationFile | undefined) => file && files.set(file.sha256, file)
   for (const entry of declaration) {
     const value = values[entry.key]
     if (value === undefined) continue
-    if (entry.type === "file") files.set((value as ConfigurationFile).sha256, value as ConfigurationFile)
-    if (entry.type !== "list") continue
+    if (entry.type !== "list") {
+      add(fileOf(entry, value))
+      continue
+    }
     for (const item of value as Record<string, unknown>[]) {
-      for (const field of entry.fields) {
-        if (field.type === "file" && item[field.key]) {
-          const file = item[field.key] as ConfigurationFile
-          files.set(file.sha256, file)
-        }
-      }
+      for (const field of entry.fields) add(fileOf(field, item[field.key]))
     }
   }
   return [...files.values()]
