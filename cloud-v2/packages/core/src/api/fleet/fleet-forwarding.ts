@@ -29,7 +29,9 @@
  *  - `/api/portal/fleet`: a person signed in to the workspace portal by its session cookie (a bearer, a workspace
  *    key or an operator key is 403; the admin portal's cookie is not read here). A workspace path then needs a
  *    capability in that workspace, decided by Core's `authorize`: `fleet.read` for GET and HEAD, `miniapps.assign`
- *    for every other method. An Organization Admin holds every workspace capability as an Owner does, member or
+ *    for every other method. The one exception is the files a workspace's miniapp settings name
+ *    (`workspaces/:id/configuration-files` and `.../configuration-files/:sha256`, GET and HEAD): every member may
+ *    download them, so they need `miniapps.access`. An Organization Admin holds every workspace capability as an Owner does, member or
  *    not; a Member or Developer holds neither and gets 403; an unknown or deleted workspace is 404. Fleet is not
  *    called for a refused request. The organization view (`/organization/*`) is the admin surface's data, read
  *    from the portal: it needs `organization.fleet.administer` (403 otherwise), takes `GET` and `HEAD` only (405
@@ -321,9 +323,19 @@ function portalWorkspaceOf(suffix: string): string | null {
   return decodeURIComponent(second)
 }
 
-/** Reading is `fleet.read`; every other method changes something, which is `miniapps.assign`. */
-function capabilityFor(method: string): "fleet.read" | "miniapps.assign" {
-  return method === "GET" || method === "HEAD" ? "fleet.read" : "miniapps.assign"
+/** The files a workspace's miniapp settings name (`configuration-files`, and one of them by hash). */
+const CONFIGURATION_FILES_SEGMENT = "configuration-files"
+
+/**
+ * Reading is `fleet.read`, except the workspace's settings files, which every member may download
+ * (`miniapps.access`): the list and one file, exactly as received. Every other method changes something, which is
+ * `miniapps.assign`.
+ */
+function capabilityFor(method: string, suffix: string): "fleet.read" | "miniapps.assign" | "miniapps.access" {
+  if (method !== "GET" && method !== "HEAD") return "miniapps.assign"
+  const [, , , third, fourth, ...rest] = suffix.split("/")
+  const filesRead = third === CONFIGURATION_FILES_SEGMENT && rest.length === 0 && (fourth === undefined || fourth.length > 0)
+  return filesRead ? "miniapps.access" : "fleet.read"
 }
 
 /**
@@ -343,7 +355,7 @@ function forwardPortal(): Handler<AppEnv> {
     const workspaceId = portalWorkspaceOf(suffix)
     if (workspaceId === null) return c.json({error: "not_found"}, 404)
 
-    const decision = await authorize(caller.person, {workspaceId, capability: capabilityFor(c.req.method)})
+    const decision = await authorize(caller.person, {workspaceId, capability: capabilityFor(c.req.method, suffix)})
     if (!decision.allowed) return denied(c, decision)
     const scope = {kind: "workspace", workspaceId} as const
     return forwardJson(c, {

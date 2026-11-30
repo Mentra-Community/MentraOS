@@ -1211,6 +1211,19 @@ describe("the workspace portal", () => {
     expect(received).toEqual([])
   })
 
+  test("a Member reaches the settings files, the list and one by hash, and nothing else of Fleet", async () => {
+    const owner = await portalPerson("p-owner")
+    const member = await portalPerson("p-member")
+    const ws = await workspaceWith(owner, {member})
+    const sha = "a".repeat(64)
+    expect((await fromPortal(member, "GET", `/workspaces/${ws}/configuration-files`)).status).toBe(200)
+    expect((await fromPortal(member, "GET", `/workspaces/${ws}/configuration-files/${sha}`)).status).toBe(200)
+    for (const [method, path] of [["GET", `/configuration-files/${sha}/more`], ["DELETE", `/configuration-files/${sha}`]]) {
+      expect({method, path, status: (await fromPortal(member, method!, `/workspaces/${ws}${path}`)).status}).toEqual({method, path, status: 403})
+    }
+    expect(received.map(call => call.method)).toEqual(["GET", "GET"])
+  })
+
   test("read-only: fleet.read without miniapps.assign can GET and is 403 on POST and DELETE", async () => {
     const owner = await portalPerson("p-owner")
     const ws = await workspaceWith(owner)
