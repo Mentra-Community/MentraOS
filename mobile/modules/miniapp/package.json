@@ -35,6 +35,10 @@
       "types": "./dist/hardware.d.ts",
       "default": "./dist/hardware.js"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

@@ -26,6 +26,7 @@ npm install @mentra/miniapp
 | `@mentra/miniapp`          | `MiniappSession`, `NotConnectedError`, transports, manifest-types re-exports, module type exports |
 | `@mentra/miniapp/react`    | React hooks + `<MentraProvider>` + `<MiniappHeader>`                                              |
 | `@mentra/miniapp/protocol` | `MiniappRequestType`, `MiniappResponseType`, `MiniappStreamType`, `MiniappErrorCode`              |
+| `@mentra/miniapp/testing`  | `fakeSession`: the whole session in memory, to test background code without hardware              |
 
 ## Quick start
 

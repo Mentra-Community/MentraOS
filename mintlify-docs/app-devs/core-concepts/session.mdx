@@ -31,8 +31,8 @@ registerMiniapp((session) => {
 
 You don't create or connect the session yourself. The host does it and runs your
 handler. Everything you do with the glasses goes through `session`. (For advanced
-or testing use you can `new MiniappSession()` and call `connect()` directly, but a
-normal miniapp never needs to.)
+use you can `new MiniappSession()` and call `connect()` directly, but a normal
+miniapp never needs to. To test, use a fake session: see below.)
 
 ## Modules
 
@@ -165,6 +165,52 @@ succeeded.
 | `session.visibility` | `"foreground" \| "background"` | Whether the user is currently in your miniapp. |
 | `session.colorScheme` | `"light" \| "dark"` | The host's current color scheme. |
 | `session.ready` | `boolean` | Whether the connect handshake has completed. |
+
+## Testing without glasses
+
+`@mentra/miniapp/testing` fakes the whole session, every module, so a test or a
+script can drive your background code with no phone and no glasses: against your
+real backend and real models, for example after changing a prompt. It is typed
+against the SDK: a capability added to the SDK is faked before it ships.
+
+```ts
+import {fakeSession} from "@mentra/miniapp/testing"
+
+const fake = fakeSession({
+  // session.auth.fetch, blob.upload and blob.setFromUrl go here: your backend, in this process.
+  fetch: (url, init) => app.request(url.replace(BACKEND_URL, ""), init),
+  photos: {dent: dentJpeg}, // what the camera can hand out, by name
+  configuration: {mode: "auto"},
+})
+const {session} = fake
+new MyController(session).start()
+
+// Inputs: emit to any on… function, typed from it, or use a shortcut.
+fake.connect()
+fake.emit(session.glasses.onBattery, {level: 15, charging: false})
+fake.show("dent") // the next photo the camera takes
+await fake.say("there's a dent in the door, take a photo") // heard half-said, then whole
+await fake.request("my:stop") // the screen calling your ui.handle
+fake.configure("mode", "manual") // configuration.onChange hears it
+fake.permit("camera", false) // permissions.onUpdate hears it
+
+// What only the test can make up: answer it.
+fake.answer(session.location.getOnce, async () => ({lat: 48.85, lng: 2.35}))
+
+// Outputs: every call is recorded.
+await fake.settled() // no fetch or speech in flight
+fake.spoken // what was said on the glasses
+fake.called(session.display.render) // each render's arguments
+fake.last("my:state") // the last message sent to your screen on that channel
+fake.taken // the photos taken, with the options they were asked with
+```
+
+Defaults when the test doesn't care: storage and blob storage in memory
+(`fake.storage`, `fake.blobs`), permissions granted, renders displayed, the LED
+and the speaker succeed, lists empty. What can only be made up (a route, a
+meeting, a cloud photo) rejects until answered. It isn't a simulator: no
+timing, no Bluetooth, no glasses behavior, and handlers get every event emitted
+to them.
 
 ## Next steps
 
