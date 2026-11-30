@@ -49,7 +49,7 @@ const setFast = (fast: "up" | "down") => {
   mockLink.listeners.forEach((listener) => listener({...mockLink.state}))
 }
 
-const {openCameraSession, PENDING_GUARD, CAMERA_DEPTH} = jest.requireActual<typeof import("../glasses-wifi/camera-session")>(
+const {openCameraSession, PENDING_GUARD, CAMERA_DEPTH, BLUETOOTH_PENDING} = jest.requireActual<typeof import("../glasses-wifi/camera-session")>(
   "../glasses-wifi/camera-session",
 )
 const settle = async () => {
@@ -251,32 +251,70 @@ describe("camera session", () => {
     void session.close()
   })
 
-  it("continuous: waits while only Bluetooth is left and goes on when the fast link is back", async () => {
-    const {taken, take} = camera()
+  it("continuous: goes on over Bluetooth when the fast link drops, one photo at a time, and speeds up when it is back", async () => {
+    const {shots, released, take} = handCamera()
     const session = openCameraSession(take, {sound: false}, "test")
-    session.continuous().onPhoto((capture) => (capture as {release: () => void}).release())
+    const handed: Array<{release: () => void}> = []
+    session.continuous().onPhoto((capture) => handed.push(capture as {release: () => void}))
     await settle()
+    // Fast link up: the camera has its full queue.
+    expect(shots).toHaveLength(CAMERA_DEPTH)
     setFast("down")
+    // The ones on the camera are taken and handed out; none is asked for until they are released.
+    shots.forEach((shot) => shot())
     await settle()
-    const whileDown = taken.length
+    expect(handed).toHaveLength(CAMERA_DEPTH)
+    expect(shots).toHaveLength(CAMERA_DEPTH)
+    handed.splice(0).forEach((capture) => capture.release())
     await settle()
-    expect(taken.length).toBe(whileDown)
+    // Bluetooth only: one at a time, the next once the last is released. It never stops.
+    for (let photo = 0; photo < 3; photo++) {
+      expect(shots).toHaveLength(CAMERA_DEPTH + photo + 1)
+      shots[shots.length - 1]()
+      await settle()
+      expect(shots).toHaveLength(CAMERA_DEPTH + photo + 1)
+      handed.splice(0).forEach((capture) => capture.release())
+      await settle()
+    }
+    expect(released).toHaveLength(CAMERA_DEPTH + 3)
+    // The fast link is back: the camera's queue fills again.
     setFast("up")
     await settle()
-    expect(taken.length).toBeGreaterThan(whileDown)
-    await session.close()
+    expect(shots.length - released.length).toBe(CAMERA_DEPTH)
+    void session.close()
   })
 
-  it("continuous: takes nothing while the fast link can't come up, but a tap still goes through", async () => {
+  it("continuous: takes photos over Bluetooth while the fast link can't come up, one at a time", async () => {
     mockLink.fail = true
     const {taken, take} = camera()
     const session = openCameraSession(take, {sound: false}, "test")
     session.continuous()
     await settle()
+    expect(taken).toHaveLength(BLUETOOTH_PENDING)
+    taken[0].release()
+    await settle()
+    expect(taken).toHaveLength(BLUETOOTH_PENDING + 1)
+    // A tap waits for the camera, then goes through.
+    const asked = session.capture({sound: true})
+    taken[1].release()
+    expect((await asked).options).toEqual({sound: true})
+    taken.forEach((capture) => capture.release())
+    await session.close()
+  })
+
+  it("continuous: takes nothing while the glasses are away, and goes on over Bluetooth once they are back", async () => {
+    mockLink.fail = true
+    mockLink.state = {glasses: "disconnected", fast: "down"}
+    const {taken, take} = camera()
+    const session = openCameraSession(take, {sound: false}, "test")
+    session.continuous()
+    await settle()
     expect(taken).toHaveLength(0)
-    const asked = await session.capture({sound: true})
-    expect(asked.options).toEqual({sound: true})
-    asked.release()
+    mockLink.state = {glasses: "connected", fast: "down"}
+    mockLink.listeners.forEach((listener) => listener({...mockLink.state}))
+    await settle()
+    expect(taken).toHaveLength(BLUETOOTH_PENDING)
+    taken.forEach((capture) => capture.release())
     await session.close()
   })
 

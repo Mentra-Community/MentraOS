@@ -776,25 +776,36 @@ password or address. On an iPhone, joining the glasses' hotspot takes the
 phone's Wi-Fi while it is held, so hold it only while you take photos.
 
 `openCamera(options)` opens the camera for a stretch of work (documenting a
-site, a walk-through), built on `link`: from open to `close()` the SDK holds the
-fast link, so full photos come over Wi-Fi, and keeps the camera warm with the
-session's settings, so each photo is taken at once. Every photo goes through the
-session the same way, one at a time; only what asks for it differs.
-`session.capture(options)` takes one photo (a tap), in the session's turn, even
-while only Bluetooth is left. `session.continuous(options)` takes photos back to
-back on their own, as fast as the camera takes them, each handed to `onPhoto`,
-until `stop()`, which keeps the session. It waits by itself while the fast link
-is down, so photos never pile up on the glasses behind Bluetooth. Each photo is
-a capture like `capturePhoto`'s; release each when done. `close()` stops taking
-photos at once, and resolves and gives the link and camera back once the photos
-the session handed out are released:
+site, a walk-through). While it is open the camera stays warm, so each photo is
+taken at once, and the SDK holds the fast link for you: you don't call
+`link.openFast()` yourself.
+
+- `await session.capture(options)` takes one photo now (a tap), with these
+  options over the session's. It works over Bluetooth too.
+- `session.continuous(options)` takes photos on its own until `stop()`, and
+  hands each to `onPhoto` once it is taken:
+  - With the fast link up, you get them about one a second.
+  - Without it (the glasses out of Wi-Fi range, or the link couldn't come up),
+    you get about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size
+    (1280x960 for `size: "auto"`). Once the link is back it speeds up again by
+    itself. `link.state.fast` and `link.onChange` tell you which.
+  - It never stops on its own. It only waits while the glasses are
+    disconnected.
+- Each photo is a capture like `capturePhoto`'s. Release each one once you have
+  it (`photo()`, then `release()`): the session takes the next photo only once
+  you have released enough. Over Bluetooth that is the previous one; over the
+  fast link it waits once 12 are unreleased. A run whose photos you never
+  release stops taking them.
+- `stop()` stops the run and keeps the session. `close()` stops taking photos,
+  and resolves once every photo the session handed out is released.
 
 ```ts
 const camera = BluetoothSdk.openCamera({size: "medium"})
 const one = await camera.capture({sound: true}) // a tap
 const auto = camera.continuous({sound: false}) // silent
-auto.onPhoto((capture) => {
-  // a normal capture: captured, photo(), release()
+auto.onPhoto(async (capture) => {
+  const photo = await capture.photo() // {fileUri, thumbnail, ...}
+  await capture.release() // over Bluetooth, the next photo waits for this
 })
 auto.stop()
 await camera.close()

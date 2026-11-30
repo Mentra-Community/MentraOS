@@ -190,18 +190,22 @@ export interface ContinuousCapture<C extends PhotoCapture = PhotoCapture> {
 
 /**
  * The glasses camera, opened for a stretch of work ({@link CameraModule.open}). From open to
- * {@link close} the Mentra App holds the glasses Wi-Fi link, so full photos come over it, and
- * keeps the camera warm, so each photo is taken at once. Every photo goes through the session the
- * same way, in order; its photos have a preview when the session asked for one. Only the continuous
- * trigger's next photo waits on the glasses while one is being taken.
+ * {@link close} the Mentra App holds the glasses Wi-Fi link, so full photos come over it while it
+ * is up (over Bluetooth otherwise), and keeps the camera warm, so each photo is taken at once.
+ * Every photo goes through the session the same way, in order; its photos have a preview when the
+ * session asked for one. Only the continuous trigger's next photo waits on the glasses while one is
+ * being taken.
  */
 export interface CameraSession<C extends PhotoCapture = PhotoCapture> {
   /** One photo (a tap), with these options over the session's, taken in the session's turn; resolves once started. */
   capture(options?: TakePhotoOptions): Promise<C>
   /**
-   * Photos back to back on their own, as fast as the camera takes them, with these options over
-   * the session's, until `stop()` or the session closes. It waits by itself while the link is down,
-   * so photos never pile up on the glasses. Starting another stops this one.
+   * Photos on their own, with these options over the session's, each handed to `onPhoto` once
+   * taken, until `stop()` or the session closes: about one a second while the glasses Wi-Fi is up,
+   * about one every 4 to 5 s over Bluetooth while it isn't (at Bluetooth's size). It never stops on its
+   * own; it waits only while the glasses are disconnected. Release each photo once you have it: the
+   * next is taken only once you have released enough (over Bluetooth, the previous one; over Wi-Fi,
+   * it waits once 12 are unreleased). Starting another stops this one.
    */
   continuous(options?: TakePhotoOptions): ContinuousCapture<C>
   /** Stop taking photos at once; resolves once the photos the session handed out are released and the link given back. */
@@ -369,10 +373,11 @@ export class CameraModule {
 
   /**
    * Open the camera for a stretch of work (documenting a site, a walk-through). From open to
-   * `close()` the Mentra App holds the glasses Wi-Fi link, so full photos come over it, and keeps
-   * the camera warm with these settings, so each photo is taken at once. `camera.capture(options)`
-   * takes one photo (a tap); `camera.continuous()` takes them back to back. Both are
-   * captures like {@link capture}'s, through the same session; release each when done.
+   * `close()` the Mentra App holds the glasses Wi-Fi link, so full photos come over it while it is
+   * up (over Bluetooth otherwise), and keeps the camera warm with these settings, so each photo is
+   * taken at once. `camera.capture(options)` takes one photo (a tap); `camera.continuous()` takes
+   * them back to back. Both are captures like {@link capture}'s, through the same session; release
+   * each when done.
    * `preview: true` gives every photo a preview. A miniapp has one camera open at a time: open it
    * again only after `close()`. The miniapp closing closes it. Requires CAMERA permission.
    */

@@ -5,23 +5,32 @@ import {delay} from "./native"
  * A camera session: the glasses camera opened for a stretch of work (documenting a job, a
  * walk-through), the same in the Bluetooth SDK (`BluetoothSdk.openCamera`) and the Mentra Miniapp
  * SDK (`camera.open`), which the Mentra App runs with this. From open to close the session holds
- * the glasses fast link, so full photos come over Wi-Fi, and keeps the camera warm, so each photo
- * is taken at once. Every photo goes through the session the same way, one at a time; the only
- * thing that differs is what asks for it:
+ * the glasses fast link, so full photos come over Wi-Fi while it is up (over Bluetooth otherwise),
+ * and keeps the camera warm, so each photo is taken at once. Every photo goes through the session
+ * the same way, one at a time; the only thing that differs is what asks for it:
  *
  * - `capture(options)`: one photo, for a person's tap or voice, taken in the session's turn.
- * - `continuous(options)`: photos back to back on their own, as fast as the camera takes them,
- *   until the trigger stops. Each is handed out once the camera took it; stopping releases the
- *   ones it hasn't, so none is taken after. An internal guard, which callers neither set nor see, holds it while
- *   the fast link is down or while {@link PENDING_GUARD} of the session's photos are still on the
- *   glasses (handed out and not released), so photos never pile up there behind Bluetooth.
+ * - `continuous(options)`: photos back to back on their own until the trigger stops, over
+ *   whichever link is up; it never stops for the fast link. While the fast link is up they come as
+ *   fast as the camera takes them, with up to {@link PENDING_GUARD} of the session's photos on the
+ *   glasses (handed out and not released). While only Bluetooth is left, the next is asked for once
+ *   the last is released ({@link BLUETOOTH_PENDING}), so they come as fast as Bluetooth brings them
+ *   and never pile up on the glasses; the ones already out when the fast link dropped finish first.
+ *   It waits only while the glasses aren't connected at all. Each is handed out once the camera took it; stopping releases
+ *   the ones it hasn't, so none is taken after.
  *
  * `close()` stops taking photos and gives the link and the camera back once every photo the
  * session handed out is released, so photos still on their way keep coming over Wi-Fi.
  */
 
-/** How many of a session's photos may stay on the glasses before its continuous trigger waits. */
+/** How many of a session's photos may stay on the glasses, while the fast link is up, before its continuous trigger waits. */
 export const PENDING_GUARD = 12
+/**
+ * The same while only Bluetooth is left: one. Each photo then crosses Bluetooth (about 2 s for
+ * `size: "auto"`, which the glasses shrink for it), so the trigger asks for the next once the last
+ * is released, and goes at Bluetooth's pace instead of stopping.
+ */
+export const BLUETOOTH_PENDING = 1
 /**
  * How many of the continuous trigger's captures the glasses camera has at once: the one being taken
  * and the next ones, asked with `queue: true` so they wait in the camera's queue. The camera starts
@@ -49,8 +58,12 @@ export interface CameraSession<C> {
   /** One photo with these options (over the session's), taken in the session's turn; resolves once it is started. */
   capture(options?: object): Promise<C>
   /**
-   * Take photos back to back on their own, with these options (over the session's), until the
-   * trigger is stopped or the session closes. One at a time: starting another stops this one.
+   * Take photos on their own, with these options (over the session's), each handed to `onPhoto`
+   * once taken, until the trigger is stopped or the session closes: about one a second while the
+   * fast link is up, about one every 4 to 5 s over Bluetooth while it isn't. It waits only while the
+   * glasses are disconnected. Release each photo once you have it: over Bluetooth the next is taken
+   * only once the previous is released, over the fast link once fewer than 12 are unreleased.
+   * One at a time: starting another stops this one.
    */
   continuous(options?: object): ContinuousCapture<C>
   /**
@@ -103,8 +116,14 @@ export function openCameraSession<O extends object, C extends {readonly captured
   }
   /** Whether the fast link is up, as last heard. */
   let linkUp = false
-  /** The guard: the trigger takes photos while the fast link is up and the glasses have room. */
-  const triggerTakes = () => !!trigger && linkUp && pending < PENDING_GUARD
+  /** Whether the glasses are connected over Bluetooth, as last heard: with neither link, no photo can be taken. */
+  let glassesConnected = link.state.glasses === "connected"
+  /**
+   * The guard: the trigger takes photos while the glasses are there and have room, which is less while only Bluetooth
+   * is left.
+   */
+  const triggerTakes = () =>
+    !!trigger && (linkUp || glassesConnected) && pending < (linkUp ? PENDING_GUARD : BLUETOOTH_PENDING)
   const setLink = (up: boolean) => {
     linkUp = up
     wake()
@@ -147,6 +166,7 @@ export function openCameraSession<O extends object, C extends {readonly captured
 
   // Glasses that come back after the link ended get asked again; while it is held, opening waits on it.
   const stopWatching = link.onChange((links) => {
+    glassesConnected = links.glasses === "connected"
     setLink(links.fast === "up")
     if (links.glasses === "connected" && links.fast === "down") void hold()
     if (links.glasses === "connected") holdWarm()

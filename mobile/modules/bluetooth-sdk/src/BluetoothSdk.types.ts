@@ -1754,10 +1754,10 @@ export interface BluetoothSdkPublicModule {
   /**
    * Open the camera for a stretch of work (documenting a site, a walk-through): see
    * {@link import("./glasses-wifi/camera-session").CameraSession}. From open to `close()` the SDK
-   * holds the fast link, so full photos come over Wi-Fi, and keeps the camera warm with these
-   * settings, so each photo is taken at once. `session.capture(options)` takes one photo (a tap),
-   * `session.continuous()` takes them back to back; both are captures like
-   * `capturePhoto`'s, through the same session. `preview: true` gives every photo a preview.
+   * holds the fast link, so full photos come over Wi-Fi while it is up (over Bluetooth otherwise),
+   * and keeps the camera warm with these settings, so each photo is taken at once.
+   * `session.capture(options)` takes one photo (a tap), `session.continuous()` takes them back to
+   * back; both are captures like `capturePhoto`'s, through the same session. `preview: true` gives every photo a preview.
    */
   openCamera(
     options: CapturePhotoParams & {preview: true},
