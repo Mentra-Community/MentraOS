@@ -1313,6 +1313,15 @@ describe("form process", () => {
     expect(await failure(press())).toEqual({code: "form_not_processed", status: 422, message: "This workbook has no form in it."})
   })
 
+  test("a document the backend prepared comes back with the template; one the setting doesn't take is refused", async () => {
+    const prepared = {name: "DVI.xlsx", type: "", data: Buffer.from("a prepared workbook").toString("base64")}
+    backend(200, {...TEMPLATE, document: prepared})
+    expect(await press()).toEqual({...TEMPLATE, document: prepared})
+    mocks.pop()!.mockRestore()
+    backend(200, {...TEMPLATE, document: {...prepared, name: "DVI.pdf"}})
+    expect(await failure(press())).toMatchObject({code: "miniapp_unavailable"})
+  })
+
   test("an answer that isn't a template is refused", async () => {
     backend(200, {fields: [{id: "Bad Id", label: "x", type: "text"}], tables: []})
     expect(await failure(press())).toMatchObject({code: "miniapp_unavailable", status: 503})

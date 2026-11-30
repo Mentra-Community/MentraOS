@@ -14,7 +14,7 @@
  * - it follows at most 3 redirects, checking each the same way, and none on a
  *   request that carries a bearer token;
  * - it reads at most 64 KB of body within 5 seconds overall (a backend post:
- *   256 KB within its own wait, and no redirects);
+ *   1.25 MB within its own wait, and no redirects);
  * - it sends no cookies, and no credential except the bearer token of a
  *   sign-in challenge retry.
  *
@@ -34,8 +34,8 @@ export {isPublicAddress} from "./address-policy"
 
 /** The most body the fetcher reads, in bytes. */
 export const MINIAPP_FETCH_MAX_BYTES = 64 * 1024
-/** The most body a backend post reads, in bytes. */
-export const MINIAPP_POST_MAX_BYTES = 256 * 1024
+/** The most body a backend post reads, in bytes: a form template and a prepared document of 700 KB, in base64. */
+export const MINIAPP_POST_MAX_BYTES = 1280 * 1024
 /** The whole fetch, redirects included, in milliseconds. */
 export const MINIAPP_FETCH_TIMEOUT_MS = 5_000
 /** Redirects followed before the fetch gives up. */

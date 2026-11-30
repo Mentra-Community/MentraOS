@@ -2,8 +2,10 @@
  * @fileoverview Process for a `form` setting (design: design_docs/platform/enterprise/miniapp-form-settings/spec.md):
  * a workspace admin presses Process, and Core posts the source document and the instructions to the route the
  * miniapp declares (`process`, a path on its backend) once, as that admin, with the same miniapp token a phone of
- * theirs would get. The backend answers the template's `{fields, tables}`, or an error message for the admin.
- * Nothing is saved: the editor shows the result, and the dialog's Save stores the document and the template.
+ * theirs would get. The backend answers the template's `{fields, tables}`, or an error message for the admin. It may
+ * also answer a `document` that replaces the one sent: the copy it prepared to fill (a flat PDF made fillable), which
+ * the template then names. Nothing is saved: the editor shows the result, and the dialog's Save stores the document
+ * and the template.
  *
  * The backend is the miniapp's `backendUrl`, read from the `miniapp.json` its URL serves now: a customer variant's
  * stamped `variant.backendUrl`, else the `default` the bundle ships. A deployment that sets `backendUrl` only in its
@@ -13,6 +15,7 @@
  * The URL must be a miniapp the workspace assigns, and every request goes through the registry's guarded fetcher.
  */
 import {
+  CONFIGURATION_LIMITS,
   checkValue,
   FormTemplateSchema,
   readConfigurationDeclaration,
@@ -39,6 +42,13 @@ export const FORM_PROCESS_TIMEOUT_MS = 90_000
 /** The document in base64, with the rest of the request: Core reads at most this much. */
 export const FORM_PROCESS_MAX_BODY_BYTES = 1024 * 1024
 
+/** A document as Process takes and answers it: its bytes in base64. */
+export interface FormProcessDocument {
+  name: string
+  type: string
+  data: string
+}
+
 export interface FormProcessInput {
   workspaceId: string
   /** The admin pressing Process: a person. */
@@ -49,9 +59,11 @@ export interface FormProcessInput {
   key: string
   /** For a list's field: the field's key. */
   field?: string
-  document: {name: string; type: string; data: string}
+  document: FormProcessDocument
   instructions?: string
 }
+
+export type FormProcessAnswer = Pick<FormTemplate, "fields" | "tables"> & {document?: FormProcessDocument}
 
 /** The `form` setting a key (and, in a list, a field key) names in the entries a workspace may set, or null. */
 export function formSetting(
@@ -90,7 +102,7 @@ function accepted(field: Extract<ConfigurationField, {type: "form"}>, document: 
 export async function processMiniappForm(
   input: FormProcessInput,
   config: MiniappFetcherConfig = {},
-): Promise<Pick<FormTemplate, "fields" | "tables">> {
+): Promise<FormProcessAnswer> {
   const {registrant, member} = await assigningAdmin(input.workspaceId, input.mentraUserId).catch((error: unknown) => {
     if (error instanceof RegistryCheckRefused) fail("forbidden", "This person can't process forms for this workspace.")
     throw error
@@ -111,11 +123,7 @@ export async function processMiniappForm(
   const declaration = readConfigurationDeclaration(manifest) ?? []
   const field = formSetting(declaration, input.key, input.field)
   if (!field?.process) fail("invalid_request", "That isn't a form setting with a process route.")
-  const bytes = Buffer.from(input.document.data, "base64")
-  if (bytes.byteLength === 0 || bytes.byteLength > (field.maxBytes ?? 700 * 1024)) {
-    fail("invalid_request", "The document is empty or larger than the setting takes.")
-  }
-  if (!accepted(field, input.document)) fail("invalid_request", "The setting doesn't take this kind of document.")
+  if (!fits(field, input.document)) fail("invalid_request", "The setting doesn't take this document: its kind, or its size.")
   const backend = backendUrlOf(manifest, declaration)
   if (!backend) fail("miniapp_unavailable", "This miniapp names no backend that can process forms.")
 
@@ -139,11 +147,27 @@ export async function processMiniappForm(
     const message = (body as {error?: unknown} | null)?.error
     fail("form_not_processed", typeof message === "string" && message.trim() ? message.slice(0, 500) : "The miniapp couldn't process this document.")
   }
-  const record = body as {fields?: unknown; tables?: unknown} | null
+  const record = body as {fields?: unknown; tables?: unknown; document?: unknown} | null
   const template = answer.status === 200 ? FormTemplateSchema.safeParse({fields: record?.fields, tables: record?.tables}) : null
-  if (!template?.success) {
+  const document = record?.document === undefined ? undefined : documentOf(record.document)
+  if (!template?.success || (document !== undefined && !fits(field, document))) {
     logger.warn({packageName: manifest.packageName, status: answer.status}, "form process: backend answered no template")
     fail("miniapp_unavailable", "The miniapp's backend didn't answer with a form template.")
   }
-  return {fields: template.data.fields, tables: template.data.tables}
+  return {fields: template.data.fields, tables: template.data.tables, ...(document ? {document} : {})}
+}
+
+/** A document as the backend answers it, or null when it isn't one. */
+function documentOf(value: unknown): FormProcessDocument | null {
+  const record = value as Partial<FormProcessDocument> | null
+  if (typeof record?.name !== "string" || typeof record.type !== "string" || typeof record.data !== "string") return null
+  if (!record.name.trim() || record.name.length > 200 || record.type.length > 200) return null
+  return {name: record.name, type: record.type, data: record.data}
+}
+
+/** Whether the setting takes this document: a kind it accepts, not empty, and no larger than its limit. */
+function fits(field: Extract<ConfigurationField, {type: "form"}>, document: FormProcessDocument | null): boolean {
+  if (!document || !accepted(field, document)) return false
+  const size = Buffer.from(document.data, "base64").byteLength
+  return size > 0 && size <= (field.maxBytes ?? CONFIGURATION_LIMITS.maxFileBytes)
 }

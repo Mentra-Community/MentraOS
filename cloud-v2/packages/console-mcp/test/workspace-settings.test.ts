@@ -22,8 +22,12 @@ const core = Bun.serve({
     if (url.pathname === "/api/portal/fleet/workspaces/ws_1/assignments")
       return Response.json({ assignments: [{ assignmentId: "asg_1", url: "https://miniapps.example.com/documentation/" }] });
     if (url.pathname.startsWith("/api/portal/fleet/workspaces/ws_1/configuration-files/")) return Response.json({ data: Buffer.from("saved workbook").toString("base64") });
-    if (url.pathname === "/api/portal/fleet/workspaces/ws_1/miniapp-forms/process")
-      return Response.json({ fields: [{ id: "vin", label: "VIN", type: "text" }], tables: [] });
+    if (url.pathname === "/api/portal/fleet/workspaces/ws_1/miniapp-forms/process") {
+      const prepared = JSON.parse(text).document.name.endsWith(".pdf")
+        ? { document: { name: "check.pdf", type: "application/pdf", data: Buffer.from("%PDF fillable").toString("base64") } }
+        : {};
+      return Response.json({ fields: [{ id: "vin", label: "VIN", type: "text" }], tables: [], ...prepared });
+    }
     if (url.pathname === "/api/portal/fleet/workspaces/ws_1/assignments/asg_1/configuration") {
       if (request.method === "PUT") {
         saved = JSON.parse(text).values;
@@ -128,5 +132,18 @@ describe("workspace settings tools", () => {
     const put = seen.find((r) => r.method === "PUT")!;
     expect(put.body.values.modes[0].form.file.sha256).toBe(createHash("sha256").update("new workbook").digest("hex"));
     expect(put.body.files).toEqual({ [fresh.file.sha256]: Buffer.from("new workbook").toString("base64") });
+  });
+
+  test("a document the backend prepared is answered as the template's file, with a local copy to attach", async () => {
+    declaration = [{ key: "form", type: "form", process: "/api/forms/process" }];
+    saved = {};
+    const dir = mkdtempSync(join(tmpdir(), "console-mcp-"));
+    const path = join(dir, "check.pdf");
+    writeFileSync(path, "%PDF flat");
+    const client = await connect(KEY);
+    const answer = JSON.parse((await client.callTool({ name: "workspace_miniapp_form_process", arguments: { assignmentId: "asg_1", key: "form", document: path } })).content[0].text);
+    expect(answer.file.sha256).toBe(createHash("sha256").update("%PDF fillable").digest("hex"));
+    expect(answer.file.type).toBe("application/pdf");
+    expect(await Bun.file(answer.documentPath).text()).toBe("%PDF fillable");
   });
 });

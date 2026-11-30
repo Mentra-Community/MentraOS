@@ -7,7 +7,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { FORM_TEMPLATE_JSON_SCHEMA } from "@mentra/cloud-protocol/miniapp-configuration-types";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -108,7 +110,9 @@ export function registerWorkspaceSettingsTools(server: McpServer, config: Consol
         "Press Process for a form setting: the miniapp's backend reads the source document (with the instructions for " +
         "its AI) into a form template's fields and tables. It saves nothing: it answers the whole template (fields, " +
         "tables, the document as `file`, instructions) to show, change and save with workspace_miniapp_settings_set, " +
-        "passing the document's path in `attach` when it is a new one. Without `document`, the saved template's document " +
+        "passing the document's path in `attach` when it is a new one. When the backend prepared a document to fill " +
+        "instead (a flat PDF made fillable), `file` names that one and `documentPath` is a local copy to attach. " +
+        "Without `document`, the saved template's document " +
         "is used; without `instructions`, its instructions.",
       inputSchema: {
         assignmentId: z.string().min(1).describe("From workspace_miniapps_list"),
@@ -143,7 +147,13 @@ export function registerWorkspaceSettingsTools(server: McpServer, config: Consol
         document: { name: file.name, type: file.type, data },
         ...(said ? { instructions: said } : {}),
       });
-      return textContent({ ...processed, file, ...(said ? { instructions: said } : {}) });
+      const { document: prepared, ...template } = processed;
+      if (!prepared) return textContent({ ...template, file, ...(said ? { instructions: said } : {}) });
+      // The document the backend prepared replaces the one sent: kept locally for settings_set's attach.
+      const documentPath = join(mkdtempSync(join(tmpdir(), "mentra-form-")), basename(prepared.name));
+      writeFileSync(documentPath, Buffer.from(prepared.data, "base64"));
+      const kept = (await fileValue(documentPath)).value;
+      return textContent({ ...template, file: { ...kept, type: prepared.type || kept.type }, ...(said ? { instructions: said } : {}), documentPath });
     },
   );
 }

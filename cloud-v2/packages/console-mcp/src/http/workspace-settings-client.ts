@@ -88,6 +88,6 @@ export function createWorkspaceSettingsClient(config: ConsoleMcpConfig, fetchImp
     readFile: async (sha256: string) =>
       (await call<{ data: string }>("GET", `/configuration-files/${encodeURIComponent(sha256)}`, `reading file ${sha256}`)).data,
     /** Process: the miniapp's backend reads the document into a template; nothing is saved. */
-    processForm: (body: ProcessFormRequest) => call<{ fields: unknown[]; tables: unknown[] }>("POST", "/miniapp-forms/process", "processing the form", body),
+    processForm: (body: ProcessFormRequest) => call<{ fields: unknown[]; tables: unknown[]; document?: { name: string; type: string; data: string } }>("POST", "/miniapp-forms/process", "processing the form", body),
   };
 }
