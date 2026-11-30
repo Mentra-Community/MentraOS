@@ -326,6 +326,13 @@ describe('validateManifest', () => {
     });
   });
 
+  test('a form setting takes a process path on the backend', () => {
+    const form = (process: unknown) =>
+      validateManifest({...minimalValid, configuration: [{key: 'form', type: 'form', setBy: ['workspace'], process}]}).errors;
+    expect(form('/api/forms/process')).toEqual([]);
+    expect(form('api/forms/process').some((e) => e.includes('.process is a form'))).toBe(true);
+  });
+
   describe('configuration', () => {
     test('accepts a list of records with a file field', () => {
       const {valid} = validateManifest({

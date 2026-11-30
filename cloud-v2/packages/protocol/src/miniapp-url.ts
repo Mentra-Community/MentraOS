@@ -161,7 +161,8 @@ function canonicalHostname(hostname: string): string | null {
   return valid ? host : null
 }
 
-function isLocalCanonicalHost(host: string): boolean {
+/** Whether a URL's host (as `URL.hostname` gives it) is on the local network: loopback, private, link-local, `.local`. */
+export function isLocalCanonicalHost(host: string): boolean {
   if (host.startsWith("[")) {
     const words = parseIpv6(host.slice(1, -1))
     return words !== null && isLocalIpv6(words)

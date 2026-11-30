@@ -59,6 +59,13 @@ describe("managed miniapp settings", () => {
     expect(merged.values).toEqual({backendUrl: "https://acme.example"})
   })
 
+  test("a URL is https, or http on the local network only", () => {
+    const urls = ConfigurationDeclarationSchema.parse([{key: "backendUrl", type: "url"}]) as ConfigurationDeclaration
+    const takes = (value: string) => checkLayer(urls, {backendUrl: value}, "deployment").rejected.length === 0
+    expect(["https://docs.example.com", "http://192.168.1.20:3150", "http://localhost:3150", "http://mac.local"].every(takes)).toBe(true)
+    expect(["http://docs.example.com", "ftp://192.168.1.20", "https://user:pw@docs.example.com"].some(takes)).toBe(false)
+  })
+
   test("a declaration whose default doesn't match its type is invalid", () => {
     expect(readConfigurationDeclaration({configuration: [{key: "n", type: "number", default: "1"}]})).toBeNull()
   })

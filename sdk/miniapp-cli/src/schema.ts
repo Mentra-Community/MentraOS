@@ -151,7 +151,7 @@ export function generateSchema(): Record<string, unknown> {
           required: ['key', 'type'],
           properties: {
             key: { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9._-]{0,63}$' },
-            type: { type: 'string', enum: ['string', 'url', 'number', 'boolean', 'choice', 'file', 'list'] },
+            type: { type: 'string', enum: ['string', 'url', 'number', 'boolean', 'choice', 'file', 'form', 'list'] },
             label: { type: 'string' },
             description: { type: 'string' },
             setBy: {
@@ -164,6 +164,12 @@ export function generateSchema(): Record<string, unknown> {
             options: { type: 'array', items: { type: 'string' } },
             accept: { type: 'array', items: { type: 'string' } },
             maxBytes: { type: 'integer' },
+            process: {
+              type: 'string',
+              pattern: '^/',
+              description:
+                "For a form: the path on the miniapp's backendUrl that reads a source document into a form template when a workspace admin presses Process.",
+            },
             maxLength: { type: 'integer' },
             maxItems: { type: 'integer' },
             fields: { type: 'array', description: 'For a list: the fields of each item.', items: { type: 'object' } },

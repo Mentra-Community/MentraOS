@@ -30,6 +30,7 @@ export type {
   FormTable,
   FormTemplate,
 } from "./modules/configuration"
+export {freshFormId} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"

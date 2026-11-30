@@ -132,14 +132,14 @@ export interface MiniappManifestV1 {
   actions?: ManifestAction[];
   /**
    * Managed settings: what a deployment or a workspace admin may set, read with session.configuration. Each entry has
-   * a key, a type (string, url, number, boolean, choice, file, or list of records of those), who may set it (`setBy`,
+   * a key, a type (string, url, number, boolean, choice, file, form, or list of records of those), who may set it (`setBy`,
    * deployment only by default), and an optional shipped `default`. The Mentra App checks values against it.
    */
   configuration?: unknown[];
 }
 
 const CONFIGURATION_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
-const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'choice', 'file'];
+const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'choice', 'file', 'form'];
 const CONFIGURATION_SETTERS = ['deployment', 'workspace', 'person'];
 
 /** The shape of `configuration`; the Mentra App checks values and defaults in full (@mentra/cloud-protocol). */
@@ -156,6 +156,9 @@ function validateConfiguration(configuration: unknown, errors: string[]): void {
     const types = list ? [...CONFIGURATION_FIELD_TYPES, 'list'] : CONFIGURATION_FIELD_TYPES;
     if (typeof f.type !== 'string' || !types.includes(f.type)) errors.push(`${at}.type must be one of ${types.join(', ')}`);
     if (f.type === 'choice' && (!Array.isArray(f.options) || f.options.length === 0)) errors.push(`${at}.options must list the choices`);
+    if (f.process !== undefined && (f.type !== 'form' || typeof f.process !== 'string' || !f.process.startsWith('/'))) {
+      errors.push(`${at}.process is a form's path on the miniapp's backendUrl, starting with /`);
+    }
     if (f.type === 'list') {
       if (!Array.isArray(f.fields) || f.fields.length === 0) errors.push(`${at}.fields must list the fields of an item`);
       else f.fields.forEach((inner, j) => checkField(inner, `${at}.fields[${j}]`, false));

@@ -49,6 +49,20 @@ export interface FormTemplate {
 /** A field, table or column id: what values are kept under. */
 export const FORM_ID = /^[a-z0-9_]{1,40}$/
 
+/** An id for a new field, table or column: its label in `[a-z0-9_]`, numbered past the ids already `taken`. */
+export function freshFormId(label: string, taken: Iterable<string>): string {
+  const used = new Set(taken)
+  const base =
+    label
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 34) || "field"
+  if (!used.has(base)) return base
+  for (let n = 2; ; n++) if (!used.has(`${base}_${n}`)) return `${base}_${n}`
+}
+
 /**
  * The form template format as JSON Schema, for agents writing templates by hand (`workspace_miniapp_settings_get`).
  * `FormTemplateSchema` in `miniapp-configuration.ts` is what checks a template; it also requires unique ids (fields and

@@ -13,6 +13,7 @@
 import {z} from "zod"
 
 import {FORM_ID, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
+import {isLocalCanonicalHost} from "./miniapp-url"
 
 export * from "./miniapp-configuration-types"
 
@@ -222,7 +223,9 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
       if (typeof value !== "string" || utf8Bytes(value) > CONFIGURATION_LIMITS.maxStringBytes) return undefined
       try {
         const url = new URL(value)
-        return url.protocol === "https:" && !url.username && !url.password && !url.hash ? value : undefined
+        // http only on the local network, as a miniapp served from the computer it's developed on is.
+        const secure = url.protocol === "https:" || (url.protocol === "http:" && isLocalCanonicalHost(url.hostname))
+        return secure && !url.username && !url.password && !url.hash ? value : undefined
       } catch {
         return undefined
       }
