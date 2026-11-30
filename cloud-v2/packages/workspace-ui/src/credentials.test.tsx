@@ -199,6 +199,15 @@ describe("credentials panel: who sees what", () => {
     expect(lowerMember).not.toContain("Create key");
   });
 
+  test("only an Admin or Owner is offered a key that can read and change miniapp settings", () => {
+    const { api } = offlineApi();
+    const render = (role: "developer" | "admin" | "owner") =>
+      renderSeeded(api, { detail: detailFor(role), credentials: CREDENTIALS }, <WorkspaceCredentialsPanel api={api} workspaceId={WORKSPACE_ID} />);
+    expect(render("developer")).not.toContain("Can read and change miniapp settings");
+    expect(render("admin")).toContain("Can read and change miniapp settings");
+    expect(render("owner")).toContain("Can read and change miniapp settings");
+  });
+
   test("a developer can create and revoke from the same panel, and Revoke asks in a dialog that is not there until then", () => {
     const { api } = offlineApi();
     const markup = renderSeeded(

@@ -13,9 +13,10 @@ import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type Ke
 import type { CreateCredentialInput, WorkspaceApi } from "../api";
 import { formatDate, formatDateTime } from "../lib/format";
 import { credentialsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
-import { can, canCreateCredentials } from "../roles";
+import { can, canCreateCredentials, canCreateSettingsKeys } from "../roles";
 import { licenseStrings } from "../strings/licenses";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { CopyButton, ErrorNotice, Panel, QueryGate, Restricted } from "./common";
@@ -23,6 +24,9 @@ import { ConfirmDialog, useAsking } from "./confirm-dialog";
 
 const TITLE = "Keys";
 const DESCRIPTION = "Keys that let CI and tools publish miniapps for this workspace. A key acts as the person who created it.";
+
+/** What a key that may also read and change the workspace's miniapp settings is created with. */
+export const SETTINGS_KEY_SCOPES = ["miniapps.publish", "fleet.read", "miniapps.assign"];
 
 // --- The one-time secret -----------------------------------------------------
 
@@ -127,6 +131,7 @@ export function CredentialsScreen({
                   <CredentialsContent
                     credentials={credentials}
                     canCreate={canCreateCredentials(detail)}
+                    canManageSettings={canCreateSettingsKeys(detail)}
                     busy={create.isPending || revoke.isPending}
                     onCreate={(input, onCreated) => create.mutate(input, { onSuccess: onCreated })}
                     onRevoke={async (credentialId) => {
@@ -152,6 +157,8 @@ interface CredentialsContentProps {
   credentials: CredentialView[];
   /** Whether the viewer can create a credential (see `canCreateCredentials`). */
   canCreate: boolean;
+  /** Whether the viewer may create a key that also reads and changes miniapp settings (see `canCreateSettingsKeys`). */
+  canManageSettings?: boolean;
   busy: boolean;
   /** `onCreated` runs when the server accepted the credential, so the form can clear itself. */
   onCreate(input: CreateCredentialInput, onCreated: () => void): void;
@@ -165,8 +172,9 @@ interface CredentialsContentProps {
  * and the listing does not say who the viewer is, so a developer revoking their own key must not be hidden
  * from them.
  */
-function CredentialsContent({ credentials, canCreate, busy, onCreate, onRevoke }: CredentialsContentProps) {
+function CredentialsContent({ credentials, canCreate, canManageSettings = false, busy, onCreate, onRevoke }: CredentialsContentProps) {
   const [name, setName] = useState("");
+  const [settings, setSettings] = useState(false);
   const [packages, setPackages] = useState("");
   const [expires, setExpires] = useState("");
   const nameId = useId();
@@ -181,7 +189,8 @@ function CredentialsContent({ credentials, canCreate, busy, onCreate, onRevoke }
     const trimmed = name.trim();
     if (!trimmed) return;
     const input: CreateCredentialInput = { name: trimmed };
-    const packageNames = parsePackageNames(packages);
+    if (settings) input.scopes = SETTINGS_KEY_SCOPES;
+    const packageNames = settings ? undefined : parsePackageNames(packages);
     if (packageNames) input.packageNames = packageNames;
     const expiresAt = expiryFromDateInput(expires);
     if (expiresAt) input.expiresAt = expiresAt;
@@ -189,6 +198,7 @@ function CredentialsContent({ credentials, canCreate, busy, onCreate, onRevoke }
       setName("");
       setPackages("");
       setExpires("");
+      setSettings(false);
     });
   }
 
@@ -216,7 +226,8 @@ function CredentialsContent({ credentials, canCreate, busy, onCreate, onRevoke }
               autoComplete="off"
               placeholder="com.example.app, com.example.other"
               className="w-72"
-              value={packages}
+              value={settings ? "" : packages}
+              disabled={settings}
               onChange={(event) => setPackages(event.target.value)}
             />
           </div>
@@ -231,6 +242,14 @@ function CredentialsContent({ credentials, canCreate, busy, onCreate, onRevoke }
               onChange={(event) => setExpires(event.target.value)}
             />
           </div>
+          {canManageSettings ? (
+            <Checkbox
+              label="Can read and change miniapp settings (every package)"
+              className="h-9"
+              checked={settings}
+              onChange={(event) => setSettings(event.target.checked)}
+            />
+          ) : null}
           <Button type="submit" disabled={busy || name.trim() === ""}>
             Create key
           </Button>

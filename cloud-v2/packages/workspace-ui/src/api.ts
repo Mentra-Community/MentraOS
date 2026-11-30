@@ -46,6 +46,8 @@ export interface AcceptedInvitation {
 
 export interface CreateCredentialInput {
   name: string;
+  /** `miniapps.publish` (the default), `fleet.read` and `miniapps.assign`, each held by the creator's role. */
+  scopes?: string[];
   /** Restricts the credential to these packages. Omit for every package of the workspace. */
   packageNames?: string[];
   /** An ISO 8601 date-time (`Date.toISOString()`). Omit or null for a credential that never expires. */
@@ -209,6 +211,7 @@ export function createWorkspaceApi(opts: {
     createCredential: (workspaceId, input) => {
       // Absent optional fields stay out of the body: the server reads a missing field as "none".
       const body: Record<string, unknown> = { name: input.name };
+      if (input.scopes !== undefined) body.scopes = input.scopes;
       if (input.packageNames !== undefined) body.packageNames = input.packageNames;
       if (input.expiresAt !== undefined) body.expiresAt = input.expiresAt;
       return json("POST", `${workspace(workspaceId)}/credentials`, body);

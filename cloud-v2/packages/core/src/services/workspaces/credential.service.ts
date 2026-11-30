@@ -19,7 +19,9 @@
  *  - a workspace credential issued by a service (the Store, for package keys): its
  *    own scopes, limited to its package names. It does not depend on anyone's
  *    membership.
- *  - a workspace credential created by a member: its scopes intersected with what the creator's
+ *  - a workspace credential created by a member: its scopes (`miniapps.publish` by default; also
+ *    `fleet.read` and `miniapps.assign`, to read and change the workspace's managed miniapps and their
+ *    settings, each only if the creator's role holds it when the key is made) intersected with what the creator's
  *    membership role grants now. Demoting the creator narrows the key, removing
  *    them ends it (the membership row ends, and removal also revokes the key),
  *    and rejoining is a new membership row, so it never revives the old key.
@@ -96,9 +98,15 @@ const PACKAGE_NAMES_MAX = 50
 /** `lastUsedAt` is refreshed at most this often per credential. */
 const LAST_USED_THROTTLE_MS = 60_000
 const PUBLISH_SCOPE = "miniapps.publish"
+/** What a member's workspace key may be created with: publishing, and reading and changing Fleet's managed miniapps. */
+export const WORKSPACE_KEY_SCOPES = [PUBLISH_SCOPE, "fleet.read", "miniapps.assign"] as const
 
 /** A key as validation resolves it: the contract's principal, and the address of the person who created it. */
-export type ValidatedCredential = Extract<CorePrincipal, {kind: "credential"}> & {createdByEmail: string | null}
+export type ValidatedCredential = Extract<CorePrincipal, {kind: "credential"}> & {
+  createdByEmail: string | null
+  /** The member who created a workspace key, as their membership says now; null for any other key. */
+  createdByMentraUserId: string | null
+}
 
 type CredentialRow = AccessCredentialRow
 
@@ -109,16 +117,22 @@ type CredentialRow = AccessCredentialRow
  * `miniapps.credentials.create` in the workspace (Organization Admins and the
  * system act as owner) and an active membership of their own: the key is bound
  * to that membership, and a key with no creator and no service never validates.
- * The scope is `miniapps.publish`; `packageNames` optionally restricts it to
- * those packages.
+ * `scopes` are among {@link WORKSPACE_KEY_SCOPES} (`miniapps.publish` when
+ * left out), each held by the creator's role; `packageNames` optionally
+ * restricts a publish-only key to those packages.
  */
 export async function createWorkspaceCredential(
   actor: Actor,
   workspaceId: string,
-  input: {name: string; packageNames?: string[]; expiresAt?: Date | null},
+  input: {name: string; scopes?: string[]; packageNames?: string[]; expiresAt?: Date | null},
 ): Promise<{credential: CredentialView; token: string}> {
   const name = validateName(input?.name)
+  const scopes = validateWorkspaceKeyScopes(input?.scopes ?? [PUBLISH_SCOPE])
   const packageNames = validatePackageNames(input?.packageNames ?? [])
+  // Fleet's routes act on every miniapp of the workspace, so a key that reaches them is never restricted to packages.
+  if (packageNames.length > 0 && scopes.some(scope => scope !== PUBLISH_SCOPE)) {
+    fail("invalid_request", "a key that reads or changes miniapp settings cannot be restricted to packages")
+  }
   const expiresAt = validateExpiry(input?.expiresAt)
   if (!isId(workspaceId)) fail("not_found", "workspace not found")
   const env = issuingEnvironment()
@@ -134,9 +148,9 @@ export async function createWorkspaceCredential(
     if (actor.kind !== "user" || !membership) {
       fail("forbidden", "a workspace credential is tied to its creator's membership; join the workspace to create one")
     }
-    if (!capabilitiesForRole(membership.role as WorkspaceRole).has(PUBLISH_SCOPE)) {
-      fail("forbidden", "your role in this workspace cannot publish, so a credential from it would be unusable")
-    }
+    const held = capabilitiesForRole(membership.role as WorkspaceRole) as ReadonlySet<string>
+    const missing = scopes.find(scope => !held.has(scope))
+    if (missing) fail("forbidden", `your role in this workspace does not hold ${missing}, so a key cannot have it`)
 
     await touchWorkspace(session, workspaceId)
     const {row, token} = await insertCredential(session, {
@@ -145,7 +159,7 @@ export async function createWorkspaceCredential(
       workspaceId,
       name,
       env,
-      scopes: [PUBLISH_SCOPE],
+      scopes,
       packageNames,
       createdByMembershipId: membership.membershipId,
       createdByMentraUserId: actor.mentraUserId,
@@ -419,6 +433,7 @@ export async function validateCredentialToken(token: string): Promise<ValidatedC
     packageNames: grant.packageNames,
     label: row.name || `credential:${row.credentialId}`,
     createdByEmail: row.createdByEmail ?? null,
+    createdByMentraUserId: grant.createdByMentraUserId,
   }
 }
 
@@ -442,14 +457,16 @@ export async function operatorKeyHolds(
 }
 
 /** What the credential may do right now, or null when it may do nothing. */
-async function effectiveGrant(row: CredentialRow): Promise<{scopes: string[]; packageNames: string[]} | null> {
+async function effectiveGrant(
+  row: CredentialRow,
+): Promise<{scopes: string[]; packageNames: string[]; createdByMentraUserId: string | null} | null> {
   if (row.credentialKind === "organization") {
     if (row.workspaceId) return null
     // Checked on every call: an operator key is only as good as its creator's admin status today.
     if (!isOrganizationAdminEmail({email: row.createdByEmail ?? null, verified: true})) return null
     // Deletion revokes a deleted account's keys; one that slipped past that is refused here.
     if (row.createdByMentraUserId && (await isDeletedAccountId(row.createdByMentraUserId))) return null
-    return {scopes: [...row.scopes], packageNames: []}
+    return {scopes: [...row.scopes], packageNames: [], createdByMentraUserId: null}
   }
 
   if (row.credentialKind !== "workspace" || !row.workspaceId) return null
@@ -458,7 +475,7 @@ async function effectiveGrant(row: CredentialRow): Promise<{scopes: string[]; pa
   if (row.issuedByService) {
     // Minted with at least one package; a service key without any would be unrestricted.
     if (row.packageNames.length === 0) return null
-    return {scopes: [...row.scopes], packageNames: [...row.packageNames]}
+    return {scopes: [...row.scopes], packageNames: [...row.packageNames], createdByMentraUserId: null}
   }
   if (row.createdByMembershipId) {
     const membership = await WorkspaceMembershipModel.findOne({
@@ -470,7 +487,7 @@ async function effectiveGrant(row: CredentialRow): Promise<{scopes: string[]; pa
     const granted = capabilitiesForRole(membership.role as WorkspaceRole) as ReadonlySet<string>
     const scopes = row.scopes.filter(scope => granted.has(scope))
     if (scopes.length === 0) return null
-    return {scopes, packageNames: [...row.packageNames]}
+    return {scopes, packageNames: [...row.packageNames], createdByMentraUserId: membership.mentraUserId ?? null}
   }
   // A key with neither a creating membership nor an issuing service: nothing to stand on.
   return null
@@ -616,6 +633,15 @@ async function findActiveMembership(
   return WorkspaceMembershipModel.findOne({workspaceId, mentraUserId, status: "active"})
     .session(session)
     .lean<WorkspaceMembershipRow>()
+}
+
+/** A workspace key's scopes: a non-empty list among {@link WORKSPACE_KEY_SCOPES}, deduplicated. */
+function validateWorkspaceKeyScopes(value: unknown): string[] {
+  const allowed: readonly string[] = WORKSPACE_KEY_SCOPES
+  if (!Array.isArray(value) || value.length === 0 || value.some(scope => typeof scope !== "string" || !allowed.includes(scope))) {
+    fail("invalid_request", `scopes must be a non-empty list among ${WORKSPACE_KEY_SCOPES.join(", ")}`)
+  }
+  return [...new Set(value as string[])]
 }
 
 /** Package identifiers, deduplicated in order of first appearance. */

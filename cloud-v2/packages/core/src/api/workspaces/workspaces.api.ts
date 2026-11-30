@@ -315,10 +315,12 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   // A person only: a key never creates a credential, so a leaked key cannot outlive its own revocation.
   app.post("/:workspaceId/credentials", person, requireWorkspaceCapability("miniapps.credentials.create"), async (c) => {
     const body = await readJsonObject(c)
-    const input: {name: string; packageNames?: string[]; expiresAt: Date | null} = {
+    const input: {name: string; scopes?: string[]; packageNames?: string[]; expiresAt: Date | null} = {
       name: requiredString(body, "name"),
       expiresAt: optionalDate(body, "expiresAt"),
     }
+    const scopes = optionalStringArray(body, "scopes")
+    if (scopes) input.scopes = scopes
     const packageNames = optionalStringArray(body, "packageNames")
     if (packageNames) input.packageNames = packageNames
     const created = await createWorkspaceCredential(userActor(c), c.req.param("workspaceId"), input)

@@ -178,7 +178,7 @@ describe("createWorkspaceApi: routes", () => {
     const api = createWorkspaceApi({ basePath: "/api/workspaces", fetch: rec.fetch });
     await api.listCredentials("ws_1");
     const expiresAt = new Date("2027-01-01T00:00:00Z").toISOString();
-    expect(await api.createCredential("ws_1", { name: "CI", packageNames: ["com.acme.app"], expiresAt })).toEqual(created as never);
+    expect(await api.createCredential("ws_1", { name: "CI", scopes: ["fleet.read"], packageNames: ["com.acme.app"], expiresAt })).toEqual(created as never);
     await api.createCredential("ws_1", { name: "Bare" });
     await api.revokeCredential("ws_1", "cred_1");
     expect(rec.calls).toMatchObject([
@@ -186,7 +186,7 @@ describe("createWorkspaceApi: routes", () => {
       {
         url: "/api/workspaces/ws_1/credentials",
         method: "POST",
-        body: { name: "CI", packageNames: ["com.acme.app"], expiresAt: "2027-01-01T00:00:00.000Z" },
+        body: { name: "CI", scopes: ["fleet.read"], packageNames: ["com.acme.app"], expiresAt: "2027-01-01T00:00:00.000Z" },
       },
       { url: "/api/workspaces/ws_1/credentials", method: "POST" },
       { url: "/api/workspaces/ws_1/credentials/cred_1", method: "DELETE" },
