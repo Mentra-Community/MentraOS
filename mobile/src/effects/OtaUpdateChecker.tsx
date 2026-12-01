@@ -162,6 +162,9 @@ export function OtaUpdateChecker() {
     if (mtkFirmwareVersion && last.mtk && last.mtk !== mtkFirmwareVersion) {
       console.log(`OTA: MTK firmware changed from ${last.mtk} to ${mtkFirmwareVersion}`)
       versionChanged = true
+      // The MTK update it waited for has booted, even when the app never saw the glasses
+      // disconnect while they restarted: the next MTK change is offered again.
+      engine.ota.markMtkUpdatedThisSession(false)
     }
     if (besFirmwareVersion && last.bes && last.bes !== besFirmwareVersion) {
       console.log(`OTA: BES firmware changed from ${last.bes} to ${besFirmwareVersion}`)
