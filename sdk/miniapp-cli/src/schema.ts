@@ -159,7 +159,22 @@ export function generateSchema(): Record<string, unknown> {
               description:
                 'The shipped value, used when no deployment or workspace sets one. "${NAME}" is filled from the build\'s environment variable NAME by pack and the dev server.',
             },
-            options: { type: 'array', items: { type: 'string' } },
+            options: { type: 'array', items: { type: 'string' }, description: "A choice's fixed options." },
+            optionLabels: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+              description: 'For a choice: what the editor shows for a fixed option, by option ({"ask": "Ask each time"}).',
+            },
+            optionsFrom: {
+              type: 'object',
+              required: ['key', 'field'],
+              properties: { key: { type: 'string' }, field: { type: 'string' } },
+              description: "For a choice: options from a list setting too, each item's string field (a report type's name). They come before the fixed options.",
+            },
+            perSessionLabel: {
+              type: 'string',
+              description: "For a form: what the editor calls a column that is said once per session, in the miniapp's words (\"Once per report\").",
+            },
             accept: { type: 'array', items: { type: 'string' } },
             maxBytes: { type: 'integer' },
             process: {

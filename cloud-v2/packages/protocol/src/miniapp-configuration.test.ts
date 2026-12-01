@@ -74,6 +74,20 @@ describe("managed miniapp settings", () => {
     expect(merged.unsupported).toEqual(["form"])
   })
 
+  test("a choice may take its options from a list's items, besides its fixed ones", () => {
+    const modes = {key: "modes", type: "list", setBy: ["workspace"], fields: [{key: "name", type: "string"}]}
+    const choice = {key: "defaultMode", type: "choice", setBy: ["workspace"], options: ["ask"], optionLabels: {ask: "Ask each time"}, optionsFrom: {key: "modes", field: "name"}}
+    const parsed = ConfigurationDeclarationSchema.parse([modes, choice]) as ConfigurationDeclaration
+    expect(checkLayer(parsed, {defaultMode: "DVI"}, "workspace").values).toEqual({defaultMode: "DVI"})
+    expect(checkLayer(parsed, {defaultMode: "ask"}, "workspace").values).toEqual({defaultMode: "ask"})
+    expect(checkLayer(parsed, {defaultMode: ""}, "workspace").rejected).toEqual(["defaultMode"])
+    // The reference names a string field of a list; labels name the choice's own options.
+    expect(ConfigurationDeclarationSchema.safeParse([modes, {...choice, optionsFrom: {key: "modes", field: "form"}}]).success).toBe(false)
+    expect(ConfigurationDeclarationSchema.safeParse([choice]).success).toBe(false)
+    expect(ConfigurationDeclarationSchema.safeParse([modes, {...choice, optionLabels: {never: "Never"}}]).success).toBe(false)
+    expect(ConfigurationDeclarationSchema.safeParse([{key: "c", type: "choice", options: []}]).success).toBe(false)
+  })
+
   test("without a declaration, only the deployment's strings pass, as before", () => {
     const merged = mergeConfiguration(null, {deployment: {backendUrl: "https://acme.example", flag: true}, workspace: {x: "y"}})
     expect(merged.values).toEqual({backendUrl: "https://acme.example"})

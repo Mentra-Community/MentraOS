@@ -156,7 +156,9 @@ function validateConfiguration(configuration: unknown, errors: string[]): void {
     if (typeof f.key !== 'string' || !CONFIGURATION_KEY_RE.test(f.key)) errors.push(`${at}.key must match ${CONFIGURATION_KEY_RE}`);
     const types = list ? [...CONFIGURATION_FIELD_TYPES, 'list'] : CONFIGURATION_FIELD_TYPES;
     if (typeof f.type !== 'string' || !types.includes(f.type)) errors.push(`${at}.type must be one of ${types.join(', ')}`);
-    if (f.type === 'choice' && (!Array.isArray(f.options) || f.options.length === 0)) errors.push(`${at}.options must list the choices`);
+    if (f.type === 'choice' && (!Array.isArray(f.options) || (f.options.length === 0 && f.optionsFrom === undefined))) {
+      errors.push(`${at}.options must list the choices (none when optionsFrom gives them)`);
+    }
     if (f.process !== undefined && (f.type !== 'form' || typeof f.process !== 'string' || !f.process.startsWith('/'))) {
       errors.push(`${at}.process is a form's path on the miniapp's backendUrl, starting with /`);
     }

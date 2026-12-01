@@ -134,6 +134,21 @@ test("with a source, Process says it replaces edits; while processing and on err
   expect(body().querySelector('[role="alert"]')?.textContent).toBe("No form in this workbook.")
 })
 
+test("a host's controls draw every control, and the table layout heads the columns and folds a choice's options", async () => {
+  const drawn: string[] = []
+  const mark = (kind: string) => (props: {label?: string}) => {
+    drawn.push(kind)
+    return <i data-control={kind} aria-label={props.label} />
+  }
+  const controls = {Input: mark("input"), Select: mark("select"), Checkbox: mark("checkbox"), Textarea: mark("textarea"), Button: mark("button")}
+  const source = {onChoose() {}, onProcess() {}, processing: false}
+  await render(<FormPreview template={DVI} onChange={() => {}} source={source} controls={controls} layout="table" copy={{perSession: "Once per report"}} />)
+  expect(body().querySelectorAll("input, select, textarea, button")).toHaveLength(0)
+  expect(new Set(drawn)).toEqual(new Set(["input", "select", "checkbox", "textarea", "button"]))
+  expect(body().querySelector(".mentra-form-table .mentra-form-head")?.textContent).toContain("Once per report")
+  expect(body().querySelector(".mentra-form-table details summary")?.textContent).toBe("1 option")
+})
+
 test("fresh ids come from the label, numbered past those taken", () => {
   expect(freshFormId("Damage Area", [])).toBe("damage_area")
   expect(freshFormId("Damage Area", ["damage_area"])).toBe("damage_area_2")

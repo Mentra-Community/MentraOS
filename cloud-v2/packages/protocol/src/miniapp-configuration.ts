@@ -120,7 +120,21 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
   z.object({...fieldBase, type: z.literal("url")}).strict(),
   z.object({...fieldBase, type: z.literal("number")}).strict(),
   z.object({...fieldBase, type: z.literal("boolean")}).strict(),
-  z.object({...fieldBase, type: z.literal("choice"), options: z.array(z.string().min(1).max(200)).min(1).max(100)}).strict(),
+  z
+    .object({
+      ...fieldBase,
+      type: z.literal("choice"),
+      /** The fixed options, saved as they are. */
+      options: z.array(z.string().min(1).max(200)).max(100),
+      /** What the editor shows for a fixed option, by option: `{"ask": "Ask each time"}`. An option without one shows as it is. */
+      optionLabels: z.record(z.string(), z.string().min(1).max(100)).optional(),
+      /**
+       * Options taken from a list setting too: each item's `field` of the list at `key` (a report type's name). They
+       * come first, then the fixed ones. A value naming an item since removed is the miniapp's to treat as not set.
+       */
+      optionsFrom: z.object({key: KEY, field: KEY}).strict().optional(),
+    })
+    .strict(),
   z
     .object({
       ...fieldBase,
@@ -142,6 +156,8 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
       /** The source document's types, as a `file` setting's. */
       accept: z.array(z.string().min(1).max(200)).max(20).optional(),
       maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
+      /** What the editor calls a column's `perSession` flag in this miniapp's words: "Once per report". */
+      perSessionLabel: LABEL.optional(),
     })
     .strict(),
 ])
@@ -192,6 +208,23 @@ export const ConfigurationDeclarationSchema: z.ZodType<ConfigurationEntry[]> = z
       if (entry.default !== undefined && checkValue(entry, entry.default, "shipped") === undefined) {
         ctx.addIssue({code: "custom", path: [index, "default"], message: "default does not match its type"})
       }
+      const fields = entry.type === "list" ? entry.fields : [entry]
+      for (const field of fields) {
+        if (field.type !== "choice") continue
+        if (field.options.length === 0 && !field.optionsFrom) {
+          ctx.addIssue({code: "custom", path: [index], message: "a choice has options, from its own list or from optionsFrom"})
+        }
+        if (Object.keys(field.optionLabels ?? {}).some((option) => !field.options.includes(option))) {
+          ctx.addIssue({code: "custom", path: [index, "optionLabels"], message: "optionLabels names an option the choice doesn't have"})
+        }
+        if (!field.optionsFrom) continue
+        const from = field.optionsFrom
+        const list = (entries as ConfigurationEntry[]).find((item) => item.key === from.key)
+        const named = list?.type === "list" ? list.fields.find((item) => item.key === from.field) : undefined
+        if (entry.type === "list" || named?.type !== "string") {
+          ctx.addIssue({code: "custom", path: [index, "optionsFrom"], message: "optionsFrom names a string field of a list setting, from a setting outside it"})
+        }
+      }
     }
   }) as z.ZodType<ConfigurationEntry[]>
 
@@ -235,7 +268,10 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
     case "boolean":
       return typeof value === "boolean" ? value : undefined
     case "choice":
-      return typeof value === "string" && field.options.includes(value) ? value : undefined
+      if (typeof value !== "string") return undefined
+      if (field.options.includes(value)) return value
+      // A list item's value: the editor offers the list's items; which ones exist depends on every layer's list.
+      return field.optionsFrom && value.length > 0 && utf8Bytes(value) <= CONFIGURATION_LIMITS.maxStringBytes ? value : undefined
     case "file": {
       // A shipped file is a path inside the bundle; the engine does not deliver those yet.
       if (layer === "shipped") return undefined
