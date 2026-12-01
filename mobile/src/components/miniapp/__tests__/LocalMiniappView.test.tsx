@@ -4,8 +4,10 @@ import {Linking, Platform} from "react-native"
 import LocalMiniappView from "../LocalMiniappView"
 import {useNavigationStore} from "@/stores/navigation"
 import {useRegisterCapsule} from "@/stores/capsule"
-import {miniappLauncher} from "@mentra/engine-host-internal"
-import {devServerBridge} from "@mentra/engine-host-internal/devtools"
+import {miniappLauncher} from "../../../../modules/engine/src/services/MiniappLauncher"
+import devServerBridge from "../../../../modules/engine/src/services/DevServerBridge"
+import appRegistry from "../../../../modules/engine/src/services/AppRegistry"
+import {miniappFileUrl} from "../../../../modules/engine/src/services/miniappScreenOrigin"
 import {useStressTestStore} from "@/stores/stressTest"
 import {
   resetWebStorageMoveStateForTests,
@@ -24,7 +26,6 @@ jest.mock("@/contexts/ThemeContext", () => ({
 jest.mock("@/contexts/SaferAreaContext", () => ({
   useSaferAreaInsets: () => ({top: 0, bottom: 0, left: 0, right: 0}),
 }))
-jest.mock("@/services/mentraJsBootstrap", () => ({getMentraJS: () => null}))
 jest.mock("@/components/ignite", () => ({Text: "Text"}))
 jest.mock("@/effects/CapsuleMenu", () => () => {
   const {View} = require("react-native")
@@ -32,18 +33,69 @@ jest.mock("@/effects/CapsuleMenu", () => () => {
 })
 jest.mock("@/stores/capsule", () => ({useRegisterCapsule: jest.fn()}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
-jest.mock("../MiniappSplash", () => (props: {error?: string}) => {
+jest.mock("../MiniappSplash", () => (props: {error?: string; label?: string}) => {
   const {Text} = require("react-native")
-  return <Text testID="splash-error">{props.error}</Text>
+  return (
+    <>
+      <Text testID="splash-error">{props.error}</Text>
+      <Text testID="splash-label">{props.label}</Text>
+    </>
+  )
 })
 /** The miniapp in front, as the engine's apps store holds it. */
 let mockForegroundedPackage: string | null = null
+/** What each miniapp's start waits for, as the engine reports it, and who listens. */
+let mockStartWaits: Record<string, "check" | "update"> = {}
+const mockStartWaitListeners = new Set<() => void>()
 let mockDevMode = false
+// The engine modules MiniappView runs on.
+jest.mock("../../../../modules/engine/src/services/MiniappLauncher", () => ({
+  miniappLauncher: {ensureRunning: jest.fn(), resolveBundle: jest.fn()},
+}))
+jest.mock("../../../../modules/engine/src/services/MiniappEngine", () => ({getMiniappEngine: () => null}))
+const mockOwnFilesDirectoryUri = jest.fn((_packageName: string): string | null => FILES_DIR)
+jest.mock("../../../../modules/engine/src/services/LocalMiniappRuntime", () => ({
+  __esModule: true,
+  default: {
+    installedVersionOf: () => null,
+    ownFilesDirectoryUri: (packageName: string) => mockOwnFilesDirectoryUri(packageName),
+  },
+}))
+jest.mock("../../../../modules/engine/src/services/DevServerBridge", () => ({
+  __esModule: true,
+  default: {forwardLog: jest.fn()},
+}))
+// The installs the screen follows: the version each package runs, and who hears of a change.
+let mockActiveVersion = "1.0.0"
+jest.mock("../../../../modules/engine/src/services/AppRegistry", () => {
+  const listeners = new Set<() => void>()
+  return {
+    __esModule: true,
+    default: {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      peekActiveVersion: () => mockActiveVersion,
+      getBundleDir: (packageName: string, version: string) => `file:///documents/lmas/${packageName}/${version}/`,
+      notifyForTests: () => listeners.forEach((listener) => listener()),
+    },
+  }
+})
+jest.mock("../../../../modules/engine/src/services/fleet/fleetEvents", () => ({fleetEvents: {crash: jest.fn()}}))
+jest.mock("../../../../modules/engine/src/runtime/bootstrap", () => ({getConfigValues: () => ({})}))
+jest.mock("../../../../modules/engine/src/utils/miniappGlobals", () => ({buildMiniappGlobalsScript: () => ""}))
+jest.mock("../../../../modules/engine/src/services/mentraUiShim", () => ({buildMentraUiShim: () => ""}))
+jest.mock("../../../../modules/engine/src/utils/timers", () => ({
+  BgTimer: {
+    setInterval: jest.fn(),
+    clearInterval: jest.fn(),
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+  },
+}))
 jest.mock("@mentra/engine-host-internal", () => ({
-  miniappLauncher: {ensureRunning: jest.fn()},
   useAppStatusStore: {getState: () => ({foregroundedPackage: mockForegroundedPackage})},
-  buildMiniappGlobalsScript: () => "",
-  buildMentraUiShim: () => "",
   localMiniappRuntime: {hasManifestPermission: () => false},
   redactSecrets: jest.requireActual("../../../../modules/engine/src/services/MentraJSLogPipeline").redactSecrets,
   ...jest.requireActual("../../../../modules/engine/src/services/miniappWebStorage"),
@@ -69,10 +121,16 @@ jest.mock("@mentra/engine", () => ({
   },
   SETTINGS: {dev_mode: {key: "dev_mode"}},
   useSetting: () => [mockDevMode],
-  engine: {miniapps: {clearForeground: jest.fn()}},
-}))
-jest.mock("@mentra/engine-host-internal/devtools", () => ({
-  devServerBridge: {onReload: jest.fn(), forwardLog: jest.fn()},
+  engine: {
+    miniapps: {
+      clearForeground: jest.fn(),
+      startWait: (packageName: string) => mockStartWaits[packageName] ?? null,
+      onStartWaitChanged: (listener: () => void) => {
+        mockStartWaitListeners.add(listener)
+        return () => mockStartWaitListeners.delete(listener)
+      },
+    },
+  },
 }))
 jest.mock("@/services/streamPreview", () => {
   const coordinator = {
@@ -85,6 +143,7 @@ jest.mock("@/services/streamPreview", () => {
 })
 
 const NO_UI = {uiUri: null, uiOrigin: null, uiRootDir: null, uiOriginName: null, devBuild: false}
+const FILES_DIR = "file:///documents/mentra_blobs/core.mu_1.p/com.mentra.test/"
 const INSTALLED = {
   uiUri: "https://com.mentra.test.miniapp.invalid/ui/index.html",
   uiOrigin: "https://com.mentra.test.miniapp.invalid",
@@ -114,7 +173,9 @@ beforeEach(() => {
   jest.clearAllMocks()
   jest.replaceProperty(Platform, "OS", "android")
   useNavigationStore.setState({interceptor: null})
+  mockStartWaits = {}
   jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(NO_UI)
+  mockActiveVersion = "1.0.0"
   resetWebStorageMoveStateForTests()
   jest.requireActual("../../../../modules/engine/src/services/miniappWebStorage").resetMiniappWebStorageForTests()
 })
@@ -155,7 +216,7 @@ it("logs the native load error while preserving the existing stress event and lo
       },
     })
   })
-  expect(warn).toHaveBeenCalledWith("[LocalMiniappView:com.mentra.test] WebView load error", {
+  expect(warn).toHaveBeenCalledWith("[MiniappView:com.mentra.test] WebView load error", {
     domain: "NSURLErrorDomain",
     code: -1009,
     description: "Could not load [REDACTED]",
@@ -203,7 +264,13 @@ describe("the screen's origin", () => {
     await finishLaunch()
     const webView = view.UNSAFE_getByType("WebView" as never)
     expect(webView.props.source).toEqual({uri: INSTALLED.uiUri})
-    expect(webView.props.miniappOrigin).toEqual({packageName: "com.mentra.test", rootDir: INSTALLED.uiRootDir})
+    // The same origin serves the miniapp's own files (its photos) under /.mentra/files/.
+    expect(webView.props.miniappOrigin).toEqual({
+      packageName: "com.mentra.test",
+      rootDir: INSTALLED.uiRootDir,
+      filesDir: FILES_DIR,
+    })
+    expect(mockOwnFilesDirectoryUri).toHaveBeenCalledWith("com.mentra.test")
     expect(webView.props.originWhitelist).toContain(INSTALLED.uiOrigin)
     expect(webView.props.originWhitelist).not.toContain("*")
     expect(webView.props.originWhitelist.some((entry: string) => entry.startsWith("file"))).toBe(false)
@@ -211,6 +278,15 @@ describe("the screen's origin", () => {
     expect(webView.props.allowFileAccessFromFileURLs).toBeUndefined()
     expect(webView.props.allowUniversalAccessFromFileURLs).toBeUndefined()
     expect(webView.props.allowingReadAccessToURL).toBeUndefined()
+  })
+
+  it("serves no files while the miniapp's files directory is unknown", async () => {
+    mockOwnFilesDirectoryUri.mockReturnValueOnce(null)
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    const webView = view.UNSAFE_getByType("WebView" as never)
+    expect(webView.props.miniappOrigin).toEqual({packageName: "com.mentra.test", rootDir: INSTALLED.uiRootDir})
   })
 
   it("serves a development snapshot under its development origin, never the package's", async () => {
@@ -226,26 +302,83 @@ describe("the screen's origin", () => {
     await finishLaunch()
     const webView = view.UNSAFE_getByType("WebView" as never)
     expect(webView.props.source).toEqual({uri: snapshot.uiUri})
-    expect(webView.props.miniappOrigin).toEqual({packageName: snapshot.uiOriginName, rootDir: snapshot.uiRootDir})
+    expect(webView.props.miniappOrigin).toEqual({
+      packageName: snapshot.uiOriginName,
+      rootDir: snapshot.uiRootDir,
+      filesDir: FILES_DIR,
+    })
     expect(webView.props.originWhitelist).toContain(snapshot.uiOrigin)
     expect(webView.props.originWhitelist).not.toContain(INSTALLED.uiOrigin)
   })
 
-  it("keeps a live development build on its server", async () => {
-    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue({
-      uiUri: "http://192.168.1.20:8081/dist/ui/index.html",
-      uiOrigin: "http://192.168.1.20:8081",
-      uiRootDir: null,
-      uiOriginName: null,
+  it("records the screen each open loads, so the miniapp's own files get URLs it can load", async () => {
+    // A development build of the miniapp keeps running while it opens from a release, then from its snapshot.
+    const snapshot = {
+      uiUri: "https://invalid.dev.com.mentra.test.miniapp.invalid/ui/index.html",
+      uiOrigin: "https://invalid.dev.com.mentra.test.miniapp.invalid",
+      uiRootDir: "file:///documents/lmas/com.mentra.test/dev-1000/",
+      uiOriginName: "invalid.dev.com.mentra.test",
       devBuild: true,
-    })
-    const view = render(<LocalMiniappView {...props} devUrl="http://192.168.1.20:8081" />)
+    }
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
+    const first = render(<LocalMiniappView {...props} />)
     await finishLaunch()
-    const webView = view.UNSAFE_getByType("WebView" as never)
-    expect(webView.props.source).toEqual({uri: "http://192.168.1.20:8081/dist/ui/index.html"})
-    expect(webView.props.miniappOrigin).toBeUndefined()
-    expect(webView.props.originWhitelist).toContain("http://192.168.1.20:8081")
-    expect(webView.props.allowFileAccess).toBeUndefined()
+    expect(miniappFileUrl("com.mentra.test", "photo-1.jpg")).toBe(`${INSTALLED.uiOrigin}/.mentra/files/photo-1.jpg`)
+    first.unmount()
+
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(snapshot)
+    render(<LocalMiniappView {...props} devBuild />)
+    await finishLaunch()
+    expect(miniappFileUrl("com.mentra.test", "photo-1.jpg")).toBe(`${snapshot.uiOrigin}/.mentra/files/photo-1.jpg`)
+  })
+
+  it("opens a development build from the build on the phone, and follows each new build that installs", async () => {
+    const build = {
+      uiUri: "https://invalid.dev.com.mentra.test.miniapp.invalid/ui/index.html",
+      uiOrigin: "https://invalid.dev.com.mentra.test.miniapp.invalid",
+      uiRootDir: "file:///documents/lmas/com.mentra.test/dev-1000/",
+      uiOriginName: "invalid.dev.com.mentra.test",
+      devBuild: true,
+    }
+    mockActiveVersion = "dev-1000"
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(build)
+    const view = render(<LocalMiniappView {...props} devBuild />)
+    await finishLaunch()
+    const first = view.UNSAFE_getByType("WebView" as never)
+    expect(first.props.source).toEqual({uri: build.uiUri})
+    expect(first.props.miniappOrigin).toEqual({
+      packageName: build.uiOriginName,
+      rootDir: build.uiRootDir,
+      filesDir: FILES_DIR,
+    })
+
+    // An install that left this package's build as it was keeps the screen.
+    act(() => (appRegistry as unknown as {notifyForTests: () => void}).notifyForTests())
+    await finishLaunch()
+    expect(view.UNSAFE_getByType("WebView" as never)).toBe(first)
+    expect(miniappLauncher.ensureRunning).toHaveBeenCalledTimes(1)
+
+    // A new build (a developer's save) opens from its own bundle, in a new WebView.
+    const next = {...build, uiRootDir: "file:///documents/lmas/com.mentra.test/dev-2000/"}
+    mockActiveVersion = "dev-2000"
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(next)
+    act(() => (appRegistry as unknown as {notifyForTests: () => void}).notifyForTests())
+    await finishLaunch()
+    const second = view.UNSAFE_getByType("WebView" as never)
+    expect(second.props.miniappOrigin.rootDir).toBe(next.uiRootDir)
+    expect(() => first.props).toThrow(/unmounted/)
+  })
+
+  it("follows a release's new build too", async () => {
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    const next = {...INSTALLED, uiRootDir: "file:///documents/lmas/com.mentra.test/1.1.0/"}
+    mockActiveVersion = "1.1.0"
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(next)
+    act(() => (appRegistry as unknown as {notifyForTests: () => void}).notifyForTests())
+    await finishLaunch()
+    expect(view.UNSAFE_getByType("WebView" as never).props.miniappOrigin.rootDir).toBe(next.uiRootDir)
   })
 
   it("keeps the miniapp's document on its origin and opens other links in the system browser", async () => {
@@ -388,19 +521,24 @@ describe("the ready handshake", () => {
     expect(splashError(view)).toBeUndefined()
   })
 
-  it("retries a hot-reloaded development page the shim never reached", async () => {
-    const devUrl = "http://192.168.1.20:8081"
-    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue({
-      uiUri: `${devUrl}/dist/ui/index.html`,
-      uiOrigin: devUrl,
-      uiRootDir: null,
-      uiOriginName: null,
+  it("retries a new development build's page the shim never reached", async () => {
+    const build = {
+      uiUri: "https://invalid.dev.com.mentra.test.miniapp.invalid/ui/index.html",
+      uiOrigin: "https://invalid.dev.com.mentra.test.miniapp.invalid",
+      uiRootDir: "file:///documents/lmas/com.mentra.test/dev-1000/",
+      uiOriginName: "invalid.dev.com.mentra.test",
       devBuild: true,
-    })
-    const view = render(<LocalMiniappView {...props} devUrl={devUrl} />)
+    }
+    mockActiveVersion = "dev-1000"
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(build)
+    const view = render(<LocalMiniappView {...props} devBuild />)
     await finishLaunch()
     load(view, {type: "page_loaded"}, {type: "ready"})
-    act(() => jest.mocked(devServerBridge.onReload).mock.calls.at(-1)![0]("com.mentra.test"))
+    const next = {...build, uiRootDir: "file:///documents/lmas/com.mentra.test/dev-2000/"}
+    mockActiveVersion = "dev-2000"
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(next)
+    act(() => (appRegistry as unknown as {notifyForTests: () => void}).notifyForTests())
+    await finishLaunch()
     load(view)
     act(() => jest.advanceTimersByTime(READY_TIMEOUT_MS))
     expect(splashError(view)).toBeUndefined()
@@ -604,6 +742,88 @@ describe("the screen's localStorage", () => {
     await finishLaunch()
     expect(reader(again)).toBeDefined()
     expect(attempts("com.mentra.notes")).toBe(2)
+  })
+})
+
+describe("a miniapp whose start waits for its update check", () => {
+  function setStartWait(wait: "check" | "update" | null) {
+    act(() => {
+      mockStartWaits = wait ? {"com.mentra.test": wait} : {}
+      for (const listener of mockStartWaitListeners) listener()
+    })
+  }
+
+  afterEach(() => {
+    mockForegroundedPackage = null
+  })
+
+  it("says it is updating on the splash while an update installs, and nothing while it is only checked", async () => {
+    let start!: (result: typeof INSTALLED) => void
+    jest.mocked(miniappLauncher.ensureRunning).mockReturnValue(
+      new Promise((resolve) => {
+        start = resolve
+      }),
+    )
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    const label = () => view.getByTestId("splash-label").props.children
+    // The splash is up from the first render, as for any open.
+    expect(label()).toBeUndefined()
+    setStartWait("check")
+    expect(label()).toBeUndefined()
+    // While it is only checked, the capsule stays under the splash, as for any open.
+    let underSplash = false
+    for (let node = view.getByTestId("capsule").parent; node; node = node.parent) {
+      if (node.props.pointerEvents === "none") underSplash = true
+    }
+    expect(underSplash).toBe(true)
+    setStartWait("update")
+    expect(label()).toBe("home:miniappUpdating")
+    // An update can take a while: the way out is above the splash, where it can be pressed.
+    let ancestor = view.getByTestId("capsule").parent
+    while (ancestor) {
+      expect(ancestor.props.pointerEvents).not.toBe("none")
+      ancestor = ancestor.parent
+    }
+    // Another miniapp's wait says nothing here.
+    act(() => {
+      mockStartWaits = {"com.mentra.notes": "update"}
+      for (const listener of mockStartWaitListeners) listener()
+    })
+    expect(label()).toBeUndefined()
+    setStartWait("update")
+    // Installed: the miniapp starts, and the splash goes back to what it always shows.
+    setStartWait(null)
+    await act(async () => {
+      start(INSTALLED)
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
+    expect(label()).toBeUndefined()
+    expect(view.getByTestId("splash-error").props.children).toBeUndefined()
+  })
+
+  it("closes the screen, with no error, when the miniapp is stopped before it started", async () => {
+    const {engine} = jest.requireMock("@mentra/engine") as {engine: {miniapps: {clearForeground: jest.Mock}}}
+    mockForegroundedPackage = "com.mentra.test"
+    jest
+      .mocked(miniappLauncher.ensureRunning)
+      .mockRejectedValue(Object.assign(new Error("stopped before it started"), {name: "MiniappStartCancelledError"}))
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    expect(engine.miniapps.clearForeground).toHaveBeenCalledTimes(1)
+    expect(view.getByTestId("splash-error").props.children).toBeUndefined()
+  })
+
+  it("leaves the screen the person moved on to alone when its cancelled start reports back", async () => {
+    const {engine} = jest.requireMock("@mentra/engine") as {engine: {miniapps: {clearForeground: jest.Mock}}}
+    mockForegroundedPackage = null
+    jest
+      .mocked(miniappLauncher.ensureRunning)
+      .mockRejectedValue(Object.assign(new Error("stopped before it started"), {name: "MiniappStartCancelledError"}))
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    expect(engine.miniapps.clearForeground).not.toHaveBeenCalled()
+    expect(view.getByTestId("splash-error").props.children).toBeUndefined()
   })
 })
 

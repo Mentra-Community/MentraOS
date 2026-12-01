@@ -4,8 +4,9 @@ import { CONNECTIONS_SIGN_IN_PATH, createConnectionsApi, type Connection, type C
 import { isSignInReturn, loadConnections, revokeConnection } from "../lib/connections-flow";
 import { ConnectionsView, grantedText } from "./connections";
 
-const NOTES: Connection = { clientId: "mwc_notes", name: "Notes", scopes: ["openid", "email"], grantedAt: "2026-11-11T19:00:00.000Z" };
-const PAPERWORK: Connection = { clientId: "mwc_paperwork", name: "Paperwork", scopes: ["openid"], grantedAt: null };
+const NOTES: Connection = { clientId: "mwc_notes", name: "Notes", kind: "website", scopes: ["openid", "email"], miniapps: [], grantedAt: "2026-11-11T19:00:00.000Z" };
+const PAPERWORK: Connection = { clientId: "mwc_paperwork", name: "Paperwork", kind: "website", scopes: ["openid"], miniapps: [], grantedAt: null };
+const CLAUDE: Connection = { clientId: "mcp_01KA", name: "Claude", kind: "mcp", scopes: [], miniapps: ["Notes", "Captions"], grantedAt: null };
 
 function fakeApi(overrides: { list?: ConnectionsResult; revoke?: RevokeResult } = {}) {
   const api = {
@@ -31,6 +32,12 @@ describe("Connected apps", () => {
     expect(html).toContain('aria-label="Revoke Notes"');
     expect(html).toContain('aria-label="Revoke Paperwork"');
     expect(html).not.toContain("disabled");
+  });
+
+  test("an AI client shows the miniapps it reads", () => {
+    const html = renderToStaticMarkup(<ConnectionsView connections={[CLAUDE]} notice="none" busy={null} onRevoke={() => undefined} />);
+    expect(html).toContain("AI client · Reads Notes, Captions");
+    expect(html).toContain('aria-label="Revoke Claude"');
   });
 
   test("says so when nothing is connected", () => {

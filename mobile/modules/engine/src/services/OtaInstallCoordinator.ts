@@ -59,6 +59,7 @@ import {
   PROGRESS_TIMEOUT_MS,
   QUERY_REPLY_TIMEOUT_MS,
   RETRY_INTERVAL_MS,
+  VERSION_CHANGE_VERSION_POLL_MS,
   isLegacyShapedOtaSession,
   isLegacyShapedOtaStatus,
   selectOtaProtocolProfile,
@@ -182,9 +183,8 @@ class OtaInstallCoordinator {
       this.hotspotArtifactPercent = null
       this.hotspotArtifact = null
       this.resetSessionState()
-      // Release the old phone endpoint without issuing hotspot commands to the
-      // new glasses. An in-flight preparation fences itself before BLE work.
-      void hotspotOtaTransport.teardown(false).catch(() => {})
+      // Release the old phone endpoint. An in-flight preparation fences itself before BLE work.
+      void hotspotOtaTransport.teardown().catch(() => {})
       this.emitInternalChange()
     })
   }
@@ -246,6 +246,11 @@ class OtaInstallCoordinator {
   private versionChangeInstallStarted = false
   // Latched when a reconnect reports buildNumber === versionChangeTarget.
   private versionChangeConverged = false
+  // Set when the glasses download the pin as the first step of a firmware pass: they hand it
+  // to recovery themselves after the firmware reboot (the detour only lands on the new MTK
+  // slot), so the firmware's completion starts the detour wait instead of ending the pass.
+  // Older glasses plan no apk step next to firmware in a downgrade and keep the two passes.
+  private versionChangeAfterReboot = false
   // Holds a legacy apk install FINISHED out of "complete" for the settle window.
   private legacyApkSettleHold = false
   // Display-only legacy MTK install stall simulation.
@@ -260,6 +265,7 @@ class OtaInstallCoordinator {
   private progressTimeout: ReturnType<typeof setTimeout> | null = null
   private progressTimeoutMs = 0
   private pingInterval: ReturnType<typeof setInterval> | null = null
+  private detourVersionPoll: ReturnType<typeof setInterval> | null = null
   private queryReplyTimeout: ReturnType<typeof setTimeout> | null = null
   private continueLockoutTimer: ReturnType<typeof setTimeout> | null = null
   private restartRecoveryTimeout: ReturnType<typeof setTimeout> | null = null
@@ -580,6 +586,7 @@ class OtaInstallCoordinator {
         besRestartRecovery: this.besRestartRecovery,
         versionChangeConverged: this.versionChangeConverged,
         versionChangeSession: this.versionChangeSession,
+        versionChangeAfterReboot: this.versionChangeAfterReboot && this.isInVersionChangeDetour(),
       }),
       errorMsg: this.errorMsg,
       errorCopyKey: this.errorCopyKey,
@@ -672,6 +679,7 @@ class OtaInstallCoordinator {
     this.versionChangeTarget = null
     this.versionChangeInstallStarted = false
     this.versionChangeConverged = false
+    this.versionChangeAfterReboot = false
     this.legacyApkSettleHold = false
     this.mtkSimulatedPercent = null
     this.lastRealMtkProgress = 0
@@ -861,7 +869,9 @@ class OtaInstallCoordinator {
 
     const legacySession = this.isLegacySessionShapeNow()
 
-    if (this.isBesRestartExpected(otaStatus, otaProgress, legacySession)) {
+    this.runVersionChangeAfterRebootPass(otaStatus)
+
+    if (!this.isInVersionChangeDetour() && this.isBesRestartExpected(otaStatus, otaProgress, legacySession)) {
       this.besRestartExpected = true
     }
 
@@ -886,6 +896,7 @@ class OtaInstallCoordinator {
       besRestartRecovery: this.besRestartRecovery,
       versionChangeConverged: this.versionChangeConverged,
       versionChangeSession: this.versionChangeSession,
+      versionChangeAfterReboot: this.versionChangeAfterReboot && this.isInVersionChangeDetour(),
     })
     if (otaStatusChanged && otaStatus?.status === "failed") this.reportFailure("device_failed")
     else if (otaProgressChanged && !otaStatus && otaProgress?.status === "FAILED") this.reportFailure("device_failed")
@@ -1002,7 +1013,10 @@ class OtaInstallCoordinator {
       (otaStatus.error === "downgrade_not_owned" ||
         otaStatus.error === "downgrade_handoff_refused" ||
         otaStatus.error === "downgrade_handoff_failed" ||
-        otaStatus.error === "downgrade_transaction_stalled")
+        otaStatus.error === "downgrade_transaction_stalled" ||
+        // Before the post-reboot handoff any failure (a firmware step's included) means no
+        // transaction owns the detour; only the unknown status keeps waiting.
+        (this.versionChangeAfterReboot && otaStatus.error !== "downgrade_status_unknown"))
     ) {
       console.log(
         `[OTA_PROGRESS] version-change: no transaction owns the detour (${otaStatus.error}) — releasing latch`,
@@ -1011,9 +1025,10 @@ class OtaInstallCoordinator {
       this.emitInternalChange()
     }
 
-    // Version-change convergence: the reconnected glasses report exactly the pinned
-    // target. This is the ONLY completion signal for a downgrade (lower build, no
-    // increase, wiped session). Mirrors the legacy build-increase latch but by equality.
+    // Version-change convergence: the reconnected glasses report the pinned target. This is
+    // the ONLY completion signal for a downgrade (lower build, no increase, wiped session).
+    // A build above the pin but below the one the session started from also converges: an
+    // older service app can update itself over Wi-Fi seconds after the pin starts.
     if (
       this.versionChangeSession &&
       this.versionChangeInstallStarted &&
@@ -1023,7 +1038,11 @@ class OtaInstallCoordinator {
       buildNumber
     ) {
       const currentBuild = Number.parseInt(buildNumber, 10)
-      if (Number.isFinite(currentBuild) && currentBuild === this.versionChangeTarget) {
+      const startBuild = Number.parseInt(this.initialBuildNumber ?? "", 10)
+      const reached =
+        currentBuild === this.versionChangeTarget ||
+        (currentBuild > this.versionChangeTarget && Number.isFinite(startBuild) && currentBuild < startBuild)
+      if (Number.isFinite(currentBuild) && reached) {
         console.log(`[OTA_PROGRESS] version-change converged: glasses report target ${currentBuild}, completing`)
         this.clearPerStepTimers()
         this.clearGlobalTimeout()
@@ -1112,8 +1131,22 @@ class OtaInstallCoordinator {
       }
     }
 
-    // Any glasses activity proves the logical ota_start was accepted.
-    if ((otaStatusChanged || otaProgressChanged) && (otaStatus || otaProgress)) {
+    // The BES holds the BLE link while recovery swaps the service app, so a pin that starts
+    // after the phone's reconnect gets no connect edge, and one too old to announce a session
+    // change is never asked for its version. Ask while the detour waits on a live link; the
+    // reply converges it like any other version_info.
+    const askVersion = connected && this.isInVersionChangeDetour()
+    if (askVersion && !this.detourVersionPoll) {
+      this.detourVersionPoll = setInterval(() => {
+        void BluetoothSdk.requestVersionInfo().catch(() => {})
+      }, VERSION_CHANGE_VERSION_POLL_MS)
+    } else if (!askVersion) {
+      this.clearDetourVersionPoll()
+    }
+
+    // Any glasses activity proves the logical ota_start was accepted. An idle reply does not:
+    // a hotspot start still joining has sent the glasses nothing yet.
+    if ((otaStatusChanged || otaProgressChanged) && hasRecoveringOtaReply(otaStatus, otaProgress)) {
       this.onFirstActivity()
     }
 
@@ -1409,6 +1442,32 @@ class OtaInstallCoordinator {
     return statusReadyToRestart || progressReadyToRestart || legacyInstallInProgress
   }
 
+  /**
+   * Firmware pass of a downgrade whose glasses hand the pin off after the firmware reboot: note
+   * the staging, then treat the firmware's completion as the handoff point. From there the detour
+   * wait owns the reboot and reconnects, and completion is exact-version convergence.
+   */
+  private runVersionChangeAfterRebootPass(otaStatus: OtaStatus | null): void {
+    if (!this.versionChangeSession || this.versionChangeInstallStarted) return
+    if (this.otaStartOwnership?.outcome !== "acknowledged" || !otaStatus) return
+    if (otaStatus.stepType === "apk" && otaStatus.phase === "download" && otaStatus.totalSteps > 1) {
+      if (!this.versionChangeAfterReboot) {
+        console.log("[OTA_PROGRESS] version-change: glasses stage the pin for after their firmware reboot")
+        this.versionChangeAfterReboot = true
+      }
+      return
+    }
+    const firmwareDone =
+      otaStatus.phase === "install" &&
+      ((otaStatus.stepType === "bes" && (otaStatus.status === "step_complete" || otaStatus.status === "complete")) ||
+        (otaStatus.stepType === "mtk" && otaStatus.status === "complete"))
+    if (!this.versionChangeAfterReboot || !firmwareDone) return
+    console.log("[OTA_PROGRESS] version-change: firmware done — entering detour wait across its reboot")
+    this.versionChangeInstallStarted = true
+    this.otaStartOwnership.versionChangeTarget = this.versionChangeTarget ?? undefined
+    this.emitInternalChange()
+  }
+
   /** Complete only after a protocol-authorized BES restart traverses disconnect -> reconnect. */
   private completeBesRestartRecovery(): void {
     if (!this.besRestartDisconnectObserved || this.besRestartRecovery !== "awaiting") return
@@ -1497,6 +1556,7 @@ class OtaInstallCoordinator {
       besRestartRecovery: this.besRestartRecovery,
       versionChangeConverged: this.versionChangeConverged,
       versionChangeSession: this.versionChangeSession,
+      versionChangeAfterReboot: this.versionChangeAfterReboot && this.isInVersionChangeDetour(),
     })
   }
 
@@ -1681,14 +1741,30 @@ class OtaInstallCoordinator {
               this.maybeStartGlobalTimeout()
             }
           }
-          const manifestUrl = await hotspotOtaTransport.prepare(this.preparedCheckResult, (progress) => {
-            if (!isCurrentAttempt()) return
-            this.hotspotPhase = progress.phase
-            this.hotspotArtifact = progress.artifact ? {...progress.artifact} : null
-            this.hotspotArtifactPercent =
-              progress.artifact && progress.artifact.contentLength > 0 ? progress.artifact.artifactPercent : null
-            this.emitInternalChange()
-          })
+          const manifestUrl = await hotspotOtaTransport.prepare(
+            this.preparedCheckResult,
+            (progress) => {
+              if (!isCurrentAttempt()) return
+              this.hotspotPhase = progress.phase
+              this.hotspotArtifact = progress.artifact ? {...progress.artifact} : null
+              this.hotspotArtifactPercent =
+                progress.artifact && progress.artifact.contentLength > 0 ? progress.artifact.artifactPercent : null
+              this.emitInternalChange()
+            },
+            (endpoint) => {
+              // The glasses Wi-Fi link came back at another address (the ASG app replaced itself):
+              // the resumed update continues from the manifest served there.
+              if (!isCurrentAttempt() || this.hotspotManifestUrl === null) return
+              this.hotspotManifestUrl = endpoint
+              // The recovery worker owns a downgrade detour: an ota_start now would start a
+              // parallel install under it, as retry() explains. The detour needs no link.
+              if (this.isInVersionChangeDetour()) return
+              console.log(`[OTA_PROGRESS] sending ota_start with the restored hotspot manifest URL: ${endpoint}`)
+              void BluetoothSdk.startOtaUpdate(endpoint).catch((error) =>
+                console.warn("[OTA_PROGRESS] ota_start for the restored link failed", error),
+              )
+            },
+          )
           if (!isCurrentAttempt()) return
           this.hotspotManifestUrl = manifestUrl
           // React Native timers pause while the join prompt is up: count again from its answer.
@@ -1720,7 +1796,13 @@ class OtaInstallCoordinator {
         ownership.outcome = "rejected"
         this.clearStuckTimeout()
         this.reportFailure("hotspot_preflight_failed", err instanceof OtaArtifactError ? err.failure : undefined)
-        await this.teardownHotspotTransport()
+        // Unconfirmed cleanup stays with the transport, which retries it on the next attempt;
+        // it must not leave the screen on "starting" without the error.
+        try {
+          await this.teardownHotspotTransport()
+        } catch (cleanupError) {
+          console.warn("[OTA_PROGRESS] hotspot cleanup failed", cleanupError)
+        }
         if (!isCurrentAttempt()) return
         if (this.attached) {
           const copyKey = phoneOtaErrorCopyKey(err, Platform.OS)
@@ -1889,6 +1971,13 @@ class OtaInstallCoordinator {
     }
   }
 
+  private clearDetourVersionPoll(): void {
+    if (this.detourVersionPoll) {
+      clearInterval(this.detourVersionPoll)
+      this.detourVersionPoll = null
+    }
+  }
+
   private clearQueryReplyTimeout(): void {
     if (this.queryReplyTimeout) {
       clearTimeout(this.queryReplyTimeout)
@@ -1946,6 +2035,7 @@ class OtaInstallCoordinator {
     this.clearPerStepTimers()
     this.clearGlobalTimeout()
     this.clearPingInterval()
+    this.clearDetourVersionPoll()
     this.clearLegacyApkSettleTimer()
     this.clearMtkSimulationTimers()
     this.clearRestartRecoveryTimeout()

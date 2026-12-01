@@ -1,6 +1,6 @@
 {
   "name": "@mentra/bluetooth-sdk",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "description": "SDK for communicating with smart glasses",
   "main": "build/index.js",
   "react-native": "src/index.ts",
@@ -36,6 +36,11 @@
       "react-native": "./src/ota-transport/index.ts",
       "types": "./build/ota-transport/index.d.ts",
       "default": "./build/ota-transport/index.js"
+    },
+    "./glasses-wifi": {
+      "react-native": "./src/glasses-wifi/index.ts",
+      "types": "./build/glasses-wifi/index.d.ts",
+      "default": "./build/glasses-wifi/index.js"
     },
     "./debug": {
       "react-native": "./src/debug.ts",
@@ -115,7 +120,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
-    "@mentra/cloud-protocol": "3.4.1"
+    "@mentra/cloud-protocol": "3.5.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.3",

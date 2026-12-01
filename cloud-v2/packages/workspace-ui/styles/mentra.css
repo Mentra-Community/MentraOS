@@ -44,9 +44,13 @@
   --mentra-error: #8a4200;
   --mentra-info-bg: #eaf9ef;
   --mentra-info: #006a3f;
-  /* Mentra green (the Mentra App's primary), and the Store's focus green. */
+  /* Mentra green (the Mentra App's primary). */
   --mentra-brand: #00b869;
-  --mentra-focus: #00a814;
+  /* Keyboard focus: the text colour, so focus reads as part of the control and not as a status. */
+  --mentra-focus: var(--mentra-text);
+  /* Staff powers in use (the Organization Admin ribbon): a blue used for nothing else. */
+  --mentra-admin: #1d4ed8;
+  --mentra-admin-text: #ffffff;
   /* The Store's danger red, for actions that remove or end something. */
   --mentra-danger: #b63a29;
 
@@ -103,6 +107,8 @@
   --color-info-foreground: var(--mentra-info);
   --color-error: var(--mentra-error-bg);
   --color-error-foreground: var(--mentra-error);
+  --color-admin: var(--mentra-admin);
+  --color-admin-foreground: var(--mentra-admin-text);
 
   /* The sign-in page's shapes: 24px cards and dialogs, 16px menus, 12px notices; controls are pills. */
   --radius-card: 24px;
@@ -121,15 +127,20 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* The sign-in page's focus ring, on everything that takes keyboard focus. */
+  /* Keyboard focus: a 2px ring in the text colour, on everything that takes keyboard focus. */
   :focus-visible {
-    outline: 3px solid var(--mentra-focus);
-    outline-offset: 3px;
+    outline: 2px solid var(--mentra-focus);
+    outline-offset: 2px;
   }
 
-  input:focus-visible,
+  /* A text field shows focus by its border turning the text colour, whether it was clicked or tabbed to
+     (a field matches :focus-visible on click too), so it gets no ring. Input, Textarea and NativeSelect
+     say the same in their classes, which a utility would otherwise override. A checkbox, radio or switch
+     keeps the ring: it has no border of its own to show focus with. */
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"]):focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline-offset: 2px;
+    outline: none;
+    border-color: var(--mentra-focus);
   }
 }

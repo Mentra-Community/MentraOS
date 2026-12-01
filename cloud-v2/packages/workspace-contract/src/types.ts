@@ -306,6 +306,11 @@ export type FleetScope = ForwardedScope
  *   what Core decided the person may do to the organization, and `scope` is what this request covers.
  * - `public`: a request Core forwards for anyone, signed in or not. It names no person, not even one who is
  *   signed in, and covers the `public` scope only: Core vouches that it sent the request, and for nobody.
+ * - `credential`: a Core key, which names no person: its ID, its name (`label`), its creator's address
+ *   (`createdByEmail`, who answers for it, not who is calling), what Core decided it may do to
+ *   the organization, and what this request covers (the organization or one workspace, never a person's own
+ *   account). Only an operator key holds organization capabilities. Only a route that takes keys accepts it:
+ *   billing's license grants, today; every other route refuses it.
  */
 export type ForwardedPrincipal =
   | {kind: "phone"; mentraUserId: string; tenantId: string; sessionId: string; email: string | null}
@@ -319,6 +324,15 @@ export type ForwardedPrincipal =
       scope: UserScope
     }
   | {kind: "public"; scope: {kind: "public"}}
+  | {
+      kind: "credential"
+      credentialId: string
+      label: string
+      /** The address of the person who created the key, answerable for what it does; null when Core has none. */
+      createdByEmail: string | null
+      organizationCapabilities: OrganizationCapability[]
+      scope: Exclude<UserScope, {kind: "person"}>
+    }
 
 /**
  * `error` values on 401 responses from the internal service API. The client treats only `invalid_token`
@@ -350,9 +364,10 @@ export interface WorkspaceDetail extends WorkspaceSummary {
   membership: MembershipSummary | null
   capabilities: WorkspaceCapability[]
   /**
-   * Whether the caller is an Organization Admin, who acts as an Owner in every workspace: when their
-   * membership's role grants less (or they have none), that is where `capabilities` come from.
-   * Optional for servers that predate it.
+   * Whether the caller acts as an Owner in every workspace by its standing in the organization: an
+   * Organization Admin, or an operator key holding `organization.workspaces.administer`. When their
+   * membership's role grants less (or they have none, as a key never does), that is where `capabilities`
+   * come from. Optional for servers that predate it.
    */
   organizationAdmin?: boolean
   /**
@@ -379,6 +394,24 @@ export interface MemberView {
   role: WorkspaceRole
   startedAt: string
   pending: boolean
+}
+
+/**
+ * What `POST /api/organization/workspaces` answers (201): the new workspace and the person who is its first
+ * Owner. The caller, an Organization Admin or an operator key, is not a member of it. `owner` is null for a
+ * workspace made with no `owner`, which has no members until the Owner the caller invites accepts.
+ */
+export interface OrganizationWorkspaceCreated extends WorkspaceSummary {
+  owner: {membershipId: string; mentraUserId: string; email: string | null} | null
+}
+
+/**
+ * A workspace in `GET /api/organization/workspaces`: its summary and how many live Owners it has. 0 for one
+ * made with no `owner` until the Owner invited accepts, for one whose last Owner's account was deleted, and
+ * for a deleted workspace. Optional for a reader of an older Core, which does not send it.
+ */
+export interface OrganizationWorkspaceListItem extends WorkspaceSummary {
+  owners?: number
 }
 
 /** A pending invitation as listed to administrators. It never carries the token or its hash. */
@@ -560,7 +593,14 @@ export interface CredentialView {
   createdAt: string
 }
 
-/** One entry of a workspace's audit log, newest first. `target`, `before` and `after` are snapshots whose shape depends on `action`. */
+/**
+ * One entry of a workspace's audit log, newest first. `target`, `before` and `after` are snapshots whose shape
+ * depends on `action`.
+ *
+ * `actor` is who did it: a person (`user`, by `email`), an operator key (`credential`: `credentialId`, the key's
+ * name `credentialName`, and `email`, the address of the person who created the key), a service acting for
+ * someone (`service`, with their `email`), or Core itself (`system`).
+ */
 export interface AuditEventView {
   eventId: string
   action: string
@@ -568,6 +608,8 @@ export interface AuditEventView {
     kind: "user" | "credential" | "service" | "system"
     email: string | null
     credentialId: string | null
+    /** The key's name when `kind` is `credential`, else null. An older Core leaves it out. */
+    credentialName?: string | null
     service: string | null
   }
   target: Record<string, unknown> | null
@@ -739,6 +781,68 @@ export interface RegistryLookupResponse {
   entries: Record<string, RegistryLookupEntry | null>
 }
 
+/** `429` from `versions`: the admin has had Core read too many URLs this hour. `Retry-After` says when to ask again. */
+export const REGISTRY_RATE_LIMITED_ERROR = "rate_limited"
+
+/** `POST /api/internal/registry/versions` (Fleet): the miniapp URL an admin is choosing a version of. */
+export interface RegistryVersionsRequest {
+  /** A miniapp URL, normalized as `normalizeMiniappUrl` does. */
+  url: string
+  /** The workspace that assigns it: a private miniapp's token names it, as for `check`. */
+  workspaceId: string
+  /** The admin choosing: the person the read is made for and counted against. */
+  mentraUserId: string
+}
+
+/** One build a `miniapp.json` names: a version, its ZIP's URL as served (relative to the miniapp URL, or absolute) and its SHA-256 in lowercase hex. */
+export interface RegistryMiniappBuild {
+  version: string
+  url: string
+  sha256: string
+}
+
+/**
+ * Why Core has no `miniapp.json` to list versions from:
+ * - `sign_in_required`: the URL's server asks for sign-in and didn't serve the miniapp to the admin's token;
+ * - `unreachable`: Core couldn't read the URL (a host only phones reach, a timeout, a server that turns Core away);
+ * - `not_a_miniapp`: an invalid `miniapp.json`, a package name its domain doesn't own, or not a public HTTPS URL;
+ * - `archived`: an archive rule covers it.
+ */
+export type RegistryVersionsUnreadableReason = "sign_in_required" | "unreachable" | "not_a_miniapp" | "archived"
+
+export const REGISTRY_VERSIONS_UNREADABLE_REASONS: readonly RegistryVersionsUnreadableReason[] = [
+  "sign_in_required",
+  "unreachable",
+  "not_a_miniapp",
+  "archived",
+]
+
+/**
+ * What a miniapp URL serves now, read by Core for this request and never answered from its stored entry:
+ * - `read`: its package, the latest build (`bundle`) and the versions it lists, highest first as served. `versions`
+ *   is null when its `miniapp.json` lists none, or lists something that isn't a list of versions. `private` says its
+ *   server asked for sign-in and admitted the admin. `deploymentDefault` says the package is one of the miniapps this
+ *   Core's deployment gives every phone (`GET /api/client/deployment`), which phones keep current from the
+ *   deployment's own host whatever URL a workspace assigns;
+ * - `unreadable`: Core has nothing to list, and why.
+ * `configuration` is the managed settings the latest build declares, which MFM checks before it uses them.
+ * `readAt` is when Core answered, ISO 8601.
+ */
+export type RegistryVersionsResponse =
+  | {
+      url: string
+      status: "read"
+      packageName: string
+      private: boolean
+      deploymentDefault: boolean
+      latest: RegistryMiniappBuild
+      versions: RegistryMiniappBuild[] | null
+      /** The latest `miniapp.json`'s `configuration` (managed settings) as served, unchecked; null or absent when it has none (absent from a Core before managed settings). */
+      configuration?: unknown
+      readAt: string
+    }
+  | {url: string; status: "unreadable"; reason: RegistryVersionsUnreadableReason; readAt: string}
+
 /** What an archive rule names: a miniapp URL, a package name, a registrable domain, or a `mentraUserId`. */
 export type RegistryArchiveRuleKind = "url" | "package" | "domain" | "account"
 
@@ -763,3 +867,42 @@ export interface RegistryArchiveResponse {
   /** How many entries this call moved to archived. */
   entriesArchived: number
 }
+
+/**
+ * What registering a miniapp URL came to (`POST /api/internal/registry/register`, the directory): `accepted` (Core
+ * read and verified it), `accepted_unverified` (Core couldn't read it, and only a phone has reported it), `archived`,
+ * or why it isn't a miniapp Core can register: `invalid_manifest`, `domain_mismatch` (its package name isn't on its
+ * domain), `not_https`, `local_network_url`, or `unreachable` (Core couldn't read it and no phone has reported it).
+ */
+export type RegistryRegisterOutcome =
+  | "accepted"
+  | "accepted_unverified"
+  | "archived"
+  | "invalid_manifest"
+  | "domain_mismatch"
+  | "not_https"
+  | "local_network_url"
+  | "unreachable"
+
+export const REGISTRY_REGISTER_OUTCOMES: readonly RegistryRegisterOutcome[] = [
+  "accepted",
+  "accepted_unverified",
+  "archived",
+  "invalid_manifest",
+  "domain_mismatch",
+  "not_https",
+  "local_network_url",
+  "unreachable",
+]
+
+/**
+ * Why Core registered nothing for the person: their token isn't one Core accepts (`invalid_token`), it is a key and
+ * not a person (`not_a_person`), their email isn't verified (`email_unverified`), or they registered the hour's
+ * allowance of URLs already (`rate_limited`, with the seconds until they may again).
+ */
+export type RegistryRegisterRefusal = "invalid_token" | "not_a_person" | "email_unverified" | "rate_limited"
+
+/** The directory's registration, as the client answers it: Core's outcome, or why it registered nothing. */
+export type RegistryRegisterAnswer =
+  | {outcome: RegistryRegisterOutcome}
+  | {refused: RegistryRegisterRefusal; retryAfterSeconds?: number}

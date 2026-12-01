@@ -97,24 +97,24 @@ setting above allows it. Core has no capabilities endpoint:
   Fleet is not installed, and the phone stops collecting and asks again at its
   next sign-in or start; `503 {"error":"fleet_unavailable"}` means Fleet is
   installed but cannot answer now, and the phone keeps its records and retries.
-- The admin portal reads `fleet.installed` from `GET /api/admin/me`, so it offers
-  Fleet only where it exists. `installed` is true for an install whose URL or
-  secret is unusable too, so the portal can say Fleet is unavailable instead of
-  hiding a broken install. It says nothing about what a caller may do in Fleet.
+- `GET /api/admin/me` and `GET /api/portal/me` say whether Fleet is installed
+  (`fleet.installed`), so a portal offers Fleet only where it exists. `installed`
+  is true for an install whose URL or secret is unusable too, so a portal can say
+  Fleet is unavailable instead of hiding a broken install. It says nothing about
+  what a caller may do in Fleet.
 
 ## Forwarding paths
 
 | Core path                  | Forwarded to                               | Caller                                           |
 | -------------------------- | ------------------------------------------ | ------------------------------------------------ |
 | `/api/client/fleet/<rest>` | `${CLOUD_CORE_FLEET_URL}/v1/client/<rest>` | A signed-in phone                                |
-| `/api/admin/fleet/<rest>`  | `${CLOUD_CORE_FLEET_URL}/v1/admin/<rest>`  | An Organization Admin (`organization.fleet.administer`) |
-| `/api/portal/fleet/workspaces/<workspaceId>/<rest>` | `${CLOUD_CORE_FLEET_URL}/v1/portal/workspaces/<workspaceId>/<rest>` | A person on the workspace portal's session cookie (never a bearer) who `authorize` allows `fleet.read` (GET, HEAD) or `miniapps.assign` (every other method) in that workspace; an Organization Admin counts as Owner |
-| `/api/portal/fleet/workspaces/<workspaceId>/ui/<rest>` | `${CLOUD_CORE_FLEET_URL}/v1/portal/ui/<rest>` | The workspace's UI assets: a person on the portal's session cookie whom `authorize` allows `fleet.read` in that workspace, whatever the method; `GET` and `HEAD` only (any other is `405`), signed with `scope: {kind: "person"}`. Only that exact `ui` segment; another spelling (`UI`, `%75i`) is 404 |
+| `/api/admin/fleet/<rest>`  | `${CLOUD_CORE_FLEET_URL}/v1/admin/<rest>`  | An Organization Admin, or an operator key created with `organization.fleet.administer` |
+| `/api/portal/fleet/workspaces/<workspaceId>/<rest>` | `${CLOUD_CORE_FLEET_URL}/v1/portal/workspaces/<workspaceId>/<rest>` | A person on the workspace portal's session cookie (never a person's bearer) who `authorize` allows `fleet.read` (GET, HEAD) or `miniapps.assign` (every other method) in that workspace; an Organization Admin counts as Owner. Or a workspace key (`msk_`) of that workspace created with those scopes, with no package restriction: it acts as its creator, so Fleet receives the creator as a `user` principal (never an Organization Admin, no organization capabilities, `emailVerified: false`) and Core logs the key's ID beside them |
+| `/api/portal/fleet/organization/<rest>` | `${CLOUD_CORE_FLEET_URL}/v1/admin/<rest>` | The workspace portal's organization view: a person on the portal's session cookie (never a bearer) who holds `organization.fleet.administer` (`403` otherwise); `GET` and `HEAD` only (any other is `405`). Signed as `/api/admin/fleet` is, with `scope: {kind: "organization"}`; nothing under `ui` (`404`) |
 
 The workspace portal's principal is signed with `scope: {kind: "workspace", workspaceId}` taken from the
-path only; nothing in the query, headers or body can change it. Any other path under `/api/portal/fleet` is 404,
-the old unscoped `/api/portal/fleet/ui/*` included: the portal loads its module from the workspace route above, so a
-person who may not read Fleet in a workspace cannot fetch its UI either.
+path only; nothing in the query, headers or body can change it. Any other path under `/api/portal/fleet` is 404.
+The workspace portal's Fleet screens are its own: nothing under `/api/portal/fleet` serves a UI.
 
 The method, query string and body are forwarded. Fleet's URL may carry a path
 prefix; Core joins it to `/v1/...` the same way with or without a trailing slash
@@ -122,16 +122,18 @@ prefix; Core joins it to `/v1/...` the same way with or without a trailing slash
 give `/v1/...`, `/fleet/v1/...` and `/fleet/v1/...`). The path and query Core signs
 are exactly the ones it sends.
 
-Only people reach Fleet. Core decides who may call, in this order:
+People reach Fleet, and on the admin surface operator keys too. Core decides who
+may call, in this order:
 
 1. **Authenticate.** A phone presents its access token. An admin portal session
    cookie, a token issued for a portal, a workspace key or an operator key is not
    one: `401`. The admin surface takes a signed-in person (a portal session or a
-   Core access token): none is `401`, a workspace key or an operator key is
-   `403 {"error":"forbidden"}`, and a person without
-   `organization.fleet.administer` (anyone who is not an Organization Admin) is
-   `403`. A cookie-authenticated write must come from the admin portal's origin,
-   like every other admin write.
+   Core access token) or an operator key (`mak_`): none is `401`, a workspace key
+   is `403 {"error":"forbidden"}`, and a person or key without
+   `organization.fleet.administer` (a person who is not an Organization Admin, a
+   key not created with that scope) is `403`. A cookie-authenticated write must
+   come from the admin portal's origin, like every other admin write. The
+   workspace portal's Fleet routes take people only: a key gets `403` there.
 2. **Installed?** `404 {"error":"fleet_not_installed"}` if not, `503
    {"error":"fleet_unavailable"}` if the URL or secret is unusable. An
    unauthenticated request never learns whether Fleet is installed.
@@ -289,6 +291,12 @@ if (!principal) return new Response(JSON.stringify({error: "forbidden"}), {statu
  "isOrganizationAdmin": true,
  "organizationCapabilities": ["organization.fleet.administer", "..."],
  "scope": {"kind": "organization"}}
+
+// /v1/admin: an operator key, which names no person
+{"kind": "credential", "credentialId": "...", "label": "...",
+ "createdByEmail": "..." /* the person who created the key, or null */,
+ "organizationCapabilities": ["organization.fleet.administer", "..."],
+ "scope": {"kind": "organization"}}
 ```
 
 - A phone's `email` is the account's **verified** email, or null when the
@@ -304,9 +312,13 @@ if (!principal) return new Response(JSON.stringify({error: "forbidden"}), {statu
   Fleet may rely on it. Its `email` may be unverified (`emailVerified` says
   whether the identity provider verified it); even a verified email is not an
   authorization.
-- `organizationCapabilities` is what Core decided this person may do to the
-  organization, and `scope` is what this request covers. Core sends
-  `{"kind": "organization"}` on the admin surface and the person must hold
+- An operator key's principal names the key (`credentialId`, its name `label`)
+  and the person who created it (`createdByEmail`, who answers for it, not who
+  is calling), never a person as the caller: it has no `mentraUserId`. Fleet
+  labels a key's acts `credential:<credentialId>`, as Core's audit does.
+- `organizationCapabilities` is what Core decided this person or key may do to
+  the organization, and `scope` is what this request covers. Core sends
+  `{"kind": "organization"}` on the admin surface and the caller must hold
   `organization.fleet.administer` for the request to be forwarded at all. The
   contract also defines `{"kind": "workspace", "workspaceId": "..."}` and
   `{"kind": "person"}` (the scopes of [portal modules](portal-modules.md)), which
@@ -337,7 +349,7 @@ this route relays therefore **runs in the admin portal**, which is why its rules
 are stricter than the JSON routes' and differ from them.
 
 The route is behind the same gates as the rest of `/api/admin/fleet` (a signed-in
-Organization Admin; `401` or `403` otherwise), then answers `404
+Organization Admin or an operator key with the scope; `401` or `403` otherwise), then answers `404
 fleet_not_installed`, `503 fleet_unavailable` or `400 invalid_path` as the JSON
 routes do. The request Fleet receives is signed and carries the principal like
 any other.
@@ -519,8 +531,7 @@ that was offline can catch up:
   feed leaves organization-level events (operator keys) out, so consecutive feed
   events can skip numbers. A skipped number is never a missed workspace event.
 - **Re-read an overlap.** On a database that cannot run the transaction (a
-  standalone `mongod`, or Azure Cosmos DB for MongoDB, which fails a transaction
-  across two collections), the one event Core can still record, the
+  standalone `mongod`), the one event Core can still record, the
   `user.deleted` tombstone of a person in no workspace, is written without one:
   Core reserves its `seq`, then inserts the event, as two separate writes. Its
   `seq` is unique and increasing but not ordered against concurrent writers, so
@@ -553,7 +564,7 @@ that was offline can catch up:
 
 | `action` | `target` | `before` | `after` |
 | --- | --- | --- | --- |
-| `workspace.created` | `{workspaceId, membershipId}` | null | `{name, role: "owner"}` (the creator's membership) |
+| `workspace.created` | `{workspaceId, membershipId}`; `{workspaceId}` for one made with no Owner | null | `{name, role: "owner"}` (the creator's membership); `{name}` for one made with no Owner, which has no membership until its Owner accepts an invitation (`membership.added`) |
 | `workspace.renamed` | `{workspaceId}` | `{name}` | `{name}` |
 | `workspace.deleted` | `{workspaceId}` | `{name, status: "active"}` | `{status: "deleted"}` |
 | `workspace.imported` | `{workspaceId}` | null | `{name, created, memberships, invitations, credentials}` (counts) |
@@ -708,14 +719,16 @@ GET /api/internal/workspaces/users/:mentraUserId/managing-workspace
 ## The miniapp registry
 
 A workspace may receive any miniapp URL that [Core's registry](registry.md)
-hasn't archived. Fleet asks the registry when an admin assigns a URL, and for
-the names its views show. It never asks the Store. Both calls are Fleet's only,
+hasn't archived. Fleet asks the registry when an admin assigns a URL, for the
+names its views show, and for the versions a miniapp lists when an admin picks
+one. It never asks the Store. These calls are Fleet's only,
 signed as service `fleet` like the calls above: any other service is
 `403 {"error":"forbidden"}`, a missing or bad signature is
 `401 {"error":"service_unauthorized"}`, a body over 64 KiB is
 `413 {"error":"payload_too_large"}`, and a body that isn't what the call takes
 is `400 {"error":"invalid_request"}`. The types and the client methods
-(`checkRegistry`, `lookupRegistry`) are in `@mentra/workspace-contract`.
+(`checkRegistry`, `lookupRegistry`, `readRegistryVersions`) are in
+`@mentra/workspace-contract`.
 
 ### Checking URLs
 
@@ -785,6 +798,48 @@ POST /api/internal/registry/lookup
   assigned set, as Fleet last pushed it ([Assigned miniapps](#assigned-miniapps)),
   holds the package. Everywhere else it is a "Private miniapp".
 
+### Reading a miniapp's versions
+
+```http
+POST /api/internal/registry/versions
+{"url": "https://miniapps.acme.example/com.acme.tools/", "workspaceId": "ws_...", "mentraUserId": "mu_..."}
+
+200 {"url": "https://miniapps.acme.example/com.acme.tools/", "status": "read",
+     "packageName": "com.acme.tools", "private": false, "deploymentDefault": false,
+     "latest": {"version": "0.3.5", "url": "com.acme.tools-0.3.5-9f2c0e1a.zip", "sha256": "9f2c0e1a..."},
+     "versions": [{"version": "0.3.5", "url": "com.acme.tools-0.3.5-9f2c0e1a.zip", "sha256": "9f2c0e1a..."},
+                  {"version": "0.3.4", "url": "com.acme.tools-0.3.4-41ab77c3.zip", "sha256": "41ab77c3..."}],
+     "readAt": "2026-10-24T08:00:00.000Z"}
+200 {"url": "...", "status": "unreadable", "reason": "sign_in_required", "readAt": "..."}
+```
+
+An admin is choosing which version of an assigned miniapp a workspace's phones
+stay on. Fleet records that version's hash with the choice, so the answer has
+to be what the URL serves now.
+
+- **A read every time.** Core fetches the URL's `miniapp.json` for the call,
+  through its fetcher and under the token rule of a check: a sign-in challenge
+  gets the admin's miniapp token, which names `workspaceId` only when the admin
+  is an active member of it. Core never answers from the registry's entry, and
+  the call changes no entry.
+- **The answer.** `latest` is the `bundle`; `versions` is the list the
+  `miniapp.json` serves, each entry's version, ZIP URL as served and SHA-256.
+  It is `null` when the miniapp lists none, or lists something that isn't a
+  list of versions. `private` says the server asked for sign-in and admitted
+  the admin. `deploymentDefault` says the package is one of the miniapps this
+  deployment gives every phone (`GET /api/client/deployment`): phones keep
+  those current from the deployment's own host, whatever URL a workspace
+  assigns.
+- **No list.** `unreadable` names why: `sign_in_required` (its server refused
+  the admin's token), `unreachable` (Core couldn't read it, or didn't within 10
+  seconds), `not_a_miniapp`, or `archived` (not read).
+- **Who and how often.** The workspace must be active and the admin a live
+  account, or the call is `403 {"error":"not_a_member"}`. Each read counts
+  against the admin's 120 registrations an hour; past them the call is
+  `429 {"error":"rate_limited"}` with `Retry-After`, and nothing is read.
+- The client method is `readRegistryVersions`. It answers `null` from a Core
+  that predates the route.
+
 ## Not installed versus unavailable
 
 Clients can tell the two apart and should: one means "hide Fleet" or "stop
@@ -805,7 +860,7 @@ sending", the other "try again".
   say what still works.
 - `401 {"error":"unauthorized"}`: the caller is not signed in. A phone treats it
   as an expired session and refreshes.
-- `403 {"error":"forbidden"}`: the admin caller is a key, or lacks
+- `403 {"error":"forbidden"}`: the admin caller is a workspace key, or lacks
   `organization.fleet.administer`.
 
 A `401` from Fleet reaches the caller as a `403` with Fleet's body. Phones and

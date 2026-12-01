@@ -2,10 +2,10 @@
 
 /**
  * Store updates through the real release installer, apps store, launcher,
- * prompt and deferral modules. Only the registry's native I/O, the router's
+ * update offer and deferral modules. Only the registry's native I/O, the router's
  * JavaScript contexts and host UI are replaced.
  */
-import {afterAll, beforeAll, beforeEach, describe, expect, mock, test} from "bun:test"
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test} from "bun:test"
 import {result as Res} from "typesafe-ts"
 
 import "./reactNativeTestMock"
@@ -17,10 +17,10 @@ import {
 } from "../../runtime/bootstrap"
 import type {ClientApp} from "../../types/applet"
 import {MiniappRunningError} from "../../utils/storeInstallRuntime"
-import {assertMiniappUpdateVersion} from "../miniappInstallIdentity"
 import type {InstallBundleOptions} from "../AppRegistry"
 import type {MentraJSRouter} from "../MentraJSRouter"
-import type {PendingRunningUpdatePrompt} from "../runningUpdatePrompt"
+import type {ManifestFetchResult} from "../miniappUrlUpdates"
+import type {RunningUpdateOffer} from "../runningUpdateOffer"
 
 const pkg = "com.acme.notes"
 const calls: string[] = []
@@ -78,8 +78,6 @@ const registry = {
   ],
   getActiveVersion: async () => active,
   getInstalledVersions: () => (notInstalled ? [] : [active]),
-  assertCanInstallVersion: (packageName: string, version: string) =>
-    assertMiniappUpdateVersion(packageName, version, [active]),
   getReleaseIdentity: () => ({source: "bundled_asset"}),
   isPackageAllowed: (packageName: string) => isLocalMiniappPackageAllowed(packageName),
   isReleaseAllowed: (packageName: string, version: string | undefined) =>
@@ -113,7 +111,6 @@ async function stagedInstall(first: "download" | "read", options: InstallBundleO
   calls.push("verify")
   if (verifyFailure) return Res.error(new Error(verifyFailure))
   try {
-    assertMiniappUpdateVersion(pkg, options.expectedVersion!, [active])
     calls.push("unpack")
     await options.whenStaged?.({hardwareRequirements: []})
     options.beforeActivate?.()
@@ -133,7 +130,7 @@ mock.module("../AppRegistry", () => ({
   getLocalAppRunningState: () => false,
   saveLocalAppRunningState: () => {},
 }))
-mock.module("../DevServerBridge", () => ({default: {connect: () => {}}}))
+mock.module("../DevServerBridge", () => ({default: {connect: () => {}, disconnect: () => {}}}))
 mock.module("../LocalMiniappRuntime", () => ({default: {waitForConnect: async () => {}}}))
 mock.module("../LocalDisplayManager", () => ({default: {onCoreAppChange: () => {}}}))
 mock.module("../NotificationsEmitter", () => ({islandNotifications: {emit: () => {}}}))
@@ -147,6 +144,8 @@ mock.module("../../utils/hardware/hardware", () => ({
   },
 }))
 mock.module("../../types/hardware", () => ({getModelCapabilities: () => ({})}))
+// The URL updater's own check that this phone runs a release: every release here does.
+mock.module("../miniappInstallCompatibility", () => ({checkMiniappRunsOnPhone: () => ({compatible: true})}))
 mock.module("@mentra/bluetooth-sdk", () => ({default: {clearDisplay: () => {}}}))
 mock.module("../../stores/settings", () => ({
   SETTINGS: {
@@ -171,8 +170,9 @@ const {classifyManagedInstallError, installMiniappRelease, MiniappInstallCancell
 const {miniappLauncher} = await import("../MiniappLauncher")
 const {miniappRunningRegistry} = await import("../MiniappRunningRegistry")
 isProjected = (packageName) => miniappRunningRegistry.has(packageName)
-const {useAppStatusStore, installAppStoreHooks, onMiniappOpenedByUser} = await import("../../stores/apps")
-const prompt = await import("../runningUpdatePrompt")
+const {useAppStatusStore, installAppStoreHooks} = await import("../../stores/apps")
+const {BASE_BACKOFF_MS, MiniappUrlUpdater, OPEN_CHECK_INTERVAL_MS} = await import("../miniappUrlUpdates")
+const offer = await import("../runningUpdateOffer")
 const deferredUpdates = await import("../deferredMiniappUpdates")
 
 // JavaScript contexts: spawning records the bundle version that runs.
@@ -194,22 +194,27 @@ const router = {
   },
 } as unknown as MentraJSRouter
 
-let foreground = true
-let answer: "update" | "not_now" | "hold" = "update"
-const prompts: PendingRunningUpdatePrompt[] = []
+const offers: RunningUpdateOffer[] = []
 const failures: unknown[] = []
 const blocked: string[] = []
 const incompatible: string[] = []
-const openedByUser: string[] = []
 
 function release(options: Partial<Parameters<typeof installMiniappRelease>[1]> = {}) {
   return installMiniappRelease("https://store.example/notes-1.1.0.zip", {
     expectedPackageName: pkg,
     expectedVersion: "1.1.0",
     onlyIfStopped: true,
-    askIfRunning: true,
+    offerIfRunning: true,
     ...options,
   })
+}
+
+/** A running miniapp's update is offered first: the person chooses Update, and the attempt that follows installs it. */
+async function updateNow(attempt: () => Promise<void> = () => release()): Promise<void> {
+  await expect(attempt()).rejects.toBeInstanceOf(MiniappRunningError)
+  expect(calls).toEqual([])
+  offer.acceptRunningUpdate(pkg)
+  return attempt()
 }
 
 async function runApp({open}: {open: boolean}) {
@@ -226,10 +231,9 @@ beforeAll(() => {
     onUpdateBlocked: (app) => blocked.push(app.packageName),
     onIncompatibleBlocked: (app) => incompatible.push(app.packageName),
   })
-  onMiniappOpenedByUser((packageName) => openedByUser.push(packageName))
 })
 afterAll(() => {
-  prompt.setRunningUpdatePromptEnvironmentForTests(null)
+  offer.resetRunningUpdateOffersForTests()
   deferredUpdates.resetDeferredMiniappUpdatesForTests()
   resetForTests()
 })
@@ -245,28 +249,19 @@ beforeEach(async () => {
   downloadGate = undefined
   notInstalled = false
   installReasons.length = 0
-  foreground = true
-  answer = "update"
-  prompts.length = 0
+  offers.length = 0
   failures.length = 0
   blocked.length = 0
   incompatible.length = 0
-  openedByUser.length = 0
   compatible = true
   stored.clear()
   deferredUpdates.resetDeferredMiniappUpdatesForTests()
-  prompt.setRunningUpdatePromptEnvironmentForTests({
-    isForeground: () => foreground,
-    isDeclined: (packageName) => stored.get(`declined:${packageName}`) === true,
-    setDeclined: (packageName, value) =>
-      void (value ? stored.set(`declined:${packageName}`, true) : stored.delete(`declined:${packageName}`)),
+  offer.resetRunningUpdateOffersForTests()
+  offer.onRunningUpdateOffersChanged(() => {
+    const current = offer.runningUpdateOffer(pkg)
+    if (current) offers.push(current)
   })
-  prompt.onRunningUpdatePrompt((pending) => {
-    prompts.push(pending)
-    calls.push("prompt")
-    if (answer !== "hold") pending.answer(answer)
-  })
-  prompt.onRunningUpdateFailed((failure) => failures.push(failure))
+  offer.onRunningUpdateFailed((failure) => failures.push(failure))
   useAppStatusStore.setState({apps: [], updatingPackages: new Set(), foregroundedPackage: null})
   await useAppStatusStore.getState().refresh()
 })
@@ -276,7 +271,7 @@ describe("automatic update of an idle miniapp", () => {
     await release()
     expect(calls).toEqual(["download", "verify", "unpack", "activate"])
     expect(active).toBe("1.1.0")
-    expect(prompts).toHaveLength(0)
+    expect(offers).toHaveLength(0)
     expect(useAppStatusStore.getState().apps[0]).toMatchObject({version: "1.1.0", updating: false})
   })
 
@@ -317,7 +312,7 @@ describe("automatic update of an idle miniapp", () => {
   test("a hidden launch while it downloads wins, and the update waits", async () => {
     const download = deferred()
     downloadGate = download.promise
-    const update = release({askIfRunning: false})
+    const update = release({offerIfRunning: false})
     await Promise.resolve()
     await miniappLauncher.ensureRunning(pkg, undefined, {projectRunning: false})
     download.resolve()
@@ -328,20 +323,21 @@ describe("automatic update of an idle miniapp", () => {
   })
 })
 
-describe("update prompt for a running miniapp", () => {
-  test("Update stages the release first, then closes, installs and reopens the miniapp", async () => {
+describe("update offer for a running miniapp", () => {
+  test("Update stages the release, then closes, installs and reopens the miniapp", async () => {
     await runApp({open: true})
-    await release()
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
-    expect(prompts.map(({packageName, displayName, version}) => ({packageName, displayName, version}))).toEqual([
-      {packageName: pkg, displayName: "Notes", version: "1.1.0"},
-    ])
+    await updateNow()
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
+    expect(offers).toEqual([{packageName: pkg, version: "1.1.0"}])
+    expect(offer.runningUpdateOffer(pkg)).toBeNull()
     expect(useAppStatusStore.getState().foregroundedPackage).toBe(pkg)
     expect(useAppStatusStore.getState().apps[0]).toMatchObject({version: "1.1.0", running: true, updating: false})
   })
 
   test("shows the updating state from Update until the miniapp is back", async () => {
     await runApp({open: false})
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    offer.acceptRunningUpdate(pkg)
     const states: boolean[] = []
     const unsubscribe = useAppStatusStore.subscribe((state) => states.push(Boolean(state.apps[0]?.updating)))
     await release()
@@ -350,14 +346,17 @@ describe("update prompt for a running miniapp", () => {
     expect(states.at(-1)).toBe(false)
   })
 
-  test("its restart is silent, and skipped when the glasses it needs went away after Update", async () => {
+  test("its restart is silent, and skipped when the glasses it needs went away after staging", async () => {
     await runApp({open: true})
-    const unsubscribe = prompt.onRunningUpdatePrompt(() => {
-      compatible = false
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    offer.acceptRunningUpdate(pkg)
+    // The glasses go away once the update began, after the launch gate let it close the miniapp.
+    const unsubscribe = useAppStatusStore.subscribe((state) => {
+      if (state.apps[0]?.updating) compatible = false
     })
     await release()
     unsubscribe()
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt", `stop:${pkg}`, "activate"])
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate"])
     expect(active).toBe("1.1.0")
     expect(incompatible).toEqual([])
     expect(blocked).toEqual([])
@@ -365,123 +364,140 @@ describe("update prompt for a running miniapp", () => {
     expect(useAppStatusStore.getState().foregroundedPackage).toBeNull()
   })
 
-  test("its restart is not a person opening the miniapp", async () => {
-    await runApp({open: false})
-    openedByUser.length = 0
-    await release()
-    expect(miniappRunningRegistry.has(pkg)).toBe(true)
-    expect(openedByUser).toEqual([])
+  test("its restart doesn't wait for another update check, as an open does", async () => {
+    const checked: string[] = []
+    miniappLauncher.setUpdateCheck(async (packageName) => {
+      checked.push(packageName)
+    })
+    try {
+      await runApp({open: false})
+      expect(checked).toEqual([pkg])
+      await updateNow()
+      expect(miniappRunningRegistry.has(pkg)).toBe(true)
+      expect(calls.at(-1)).toBe(`start:${pkg}@1.1.0`)
+      expect(checked).toEqual([pkg])
+    } finally {
+      miniappLauncher.setUpdateCheck(null)
+    }
   })
 
   test("a miniapp running without its screen open starts again without opening", async () => {
     await runApp({open: false})
-    await release()
+    await updateNow()
     expect(calls.slice(-3)).toEqual([`stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
     expect(useAppStatusStore.getState().foregroundedPackage).toBeNull()
     expect(miniappRunningRegistry.has(pkg)).toBe(true)
   })
 
-  test("Not now keeps the session, answers APP_RUNNING, and installs when the miniapp stops", async () => {
-    answer = "not_now"
+  test("ignored, the offer keeps the session, downloads nothing, and the update installs when the miniapp stops", async () => {
     await runApp({open: true})
     const ready: string[] = []
     deferredUpdates.onDeferredMiniappUpdateReady((packageName) => ready.push(packageName))
     await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt"])
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    expect(calls).toEqual([])
+    expect(offers).toEqual([{packageName: pkg, version: "1.1.0"}])
     expect(active).toBe("1.0.0")
     expect(miniappRunningRegistry.has(pkg)).toBe(true)
     expect(useAppStatusStore.getState().foregroundedPackage).toBe(pkg)
 
     await useAppStatusStore.getState().stop(pkg)
     expect(ready).toEqual([pkg])
+    expect(offer.runningUpdateOffer(pkg)).toBeNull()
     calls.length = 0
     await release()
     expect(calls).toEqual(["download", "verify", "unpack", "activate"])
     expect(active).toBe("1.1.0")
-    // The put-off update installed: the next one asks without waiting for an open.
-    expect(prompt.canShowRunningUpdatePrompt(pkg)).toBe(true)
   })
 
-  test("after Not now asks again only once the person opens the miniapp, without downloading before", async () => {
-    answer = "not_now"
+  test("Update asks the updaters to run again for that miniapp", async () => {
     await runApp({open: false})
-    const ready: string[] = []
-    deferredUpdates.onDeferredMiniappUpdateReady((packageName) => ready.push(packageName))
-    const due: string[] = []
-    prompt.onRunningUpdatePromptDue((packageName) => due.push(packageName))
+    const accepted: string[] = []
+    offer.onRunningUpdateAccepted((packageName) => accepted.push(packageName))
     await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
-    calls.length = 0
-    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
-    expect(calls).toEqual([])
-    expect(prompts).toHaveLength(1)
-
-    await useAppStatusStore.getState().setForeground(pkg)
-    expect(due).toEqual([pkg])
-    expect(ready).toEqual([])
-    answer = "update"
-    await release()
-    expect(prompts).toHaveLength(2)
-    expect(active).toBe("1.1.0")
+    offer.acceptRunningUpdate(pkg)
+    expect(accepted).toEqual([pkg])
   })
 
-  test("is not shown while the Mentra App is in the background", async () => {
-    foreground = false
-    await runApp({open: true})
-    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
-    expect(calls).toEqual([])
-    expect(prompts).toHaveLength(0)
-    expect(miniappRunningRegistry.has(pkg)).toBe(true)
-  })
-
-  test("a failed install after Update starts the existing version again and reports it", async () => {
+  test("a failed install after Update starts the existing version again, reports it, and offers it afresh", async () => {
     activationFailure = "ACTIVATE_VERSION_FAILED"
     await runApp({open: true})
-    await expect(release()).rejects.toThrow("ACTIVATE_VERSION_FAILED")
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt", `stop:${pkg}`, "activate", `start:${pkg}@1.0.0`])
+    await expect(updateNow()).rejects.toThrow("ACTIVATE_VERSION_FAILED")
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.0.0`])
     expect(failures).toEqual([{packageName: pkg, displayName: "Notes", installedVersion: "1.0.0"}])
     expect(useAppStatusStore.getState().foregroundedPackage).toBe(pkg)
     expect(useAppStatusStore.getState().apps[0].updating).toBe(false)
+    // The next attempt doesn't close the miniapp unasked: it offers again.
+    calls.length = 0
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    expect(calls).toEqual([])
+    expect(offer.runningUpdateOffer(pkg)).toEqual({packageName: pkg, version: "1.1.0"})
+  })
+
+  test("a download that fails after Update is reported, and the update is offered again", async () => {
+    downloadFailure = "bundle download timed out after 45000ms"
+    await runApp({open: true})
+    await expect(updateNow()).rejects.toThrow("timed out")
+    expect(failures).toEqual([{packageName: pkg, displayName: "Notes", installedVersion: "1.0.0"}])
+    expect(miniappRunningRegistry.has(pkg)).toBe(true)
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    expect(offer.runningUpdateOffer(pkg)).toEqual({packageName: pkg, version: "1.1.0"})
   })
 
   test.each([
     ["another signer", "Publisher signature mismatch for installed miniapp com.acme.notes"],
     ["an unsigned bundle over a signed install", "Unsigned bundle cannot replace signed miniapp com.acme.notes"],
-  ])("the signer rule refuses %s before any prompt", async (_case, failure) => {
+  ])("the signer rule refuses %s after Update, before the miniapp closes, and says so", async (_case, failure) => {
     verifyFailure = failure
     await runApp({open: true})
-    await expect(release()).rejects.toThrow(failure)
+    await expect(updateNow()).rejects.toThrow(failure)
     expect(calls).toEqual(["download", "verify"])
-    expect(prompts).toHaveLength(0)
-    expect(failures).toHaveLength(0)
+    expect(failures).toHaveLength(1)
     expect(miniappRunningRegistry.has(pkg)).toBe(true)
   })
 
-  test("the version rule refuses a lower version before downloading or asking", async () => {
+  test("a lower version is offered like any other update: versions are not compared", async () => {
     active = "2.0.0"
     await runApp({open: true})
-    await expect(release()).rejects.toThrow()
-    expect(calls).toEqual([])
-    expect(prompts).toHaveLength(0)
+    await updateNow()
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
+    expect(offers.map(({version}) => version)).toEqual(["1.1.0"])
+    expect(useAppStatusStore.getState().apps[0]).toMatchObject({version: "1.1.0", running: true})
   })
 
-  test("a running miniapp whose staged release the paired glasses can't launch defers without asking", async () => {
+  test("other bytes under the running version are offered too, and the miniapp restarts on them", async () => {
+    active = "1.1.0"
+    await runApp({open: true})
+    await updateNow()
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
+    expect(useAppStatusStore.getState().foregroundedPackage).toBe(pkg)
+    expect(useAppStatusStore.getState().apps[0]).toMatchObject({version: "1.1.0", running: true, updating: false})
+  })
+
+  test("after Update, a staged release the paired glasses can't launch defers, and isn't offered again while it runs", async () => {
     await runApp({open: true})
     compatible = false
-    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
-    expect(prompts).toHaveLength(0)
+    await expect(updateNow()).rejects.toBeInstanceOf(MiniappRunningError)
     expect(calls).toEqual(["download", "verify", "unpack"])
     expect(active).toBe("1.0.0")
-  })
-
-  test("without askIfRunning, a running miniapp defers quietly", async () => {
-    await runApp({open: true})
-    await expect(release({askIfRunning: false})).rejects.toBeInstanceOf(MiniappRunningError)
+    expect(offer.runningUpdateOffer(pkg)).toBeNull()
+    calls.length = 0
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
     expect(calls).toEqual([])
-    expect(prompts).toHaveLength(0)
+    expect(offer.runningUpdateOffer(pkg)).toBeNull()
   })
 
-  test("a miniapp the user closed while the release staged installs without asking", async () => {
+  test("without offerIfRunning, a running miniapp defers quietly", async () => {
+    await runApp({open: true})
+    await expect(release({offerIfRunning: false})).rejects.toBeInstanceOf(MiniappRunningError)
+    expect(calls).toEqual([])
+    expect(offers).toHaveLength(0)
+  })
+
+  test("a miniapp the user closed after Update, while the release staged, installs without restarting", async () => {
     await runApp({open: false})
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    offer.acceptRunningUpdate(pkg)
     const download = deferred()
     downloadGate = download.promise
     const update = release()
@@ -489,9 +505,271 @@ describe("update prompt for a running miniapp", () => {
     await useAppStatusStore.getState().stop(pkg)
     download.resolve()
     await update
-    expect(prompts).toHaveLength(0)
     expect(active).toBe("1.1.0")
     expect(calls.filter((call) => call.startsWith("start:"))).toEqual([])
+  })
+})
+
+describe("opening a miniapp waits for its update check", () => {
+  const url = "https://notes.acme.com/"
+  const limits = {checkMs: 2000, installMs: 2000}
+  let clock = 1_000_000
+  let fetches = 0
+  let fetchManifest: () => Promise<ManifestFetchResult> = async () => serves("1.0.0")
+  /** Whether the paired glasses can launch the build the URL serves. */
+  let servedBuildLaunches: () => boolean = () => compatible
+  // The real updater over the real installer: only its requests and the registry's native I/O are replaced.
+  let updater: InstanceType<typeof MiniappUrlUpdater>
+  let waits: Array<string | null> = []
+  let stopWatching: () => void = () => {}
+
+  function serves(version: string): ManifestFetchResult {
+    return {
+      status: 200,
+      url: `${url}miniapp.json`,
+      body: JSON.stringify({
+        packageName: pkg,
+        version,
+        name: "Notes",
+        sdkVersion: "0.3.0",
+        minHostVersion: "3.0.0",
+        hardwareRequirements: [],
+        bundle: {url: `notes-${version}.zip`, sha256: "b".repeat(64)},
+      }),
+    }
+  }
+
+  function tick(ms = 20) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  const app = () => useAppStatusStore.getState().apps[0]
+
+  beforeEach(() => {
+    clock = 1_000_000
+    fetches = 0
+    limits.checkMs = 2000
+    limits.installMs = 2000
+    fetchManifest = async () => serves("1.0.0")
+    servedBuildLaunches = () => compatible
+    updater = new MiniappUrlUpdater({
+      installedPackages: async () => [pkg],
+      activeVersion: async () => active,
+      releaseIdentity: () => ({source: "url", sourceUrl: url}),
+      isSystemPackage: () => false,
+      firstPartyUrl: () => undefined,
+      isDevelopmentBuild: () => false,
+      developmentAllowed: () => true,
+      compatibilityPolicy: () => ({hostVersion: "3.3.0", supportedSdkRange: ">=0.3.0 <4.0.0"}),
+      launchesWithPairedGlasses: () => servedBuildLaunches(),
+      fetchManifest: () => {
+        fetches++
+        return fetchManifest()
+      },
+      fetchBundle: async () => {
+        throw new Error("the registry's installer is replaced")
+      },
+      install: installMiniappRelease,
+      installLocal: async () => {
+        throw new Error("no local builds here")
+      },
+      keepVersions: async () => {},
+      isRunningError: (error) => error instanceof MiniappRunningError,
+      installSession: () => 1,
+      requireRegistry: () => false,
+      registryCore: () => null,
+      registryStatus: async () => null,
+      register: async () => {
+        throw new Error("no registry")
+      },
+      statusStore: {get: () => undefined, set: () => {}},
+      setReleaseSourceUrl: () => false,
+      now: () => clock,
+      setTimeout: (callback, ms) => setTimeout(callback, ms),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      log: () => {},
+      warn: () => {},
+    })
+    miniappLauncher.setUpdateCheck((packageName, onInstalling) =>
+      updater.checkBeforeStart(packageName, limits, onInstalling),
+    )
+    waits = []
+    stopWatching = miniappLauncher.onStartWaitChanged(() => waits.push(miniappLauncher.startWait(pkg)))
+  })
+
+  afterEach(() => {
+    stopWatching()
+    miniappLauncher.setUpdateCheck(null)
+  })
+
+  test("another build found and installed within the limits starts, with nothing asked", async () => {
+    fetchManifest = async () => serves("1.1.0")
+    const order: string[] = []
+    installAppStoreHooks({onOpenRequested: () => order.push(`splash while ${miniappLauncher.startWait(pkg)}`)})
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    installAppStoreHooks({onOpenRequested: undefined})
+    expect(calls).toEqual(["download", "verify", "unpack", "activate", `start:${pkg}@1.1.0`])
+    expect(offers).toHaveLength(0)
+    expect(blocked).toEqual([])
+    // The host showed the miniapp's splash before the wait began; the wait then said what it was for.
+    expect(order).toEqual(["splash while null"])
+    expect(waits).toEqual(["check", "update", null])
+    expect(app()).toMatchObject({version: "1.1.0", running: true, updating: false})
+  })
+
+  test("a screen opened directly, with no start through the store, waits the same way", async () => {
+    fetchManifest = async () => serves("1.1.0")
+    await miniappLauncher.ensureRunning(pkg, {}, {trigger: "user"})
+    expect(calls).toEqual(["download", "verify", "unpack", "activate", `start:${pkg}@1.1.0`])
+    expect(offers).toHaveLength(0)
+  })
+
+  test("a check that finds the installed build starts it, saying nothing about an update", async () => {
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(calls).toEqual([`start:${pkg}@1.0.0`])
+    expect(waits).toEqual(["check", null])
+    expect(fetches).toBe(1)
+  })
+
+  test("past the limit to find another build, the installed one starts and the check carries on: the running miniapp is then offered it", async () => {
+    limits.checkMs = 30
+    const answered = deferred()
+    fetchManifest = async () => {
+      await answered.promise
+      return serves("1.1.0")
+    }
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(calls).toEqual([`start:${pkg}@1.0.0`])
+    expect(waits).toEqual(["check", null])
+    // The host answers once the miniapp runs: its update is offered, as any running miniapp's is.
+    answered.resolve()
+    await updater.check(pkg)
+    expect(offers).toEqual([{packageName: pkg, version: "1.1.0"}])
+    expect(active).toBe("1.0.0")
+    expect(miniappRunningRegistry.has(pkg)).toBe(true)
+  })
+
+  test("past the limit to install it, the installed build starts and the update waits for the miniapp to stop", async () => {
+    limits.installMs = 30
+    const download = deferred()
+    downloadGate = download.promise
+    fetchManifest = async () => serves("1.1.0")
+    const ready: string[] = []
+    deferredUpdates.onDeferredMiniappUpdateReady((packageName) => ready.push(packageName))
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(calls).toEqual(["download", `start:${pkg}@1.0.0`])
+    expect(waits).toEqual(["check", "update", null])
+    // The download finishes with the miniapp running: nothing is activated under it.
+    download.resolve()
+    await updater.check(pkg)
+    expect(active).toBe("1.0.0")
+    await useAppStatusStore.getState().stop(pkg)
+    expect(ready).toEqual([pkg])
+  })
+
+  test("checked within the last minute, it starts at once without another check", async () => {
+    await updater.checkAll()
+    expect(fetches).toBe(1)
+    fetchManifest = () => new Promise(() => {})
+    clock += OPEN_CHECK_INTERVAL_MS - 1
+    limits.checkMs = 60_000
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(calls).toEqual([`start:${pkg}@1.0.0`])
+    expect(fetches).toBe(1)
+  })
+
+  test("after a check that failed, it starts at once until the retry time has come", async () => {
+    fetchManifest = async () => {
+      throw new Error("offline")
+    }
+    await updater.checkAll()
+    expect(fetches).toBe(1)
+    fetchManifest = () => new Promise(() => {})
+    clock += OPEN_CHECK_INTERVAL_MS
+    limits.checkMs = 60_000
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(calls).toEqual([`start:${pkg}@1.0.0`])
+    expect(fetches).toBe(1)
+
+    // Once the retry time has come, the next start waits for a check again.
+    await useAppStatusStore.getState().stop(pkg)
+    calls.length = 0
+    clock += BASE_BACKOFF_MS
+    fetchManifest = async () => serves("1.1.0")
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(fetches).toBe(2)
+    expect(calls).toEqual(["download", "verify", "unpack", "activate", `start:${pkg}@1.1.0`])
+  })
+
+  test("a miniapp that already runs is offered its update, and its restart after Update waits for nothing", async () => {
+    limits.checkMs = 60_000
+    limits.installMs = 60_000
+    await runApp({open: true})
+    fetchManifest = async () => serves("1.1.0")
+    await updater.check(pkg)
+    expect(calls).toEqual([])
+    expect(offers).toEqual([{packageName: pkg, version: "1.1.0"}])
+    offer.acceptRunningUpdate(pkg)
+    await updater.check(pkg)
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
+    expect(useAppStatusStore.getState().foregroundedPackage).toBe(pkg)
+  })
+
+  test("opening the screen of a miniapp that already runs starts nothing and waits for nothing", async () => {
+    await runApp({open: false})
+    fetchManifest = () => new Promise(() => {})
+    clock += OPEN_CHECK_INTERVAL_MS
+    waits = []
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    await miniappLauncher.ensureRunning(pkg, {}, {trigger: "user"})
+    expect(calls).toEqual([])
+    expect(waits).toEqual([])
+  })
+
+  test("stopped while it waits, it starts nothing: not when the wait would have ended either", async () => {
+    limits.checkMs = 60
+    fetchManifest = () => new Promise(() => {})
+    const fromStore = useAppStatusStore.getState().start(app(), {trigger: "user"})
+    const fromScreen = miniappLauncher.ensureRunning(pkg, {}, {trigger: "user"}).catch((error) => error)
+    await tick()
+    expect(miniappLauncher.startWait(pkg)).toBe("check")
+    expect(app().running).toBe(false)
+    await useAppStatusStore.getState().stop(pkg)
+    expect(await fromStore).toBe(false)
+    expect((await fromScreen).name).toBe("MiniappStartCancelledError")
+    expect(miniappLauncher.startWait(pkg)).toBeNull()
+    await tick(100)
+    expect(calls.filter((call) => call.startsWith("start:"))).toEqual([])
+    expect(miniappRunningRegistry.has(pkg)).toBe(false)
+    expect(app().running).toBe(false)
+  })
+
+  test("stopped while its update installs, it starts nothing, and the update still installs", async () => {
+    fetchManifest = async () => serves("1.1.0")
+    const download = deferred()
+    downloadGate = download.promise
+    const starting = useAppStatusStore.getState().start(app(), {trigger: "user"})
+    await tick()
+    expect(miniappLauncher.startWait(pkg)).toBe("update")
+    await useAppStatusStore.getState().stop(pkg)
+    expect(await starting).toBe(false)
+    download.resolve()
+    await updater.check(pkg)
+    expect(calls.filter((call) => call !== `stop:${pkg}`)).toEqual(["download", "verify", "unpack", "activate"])
+    expect(active).toBe("1.1.0")
+    expect(miniappRunningRegistry.has(pkg)).toBe(false)
+  })
+
+  test("another build the paired glasses can't launch doesn't install as it opens: the installed build starts", async () => {
+    fetchManifest = async () => serves("1.1.0")
+    // The installed build passes the store's own gate: only the served one needs what the glasses lack.
+    servedBuildLaunches = () => false
+    expect(await useAppStatusStore.getState().start(app(), {trigger: "user"})).toBe(true)
+    expect(fetches).toBe(1)
+    expect(calls).toEqual([`start:${pkg}@1.0.0`])
+    expect(incompatible).toEqual([])
+    expect(offers).toHaveLength(0)
+    expect(active).toBe("1.0.0")
   })
 })
 
@@ -499,25 +777,24 @@ describe("a workspace release from a ZIP its sync verified", () => {
   const workspaceRelease = (options: Partial<Parameters<typeof installMiniappRelease>[1]> = {}) =>
     installMiniappRelease(
       {localZipPath: "file:///cache/notes-1.1.0.zip"},
-      {expectedPackageName: pkg, expectedVersion: "1.1.0", onlyIfStopped: true, askIfRunning: true, ...options},
+      {expectedPackageName: pkg, expectedVersion: "1.1.0", onlyIfStopped: true, offerIfRunning: true, ...options},
     )
 
-  test("installs an idle miniapp from the ZIP without asking", async () => {
+  test("installs an idle miniapp from the ZIP silently", async () => {
     await workspaceRelease()
     expect(localZips).toEqual(["file:///cache/notes-1.1.0.zip"])
     expect(calls).toEqual(["read", "verify", "unpack", "activate"])
-    expect(prompts).toHaveLength(0)
+    expect(offers).toHaveLength(0)
   })
 
-  test("asks before updating an open one, then closes, installs and reopens it", async () => {
+  test("offers an open one's update; after Update, closes, installs and reopens it", async () => {
     await runApp({open: true})
-    await workspaceRelease()
-    expect(calls).toEqual(["read", "verify", "unpack", "prompt", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
+    await updateNow(() => workspaceRelease())
+    expect(calls).toEqual(["read", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
     expect(useAppStatusStore.getState().foregroundedPackage).toBe(pkg)
   })
 
-  test("Not now keeps it running and reports when it stops", async () => {
-    answer = "not_now"
+  test("ignored, it keeps running and reports when it stops", async () => {
     await runApp({open: true})
     const ready: string[] = []
     deferredUpdates.onDeferredMiniappUpdateReady((packageName) => ready.push(packageName))
@@ -543,39 +820,20 @@ describe("an update whose session ends (sign-out or a deployment switch)", () =>
     expect(useAppStatusStore.getState().apps[0].updating).toBe(false)
   })
 
-  test("an open prompt closes unanswered and the miniapp keeps running", async () => {
-    answer = "hold"
+  test("its offers go, and the miniapp keeps running", async () => {
     await runApp({open: true})
-    const update = release()
-    while (!calls.includes("prompt")) await Promise.resolve()
-    prompt.dismissRunningUpdatePrompts()
-    await expect(update).rejects.toBeInstanceOf(MiniappRunningError)
-    // A late tap on the prompt still on screen is ignored.
-    prompts[0]!.answer("update")
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt"])
-    expect(active).toBe("1.0.0")
+    await expect(release()).rejects.toBeInstanceOf(MiniappRunningError)
+    offer.clearRunningUpdateOffers()
+    expect(offer.runningUpdateOffer(pkg)).toBeNull()
     expect(miniappRunningRegistry.has(pkg)).toBe(true)
-  })
-
-  test("tells its caller when it waits for an answer; dismissing that one prompt defers the update", async () => {
-    answer = "hold"
-    await runApp({open: true})
-    const asked: string[] = []
-    const update = release({onAsking: () => asked.push(calls.at(-1)!)})
-    while (!calls.includes("prompt")) await Promise.resolve()
-    expect(asked).toEqual(["unpack"])
-    prompt.dismissRunningUpdatePrompt("com.acme.other")
-    prompt.dismissRunningUpdatePrompt(pkg)
-    await expect(update).rejects.toBeInstanceOf(MiniappRunningError)
-    expect(active).toBe("1.0.0")
   })
 
   test("after Update it neither activates nor restarts the miniapp, and shows no failure", async () => {
     await runApp({open: true})
-    await expect(release({isCancelled: () => calls.includes(`stop:${pkg}`)})).rejects.toBeInstanceOf(
+    await expect(updateNow(() => release({isCancelled: () => calls.includes(`stop:${pkg}`)}))).rejects.toBeInstanceOf(
       MiniappInstallCancelledError,
     )
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt", `stop:${pkg}`])
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`])
     expect(active).toBe("1.0.0")
     expect(failures).toEqual([])
   })
@@ -591,7 +849,7 @@ describe("a managed first install", () => {
     expect(calls).toEqual(["download", "verify", "unpack", "activate"])
     expect(active).toBe("1.1.0")
     expect(states).not.toContain(true)
-    expect(prompts).toHaveLength(0)
+    expect(offers).toHaveLength(0)
     expect(failures).toEqual([])
     expect(installReasons).toEqual(["assignment"])
   })
@@ -618,8 +876,8 @@ describe("a managed first install", () => {
 
   test("an installed package updates as usual, with the updating state", async () => {
     await runApp({open: true})
-    await release({firstInstall: true})
-    expect(calls).toEqual(["download", "verify", "unpack", "prompt", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
+    await updateNow(() => release({firstInstall: true}))
+    expect(calls).toEqual(["download", "verify", "unpack", `stop:${pkg}`, "activate", `start:${pkg}@1.1.0`])
   })
 })
 
@@ -638,7 +896,6 @@ describe("installation reasons", () => {
 
 describe("classifying a managed install failure", () => {
   test.each([
-    ["Cannot install com.acme.notes@1.0.0: version 2.0.0 is already installed", "newer_version_installed", false],
     ["Requires Mentra App 9.0.0+; this host is 3.0.0.", "incompatible_host", false],
     ["Built for SDK 9.0.0; this Mentra App supports ^1.0.0.", "incompatible_host", false],
     ["Publisher signature mismatch for com.acme.notes", "signature_invalid", false],

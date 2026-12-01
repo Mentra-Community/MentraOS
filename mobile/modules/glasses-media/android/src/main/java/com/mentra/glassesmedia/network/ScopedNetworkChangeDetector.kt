@@ -13,6 +13,10 @@ import org.webrtc.NetworkMonitorAutoDetect
 /**
  * Adds the scoped SoftAP network to libwebrtc's Android network inventory.
  *
+ * Only the glasses' hotspot needs this. A Wi-Fi Direct group keeps the phone's own internet and
+ * libwebrtc reports it itself (`NetworkMonitorAutoDetect.setIncludeWifiDirect`), so on that link
+ * this detector passes the stock inventory through untouched.
+ *
  * ## Why this exists
  *
  * The SoftAP [Network] is requested without `NET_CAPABILITY_INTERNET` so that Android keeps ACS on
@@ -238,6 +242,9 @@ internal constructor(
             scoped: () -> ScopedInterface?,
         ): Wired {
             val filter = ScopedNetworkObserver(downstream, scoped) { registry.includesInternet() }
+            // libwebrtc's own support for a Wi-Fi Direct group, which Android lists as no Network:
+            // the monitor reports the group's interface, unbound, as Wi-Fi. Read at construction.
+            NetworkMonitorAutoDetect.setIncludeWifiDirect(true)
             return Wired(NetworkMonitorAutoDetect(filter, context), scoped, filter)
         }
 
@@ -364,11 +371,12 @@ internal constructor(
             )
         }
 
-        /** Resolve the joined SoftAP into the interface libwebrtc should be told about. */
+        /** Resolve the joined glasses link into the interface libwebrtc should be told about. */
         private fun resolveScopedInterface(
             context: Context,
             scopedNetwork: ScopedSoftApNetwork,
         ): ScopedInterface? {
+            // Null on Wi-Fi Direct, which has no Network: libwebrtc sees that group by itself.
             val network = scopedNetwork.network() ?: return null
             val manager =
                 context.getSystemService(ConnectivityManager::class.java) ?: return null

@@ -12,6 +12,11 @@
 // Miniapp → phone (request, via bridge envelope)
 // ============================================================================
 
+/**
+ * The Mentra App names the request types it implements in CONNECT_ACK, and the SDK refuses any other before sending it
+ * (sdk/README.md, "Compatibility"). A request whose arguments or answer change takes a new name (`..._v2`), so a host
+ * that lists a name supports exactly that shape.
+ */
 export enum MiniappRequestType {
   /** Handshake: miniapp announces itself and asks phone to bind the session. */
   CONNECT = "miniapp_connect",
@@ -121,8 +126,13 @@ export enum MiniappRequestType {
   /** Write camera FOV settings. */
   CAMERA_FOV = "miniapp_camera_fov",
 
-  /** Pre-warm the glasses camera so the next takePhoto() is near-instant. */
+  /**
+   * Keep the glasses camera warm so photos are taken at once: `{hold: true, warmUpId, ...settings}` holds it until
+   * CAMERA_WARM_UP_RELEASE or the miniapp closes. A 3.4 SDK sends `{durationMs}` instead, a warm-up that expires.
+   */
   CAMERA_WARM_UP = "miniapp_camera_warm_up",
+  /** Release a held warm-up: `{warmUpId}`. */
+  CAMERA_WARM_UP_RELEASE = "miniapp_camera_warm_up_release",
 
   /**
    * Enable/disable raw accelerometer (IMU) streaming on the glasses. The
@@ -184,8 +194,14 @@ export enum MiniappRequestType {
   BLOB_CLOSE_READ = "miniapp_blob_close_read",
   /** Download a URL straight into a blob, host-side (no bytes cross the bridge). */
   BLOB_SET_FROM_URL = "miniapp_blob_set_from_url",
+  /** Send a stored blob to a URL, host-side (no bytes cross the bridge). */
+  BLOB_UPLOAD = "miniapp_blob_upload",
   /** Open the OS file picker and import the chosen file into a blob, host-side. */
   BLOB_IMPORT = "miniapp_blob_import",
+  /** Copy a stored blob under another key, host-side (no bytes cross the bridge). */
+  BLOB_COPY = "miniapp_blob_copy",
+  /** Make a stored blob cached (outside the quota, evicted least recently read first) or permanent. */
+  BLOB_SET_CACHED = "miniapp_blob_set_cached",
   /** Share a stored blob from disk via the OS share sheet (no bytes cross the bridge). */
   BLOB_SHARE = "miniapp_blob_share",
 
@@ -217,6 +233,26 @@ export enum MiniappRequestType {
 
   // ----- Photos, streaming -----
   PHOTO = "miniapp_photo",
+  /**
+   * Start a photo in stages (`camera.capture`): `{photoId, preview?, ...options}`; answers once it
+   * started. Without `preview: true` the glasses send no preview and the `preview` stage is refused.
+   */
+  PHOTO_CAPTURE = "miniapp_photo_capture",
+  /** One stage of a capture: `{photoId, stage: "captured" | "preview" | "photo"}`. */
+  PHOTO_CAPTURE_STAGE = "miniapp_photo_capture_stage",
+  /** A capture's full photo isn't needed: `{photoId}`; the glasses delete it. */
+  PHOTO_RELEASE = "miniapp_photo_release",
+  /**
+   * Open a camera session (`camera.open`): `{cameraId, preview?, ...photo options}`. The host holds
+   * the glasses fast link and the warm camera until CAMERA_CLOSE or the miniapp closes.
+   */
+  CAMERA_OPEN = "miniapp_camera_open",
+  /** One photo in a camera session's turn (`camera.capture`): `{cameraId, photoId, ...photo options}`; answers once it started. */
+  CAMERA_SESSION_CAPTURE = "miniapp_camera_session_capture",
+  /** Wait until a camera session has room for another photo (`camera.ready`): `{cameraId}`; fails once it closes. */
+  CAMERA_SESSION_READY = "miniapp_camera_session_ready",
+  /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released and the link given back. */
+  CAMERA_CLOSE = "miniapp_camera_close",
   VIDEO_RECORDING_START = "miniapp_video_recording_start",
   VIDEO_RECORDING_STOP = "miniapp_video_recording_stop",
   STREAM_START = "miniapp_stream_start",
@@ -333,6 +369,13 @@ export enum MiniappResponseType {
    * this packageName only; it is never a Core or runtime access token.
    */
   AUTH_UPDATE = "miniapp_auth_update",
+
+  /**
+   * Push: the package's configuration (managed settings) changed, a layer's values or the files they name having
+   * arrived. Carries the whole merged `configuration` and its `configurationSources`, as CONNECT_ACK does, and
+   * `configurationFiles`, the SHA-256 of files fetched again (evicted from the blob cache) with no value changed.
+   */
+  CONFIGURATION_UPDATE = "miniapp_configuration_update",
 
   /** Reply to PING. SDK auto-handles this; developers never see it. */
   PONG = "miniapp_pong",
@@ -454,6 +497,9 @@ export enum MiniappErrorCode {
   /** Request routed to a method that isn't supported yet. */
   NOT_IMPLEMENTED = "NOT_IMPLEMENTED",
 
+  /** This Mentra App doesn't support the request or setting: the person has to update it (`NeedsNewerMentraAppError`). */
+  NEEDS_NEWER_APP = "NEEDS_NEWER_APP",
+
   /** Request timed out or the session was torn down before it could complete. */
   REQUEST_ABORTED = "REQUEST_ABORTED",
 
@@ -514,6 +560,8 @@ export enum MiniappErrorCode {
   BLOB_WRITE_FAILED = "BLOB_WRITE_FAILED",
   /** `blob.setFromUrl` could not download the URL (network / non-2xx). */
   BLOB_DOWNLOAD_FAILED = "BLOB_DOWNLOAD_FAILED",
+  /** `blob.upload` could not send the file (network / non-2xx). */
+  BLOB_UPLOAD_FAILED = "BLOB_UPLOAD_FAILED",
   /** `blob.importFile` failed (not the user cancelling — that resolves to null). */
   BLOB_IMPORT_FAILED = "BLOB_IMPORT_FAILED",
 }

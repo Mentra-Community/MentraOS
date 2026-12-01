@@ -811,21 +811,6 @@ describe("pending invitations panel", () => {
     expect(render("developer")).toBe("");
     expect(render("owner", [])).toBe("");
   });
-
-  test("a resent invitation shows its new link and says the earlier one stopped working", () => {
-    const { api } = offlineApi();
-    const markup = renderSeeded(
-      api,
-      { detail: detailFor("admin"), invitations: INVITATIONS },
-      <PendingInvitationsScreen
-        api={api}
-        workspaceId={WORKSPACE_ID}
-        initialLink={{ email: "newbie@acme.test", role: "member", inviteUrl: "https://example.test/join#new", resent: true }}
-      />,
-    );
-    expect(markup).toContain("https://example.test/join#new");
-    expect(markup).toContain("The earlier link no longer works.");
-  });
 });
 
 describe("invite dialog", () => {

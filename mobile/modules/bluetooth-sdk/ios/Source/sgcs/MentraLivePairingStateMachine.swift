@@ -57,8 +57,10 @@ struct MentraLivePairingStateMachine {
     static let keyPauseMs = "pairing_v4_pause_ms"
     static let keyEndedWindowId = "pairing_v4_ended_window_id"
     static let keyVerifiedWindowId = "pairing_v4_verified_window_id"
+    static let keyFromRejected = "pairing_v4_from_rejected"
     static let keys = [
         keyDeviceId, keyState, keyWindowId, keyEndsAtMs, keyPauseMs, keyEndedWindowId, keyVerifiedWindowId,
+        keyFromRejected,
     ]
 
     /// Pre-v4 stand-down phase. Its presence migrates to `.rejected`.
@@ -85,6 +87,8 @@ struct MentraLivePairingStateMachine {
     private var verifiedWindowId: Int?
     private var lastPairingAdvertAtMs: Int?
     private var takeoverAdvertRead = false
+    /// This pause began while the glasses refused this phone: unless it takes them back, it ends refused again.
+    private var windowFromRejected = false
     private var streak = MentraLiveOwnerRejectionStreak()
 
     var allowsAutomaticReconnect: Bool { state == .normal }
@@ -133,6 +137,7 @@ struct MentraLivePairingStateMachine {
             let remaining = MentraLiveConnectionAttemptPolicy.persistedYieldRemainingMs(
                 untilWallMs: endsAtMs, nowWallMs: nowMs, pauseMs: pause
             )
+            windowFromRejected = values[Self.keyFromRejected] as? Bool == true
             if let windowId, remaining > 0 {
                 state = .pairingMode(windowId: windowId, endsAtMs: endsAtMs)
                 pauseMs = pause
@@ -142,6 +147,7 @@ struct MentraLivePairingStateMachine {
                     note: "restored pairing_mode window=\(windowId) remaining=\(remaining)ms"
                 )
             }
+            if windowFromRejected { return reject("restored rejected after its window") }
             if let windowId { endedWindowId = windowId }
             return none("persisted pause ended while the app was away")
         default:
@@ -164,6 +170,7 @@ struct MentraLivePairingStateMachine {
             values[Self.keyWindowId] = windowId
             values[Self.keyEndsAtMs] = endsAtMs
             values[Self.keyPauseMs] = pauseMs
+            if windowFromRejected { values[Self.keyFromRejected] = true }
         case .rejected:
             values[Self.keyState] = Self.stateRejected
         case .normal:
@@ -228,6 +235,7 @@ struct MentraLivePairingStateMachine {
         if let windowId, current != Self.unknownWindowId, windowId != current {
             return none("ended window \(windowId) is not \(current)")
         }
+        if windowFromRejected { return reject("window ended without this phone") }
         state = .normal
         pausedAtMs = nil
         endedWindowId = nil
@@ -242,15 +250,32 @@ struct MentraLivePairingStateMachine {
         pairingMode: Bool,
         ownerChanged: Bool,
         generation: Int?,
-        nowMs: Int
+        nowMs: Int,
+        explicitAttempt: Bool = false
     ) -> MentraLivePairingTransition {
         lastPairingAdvertAtMs = pairingMode ? nowMs : nil
+        let fromRejected = state == .rejected
+        if pairingMode, !explicitAttempt, fromRejected || state == .normal {
+            // The saved glasses opened a window this phone got no notice of (it was away, or
+            // refused): stop connecting and offer to take them back. An explicit pair is that.
+            let pause = MentraLiveConnectionAttemptPolicy.yieldMs(windowMs: 0)
+            state = .pairingMode(windowId: Self.unknownWindowId, endsAtMs: nowMs + pause)
+            pauseMs = pause
+            pausedAtMs = nowMs
+            windowFromRejected = fromRejected
+            return MentraLivePairingTransition(
+                effect: .pause,
+                stateChanged: true,
+                note: fromRejected ? "refused glasses opened a pairing window" : "advertised pairing window"
+            )
+        }
         var effect = MentraLivePairingEffect.none
         var changed = false
         var notes: [String] = []
         if case let .pairingMode(current, _) = state, !pairingMode {
             let sincePause = pausedAtMs.map { nowMs - $0 } ?? Int.max
             if sincePause >= Self.flagClearGraceMs {
+                if windowFromRejected { return reject("window ended without this phone") }
                 state = .normal
                 pausedAtMs = nil
                 endedWindowId = current
@@ -279,6 +304,7 @@ struct MentraLivePairingStateMachine {
     mutating func onTick(nowMs: Int) -> MentraLivePairingTransition {
         guard case let .pairingMode(current, endsAtMs) = state else { return none("not paused") }
         if nowMs < endsAtMs { return none("pause continues") }
+        if windowFromRejected { return reject("window ended without this phone") }
         state = .normal
         pausedAtMs = nil
         endedWindowId = current
@@ -286,8 +312,9 @@ struct MentraLivePairingStateMachine {
         return MentraLivePairingTransition(effect: .resume, stateChanged: true, note: "pause deadline passed")
     }
 
-    /// One authentication-type failure (Android HCI 0x05/0x0F or bond removed, iOS CBError 14 or
-    /// insufficient authentication/encryption). The intentional disconnect at window entry, the
+    /// One authentication-type failure (Android HCI 0x05/0x0F or bond removed; iOS CBError 14,
+    /// insufficient authentication/encryption, or the glasses ending the link before its service
+    /// was found, which is how CoreBluetooth shows their 0x05). The intentional disconnect at window entry, the
     /// glasses' 0x14 refusals and anything while pairing mode is in effect never count.
     @discardableResult
     mutating func onAuthRejection(
@@ -319,6 +346,7 @@ struct MentraLivePairingStateMachine {
     /// A session reached ready. An explicit pair clears `.rejected`.
     @discardableResult
     mutating func onSessionReady(explicitAttempt: Bool) -> MentraLivePairingTransition {
+        windowFromRejected = false
         streak.reset()
         verificationArmed = false
         endedWindowId = nil
@@ -350,6 +378,7 @@ struct MentraLivePairingStateMachine {
 
     private mutating func reject(_ reason: String) -> MentraLivePairingTransition {
         state = .rejected
+        windowFromRejected = false
         pausedAtMs = nil
         endedWindowId = nil
         verificationArmed = false
@@ -370,6 +399,7 @@ struct MentraLivePairingStateMachine {
         verificationArmed = false
         lastPairingAdvertAtMs = nil
         takeoverAdvertRead = false
+        windowFromRejected = false
         streak.reset()
     }
 

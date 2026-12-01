@@ -1,6 +1,6 @@
+import type {HotspotStatus} from "@mentra/bluetooth-sdk/glasses-wifi"
 import type {
   GlassesConnectionStatus,
-  HotspotStatus,
   OtaProgress,
   OtaStatus,
   OtaUpdateInfo,
@@ -33,6 +33,8 @@ export type LivePairingState = NonNullable<PublicGlassesStatus["pairingState"]>
 export type GlassesAudioSetup = NonNullable<PublicGlassesStatus["audioSetup"]>
 
 type EngineGlassesStatus = PublicGlassesStatus & {
+  /** The glasses Wi-Fi link's hotspot, as the glasses report it; the Bluetooth SDK's service owns it. */
+  hotspot: HotspotStatus
   otaUpdateAvailable: OtaUpdateInfo | null
   otaProgress: OtaProgress | null
   otaInProgress: boolean
@@ -70,6 +72,7 @@ type LegacyHotspotFields = {
   hotspotPassword?: string
   hotspotGatewayIp?: string
   hotspotLocalIp?: string
+  hotspotFrequency?: number
 }
 
 type GlassesInfoUpdate = Partial<EngineGlassesStatus> & LegacyWifiFields & LegacyHotspotFields
@@ -91,7 +94,10 @@ function hotspotFromLegacyFields(info: LegacyHotspotFields): HotspotStatus | nul
     const ssid = info.hotspotSsid?.trim()
     const password = info.hotspotPassword?.trim()
     const localIp = (info.hotspotGatewayIp ?? info.hotspotLocalIp)?.trim()
-    return ssid && password && localIp ? {state: "enabled", ssid, password, localIp} : null
+    const frequency = info.hotspotFrequency
+    return ssid && password && localIp
+      ? {state: "enabled", ssid, password, localIp, ...(frequency ? {frequency} : {})}
+      : null
   }
   if (info.hotspotEnabled === false) {
     return {state: "disabled"}
@@ -157,6 +163,7 @@ const initialState: GlassesStore = {
   mtkFirmwareVersion: "",
   besFirmwareVersion: "",
   hotspotOtaVersion: 0,
+  deferredPhotosVersion: 0,
   // wifi info
   wifi: {state: "disconnected"},
   wifiStatusKnown: false,
@@ -198,6 +205,7 @@ export const useGlassesStore = create<GlassesState>()(
           hotspotPassword,
           hotspotGatewayIp,
           hotspotLocalIp,
+          hotspotFrequency,
           wifi,
           hotspot,
           ...sdkInfo
@@ -205,7 +213,14 @@ export const useGlassesStore = create<GlassesState>()(
         const wifiUpdate = wifi ?? wifiFromLegacyFields({wifiConnected, wifiSsid, wifiLocalIp})
         const hotspotUpdate =
           hotspot ??
-          hotspotFromLegacyFields({hotspotEnabled, hotspotSsid, hotspotPassword, hotspotGatewayIp, hotspotLocalIp})
+          hotspotFromLegacyFields({
+            hotspotEnabled,
+            hotspotSsid,
+            hotspotPassword,
+            hotspotGatewayIp,
+            hotspotLocalIp,
+            hotspotFrequency,
+          })
         const hasWifiInfoUpdate =
           Object.prototype.hasOwnProperty.call(info, "wifi") ||
           Object.prototype.hasOwnProperty.call(info, "wifiConnected") ||
@@ -221,6 +236,7 @@ export const useGlassesStore = create<GlassesState>()(
         if (!isGlassesConnected(next.connection)) {
           next.wifiStatusKnown = false
           next.hotspotOtaVersion = 0
+          next.deferredPhotosVersion = 0
           // packageName is deliberately NOT cleared here. It is only ever safe to clear together
           // with buildNumber, which the native session boundary does atomically (both arrive in
           // version_info_1). Clearing identity alone would leave a stale sideloaded buildNumber

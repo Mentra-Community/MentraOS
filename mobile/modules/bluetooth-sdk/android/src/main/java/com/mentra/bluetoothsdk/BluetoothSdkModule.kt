@@ -131,6 +131,8 @@ private inline fun <
 }
 
 class BluetoothSdkModule : Module() {
+    private val photoCaptures = java.util.concurrent.ConcurrentHashMap<String, PhotoCapture>()
+
     private var sdk: MentraBluetoothSdk? = null
     private var deviceManager: DeviceManager? = null
     private val logForwarding = LogForwardingBudget()
@@ -259,8 +261,8 @@ class BluetoothSdkModule : Module() {
                     sendEvent("stream_status", event.values)
                 }
 
-                override fun onKeepAliveAck(event: KeepAliveAckEvent) {
-                    sendEvent("keep_alive_ack", event.values)
+                override fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {
+                    sendEvent("message_delivery_failed", event.values)
                 }
 
                 override fun onOtaStartAck(event: OtaStartAckEvent) {
@@ -405,7 +407,7 @@ class BluetoothSdkModule : Module() {
             "mic_lc3",
             "mic_health",
             "stream_status",
-            "keep_alive_ack",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",
@@ -763,12 +765,12 @@ class BluetoothSdkModule : Module() {
 
         SdkCoroutineFunction("queryGalleryStatus") { -> requireSdk().queryGalleryStatus().values }
 
-        SdkCoroutineFunction("requestPhoto") { params: Map<String, Any?> ->
+        SdkCoroutineFunction("uploadPhoto") { params: Map<String, Any?> ->
             val req = PhotoRequest.fromMap(params)
             Bridge.log(
-                    "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.requestPhoto requestId=${req.requestId} size=${req.size} mode=${req.mode.value} compress=${req.compress} sound=${req.sound} exposureTimeNs=${req.exposureTimeNs} iso=${req.iso}"
+                    "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.uploadPhoto requestId=${req.requestId} size=${req.size} mode=${req.mode.value} compress=${req.compress} sound=${req.sound} exposureTimeNs=${req.exposureTimeNs} iso=${req.iso}"
             )
-            requireSdk().requestPhoto(req).values
+            requireSdk().uploadPhoto(req).values
         }
 
         SdkCoroutineFunction("warmUpCamera") { params: Map<String, Any?> ->
@@ -787,6 +789,34 @@ class BluetoothSdkModule : Module() {
 
         SdkAsyncFunction("stopCameraWarmUp") { requestId: String ->
             requireSdk().stopCameraWarmUp(requestId)
+        }
+
+        // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
+        SdkCoroutineFunction("capturePhoto") { params: Map<String, Any?> ->
+            val capture = requireSdk().capturePhoto(PhotoRequest.fromMap(params))
+            val cutoff = System.currentTimeMillis() - 30 * 60_000L
+            photoCaptures.values.removeIf { it.createdAtMs < cutoff }
+            photoCaptures[capture.requestId] = capture
+            capture.requestId
+        }
+
+        SdkCoroutineFunction("photoCaptureStage") { requestId: String, stage: String ->
+            val capture = photoCaptures[requestId]
+                ?: throw BluetoothSdkException("photo_released", "No photo capture $requestId.")
+            when (stage) {
+                "captured" -> capture.captured().let { null }
+                "preview" -> capture.preview().values
+                else -> capture.photo().values
+            }
+        }
+
+        SdkAsyncFunction("releasePhotoCapture") { requestId: String ->
+            photoCaptures.remove(requestId)?.release()
+        }
+
+        // A photo file on the phone (from the glasses Wi-Fi link, or a stream frame): its thumbnail beside it.
+        SdkCoroutineFunction("makePhotoThumbnail") { fileUri: String ->
+            withContext(Dispatchers.IO) { PhotoThumbnails.make(fileUri)?.values }
         }
 
         // MARK: - OTA Commands
@@ -1143,23 +1173,9 @@ class BluetoothSdkModule : Module() {
     }
 }
 
-private fun Map<String, Any>?.toMentraDevice(): Device? {
-    val values = this ?: return null
-    val model = values["model"] as? String ?: return null
-    val name = values["name"] as? String ?: return null
-    val address = values["address"] as? String
-    val projectName = values["projectName"] as? String
-    val rssi = (values["rssi"] as? Number)?.toInt()
-    val id = values["id"] as? String
-    return Device(
-            model = DeviceModel.fromDeviceType(model),
-            name = name,
-            address = address?.takeIf { it.isNotBlank() },
-            projectName = projectName?.takeIf { it.isNotBlank() },
-            rssi = rssi,
-            id = id?.takeIf { it.isNotBlank() } ?: address?.takeIf { it.isNotBlank() } ?: "$model:$name",
-    )
-}
+// Every field the scan reported, securePairingCapable included: the pairing flow reads it to tell a declined secure
+// pair from a failed legacy one before the glasses send pairing_info.
+private fun Map<String, Any>?.toMentraDevice(): Device? = this?.let(Device::fromMap)
 
 private fun Map<String, Any>?.toMentraConnectOptions(): ConnectOptions {
     val values = this ?: return ConnectOptions()

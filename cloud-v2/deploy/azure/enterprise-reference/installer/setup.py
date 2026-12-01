@@ -26,17 +26,30 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ('Microsoft.App', 'Microsoft.ContainerRegistry', 'Microsoft.ManagedIdentity',
-             'Microsoft.Communication', 'Microsoft.DocumentDB', 'Microsoft.Storage', 'Microsoft.KeyVault')
+             'Microsoft.Communication', 'Microsoft.Storage', 'Microsoft.KeyVault', 'Microsoft.Network')
 BINDING_KEYS = ('subscriptionId', 'tenantId', 'resourceGroup', 'registryName', 'location',
                 'workspaceHostname', 'environmentName', 'runtimeName', 'coreName', 'coreIdentityName', 'runtimeIdentityName',
-                'communicationName', 'mongoAccountName', 'reportStorageAccountName', 'deploymentName',
-                'resourceTags', 'coreApiClientId', 'mobileClientId', 'keyVaultName')
+                'communicationName', 'reportStorageAccountName', 'deploymentName',
+                'resourceTags', 'coreApiClientId', 'mobileClientId', 'keyVaultName', 'virtualNetworkName')
 # Key Vault holds every original secret; nothing secret is stored locally.
 ADMIN_KEY_SECRET = 'mentra-admin-key'
+# Core's database: the company's own MongoDB replica set, never created by setup.
+MONGO_SECRET = 'mongo-url'
+# The Atlas project's Azure private endpoint service (network.bicep). Azure resource IDs are
+# case-insensitive, and Atlas writes /resourcegroups/.
+ATLAS_SERVICE = re.compile(r'^/subscriptions/[0-9a-f-]{36}/resourcegroups/[^/]+/providers/microsoft\.network/privatelinkservices/[^/]+$',
+                           re.IGNORECASE)
+MONGO_URL = re.compile(r'^mongodb(\+srv)?://[^/?#\s]+/[^/?#\s]+(\?\S*)?$')
+# Fleet (Mentra Portal and MFM): MFM keeps its data in its own database, never Core's.
+FLEET_MONGO_SECRET = 'fleet-mongo-url'
+# The release's private images, pinned by digest; Mentra's pull credential reads them.
+FLEET_IMAGES = {'portalImage': re.compile(r'ghcr\.io/mentra-community/mentra-portal@sha256:[0-9a-f]{64}'),
+                'fleetImage': re.compile(r'ghcr\.io/mentra-community/mentra-fleet@sha256:[0-9a-f]{64}')}
 # Teams settings, email domains and admin portal sign-in may be added after
 # installation; resume rolls them out.
 UPDATABLE_KEYS = {'sourceRegistryMirror', 'coreAdminEmails', 'teamsGraphTenantId', 'teamsGraphClientId',
-                  'teamsGraphOrganizerId', 'verifiedEmailDomains', 'adminPortalSignIn'}
+                  'teamsGraphOrganizerId', 'verifiedEmailDomains', 'adminPortalSignIn', 'fleet', 'fleetArchive',
+                  'coreAdminEmailDomains'}
 GUID = re.compile(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
 # Admin portal sign-in: Core's sign-in server signs people in as the Core API app,
 # with this client secret from Key Vault, and Entra returns them to this path on
@@ -126,8 +139,8 @@ def check_release():
     if release.get('schemaVersion') != 1 or not re.fullmatch(
             r'ghcr\.io/mentra-community/mentra-cloud@sha256:[0-9a-f]{64}', release.get('sourceImage', '')):
         raise SetupError('Invalid release metadata')
-    required = {'setup.sh', 'installer/setup.py', 'installer/admin-key.ts', 'main.bicep', 'bootstrap.bicep', 'access.bicep',
-                'deployment.config.example.json', 'scripts/deploy.sh', 'scripts/configure-entra.sh',
+    required = {'setup.sh', 'installer/setup.py', 'installer/admin-key.ts', 'main.bicep', 'bootstrap.bicep', 'network.bicep',
+                'access.bicep', 'deployment.config.example.json', 'scripts/deploy.sh', 'scripts/configure-entra.sh',
                 'scripts/ensure-vault-secrets.sh', 'scripts/import-runtime-image.sh', 'scripts/smoke-test.sh'}
     inventory = release.get('files')
     if not isinstance(inventory, dict) or not required.issubset(inventory):
@@ -142,6 +155,10 @@ def check_release():
             raise SetupError(f'Release file changed: {filename}. Obtain the original installer package.')
     if not re.fullmatch(r'[A-Za-z0-9._-]+', release.get('releaseTag', '')):
         raise SetupError('Invalid image release tag')
+    images = [key for key in FLEET_IMAGES if key in release]
+    if images and (len(images) != len(FLEET_IMAGES)
+                   or not all(isinstance(release[k], str) and FLEET_IMAGES[k].fullmatch(release[k]) for k in images)):
+        raise SetupError('Invalid Mentra Portal or MFM image in the release')
     apps = release.get('managedMiniapps')
     if not isinstance(apps, list) or not any(isinstance(a, dict) and a.get('packageName') == 'com.mentra.call' for a in apps):
         raise SetupError('Release must include Mentra Call')
@@ -300,7 +317,7 @@ def check_upgradable(config):
 def upgradable_phase(config, state):
     # Deployed and verified, or deployed but failing verification (a newer release may fix that).
     return state['phase'] == 'infrastructure_verified' or (
-        state['phase'] == 'deployed' and (not config.get('workspaceHostname') or state.get('domainVerified')))
+        state['phase'] == 'deployed' and (not custom_hostnames(config) or state.get('domainVerified')))
 
 
 def config_for_phase(directory):
@@ -431,8 +448,9 @@ RESTORED_KEYS = ('registryName', 'keyVaultName', 'environmentName', 'runtimeName
                  'runtimeIdentityName', 'communicationName', 'location', 'tenantId', 'coreApiClientId', 'mobileClientId', 'coreAdminEmails', 'workspaceHostname',
                  'workspaceCertificateName', 'additionalWorkspaceDomains', 'displayName', 'communicationDataLocation',
                  'teamsGraphTenantId', 'teamsGraphClientId', 'teamsGraphOrganizerId', 'verifiedEmailDomains', 'adminPortalSignIn',
-                 'miniappConfiguration', 'allowedGlassesModels', 'telemetryEnabled', 'privacyPolicyUrl',
-                 'termsOfServiceUrl', 'documentationUrl', 'supportUrl', 'mongoAccountName', 'reportStorageAccountName')
+                 'miniappConfiguration', 'miniappVariants', 'allowedGlassesModels', 'telemetryEnabled', 'privacyPolicyUrl',
+                 'termsOfServiceUrl', 'documentationUrl', 'supportUrl', 'reportStorageAccountName', 'virtualNetworkName',
+                 'fleet', 'portalHostname', 'fleetArchive', 'coreAdminEmailDomains')
 # Restored even when empty: an empty value there is a deliberate choice.
 RESTORED_AS_IS = ('managedMiniappDirectory',)
 
@@ -453,7 +471,9 @@ def clean_answer(key, value):
     if key == 'location':
         value = value.lower().replace(' ', '')
         return value if re.fullmatch(r'[a-z0-9]+', value) else None
-    if key == 'workspaceHostname':
+    if key == 'atlasPrivateLinkServiceId':
+        return value if not value or ATLAS_SERVICE.fullmatch(value) else None
+    if key in ('workspaceHostname', 'portalHostname'):
         value = re.sub(r'^https?://', '', value.lower()).rstrip('/')
         if value and (not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}', value) or len(value) > 253
                       or value.count('.') < 2):
@@ -510,7 +530,10 @@ def ask_email_domains(default=''):
 ANSWER_HELP = {'subscriptionId': 'an Azure subscription ID (a UUID)', 'tenantId': 'a Microsoft Entra tenant ID (a UUID)',
                'displayName': 'a company name', 'deploymentId': '4-19 lowercase letters, digits or single hyphens, starting with a letter',
                'location': 'an Azure region such as westus2 or westeurope',
-               'workspaceHostname': 'a subdomain such as mentra.example.com, or nothing'}
+               'workspaceHostname': 'a subdomain such as mentra.example.com, or nothing',
+               'portalHostname': 'a subdomain such as portal.example.com (not the workspace address), or nothing',
+               'atlasPrivateLinkServiceId': 'the resource ID /subscriptions/.../providers/Microsoft.Network/privateLinkServices/pls_..., '
+                                            'or nothing'}
 
 
 def subscription_visible(subscription):
@@ -566,7 +589,12 @@ def init(args, directory):
                ('displayName', 'Company name, as employees will see it', ''),
                ('deploymentId', 'Short deployment name (lowercase letters, digits, hyphens)', None),
                ('location', 'Azure region', 'westus2'),
-               ('workspaceHostname', 'Custom web address, e.g. mentra.example.com (Enter to use an Azure address)', '')]
+               ('workspaceHostname', 'Custom web address, e.g. mentra.example.com (Enter to use an Azure address)', ''),
+               ('atlasPrivateLinkServiceId', 'MongoDB Atlas private endpoint service resource ID (see "The database" in '
+                'customer-setup.md; Enter if your database is not Atlas)', '')]
+    if getattr(args, 'fleet', False) or inputs.get('fleet'):
+        prompts.append(('portalHostname', 'Custom web address for Mentra Portal, e.g. portal.example.com (Enter to use an '
+                        'Azure address)', ''))
     for key, label, default in prompts:
         if key == 'deploymentId' and default is None:
             default = suggested_deployment_id(inputs.get('displayName', ''))
@@ -582,7 +610,7 @@ def init(args, directory):
             inputs[key] = value
             continue
         if not interactive:
-            if key in ('location', 'workspaceHostname'):
+            if key in ('location', 'workspaceHostname', 'portalHostname', 'atlasPrivateLinkServiceId'):
                 inputs[key] = default
                 continue
             raise SetupError(f'{key} is required in --config for unattended initialization')
@@ -603,6 +631,8 @@ def init(args, directory):
                          'the email domains your Entra directory issues, such as ["acme.com"].')
     if inputs.get('subscriptionId') is None or not GUID.fullmatch(inputs.get('subscriptionId', '')):
         raise SetupError('subscriptionId must be a UUID')
+    if inputs.get('portalHostname') and inputs['portalHostname'] == inputs.get('workspaceHostname'):
+        raise SetupError('Mentra Portal needs a web address of its own, not the workspace address.')
     for key in ('coreApiClientId', 'mobileClientId'):
         if inputs.get(key):
             inputs[key] = inputs[key].strip().lower()
@@ -629,13 +659,16 @@ def init(args, directory):
     config = read_json(ROOT / 'deployment.config.example.json')
     config.update(inputs)
     config['deploymentName'] = 'mentra-private'
+    if getattr(args, 'fleet', False):
+        config['fleet'] = True
+    fleet_settings(config, release)
     config.update(sourceImage=release['sourceImage'], releaseTag=release['releaseTag'],
                   managedMiniapps=release['managedMiniapps'], clientMinVersion=release['clientMinVersion'],
                   clientRecommendedVersion=release['clientMinVersion'])
     defaults = dict(resourceGroup=group, registryName=name.replace('-', '') + ownership.replace('-', '')[:8],
                     environmentName=f'cae-{name}', runtimeName=f'ca-{name}', coreName=f'ca-{name}-core',
                     coreIdentityName=f'id-{name}-core', runtimeIdentityName=f'id-{name}-runtime',
-                    communicationName=f'{name}-acs-{ownership[:8]}',
+                    communicationName=f'{name}-acs-{ownership[:8]}', virtualNetworkName=f'vnet-{name}',
                     keyVaultName='kv' + name.replace('-', '')[:14] + ownership.replace('-', '')[:8],
                     communicationDataLocation=data_location(config['location']),
                     coreApiClientId='', mobileClientId='', coreAdminEmails='',
@@ -649,6 +682,13 @@ def init(args, directory):
     for key in RESTORED_AS_IS:
         if key in deployed:
             config[key] = deployed[key]
+    if earlier and not deployed.get('virtualNetworkName'):
+        # Its Container Apps environment is outside any network and cannot be moved into one.
+        if inputs.get('virtualNetworkName') or inputs.get('atlasPrivateLinkServiceId'):
+            raise SetupError('That deployment was created without a private network, and setup cannot move it into one '
+                             '(see "Connecting Atlas privately" in customer-setup.md). Leave virtualNetworkName and '
+                             'atlasPrivateLinkServiceId out.')
+        config.update(virtualNetworkName='', atlasPrivateLinkServiceId='')
     # An explicit list wins, even an empty one: given now, else the deployment's own.
     if 'approvedSystemMiniapps' in inputs:
         config['approvedSystemMiniapps'] = inputs['approvedSystemMiniapps']
@@ -670,8 +710,10 @@ def init(args, directory):
                  owner=ownership, phase='initialized', createdAt=now(), secretsCreated=False, checks={}, outputs={})
     if earlier:
         state['recoveredAt'] = now()
-        if deployed.get('workspaceHostname') and deployed['workspaceHostname'] == config['workspaceHostname']:
-            # The custom address is already live; keep it bound through the next rollout.
+        hosts = custom_hostnames(config)
+        if hosts and all(deployed.get(key) == config.get(key) for key in ('workspaceHostname', 'portalHostname')
+                         if config.get(key)):
+            # The custom addresses are already live; keep them bound through the next rollout.
             state.update(dns=dns_records(config), domainVerified=True)
     write_json(directory / 'state.json', state)
     return {'status': 'initialized', 'directory': str(directory), 'next': 'Run setup.sh to continue.'}
@@ -690,10 +732,8 @@ def validate_resource_names(config):
     for key, pattern in patterns.items():
         if not isinstance(config.get(key), str) or not re.fullmatch(pattern, config[key]):
             raise SetupError(f'Invalid Azure resource name: {key}')
-    for key, pattern in (('mongoAccountName', r'[a-z0-9][a-z0-9-]{1,42}[a-z0-9]'),
-                         ('reportStorageAccountName', r'[a-z0-9]{3,24}')):
-        if config.get(key) and not re.fullmatch(pattern, config[key]):
-            raise SetupError(f'Invalid Azure resource name: {key}')
+    if config.get('reportStorageAccountName') and not re.fullmatch(r'[a-z0-9]{3,24}', config['reportStorageAccountName']):
+        raise SetupError('Invalid Azure resource name: reportStorageAccountName')
 
 
 def check_openssl():
@@ -713,7 +753,9 @@ class NoRegistryRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def check_source_image(config):
+def check_source_image(config, image=None):
+    # The release's Mentra Cloud image (through the mirror when one is set), or
+    # another image of the release, read from its own registry.
     username = os.environ.get('SOURCE_REGISTRY_USERNAME', '')
     password = os.environ.get('SOURCE_REGISTRY_PASSWORD', '')
     if bool(username) != bool(password):
@@ -729,14 +771,14 @@ def check_source_image(config):
     mirror = config.get('sourceRegistryMirror', '')
     if mirror and not re.fullmatch(r'[a-z0-9]+\.azurecr\.io/[a-z0-9]+(?:[._/-][a-z0-9]+)*', mirror):
         raise SetupError('sourceRegistryMirror must be an Azure registry/repository without a tag, digest or credentials.')
-    registry, repository = (mirror or 'ghcr.io/mentra-community/mentra-cloud').split('/', 1)
+    registry, repository = (image.split('@', 1)[0] if image else mirror or 'ghcr.io/mentra-community/mentra-cloud').split('/', 1)
     token_path = '/token' if registry == 'ghcr.io' else '/oauth2/token'
     token_url = 'https://' + registry + token_path + '?service=' + registry + '&scope=' + urllib.parse.quote('repository:' + repository + ':pull', safe='')
     try:
         with opener.open(urllib.request.Request(token_url, headers=token_headers), timeout=30) as response:
             data = json.load(response)
             token = data.get('token') or data['access_token']
-        pin = config['sourceImage'].split('@', 1)[1]
+        pin = (image or config['sourceImage']).split('@', 1)[1]
         url = 'https://' + registry + '/v2/' + repository + '/manifests/' + pin
         headers = {'Authorization': 'Bearer ' + token,
                    'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, '
@@ -745,6 +787,10 @@ def check_source_image(config):
             if response.headers.get('Docker-Content-Digest') != pin:
                 raise SetupError('Source registry did not confirm the pinned image digest.')
     except (urllib.error.URLError, OSError, ValueError, KeyError):
+        if image:
+            raise SetupError('Cannot read Mentra Portal and MFM, the private images Fleet runs. Obtain package read access '
+                             'from Mentra and set SOURCE_REGISTRY_USERNAME and SOURCE_REGISTRY_PASSWORD in this shell, then '
+                             'run setup again. No Azure resources are changed by this image-access check.') from None
         raise SetupError('Cannot read the pinned release image. '
                          'For a private release, obtain package read access or an approved ACR mirror from Mentra and set '
                          'SOURCE_REGISTRY_USERNAME and SOURCE_REGISTRY_PASSWORD in this shell. '
@@ -789,6 +835,10 @@ def preflight(config, require_identity=False):
                 except ValueError:
                     pass
         source_access = 'verified in customer registry' if staged else check_source_image(config)
+        if config.get('fleet'):
+            for image in fleet_settings(config, check_release()).values():
+                if isinstance(image, str) and image.startswith('ghcr.io/'):
+                    check_source_image(config, image)
     return {'tenant': account['tenantId'], 'subscription': account['id'], 'providers': providers,
             'sourceImageAccess': source_access,
             'resourceGroup': 'owned' if group else 'new',
@@ -803,6 +853,9 @@ def environment(config):
     env['MENTRA_GROUP_PREPARED'] = 'true'
     env['MENTRA_SKIP_SMOKE'] = 'true'
     env['MENTRA_REQUIRE_CALL'] = 'true'
+    # Call is served under its variant's package name when the deployment renames it.
+    env['MENTRA_REQUIRED_CALL_PACKAGE'] = ((config.get('miniappVariants') or {}).get('com.mentra.call') or {}).get(
+        'packageName') or 'com.mentra.call'
     return env
 
 
@@ -811,9 +864,32 @@ def checkpoint(directory, state, phase, **values):
     write_json(directory / 'state.json', state)
 
 
-def deploy(directory, config, state, hostname):
-    effective = dict(config, workspaceHostname=hostname)
-    write_json(directory / 'effective.config.json', effective)
+def fleet_settings(config, release):
+    """Mentra Portal's and MFM's apps, identities and images for deploy.sh; nothing without Fleet."""
+    if not config.get('fleet'):
+        return {}
+    if not all(key in release for key in FLEET_IMAGES):
+        raise SetupError('This release has no Mentra Portal or MFM images, so it cannot install Fleet. '
+                         'Run the install command for a release that has them.')
+    name = config['deploymentId']
+    names = dict(portalName=f'ca-{name}-portal', fleetName=f'ca-{name}-fleet', fleetWorkerName=f'ca-{name}-fleet-wk',
+                 portalIdentityName=f'id-{name}-portal', fleetIdentityName=f'id-{name}-fleet')
+    return dict({key: config.get(key) or value for key, value in names.items()},
+                **{key: release[key] for key in FLEET_IMAGES})
+
+
+def script_config(config, **overrides):
+    """The configuration every deploy.sh call gets: the saved one with the release's Fleet settings, which come from
+    release.json (checked by load()) and are not saved settings."""
+    fleet = fleet_settings(config, check_release()) if config.get('fleet') else {}
+    return dict(config, **fleet, **overrides)
+
+
+def deploy(directory, config, state, custom_domains):
+    # The first deployment of a custom address runs without it: Azure binds a hostname only once its DNS points at an
+    # app that exists.
+    hosts = {} if custom_domains else {'workspaceHostname': '', 'portalHostname': ''}
+    write_json(directory / 'effective.config.json', script_config(config, **hosts))
     output = run(['bash', str(ROOT / 'scripts/deploy.sh'), str(directory / 'effective.config.json')], env=environment(config),
                  explain=True)
     # Helpers may print progress before the final output; parse only the final
@@ -830,19 +906,31 @@ def deploy(directory, config, state, hostname):
     if not candidates:
         raise SetupError('Deployment completed without recognized public outputs. Inspect Azure Portal, then run setup again.')
     outputs = {k: v['value'] for k, v in candidates[-1].items() if k in
-               ('workspaceOrigin', 'coreOrigin', 'generatedRuntimeHostname', 'generatedCoreHostname', 'customDomainVerificationId',
-                'communicationResourceId', 'registryLoginServer', 'keyVaultName')}
+               ('workspaceOrigin', 'coreOrigin', 'portalOrigin', 'generatedRuntimeHostname', 'generatedCoreHostname',
+                'customDomainVerificationId', 'communicationResourceId', 'registryLoginServer', 'keyVaultName')}
     checkpoint(directory, state, 'deployed', outputs=outputs)
     # Lets setup continue this deployment from another computer (see init).
     azure(config, 'group', 'update', '--name', config['resourceGroup'], '--set', f"tags.mentraRelease={config['releaseTag']}")
     return outputs
 
 
+def custom_hostnames(config):
+    """The custom addresses, each with the app it points at: the workspace's on Runtime, and with Fleet Mentra Portal's."""
+    hosts = []
+    if config.get('workspaceHostname'):
+        hosts.append((config['workspaceHostname'], config.get('runtimeName')))
+    if config.get('fleet') and config.get('portalHostname'):
+        hosts.append((config['portalHostname'], config.get('portalName') or f"ca-{config['deploymentId']}-portal"))
+    return hosts
+
+
 def dns_records(config):
-    app = azure(config, 'containerapp', 'show', '--name', config['runtimeName'], '--resource-group', config['resourceGroup'])
-    host = config['workspaceHostname']
-    return [{'type': 'CNAME', 'name': host, 'value': app['properties']['configuration']['ingress']['fqdn'], 'proxy': False},
-            {'type': 'TXT', 'name': 'asuid.' + host, 'value': app['properties']['customDomainVerificationId']}]
+    records = []
+    for host, app_name in custom_hostnames(config):
+        app = azure(config, 'containerapp', 'show', '--name', app_name, '--resource-group', config['resourceGroup'])
+        records += [{'type': 'CNAME', 'name': host, 'value': app['properties']['configuration']['ingress']['fqdn'], 'proxy': False},
+                    {'type': 'TXT', 'name': 'asuid.' + host, 'value': app['properties']['customDomainVerificationId']}]
+    return records
 
 
 def dns_handoff(directory, config, state):
@@ -856,11 +944,14 @@ def dns_handoff(directory, config, state):
 def check_dns(config, state):
     if not shutil.which('dig'):
         raise SetupError('dig is required for DNS verification; Azure Cloud Shell includes it.')
-    host = config['workspaceHostname']
-    cname = run(['dig', '+short', 'CNAME', host]).strip().rstrip('.').lower()
-    txt = run(['dig', '+short', 'TXT', 'asuid.' + host]).replace('"', '').strip()
-    if cname != state['dns'][0]['value'].lower() or txt != state['dns'][1]['value']:
-        raise SetupError('DNS records do not match dns-records.json yet. Confirm DNS-only CNAME and asuid TXT, wait, then run setup again.')
+    for record in state['dns']:
+        if record['type'] == 'CNAME':
+            matches = run(['dig', '+short', 'CNAME', record['name']]).strip().rstrip('.').lower() == record['value'].lower()
+        else:
+            matches = run(['dig', '+short', 'TXT', record['name']]).replace('"', '').strip() == record['value']
+        if not matches:
+            raise SetupError('DNS records do not match dns-records.json yet. Confirm DNS-only CNAME and asuid TXT, wait, then '
+                             'run setup again.')
 
 
 def configure_azure_dns(args, directory, config, state):
@@ -875,10 +966,9 @@ def configure_azure_dns(args, directory, config, state):
         raise SetupError('DNS subscription must belong to this deployment tenant')
     zone = azure(zone_config, 'network', 'dns', 'zone', 'show', '--name', args.dns_zone,
                  '--resource-group', args.dns_resource_group)
-    host = config['workspaceHostname']
     zone_name = zone['name'].lower().rstrip('.')
-    if not host.endswith('.' + zone_name):
-        raise SetupError('Customer hostname must be a subdomain of the selected Azure DNS zone')
+    if not all(host.endswith('.' + zone_name) for host, _ in custom_hostnames(config)):
+        raise SetupError('Customer hostnames must be subdomains of the selected Azure DNS zone')
     records = azure(zone_config, 'network', 'dns', 'record-set', 'list', '--zone-name', zone['name'],
                     '--resource-group', args.dns_resource_group)
     desired = []
@@ -923,28 +1013,30 @@ def ensure_group(config, state, checks=None):
 
 def install(args, directory, config, state):
     # Returns the resulting status; signing keys are created in Key Vault by deploy.sh.
-    if state['phase'] == 'deployed' and (not config['workspaceHostname'] or state.get('domainVerified')):
+    if state['phase'] == 'deployed' and (not custom_hostnames(config) or state.get('domainVerified')):
         # The final deployment already finished; only its verification remained.
         return verify(args, directory, config, state)
     checks = preflight(config, require_identity=True)
     checkpoint(directory, state, state['phase'], checks=checks)
-    run(['bash', str(ROOT / 'scripts/deploy.sh'), '--validate-only', str(directory / 'deployment.config.json')],
+    write_json(directory / 'effective.config.json', script_config(config))
+    run(['bash', str(ROOT / 'scripts/deploy.sh'), '--validate-only', str(directory / 'effective.config.json')],
         env=environment(config), explain=True)
     ensure_group(config, state, checks)
     ensure_portal_secret(directory, config, state)
+    ensure_database(args, config)
     domain_verified = state.get('domainVerified', False)
     checkpoint(directory, state, 'deploying', configHash=digest(directory / 'deployment.config.json'))
-    if config['workspaceHostname']:
+    if custom_hostnames(config):
         if not state.get('dns'):
-            deploy(directory, config, state, '')
+            deploy(directory, config, state, False)
             records = dns_handoff(directory, config, state)
             return {'status': 'awaiting_dns', 'records': records, 'next': 'Add the DNS records, then run setup again.'}
         if not args.dns_ready and not domain_verified:
             checkpoint(directory, state, 'awaiting_dns')
             return {'status': 'awaiting_dns', 'records': state['dns'], 'next': 'Run setup again once the DNS records resolve.'}
         check_dns(config, state)
-    deploy(directory, config, state, config['workspaceHostname'])
-    if config['workspaceHostname']:
+    deploy(directory, config, state, True)
+    if custom_hostnames(config):
         checkpoint(directory, state, 'deployed', domainVerified=True)
     return verify(args, directory, config, state)
 
@@ -955,7 +1047,10 @@ def verify(args, directory, config, state):
     origin = state.get('outputs', {}).get('workspaceOrigin')
     if not origin:
         raise SetupError('No deployment outputs saved. Run setup again first.')
-    if config['workspaceHostname'] and (not state.get('domainVerified') or origin != 'https://' + config['workspaceHostname']):
+    outputs = state.get('outputs', {})
+    deployed = {config.get('workspaceHostname'): origin, config.get('portalHostname'): outputs.get('portalOrigin')}
+    if custom_hostnames(config) and (not state.get('domainVerified') or any(
+            deployed.get(host) != 'https://' + host for host, _ in custom_hostnames(config))):
         raise SetupError('Final customer domain is not deployed yet. Add the DNS records and run setup again.')
     run(['bash', str(ROOT / 'scripts/smoke-test.sh'), origin], env=environment(config), explain=True)
     # Azure resource administrators need not have Entra license-read rights.
@@ -1150,6 +1245,10 @@ def bootstrap_admin(args, directory, config, state):
     if creator and admin_key_refused(state['outputs']['coreOrigin'], credential['value']):
         # Allowlisted but refused: revoked in the admin portal, say. admin-key.ts replaces it.
         creator = None
+    if creator and config.get('fleet') and admin_key_refused(state['outputs']['coreOrigin'], credential['value'],
+                                                             '/api/admin/fleet/overview', 403):
+        # Minted before Fleet, so it lacks organization.fleet.administer; admin-key.ts mints one with every scope.
+        creator = None
     if not creator:
         # No key yet, a saved key whose creator is not allowlisted, or one Core refuses.
         # Core returns the journaled key while it still works, and mints a mak_ key otherwise.
@@ -1177,15 +1276,15 @@ def admin_key_command(config):
             f"--subscription {config['subscriptionId']} --query value --output tsv")
 
 
-def admin_key_refused(core_origin, token):
-    """True only when Core answers 401 for the key: it is revoked, expired or unknown. Anything else is not a refusal."""
-    request = urllib.request.Request(core_origin.rstrip('/') + '/api/admin/reports?limit=1',
-                                     headers={'Authorization': 'Bearer ' + token})
+def admin_key_refused(core_origin, token, path='/api/admin/reports?limit=1', refusal=401):
+    """True only when Core answers `refusal` for the key: 401 for reports when it is revoked, expired or unknown, 403
+    for Fleet when it predates Fleet's scope. Anything else is not a refusal."""
+    request = urllib.request.Request(core_origin.rstrip('/') + path, headers={'Authorization': 'Bearer ' + token})
     try:
         with urllib.request.urlopen(request, timeout=30):
             return False
     except urllib.error.HTTPError as error:
-        return error.code == 401
+        return error.code == refusal
     except (OSError, http.client.HTTPException):
         return False
 
@@ -1341,7 +1440,7 @@ def grant_vault_access(config):
     # deployment someone else finished gets it here, from the same template.
     with tempfile.TemporaryDirectory(prefix='mentra-config-') as temp:
         path = Path(temp) / 'deployment.config.json'
-        write_json(path, config)
+        write_json(path, script_config(config))
         run(['bash', str(ROOT / 'scripts/deploy.sh'), '--bootstrap-only', str(path)], env=environment(config), explain=True)
 
 
@@ -1482,6 +1581,95 @@ def add_client_secret(config, app_object_id, secret_name, label):
     return expires
 
 
+def ensure_database(args, config):
+    # Core's database is a MongoDB 8.0 replica set the company provides (MongoDB
+    # Atlas on Azure is recommended, see customer-setup.md). Its connection string
+    # goes straight to Key Vault, where only Core reads it; a saved one is kept.
+    ensure_vault(config)
+    given = ''
+    if getattr(args, 'mongo_url_stdin', False):
+        given = sys.stdin.readline().strip()
+    elif not vault_get(config, MONGO_SECRET):
+        register = atlas_registration(config)
+        if not (sys.stdin.isatty() and not getattr(args, 'yes', False)):
+            raise SetupError(register + f"Key Vault {config['keyVaultName']} has no {MONGO_SECRET}, the connection string of "
+                             "Core's MongoDB database. Provide it with --mongo-url-stdin (see \"The database\" in "
+                             'customer-setup.md).')
+        print('  Core keeps its data in your MongoDB 8.0 replica set: MongoDB Atlas on Azure is recommended '
+              '(see "The database" in customer-setup.md).')
+        if register:
+            print('  ' + register.replace('\n', '\n  '))
+        given = ask('Its connection string, naming the database (mongodb+srv://USER:PASSWORD@HOST/DATABASE?...; hidden)',
+                    '', True, secret=True).strip()
+    if given:
+        save_connection_string(config, MONGO_SECRET, given)
+    if config.get('fleet'):
+        ensure_fleet_database(args, config)
+
+
+def save_connection_string(config, name, given):
+    if not MONGO_URL.fullmatch(given):
+        # The value is never echoed: it holds a password.
+        raise SetupError('That is not a MongoDB connection string naming a database: it must start with mongodb:// or '
+                         'mongodb+srv:// and name the database after the host, for example .../mentra-private?retryWrites=true.')
+    vault_set(config, name, given)
+    print(f"  Saved the connection string in Key Vault {config['keyVaultName']} as {name}.")
+
+
+def ensure_fleet_database(args, config):
+    # MFM's own database on the same replica set (or another one), with its own user: Fleet's data stays in the
+    # company's database and MFM never reads Core's. A saved connection string is kept.
+    given = ''
+    if getattr(args, 'fleet_mongo_url_stdin', False):
+        given = sys.stdin.readline().strip()
+    elif not vault_get(config, FLEET_MONGO_SECRET):
+        if not (sys.stdin.isatty() and not getattr(args, 'yes', False)):
+            raise SetupError(f"Fleet is on, and Key Vault {config['keyVaultName']} has no {FLEET_MONGO_SECRET}, the connection "
+                             "string of MFM's own MongoDB database. Provide it with --fleet-mongo-url-stdin (see \"Fleet\" "
+                             'in customer-setup.md).')
+        print('  Fleet keeps its data in a database of its own, with a database user that can read and write only it '
+              '(see "Fleet" in customer-setup.md).')
+        given = ask("MFM's connection string, naming its database (mongodb+srv://USER:PASSWORD@HOST/DATABASE?...; hidden)",
+                    '', True, secret=True).strip()
+    if given:
+        save_connection_string(config, FLEET_MONGO_SECRET, given)
+
+
+def update_fleet(args, directory, config, state):
+    """Turns Fleet on for --fleet; True when the setting changed. Fleet is not turned off by setup."""
+    if not getattr(args, 'fleet', False) or config.get('fleet') is True:
+        return False
+    fleet_settings(dict(config, fleet=True), check_release())
+    if state['phase'] == 'infrastructure_verified':
+        # The next install rolls Mentra Portal and MFM out.
+        checkpoint(directory, state, 'deploying')
+    update_configuration(directory, config, state, fleet=True)
+    return True
+
+
+def atlas_registration(config):
+    """What to register with Atlas for the deployment's private endpoint, or nothing without one."""
+    service = config.get('atlasPrivateLinkServiceId')
+    if not service:
+        return ''
+    name = f"{config['virtualNetworkName']}-atlas"
+    show = ('network', 'private-endpoint', 'show', '--name', name, '--resource-group', config['resourceGroup'])
+    try:
+        endpoint = azure(config, *show)
+    except SetupError:
+        # deploy.sh creates the network with the ownership resources.
+        grant_vault_access(config)
+        endpoint = azure(config, *show)
+    address = azure(config, 'network', 'nic', 'show', '--ids', endpoint['networkInterfaces'][0]['id'],
+                    '--query', 'ipConfigurations[0].privateIPAddress')
+    # Atlas names the service pls_<its endpoint service ID>.
+    service_id = service.rsplit('/', 1)[-1].removeprefix('pls_')
+    return ("Register this deployment's private endpoint with Atlas, then use the cluster's private endpoint "
+            "connection string:\n"
+            f"  atlas privateEndpoints azure interfaces create {service_id} --projectId ATLAS_PROJECT_ID "
+            f"--privateEndpointId {endpoint['id']} --privateEndpointIpAddress {address}\n")
+
+
 def ensure_portal_secret(directory, config, state):
     # Core reads the Core API app's client secret for admin portal sign-in from
     # Key Vault, so it must be there before Core is granted it and deployed with
@@ -1512,12 +1700,13 @@ FRIENDLY_TYPES = {
     'Microsoft.App/containerApps': 'Container App', 'Microsoft.App/managedEnvironments': 'Container Apps environment',
     'Microsoft.App/managedEnvironments/managedCertificates': 'TLS certificate',
     'Microsoft.App/managedEnvironments/storages': 'Report storage mount',
-    'Microsoft.DocumentDB/databaseAccounts': 'Cosmos DB database', 'Microsoft.Storage/storageAccounts': 'Storage account',
+    'Microsoft.Storage/storageAccounts': 'Storage account',
     'Microsoft.Storage/storageAccounts/fileServices': 'File service',
     'Microsoft.Storage/storageAccounts/fileServices/shares': 'Report file share',
     'Microsoft.Communication/communicationServices': 'Azure Communication Services',
     'Microsoft.ContainerRegistry/registries': 'Container registry', 'Microsoft.KeyVault/vaults': 'Key Vault',
     'Microsoft.ManagedIdentity/userAssignedIdentities': 'Managed identity',
+    'Microsoft.Network/virtualNetworks': 'Private network', 'Microsoft.Network/privateEndpoints': 'Database private endpoint',
     'Microsoft.Authorization/roleAssignments': 'Role assignment'}
 
 
@@ -1563,7 +1752,7 @@ def _describe(paths):
 
 def summarize_preview(preview):
     created, changed, unchanged = [], [], 0
-    for template in ('bootstrap', 'access', 'main'):
+    for template in ('bootstrap', 'network', 'access', 'main'):
         for change in (preview.get(template) or {}).get('changes', []):
             kind, name = _resource(change)
             if change['changeType'] == 'Create':
@@ -1581,9 +1770,8 @@ def summarize_preview(preview):
 
 def preview(directory, config, state):
     # A first install with a custom address deploys on Azure's address first.
-    hostname = config['workspaceHostname'] if (state.get('dns') or state.get('domainVerified')) else ''
-    effective = dict(config, workspaceHostname=hostname)
-    write_json(directory / 'effective.config.json', effective)
+    hosts = {} if (state.get('dns') or state.get('domainVerified')) else {'workspaceHostname': '', 'portalHostname': ''}
+    write_json(directory / 'effective.config.json', script_config(config, **hosts))
     output = run(['bash', str(ROOT / 'scripts/deploy.sh'), '--what-if', str(directory / 'effective.config.json')],
                  env=environment(config), explain=True)
     return summarize_preview(json.loads(output))
@@ -1612,7 +1800,8 @@ def plan(args, directory, config, state):
             'resourceGroup': 'created empty for the preview' if checks['resourceGroup'] == 'new' else 'existing',
             'preview': summary,
             'billing': 'These resources incur Azure charges. Review Azure Pricing Calculator and company budget before install.',
-            'network': 'Authenticated public HTTPS ingress, Cosmos and Key Vault endpoints; this profile does not provision private endpoints.'}
+            'network': 'Authenticated public HTTPS ingress and Key Vault endpoint; this profile does not provision private endpoints. '
+                       'The MongoDB database is yours, reached through the connection string in Key Vault.'}
 
 
 # --- Prompts ---------------------------------------------------------------
@@ -1964,9 +2153,11 @@ def handle_dns(args, directory, config, state, interactive):
         return True
     except SetupError:
         pass
-    host = config['workspaceHostname']
-    zone = find_azure_dns_zone(config, host)
-    if zone and confirm(f"The DNS zone {zone['name']} is in this Azure subscription. Add the two records now?", True, interactive):
+    hosts = [host for host, _ in custom_hostnames(config)]
+    zone = find_azure_dns_zone(config, hosts[0])
+    if zone and not all(host.endswith('.' + zone['name'].lower().rstrip('.')) for host in hosts):
+        zone = None
+    if zone and confirm(f"The DNS zone {zone['name']} is in this Azure subscription. Add the records now?", True, interactive):
         dns_args = argparse.Namespace(**dict(vars(args), dns_zone=zone['name'], dns_resource_group=zone['resourceGroup'],
                                              dns_subscription=None))
         try:
@@ -1979,7 +2170,8 @@ def handle_dns(args, directory, config, state, interactive):
                 return True
             print(f"  They don't resolve yet. If {zone['name']} is not delegated to Azure DNS at your domain registrar "
                   '(check its NS records), add the records where your DNS is actually hosted.')
-    print(f'Your DNS administrator needs to add these records for {host} (DNS only, no proxy; leave mail records alone):')
+    print(f"Your DNS administrator needs to add these records for {' and '.join(hosts)} (DNS only, no proxy; leave mail "
+          'records alone):')
     for record in state['dns']:
         print(f"  {record['type']:5} {record['name']}  ->  {record['value']}")
     print(f'They are also saved in {directory / "dns-records.json"}. When the records are in place, run setup again.')
@@ -2335,8 +2527,8 @@ def upgrade_command(args, directory, interactive=None):
                         clientRecommendedVersion=target['clientMinVersion'])
         # An upgrade is only confirmed against Azure's own preview of it.
         print_preview(preview(directory, upcoming, state), upcoming)
-        print('Signing keys are safe in Key Vault. Azure backs up the database every 4 hours (restored through an Azure\n'
-              'support request); for a restore point you control, export it with your database tools first.\n'
+        print('Signing keys are safe in Key Vault. Back up your MongoDB database first: on MongoDB Atlas, take an\n'
+              'on-demand snapshot (Backup > Take Snapshot Now); on a replica set you run, use your own backup.\n'
               'Snapshot the report files:\n'
               f"  az storage share-rm snapshot --resource-group {config['resourceGroup']} --name core-attachments "
               f"--storage-account {report_storage_account(config)}\n"
@@ -2387,6 +2579,8 @@ def guided(args, directory):
     relink()
     if update_email_domains(args, directory, config, state, interactive):
         config, state, release = load(directory)
+    if update_fleet(args, directory, config, state):
+        config, state, release = load(directory)
     section('Checking the Azure subscription')
     ensure_providers(config, interactive)
     checks = preflight(config)
@@ -2410,7 +2604,7 @@ def guided(args, directory):
                 print(f'Approving them for your organization usually takes an Entra {CONSENT_APPROVERS}, '
                       'and your account is none of these. If approval fails, setup prints a message to send to one '
                       'right after creating them; the install continues meanwhile.')
-        print('These resources incur Azure charges; this profile uses authenticated public endpoints.')
+        print('These resources incur Azure charges; Key Vault and report storage use authenticated public endpoints.')
         if not confirm('Create these resources now? This takes about 20 minutes.', True, interactive):
             if checks['resourceGroup'] == 'new':
                 # The group was created only for the preview and is still empty.
@@ -2439,6 +2633,11 @@ def guided(args, directory):
     handoffs = entra_handoffs(args, config, interactive)
     checkpoint(directory, state, state['phase'], handoffs=handoffs)
     result = {'status': state['phase']}
+    if state['phase'] == 'infrastructure_verified' and (getattr(args, 'mongo_url_stdin', False)
+                                                         or getattr(args, 'fleet_mongo_url_stdin', False)):
+        # A new connection string for a running deployment: Core and MFM read them from Key Vault, no rollout needed.
+        section('The database')
+        ensure_database(args, config)
     if state['phase'] != 'infrastructure_verified':
         section('Installing')
         dns_ready = False
@@ -2493,6 +2692,18 @@ def print_teams(teams):
           f'Switch to PowerShell: & {path}  (send them the file if they use their own Cloud Shell).')
 
 
+def miniapp_backend_environments(config, core=''):
+    """The environment each customer variant's backend needs: the same pair its bundle is stamped with, and the
+    Core it trusts tokens from (MENTRA_CORE_URL), without which Mentra's backends refuse to start."""
+    environments = {}
+    for source, variant in sorted((config.get('miniappVariants') or {}).items()):
+        name = (variant.get('packageName') or '').strip() or source
+        url = (variant.get('backendUrl') or '').strip().rstrip('/')
+        environments[name] = dict(PACKAGE_NAME=name, **({'PUBLIC_BASE_URL': url} if url else {}),
+                                  **({'MENTRA_CORE_URL': core} if core else {}))
+    return environments
+
+
 def finish(directory, result):
     state = read_json(directory / 'state.json')
     config = read_json(directory / 'deployment.config.json')
@@ -2512,6 +2723,10 @@ def finish(directory, result):
         expires = (state.get('adminPortal') or {}).get('secretExpires')
         if expires:
             print(f'Its client secret expires {expires[:10]}; rotate it before then (see operations.md).')
+        portal = state.get('outputs', {}).get('portalOrigin')
+        if portal and config.get('fleet'):
+            print(f'Mentra Portal: {portal}/ (workspaces and Fleet Management; Organization Admins also see the '
+                  'organization view)')
         print(f'Administrator key: {admin_key_command(config)}')
         if core:
             print(f'Feedback reports: curl -H "Authorization: Bearer $({admin_key_command(config)})" {core}/api/admin/reports')
@@ -2528,6 +2743,9 @@ def finish(directory, result):
             if (directory / 'teams-policy.ps1').exists() and state.get('teamsPolicyApplied') != config['teamsGraphClientId']:
                 print(f"Still to do - Teams policy: a Teams administrator runs {directory / 'teams-policy.ps1'} once "
                       '(Cloud Shell, Switch to PowerShell), or run configure-teams again as one.')
+    for name, environment in miniapp_backend_environments(config, state.get('outputs', {}).get('coreOrigin', '')).items():
+        settings = ' '.join(f'{key}={value}' for key, value in environment.items())
+        print(f'Backend of {name}: run Mentra\'s backend image for it with {settings}')
     for handoff in state.get('handoffs') or []:
         print(f"Still to do - {handoff['step']}: {handoff['action']}")
     if not config.get('verifiedEmailDomains'):
@@ -2565,6 +2783,12 @@ def main():
     parser.add_argument('--teams-user', help='Employee object ID or UPN for check-teams; no license assignment is performed')
     parser.add_argument('--teams-client-id', help='Existing Graph app for configure-teams (default: create one)')
     parser.add_argument('--teams-organizer', help='Licensed account (email or object ID) that hosts meetings for guests')
+    parser.add_argument('--mongo-url-stdin', action='store_true',
+                        help="Read Core's MongoDB connection string from standard input and store it in Key Vault")
+    parser.add_argument('--fleet', action='store_true',
+                        help='Install Fleet: Mentra Portal and MFM, with Fleet Management and the organization view')
+    parser.add_argument('--fleet-mongo-url-stdin', action='store_true',
+                        help="Read MFM's own MongoDB connection string from standard input and store it in Key Vault")
     parser.add_argument('--teams-secret-stdin', action='store_true', help='Read the Graph app client secret from standard input')
     parser.add_argument('--backup-confirmed', action='store_true', help='Confirm the database and report files are backed up before upgrade')
     parser.add_argument('--previous-package', help='Package the deployment currently runs (default: found automatically)')

@@ -11,10 +11,12 @@ import {ScreenshotFeedbackPrompt} from "@/effects/ScreenshotFeedbackPrompt"
 import NavigationHost from "@/effects/NavigationHost"
 import CapsuleMenu from "@/effects/CapsuleMenu"
 import Compositor from "@/effects/Compositor"
+import {MiniappOpenWait} from "@/effects/MiniappOpenWait"
+import {MiniappLinkOpen} from "@/effects/MiniappLinkOpen"
 import {QrScanOverlay} from "@/effects/QrScanOverlay"
 import {PhoneWifiOverlay} from "@/effects/PhoneWifiOverlay"
 import {FleetSheets} from "@/effects/FleetSheets"
-import {RunningUpdatePrompt} from "@/effects/RunningUpdatePrompt"
+import {RunningUpdateFailure} from "@/effects/RunningUpdateFailure"
 import {useDeployment} from "@/services/deployment"
 // import TranscriptionsListener from "@/effects/TranscriptionsListener"
 // import SherpaTest from "@/effects/SherpaTest"
@@ -42,10 +44,14 @@ export const AllEffects = () => {
           <ConsoleLogger />
           <ScreenshotFeedbackPrompt />
           <CapsuleMenu forceShow={false} />
+          {/* Below the Compositor: a miniapp that waited opens over its waiting splash. */}
+          <MiniappOpenWait />
           <Compositor />
+          {/* Above the Compositor: a miniapp opened from a link opens under its splash, which then closes. */}
+          <MiniappLinkOpen />
           <QrScanOverlay />
           <PhoneWifiOverlay />
-          <RunningUpdatePrompt />
+          <RunningUpdateFailure />
           <FleetSheets />
           <MemoryWarningMonitor />
         </>

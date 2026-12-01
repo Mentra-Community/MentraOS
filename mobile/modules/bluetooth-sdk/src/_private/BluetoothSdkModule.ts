@@ -37,7 +37,14 @@ import {
   ObservableStoreCategory,
   OtaQueryResult,
   OtaStartAckEvent,
-  PhotoRequestParams,
+  CapturePhotoParams,
+  PhotoCapture,
+  PhotoCaptureParams,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoTaken,
+  PhotoThumbnail,
+  PhotoUploadParams,
   PhotoSuccessResponseEvent,
   PublicBluetoothStatus,
   RgbLedAction,
@@ -61,8 +68,9 @@ import {
   WifiSearchResult,
   WifiStatusChangeEvent,
 } from "../BluetoothSdk.types"
+import {fetchGlassesFileOverWifi} from "../glasses-wifi/files"
 import {warmUpCameraParamsForNative} from "./cameraRequestPayload"
-import {photoRequestParamsForNative} from "./photoRequestPayload"
+import {photoCaptureParamsForNative, photoUploadParamsForNative} from "./photoRequestPayload"
 import {streamRequestParamsForNative} from "./streamRequestPayload"
 
 /**
@@ -190,7 +198,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   resetWearTuning(): Promise<void>
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
-   * `requestPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop).
+   * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop).
    */
   setPhotoCaptureDefaults(settings: PhotoCaptureDefaults): Promise<SettingsAckSuccessEvent>
   setVideoRecordingDefaults(width: number, height: number, fps: number): Promise<SettingsAckSuccessEvent>
@@ -210,7 +218,11 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
    */
   setCameraTuningConfig(anrOn: boolean, gainOn: boolean): Promise<SettingsAckSuccessEvent>
   queryGalleryStatus(): Promise<GalleryStatusEvent>
-  requestPhoto(params: PhotoRequestParams): Promise<PhotoSuccessResponseEvent>
+  uploadPhoto(params: PhotoUploadParams): Promise<PhotoSuccessResponseEvent>
+  capturePhoto(params: CapturePhotoParams & {preview: true}): PhotoCaptureWithPreview
+  capturePhoto(params: CapturePhotoParams): PhotoCapture
+  takePhoto(params: PhotoCaptureParams): Promise<PhotoTaken>
+  makePhotoThumbnail(fileUri: string): Promise<PhotoThumbnail | null>
   warmUpCamera(params: WarmUpCameraParams): Promise<CameraStatusEvent>
   stopCameraWarmUp(requestId: string): Promise<void>
 
@@ -515,6 +527,7 @@ function adaptGlassesUpdateToNative(values: Partial<GlassesStatus>): Record<stri
       hotspotSsid: hotspot.ssid,
       hotspotPassword: hotspot.password,
       hotspotGatewayIp: hotspot.localIp,
+      hotspotFrequency: hotspot.frequency ?? 0,
     }
   } else if (hotspot?.state === "disabled") {
     update = {
@@ -523,6 +536,7 @@ function adaptGlassesUpdateToNative(values: Partial<GlassesStatus>): Record<stri
       hotspotSsid: "",
       hotspotPassword: "",
       hotspotGatewayIp: "",
+      hotspotFrequency: 0,
     }
   }
   return update
@@ -756,10 +770,134 @@ NativeBluetoothSdkModule.scan = async function (modelOrOptions: DeviceModel | Sc
   }
 }
 
-const nativeRequestPhoto = NativeBluetoothSdkModule.requestPhoto.bind(NativeBluetoothSdkModule)
-NativeBluetoothSdkModule.requestPhoto = function (params: PhotoRequestParams) {
-  return nativeRequestPhoto(photoRequestParamsForNative(params) as unknown as PhotoRequestParams)
+const nativeRequestPhoto = NativeBluetoothSdkModule.uploadPhoto.bind(NativeBluetoothSdkModule)
+NativeBluetoothSdkModule.uploadPhoto = function (params: PhotoUploadParams) {
+  return nativeRequestPhoto(photoUploadParamsForNative(params) as unknown as PhotoUploadParams)
 }
+
+const nativeModule = NativeBluetoothSdkModule as unknown as Record<string, unknown>
+const nativeCapturePhoto = bindNativeMethod<(params: Record<string, unknown>) => Promise<string>>(nativeModule, "capturePhoto")
+const nativePhotoCaptureStage = bindNativeMethod<(requestId: string, stage: string) => Promise<unknown>>(
+  nativeModule,
+  "photoCaptureStage",
+)
+const nativeReleasePhotoCapture = bindNativeMethod<(requestId: string) => Promise<void>>(nativeModule, "releasePhotoCapture")
+const nativeMakePhotoThumbnail = bindNativeMethod<(fileUri: string) => Promise<Record<string, unknown> | null>>(
+  nativeModule,
+  "makePhotoThumbnail",
+)
+
+/** A thumbnail as the native SDKs give it, or undefined when there is none. */
+export function photoThumbnailOf(value: unknown): PhotoThumbnail | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const t = value as Record<string, unknown>
+  if (typeof t.fileUri !== "string" || !t.fileUri || typeof t.width !== "number" || typeof t.height !== "number") {
+    return undefined
+  }
+  return {
+    fileUri: t.fileUri,
+    width: t.width,
+    height: t.height,
+    mimeType: typeof t.mimeType === "string" ? t.mimeType : "image/jpeg",
+    size: typeof t.size === "number" ? t.size : -1,
+  }
+}
+
+NativeBluetoothSdkModule.makePhotoThumbnail = async function (fileUri: string): Promise<PhotoThumbnail | null> {
+  return photoThumbnailOf(await nativeMakePhotoThumbnail(fileUri)) ?? null
+}
+
+/** A photo's thumbnail; a photo still counts without one. */
+async function thumbnailFor(fileUri: string): Promise<PhotoThumbnail | undefined> {
+  try {
+    return (await NativeBluetoothSdkModule.makePhotoThumbnail(fileUri)) ?? undefined
+  } catch (err) {
+    console.warn(`[BluetoothSdk] No thumbnail for ${fileUri}:`, err)
+    return undefined
+  }
+}
+
+/** Each stage is a promise the caller may never await: none of them is an unhandled rejection. */
+function quiet<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => undefined)
+  return promise
+}
+
+NativeBluetoothSdkModule.takePhoto = async function (params: PhotoCaptureParams): Promise<PhotoTaken> {
+  const capture = NativeBluetoothSdkModule.capturePhoto({...params, preview: false})
+  try {
+    return await capture.photo()
+  } finally {
+    void capture.release().catch(() => undefined)
+  }
+}
+
+/** Glasses from this `deferredPhotosVersion` on keep the full photo; the native SDKs decide the same way. */
+const DEFERRED_PHOTOS_VERSION = 2
+
+NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): PhotoCapture {
+  const requestId =
+    params.requestId?.trim() || `photo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const started = quiet(
+    nativeCapturePhoto({
+      ...photoCaptureParamsForNative(params),
+      requestId,
+      ...(params.preview ? {preview: true} : {}),
+      ...(params.queue ? {queue: true} : {}),
+    }),
+  )
+  const stage = (name: "captured" | "preview" | "photo") =>
+    quiet(started.then(() => nativePhotoCaptureStage(requestId, name)))
+  const overBluetooth = () =>
+    stage("photo").then((value): PhotoTaken => {
+      const response = value as PhotoSuccessResponseEvent & {thumbnail?: unknown}
+      // The native capture makes the thumbnail when the photo arrives.
+      const thumbnail = photoThumbnailOf(response.thumbnail)
+      return {
+        requestId,
+        fileUri: response.photoUrl ?? "",
+        mimeType: response.contentType || "image/jpeg",
+        size: response.fileSizeBytes ?? -1,
+        ...(thumbnail ? {thumbnail} : {}),
+      }
+    })
+  // Glasses that keep the full photo serve it by ID, over the glasses Wi-Fi link when it is up.
+  const fetchPhoto = async (): Promise<PhotoTaken> => {
+    // The native capture has the glasses' version once it has started: read it after, not before.
+    await started
+    const status = await NativeBluetoothSdkModule.getGlassesStatus().catch(() => null)
+    if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return overBluetooth()
+    await stage("captured")
+    const overWifi = await fetchGlassesFileOverWifi(requestId)
+    if (!overWifi) return overBluetooth()
+    const thumbnail = await thumbnailFor(overWifi.uri)
+    return {
+      requestId,
+      fileUri: overWifi.uri,
+      mimeType: "image/jpeg",
+      size: overWifi.bytes,
+      ...(thumbnail ? {thumbnail} : {}),
+    }
+  }
+  // Each stage is asked for when first awaited, once.
+  let captured: Promise<void> | undefined
+  let preview: Promise<PhotoPreview> | undefined
+  let photo: Promise<PhotoTaken> | undefined
+  const capture: PhotoCapture = {
+    requestId,
+    get captured() {
+      return (captured ??= quiet(stage("captured").then(() => undefined)))
+    },
+    photo: () => (photo ??= fetchPhoto()),
+    release: () => started.then(() => nativeReleasePhotoCapture(requestId)),
+  }
+  // Without `preview: true` the glasses send none, and the capture has no preview.
+  if (!params.preview) return capture
+  return Object.defineProperty(capture, "preview", {
+    enumerable: true,
+    get: () => (preview ??= stage("preview") as Promise<PhotoPreview>),
+  }) as PhotoCaptureWithPreview
+} as BluetoothSdkInternalModule["capturePhoto"]
 
 const nativeWarmUpCamera = NativeBluetoothSdkModule.warmUpCamera.bind(NativeBluetoothSdkModule)
 NativeBluetoothSdkModule.warmUpCamera = function (params: WarmUpCameraParams) {

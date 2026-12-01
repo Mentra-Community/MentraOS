@@ -1,9 +1,9 @@
 import * as Linking from "expo-linking"
 import * as WebBrowser from "expo-web-browser"
-import Toast from "react-native-toast-message"
 import {FC, ReactNode, createContext, useContext, useEffect, useRef, useState} from "react"
 import {AppState, Platform} from "react-native"
 
+import {APP_SCHEME} from "@/constants/appConfig"
 import {cameraPackageName, settingsPackageName} from "@/constants/miniapps"
 import {useSplashLoader} from "@/contexts/SplashLoaderProvider"
 import mentraAuth from "@/utils/auth/authClient"
@@ -15,7 +15,6 @@ import {loadAuthoringMiniapp} from "@/services/miniapps/loadAuthoringMiniapp"
 import {startMiniappInstallFromLink} from "@/services/miniapps/miniappInstallFlow"
 import {publishPermissionStatusRequest} from "@/services/permissionStatusRequest"
 import {requestAttendedPermissions} from "@/services/attendedPermissionRequest"
-import {translate} from "@/i18n"
 
 /**
  * adb / zsh often backslash-escapes `&` in a custom-scheme URL. That turns
@@ -58,16 +57,16 @@ export interface DeepLinkRoute {
   requiresAuth?: boolean
   /**
    * No splash covers the current screen while the handler runs: diagnostic observations, and handlers that present
-   * their own sheet (which the splash would hide).
+   * their own sheet or splash (which the splash would hide).
    */
   presentation?: "passive"
 }
 
 /**
  * The open link (`/open?url=<miniapp URL>`) and the package link (`/package/<packageName>`, and the directory's older
- * `/app/<packageName>`) install a miniapp through the install sheet (distribution spec, "Installing"), as Universal
- * Links and App Links on apps.mentraglass.com and apps.mentra.glass, and on the app's own scheme. The flow reads the
- * whole link, and says so when it names no miniapp.
+ * `/app/<packageName>`) open a miniapp, installing it first (distribution spec, "Installing"), as Universal Links
+ * and App Links on apps.mentraglass.com and apps.mentra.glass, and on the app's own scheme. The flow shows the
+ * miniapp's splash while it reads the whole link, and says so when it names no miniapp.
  */
 const miniappInstallRoutes: DeepLinkRoute[] = [
   "/open",
@@ -81,9 +80,7 @@ const miniappInstallRoutes: DeepLinkRoute[] = [
   requiresAuth: true,
   presentation: "passive",
   handler: async (url: string) => {
-    // The miniapp's URL is fetched before its sheet shows.
-    Toast.show({type: "info", text1: translate("miniappInstall:opening")})
-    await startMiniappInstallFromLink(url, "link", {onPresent: () => Toast.hide()})
+    await startMiniappInstallFromLink(url, "link")
   },
 }))
 
@@ -116,7 +113,7 @@ const deepLinkRoutes: DeepLinkRoute[] = [
     pattern: "/settings",
     handler: async () => {
       const settings = engine.miniapps.list().find((app) => app.packageName === settingsPackageName)
-      if (settings && await engine.miniapps.start(settings, {trigger: "user", skipNavigation: true})) {
+      if (settings && (await engine.miniapps.start(settings, {trigger: "user", skipNavigation: true}))) {
         await engine.miniapps.setForeground(settingsPackageName)
       }
     },
@@ -125,7 +122,9 @@ const deepLinkRoutes: DeepLinkRoute[] = [
   {
     // Open the existing controls without enabling Super Mode or changing settings.
     pattern: "/miniapps/settings/super",
-    handler: () => {useNavigationStore.getState().push("/miniapps/settings/super")},
+    handler: () => {
+      useNavigationStore.getState().push("/miniapps/settings/super")
+    },
     requiresAuth: true,
   },
   {
@@ -219,22 +218,6 @@ const deepLinkRoutes: DeepLinkRoute[] = [
       } else {
         nav.push("/pairing/guide")
       }
-    },
-    requiresAuth: true,
-  },
-
-  {
-    pattern: "/applet/local",
-    handler: async (url: string, params: Record<string, string>) => {
-      const nav = useNavigationStore.getState()
-      const routeParams = new URLSearchParams()
-      for (const key of ["packageName", "appName", "version", "devUrl", "iconUrl", "devPort"]) {
-        const value = params[key]
-        if (value) routeParams.set(key, value)
-      }
-
-      await waitForActive()
-      nav.push(`/applet/local?${routeParams.toString()}` as any)
     },
     requiresAuth: true,
   },
@@ -494,7 +477,7 @@ export const DeeplinkProvider: FC<{children: ReactNode}> = ({children}) => {
   const lastProcessed = useRef({url: null as string | null, time: 0})
   const nav = useNavigationStore.getState()
   const config = {
-    scheme: "com.mentra",
+    scheme: APP_SCHEME,
     host: "apps.mentra.glass",
     routes: [
       {
@@ -506,7 +489,10 @@ export const DeeplinkProvider: FC<{children: ReactNode}> = ({children}) => {
             const result = await requestAttendedPermissions(url)
             console.info("ATTENDED_PERMISSION_REQUEST", JSON.stringify(result))
           } catch (error) {
-            console.error("ATTENDED_PERMISSION_REQUEST_INCOMPLETE", error instanceof Error ? error.message : "request failed")
+            console.error(
+              "ATTENDED_PERMISSION_REQUEST_INCOMPLETE",
+              error instanceof Error ? error.message : "request failed",
+            )
           }
         },
       },

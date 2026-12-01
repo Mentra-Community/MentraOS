@@ -134,6 +134,9 @@ const en = {
     connectionErrorDescription: "Could not connect to the server. Please check your connection and try again.",
     connectionErrorCustomUrl:
       "Could not connect to the custom server. Please try using the default server or check your connection.",
+    missingVersionTitle: "App Version Missing",
+    missingVersionDescription:
+      "This build of the Mentra App has no version number, so it cannot check for updates. Rebuild it with its version set.",
     upToDateTitle: "Up to Date",
     upToDateDescription: "The Mentra App is up to date. Returning to the home screen…",
     managedUpdateDescription:
@@ -495,7 +498,6 @@ const en = {
     componentBes: "Bluetooth firmware",
     updateFile: "File {{current}} of {{total}} · {{component}}",
     updatePart: "Update {{current}} of {{total}} · {{component}}",
-    phoneFileProgress: "Each file downloads separately. Progress is for the current file.",
     checkingForUpdates: "Checking for updates",
     checkingForUpdatesMessage:
       "Connected devices will perform automatic updates. Automatic updates can be disabled in Device Settings.",
@@ -504,7 +506,7 @@ const en = {
     updateAvailable: "{{deviceName}} Update Available",
     batteryRequiredTitle: "Charge {{deviceName}} to Update",
     batteryRequiredMessage:
-      "{{deviceName}} is currently at {{batteryLevel}}%. Charge it to at least {{minimumBatteryLevel}}% before updating.",
+      "{{deviceName}} is currently at {{batteryLevel}}% battery. Charge it to at least {{minimumBatteryLevel}}% before updating.",
     batteryRequiredLiveUpdate: "This screen will update automatically as the battery charges.",
     updateReadyToInstall: "Version {{version}} for {{deviceName}} is ready to install.",
     updateConnectWifi: "Connect your {{deviceName}} to Wi-Fi to install the update.",
@@ -617,7 +619,11 @@ const en = {
     errorPhoneVerify: "The update file could not be verified. Please try again later.",
     errorPhoneNearbyPermission: "Allow nearby devices access so your phone can connect to your glasses.",
     errorPhoneWifiOff: "Turn on your phone’s Wi-Fi so it can connect to your glasses, then try again.",
+    errorMacLocation:
+      "This Mac needs Location access to find your glasses’ Wi-Fi. In System Settings, open Privacy & Security, turn on Location Services and allow Mentra, then try again.",
     errorGlassesHotspotStart: "Your glasses could not start the connection needed for the update. Please try again.",
+    errorGlassesRestartRequired:
+      "Your glasses need to restart before they can update. Restart your glasses, then try again.",
     errorPhoneHotspotJoin: "Your phone could not connect to your glasses for the update. Please try again.",
     errorPhoneOtherGlasses:
       "Your phone reached another pair of glasses instead of yours. Move away from other glasses or turn them off, then try again.",
@@ -632,20 +638,21 @@ const en = {
     title: "MentraOS",
     developmentBuild: "Development build",
     miniappUpdating: "Updating…",
+    miniappInstalling: "Installing…",
+    miniappInstallingLabel: "{{app}}, installing",
+    miniappWaitingForConnection: "Waiting for a connection…",
+    miniappInstallFailed: "{{app}} couldn't be installed.",
+    miniappsWaitingForConnection: "Your miniapps will install when you're back online.",
     miniappUpdatingLabel: "{{app}} is updating",
     miniappUpdatingTitle: "Miniapp updating",
     miniappUpdatingMessage: "This miniapp is updating. Please try again shortly.",
-    miniappUpdatePromptTitle: "Update {{name}}?",
-    miniappUpdatePromptMessage: "Version {{version}} is ready. {{name}} will close and reopen to update.",
-    miniappUpdatePromptUpdate: "Update",
-    miniappUpdatePromptNotNow: "Not now",
-    miniappUpdateFailedTitle: "Couldn't update {{name}}",
-    miniappUpdateFailedMessage: "You're still on version {{version}}.",
     pairGlasses: "Pair glasses",
     pairController: "Pair ring",
     setupWithoutGlasses: "Set up without glasses",
     connectGlasses: "Connect glasses",
     pairAgain: "Pair Again",
+    connectedToAnotherPhone: "Connected to another phone",
+    takeBackHint: "Press the power button 3 times to use them here.",
     connectRing: "Connect ring",
     connectController: "Connect ring",
     start: "Start",
@@ -965,30 +972,12 @@ const en = {
     miniappScanPermissionDeniedTitle: "Permission Denied",
     miniappScanPermissionDeniedBody: "Please enable camera access in Settings to scan QR codes.",
     miniappScanCheckingPermission: "Checking camera permission\u2026",
-    miniappScanInvalidQrTitle: "Invalid QR",
-    miniappScanInvalidQrBody: "Expected a miniapp:// or http:// URL",
-    miniappScanInvalidQrNoUrl: "No URL found in QR code",
     miniappScanLoading: "Loading miniapp…",
     miniappScanInstalledTitle: "Installed",
     miniappScanInstalledBody: "{{name}} v{{version}} is on your home screen.",
     miniappScanPermissionsRequiredTitle: "Required permissions denied",
     miniappScanPermissionsRequiredBody:
       "{{name}} can't run without these permissions: {{permissions}}. Open Settings to enable them, then try again.",
-    miniappDevSignedInstallTitle: "Uninstall required",
-    miniappDevSignedInstallBody:
-      "{{packageName}} is installed with a publisher signature. Uninstall it before running a development build.",
-    miniappDevLoadErrorTitle: "Could not load dev miniapp",
-    miniappLocalInstallFailedTitle: "Couldn't install this miniapp",
-    miniappLocalInstallNotAMiniapp:
-      "{{address}} didn't serve a miniapp the Mentra App can install. Serve it with the latest `mentra dev`, then scan its QR code again.",
-    miniappLocalInstallNetwork:
-      "Couldn't reach {{address}}. Check that your phone is on the same network as the computer serving it.",
-    miniappLocalInstallAccessDenied:
-      "This Mentra App doesn't allow development builds, or the server refused the install.",
-    miniappLocalInstallNeedsNewerApp: "This miniapp needs a newer version of the Mentra App.",
-    miniappLocalInstallIntegrity: "The miniapp's files didn't match what its server described. Try again.",
-    miniappLocalInstallSignature:
-      "This miniapp is installed with a publisher signature. Uninstall it before installing a development build of it.",
     miniappUrlTitle: "Load Miniapp from URL",
     miniappUrlGroupTitle: "Dev Server URL",
     miniappUrlLabel: "URL",
@@ -998,11 +987,6 @@ const en = {
     miniappUrlLoadingButton: "Loading\u2026",
     miniappUrlEmptyTitle: "Empty URL",
     miniappUrlEmptyBody: "Please enter a dev server URL.",
-    miniappUrlInvalidTitle: "Invalid URL",
-    miniappUrlInvalidBody: "URL must start with http:// or https://",
-    miniappUrlFetchErrorTitle: "Error",
-    miniappUrlFetchErrorBody: "Could not fetch miniapp.json from {{url}}",
-    miniappUrlRecentTitle: "Recent",
   },
   qrScan: {
     defaultTitle: "Scan QR code",
@@ -1507,11 +1491,9 @@ const en = {
     lastOwner:
       "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
     somethingWentWrong: "Something went wrong. Try again.",
-    // The update prompt for a running miniapp (UPDATE-2026-10-20.md); the Fleet Phase 11 plan fixes the wording.
-    updatePromptTitle: "Update {{name}}?",
-    updatePromptMessage: "{{name}} will restart.",
-    updatePromptNotNow: "Not now",
-    updatePromptUpdate: "Update",
+    // The update offered to a running miniapp, beside its close button: tapping it restarts the miniapp on the update.
+    updateOffer: "Update",
+    updateOfferLabel: "Update {{name}}. It will restart.",
     // The toast after an accepted update fails (provisioning spec, "Running miniapps and update UI").
     updateFailed: "Couldn't update {{name}}. You're still on version {{version}}.",
     // Not worded by the spec or the board. The phone shows the roles with the words of Mentra Portal
@@ -1654,6 +1636,9 @@ const en = {
     superMode: "Super mode",
     superModeActivated: "Super mode activated! 🚀",
     resetOtaManifestUrl: "Reset OTA manifest URL",
+    otaFactorySets: "Mentra Live factory sets",
+    otaPresetBatch3April: "Batch 3 factory set (April 2026)",
+    otaPresetDay1January: "Day 1 factory set (January 2026)",
     superModeDeactivated: "Super mode deactivated",
     versionInfo: "Version info",
     versionInfoCopied: "Version info copied to clipboard",

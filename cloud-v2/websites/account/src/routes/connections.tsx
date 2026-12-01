@@ -86,7 +86,7 @@ export function ConnectionsView({
 }) {
   return (
     <Page title="Connected apps">
-      <p className="muted">Sites you have allowed to sign you in with your Mentra account.</p>
+      <p className="muted">Sites you have allowed to sign you in with your Mentra account, and AI clients you have allowed to read your miniapps.</p>
       {notice === "revoke-failed" ? <Notice tone="error">{MESSAGES.revokeFailed}</Notice> : null}
       {notice === "rate-limited" ? <Notice tone="error">{MESSAGES.rateLimited}</Notice> : null}
       {connections.length === 0 ? (
@@ -97,7 +97,11 @@ export function ConnectionsView({
             <li key={connection.clientId}>
               <div>
                 <strong>{connection.name}</strong>
-                <span className="muted">{describeScopes(connection.scopes).join(" · ")}</span>
+                <span className="muted">
+                  {connection.kind === "mcp"
+                    ? `AI client · Reads ${connection.miniapps.join(", ") || "no miniapps"}`
+                    : describeScopes(connection.scopes).join(" · ")}
+                </span>
                 <span className="muted">{grantedText(connection.grantedAt)}</span>
               </div>
               <button
@@ -114,7 +118,7 @@ export function ConnectionsView({
         </ul>
       )}
       <p className="muted">
-        Revoking signs the site out of your account within five minutes. It will ask again the next time you sign in there.
+        Revoking signs a site out of your account within five minutes, and stops an AI client at once. Each will ask again the next time you connect it.
       </p>
       <nav className="links" aria-label="Account">
         <a href="/">Mentra account</a>

@@ -5,9 +5,9 @@
     "": {},
     "../cloud-v2/packages/cloud-client": {
       "name": "@mentra/cloud-client",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.4.0",
+        "@mentra/cloud-protocol": "3.5.0",
         "tweetnacl": "^1.0.3",
       },
       "devDependencies": {
@@ -24,7 +24,7 @@
     },
     "../cloud-v2/packages/protocol": {
       "name": "@mentra/cloud-protocol",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
         "tldts": "7.4.19",
         "zod": "^3.24.1",
@@ -39,11 +39,11 @@
     },
     "../mobile/modules/acs-meeting": {
       "name": "@mentra/acs-meeting",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
         "@expo/config-plugins": "~55.0.10",
-        "@mentra/bluetooth-sdk": "3.4.1",
-        "@mentra/glasses-media": "3.4.1",
+        "@mentra/bluetooth-sdk": "3.5.0",
+        "@mentra/glasses-media": "3.5.0",
       },
       "devDependencies": {
         "expo-module-scripts": "^55.0.2",
@@ -57,9 +57,9 @@
     },
     "../mobile/modules/bluetooth-sdk": {
       "name": "@mentra/bluetooth-sdk",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.4.1",
+        "@mentra/cloud-protocol": "3.5.0",
       },
       "devDependencies": {
         "@types/node": "^25.9.3",
@@ -76,9 +76,9 @@
     },
     "../mobile/modules/crust": {
       "name": "@mentra/crust",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/jspolyfill": "3.4.1",
+        "@mentra/jspolyfill": "3.5.0",
       },
       "devDependencies": {
         "@expo/config-plugins": ">=8.0.0",
@@ -95,15 +95,15 @@
     },
     "../mobile/modules/engine": {
       "name": "@mentra/engine",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/acs-meeting": "3.4.0",
-        "@mentra/bluetooth-sdk": "3.4.0",
-        "@mentra/cloud-client": "3.4.0",
-        "@mentra/cloud-protocol": "3.4.0",
-        "@mentra/crust": "3.4.0",
-        "@mentra/glasses-media": "3.4.0",
-        "@mentra/miniapp": "3.4.0",
+        "@mentra/acs-meeting": "3.5.0",
+        "@mentra/bluetooth-sdk": "3.5.0",
+        "@mentra/cloud-client": "3.5.0",
+        "@mentra/cloud-protocol": "3.5.0",
+        "@mentra/crust": "3.5.0",
+        "@mentra/glasses-media": "3.5.0",
+        "@mentra/miniapp": "3.5.0",
         "buffer": "^6.0.3",
         "events": "^3.3.0",
         "jszip": "^3.10.1",
@@ -134,6 +134,7 @@
         "expo-clipboard": "~55.0.13",
         "expo-constants": "~55.0.16",
         "expo-device": "~55.0.17",
+        "expo-document-picker": "~55.0.17",
         "expo-file-system": "~55.0.20",
         "expo-location": "~55.1.10",
         "expo-modules-core": "~55.0.25",
@@ -153,6 +154,7 @@
         "react-native-share": "*",
         "react-native-svg": "*",
         "react-native-udp": "*",
+        "react-native-webview": "13.16.0",
         "react-native-wifi-reborn": "*",
         "react-native-worklets": "0.7.4",
         "react-native-zip-archive": "7.1.1",
@@ -161,9 +163,9 @@
     },
     "../mobile/modules/glasses-media": {
       "name": "@mentra/glasses-media",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/bluetooth-sdk": "3.4.1",
+        "@mentra/bluetooth-sdk": "3.5.0",
       },
       "peerDependencies": {
         "expo-modules-core": "~55.0.25",
@@ -171,16 +173,16 @@
     },
     "../mobile/modules/jspolyfill": {
       "name": "@mentra/jspolyfill",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "devDependencies": {
         "esbuild": "^0.23.0",
       },
     },
     "../mobile/modules/miniapp": {
       "name": "@mentra/miniapp",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.4.1",
+        "@mentra/cloud-protocol": "3.5.0",
         "eventemitter3": "^5.0.1",
       },
       "devDependencies": {
@@ -222,6 +224,7 @@
         "expo-constants": "~55.0.16",
         "expo-dev-client": "~55.0.34",
         "expo-device": "~55.0.17",
+        "expo-document-picker": "~55.0.17",
         "expo-file-system": "~55.0.20",
         "expo-linear-gradient": "~55.0.14",
         "expo-location": "~55.1.10",
@@ -321,6 +324,7 @@
         "expo-clipboard": "~55.0.13",
         "expo-constants": "~55.0.16",
         "expo-device": "~55.0.17",
+        "expo-document-picker": "~55.0.17",
         "expo-file-system": "~55.0.20",
         "expo-location": "~55.1.10",
         "expo-notifications": "~55.0.23",
@@ -354,6 +358,7 @@
     },
   },
   "patchedDependencies": {
+    "react-native-webview@13.16.0": "patches/react-native-webview@13.16.0.patch",
     "expo-modules-core@55.0.25": "patches/expo-modules-core@55.0.25.patch",
   },
   "packages": {
@@ -1412,6 +1417,8 @@
     "expo-dev-menu-interface": ["expo-dev-menu-interface@55.0.2", "", { "peerDependencies": { "expo": "*" } }, "sha512-DomUNvGzY/xliwnMdbAYY780sCv19N7zIbifc0ClcoCzJZpNSCkvJ2qGIFRPyM/7DmqmlHGCKi8di7kYYLKNEg=="],
 
     "expo-device": ["expo-device@55.0.20", "", { "dependencies": { "ua-parser-js": "^0.7.33" }, "peerDependencies": { "expo": "*" } }, "sha512-DBuT3+LExq6OTC7Grnq4S/vtqLQXSA5leW92hVIw/k33qG6Ot0Ehf9iACtV/26hyPSZu/zoPN6WX7rKppaPkwg=="],
+
+    "expo-document-picker": ["expo-document-picker@55.0.17", "", { "peerDependencies": { "expo": "*" } }, "sha512-tyrPB+k3lTI03umNP8cc912yZF7tgyo9v/+rEeW9h/u0fmMJAvegyaQl/YNW2MeKpjYa4+WwiLBGXVj54XHDog=="],
 
     "expo-file-system": ["expo-file-system@55.0.23", "", { "peerDependencies": { "expo": "*", "react-native": "*" } }, "sha512-XNV/NaPc7Tvd2JIsWkPW8s2vfJUI/Oe4UMX9TmOGpc6cn5BckDw/nn2Qre9lq4btT4FWHJw4SAOHmATShLC0og=="],
 

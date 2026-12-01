@@ -37,16 +37,22 @@ jest.mock("@mentra/bluetooth-sdk-internal", () => {
 })
 
 jest.mock("@mentra/bluetooth-sdk/internal", () => {
-  const {bluetoothSdkMock, mentraLocalNetworkMock} = require("./src/test-utils/mockBluetoothSdk")
+  const {bluetoothSdkMock, glassesWifiMock, mentraLocalNetworkMock} = require("./src/test-utils/mockBluetoothSdk")
   return {
     __esModule: true,
     default: bluetoothSdkMock,
     ...bluetoothSdkMock,
+    ...glassesWifiMock,
     MentraLocalNetwork: mentraLocalNetworkMock,
     BLUETOOTH_SDK_VERSION: "0.0.0-test",
     sdkPinnedOtaManifestUrl: () =>
       "https://github.com/Mentra-Community/MentraOS/releases/download/bluetooth-sdk-ota/bluetooth-sdk-0.0.0-test-version.json",
   }
+})
+
+jest.mock("@mentra/bluetooth-sdk/glasses-wifi", () => {
+  const {glassesWifiMock} = require("./src/test-utils/mockBluetoothSdk")
+  return {__esModule: true, ...glassesWifiMock}
 })
 
 jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
@@ -55,13 +61,6 @@ jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
     otaLocalNetwork: {
       isAvailable: () => true,
       getNetworkDiagnostics: mentraLocalNetworkMock.getNetworkDiagnostics,
-      connect: mentraLocalNetworkMock.connect,
-      request: mentraLocalNetworkMock.request,
-      download: mentraLocalNetworkMock.download,
-      cancel: mentraLocalNetworkMock.cancel,
-      disconnect: mentraLocalNetworkMock.disconnect,
-      onDownloadProgress: (listener) => mentraLocalNetworkMock.addListener("downloadProgress", listener),
-      onNetworkLost: (listener) => mentraLocalNetworkMock.addListener("networkLost", listener),
     },
     otaServer: {
       start: jest.fn(() =>
@@ -436,6 +435,8 @@ const mockIslandEntries = () => {
     PHONE_WIDE_SETTING_KEYS: realSettings.PHONE_WIDE_SETTING_KEYS,
     SIGN_OUT_ERASED_SETTING_KEYS: realSettings.SIGN_OUT_ERASED_SETTING_KEYS,
     useSetting: realSettings.useSetting,
+    // Which miniapp keys signing out keeps, and the deletion of an account's miniapp data: real.
+    ...jest.requireActual("./modules/engine/src/services/miniappAccountData"),
     MENTRA_LIVE_SETTING_KEYS: realBtSettingKeys.MENTRA_LIVE_SETTING_KEYS,
     getBluetoothSettingKeysForDevice: realBtSettingKeys.getBluetoothSettingKeysForDevice,
     // The namespaced (A) host API. Mirrors the real `engine` object; members are
@@ -668,7 +669,9 @@ const mockIslandEntries = () => {
         saveScreenshot: jest.fn((...a) => appStatusState.saveScreenshot(...a) ?? Promise.resolve()),
         setHiddenStatus: jest.fn((...a) => appStatusState.setHiddenStatus(...a)),
         invokeAction: jest.fn(() => Promise.resolve(null)),
-        onUpdatePrompt: jest.fn(() => () => {}),
+        updateOffer: jest.fn(() => null),
+        onUpdateOffersChanged: jest.fn(() => () => {}),
+        acceptUpdate: jest.fn(),
         onUpdateFailed: jest.fn(() => () => {}),
         onDeferredUpdateReady: jest.fn(() => () => {}),
         checkForUpdates: jest.fn(() => Promise.resolve()),
@@ -826,8 +829,6 @@ const mockIslandEntries = () => {
     useStart: jest.fn(() => appStatusState.start),
     useStop: jest.fn(() => appStatusState.stop),
     sortAppsByLastOpenTime: jest.fn((apps) => apps),
-    decideDevLaunchRoute: jest.fn(),
-    decideDevOpenRoute: jest.fn(),
     HardwareCompatibility: {
       checkCompatibility: jest.fn(() => ({
         isCompatible: true,
@@ -857,10 +858,6 @@ const mockIslandEntries = () => {
 
   // --- "@mentra/engine-host-internal": raw stores + service singletons ---
   const internal = {
-    // The phone's dev-build signer gate; tests that exercise it use the real AppRegistry.
-    assertDevBuildAllowed: jest.fn(),
-    SignedMiniappDevBuildError: jest.requireActual("./modules/engine/src/services/publisherIdentityPolicy")
-      .SignedMiniappDevBuildError,
     installMiniappFromJsonUrl: jest.fn(() => Promise.resolve({is_ok: () => true, is_error: () => false})),
     // Fleet's managed/unmanaged answer: a pure module, so tests drive the real one (`setFleetManagementState`).
     ...jest.requireActual("./modules/engine/src/services/fleet/fleetManagementState"),
@@ -1004,7 +1001,6 @@ const mockIslandEntries = () => {
     phoneStreamCoordinator: {
       owns: jest.fn(() => false),
       handleGlassesStatus: jest.fn(),
-      handleKeepAliveAck: jest.fn(),
       startUnmanaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       startManaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       stop: jest.fn(() => Promise.resolve()),
@@ -1032,7 +1028,6 @@ const mockIslandEntries = () => {
     },
     configureRuntime: jest.fn(),
     configureLauncher: jest.fn(),
-    getDevAppRecords: jest.fn(() => []),
     sha256Hex: jest.fn(() => Promise.resolve("0".repeat(64))),
     miniappLauncher: {
       isRunning: jest.fn(() => false),
@@ -1064,7 +1059,6 @@ const mockIslandEntries = () => {
     miniappRunningRegistry: {
       isRunning: jest.fn(() => false),
     },
-    devServerBridge: {},
   }
 
   mockIslandEntriesCache = {main, internal, devtools}

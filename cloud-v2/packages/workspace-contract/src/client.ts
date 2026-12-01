@@ -14,6 +14,9 @@ import {
   INVALID_TOKEN_ERROR,
   REGISTRY_CHECK_STATUSES,
   REGISTRY_ENTRY_NOT_FOUND_ERROR,
+  REGISTRY_RATE_LIMITED_ERROR,
+  REGISTRY_REGISTER_OUTCOMES,
+  REGISTRY_VERSIONS_UNREADABLE_REASONS,
   SERVICE_UNAUTHORIZED_ERROR,
   USER_NOT_FOUND_ERROR,
   WORKSPACE_NOT_FOUND_ERROR,
@@ -36,6 +39,11 @@ import type {
   RegistryEntryDetail,
   RegistryLookupEntry,
   RegistryLookupRequest,
+  RegistryMiniappBuild,
+  RegistryRegisterAnswer,
+  RegistryRegisterOutcome,
+  RegistryVersionsRequest,
+  RegistryVersionsResponse,
   WorkspaceChangeEvent,
   WorkspaceChangesResponse,
   WorkspaceMembersResponse,
@@ -173,6 +181,14 @@ export interface CoreWorkspaceClient {
    */
   lookupRegistry(input: RegistryLookupRequest): Promise<Record<string, RegistryLookupEntry | null>>
   /**
+   * What a miniapp URL serves now (Fleet only): Core reads its `miniapp.json` for this call, as `checkRegistry` reads
+   * an unknown URL (the same token rule, counted against the admin's hourly reads), and answers its latest build and
+   * the versions it lists, or why it has none to list. Null when this Core doesn't serve the route (an older Core:
+   * `404`). Like a check it waits at least `REGISTRY_CHECK_TIMEOUT_MS`. A workspace that isn't active, or a person
+   * who isn't a live account, is `forbidden`; an admin over the hourly reads is `bad_request` with `status` 429.
+   */
+  readRegistryVersions(input: RegistryVersionsRequest): Promise<RegistryVersionsResponse | null>
+  /**
    * The registry's entry for a miniapp URL and Core's verified `miniapp.json` (the Store only), or null when the
    * registry has none (`404 not_found`). Core shows a private or phone-reported entry's URL and package only.
    */
@@ -183,6 +199,14 @@ export interface CoreWorkspaceClient {
    * entry is `bad_request`.
    */
   archiveRegistry(input: RegistryArchiveRequest): Promise<RegistryArchiveResponse>
+  /**
+   * Register a miniapp URL for the person whose Core access token is `token` (the Store only), as their own install
+   * would: Core reads and verifies the URL itself, with the person as the one registering, under the same archive
+   * rules, verified-email gate and hourly allowance. Answers Core's outcome, or why Core registered nothing for the
+   * person. Like a check it waits at least `REGISTRY_CHECK_TIMEOUT_MS`. Core unreachable or failing is
+   * `core_unavailable`; any other answer the Store can't trust throws.
+   */
+  registerRegistryUrl(token: string, url: string): Promise<RegistryRegisterAnswer>
   /**
    * A developer's own miniapp websites (the Store only): list, register, change, re-key or remove, as the
    * person whose Core access token is `token`. Core's answer comes back as it gave it, a refusal the person
@@ -382,6 +406,47 @@ export function createCoreWorkspaceClient(opts: CoreWorkspaceClientOptions): Cor
       iconUrl: entry.iconUrl as string | null,
       private: entry.private,
       archived: entry.archived,
+    }
+  }
+
+  const SHA256 = /^[0-9a-f]{64}$/
+
+  /** A build as `versions` answers it: a version, a URL and a lowercase SHA-256. */
+  function checkBuild(path: string, value: unknown, what: string): RegistryMiniappBuild {
+    const build = checkRecord(path, value, what)
+    if (typeof build.version !== "string" || !build.version) throw badResponse(path, `${what} has no version`)
+    if (typeof build.url !== "string" || !build.url) throw badResponse(path, `${what} has no url`)
+    if (typeof build.sha256 !== "string" || !SHA256.test(build.sha256)) throw badResponse(path, `${what} has no SHA-256`)
+    return {version: build.version, url: build.url, sha256: build.sha256}
+  }
+
+  /** The answer of `versions` for `url`. */
+  function checkVersions(path: string, value: unknown, url: string): RegistryVersionsResponse {
+    const answer = checkRecord(path, value, "the versions answer")
+    if (answer.url !== url) throw badResponse(path, "the answer is not for the URL asked about")
+    if (!isTime(answer.readAt)) throw badResponse(path, "readAt is not a time")
+    const readAt = answer.readAt as string
+    if (answer.status === "unreadable") {
+      const reason = REGISTRY_VERSIONS_UNREADABLE_REASONS.find(known => known === answer.reason)
+      if (reason === undefined) throw badResponse(path, "an unreadable answer has no known reason")
+      return {url, status: "unreadable", reason, readAt}
+    }
+    if (answer.status !== "read") throw badResponse(path, "the versions answer has no known status")
+    if (typeof answer.packageName !== "string" || !answer.packageName) throw badResponse(path, "a read answer has no packageName")
+    if (typeof answer.private !== "boolean" || typeof answer.deploymentDefault !== "boolean") {
+      throw badResponse(path, "a read answer's private or deploymentDefault is not a boolean")
+    }
+    if (answer.versions !== null && !Array.isArray(answer.versions)) throw badResponse(path, "versions is neither a list nor null")
+    return {
+      url,
+      status: "read",
+      packageName: answer.packageName,
+      private: answer.private,
+      deploymentDefault: answer.deploymentDefault,
+      latest: checkBuild(path, answer.latest, "the latest build"),
+      versions: answer.versions === null ? null : answer.versions.map(entry => checkBuild(path, entry, "a version")),
+      ...(answer.configuration === undefined ? {} : {configuration: answer.configuration}),
+      readAt,
     }
   }
 
@@ -721,6 +786,14 @@ export function createCoreWorkspaceClient(opts: CoreWorkspaceClientOptions): Cor
       )
     },
 
+    async readRegistryVersions(input) {
+      const path = `${REGISTRY_PREFIX}/versions`
+      const body: RegistryVersionsRequest = {url: input.url, workspaceId: input.workspaceId, mentraUserId: input.mentraUserId}
+      // One read under the same deadline as a check. A Core that predates the route has no such path.
+      const answer = await call("POST", path, body, status => status === 404, Math.max(timeoutMs, REGISTRY_CHECK_TIMEOUT_MS))
+      return answer === null ? null : checkVersions(path, answer, input.url)
+    },
+
     async getRegistryEntry(url) {
       const path = `${REGISTRY_PREFIX}/entries?${new URLSearchParams({url}).toString()}`
       const raw = await call(
@@ -731,6 +804,35 @@ export function createCoreWorkspaceClient(opts: CoreWorkspaceClientOptions): Cor
       )
       if (raw === null) return null
       return checkRegistryEntry(path, checkRecord(path, raw, "the entry response").entry)
+    },
+
+    async registerRegistryUrl(token, url) {
+      const path = `${REGISTRY_PREFIX}/register`
+      // One read of the URL by Core's fetcher, under the same deadline as a check.
+      const {status, text} = await send("POST", path, {token, url}, Math.max(timeoutMs, REGISTRY_CHECK_TIMEOUT_MS))
+      let parsed: unknown = null
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        // Judged below.
+      }
+      const body = isRecord(parsed) ? parsed : null
+      if (status === 200) {
+        if (!body || !REGISTRY_REGISTER_OUTCOMES.includes(body.outcome as RegistryRegisterOutcome)) {
+          throw badResponse(path, "outcome is not a registration outcome")
+        }
+        return {outcome: body.outcome as RegistryRegisterOutcome}
+      }
+      // A refusal about the person, which they can act on. Any other is this service being refused, or Core failing.
+      if (status === 401 && body?.error === INVALID_TOKEN_ERROR) return {refused: "invalid_token"}
+      if (status === 403 && (body?.reason === "email_unverified" || body?.reason === "not_a_person")) {
+        return {refused: body.reason}
+      }
+      if (status === 429 && body?.error === REGISTRY_RATE_LIMITED_ERROR) {
+        const retryAfterSeconds = typeof body.retryAfterSeconds === "number" ? body.retryAfterSeconds : undefined
+        return retryAfterSeconds === undefined ? {refused: "rate_limited"} : {refused: "rate_limited", retryAfterSeconds}
+      }
+      throw httpError(path, status, text)
     },
 
     async websiteClients(token, request) {

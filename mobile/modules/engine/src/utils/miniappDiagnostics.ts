@@ -8,7 +8,6 @@ export interface MiniappManifestSnapshot {
   packageName: string
   name?: string
   version?: string
-  sdkVersion?: string
   minHostVersion?: string
   type?: string
   entry?: {
@@ -120,7 +119,6 @@ export function buildMiniappManifestSnapshot(raw: unknown, fallback: ManifestFal
     packageName,
     ...(name ? {name} : {}),
     ...(version ? {version} : {}),
-    ...(boundedString(manifest?.sdkVersion) ? {sdkVersion: boundedString(manifest?.sdkVersion)} : {}),
     ...(boundedString(manifest?.minHostVersion) ? {minHostVersion: boundedString(manifest?.minHostVersion)} : {}),
     ...(type ? {type} : {}),
     ...(background || ui ? {entry: {...(background ? {background} : {}), ...(ui ? {ui} : {})}} : {}),
@@ -130,9 +128,8 @@ export function buildMiniappManifestSnapshot(raw: unknown, fallback: ManifestFal
   }
 }
 
-function executionMode(app: ClientApp): "built_in" | "dev_server" | "dev_snapshot" | "installed_bundle" {
+function executionMode(app: ClientApp): "built_in" | "dev_snapshot" | "installed_bundle" {
   if (app.offline) return "built_in"
-  if (app.isMiniappDev && app.devUrl && !app.version) return "dev_server"
   if (app.isMiniappDev) return "dev_snapshot"
   return "installed_bundle"
 }

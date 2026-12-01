@@ -22,7 +22,6 @@ export async function validateInstallBundleArchive(
 ): Promise<{
   packageName: string
   version: string
-  sdkVersion?: string
   minHostVersion?: string
   hardwareRequirements: HardwareRequirement[]
   publisherKeyFingerprint?: string
@@ -89,7 +88,6 @@ export async function validateInstallBundleArchive(
   const manifest = JSON.parse(manifestText) as Record<string, unknown>
   const packageName = typeof manifest.packageName === "string" ? manifest.packageName : ""
   const version = typeof manifest.version === "string" ? manifest.version : ""
-  const sdkVersion = typeof manifest.sdkVersion === "string" ? manifest.sdkVersion : undefined
   const minHostVersion = typeof manifest.minHostVersion === "string" ? manifest.minHostVersion : undefined
   validateManifestPermissions(manifest.permissions)
   const hardwareRequirements = validateManifestHardwareRequirements(manifest.hardwareRequirements)
@@ -120,7 +118,6 @@ export async function validateInstallBundleArchive(
   return {
     packageName,
     version,
-    sdkVersion,
     minHostVersion,
     hardwareRequirements,
     ...(publisherKeyFingerprint ? {publisherKeyFingerprint} : {}),

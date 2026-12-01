@@ -1,15 +1,26 @@
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
 import PrivateBluetoothSdkModule from "./_private/BluetoothSdkModule"
+import {publicGlassesStatus} from "./BluetoothSdk.types"
 import type {
   BluetoothSdkEventListener,
   BluetoothSdkEventName,
   BluetoothSdkPublicModule,
+  HoldCameraWarmParams,
   PhotoCaptureDefaults,
+  CapturePhotoParams,
+  PhotoCapture,
   PublicBluetoothStatus,
   PublicGlassesStatus,
   VideoRecordingDefaults,
 } from "./BluetoothSdk.types"
+import {holdCameraWarm} from "./camera-warm"
+import {delay} from "./glasses-wifi/native"
 import {getReleaseChangelogs} from "./changelogs"
+import {openCameraSession} from "./glasses-wifi/camera-session"
+import {createLink} from "./glasses-wifi/link"
+
+/** The app's own links to the glasses, and its hold on the fast link. */
+const link = createLink("app fast link")
 
 const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "native_notification_status",
@@ -32,8 +43,6 @@ const PUBLIC_EVENT_NAMES = new Set<BluetoothSdkEventName>([
   "wifi_scan_result",
   "wifi_forget_result",
   "saved_wifi_networks",
-  "hotspot_status_change",
-  "hotspot_error",
   "photo_response",
   "photo_status",
   "camera_status",
@@ -100,10 +109,10 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   configureNativeNotifications: bindPublicMethod("configureNativeNotifications"),
   getNativeNotificationStatus: bindPublicMethod("getNativeNotificationStatus"),
   addListener,
-  getGlassesStatus: bindPublicMethod("getGlassesStatus"),
+  getGlassesStatus: async () => publicGlassesStatus(await PrivateBluetoothSdkModule.getGlassesStatus()),
   getBluetoothStatus: bindPublicMethod("getBluetoothStatus"),
   subscribeGlassesStatus: (listener: (changed: Partial<PublicGlassesStatus>) => void) =>
-    PrivateBluetoothSdkModule.onGlassesStatus(listener),
+    PrivateBluetoothSdkModule.onGlassesStatus((changed) => listener(publicGlassesStatus(changed))),
   subscribeBluetoothStatus: (listener: (changed: Partial<PublicBluetoothStatus>) => void) =>
     PrivateBluetoothSdkModule.onBluetoothStatus(listener),
   getDefaultDevice: bindPublicMethod("getDefaultDevice"),
@@ -130,7 +139,6 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   getSavedWifiNetworks: bindPublicMethod("getSavedWifiNetworks"),
   sendWifiCredentials: bindPublicMethod("sendWifiCredentials"),
   forgetWifiNetwork: bindPublicMethod("forgetWifiNetwork"),
-  setHotspotState: bindPublicMethod("setHotspotState"),
   setSystemTime: bindPublicMethod("setSystemTime"),
   setWifiAdbState: bindPublicMethod("setWifiAdbState"),
   setGalleryServerEnabled: bindPublicMethod("setGalleryServerEnabled"),
@@ -141,7 +149,7 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   setAutoPowerOffEnabled: bindPublicMethod("setAutoPowerOffEnabled"),
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
-   * `requestPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
+   * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
    * fields). Still functional until removed in a future release.
    */
   setPhotoCaptureDefaults: (settings: PhotoCaptureDefaults) => {
@@ -164,9 +172,40 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   releaseCameraFovOverride: bindPublicMethod("releaseCameraFovOverride"),
   setCameraTuningConfig: bindPublicMethod("setCameraTuningConfig"),
   queryGalleryStatus: bindPublicMethod("queryGalleryStatus"),
-  requestPhoto: bindPublicMethod("requestPhoto"),
+  uploadPhoto: bindPublicMethod("uploadPhoto"),
+  capturePhoto: bindPublicMethod("capturePhoto"),
+  takePhoto: bindPublicMethod("takePhoto"),
+  makePhotoThumbnail: bindPublicMethod("makePhotoThumbnail"),
+  link,
+  openCamera: ((options: CapturePhotoParams) =>
+    openCameraSession(
+      (params: CapturePhotoParams, released): PhotoCapture => {
+        const capture = PrivateBluetoothSdkModule.capturePhoto(params)
+        // The session counts the photos still on the glasses: this one stops counting once released.
+        return Object.create(capture, {
+          release: {value: () => capture.release().finally(released), enumerable: true},
+        }) as PhotoCapture
+      },
+      options,
+      "app camera session",
+      // Warm with the session's photo settings, so each photo is taken at once.
+      () =>
+        holdCameraWarm(
+          BluetoothSdk,
+          {
+            size: options.size ?? "auto",
+            mode: options.mode,
+            exposureTimeNs: options.exposureTimeNs,
+            ...(options.zsl != null ? {zsl: options.zsl} : {}),
+            ...(options.mfnr != null ? {mfnr: options.mfnr} : {}),
+          },
+          delay,
+        ),
+    )) as BluetoothSdkPublicModule["openCamera"],
   warmUpCamera: bindPublicMethod("warmUpCamera"),
   stopCameraWarmUp: bindPublicMethod("stopCameraWarmUp"),
+  // Renewals wait natively, so they keep running while Android has the app in the background.
+  holdCameraWarm: (params: HoldCameraWarmParams) => holdCameraWarm(BluetoothSdk, params, delay),
   startVideoRecording: bindPublicMethod("startVideoRecording"),
   stopVideoRecording: bindPublicMethod("stopVideoRecording"),
   queryVideoRecordingStatus: bindPublicMethod("queryVideoRecordingStatus"),
@@ -208,6 +247,9 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
 
 export default BluetoothSdk
 
+export type {GlassesLink, LinkState} from "./glasses-wifi/link"
+export type {CameraSession} from "./glasses-wifi/camera-session"
+
 export {
   CAMERA_FOV_DEFAULT,
   CAMERA_FOV_MAX,
@@ -216,7 +258,6 @@ export {
   isBusyGlassesConnectionStatus,
   isConnectedGlassesConnectionStatus,
   isConnectedWifiStatus,
-  isEnabledHotspotStatus,
   isReadyGlassesConnectionStatus,
 } from "./BluetoothSdk.types"
 
@@ -241,6 +282,8 @@ export type {
   PhotoCaptureDefaults,
   ButtonPressEvent,
   CameraFovPreset,
+  CameraWarmHold,
+  HoldCameraWarmParams,
   CameraFovRequest,
   CameraFovResult,
   CameraRoiPosition,
@@ -250,18 +293,13 @@ export type {
   ConnectedWifiStatus,
   Device,
   DeviceModel,
-  EnabledHotspotStatus,
   GalleryStatusEvent,
   GlassesConnectionStatus,
   GlassesMediaVolumeGetResult,
   GlassesMediaVolumeSetResult,
   GlassesNotReadyEvent,
   HeadUpEvent,
-  HotspotErrorEvent,
-  HotspotStatus,
-  HotspotStatusChangeEvent,
   GlassesSessionChangedEvent,
-  KeepAliveAckEvent,
   LocalTranscriptionEvent,
   WakeWordEvent,
   SpeechActivityEvent,
@@ -303,7 +341,14 @@ export type {
   PhotoTransferMethod,
   PhotoResponseEvent,
   PhotoRequestedCaptureConfig,
-  PhotoRequestParams,
+  CapturePhotoParams,
+  PhotoCapture,
+  PhotoCaptureParams,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoTaken,
+  PhotoThumbnail,
+  PhotoUploadParams,
   PhotoSize,
   PhotoStatusEvent,
   PhotoStatusState,
@@ -327,6 +372,7 @@ export type {
   StreamResolvedConfig,
   StreamStartRequest,
   StreamStatusEvent,
+  MessageDeliveryFailedEvent,
   StreamStatusLifecycleState,
   StreamStatusReconnectState,
   StreamStatusState,

@@ -41,8 +41,8 @@ relay `/api/*`:
 
 | Path on the sign-in site | Served by |
 | --- | --- |
-| `/.well-known/openid-configuration`, `/.well-known/jwks.json` | Core: discovery, and Core's key set |
-| `/oidc/*` | Core: authorization, token, userinfo, revocation and end-session |
+| `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/jwks.json` | Core: discovery (under both names), and Core's key set |
+| `/oidc/*` | Core: authorization, token, userinfo, revocation, end-session, and AI clients' registration |
 | `/interaction/*` | Core: the sign-in steps |
 | `/api/account/password/forgot`, `/api/account/password/reset` | Core's account API, for password reset |
 | Everything else | The static sign-in page |
@@ -133,10 +133,12 @@ After every sign-in, the hooks registered with `registerAfterSignInHook` run.
 
 ## Clients
 
-Mentra's own clients are registered in each Core's `CLOUD_CORE_OIDC_CLIENTS`;
-there is no dynamic registration. Every configured client is first-party: it
-never sees a consent screen. Miniapp websites are registered separately
-([Miniapp websites](#miniapp-websites)).
+Mentra's own clients are registered in each Core's `CLOUD_CORE_OIDC_CLIENTS`.
+Every configured client is first-party: it never sees a consent screen. Miniapp
+websites are registered separately ([Miniapp websites](#miniapp-websites)), and
+AI clients register themselves for the Mentra MCP alone
+([AI clients](#ai-clients-of-the-mentra-mcp)); there is no other dynamic
+registration.
 
 ```json
 [
@@ -235,13 +237,53 @@ issued under the grant ends, and the grant itself is kept as the record of what
 they allowed, so signing in again shows no consent screen. It goes when they
 revoke the site under Connected apps, or expires.
 
+### AI clients of the Mentra MCP
+
+A person adds the Mentra MCP (design in
+`design_docs/platform/mentra-mcp/spec.md`) to an AI client such as Claude or
+ChatGPT. Its URL is `<CLOUD_CORE_MCP_URL>/mcp`:
+
+| Core | `CLOUD_CORE_MCP_URL` |
+| --- | --- |
+| Hosted prod | `https://mcp.mentraglass.com` |
+| Hosted staging | `https://mcp.staging.mentraglass.com` |
+| Hosted dev | `https://mcp.dev.mentraglass.com` |
+| A Mentra Private Cloud | Unset: the issuer's origin, Core's own host |
+
+Each `mcp.*` host is a domain of that environment's Core app, behind the same
+ingress as Core. Sign-in stays on the issuer. The client finds everything from
+the MCP's URL, as the MCP authorization flow describes:
+
+- `/mcp` answers 401 with `WWW-Authenticate` naming its protected resource
+  metadata (RFC 9728, `/.well-known/oauth-protected-resource/mcp` on the MCP's
+  origin), which names this sign-in server. A client that looks for
+  `/.well-known/oauth-authorization-server` on the MCP's own origin finds the
+  sign-in server's metadata there too.
+- Discovery, also served as `/.well-known/oauth-authorization-server`, names the
+  registration endpoint, `POST /oidc/register` (RFC 7591). Any client may
+  register, 20 an hour per IP: it gets an `mcp_…` client ID, public
+  (`token_endpoint_auth_method: none`), with the code flow, S256 PKCE and
+  refresh tokens. Redirect URIs are HTTPS, or loopback HTTP for an agent on the
+  person's computer, matched exactly. A client nobody consents to expires after
+  a day; each consent keeps it 60 days more (`mcp_clients`).
+- Its consent screen runs at every authorization. It shows the client's own
+  name beside the host it sends the person back to, and lists the person's
+  miniapps whose tools the MCP would list them; they tick which ones the client
+  may read. The grant holds `read:<packageName>` for each, as scopes of the
+  Mentra MCP resource.
+- Its access tokens are for the Mentra MCP alone (`aud` `<MCP origin>/mcp`, with the
+  grant as `mentra_grant`); no token of any other client is accepted there, and
+  an AI client's token opens nothing else in Core. The MCP reads the grant at
+  every call, so revoking it under Connected apps stops the next call.
+
 ### Connected apps
 
-The sign-in site's `/connections` page lists the miniapp websites the person
-has allowed, with what each can see and when it was allowed, and a **Revoke**
-button. Revoking ends every grant the person gave that website with its refresh
-tokens: its next refresh fails, and its next sign-in asks again. First-party
-clients are not listed.
+The sign-in site's `/connections` page lists the miniapp websites and AI clients
+the person has allowed, with what each can see (for an AI client, its
+miniapps) and when it was allowed, and a **Revoke** button. Revoking ends every
+grant the person gave that website or AI client with its refresh tokens: a
+website's next refresh fails, an AI client's next call fails, and the next
+sign-in asks again. First-party clients are not listed.
 
 The page knows the person by the sign-in server's session cookie and holds no
 token. Its calls run in Core: `GET /oidc/connections`,
@@ -307,7 +349,7 @@ Core's sign-in server; Core runs their server side.
 
 | Route (on the portal's origin) | What it does |
 | --- | --- |
-| `GET /api/admin/auth/login?return_to=…`, `GET /api/portal/auth/login?return_to=…` | Starts the code flow: scope `openid email profile`, S256 PKCE, `state` and `nonce`. `return_to` must be a relative path; anything else becomes `/`. 20 per minute per IP. |
+| `GET /api/admin/auth/login?return_to=…`, `GET /api/portal/auth/login?return_to=…` | Starts the code flow: scope `openid email profile`, S256 PKCE, `state` and `nonce`. `return_to` must be a relative path; anything else becomes `/`. `prompt=select_account` (the portal's **Use another account**) asks the sign-in server for `prompt=login`. 20 per minute per IP. |
 | `GET /api/admin/auth/callback`, `GET /api/portal/auth/callback` | Redeems the code with `client_secret_post` and verifies the ID token with Core's own key: `kid`, `iss`, `aud` (and `azp`), `nonce`, expiry. Starts a portal session for `sub` and redirects to `return_to`. Any failure shows a fixed page with **Try again** and sets no session cookie. 30 per minute per IP. |
 | `POST /api/admin/auth/logout`, `POST /api/portal/auth/logout` | Same-origin only. Ends the portal session and answers `{signOutUrl}`: the sign-in server's end-session endpoint with the portal's `client_id` and `post_logout_redirect_uri` `<portal origin>/`, from configuration. Null when the portal's sign-in is not configured. |
 
@@ -319,10 +361,18 @@ client; with the sign-in server on, Core refuses to start otherwise.
 sends the tab to `signOutUrl` (replacing the page, so Back does not return to
 a signed-in page). The sign-in server signs the person out of their Mentra
 account without asking and returns them to `<portal origin>/`, the portal's
-sign-in page. The next sign-in goes through the sign-in step again, so this is
-also how a person switches accounts (on a Private Cloud, the customer's identity
-provider keeps its own session); in the workspace portal, an invitation waiting
-in the tab is where signing in again returns. Without a `signOutUrl` (or when the call
+sign-in page, which waits for a click: it never sends the person straight back
+to sign in after a sign-out. In the workspace portal, an invitation waiting in
+the tab is where signing in again returns.
+
+**Switching accounts.** The identity provider behind the sign-in server keeps
+its own session: Google's on hosted Core, Microsoft Entra's on a Private Cloud.
+**Sign in** reuses it, which is single sign-on. **Use another account**, under
+it on each portal's sign-in page, asks the sign-in server for `prompt=login`;
+the sign-in server then asks the provider to let the person choose: on hosted
+Core its sign-in page offers each way in again (Google with its account
+chooser), and on a Private Cloud Entra gets `prompt=select_account`, any other
+provider `prompt=login`. Without a `signOutUrl` (or when the call
 fails) the portal shows its own signed-out page with **Sign in again**. When the
 client registers other post-logout URIs but not `<portal origin>/`, the URL
 names the client alone and the sign-in server asks to confirm. Other sites the

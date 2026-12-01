@@ -1,44 +1,9 @@
-import {checkCurrentGlassesForUpdate, selectMtkUpdate} from "../../modules/engine/src/services/OtaUpdateCheckService"
+import {checkCurrentGlassesForUpdate} from "../../modules/engine/src/services/OtaUpdateCheckService"
 import {useGlassesStore} from "../../modules/engine/src/stores/glasses"
 import {SETTINGS} from "@mentra/engine"
 import {useSettingsStore} from "@mentra/engine-host-internal"
 import {startOtaDeviceSession, stopOtaDeviceSession} from "../../modules/engine/src/services/OtaDeviceSession"
 import {bluetoothSdkMock, emitBluetoothSdkEvent, resetBluetoothSdkMock} from "@/test-utils/mockBluetoothSdk"
-
-describe("MTK full fallback", () => {
-  const full = {
-    end_firmware: "MentraLive_20260908.10",
-    url: "https://cdn/full.zip",
-    sha256: "a".repeat(64),
-    size: 640341205,
-  }
-  const patch = {start_firmware: "20260709", end_firmware: "20260908.10", url: "https://cdn/delta.zip"}
-  const manifest = {mtk_patches: [patch], mtk_full_ota: full}
-
-  it("prefers the exact-base delta even when a full image exists", () => {
-    expect(selectMtkUpdate(manifest, "MentraLive_20260709")).toBe(patch)
-  })
-  it.each(["20260908.9", "MentraLive_20260907.20", "20260101"])("offers full to older %s", (current) => {
-    expect(selectMtkUpdate(manifest, current)).toBe(full)
-  })
-  it.each([undefined, "", "unknown", "20260908.10", "MentraLive_20260908.11", "20260909"])(
-    "does not offer full to %s",
-    (current) => {
-      expect(selectMtkUpdate(manifest, current)).toBeNull()
-    },
-  )
-  it("handles full-only, legacy-only, and date-only revision zero", () => {
-    expect(selectMtkUpdate({mtk_full_ota: full}, "20260709")).toBe(full)
-    expect(selectMtkUpdate({mtk_patches: [patch]}, "20260101")).toBeNull()
-    expect(selectMtkUpdate({mtk_full_ota: {...full, end_firmware: "20260908.0"}}, "20260908")).toBeNull()
-  })
-  it.each([{sha256: ""}, {size: 0}, {size: 2 ** 31}, {url: "file:///tmp/full.zip"}, {end_firmware: "unknown"}])(
-    "refuses malformed full metadata %j",
-    (invalid) => {
-      expect(selectMtkUpdate({mtk_full_ota: {...full, ...invalid}}, "20260101")).toBeNull()
-    },
-  )
-})
 
 describe("OtaUpdateCheckService", () => {
   const originalFetch = global.fetch
@@ -239,6 +204,26 @@ describe("OtaUpdateCheckService", () => {
     expect(result.skippedReason).toBe("dev_build")
     expect(result.updateAvailable).toBe(false)
     // An unpinned phone build must not fetch or apply an automatic OTA manifest.
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it("reports glasses held by a developer override as up to date, not as a development build", async () => {
+    // A service app before 39 can't take the override's URL: the glasses are where the override took them.
+    await useSettingsStore.getState().setSetting("super_mode", true, false)
+    await useSettingsStore.getState().setSetting("ota_version_url", "https://ota.example/older-set.json", false)
+    useGlassesStore.getState().setGlassesInfo({buildNumber: "36"})
+    global.fetch = jest.fn() as unknown as typeof fetch
+
+    const result = await checkCurrentGlassesForUpdate({
+      refreshVersionInfo: false,
+      fixClockBeforeCheck: false,
+      waitForBesVersionMs: 0,
+      waitForMtkVersionMs: 0,
+    })
+
+    expect(result.skippedReason).toBeUndefined()
+    expect(result.hasCheckCompleted).toBe(true)
+    expect(result.updateAvailable).toBe(false)
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
@@ -750,11 +735,10 @@ describe("OtaUpdateCheckService", () => {
   })
 
   it.each([
-    [51518113, false],
+    [36, true],
     [51518114, true],
-    [51518115, true],
     [100000095, false],
-  ])("uses the shipped downgrade floor for target %i", async (versionCode, available) => {
+  ])("offers a downgrade to any lower pin, target %i", async (versionCode, available) => {
     useGlassesStore.getState().setGlassesInfo({buildNumber: "100000095"})
     global.fetch = jest.fn(
       async () =>
@@ -776,14 +760,12 @@ describe("OtaUpdateCheckService", () => {
   })
 
   it("downgrades default to skippable; explicit isRequired forces them", async () => {
-    // Use a small test-only floor for this synthetic manifest.
     const check = () =>
       checkCurrentGlassesForUpdate({
         refreshVersionInfo: false,
         fixClockBeforeCheck: false,
         waitForBesVersionMs: 0,
         waitForMtkVersionMs: 0,
-        floorVersionCode: 9,
       })
     const manifestWith = (extra: object) => ({
       apps: {
@@ -836,20 +818,6 @@ describe("OtaUpdateCheckService", () => {
     result = await check()
     expect(result.isApkDowngrade).toBe(false)
     expect(result.isRequired).toBe(true)
-
-    // An explicit floor 0 disables downgrades entirely: the same lower pin is not offered.
-    global.fetch = jest.fn(() =>
-      Promise.resolve({ok: true, json: () => Promise.resolve(manifestWith({}))} as unknown as Response),
-    ) as unknown as typeof fetch
-    result = await checkCurrentGlassesForUpdate({
-      refreshVersionInfo: false,
-      fixClockBeforeCheck: false,
-      waitForBesVersionMs: 0,
-      waitForMtkVersionMs: 0,
-      floorVersionCode: 0,
-    })
-    expect(result.isApkDowngrade).toBe(false)
-    expect(result.updateAvailable).toBe(false)
   })
 
   it("moves BES to the manifest's version whenever it differs, with a downgrade or an upgrade", async () => {
@@ -875,7 +843,6 @@ describe("OtaUpdateCheckService", () => {
         fixClockBeforeCheck: false,
         waitForBesVersionMs: 0,
         waitForMtkVersionMs: 0,
-        floorVersionCode: 9,
       })
     }
 

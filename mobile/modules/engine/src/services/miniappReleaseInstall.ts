@@ -1,6 +1,5 @@
 import type {FleetAssignmentReason} from "@mentra/cloud-protocol"
 import {launchesWithPairedGlasses, useAppStatusStore} from "../stores/apps"
-import {invalidateDevSnapshotRequests} from "../utils/devSnapshotRequests"
 import {installWithRuntimeReload, MiniappRunningError} from "../utils/storeInstallRuntime"
 import appRegistry, {
   type InstallBundleOptions,
@@ -8,13 +7,15 @@ import appRegistry, {
   type MiniappInstallReason,
 } from "./AppRegistry"
 import {markMiniappUpdateDeferred} from "./deferredMiniappUpdates"
+import {DevelopmentBuildInstalledError} from "./miniappInstallIdentity"
 import {miniappLauncher} from "./MiniappLauncher"
 import {
-  canShowRunningUpdatePrompt,
+  clearRunningUpdateOffer,
   emitRunningUpdateFailed,
-  forgetRunningUpdateDecline,
-  requestRunningUpdatePrompt,
-} from "./runningUpdatePrompt"
+  isRunningUpdateChosen,
+  offerRunningUpdate,
+  refuseRunningUpdate,
+} from "./runningUpdateOffer"
 
 /**
  * A release archive: a URL the installer downloads, or a ZIP its caller already
@@ -52,22 +53,20 @@ export interface ReleaseInstallOptions extends InstallBundleOptions {
    */
   onlyIfStopped?: boolean
   /**
-   * With `onlyIfStopped`: when the miniapp is running, stage the release and
-   * ask whether to update now, if the staged release can start with the
-   * glasses paired now. Declined, unshown or unaskable prompts defer.
+   * With `onlyIfStopped`: when the miniapp is running, offer the update
+   * (`runningUpdateOffer`) and defer it without downloading. Once the person
+   * chose Update, stage the release and, if it can start with the glasses
+   * paired now, close the miniapp, install it and reopen the miniapp.
    */
-  askIfRunning?: boolean
+  offerIfRunning?: boolean
   /**
    * True once the session that requested the install has ended (sign-out or a
-   * deployment switch). The release is then never activated, no prompt is
-   * shown, and nothing restarts into the ended session.
+   * deployment switch). The release is then never activated, and nothing restarts into the ended session.
    */
   isCancelled?: () => boolean
-  /** With `askIfRunning`: called when the staged release waits for the person's answer to its update prompt. */
-  onAsking?: () => void
   /**
    * With `onlyIfStopped`: a package that is not installed may be installed
-   * (a managed first install). It is silent: no updating state, no prompt.
+   * (a managed first install). It is silent: no updating state, no offer.
    * Launches still wait while its files activate. An installed package
    * updates as usual.
    */
@@ -85,17 +84,19 @@ export class MiniappInstallCancelledError extends Error {
 /**
  * Shared release installation for QR, URL and workspace callers. The caller
  * authorizes the source; the archive goes through the one AppRegistry installer, which
- * binds it to the expected package and version and applies the signer and
- * version rules again inside its serialized transaction.
+ * binds it to the expected package and version and applies the signer rule
+ * again inside its serialized transaction. A release with a lower version than
+ * the installed one installs like any other.
  *
  * - Explicit installs stop a running miniapp, install, and restart it; its
  *   launches wait until the install commits or rolls back.
  * - Automatic updates of an idle miniapp are silent: nothing shows it as
  *   updating, and launches wait only while its files change. A launch before
  *   then wins, and the update waits for the miniapp to stop.
- * - Automatic updates of a running miniapp with `askIfRunning` download,
- *   verify and unpack first, then ask if the staged release's hardware
- *   requirements pass the launch gate with the glasses paired now; on Update
+ * - Automatic updates of a running miniapp with `offerIfRunning` are offered
+ *   and wait, without downloading, until it stops. Once the person chose
+ *   Update, they download, verify and unpack, then, if the staged release's
+ *   hardware requirements pass the launch gate with the glasses paired now,
  *   the miniapp closes, the release commits, and the miniapp restarts silently.
  * - A managed first install (`firstInstall`) of a package that is not
  *   installed shows nothing and holds launches only while its files change.
@@ -104,7 +105,7 @@ export async function installMiniappRelease(
   archive: MiniappReleaseArchive,
   options: ReleaseInstallOptions,
 ): Promise<void> {
-  const {onlyIfStopped, askIfRunning, isCancelled, onAsking, firstInstall, ...requestedOptions} = options
+  const {onlyIfStopped, offerIfRunning, isCancelled, firstInstall, ...requestedOptions} = options
   const packageName = options.expectedPackageName
   const install = archiveInstaller(archive)
   const assertCurrent = () => {
@@ -126,19 +127,13 @@ export async function installMiniappRelease(
       }
     : reasonOptions
   assertCurrent()
-  // An early check avoids stopping or reserving an app for a known downgrade.
-  // AppRegistry checks again in its serialized filesystem transaction.
-  appRegistry.assertCanInstallVersion(packageName, options.expectedVersion)
 
   if (!onlyIfStopped) {
-    await useAppStatusStore.getState().runUpdate(packageName, () =>
-      installWithRuntimeReload(miniappLauncher, packageName, async () => {
-        // A dev probe or snapshot started before this release must not
-        // reactivate development code after it commits.
-        invalidateDevSnapshotRequests(packageName)
-        await install(installOptions)
-      }),
-    )
+    await useAppStatusStore
+      .getState()
+      .runUpdate(packageName, () =>
+        installWithRuntimeReload(miniappLauncher, packageName, () => install(installOptions)),
+      )
     await useAppStatusStore.getState().refresh()
     return
   }
@@ -148,8 +143,8 @@ export async function installMiniappRelease(
   try {
     if (installsFirst) {
       await installFirstWhenIdle(install, installOptions, packageName)
-    } else if (askIfRunning && miniappLauncher.isProjectedRunning(packageName)) {
-      await installRunningUpdate(install, installOptions, packageName, options.expectedVersion, isCancelled, onAsking)
+    } else if (offerIfRunning && miniappLauncher.isProjectedRunning(packageName)) {
+      await installRunningUpdate(install, installOptions, packageName, options.expectedVersion, isCancelled)
     } else {
       await installIdleUpdate(install, installOptions, packageName)
     }
@@ -157,8 +152,8 @@ export async function installMiniappRelease(
     if (error instanceof MiniappRunningError) markMiniappUpdateDeferred(packageName)
     throw error
   }
-  // The update the person put off has installed: a later one asks afresh.
-  forgetRunningUpdateDecline(packageName)
+  // The offered update has installed: a later one is offered afresh.
+  clearRunningUpdateOffer(packageName)
   await useAppStatusStore.getState().refresh()
 }
 
@@ -180,7 +175,7 @@ function explicitInstallReason(options: InstallBundleOptions): Exclude<MiniappIn
   }
 }
 
-/** A managed first install shows nothing: no updating state and no prompt. A launch waits only while it activates. */
+/** A managed first install shows nothing: no updating state and no offer. A launch waits only while it activates. */
 function installFirstWhenIdle(
   install: ArchiveInstaller,
   options: InstallBundleOptions,
@@ -224,18 +219,18 @@ async function installRunningUpdate(
   packageName: string,
   version: string,
   isCancelled: (() => boolean) | undefined,
-  onAsking: (() => void) | undefined,
 ): Promise<void> {
   const assertCurrent = () => {
     if (isCancelled?.()) throw new MiniappInstallCancelledError(packageName)
   }
-  // Do not download a release the user would not be asked about.
-  if (!canShowRunningUpdatePrompt(packageName)) throw new MiniappRunningError(packageName)
+  // Until the person chooses Update, the update is only offered: it waits for the miniapp to stop, undownloaded.
+  if (!offerRunningUpdate({packageName, version})) throw new MiniappRunningError(packageName)
   const displayName =
     useAppStatusStore.getState().apps.find((app) => app.packageName === packageName)?.name ?? packageName
   const installedVersion = (await appRegistry.getActiveVersion(packageName)) ?? ""
 
   let accepted = false
+  let refused = false
   let committed = false
   let endUpdate: (() => void) | undefined
   let resumeLaunches: (() => void) | undefined
@@ -247,19 +242,17 @@ async function installRunningUpdate(
       whenStaged: async (staged) => {
         assertCurrent()
         await options.whenStaged?.(staged)
-        // The download, signer, version and compatibility checks have passed
+        // The download, signer and compatibility checks have passed
         // and the files are unpacked; nothing is reserved yet. If the user
         // closed the miniapp meanwhile, it updates like an idle one.
         if (miniappLauncher.isRunning(packageName)) {
-          // Ask only if the restart after Update can start the new release with
-          // the glasses paired now; otherwise it installs once the miniapp stops.
+          // Close it only if the restart can start the new release with the
+          // glasses paired now; otherwise it installs once the miniapp stops.
           if (!launchesWithPairedGlasses(staged.hardwareRequirements, packageName)) {
+            refuseRunningUpdate(packageName)
+            refused = true
             throw new MiniappRunningError(packageName)
           }
-          if (canShowRunningUpdatePrompt(packageName)) onAsking?.()
-          const answer = await requestRunningUpdatePrompt({packageName, displayName, version})
-          if (answer !== "update") throw new MiniappRunningError(packageName)
-          assertCurrent()
           accepted = true
         }
         endUpdate = useAppStatusStore.getState().beginUpdate(packageName)
@@ -293,8 +286,26 @@ async function installRunningUpdate(
   // The restart is automatic: refused silently when its glasses aren't connected.
   const cancelled = isCancelled?.() === true
   if (stopped && !cancelled) await restartAfterUpdate(packageName, stopped.reopen)
-  if (!committed && accepted && !cancelled) emitRunningUpdateFailed({packageName, displayName, installedVersion})
+  // The person chose Update: any failure but a deferral is reported, a download's as much as an activation's.
+  if (!committed && !cancelled && !refused && !(failure instanceof MiniappRunningError)) {
+    emitRunningUpdateFailed({packageName, displayName, installedVersion})
+  }
+  // Update was chosen and didn't install: a later attempt offers it again rather than closing the miniapp unasked.
+  if (!committed && !refused) clearRunningUpdateOffer(packageName)
   if (!committed) throw failure
+}
+
+/**
+ * An update the person chose on a running miniapp failed before it reached the installer (a workspace sync downloads
+ * the ZIP first): report it as the installer would, and offer it again later.
+ */
+export async function reportChosenRunningUpdateFailed(packageName: string): Promise<void> {
+  if (!isRunningUpdateChosen(packageName)) return
+  clearRunningUpdateOffer(packageName)
+  const displayName =
+    useAppStatusStore.getState().apps.find((app) => app.packageName === packageName)?.name ?? packageName
+  const installedVersion = (await appRegistry.getActiveVersion(packageName)) ?? ""
+  emitRunningUpdateFailed({packageName, displayName, installedVersion})
 }
 
 async function restartAfterUpdate(packageName: string, reopen: boolean): Promise<void> {
@@ -302,7 +313,10 @@ async function restartAfterUpdate(packageName: string, reopen: boolean): Promise
     await useAppStatusStore.getState().refresh()
     const app = useAppStatusStore.getState().apps.find((candidate) => candidate.packageName === packageName)
     if (!app) return
-    const started = await useAppStatusStore.getState().start(app, {skipNavigation: true, trigger: "automatic"})
+    // The update just installed, or was put back: the restart doesn't wait for another check.
+    const started = await useAppStatusStore
+      .getState()
+      .start(app, {skipNavigation: true, trigger: "automatic", checkForUpdate: false})
     if (started && reopen) await useAppStatusStore.getState().setForeground(packageName)
   } catch (error) {
     // A launch error is reported by the runtime; it does not undo a committed release.
@@ -319,11 +333,12 @@ export type ManagedInstallFailure = FleetAssignmentReason | "running" | "cancell
 export function classifyManagedInstallError(error: unknown): {kind: ManagedInstallFailure; retryable: boolean} {
   if (error instanceof MiniappRunningError) return {kind: "running", retryable: true}
   if (error instanceof MiniappInstallCancelledError) return {kind: "cancelled", retryable: true}
+  // The person's development build holds the package: only they replace it.
+  if (error instanceof DevelopmentBuildInstalledError) return {kind: "development_build", retryable: false}
   const message = error instanceof Error ? error.message : String(error)
   if (/ENOSPC|no space|not enough space|disk is full|storage (is )?full|quota/i.test(message))
     return {kind: "storage_full", retryable: true}
   if (/signature|signer|unsigned bundle|publisher/i.test(message)) return {kind: "signature_invalid", retryable: false}
-  if (/is already installed/.test(message)) return {kind: "newer_version_installed", retryable: false}
   if (/Requires Mentra App|Built for SDK|Mentra App version|Miniapp SDK version|not compatible/i.test(message))
     return {kind: "incompatible_host", retryable: false}
   if (/bundle version mismatch|SHA-256 mismatch/i.test(message)) return {kind: "download_failed", retryable: true}

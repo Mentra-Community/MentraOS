@@ -18,6 +18,7 @@ private let modelExtractionQueue = DispatchQueue(label: "com.mentra.model-extrac
 
 public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
     private var sdk: MentraBluetoothSDK?
+    @MainActor private var photoCaptures: [String: PhotoCapture] = [:]
 
     public func definition() -> ModuleDefinition {
         Name("BluetoothSdk")
@@ -90,7 +91,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "mic_lc3",
             "mic_health",
             "stream_status",
-            "keep_alive_ack",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",
@@ -561,14 +562,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             return try await sdk.queryGalleryStatus().values
         }
 
-        AsyncFunction("requestPhoto") { (params: [String: Any]) in
+        AsyncFunction("uploadPhoto") { (params: [String: Any]) in
             let req = try PhotoRequest.from(params: params)
             Bridge.log(
-                "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.requestPhoto requestId=\(req.requestId) size=\(req.size.rawValue) compress=\(req.compress.rawValue) aeDivisor=\(req.aeExposureDivisor.map { String($0) } ?? "nil")"
+                "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.uploadPhoto requestId=\(req.requestId) size=\(req.size.rawValue) compress=\(req.compress.rawValue) aeDivisor=\(req.aeExposureDivisor.map { String($0) } ?? "nil")"
             )
 
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            return try await sdk.requestPhoto(req).values
+            return try await sdk.uploadPhoto(req).values
         }
 
         AsyncFunction("warmUpCamera") { (params: [String: Any]) in
@@ -608,6 +609,43 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         AsyncFunction("stopCameraWarmUp") { (requestId: String) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
             try sdk.stopCameraWarmUp(requestId: requestId)
+        }
+
+        // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
+        AsyncFunction("capturePhoto") { (params: [String: Any]) in
+            let request = try PhotoRequest.from(params: params)
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            let capture = try await sdk.capturePhoto(request)
+            return await MainActor.run {
+                let cutoff = Date().addingTimeInterval(-30 * 60)
+                self.photoCaptures = self.photoCaptures.filter { $0.value.createdAt > cutoff }
+                self.photoCaptures[capture.requestId] = capture
+                return capture.requestId
+            }
+        }
+
+        AsyncFunction("photoCaptureStage") { (requestId: String, stage: String) -> [String: Any]? in
+            guard let capture = await MainActor.run(body: { self.photoCaptures[requestId] }) else {
+                throw BluetoothSdkError(code: "photo_released", message: "No photo capture \(requestId).")
+            }
+            switch stage {
+            case "captured":
+                try await capture.captured()
+                return nil
+            case "preview":
+                return try await capture.preview().values
+            default:
+                return try await capture.photo().values
+            }
+        }
+
+        AsyncFunction("releasePhotoCapture") { (requestId: String) in
+            await MainActor.run { self.photoCaptures.removeValue(forKey: requestId)?.release() }
+        }
+
+        // A photo file on the phone (from the glasses Wi-Fi link, or a stream frame): its thumbnail beside it.
+        AsyncFunction("makePhotoThumbnail") { (fileUri: String) -> [String: Any]? in
+            PhotoThumbnails.make(fileUri)?.values
         }
 
         // MARK: - OTA Commands
@@ -1051,8 +1089,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             sendEvent("rgb_led_control_response", response.values)
         case let .streamStatus(status):
             sendEvent("stream_status", status.values)
-        case let .keepAliveAck(ack):
-            sendEvent("keep_alive_ack", ack.values)
+        case let .messageDeliveryFailed(event):
+            sendEvent("message_delivery_failed", event.values)
         case let .otaStartAck(event):
             sendEvent("ota_start_ack", event.values)
         case let .otaStatus(event):
@@ -1126,8 +1164,13 @@ private extension Device {
             model: DeviceModel.fromDeviceType(model),
             name: name,
             identifier: identifier?.isEmpty == true ? nil : identifier,
+            projectName: (values["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             rssi: rssi,
-            id: id
+            id: id,
+            pairingMode: values["pairingMode"] as? Bool,
+            pairingCode: (values["pairingCode"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            // The pairing flow reads it to tell a declined secure pair from a failed legacy one.
+            securePairingCapable: values["securePairingCapable"] as? Bool
         )
     }
 }

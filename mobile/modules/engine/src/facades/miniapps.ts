@@ -8,35 +8,50 @@
  * MentraJS router) are exported from `@mentra/engine` directly; the host mounts a
  * `<WebView>` wired to them. This facade is the lifecycle half.
  */
-import {getConfigValues} from "../runtime/bootstrap"
+import {getConfigValues, isDevMiniappAllowed} from "../runtime/bootstrap"
 import appRegistry from "../services/AppRegistry"
 import {cloudClientService} from "../services/CloudClientService"
 import {onDeferredMiniappUpdateReady} from "../services/deferredMiniappUpdates"
+import devServerBridge from "../services/DevServerBridge"
 import {normalizeCoreUrl} from "../services/fleet/coreUrl"
-import {installMiniapp, type InstallMiniappOptions, type InstallMiniappResult} from "../services/installMiniapp"
+import {
+  installMiniapp,
+  readMiniappListing,
+  type InstallMiniappOptions,
+  type InstallMiniappResult,
+} from "../services/installMiniapp"
+import {installMiniappFromLink, type InstallMiniappFromLinkOptions} from "../services/installMiniappFromLink"
+import {installLocalBuild} from "../services/localBuildInstall"
 import localMiniappRuntime from "../services/LocalMiniappRuntime"
 import {fetchMiniappBundle, fetchMiniappJson} from "../services/miniappFetch"
+import {miniappPins} from "../services/miniappPins"
 import {registryStatusStore} from "../services/miniappRegistryStatusStore"
 import {installMiniappRelease} from "../services/miniappReleaseInstall"
-import {MiniappUrlUpdater} from "../services/miniappUrlUpdates"
+import {miniappLauncher, type MiniappStartWait} from "../services/MiniappLauncher"
+import {LOCAL_CHECK_TIMEOUT_MS, MiniappUrlUpdater, START_UPDATE_LIMITS} from "../services/miniappUrlUpdates"
 import {
+  acceptRunningUpdate,
+  onRunningUpdateAccepted,
   onRunningUpdateFailed,
-  onRunningUpdatePrompt,
-  onRunningUpdatePromptDue,
-  type PendingRunningUpdatePrompt,
+  onRunningUpdateOffersChanged,
   type RunningUpdateFailure,
-} from "../services/runningUpdatePrompt"
+  type RunningUpdateOffer,
+  runningUpdateOffer,
+} from "../services/runningUpdateOffer"
 import {isSystemMiniappPackage} from "../services/SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "../services/systemMiniappTrust"
-import {launchesWithPairedGlasses, onMiniappOpenedByUser, useAppStatusStore} from "../stores/apps"
+import {launchesWithPairedGlasses, useAppStatusStore} from "../stores/apps"
 import type {ClientApp} from "../types"
 import {MiniappRunningError} from "../utils/storeInstallRuntime"
+import {BgTimer} from "../utils/timers"
 
 type AppsState = ReturnType<typeof useAppStatusStore.getState>
 
 // A named function alias lets declaration inference choose the excluded internal
 // barrel. Keep its identity, but describe this public member with public DTOs.
 const install: (url: string, options: InstallMiniappOptions) => Promise<InstallMiniappResult> = installMiniapp
+const installFromLink: (link: string, options: InstallMiniappFromLinkOptions) => Promise<InstallMiniappResult> =
+  installMiniappFromLink
 
 const urlUpdater = new MiniappUrlUpdater({
   installedPackages: async () =>
@@ -45,17 +60,23 @@ const urlUpdater = new MiniappUrlUpdater({
   releaseIdentity: (packageName, version) => appRegistry.getReleaseIdentity(packageName, version),
   isSystemPackage: isSystemMiniappPackage,
   firstPartyUrl: (packageName) => firstPartyMiniappUrl(getConfigValues(), packageName),
-  hasDevelopmentSelection: (packageName) => localMiniappRuntime.hasDevelopmentSelection(packageName),
-  compatibilityPolicy: () => {
-    const policy = localMiniappRuntime.currentInstallCompatibilityPolicy()
-    return policy ? {hostVersion: policy.hostVersion, supportedSdkRange: policy.supportedSdkRange} : null
-  },
+  isDevelopmentBuild: (packageName) => appRegistry.isDevelopmentBuild(packageName),
+  developmentAllowed: (packageName) => isDevMiniappAllowed(packageName),
+  pinFor: miniappPins.pinFor,
+  compatibilityPolicy: () => ({hostVersion: getConfigValues().hostVersion}),
   launchesWithPairedGlasses,
-  // Redirects come back to the updater, which follows moves itself.
-  fetchManifest: (url, {etag, packageName}) =>
-    fetchMiniappJson(url, {...(etag ? {etag} : {}), packageForChallenge: packageName, redirect: "manual"}),
-  fetchBundle: (url, options) => fetchMiniappBundle(url, options),
+  // Redirects come back to the updater, which follows moves itself. A local address is asked nothing more than its
+  // files, and has a short time to answer.
+  fetchManifest: (url, {etag, packageName, local}) =>
+    fetchMiniappJson(url, {
+      ...(etag ? {etag} : {}),
+      ...(local ? {timeoutMs: LOCAL_CHECK_TIMEOUT_MS} : {packageForChallenge: packageName}),
+      redirect: "manual",
+    }),
+  fetchBundle: (url, {local, ...options}) =>
+    fetchMiniappBundle(url, {...options, ...(local ? {answerChallenge: false} : {})}),
   install: installMiniappRelease,
+  installLocal: installLocalBuild,
   keepVersions: (packageName, versions) => appRegistry.gcReleaseVersions(packageName, versions),
   isRunningError: (error) => error instanceof MiniappRunningError,
   installSession: () => localMiniappRuntime.installSession(),
@@ -75,9 +96,18 @@ const urlUpdater = new MiniappUrlUpdater({
   setReleaseSourceUrl: (packageName, version, fromUrl, sourceUrl) =>
     appRegistry.setReleaseSourceUrl(packageName, version, fromUrl, sourceUrl),
   now: () => Date.now(),
+  setTimeout: (callback, ms) => BgTimer.setTimeout(callback, ms),
+  clearTimeout: (handle) => BgTimer.clearTimeout(handle as number),
   log: (message) => console.log(`MiniappUpdates: ${message}`),
   warn: (message, error) => console.warn(`MiniappUpdates: ${message}`, error ?? ""),
 })
+
+// Every start of a miniapp that isn't running waits for this check first, in the launcher.
+miniappLauncher.setUpdateCheck((packageName, onInstalling) =>
+  urlUpdater.checkBeforeStart(packageName, START_UPDATE_LIMITS, onInstalling),
+)
+// A local build's server says a new build is ready, or its console connection opened: check its address now.
+devServerBridge.onCheck((packageName) => urlUpdater.checkNow(packageName))
 
 export const miniapps = {
   /** All installed miniapps (snapshot). */
@@ -123,46 +153,42 @@ export const miniapps = {
     timeoutMs?: number,
   ): Promise<unknown> => localMiniappRuntime.invokeActionFromHost(packageName, actionId, params, timeoutMs),
   /**
-   * Check every installed miniapp's own URL and install newer releases,
-   * silently. A running miniapp's update waits until it stops.
+   * Check every installed miniapp's own URL and install what it serves when
+   * that is another build than the one installed, silently. A running
+   * miniapp's update is offered (`updateOffer`) and waits until it stops.
    */
   checkForUpdates: (): Promise<void> => urlUpdater.checkAll(),
   /**
-   * Check a miniapp a person just opened, unless it was checked within the
-   * last minute. Its update is staged and asked about.
+   * What a start of the miniapp waits for before it runs, or null when none waits. A miniapp that isn't running is
+   * checked for an update before it starts, so that another build installs while it is stopped instead of asking
+   * to restart it: `"check"` while its URL is checked, for 5 seconds at most, then `"update"` while the build that
+   * check found installs, for 30 seconds at most. The host shows the miniapp's splash meanwhile, and says it is
+   * updating during `"update"`. `stop` cancels a start that still waits: nothing starts.
    */
-  checkOpenedForUpdate: (packageName: string): Promise<void> => urlUpdater.checkOpened(packageName),
+  startWait: (packageName: string): MiniappStartWait | null => miniappLauncher.startWait(packageName),
+  /** Called whenever `startWait` changes for any miniapp. Returns an unsubscribe. */
+  onStartWaitChanged: (listener: () => void): (() => void) => miniappLauncher.onStartWaitChanged(listener),
   /**
-   * A person opened a miniapp: started it themselves, or opened one again after answering Not now to its update.
-   * Automatic starts (restoring what ran before, an update's restart) are not announced. Returns an unsubscribe.
+   * The update offered for a running miniapp, or null. The host shows it discreetly, never over the miniapp: ignored,
+   * it installs once the miniapp stops or before its next start. `acceptUpdate` installs it now.
    */
-  onOpened: (listener: (packageName: string) => void): (() => void) => {
-    const unsubscribeStarted = onMiniappOpenedByUser(listener)
-    const unsubscribeDue = onRunningUpdatePromptDue(listener)
-    return () => {
-      unsubscribeStarted()
-      unsubscribeDue()
-    }
-  },
-  /**
-   * Render "update now?" prompts for running miniapps and answer each one. The
-   * engine decides when one may appear (foreground, one at a time; after Not
-   * now, only once the person opens that miniapp again). Returns an unsubscribe.
-   */
-  onUpdatePrompt: (listener: (prompt: PendingRunningUpdatePrompt) => void): (() => void) =>
-    onRunningUpdatePrompt(listener),
+  updateOffer: (packageName: string): RunningUpdateOffer | null => runningUpdateOffer(packageName),
+  /** Called whenever an update offer appears or goes. Returns an unsubscribe. */
+  onUpdateOffersChanged: (listener: () => void): (() => void) => onRunningUpdateOffersChanged(listener),
+  /** The person chose Update on an offer: the miniapp closes, its update installs, and it opens again on it. */
+  acceptUpdate: (packageName: string): void => acceptRunningUpdate(packageName),
   /** An accepted update failed; the installed version was started again. Returns an unsubscribe. */
   onUpdateFailed: (listener: (failure: RunningUpdateFailure) => void): (() => void) => onRunningUpdateFailed(listener),
   /**
-   * A miniapp whose automatic update waited for it has stopped, or was opened again after Not now so its update may
-   * ask again: run the updater for it. Returns an unsubscribe.
+   * A miniapp whose automatic update waited for it has stopped, or the person chose Update on its offer: run the
+   * updater for it. Returns an unsubscribe.
    */
   onDeferredUpdateReady: (listener: (packageName: string) => void): (() => void) => {
     const unsubscribeStopped = onDeferredMiniappUpdateReady(listener)
-    const unsubscribeDue = onRunningUpdatePromptDue(listener)
+    const unsubscribeAccepted = onRunningUpdateAccepted(listener)
     return () => {
       unsubscribeStopped()
-      unsubscribeDue()
+      unsubscribeAccepted()
     }
   },
   /** Stop all running miniapps. */
@@ -174,6 +200,18 @@ export const miniapps = {
    * `InstallMiniappError` with a code.
    */
   install,
+  /**
+   * Install from what a person opened, scanned or pasted: an open link (`apps.mentraglass.com/open?url=…`, or
+   * `<scheme>://open?url=…` on one of the host app's `schemes`), a package link (looked up in `directoryUrl`) or a
+   * miniapp URL. Resolves as `install` does; throws `MiniappLinkError` when the link names nothing to install, and
+   * `InstallMiniappError` when the install stops.
+   */
+  installFromLink,
+  /**
+   * Read what the miniapp at a miniapp URL is called, its icon and version, from its `miniapp.json`, without
+   * installing anything. Throws `InstallMiniappError` with a code.
+   */
+  readListing: (url: string) => readMiniappListing(url),
   /** Uninstall a miniapp. */
   uninstall: (...args: Parameters<AppsState["uninstall"]>) => useAppStatusStore.getState().uninstall(...args),
   /** Persist a miniapp's captured screenshot (the switcher/card preview). */

@@ -31,6 +31,9 @@
  *  - the registered miniapp websites (`website-clients.service.ts`), which are
  *    third-party: the person consents, and their tokens are miniapp tokens for
  *    one package;
+ *  - the AI clients registered for the Mentra MCP (`mcp-clients.service.ts`),
+ *    which are third-party: the person consents to the miniapps each may
+ *    read, and their tokens are good for the Mentra MCP alone;
  *  - the sign-in site's own client (`ACCOUNT_CLIENT_ID`), which exists so a
  *    person can sign in to the site's Connected apps page. It needs no
  *    configuration, redirects only to that page, and no token issued to it is
@@ -39,6 +42,7 @@
 
 import {ConfigurationError, isDeployedEnvironment} from "../signin/config"
 import {oidcIssuer} from "./config"
+import {activeMcpClient, isMcpClientId} from "./mcp-clients.service"
 import {activeWebsiteClient, isWebsiteClientId} from "./website-clients.service"
 
 export const CLIENT_KINDS = ["admin_portal", "workspace_portal", "console", "cli"] as const
@@ -76,10 +80,13 @@ export interface WebsiteBinding {
 
 export interface OidcClient {
   clientId: string
-  /** `website` for a registered miniapp website, `account` for the sign-in site's own client; a configured kind otherwise. */
-  kind: ClientKind | "website" | "account"
+  /**
+   * `website` for a registered miniapp website, `mcp` for an AI client of the Mentra MCP, `account` for the sign-in
+   * site's own client; a configured kind otherwise.
+   */
+  kind: ClientKind | "website" | "mcp" | "account"
   name: string
-  /** First-party clients (every configured one, and the sign-in site's own) see no consent screen. A miniapp website is never one. */
+  /** First-party clients (every configured one, and the sign-in site's own) see no consent screen. A website or AI client is never one. */
   firstParty: boolean
   /** Set for a miniapp website, null for a first-party client. */
   website: WebsiteBinding | null
@@ -135,6 +142,7 @@ function parseClient(value: unknown, index: number): OidcClient {
   if (!CLIENT_ID.test(clientId)) fail(`entry ${index} clientId must be 1-64 letters, digits, "_" or "-"`)
   // That prefix is the registered websites': a configured client must never answer for one.
   if (isWebsiteClientId(clientId)) fail(`entry ${index} clientId must not start with "mwc_"`)
+  if (isMcpClientId(clientId)) fail(`entry ${index} clientId must not be an AI client's`)
   if (clientId === ACCOUNT_CLIENT_ID) fail(`entry ${index} clientId "${ACCOUNT_CLIENT_ID}" is the sign-in site's own`)
   const label = `client "${clientId}"`
   const kind = entry.kind
@@ -221,7 +229,7 @@ export function clientSecret(client: OidcClient): string | null {
 export async function findClient(clientId: string): Promise<OidcClient | null> {
   if (clientId === ACCOUNT_CLIENT_ID) return accountClient()
   const client = configuredClients().find(entry => entry.clientId === clientId) ?? null
-  if (!client) return findWebsiteClient(clientId)
+  if (!client) return isMcpClientId(clientId) ? findMcpClient(clientId) : findWebsiteClient(clientId)
   if (client.confidential && !clientSecret(client)) return null
   return client
 }
@@ -268,6 +276,24 @@ async function findWebsiteClient(clientId: string): Promise<OidcClient | null> {
     secretEnv: null,
     redirectUris: website.redirectUris,
     // A site signs the person out of itself; it is not sent back from the sign-in server's sign-out.
+    postLogoutRedirectUris: [],
+    grantTypes: ["authorization_code", "refresh_token"],
+  }
+}
+
+/** A registered AI client of the Mentra MCP as a client; null for anything else. */
+async function findMcpClient(clientId: string): Promise<OidcClient | null> {
+  const client = await activeMcpClient(clientId)
+  if (!client) return null
+  return {
+    clientId: client.clientId,
+    kind: "mcp",
+    name: client.name,
+    firstParty: false,
+    website: null,
+    confidential: false,
+    secretEnv: null,
+    redirectUris: client.redirectUris,
     postLogoutRedirectUris: [],
     grantTypes: ["authorization_code", "refresh_token"],
   }

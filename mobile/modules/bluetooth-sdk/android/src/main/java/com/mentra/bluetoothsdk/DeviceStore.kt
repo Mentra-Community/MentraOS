@@ -184,6 +184,10 @@ object DeviceStore {
         store.set(category, key, value)
     }
 
+    fun remove(category: String, key: String) {
+        store.remove(category, key)
+    }
+
     /** Apply changes with side effects */
     fun apply(category: String, key: String, value: Any) {
         val oldValue = store.get(category, key)

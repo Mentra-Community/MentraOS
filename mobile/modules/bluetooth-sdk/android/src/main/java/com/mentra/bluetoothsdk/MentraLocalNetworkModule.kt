@@ -16,11 +16,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
- * MentraOS-internal transport for glasses-local traffic without process network binding. Gallery
- * sync and hotspot OTA join through [ScopedSoftApNetwork], the same join Mentra Call and the
- * managed relay use, and send their HTTP over the `Network` it returns.
+ * MentraOS-internal transport for glasses-local traffic without process network binding. The
+ * glasses Wi-Fi service joins [ScopedSoftApNetwork.shared] here, once for every consumer; gallery
+ * sync and hotspot OTA send their HTTP over the `Network` it returns, and Mentra Call and the
+ * managed relay borrow it.
  */
 class MentraLocalNetworkModule : Module() {
     private companion object {
@@ -29,15 +31,26 @@ class MentraLocalNetworkModule : Module() {
 
     private val lock = Any()
     private val executor = Executors.newCachedThreadPool()
+    private val delays = Executors.newSingleThreadScheduledExecutor()
     // Joins block, so they run one at a time off the JS thread. Disconnect does not queue
     // behind them: releasing the network ends a join in progress at once.
     private val joins = Executors.newSingleThreadExecutor()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
     private var scoped: ScopedSoftApNetwork? = null
+    /** Bumped by every connect and disconnect, so a join that was superseded knows it. */
+    private var generation = 0
 
     override fun definition() = ModuleDefinition {
         Name("MentraLocalNetwork")
         Events("downloadProgress", "networkLost")
+
+        /** Where the glasses Wi-Fi service saves files it fetches, such as deferred photos. */
+        Function("cacheDirectory") { appContext.reactContext?.cacheDir?.absolutePath ?: "" }
+
+        /** The service's timers: JS timers pause while the app is in the background. */
+        AsyncFunction("delay") { ms: Long, promise: Promise ->
+            delays.schedule({ promise.resolve(null) }, ms.coerceAtLeast(0), TimeUnit.MILLISECONDS)
+        }
 
         Function("getNetworkDiagnostics") {
             val manager = connectivityManager()
@@ -64,7 +77,20 @@ class MentraLocalNetworkModule : Module() {
         }
 
         AsyncFunction("connect") { ssid: String, password: String, incoming: Boolean, promise: Promise ->
-            connect(ssid, password, incoming, promise)
+            connect(ssid, password, incoming, wifiDirect = false, promise)
+        }
+
+        /** The glasses' Wi-Fi Direct group instead of their hotspot; this asks them for it too. */
+        AsyncFunction("connectWifiDirect") { incoming: Boolean, promise: Promise ->
+            connect("", "", incoming, wifiDirect = true, promise)
+        }
+
+        /** Whether this phone and the connected glasses can use Wi-Fi Direct now; right after connecting, it waits for the glasses to say. */
+        AsyncFunction("wifiDirectAvailable") { promise: Promise ->
+            // Off Expo's shared queue: the wait must not hold up the module's other calls.
+            executor.execute {
+                promise.resolve(appContext.reactContext?.let { ScopedSoftApNetwork.shared(it).wifiDirectAvailable() } == true)
+            }
         }
 
         AsyncFunction("request") {
@@ -113,7 +139,7 @@ class MentraLocalNetworkModule : Module() {
             "ConnectivityManager is unavailable"
         }
 
-    private fun connect(ssid: String, password: String, incoming: Boolean, promise: Promise) {
+    private fun connect(ssid: String, password: String, incoming: Boolean, wifiDirect: Boolean, promise: Promise) {
         joins.execute {
             disconnect()
             val context = appContext.reactContext?.applicationContext
@@ -121,22 +147,26 @@ class MentraLocalNetworkModule : Module() {
                 promise.reject("ERR_LOCAL_WIFI_REQUEST", "No React context", null)
                 return@execute
             }
-            val network = ScopedSoftApNetwork(context)
-            synchronized(lock) { scoped = network }
+            // The process's one glasses network: Mentra Call and the relay borrow what this joins.
+            val network = ScopedSoftApNetwork.shared(context)
+            val mine = synchronized(lock) {
+                scoped = network
+                ++generation
+            }
+            val current = { synchronized(lock) { generation == mine } }
             val listener =
                 object : ScopedSoftApNetwork.Listener {
                     override fun onAvailable(network: Network, localIpv4: String) = Unit
 
                     override fun onLost(error: ScopedNetworkError) {
-                        if (synchronized(lock) { scoped !== network }) return
+                        if (!current()) return
                         cancelAll()
                         sendEvent("networkLost", mapOf("ssid" to ssid))
                     }
                 }
             try {
-                network.join(ssid, password, listener, incoming)
-                if (synchronized(lock) { scoped !== network }) {
-                    network.release()
+                val name = if (wifiDirect) network.joinWifiDirect(listener) else ssid.also { network.join(it, password, listener, incoming) }
+                if (!current()) {
                     promise.reject("ERR_LOCAL_WIFI_CANCELLED", "Local WiFi connection cancelled", null)
                     return@execute
                 }
@@ -144,16 +174,16 @@ class MentraLocalNetworkModule : Module() {
                 promise.resolve(
                     buildMap<String, Any> {
                         put("connected", true)
-                        put("ssid", ssid)
+                        put("ssid", name)
                         network.localIpv4()?.let { put("localAddress", it) }
+                        network.gatewayIpv4()?.let { put("gateway", it) }
                     },
                 )
             } catch (error: Exception) {
-                val cancelled = synchronized(lock) { (scoped !== network).also { if (!it) scoped = null } }
-                if (cancelled) {
+                if (!current()) {
                     promise.reject("ERR_LOCAL_WIFI_CANCELLED", "Local WiFi connection cancelled", error)
                 } else {
-                    network.release()
+                    disconnect()
                     val code = (error as? ScopedNetworkError)?.code ?: "ERR_LOCAL_WIFI_REQUEST"
                     promise.reject(code, error.message ?: "Could not connect to $ssid", error)
                 }
@@ -271,9 +301,10 @@ class MentraLocalNetworkModule : Module() {
     }
 
     private fun openConnection(requestId: String, url: String): HttpURLConnection {
-        val network = synchronized(lock) { scoped }?.network()
+        val scoped = synchronized(lock) { scoped }?.takeIf { it.isAvailable() }
             ?: throw IllegalStateException("Local WiFi is not connected")
-        val connection = network.openConnection(URL(url)) as HttpURLConnection
+        // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
+        val connection = (scoped.network()?.openConnection(URL(url)) ?: URL(url).openConnection()) as HttpURLConnection
         activeConnections[requestId] = connection
         return connection
     }
@@ -293,7 +324,10 @@ class MentraLocalNetworkModule : Module() {
 
     private fun disconnect() {
         cancelAll()
-        val network = synchronized(lock) { scoped.also { scoped = null } }
+        val network = synchronized(lock) {
+            generation++
+            scoped.also { scoped = null }
+        }
         network?.release()
     }
 }

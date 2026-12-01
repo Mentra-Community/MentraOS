@@ -1,6 +1,6 @@
 {
   "name": "@mentra/miniapp",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "description": "SDK for building MentraOS local miniapps (browser/WebView)",
   "author": "Mentra Labs",
   "license": "Apache-2.0",
@@ -33,6 +33,10 @@
       "types": "./dist/hardware.d.ts",
       "default": "./dist/hardware.js"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -57,7 +61,7 @@
     }
   },
   "dependencies": {
-    "@mentra/cloud-protocol": "3.4.1",
+    "@mentra/cloud-protocol": "3.5.0",
     "eventemitter3": "^5.0.1"
   },
   "devDependencies": {

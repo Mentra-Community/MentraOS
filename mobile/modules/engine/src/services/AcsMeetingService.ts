@@ -339,21 +339,6 @@ export function parseAcsVideoSource(raw: unknown): AcsVideoSource {
 }
 
 /**
- * The app's default network after a hotspot join.
- *
- * `usable` is the only field to branch on; the rest is for the note the wearer sees and the trace.
- * A held cellular request brings the radio up but does not promise the default route has switched
- * or validated, so this is asked separately rather than inferred from the hold.
- */
-export interface DefaultNetworkStatus {
-  transport: string
-  validated: boolean
-  present: boolean
-  usable: boolean
-  detail: string
-}
-
-/**
  * Which path the wearer took into the call.
  *
  * Diagnostic only — nothing behaves differently — but it is carried all the way to the native
@@ -436,18 +421,9 @@ type NativeModule = {
    * the new URL. Absent on natives that predate rebind; disabled natives reject.
    */
   rebindSoftApIngest?(): Promise<string>
-  /**
-   * Join the glasses hotspot as a scoped, internet-less network; resolves with this phone's
-   * address on it. Absent on natives that predate SoftAP.
-   */
-  joinScopedNetwork?(ssid: string, passphrase: string): Promise<string>
-  joinScopedNetworkWithGateway?(ssid: string, passphrase: string, gateway: string): Promise<string>
   /** Is this phone's Wi-Fi radio on? Absent on natives that predate the preflight. */
   isWifiEnabled?(): Promise<boolean>
   beginTrace?(traceId: string): Promise<void>
-  leaveScopedNetwork?(): Promise<void>
-  cancelScopedNetworkJoin?(): Promise<void>
-  awaitDefaultNetworkAfterHotspot?(): Promise<DefaultNetworkStatus>
   /**
    * TCP-probe the hotspot gateway over the scoped network. Absent on natives that predate it.
    * `detail` is a one-line human summary (address, port, latency or the failure).
@@ -455,11 +431,6 @@ type NativeModule = {
   probeScopedGateway?(): Promise<{reachable: boolean; detail: string}>
   /** The joined hotspot: `prefix` is what the media path must stay inside. */
   scopedNetworkInfo?(): Promise<{available: boolean; localIpv4: string | null; prefix: string | null}>
-  /**
-   * Wait for the app's default network to be validated, after the hotspot join changed it.
-   * Absent on natives that predate the cellular transition handling.
-   */
-  awaitValidatedDefaultNetwork?(): Promise<DefaultNetworkStatus>
   getState(): Promise<MeetingState>
   /**
    * Hand one chunk of already-decoded microphone PCM to the ACS uplink. Synchronous on purpose:
@@ -644,7 +615,7 @@ class AcsMeetingService {
       await getNative()?.cancelGlassesStill?.(requestId)
     },
     requestGlassesPhoto: ({requestId, uploadUrl}) =>
-      BluetoothSdk.requestPhoto({
+      BluetoothSdk.uploadPhoto({
         requestId,
         size: "max",
         mode: "photo",
@@ -665,14 +636,6 @@ class AcsMeetingService {
   })
   /** Mid-call republish waiters: live resolves true, leave/timeout resolves false. Failed is ignored. */
   private readonly mediaLiveWaiters = new Set<(live: boolean) => void>()
-  private scopedLostSub: {remove: () => void} | null = null
-  private readonly scopedLostListeners = new Set<(error: {code: string; message: string}) => void>()
-  /**
-   * Set before the scoped network is released, so the loss we are about to cause is not reported as
-   * one that happened to us. Android emits `onLost` for a deliberate release, and a naive wiring
-   * turns every successful Leave and End into a mid-call network error.
-   */
-  private scopedTerminating = false
   /**
    * Bumped by every join and every release, and captured by everything that can outlive a call:
    * the `mic_pcm` listener and the in-flight `native.join`.
@@ -821,118 +784,9 @@ class AcsMeetingService {
     return await native.isWifiEnabled()
   }
 
-  /**
-   * Join the glasses hotspot as a scoped, internet-less network, returning this phone's address on
-   * it. Called before the ACS join, because the local WHIP listener has to bind to that address.
-   *
-   * A host without the native function is not a host that silently skips the join — the SoftAP call
-   * has no network to run on, so this reports the reason instead.
-   */
-  async joinScopedNetwork(
-    ssid: string,
-    passphrase: string,
-    gateway?: string,
-    report?: (detail: string) => void,
-  ): Promise<string | undefined> {
-    const native = getNative()
-    if (!native?.joinScopedNetwork) {
-      throw new Error("This host cannot join the glasses hotspot; SoftAP calling is unavailable")
-    }
-    this.scopedTerminating = false
-    this.bindScopedNetworkLost(native)
-    await native.beginTrace?.(softapTraceId())
-    if (this.scopedTerminating) throw new Error("Hotspot join cancelled")
-    const progress =
-      Platform.OS === "ios" && report
-        ? native.addListener("onScopedNetworkProgress", (event) => {
-            if (!this.scopedTerminating && event.permissionRequired === true) {
-              report(
-                "Allow Local Network access to connect to your glasses. If you previously denied access, enable it in Settings, or cancel to return home.",
-              )
-            }
-          })
-        : undefined
-    try {
-      if (native.joinScopedNetworkWithGateway) {
-        if (!gateway) throw new Error("The glasses did not report a hotspot gateway")
-        return await native.joinScopedNetworkWithGateway(ssid, passphrase, gateway)
-      }
-      return await native.joinScopedNetwork(ssid, passphrase)
-    } finally {
-      progress?.remove()
-    }
-  }
-
-  /**
-   * Subscribe to "the glasses hotspot went away while we still wanted it".
-   *
-   * Only unexpected losses arrive here. Native drops the framework callback for a network it
-   * released itself, and [leaveScopedNetwork] raises the terminal intent before releasing, so a
-   * normal Leave or End cannot manufacture a mid-call failure.
-   */
-  onScopedNetworkLost(listener: (error: {code: string; message: string}) => void): () => void {
-    this.scopedLostListeners.add(listener)
-    return () => this.scopedLostListeners.delete(listener)
-  }
-
-  private bindScopedNetworkLost(native: NativeModule): void {
-    if (this.scopedLostSub) return
-    try {
-      this.scopedLostSub = native.addListener("onScopedNetworkLost", (event) => {
-        if (this.scopedTerminating) {
-          console.log("[AcsMeeting] phase=scoped-lost-expected", {code: event.code})
-          return
-        }
-        const error = {
-          code: typeof event.code === "string" ? event.code : "SOFTAP_NETWORK_LOST",
-          message: typeof event.message === "string" ? event.message : "The glasses hotspot went away",
-        }
-        console.warn("[AcsMeeting] phase=scoped-lost", error)
-        for (const listener of [...this.scopedLostListeners]) {
-          try {
-            listener(error)
-          } catch (listenerError) {
-            console.warn("[AcsMeeting] scoped-lost listener threw", listenerError)
-          }
-        }
-      })
-    } catch (error) {
-      // A native that predates the event simply never reports mid-call loss; that is a smaller
-      // problem than failing the join over a missing listener.
-      console.warn("[AcsMeeting] scoped network loss events unavailable", error)
-      this.scopedLostSub = null
-    }
-  }
-
-  /** Raise the terminal intent so the release we are about to do is not read as a failure. */
-  beginScopedTeardown(): void {
-    this.scopedTerminating = true
-  }
-
-  /**
-   * Wait until the phone's default network is validated again after the hotspot join.
-   *
-   * Joining the glasses hotspot takes the phone off Wi-Fi, and ACS needs the internet for the very
-   * next step. Waiting is what turns a 40-second join timeout with device-wide DNS failures into a
-   * short, named wait — or an honest failure. Null when the host cannot tell.
-   */
-  async awaitValidatedDefaultNetwork(): Promise<DefaultNetworkStatus | null> {
-    const native = getNative()
-    if (!native?.awaitValidatedDefaultNetwork) return null
-    return await native.awaitValidatedDefaultNetwork()
-  }
-
-  /** Cleanup may restore home Wi-Fi; only the live SoftAP leg requires cellular on iOS. */
-  async awaitDefaultNetworkAfterHotspot(): Promise<DefaultNetworkStatus | null> {
-    const native = getNative()
-    return native?.awaitDefaultNetworkAfterHotspot
-      ? await native.awaitDefaultNetworkAfterHotspot()
-      : await this.awaitValidatedDefaultNetwork()
-  }
-
-  async cancelScopedNetworkJoin(): Promise<void> {
-    this.scopedTerminating = true
-    await getNative()?.cancelScopedNetworkJoin?.()
+  /** Tag this call's native SoftAP trace lines with the engine's trace id. */
+  async beginTrace(): Promise<void> {
+    await getNative()?.beginTrace?.(softapTraceId())
   }
 
   /**
@@ -943,19 +797,6 @@ class AcsMeetingService {
     const native = getNative()
     if (!native?.probeScopedGateway) return null
     return await native.probeScopedGateway()
-  }
-
-  /** Safe to call when nothing was joined: teardown runs after failed starts too. */
-  async leaveScopedNetwork(): Promise<void> {
-    // Intent first, release second. The other order is the false-positive bug: Android reports the
-    // loss we asked for, and the call reports a network failure as it is successfully ending.
-    this.scopedTerminating = true
-    try {
-      await getNative()?.leaveScopedNetwork?.()
-    } finally {
-      this.scopedLostSub?.remove()
-      this.scopedLostSub = null
-    }
   }
 
   /**
@@ -1057,7 +898,7 @@ class AcsMeetingService {
   }
 
   /**
-   * On Android, pin cellular and sign in before the glasses hotspot exists.
+   * On Android, sign in before the glasses link exists.
    *
    * SoftAP DNS cannot resolve Teams hosts. Doing this on the phone's existing internet is what
    * stops `createCallAgent` from hanging until the hotspot is torn down.
@@ -1277,6 +1118,11 @@ class AcsMeetingService {
 
   notePhotoPause(pauseId: string): void {
     this.photoPauseId = pauseId
+  }
+
+  /** The call's owner paused the glasses stream to give the camera to a full-size photo. */
+  photoPauseHeld(): boolean {
+    return this.photoPauseId !== null
   }
 
   clearPhotoPause(pauseId: string): void {
@@ -1516,8 +1362,6 @@ class AcsMeetingService {
     this.unwatchPhoneNetwork()
     await this.stopPcm()
     this.unbindNative()
-    this.scopedLostSub?.remove()
-    this.scopedLostSub = null
     this.owner = null
     this.whepUrl = null
     this.videoSource = null
@@ -2042,7 +1886,7 @@ class AcsMeetingService {
     // hotspot is what *causes* NetInfo to flap `none:offline → cellular:online` — the default
     // route looks gone for a beat, then cellular comes back. Rebuilding the WHIP listener on
     // that flap changes the ingest port after the glasses already have the old URL, and their
-    // POST hits a tombstone (HTTP 410). A real hotspot loss is `onScopedNetworkLost`, not this
+    // POST hits a tombstone (HTTP 410). A real hotspot loss comes from the glasses Wi-Fi service, not this
     // default-network watch. WHEP still needs the rebuild: that path rides the default route.
     if (softap) return
     if (!this.owner || !MEDIA_ACTIVE_PHASES.has(this.lastState.state)) return

@@ -105,6 +105,15 @@ class GuidedTests(unittest.TestCase):
         self.assertNotIn('install', calls)
         self.assertNotIn('preview', calls)
 
+    def test_a_new_connection_string_reaches_a_running_deployment_without_a_rollout(self):
+        self.write_state('infrastructure_verified', outputs={'workspaceOrigin': 'https://acme.example'})
+        self.args.mongo_url_stdin = True
+        with self.steps() as calls, patch.object(setup, 'ensure_database') as database, \
+             contextlib.redirect_stdout(io.StringIO()):
+            setup.guided(self.args, self.directory)
+        database.assert_called_once_with(self.args, setup.read_json(self.directory / 'deployment.config.json'))
+        self.assertNotIn('install', calls)
+
     def test_new_package_hands_over_to_upgrade(self):
         self.write_state('infrastructure_verified', release_hash='older-release')
         with self.steps() as calls:
@@ -629,7 +638,7 @@ class GuidedTests(unittest.TestCase):
     def test_teams_settings_email_domains_and_portal_sign_in_are_the_only_post_install_changes(self):
         self.assertEqual(setup.UPDATABLE_KEYS, {'sourceRegistryMirror', 'coreAdminEmails', 'teamsGraphTenantId',
                                                 'teamsGraphClientId', 'teamsGraphOrganizerId', 'verifiedEmailDomains',
-                                                'adminPortalSignIn'})
+                                                'adminPortalSignIn', 'fleet', 'fleetArchive', 'coreAdminEmailDomains'})
         self.assertTrue(setup.UPDATABLE_KEYS.isdisjoint(setup.BINDING_KEYS))
 
     def test_entra_handoffs_link_consent_and_assignment_when_not_admin(self):
@@ -879,6 +888,141 @@ class GuidedTests(unittest.TestCase):
             with self.assertRaisesRegex(setup.SetupError, 'Key Vault refused'):
                 setup.ensure_portal_secret(self.directory, self.config, state)
         self.assertIn(('removed', 'key-1'), calls)
+
+    def ensure_database(self, saved, given=None, tty=True, **flags):
+        args = argparse.Namespace(**flags)
+        found = setup.subprocess.CompletedProcess([], 0, '', '')
+        with patch.object(setup.subprocess, 'run', return_value=found), \
+             patch.object(setup, 'vault_get', return_value={'value': saved} if saved else None), \
+             patch.object(setup.sys.stdin, 'isatty', return_value=tty), patch.object(setup, 'vault_set') as vault_set, \
+             patch.object(setup.getpass, 'getpass', return_value=given or '') as prompt, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            setup.ensure_database(args, self.config)
+        return vault_set, prompt, out.getvalue()
+
+    def test_the_database_connection_string_goes_to_key_vault_and_nowhere_else(self):
+        url = 'mongodb+srv://mentra:s3cret@cluster0.abcde.mongodb.net/mentra-private?retryWrites=true&w=majority'
+        vault_set, prompt, out = self.ensure_database(None, url)
+        prompt.assert_called_once()
+        vault_set.assert_called_once_with(self.config, 'mongo-url', url)
+        self.assertNotIn('s3cret', out)
+        # A saved one is kept, without asking.
+        vault_set, prompt, _ = self.ensure_database('mongodb://saved/db')
+        prompt.assert_not_called()
+        vault_set.assert_not_called()
+
+    def test_a_connection_string_without_a_database_is_refused_and_never_echoed(self):
+        for url in ('mongodb+srv://mentra:s3cret@cluster0.abcde.mongodb.net/?retryWrites=true',
+                    'https://mentra:s3cret@cluster0.abcde.mongodb.net/db', 'mongodb://mentra:s3cret@host'):
+            with self.assertRaises(setup.SetupError) as raised:
+                self.ensure_database(None, url)
+            self.assertNotIn('s3cret', str(raised.exception))
+
+    def test_without_a_terminal_the_connection_string_comes_from_standard_input(self):
+        with self.assertRaisesRegex(setup.SetupError, '--mongo-url-stdin'):
+            self.ensure_database(None, tty=False)
+        url = 'mongodb://mentra:s3cret@mongo-0.example,mongo-1.example/mentra-private?replicaSet=rs0'
+        with patch.object(setup.sys.stdin, 'readline', return_value=url + '\n'):
+            vault_set, prompt, _ = self.ensure_database('mongodb://old/db', tty=False, mongo_url_stdin=True)
+        prompt.assert_not_called()
+        vault_set.assert_called_once_with(self.config, 'mongo-url', url)
+
+    def test_fleet_keeps_its_own_database_connection_string_in_key_vault(self):
+        self.config['fleet'] = True
+        url = 'mongodb+srv://mfm:' + 's3cret' + '@cluster0.abcde.mongodb.net/mentra-fleet?retryWrites=true'  # not one literal, for secret scanners
+        saved = {'mongo-url': 'mongodb://saved/core'}
+        found = setup.subprocess.CompletedProcess([], 0, '', '')
+        with patch.object(setup.subprocess, 'run', return_value=found), \
+             patch.object(setup, 'vault_get', side_effect=lambda config, name: {'value': saved[name]} if name in saved else None), \
+             patch.object(setup.sys.stdin, 'isatty', return_value=True), patch.object(setup, 'vault_set') as vault_set, \
+             patch.object(setup.getpass, 'getpass', return_value=url) as prompt, contextlib.redirect_stdout(io.StringIO()) as out:
+            setup.ensure_database(argparse.Namespace(), self.config)
+        prompt.assert_called_once()
+        vault_set.assert_called_once_with(self.config, 'fleet-mongo-url', url)
+        self.assertNotIn('s3cret', out.getvalue())
+        # Without a terminal it comes from standard input.
+        def headless(**flags):
+            with patch.object(setup.subprocess, 'run', return_value=found), \
+                 patch.object(setup, 'vault_get', side_effect=lambda config, name: {'value': saved[name]} if name in saved else None), \
+                 patch.object(setup.sys.stdin, 'isatty', return_value=False), patch.object(setup, 'vault_set') as vault_set, \
+                 patch.object(setup.sys.stdin, 'readline', return_value=url + '\n'), contextlib.redirect_stdout(io.StringIO()):
+                setup.ensure_database(argparse.Namespace(**flags), self.config)
+            return vault_set
+        with self.assertRaisesRegex(setup.SetupError, '--fleet-mongo-url-stdin'):
+            headless()
+        headless(fleet_mongo_url_stdin=True).assert_called_once_with(self.config, 'fleet-mongo-url', url)
+        # Without Fleet nothing is asked for it.
+        self.config['fleet'] = False
+        vault_set, prompt, _ = self.ensure_database(None, 'mongodb://h/core')
+        vault_set.assert_called_once_with(self.config, 'mongo-url', 'mongodb://h/core')
+
+    def test_fleet_needs_a_release_with_the_portal_and_mfm_images(self):
+        release = {'portalImage': 'ghcr.io/mentra-community/mentra-portal@sha256:' + 'b' * 64,
+                   'fleetImage': 'ghcr.io/mentra-community/mentra-fleet@sha256:' + 'c' * 64}
+        self.assertEqual(setup.fleet_settings(dict(self.config, fleet=False), release), {})
+        with self.assertRaisesRegex(setup.SetupError, 'no Mentra Portal or MFM images'):
+            setup.fleet_settings(dict(self.config, fleet=True), {})
+        name = self.config['deploymentId']
+        self.assertEqual(setup.fleet_settings(dict(self.config, fleet=True), release), dict(
+            release, portalName=f'ca-{name}-portal', fleetName=f'ca-{name}-fleet', fleetWorkerName=f'ca-{name}-fleet-wk',
+            portalIdentityName=f'id-{name}-portal', fleetIdentityName=f'id-{name}-fleet'))
+        # --fleet turns it on for an installed deployment, and the next install rolls it out.
+        state = self.write_state('infrastructure_verified')
+        with patch.object(setup, 'check_release', return_value=release):
+            self.assertFalse(setup.update_fleet(argparse.Namespace(fleet=False), self.directory, self.config, state))
+            self.assertTrue(setup.update_fleet(argparse.Namespace(fleet=True), self.directory, self.config, state))
+        self.assertIs(json.loads((self.directory / 'deployment.config.json').read_text())['fleet'], True)
+        self.assertEqual(json.loads((self.directory / 'state.json').read_text())['phase'], 'deploying')
+
+    def test_every_deploy_script_call_gets_the_fleet_settings(self):
+        release = {'portalImage': 'ghcr.io/mentra-community/mentra-portal@sha256:' + 'b' * 64,
+                   'fleetImage': 'ghcr.io/mentra-community/mentra-fleet@sha256:' + 'c' * 64}
+        saved = dict(json.loads((setup.ROOT / 'deployment.config.example.json').read_text()), fleet=True,
+                     tenantId=TENANT, coreApiClientId=SUB, mobileClientId=TENANT,
+                     sourceImage='ghcr.io/mentra-community/mentra-cloud@sha256:' + 'a' * 64)
+        def validate(config):
+            path = self.directory / 'check.json'
+            setup.write_json(path, config)
+            return subprocess.run(['bash', str(setup.ROOT / 'scripts/deploy.sh'), '--validate-only', str(path)],
+                                  capture_output=True, text=True)
+        # The saved configuration alone lacks the release's images, so deploy.sh refuses it.
+        self.assertNotEqual(validate(saved).returncode, 0)
+        with patch.object(setup, 'check_release', return_value=release):
+            result = validate(setup.script_config(saved))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # deploy, preview, validation and the vault bootstrap all take it from script_config.
+        source = (setup.ROOT / 'installer/setup.py').read_text()
+        self.assertEqual(source.count("str(ROOT / 'scripts/deploy.sh')"), 4)
+        self.assertEqual(source.count('script_config(config'), 5)  # the definition and its four calls
+
+    def test_an_atlas_private_endpoint_is_registered_before_its_connection_string(self):
+        # Atlas writes the resource ID in lower case.
+        service = ('/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg_abc_def/providers/'
+                   'Microsoft.Network/privateLinkServices/pls_6344ac8f51b94c6356527881')
+        self.config.update(virtualNetworkName='vnet-acme', atlasPrivateLinkServiceId=service)
+        endpoint = {'id': '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/privateEndpoints/vnet-acme-atlas',
+                    'networkInterfaces': [{'id': 'nic-id'}]}
+        calls = []
+        def azure(config, *argv):
+            calls.append(argv)
+            if argv[:2] == ('network', 'private-endpoint'):
+                if len(calls) == 1:
+                    raise setup.SetupError('not found')
+                return endpoint
+            return '10.40.2.4'
+        with patch.object(setup, 'azure', side_effect=azure), patch.object(setup, 'grant_vault_access') as network:
+            with self.assertRaises(setup.SetupError) as raised:
+                self.ensure_database(None, tty=False)
+        # The network is created with the ownership resources when it is missing.
+        network.assert_called_once_with(self.config)
+        self.assertIn('atlas privateEndpoints azure interfaces create 6344ac8f51b94c6356527881 '
+                      f"--projectId ATLAS_PROJECT_ID --privateEndpointId {endpoint['id']} --privateEndpointIpAddress 10.40.2.4",
+                      str(raised.exception))
+        self.assertIn('--mongo-url-stdin', str(raised.exception))
+        # A saved connection string needs nothing from Azure.
+        with patch.object(setup, 'azure') as untouched:
+            self.ensure_database('mongodb://saved/db')
+        untouched.assert_not_called()
 
     def core_registration(self, redirect=True, claim=True, scopes=('openid', 'email', 'profile')):
         ids = {'openid': 'id-openid', 'email': 'id-email', 'profile': 'id-profile', 'offline_access': 'id-offline'}
@@ -1137,7 +1281,7 @@ class GuidedTests(unittest.TestCase):
         verify.assert_called_once()
 
     def test_tenant_suggestion_follows_the_chosen_subscription(self):
-        answers = iter(['33333333-3333-3333-3333-333333333333', '', 'ACME', '', '', '', 'acme.example'])
+        answers = iter(['33333333-3333-3333-3333-333333333333', '', 'ACME', '', '', '', '', 'acme.example'])
         prompts = []
         def ask(label):
             prompts.append(label)
@@ -1176,9 +1320,29 @@ class GuidedTests(unittest.TestCase):
         self.assertEqual((config['subscriptionId'], config['tenantId']), (SUB, TENANT))
         self.assertEqual((config['location'], config['workspaceHostname']), ('westeurope', 'mentra.acme.example'))
         self.assertEqual(config['communicationDataLocation'], 'Europe')
+        # A new deployment's environment is created in its own network.
+        self.assertEqual((config['virtualNetworkName'], config['atlasPrivateLinkServiceId']), ('vnet-acme-mentra', ''))
+        service = ('/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg_abc_def/providers/'
+                   'Microsoft.Network/privateLinkServices/pls_6344ac8f51b94c6356527881')
+        config, _ = self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra',
+                                        atlasPrivateLinkServiceId=service), where='atlas')
+        self.assertEqual(config['atlasPrivateLinkServiceId'], service)
+        with self.assertRaisesRegex(setup.SetupError, 'privateLinkServices'):
+            self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra',
+                                atlasPrivateLinkServiceId='pls_6344ac8f51b94c6356527881'), where='service')
         with self.assertRaisesRegex(setup.SetupError, 'subdomain'):
             self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra',
                                 workspaceHostname='acme.example'), where='apex')
+
+    def test_a_lost_setup_folder_keeps_a_live_portal_hostname_bound(self):
+        earlier = {'owner': '22222222-2222-2222-2222-222222222222', 'release': RELEASE['releaseTag'], 'group': 'rg-acme-mentra',
+                   'settings': {'displayName': 'ACME', 'coreApiClientId': SUB, 'mobileClientId': TENANT,
+                                'fleet': True, 'portalHostname': 'portal.acme.example'}}
+        _, state = self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra'),
+                                  earlier=earlier)
+        # Its DNS step is done: the next rollout keeps the address, its certificate and the portal's callback.
+        self.assertIs(state.get('domainVerified'), True)
+        self.assertTrue(state.get('dns'))
 
     def test_placeholders_from_the_example_are_refused(self):
         with self.assertRaisesRegex(setup.SetupError, 'placeholders.*coreApiClientId'):
@@ -1210,6 +1374,12 @@ class GuidedTests(unittest.TestCase):
         config, _ = self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra'), earlier)
         self.assertEqual(config['resourceTags']['costCenter'], '42')
         self.assertEqual(config['managedMiniappDirectory'], '')
+        # Made before the private network: its environment cannot be moved into one.
+        self.assertEqual((config['virtualNetworkName'], config['atlasPrivateLinkServiceId']), ('', ''))
+        # Asking for a network there is refused rather than dropped.
+        with self.assertRaisesRegex(setup.SetupError, 'without a private network'):
+            self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra',
+                                virtualNetworkName='vnet-acme'), earlier, where='moved')
 
     def test_an_explicitly_empty_miniapp_allowlist_is_kept(self):
         config, _ = self.init_with(dict(subscriptionId=SUB, tenantId=TENANT, displayName='ACME', deploymentId='acme-mentra',

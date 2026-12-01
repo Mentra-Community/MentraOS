@@ -20,6 +20,7 @@ import {SETTINGS, useSetting} from "@mentra/engine"
 import {useNavigationStore} from "@/stores/navigation"
 import {SYSTEM_APPS} from "@/constants/miniapps"
 import {enqueueScreenshotPersistence} from "@/effects/screenshotPersistenceQueue"
+import {useMiniappUpdateOffer} from "@/hooks/useMiniappUpdateOffer"
 
 interface CapsuleButtonProps {
   onRightPress?: () => void
@@ -134,6 +135,44 @@ function CapsuleButton({onRightPress, onLeftPress}: CapsuleButtonProps) {
 }
 
 /**
+ * The update offered for the open miniapp: a small Update button beside its capsule, like an OS's software-update
+ * notice. It covers nothing and can be ignored: the update then installs once the miniapp closes. Pressed, the
+ * miniapp closes, updates and opens again.
+ */
+function UpdateOfferButton({packageName, appName}: {packageName: string; appName?: string}) {
+  const {theme} = useAppTheme()
+  const offer = useMiniappUpdateOffer(packageName)
+  if (!offer) return null
+  const name = appName ?? engine.miniapps.list().find((app) => app.packageName === packageName)?.name ?? packageName
+  const androidStyle = Platform.OS === "android" ? {backgroundColor: theme.colors.primary_foreground} : undefined
+  return (
+    <GlassView
+      transparent={false}
+      className="rounded-full h-8 mr-2 items-center justify-center bg-background/60"
+      style={androidStyle}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={translate("fleet:updateOfferLabel", {name})}
+        testID="miniapp.update"
+        onAccessibilityTap={() => engine.miniapps.acceptUpdate(packageName)}
+        hitSlop={10}
+        onPress={() => engine.miniapps.acceptUpdate(packageName)}
+        // Gesture handler's Pressable takes no className: its layout goes through style, as the capsule's buttons do.
+        style={({pressed}) => [
+          pressed && {backgroundColor: theme.colors.input},
+          {flexDirection: "row", alignItems: "center", height: 32, paddingHorizontal: 12, borderRadius: 100},
+        ]}>
+        <Icon name="download" size={13} color={theme.colors.foreground} />
+        <Text
+          tx="fleet:updateOffer"
+          style={{marginLeft: 4, fontSize: 13, lineHeight: 16, fontWeight: "600", color: theme.colors.foreground}}
+        />
+      </Pressable>
+    </GlassView>
+  )
+}
+
+/**
  * App-wide capsule button host. Mount once in AllEffects. Reads the active
  * registration from useCapsuleStore (populated by useRegisterCapsule from each
  * miniapp screen) and renders the house-icon button when the current pathname
@@ -169,6 +208,7 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
       className="z-12 absolute items-center justify-end flex-row"
       style={{top: top, right: right}}
       pointerEvents="box-none">
+      {active && <UpdateOfferButton packageName={active.packageName} appName={active.appNameOverride} />}
       <CapsuleButton
         onRightPress={() => active?.handleRightPress(true)}
         onLeftPress={() => active?.handleLeftPress(true)}

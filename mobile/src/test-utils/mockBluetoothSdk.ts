@@ -52,6 +52,42 @@ export const mentraLocalNetworkMock = {
   ),
 }
 
+/** The Bluetooth SDK's glasses Wi-Fi service, from `@mentra/bluetooth-sdk/internal`. */
+class GlassesWifiError extends Error {
+  readonly code?: string
+  constructor(
+    readonly stage: "enable" | "join",
+    readonly cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause))
+    this.name = "GlassesWifiError"
+    const code = (cause as {code?: unknown} | null)?.code
+    if (typeof code === "string") this.code = code
+  }
+}
+export const glassesWifiMock = {
+  GlassesWifiError,
+  holdGlassesWifi: jest.fn(),
+  holdGlassesWifiIfUp: jest.fn(async () => null),
+  glassesWifiLink: {
+    isScoped: jest.fn(() => false),
+    request: (...args: unknown[]) => (mentraLocalNetworkMock.request as (...a: unknown[]) => unknown)(...args),
+    download: (...args: unknown[]) => (mentraLocalNetworkMock.download as (...a: unknown[]) => unknown)(...args),
+    cancel: (...args: unknown[]) => (mentraLocalNetworkMock.cancel as (...a: unknown[]) => unknown)(...args),
+    onDownloadProgress: (listener: Listener) => {
+      const subscription = mentraLocalNetworkMock.addListener("downloadProgress", listener)
+      return () => subscription.remove()
+    },
+  },
+  openCameraSession: jest.fn(() => ({
+    capture: jest.fn(async () => {
+      throw new Error("openCameraSession is not stubbed in this test")
+    }),
+    ready: jest.fn(async () => {}),
+    close: jest.fn(async () => {}),
+  })),
+}
+
 export const bluetoothSdkMock = {
   configureNativeNotifications: jest.fn(() => Promise.resolve()),
   getNativeNotificationStatus: jest.fn(() => Promise.resolve({supported: false, state: "unavailable"})),
@@ -161,7 +197,7 @@ export const bluetoothSdkMock = {
   setSystemTime: jest.fn(() => Promise.resolve()),
   logCurrentWifiFrequency: jest.fn(() => Promise.resolve()),
   queryGalleryStatus: jest.fn(() => Promise.resolve()),
-  requestPhoto: jest.fn(() => Promise.resolve()),
+  uploadPhoto: jest.fn(() => Promise.resolve()),
   startOtaUpdate: jest.fn(() => Promise.resolve()),
   sendOtaQueryStatus: jest.fn(() =>
     Promise.resolve({
@@ -221,7 +257,6 @@ export const bluetoothSdkMock = {
   startStream: jest.fn(() => Promise.resolve()),
   startExternallyManagedStream: jest.fn(() => Promise.resolve()),
   stopStream: jest.fn(() => Promise.resolve()),
-  sendExternallyManagedStreamKeepAlive: jest.fn(() => Promise.resolve()),
   setMicState: jest.fn(() => Promise.resolve()),
   restartTranscriber: jest.fn(() => Promise.resolve()),
   setOwnAppAudioPlaying: jest.fn(() => Promise.resolve()),

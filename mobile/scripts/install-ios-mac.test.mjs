@@ -12,6 +12,8 @@ import {
   commitStagedInstallation,
   InstallationRollbackError,
   installBuild,
+  installedApp,
+  installationRoot,
   isPortableMacPackage,
   parseInstallerArgs,
   verifyLauncherOverride,
@@ -247,9 +249,14 @@ async function glassesAdmissionCase(mode) {
   `
   await promisify(execFile)(
     process.execPath,
-    ["--input-type=module", "--eval", program,
+    [
+      "--input-type=module",
+      "--eval",
+      program,
       new URL("./install-ios-mac.mjs", import.meta.url).href,
-      new URL("./app-ownership.mjs", import.meta.url).href, mode],
+      new URL("./app-ownership.mjs", import.meta.url).href,
+      mode,
+    ],
     {env: {...process.env, HOME: home}, timeout: 10000},
   )
 }
@@ -458,6 +465,21 @@ test("both CI package formats use portable provisioning checks without requiring
   assert.throws(() => isPortableMacPackage({...native, launcherPath: "old-helper"}), /layout/)
   assert.throws(() => isPortableMacPackage({...native, macInstaller: "../other.app"}), /layout/)
   assert.throws(() => isPortableMacPackage({...native, macPackageVersion: 3}), /Unsupported/)
+  // Each PR app's ZIP names its own app and installer (PRApp in ci/pr-ios/mac-installer/InstallerCore.swift).
+  const example = {bundleId: "com.mentra.bluetoothsdkexample", app: "MentraBluetoothExample.app", macPackageVersion: 2,
+    macInstaller: "Install Mentra Example.app"}
+  assert.equal(isPortableMacPackage(example), true)
+  assert.equal(isPortableMacPackage({...native, bundleId: "com.mentra.mentra.dev", macInstaller: "Install Mentra Dev.app"}), true)
+  assert.throws(() => isPortableMacPackage({...example, macInstaller: "Install Mentra.app"}), /layout/)
+  assert.throws(() => isPortableMacPackage({...example, app: "Mentra.app"}), /layout/)
+  assert.throws(() => isPortableMacPackage({...example, bundleId: "com.example.other"}), /layout/)
+})
+
+test("each app installs in its own folder under its product name", () => {
+  assert.equal(installedApp("com.mentra.mentra"), path.join(installationRoot("com.mentra.mentra"), "Mentra.app"))
+  assert.equal(path.basename(installationRoot("com.mentra.mentra.dev")), "Mentra Dev E2E")
+  assert.equal(installedApp("com.mentra.bluetoothsdkexample"),
+    path.join(path.dirname(installationRoot()), "Mentra Example E2E", "MentraBluetoothExample.app"))
 })
 
 test(
@@ -574,4 +596,11 @@ test("failed rollback retains both generations for recovery", async () => {
   assert.equal(await readFile(path.join(paths.root, "Mentra.app", "binary"), "utf8"), "new")
   assert.equal(await readFile(path.join(paths.root, "installed-build.json"), "utf8"), "old manifest")
   assert.equal(await readFile(path.join(paths.staging, "installed-build.json"), "utf8"), "new manifest")
+})
+
+test("the dev app installs in its own folder, beside the Mentra App", () => {
+  assert.equal(path.basename(installationRoot()), "Mentra E2E")
+  assert.equal(path.basename(installationRoot("com.mentra.mentra")), "Mentra E2E")
+  assert.equal(path.basename(installationRoot("com.mentra.mentra.dev")), "Mentra Dev E2E")
+  assert.equal(path.basename(installationRoot("com.mentra.mentra.stable")), "Mentra E2E com.mentra.mentra.stable")
 })

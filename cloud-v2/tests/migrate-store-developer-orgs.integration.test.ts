@@ -819,6 +819,8 @@ describe("apply", () => {
       scopes: ["miniapps.publish"],
       packageNames: [],
       label: "Dev laptop",
+      createdByEmail: "dev@acme.example",
+      createdByMentraUserId: null,
     })
     expect(await validateCredentialToken(keys.app.token)).toMatchObject({
       credentialId: keys.app.row.keyId,

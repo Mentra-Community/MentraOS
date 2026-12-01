@@ -79,6 +79,16 @@ export function canRemoveRole(viewer: WorkspaceRole | null, from: WorkspaceRole)
  * refuses one whose creator is not a member whose own role can publish, so an organization admin acting
  * from outside the workspace (or from a lower role) can list and revoke credentials but not create them.
  */
+/**
+ * Whether the viewer may create a key that also reads and changes the workspace's miniapp settings: one who may
+ * create keys and whose own role holds `fleet.read` and `miniapps.assign` (a key never holds more than its creator).
+ */
+export function canCreateSettingsKeys(detail: Pick<WorkspaceDetail, "capabilities" | "membership"> | undefined): boolean {
+  if (!canCreateCredentials(detail) || !detail?.membership) return false;
+  const held = capabilitiesForRole(detail.membership.role);
+  return held.has("fleet.read") && held.has("miniapps.assign");
+}
+
 export function canCreateCredentials(detail: Pick<WorkspaceDetail, "capabilities" | "membership"> | undefined): boolean {
   if (!detail?.membership || !can(detail, "miniapps.credentials.create")) return false;
   const held = capabilitiesForRole(detail.membership.role);

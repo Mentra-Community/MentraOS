@@ -47,6 +47,8 @@ const ko = {
   home: {
     developmentBuild: "개발 빌드",
     pairAgain: "다시 페어링",
+    connectedToAnotherPhone: "다른 휴대폰에 연결됨",
+    takeBackHint: "여기서 사용하려면 전원 버튼을 3번 누르세요.",
     hardwareIncompatible: "하드웨어 비호환",
     hardwareIncompatibleMessage: "{{app}}은(는) 연결된 안경에서 사용할 수 없는 하드웨어가 필요합니다: {{missing}}",
   },

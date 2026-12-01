@@ -35,8 +35,8 @@
   --brand: #00b869;
   --info-bg: #eaf9ef;
   --info: #006a3f;
-  /* Store focus and accent green. */
-  --focus: #00a814;
+  /* Keyboard focus: the text colour, not a green that reads as a status. */
+  --focus: var(--text);
   font-family: "Red Hat Display", system-ui, sans-serif;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
@@ -305,6 +305,29 @@ a:hover,
   margin-top: 4px;
 }
 
+.miniapp-choices {
+  margin: 0 0 16px;
+  padding: 6px 18px;
+  border-radius: 12px;
+  background: var(--surface);
+  list-style: none;
+}
+
+.miniapp-choices label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.miniapp-choices input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+}
+
 .connections {
   margin: 0 0 16px;
   padding: 0;
@@ -381,12 +404,14 @@ a:hover,
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
-input:focus-visible {
-  outline-offset: 2px;
+/* A text field shows focus by its border, clicked or tabbed to, with no ring; a checkbox or radio keeps it. */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"]):focus-visible {
+  outline: none;
+  border-color: var(--focus);
 }
 
 @media (max-width: 480px) {

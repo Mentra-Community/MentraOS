@@ -194,6 +194,21 @@ describe("the Licenses page offers no license change or payment", () => {
   });
 });
 
+describe("the Licenses page changes no license", () => {
+  test("the list offers no End grant, on any license", () => {
+    const markup = render([{ items: everyLicense, next: null }]);
+    expect(markup).not.toMatch(/end grant/i);
+    expect(markup).not.toContain(">Actions<");
+  });
+
+  test("its source asks Core for nothing but the list", () => {
+    const source = readFileSync(join(import.meta.dir, "licenses.tsx"), "utf8");
+    expect(source).not.toMatch(/method:/);
+    expect(source.match(/\bapi</g)).toHaveLength(1);
+    expect(source).not.toMatch(/useMutation/);
+  });
+});
+
 describe("the Licenses page's requests", () => {
   test("licensesPath carries the search and the cursor, URL-encoded, and nothing when empty", () => {
     expect(licensesPath("", undefined)).toBe("/api/admin/licenses");

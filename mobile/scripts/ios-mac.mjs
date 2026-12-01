@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import "./configure-zx-shell.mjs"
 import {createHash} from "node:crypto"
-import {archiveBuild, installBuild, installationRoot} from "./install-ios-mac.mjs"
+import {archiveBuild, installBuild, installedApp} from "./install-ios-mac.mjs"
 import {runPodInstallIfNeeded} from "./cocoapods-install.mjs"
 import {setBuildEnv} from "./set-build-env.mjs"
 import {writeMacXcodeEnvironment} from "./ios-mac-environment.mjs"
@@ -31,13 +31,8 @@ if (process.platform !== "darwin" || process.arch !== "arm64") {
 const configuration = args.includes("--debug") ? "Debug" : "Release"
 const projectRoot = process.cwd()
 const derivedData = path.resolve("build/ios-mac")
-// A debug build gets the miniapps live from the `bun start` it connects to, instead of packed.
-await setBuildEnv({packMiniapps: configuration === "Release"})
-// A copied .env may still name an old release. The repository root owns the
-// local version, including the value Metro embeds in the Settings screen.
-const localVersion = JSON.parse(await fs.readFile("../package.json", "utf8")).version
-if (!/^\d+\.\d+\.\d+$/.test(localVersion)) throw new Error("Invalid canonical local version")
-process.env.EXPO_PUBLIC_MENTRAOS_VERSION = localVersion
+// A debug build gets the miniapps live from the `bun start` it connects to.
+await setBuildEnv()
 // Local builds keep debug symbols local, as the PR compile check does.
 process.env.SENTRY_DISABLE_AUTO_UPLOAD = "true"
 // The shared helper installs Pods with the repository's download/cache policy.
@@ -140,7 +135,7 @@ if (manifest.otaManifestUrl && configuration === "Release") {
 // Keep evidence in immutable ZIPs, not separately registered .app installations.
 // Replacement happens only after a successful build and normal app termination.
 Object.assign(manifest, await archiveBuild(app, manifest, path.join(derivedData, "Archives")))
-manifest.launchPath = path.join(installationRoot(), "Mentra.app")
+manifest.launchPath = installedApp(manifest.bundleId)
 const manifestPath = path.join(derivedData, "build-manifest.json")
 await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n")
 console.log(`Built app: ${app}\nBuild evidence: ${path.join(derivedData, "build-manifest.json")}`)

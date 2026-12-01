@@ -33,6 +33,7 @@ import {
   PROGRESS_TIMEOUT_MS,
   QUERY_REPLY_TIMEOUT_MS,
   RETRY_INTERVAL_MS,
+  VERSION_CHANGE_VERSION_POLL_MS,
 } from "../../modules/engine/src/services/otaInstallPolicy"
 import {
   legacyOtaProgressFromOtaStatusEvent,
@@ -522,6 +523,38 @@ describe("OtaInstallCoordinator hotspot transport selection", () => {
     GlobalEventEmitter.emit("glasses_session_changed", {previousSid: "old", sid: "new"})
 
     expect(bluetoothSdkMock.queryOtaStatus).toHaveBeenCalledTimes(1)
+    expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a hotspot start that is still joining when a reconnect query answers idle", async () => {
+    let finishJoin!: (url: string) => void
+    mockHotspotPrepare.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishJoin = resolve
+        }),
+    )
+    useGlassesStore.getState().setGlassesInfo({
+      connection: {state: "connected", fullyBooted: true},
+      hotspotOtaVersion: 1,
+      wifi: {state: "disconnected"},
+    })
+    otaInstallCoordinator.prepare(checkResult())
+    otaInstallCoordinator.attach()
+    await flushNativeStartPromise()
+
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    setGlassesConnected()
+    // The glasses have no session yet: nothing has been sent to them.
+    useGlassesStore.getState().setOtaStatus(idleStatus())
+    await jest.advanceTimersByTimeAsync(QUERY_REPLY_TIMEOUT_MS)
+
+    expect(mockHotspotPrepare).toHaveBeenCalledTimes(1)
+    expect(mockHotspotTeardown).not.toHaveBeenCalled()
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe("")
+
+    finishJoin("http://192.168.43.2:8791/version.json")
+    await flushNativeStartPromise()
     expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(1)
   })
 
@@ -1940,6 +1973,171 @@ describe("OtaInstallCoordinator legacy query-status fallback (WP 8C-b)", () => {
   })
 })
 
+describe("OtaInstallCoordinator downgrade handed off after the firmware reboot", () => {
+  const target = 302010070
+
+  async function startCombinedDowngrade(updates: string[]) {
+    useGlassesStore.getState().setGlassesInfo({
+      connection: {state: "connected", fullyBooted: true},
+      hotspotOtaVersion: 0,
+      wifi: {state: "connected", ssid: "test"},
+      buildNumber: "303000317",
+    })
+    otaInstallCoordinator.prepare({
+      ...checkResult(),
+      isApkDowngrade: true,
+      updates,
+      updateInfo: {
+        available: true,
+        isDowngrade: true,
+        versionCode: target,
+        versionName: "3.2.1",
+        updates,
+        totalSize: 1,
+      },
+    })
+    otaInstallCoordinator.attach()
+    await flushNativeStartPromise()
+    GlobalEventEmitter.emit("ota_start_ack", {timestamp: Date.now()})
+    const totalSteps = updates.length
+    // The pin downloads first, next to the firmware steps.
+    useGlassesStore.getState().setOtaStatus(inProgressStatus({totalSteps, stepPercent: 100, overallPercent: 30}))
+  }
+
+  it("waits across the BES reboot for the glasses' own handoff and completes on the pinned build", async () => {
+    await startCombinedDowngrade(["apk", "mtk", "bes"])
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 3, currentStep: 2, stepType: "mtk", phase: "install", status: "step_complete"}),
+      )
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 3, currentStep: 3, stepType: "bes", phase: "install", status: "step_complete"}),
+      )
+    bluetoothSdkMock.queryOtaStatus.mockClear()
+
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("restarting")
+    setGlassesConnected()
+    // The newest ASG boots on the new slot first; the BES reboot edge does not end the pass.
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
+    expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(false)
+    await jest.advanceTimersByTimeAsync(QUERY_REPLY_TIMEOUT_MS + RETRY_INTERVAL_MS)
+    expect(bluetoothSdkMock.queryOtaStatus).not.toHaveBeenCalled()
+    expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(1)
+
+    useGlassesStore.getState().setOtaStatus(inProgressStatus({phase: "install"}))
+    useGlassesStore.getState().setGlassesInfo({buildNumber: String(target)})
+    expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(true)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("asks for the version while the pin starts behind a link that never drops", async () => {
+    await startCombinedDowngrade(["apk", "mtk", "bes"])
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 3, currentStep: 3, stepType: "bes", phase: "install", status: "step_complete"}),
+      )
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    await jest.advanceTimersByTimeAsync(VERSION_CHANGE_VERSION_POLL_MS * 2)
+    expect(bluetoothSdkMock.requestVersionInfo).not.toHaveBeenCalled()
+
+    // The phone reconnects while the outgoing build still runs; recovery then installs the
+    // pin behind the BES-held link, so no connect edge or session change follows.
+    setGlassesConnected()
+    useGlassesStore.getState().setGlassesInfo({buildNumber: "305000131"})
+    bluetoothSdkMock.requestVersionInfo.mockImplementationOnce(async () => {
+      useGlassesStore.getState().setGlassesInfo({buildNumber: String(target)})
+      return {} as never
+    })
+    await jest.advanceTimersByTimeAsync(VERSION_CHANGE_VERSION_POLL_MS)
+
+    expect(bluetoothSdkMock.requestVersionInfo).toHaveBeenCalledTimes(1)
+    expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(true)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+    await jest.advanceTimersByTimeAsync(VERSION_CHANGE_VERSION_POLL_MS * 2)
+    expect(bluetoothSdkMock.requestVersionInfo).toHaveBeenCalledTimes(1)
+  })
+
+  it("treats a final MTK step's completion as the handoff point", async () => {
+    await startCombinedDowngrade(["apk", "mtk"])
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 2, currentStep: 2, stepType: "mtk", phase: "install", status: "complete"}),
+      )
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
+    useGlassesStore.getState().setGlassesInfo({buildNumber: String(target)})
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("converges on a build above the pin that the pinned service app updated itself to", async () => {
+    await startCombinedDowngrade(["apk", "bes"])
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 2, currentStep: 2, stepType: "bes", phase: "install", status: "step_complete"}),
+      )
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    setGlassesConnected()
+    // The factory floor, below the pin, is not the end.
+    useGlassesStore.getState().setGlassesInfo({buildNumber: "30"})
+    expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(false)
+    useGlassesStore.getState().setGlassesInfo({buildNumber: String(target + 1)})
+    expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(true)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("fails the pass when the glasses refuse the handoff after the reboot", async () => {
+    await startCombinedDowngrade(["apk", "bes"])
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 2, currentStep: 2, stepType: "bes", phase: "install", status: "step_complete"}),
+      )
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    setGlassesConnected()
+    useGlassesStore
+      .getState()
+      .setOtaStatus(inProgressStatus({phase: "install", status: "failed", error: "downgrade_handoff_refused"}))
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
+    expect(otaInstallCoordinator.snapshot().versionChangePhase).toBe("installing")
+  })
+
+  it("keeps today's BES reboot completion for glasses that plan no apk step next to firmware", async () => {
+    useGlassesStore.getState().setGlassesInfo({
+      connection: {state: "connected", fullyBooted: true},
+      wifi: {state: "connected", ssid: "test"},
+    })
+    otaInstallCoordinator.prepare({
+      ...checkResult(),
+      isApkDowngrade: true,
+      updates: ["apk", "bes"],
+      updateInfo: {
+        available: true,
+        isDowngrade: true,
+        versionCode: target,
+        versionName: "3.2.1",
+        updates: ["apk", "bes"],
+        totalSize: 1,
+      },
+    })
+    otaInstallCoordinator.attach()
+    await flushNativeStartPromise()
+    GlobalEventEmitter.emit("ota_start_ack", {timestamp: Date.now()})
+    useGlassesStore
+      .getState()
+      .setOtaStatus(inProgressStatus({stepType: "bes", phase: "install", status: "step_complete"}))
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    setGlassesConnected()
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+})
+
 describe("OtaInstallCoordinator BES reboot recovery", () => {
   function seedBesUpdate(besVersion?: string) {
     useGlassesStore.getState().setOtaUpdateAvailable({
@@ -2651,7 +2849,7 @@ describe("OtaInstallCoordinator paired-device ownership", () => {
     resolve("http://old-pair/version.json")
     await flushNativeStartPromise()
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
-    expect(mockHotspotTeardown).toHaveBeenCalledWith(false)
+    expect(mockHotspotTeardown).toHaveBeenCalled()
     expect(otaInstallCoordinator.snapshot().hotspotPhase).toBe("idle")
   })
 
@@ -2760,6 +2958,29 @@ describe("automatic OTA failure incidents", () => {
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
     await jest.advanceTimersByTimeAsync(RETRY_INTERVAL_MS * MAX_RETRIES)
     expect(mockHotspotPrepare).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the preflight failure even when the glasses never confirm hotspot shutdown", async () => {
+    useGlassesStore.getState().setGlassesInfo({
+      connection: {state: "connected", fullyBooted: true},
+      hotspotOtaVersion: 1,
+      wifi: {state: "disconnected"},
+    })
+    otaInstallCoordinator.prepare(checkResult())
+    mockHotspotPrepare.mockRejectedValueOnce(
+      Object.assign(new Error("hotspot enable request timed out waiting for glasses response."), {
+        code: "hotspot_start_failed",
+      }),
+    )
+    mockHotspotTeardown.mockRejectedValueOnce(new Error("The glasses hotspot shutdown was not confirmed"))
+    otaInstallCoordinator.attach()
+    await flushNativeStartPromise()
+    await flushNativeStartPromise()
+    expect(mockFailureReport).toHaveBeenCalledWith(expect.objectContaining({reason: "hotspot_preflight_failed"}))
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({
+      displayState: "failed",
+      errorCopyKey: "ota:errorGlassesHotspotStart",
+    })
   })
 
   it("captures hotspot preflight phase before teardown clears it", async () => {

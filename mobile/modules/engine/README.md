@@ -46,11 +46,28 @@ resolve live TypeScript source):
   pairing: `useMentraLivePairing` owns the scan, bond adoption, connect, Pair
   Audio, iOS stale-bond and failure behavior over `engine.pairing`;
   `MentraLivePairingFlow` renders it with the Mentra App's pages.
+- **`@mentra/engine/miniapp-view`** (`src/miniapp-view/index.ts`) — a
+  miniapp's screen. `MiniappView` opens an installed miniapp while it is
+  mounted: it starts the miniapp's background, loads its screen from the
+  package's own origin and wires it to the background. It needs the patched
+  `react-native-webview` the Mentra App ships.
+- **`@mentra/engine/miniapp-links`** (`src/miniapp-links/index.ts`) — the
+  miniapp link reader on its own, with no engine runtime behind it:
+  `parseMiniappLink`, `isMiniappLink` and the link hosts. A host reads the open
+  link (`https://apps.mentraglass.com/open?url=<miniapp URL>`) and the package
+  link here before the engine starts, then installs with
+  `engine.miniapps.installFromLink`.
 - **`@mentra/engine/bluetooth-sdk`** (`src/bluetooth-sdk/index.ts`) — the
   complete public Bluetooth SDK surface, re-exported without a wrapper so it
   has the same singleton identity as `@mentra/bluetooth-sdk`. The supported
   SDK `react`, `types`, `photo-receiver`, `ota-transport`, and `debug` subpaths are mirrored
   below this path. The SDK's `internal` entrypoint is deliberately not exposed.
+
+The package is also an Expo config plugin (`app.plugin.js`): `"plugins":
+["@mentra/engine"]` makes the host app claim the miniapp links as Universal Links
+and App Links. The links open an app only once Mentra lists it on the link hosts;
+see "Miniapp links" in the
+[engine docs](../../../mintlify-docs/glasses-oems/engine.mdx).
 
 See `cloud-v2/docs/issues/020-glasses-status-boundary/integration-review.md`
 §D for the burn-down plan.
@@ -68,12 +85,31 @@ sockets.
 ## Public surface
 
 ```ts
-import {engine, decideDevLaunchRoute} from "@mentra/engine"
+import {engine} from "@mentra/engine"
 import BluetoothSdk from "@mentra/engine/bluetooth-sdk"
 ```
 
-- `decideDevLaunchRoute` — pre-flight a dev URL's `miniapp.json` to decide
-  whether to mount live or take the user to the offline screen.
+- `engine.dev.loadDevMiniapp(url)` — install the miniapp a developer's computer
+  serves at a local address (the URL `mentra dev` prints) without asking, as a
+  development build. It updates from that address like any miniapp from its
+  URL: when it opens, and when `mentra dev` signals a save.
+
+### Miniapps
+
+After `engine.configure()` and `engine.start()`, install a miniapp from its URL
+and show it; the background keeps running after the view unmounts, until it is
+stopped:
+
+```tsx
+import {engine} from "@mentra/engine"
+import {MiniappView} from "@mentra/engine/miniapp-view"
+
+await engine.miniapps.install("https://miniapps.mentraglass.com/com.mentra.call/", {source: "system"})
+;<MiniappView packageName="com.mentra.call" onStatus={(status) => console.log(status.state)} />
+await engine.miniapps.stop("com.mentra.call")
+```
+
+`examples/bluetooth/react-native` opens Mentra Call this way in its Call tab.
 
 ### Mentra Live OTA flow
 

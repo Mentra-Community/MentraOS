@@ -7,7 +7,13 @@
  *   (`config.ts`). Discovery names Core's key set as `jwks_uri`.
  * - The authorization code flow only, with S256 PKCE required for every client
  *   and exact redirect URIs. No implicit or hybrid flow, no device or
- *   client-credentials grant, no dynamic registration, no PAR or DPoP.
+ *   client-credentials grant, no PAR or DPoP. The provider's own dynamic
+ *   registration is off: AI clients of the Mentra MCP register through Core
+ *   (`mcp-clients.service.ts`), and discovery names that endpoint.
+ * - AI clients get access tokens for the Mentra MCP alone (`aud` `<MCP origin>/mcp`,
+ *   with the grant's ID as `mentra_grant`), never for Core's API, and every
+ *   other client the reverse. Their consent screen runs at every authorization,
+ *   so a person can add or remove miniapps each time they connect.
  * - Refresh tokens go to clients registered for them (the Developer Console
  *   and the CLI). They rotate; reusing a spent one fails and ends its grant.
  *   They do not end with the sign-in site's session.
@@ -37,7 +43,8 @@ import Provider, {errors, interactionPolicy} from "oidc-provider"
 
 import {loadAccount} from "./account"
 import {findClient} from "./clients"
-import {CORE_API_RESOURCE, OIDC_ROUTES, OIDC_SCOPES} from "./config"
+import {isMcpClientId} from "./mcp-clients.service"
+import {CORE_API_RESOURCE, MCP_REGISTRATION_PATH, MCP_SCOPE, mcpResource, OIDC_ROUTES, OIDC_SCOPES} from "./config"
 import {OIDC_TOKEN_ALG, oidcSigningJwk} from "./keys"
 import {listGrants, MongoAdapter} from "./mongo-adapter"
 import {cspOrigin, renderPage} from "./pages"
@@ -115,7 +122,10 @@ const GRANTABLE_SCOPES = new Set(["openid", "email", "profile"])
 export async function grantForAuthorization(ctx: KoaContextWithOIDC) {
   const {oidc} = ctx
   const clientId = oidc.client!.clientId
-  const existingId = (oidc.result?.consent as {grantId?: string} | undefined)?.grantId || oidc.session!.grantIdFor(clientId)
+  const consented = (oidc.result?.consent as {grantId?: string} | undefined)?.grantId
+  // An AI client's grant comes only from this authorization's consent screen, where the person picks its miniapps.
+  if (isMcpClientId(clientId)) return consented ? ((await oidc.provider.Grant.find(consented)) ?? undefined) : undefined
+  const existingId = consented || oidc.session!.grantIdFor(clientId)
   if (existingId) {
     const existing = await oidc.provider.Grant.find(existingId)
     if (existing) return existing
@@ -201,7 +211,10 @@ export async function providerConfiguration(settings: ProviderSettings) {
       short: {httpOnly: true, sameSite: "lax", signed: true},
     },
     routes: {...OIDC_ROUTES},
-    discovery: {userinfo_endpoint: `${settings.issuer}${OIDC_ROUTES.userinfo}`},
+    discovery: {
+      userinfo_endpoint: `${settings.issuer}${OIDC_ROUTES.userinfo}`,
+      registration_endpoint: `${settings.issuer}${MCP_REGISTRATION_PATH}`,
+    },
     features: {
       devInteractions: {enabled: false},
       dPoP: {enabled: false},
@@ -236,10 +249,22 @@ export async function providerConfiguration(settings: ProviderSettings) {
       },
       resourceIndicators: {
         enabled: true,
-        defaultResource: async () => CORE_API_RESOURCE,
+        // An AI client's tokens are for the Mentra MCP, everyone else's for Core's API.
+        defaultResource: async (_ctx: unknown, client: {clientId: string}) =>
+          isMcpClientId(client.clientId) ? mcpResource()! : CORE_API_RESOURCE,
         useGrantedResource: async () => true,
-        getResourceServerInfo: async (_ctx: unknown, resource: string) => {
-          if (resource !== CORE_API_RESOURCE) throw new errors.InvalidTarget()
+        getResourceServerInfo: async (_ctx: unknown, resource: string, client: {clientId: string}) => {
+          const mcp = isMcpClientId(client.clientId)
+          if (mcp && resource === mcpResource()) {
+            return {
+              scope: MCP_SCOPE,
+              audience: resource,
+              accessTokenFormat: "jwt",
+              accessTokenTTL: ACCESS_TOKEN_TTL_SEC,
+              jwt: {sign: {alg: OIDC_TOKEN_ALG}},
+            }
+          }
+          if (mcp || resource !== CORE_API_RESOURCE) throw new errors.InvalidTarget()
           return {
             scope: "openid email profile",
             audience: CORE_API_RESOURCE,
@@ -256,7 +281,12 @@ export async function providerConfiguration(settings: ProviderSettings) {
     issueRefreshToken: async (_ctx: unknown, client: {grantTypeAllowed(type: string): boolean}) => client.grantTypeAllowed("refresh_token"),
     // Refresh tokens outlive the sign-in site's session: signing out there leaves every site and the CLI signed in.
     expiresWithSession: async () => false,
-    extraTokenClaims: async (_ctx: unknown, token: {clientId?: string}) => (token.clientId ? {client_id: token.clientId} : undefined),
+    extraTokenClaims: async (_ctx: unknown, token: {clientId?: string; grantId?: string}) => {
+      if (!token.clientId) return undefined
+      // The Mentra MCP reads the grant at every call: what the person allowed, and whether they still do.
+      if (isMcpClientId(token.clientId) && token.grantId) return {client_id: token.clientId, mentra_grant: token.grantId}
+      return {client_id: token.clientId}
+    },
     findAccount: async (ctx: KoaContextWithOIDC, sub: string, token?: unknown) => {
       const identity = await loadAccount(sub, authTimeOf(ctx, token))
       if (!identity) return undefined

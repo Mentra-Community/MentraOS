@@ -7,12 +7,12 @@ import {artifactUrl} from "./release-artifact-storage.mjs"
 import {buildPost, DOCS, otaTargets, postToWebhook, slackText} from "./slack-build-post.mjs"
 
 // The Mentra monorepo holds this tree at public/mentraos, the ASG client at
-// mentra_live/asg_client and the miniapps the app bundles at miniapps/; its
-// producer workflows sit at the root's .github/workflows/.
+// mentra_live/asg_client and the miniapps at miniapps/; its producer workflows
+// sit at the root's .github/workflows/.
 export const MONOREPO = "Mentra-Community/Mentra"
 const MONOREPO_ROOT = "public/mentraos/"
 
-/** A changed file's path in MentraOS's layout; null when it has none (a bundled miniapp). */
+/** A changed file's path in MentraOS's layout; null when it has none (a miniapp). */
 export function mentraOsPath(filename, repository) {
   if (repository !== MONOREPO) return filename
   if (filename.startsWith(MONOREPO_ROOT)) return filename.slice(MONOREPO_ROOT.length)
@@ -23,24 +23,22 @@ export function mentraOsPath(filename, repository) {
 
 /**
  * Monorepo paths that start the PR app builds beyond MentraOS's own (the paths of its root mentra-app-*-build.yml and
- * mentra-asg-client-build.yml workflows): its glasses firmware and build scripts, and the SDK packages the bundled
- * miniapps are built with.
+ * mentra-asg-client-build.yml workflows): its glasses firmware and build scripts.
  */
 export const MONOREPO_PR_BUILD_PATHS = [
-  "public/mentraos/cloud-v2/tsconfig.base.json",
-  "public/mentraos/cloud-v2/packages/auth/*",
-  "public/mentraos/cloud-v2/packages/miniapp-tools/*",
-  "public/mentraos/cloud-v2/packages/protocol/*",
-  "public/mentraos/sdk/miniapp-cli/*",
   "mentra_live/bes/*",
   "testing/*",
+  // The Bluetooth example app, built beside the Mentra App.
+  "public/mentraos/examples/bluetooth/react-native/*",
+  "public/mentraos/examples/package.json",
+  "public/mentraos/examples/bun.lock",
+  "public/mentraos/examples/patches/*",
+  "public/mentraos/cloud-v2/packages/workspace-contract/*",
   ".github/workflows/bes.yml",
   ".github/workflows/mentra-app-android-build.yml",
   ".github/workflows/mentra-app-ios-build.yml",
   ".github/workflows/mentra-asg-client-build.yml",
   ".github/workflows/reusable-pr-build-notification.yml",
-  ".github/ci/pack-miniapps.sh",
-  ".github/ci/bundled-miniapps.sh",
   ".github/ci/asg-build-identity.mjs",
 ]
 
@@ -51,8 +49,8 @@ export function iosBuildRequired(files, repository) {
   return files.some(({filename}) => {
     if (repository === MONOREPO && MONOREPO_PR_BUILD_PATHS.some((pattern) => matches(filename, pattern))) return true
     const path = mentraOsPath(filename, repository)
-    // The monorepo packs every miniapp into the app it builds.
-    if (path === null) return true
+    // The app bundles no miniapp: it installs them from its deployment's miniapp host.
+    if (path === null) return false
     return MOBILE_PR_PATHS.some((pattern) => matches(path, pattern))
   })
 }
@@ -84,6 +82,12 @@ export function readOtaTargets(manifest, number, sha) {
 }
 
 const backendName = (backend) => (backend === "staging" ? "Staging" : "Dev")
+
+/** The miniapps whose backend this PR changes: a PR build runs against the deployed ones. */
+export function changedMiniappBackends(files) {
+  const names = files.flatMap((file) => file.filename.match(/^miniapps\/(?:public\/)?([^/]+)\/backend\//)?.[1] ?? [])
+  return [...new Set(names)].sort()
+}
 
 /** The small line under the title: `backend` is named only when a published receipt verified it for this PR's destination. */
 function backendFact(backend, unverified) {
@@ -135,7 +139,7 @@ export function prBuildPost({pr, sha, androidUrl, targets, androidRunUrl, error,
 
 /** The PR comment: the post's details page, with every download, the glasses' OTA files and the logs. */
 export function prBuildComment({identity, sha, androidUrl, manifestUrl, targets, androidRunUrl, asgRunUrl, error, ios,
-  backend, example}) {
+  backend, example, changedBackends = []}) {
   const incomplete = Boolean(error || ios.error || example?.error)
   const links = (items) => items.map(([label, url]) => `[${label}](${url})`).join(" · ")
   const lines = [
@@ -167,7 +171,11 @@ export function prBuildComment({identity, sha, androidUrl, manifestUrl, targets,
   ]
   return `${marker}\n<!-- ${identity} -->\n${
     incomplete ? "⚠️ PR build incomplete" : "✅ PR build ready to test"
-  } for \`${sha.slice(0, 7)}\` — posted to **#pr-builds**.\n\n${lines.join("\n\n")}${incomplete ? "" : "\n\nDownloads may be cleaned up after 7 days."}`
+  } for \`${sha.slice(0, 7)}\` — posted to **#pr-builds**.\n\n${lines.join("\n\n")}${
+    changedBackends.length
+      ? `\n\n⚠️ This PR changes the backend of ${changedBackends.join(", ")}, and this build doesn't include that: it runs against the deployed backend until the PR is merged.`
+      : ""
+  }${incomplete ? "" : "\n\nDownloads may be cleaned up after 7 days."}`
 }
 
 // The run name of a label change that requests no build: never the build.
@@ -193,6 +201,9 @@ const producers = {
   android: {workflow: "mentra-app-android-build.yml", jobs: ["build"]},
   asg: {workflow: "mentra-asg-client-build.yml", jobs: ["select", "build"]},
   ios: {workflow: "mentra-app-ios-build.yml", jobs: ["build", "publish"]},
+  // The Bluetooth example app, which the monorepo builds beside the Mentra App.
+  example: {workflow: "mentra-app-android-build.yml", jobs: ["example"]},
+  exampleIos: {workflow: "mentra-app-ios-build.yml", jobs: ["example", "example-publish"]},
 }
 
 async function readBuild(github, context, pr, sha, lane) {
@@ -275,13 +286,17 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
   const mismatch = (platform, actual) =>
     `${platform} was built for ${["dev", "staging"].includes(actual) ? `the ${backendName(actual)}` : "an unrecorded"} backend, but this PR now targets ${destination}; rebuild it for this destination.`
   const files = await github.paginate(github.rest.pulls.listFiles, {...repo, pull_number: pr.number, per_page: 100})
+  const changedBackends = changedMiniappBackends(files)
   const ios = {required: iosBuildRequired(files, `${repo.owner}/${repo.repo}`)}
-  const [androidBuild, asgBuild, iosBuild] = await Promise.all([
+  const monorepo = `${repo.owner}/${repo.repo}` === MONOREPO
+  const [androidBuild, asgBuild, iosBuild, exampleBuild, exampleIosBuild] = await Promise.all([
     readBuild(github, context, pr, sha, "android"),
     readBuild(github, context, pr, sha, "asg"),
     ios.required ? readBuild(github, context, pr, sha, "ios") : undefined,
+    monorepo ? readBuild(github, context, pr, sha, "example") : undefined,
+    monorepo && ios.required ? readBuild(github, context, pr, sha, "exampleIos") : undefined,
   ])
-  const builds = [androidBuild, asgBuild, iosBuild].filter(Boolean)
+  const builds = [androidBuild, asgBuild, iosBuild, exampleBuild, exampleIosBuild].filter(Boolean)
   if (builds.some((build) => build.pending)) {
     core.info("Build/publication still pending; its completion will reconcile the notification.")
     return
@@ -324,13 +339,14 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
       error = failure.message
     }
   }
-  if (ios.required && !ios.error) {
+  // An app's iOS publication (`app` is a key of PR_APPS in pr-mobile-build.mjs), verified into `target`.
+  const verifyIos = async (target, build, app) => {
     try {
-      const coordinates = {pr: pr.number, sha, runId: iosRun.id, attempt: iosBuild.attempt}
+      const coordinates = {pr: pr.number, sha, runId: build.run.id, attempt: build.attempt, app}
       const receiptUrl = artifactUrl(
         `${repo.owner}/${repo.repo}`,
         "pr-builds",
-        iosReceiptName(pr.number, sha, iosRun.id, iosBuild.attempt),
+        iosReceiptName(pr.number, sha, build.run.id, build.attempt, app),
       )
       const receipt = await (await request(receiptUrl)).json()
       const assets = validateIosReceipt(receipt, coordinates)
@@ -345,17 +361,18 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
         } else if (Number(response.headers.get("content-length")) !== asset.size)
           throw new Error(`Published ${kind} download size disagrees with its receipt`)
       }
-      ios.assets = urls
-      ios.backend = backend
-      ios.archiveSha256 = assets.mac.sha256
+      target.assets = urls
+      target.backend = backend
+      target.archiveSha256 = assets.mac.sha256
       // The installation page opens the receipt it was published with: an earlier head's when reused.
-      if (macHandoff) ios.macInstallUrl = macInstallPageUrl(urls.install, receipt.reusedFrom?.runAttempt ?? receipt.runAttempt)
+      if (macHandoff) target.macInstallUrl = macInstallPageUrl(urls.install, receipt.reusedFrom?.runAttempt ?? receipt.runAttempt)
       const tree = `${repo.owner}/${repo.repo}` === MONOREPO ? MONOREPO_ROOT : ""
-      ios.instructionsUrl = `https://github.com/${repo.owner}/${repo.repo}/blob/${receipt.buildSha}/${tree}mobile/ci/pr-ios/README.md`
+      target.instructionsUrl = `https://github.com/${repo.owner}/${repo.repo}/blob/${receipt.buildSha}/${tree}mobile/ci/pr-ios/README.md`
     } catch (failure) {
-      ios.error = failure.message
+      target.error = failure.message
     }
   }
+  if (ios.required && !ios.error) await verifyIos(ios, iosBuild, "mentra")
   const android = {}
   if (!error) {
     // The selected publication's receipt is the only evidence of the APK's backend.
@@ -388,13 +405,47 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
       error = failure.message
     }
   }
+  // The Bluetooth example app's downloads, from its receipts, verified as the Mentra App's.
+  const example = exampleBuild && {}
+  if (example && exampleBuild.conclusion !== "success") {
+    example.error = `Android build ${exampleBuild.conclusion}; no download is available.`
+    example.runUrl = exampleBuild.run.html_url
+  } else if (example) {
+    try {
+      const coordinates = {pr: pr.number, sha, runId: exampleBuild.run.id, attempt: exampleBuild.attempt}
+      const receipt = await (await request(artifactUrl(MONOREPO, "pr-builds",
+        androidReceiptName(pr.number, sha, coordinates.runId, coordinates.attempt, false, "example")))).json()
+      const asset = validateAndroidReceipt(receipt, {...coordinates, repository: MONOREPO, app: "example"}).android
+      if (receipt.app.backend !== backend) throw new Error(mismatch("Android", receipt.app.backend))
+      const url = artifactUrl(MONOREPO, "pr-builds", asset.name)
+      if (Number((await request(url, "HEAD")).headers.get("content-length")) !== asset.size)
+        throw new Error("Published Android APK size disagrees with its receipt")
+      example.androidUrl = url
+      example.archiveSha256 = asset.sha256
+    } catch (failure) {
+      example.error = failure.message
+      example.runUrl = exampleBuild.run.html_url
+    }
+  }
+  if (example && exampleIosBuild) {
+    const apple = {}
+    if (exampleIosBuild.conclusion !== "success") apple.error = `iOS ${exampleIosBuild.conclusion}; downloads are not ready.`
+    else await verifyIos(apple, exampleIosBuild, "example")
+    if (apple.assets) {
+      example.iphoneUrl = apple.assets.install ?? apple.assets.iphone
+      example.macUrl = apple.macInstallUrl ?? apple.assets.mac
+    } else {
+      example.error = [example.error, `iPhone / Mac: ${apple.error}`].filter(Boolean).join(" ")
+      example.runUrl ??= exampleIosBuild.run.html_url
+    }
+  }
   const comments = await github.paginate(github.rest.issues.listComments, {
     ...repo,
     issue_number: pr.number,
     per_page: 100,
   })
   const comment = comments.find((item) => item.user?.type === "Bot" && item.body?.startsWith(marker))
-  const incomplete = Boolean(error || ios.error)
+  const incomplete = Boolean(error || ios.error || example?.error)
   const publicationIdentity = builds
     .map((build) => `${build.run.id}-${build.attempt}`)
     .join(":")
@@ -413,7 +464,8 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
   }
   // A verified APK binds its immutable hash; an unverified backend is distinct so a
   // later notification can replace it once its receipt verifies.
-  const identity = `${buildIdentity}${android.receiptUnavailable ? ":android-receipt-unavailable" : android.archiveSha256 ? `:android-${android.archiveSha256}` : ""}`
+  const identity = `${buildIdentity}${android.receiptUnavailable ? ":android-receipt-unavailable" : android.archiveSha256 ? `:android-${android.archiveSha256}` : ""}${
+    example?.archiveSha256 ? `:example-${example.archiveSha256}` : ""}`
   if (comment?.body.includes(`<!-- ${identity} -->`)) {
     core.info("This PR revision's notification was already delivered.")
     return
@@ -431,6 +483,7 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
     asgRunUrl: asgRun?.html_url,
     error,
     ios,
+    example,
     backend: android.backend ?? ios.backend,
   }
   await postToWebhook(webhook, prBuildPost({
@@ -438,12 +491,14 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
     pr,
     errorRunUrl: androidBuild.conclusion === "success" && asgBuild.conclusion !== "success" ? asgRun.html_url : androidRunUrl,
     unverifiedBackend: !error && !android.backend ? ["Android"] : [],
+    hasExample: monorepo,
     details: comment?.html_url,
   }), fetchImpl)
-  const body = prBuildComment({...post, identity})
+  const body = prBuildComment({...post, identity, changedBackends})
   if (comment) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body})
   else await github.rest.issues.createComment({...repo, issue_number: pr.number, body})
   core.info(`Delivered ${identity} to #pr-builds`)
   if (error) core.warning(error)
   if (ios.error) core.warning(ios.error)
+  if (example?.error) core.warning(example.error)
 }

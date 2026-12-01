@@ -379,7 +379,7 @@ function makeLocationHost(savedTier: string) {
     "AppState",
     "BgTimer",
     "LOG_TAG",
-    "dismissRunningUpdatePrompts",
+    "clearRunningUpdateOffers",
     `${runtimeCode}; return LocalMiniappRuntime`,
   )({setLocationTier}, {subscribe: () => () => {}}, appState, {clearTimeout() {}}, "TEST", () => {})
   const runtime = new Runtime() as {

@@ -52,13 +52,12 @@ describe("MiniappsModule installs", () => {
     expect(requests).toEqual([{type: MiniappRequestType.MINIAPPS_UNINSTALL, packageName: "com.example.weather"}])
   })
 
-  test("preflights host, SDK, and glasses hardware compatibility", async () => {
+  test("preflights host and glasses hardware compatibility", async () => {
     const result = {compatible: false, blocker: "hardware", reason: "Camera required"}
     const {session, requests} = mockSession(result)
     await expect(
       new MiniappsModule(session).checkInstallCompatibility({
         minHostVersion: "3.0.0",
-        sdkVersion: null,
         hardwareRequirements: [{type: "CAMERA", level: "REQUIRED"}],
       }),
     ).resolves.toEqual(result)
@@ -66,7 +65,6 @@ describe("MiniappsModule installs", () => {
       {
         type: MiniappRequestType.MINIAPPS_INSTALL_CHECK,
         minHostVersion: "3.0.0",
-        sdkVersion: undefined,
         hardwareRequirements: [{type: "CAMERA", level: "REQUIRED"}],
       },
     ])

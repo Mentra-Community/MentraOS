@@ -47,10 +47,8 @@ const BOARD = {
     "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
   ],
   "fleet:somethingWentWrong": ["Something went wrong. Try again."],
-  "fleet:updatePromptTitle": ["Update Notes?", {name: "Notes"}],
-  "fleet:updatePromptMessage": ["Notes will restart.", {name: "Notes"}],
-  "fleet:updatePromptNotNow": ["Not now"],
-  "fleet:updatePromptUpdate": ["Update"],
+  "fleet:updateOffer": ["Update"],
+  "fleet:updateOfferLabel": ["Update Notes. It will restart.", {name: "Notes"}],
   "fleet:updateFailed": ["Couldn't update Notes. You're still on version 1.4.0.", {name: "Notes", version: "1.4.0"}],
   "fleet:accessRevoked": ["You no longer have access to Notes.", {name: "Notes"}],
 } as const

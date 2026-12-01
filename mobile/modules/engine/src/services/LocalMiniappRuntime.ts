@@ -10,8 +10,7 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {keepHotspotUpWhileJoining} from "./GlassesHotspotJoin"
-import {acquireGlassesHotspot} from "./GlassesHotspotLease"
+import {holdGlassesWifi, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {AppState, Platform} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
@@ -48,13 +47,22 @@ import micStateCoordinator from "./MicStateCoordinator"
 import {speechActivityService} from "./SpeechActivityService"
 import {wakeWordService} from "./WakeWordService"
 import micSessionManager, {MIC_SOURCE_CONFLICT, type MicSession} from "./MicSessionManager"
-import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, VOICE_CALL_PACKAGES, type MicUseCase} from "./micPolicy"
+import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, isVoiceCallPackage, type MicUseCase} from "./micPolicy"
+import {variantConfiguration, type MiniappVariant} from "./miniappVariant"
 import {BlobStore} from "./BlobStore"
+import {createMiniappConfiguration, type MiniappConfiguration} from "./miniappConfiguration"
 import {MiniappSystemActions} from "./MiniappSystemActions"
 import {CloudAudioSubscriptionSync} from "./CloudAudioSubscriptionSync"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
 import {fleetEvents} from "./fleet/fleetEvents"
-import {phonePhotoCoordinator} from "./PhonePhotoCoordinator"
+import {
+  PhotoError,
+  phonePhotoCoordinator,
+  type LocalPhotoTaken,
+  type LocalPhotoThumbnail,
+  type PhoneCapture,
+  type PhotoOpts,
+} from "./PhonePhotoCoordinator"
 import {phoneStreamCoordinator} from "./PhoneStreamCoordinator"
 import {phoneVideoCoordinator} from "./PhoneVideoCoordinator"
 import {runSentenceTtsPipeline} from "./SentenceTtsPipeline"
@@ -118,17 +126,21 @@ import ttsModelManager from "./TTSModelManager"
 import {NavigationHandlers} from "./NavigationHandlers"
 import type {ClientApp} from "../types/applet"
 import {useAppStatusStore, visibleMiniappPackage} from "../stores/apps"
-import appRegistry, {getDevAppRecords} from "./AppRegistry"
+import appRegistry from "./AppRegistry"
 import {resolveForegroundLocationPermission} from "./ForegroundLocationPermission"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./MiniappLiveness"
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
 import {LocalMiniappStorage} from "./LocalMiniappStorage"
 import {isLocalBuildContext} from "./miniappBuildKind"
-import {configureMiniappDataPartitions, miniappDataSessionOf, resolveMiniappDataPartition} from "./miniappDataPartition"
+import {
+  configureMiniappDataPartitions,
+  miniappDataSessionOf,
+  resolveMiniappDataPartition,
+} from "./miniappDataPartition"
 import {sameCoreUrl} from "./fleet/coreUrl"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {installMiniapp, InstallMiniappError, type InstallMiniappErrorCode} from "./installMiniapp"
-import {dismissRunningUpdatePrompts} from "./runningUpdatePrompt"
+import {clearRunningUpdateOffers} from "./runningUpdateOffer"
 import {
   checkMiniappInstallCompatibility,
   type MiniappCompatibilityPolicy,
@@ -180,7 +192,6 @@ export interface InstalledMiniappManifest {
    * <name>…" boot message; falls back to the package name when absent. */
   name?: string
   version?: string
-  sdkVersion?: string
   minHostVersion?: string
   type?: string
   entry?: {background?: string; ui?: string}
@@ -193,10 +204,34 @@ export interface InstalledMiniappManifest {
     outputSchema?: unknown
     lifecycle?: unknown
     audience?: unknown
+    route?: unknown
   }>
+  /** The bundle's variant stamp, set only for a release the current deployment manages. */
+  variant?: MiniappVariant
+  /** The managed settings it declares (`miniapp.json` `configuration`), unchecked. */
+  configuration?: unknown
 }
 
 type SpeakerStateValue = "idle" | "loading" | "playing" | "stopped" | "error"
+
+/** A photo's thumbnail as the miniapp gets it (the Miniapp SDK's PhotoThumbnail). */
+interface MiniappPhotoThumbnail {
+  key: string
+  url?: string
+  width: number
+  height: number
+  mimeType: string
+}
+
+/** A photo as the miniapp gets it (the Miniapp SDK's PhotoTaken). */
+interface MiniappPhotoTaken {
+  requestId: string
+  key: string
+  url?: string
+  mimeType: string
+  size: number
+  thumbnail?: MiniappPhotoThumbnail
+}
 
 interface ConnectedMiniapp {
   /** Transcription listeners, each with the source (cloud or on-device) it gets text from. */
@@ -259,6 +294,8 @@ interface SpeechRun {
   cancelled: boolean
   playbackRequestId?: string
   onCancelled?: () => void
+  /** Set while the run waits in its miniapp's queue; starts it. */
+  start?: () => void
 }
 
 type TranscriptionEventSource = "cloud" | "local"
@@ -543,10 +580,9 @@ function resetPermissionWarnings(packageName: string): void {
  * One attempt to start a SoftAP call, from the first permission check to the last release.
  *
  * The unit is the attempt rather than the transport because the transport only exists for the
- * second half of it. Everything the wearer can cancel — the Nearby-devices prompt, the wait for
- * mobile data, the ACS sign-in — happens before `transport.start()`, and each of those leaves
- * something behind (a signed-in agent, a process-wide cellular pin) that only the attempt knows
- * about.
+ * second half of it. Everything the wearer can cancel — the Nearby-devices prompt and the ACS
+ * sign-in — happens before `transport.start()`, and leaves something behind (a signed-in agent)
+ * that only the attempt knows about.
  */
 type SoftapAttempt = {
   id: number
@@ -554,13 +590,12 @@ type SoftapAttempt = {
   startedAt: number
   /** Set by leave, end, or a superseding join. Checked after every await the join performs. */
   cancelled: boolean
-  /** Set only after the preceding attempt has fully settled. */
-  releaseHotspot?: () => void
   ownsResources: boolean
   transport: SoftapCallTransport | null
   /** The checklist as the miniapp last saw it; preflight rows live here until `start()` takes over. */
   progress: SoftapProgress
-  scopedLostUnsub: (() => void) | null
+  /** Stops listening to the current Wi-Fi hold; a recovery takes a new hold and listener. */
+  linkLostUnsub: (() => void) | null
   /**
    * Mid-call media rebuild. Single-flight while [recoveryActive] is true; the promise is
    * cleared when that run settles so a later walk-away can start another. Joined to the
@@ -593,49 +628,8 @@ const SOFTAP_CLEANUP_STALL_LOG_MS = 10_000
  */
 const SOFTAP_INGEST_CLOSE_WAIT_MS = 3_500
 
-/** How long the glasses get to acknowledge their hotspot off, over BLE. */
-const SOFTAP_HOTSPOT_OFF_ACK_MS = 5_000
-
 /** After a forced close there is nothing left to wait for, so this only catches a real failure. */
 const SOFTAP_FORCED_VERIFY_MS = 500
-
-/**
- * Rejection codes meaning the glasses replaced their Wi-Fi protocol session, not that the
- * command failed.
- *
- * The glasses emit `wifi_protocol_session_ready` on every `glasses_ready`, which fires on BLE
- * reconnects and ASG restarts — routine during a SoftAP teardown. The SDK cancels every pending
- * Wi-Fi request when that lands, so a hotspot command in flight is lost even though nothing is
- * actually wrong. `wifi_session_disconnected` is deliberately absent: that one is raised from the
- * store update where the glasses went away, so there is nothing left to re-send to.
- */
-const HOTSPOT_SESSION_REFRESH_CODES = new Set(["wifi_session_restarted", "wifi_session_changed"])
-
-/**
- * Let the restarted ASG command path settle before re-sending.
- *
- * `handleSetHotspotState` returns false when its network manager is not up yet, which drops the
- * command silently, so an immediate re-send would just race the same initialization. Mirrors the
- * retry spacing `disableHotspotWithRetry` uses for the sibling ASG-replacement case.
- */
-const HOTSPOT_SESSION_RETRY_DELAY_MS = 500
-
-/** Reject with [reason] if [work] has not settled in [ms]. The work itself is not cancellable. */
-function withTimeout<T>(work: Promise<T>, ms: number, reason: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(reason)), ms)
-    work.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      (error) => {
-        clearTimeout(timer)
-        reject(error)
-      },
-    )
-  })
-}
 
 /** How long the next call waits for the previous one's cleanup before telling the wearer about it. */
 const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
@@ -644,8 +638,16 @@ const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
 // LocalMiniappRuntime
 // =============================================================================
 
+/** A miniapp's camera session (`camera.open`). */
+interface MiniappCameraSession {
+  camera: CameraSession<PhoneCapture>
+}
+
 class LocalMiniappRuntime {
   private static instance: LocalMiniappRuntime | null = null
+
+  /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID. */
+  private cameraSessions = new Map<string, Map<string, MiniappCameraSession>>()
 
   /**
    * The SoftAP call being started or running, if any.
@@ -680,7 +682,6 @@ class LocalMiniappRuntime {
    * second call, which was recorded as a cleanup failure and refused the next
    * join. One queue so those overlapping disables wait their turn.
    */
-  private glassesHotspotCommand: Promise<unknown> = Promise.resolve()
 
   /** Connected miniapps keyed by packageName. */
   private connectedApps: Map<string, ConnectedMiniapp> = new Map()
@@ -738,6 +739,8 @@ class LocalMiniappRuntime {
   public onLivenessTimeout: ((packageName: string) => void) | null = null
 
   private speechRuns = new Map<string, SpeechRun>()
+  /** Speech a miniapp asked for while it was already speaking, said in order after it. */
+  private queuedSpeech = new Map<string, SpeechRun[]>()
   private runtimeSeq = 0
   private authSessionSeq = 0
 
@@ -970,7 +973,7 @@ class LocalMiniappRuntime {
     if (next === this.visiblePackage) return
     const previous = this.visiblePackage
     this.visiblePackage = next
-    // UI_OPEN also fires during periodic foreground resync. Only the authoritative
+    // UI_OPEN also fires when the app returns to the foreground. Only the authoritative
     // selection/host-activity edge should trigger a miniapp's foreground redraw.
     if (previous && this.handshookApps.has(previous)) this.sendVisibilityChange(previous, "background")
     if (next && this.handshookApps.has(next)) {
@@ -1149,6 +1152,57 @@ class LocalMiniappRuntime {
   }
 
   /**
+   * Managed miniapp settings: the layers a miniapp's configuration is merged from (`miniappConfiguration.ts`). Its
+   * files go in the miniapp's blob store; a change is pushed to the miniapp if it is connected.
+   */
+  public readonly configuration: MiniappConfiguration = createMiniappConfiguration({
+    store: () => (require("./fleet/fleetStorage") as typeof import("./fleet/fleetStorage")).getFleetStore(),
+    account: () => {
+      const session = cloudClientService.getCoreSession()
+      return session?.mentraUserId ? {coreUrl: session.coreUrl, mentraUserId: session.mentraUserId} : null
+    },
+    fetchFile: (sha256) => cloudClientService.core.fleet.configurationFile(sha256),
+    files: {
+      has: (packageName, key) => this.blobStore.hasBlob(packageName, key),
+      store: async (packageName, key, bytes, mimeType) => void this.blobStore.storeCachedBytes(packageName, key, bytes, mimeType),
+    },
+    notify: (packageName, recovered) => this.pushConfiguration(packageName, recovered),
+  })
+
+  /** The configuration fields of CONNECT_ACK and CONFIGURATION_UPDATE for the package as installed. */
+  private configurationOf(packageName: string, installedManifest: InstalledMiniappManifest | undefined) {
+    const deployment = variantConfiguration(getMiniappConfiguration(packageName), installedManifest?.variant)
+    const merged = this.configuration.merged(packageName, installedManifest, deployment)
+    if (merged.rejected.deployment || merged.rejected.workspace) {
+      console.warn(`[LocalMiniappRuntime] ${packageName}: configuration left out`, merged.rejected)
+    }
+    if (merged.unsupported.length > 0) {
+      console.warn(`[LocalMiniappRuntime] ${packageName}: settings that need a newer Mentra App`, merged.unsupported)
+    }
+    return {
+      configuration: merged.values,
+      configurationSources: merged.sources,
+      configurationUnsupported: merged.unsupported,
+    }
+  }
+
+  /** Send a connected miniapp its configuration as it is now, naming the files fetched again with no value changed. */
+  public pushConfiguration(packageName: string, recovered?: string[]): void {
+    const app = this.connectedApps.get(packageName)
+    if (!app || !this.handshookApps.has(packageName)) return
+    this.sendToMiniapp(packageName, {
+      type: MiniappResponseType.CONFIGURATION_UPDATE,
+      ...this.configurationOf(packageName, app.installedManifest),
+      ...(recovered?.length ? {configurationFiles: recovered} : {}),
+    })
+  }
+
+  /** Every connected miniapp's configuration, after the deployment's changed. */
+  public pushAllConfiguration(): void {
+    for (const packageName of this.connectedApps.keys()) this.pushConfiguration(packageName)
+  }
+
+  /**
    * Attach (or update) the installedManifest for an already-registered app.
    * Used when the manifest is fetched asynchronously (dev miniapps) after the
    * miniapp has already CONNECTed — preserves existing subscriptions.
@@ -1217,9 +1271,11 @@ class LocalMiniappRuntime {
     // Close all camera consumers before restoring FOV. A shared publisher may
     // remain active for another subscriber; a rejected FOV release then stops
     // renewing the departed owner's lease and ASG restores it once idle.
+    this.closeCameraSessions(packageName)
     const cameraCleanup = Promise.allSettled([
       this.leaveMeetingForApp(packageName),
       phonePhotoCoordinator.stopWarmUpForApp(packageName),
+      phonePhotoCoordinator.releaseCaptures(packageName),
       phoneStreamCoordinator.stop(packageName),
       phoneVideoCoordinator.stopForApp(packageName),
     ]).then((results) => {
@@ -1533,9 +1589,22 @@ class LocalMiniappRuntime {
           this.blobStore.handleSetFromUrl(packageName, payload, requestId),
         )
         break
+      case MiniappRequestType.BLOB_UPLOAD:
+        this.enqueueBlobRequest(packageName, requestId, () =>
+          this.blobStore.handleUpload(packageName, payload, requestId),
+        )
+        break
       case MiniappRequestType.BLOB_IMPORT:
         this.enqueueBlobRequest(packageName, requestId, () =>
           this.blobStore.handleImport(packageName, payload, requestId),
+        )
+        break
+      case MiniappRequestType.BLOB_COPY:
+        this.enqueueBlobRequest(packageName, requestId, () => this.blobStore.handleCopy(packageName, payload, requestId))
+        break
+      case MiniappRequestType.BLOB_SET_CACHED:
+        this.enqueueBlobRequest(packageName, requestId, () =>
+          this.blobStore.handleSetCached(packageName, payload, requestId),
         )
         break
       case MiniappRequestType.BLOB_GET:
@@ -1586,8 +1655,25 @@ class LocalMiniappRuntime {
       case MiniappRequestType.PHOTO:
         void this.handlePhoto(packageName, payload, requestId)
         break
+      case MiniappRequestType.PHOTO_CAPTURE:
+      case MiniappRequestType.PHOTO_CAPTURE_STAGE:
+      case MiniappRequestType.PHOTO_RELEASE:
+        void this.handlePhotoCapture(packageName, requestType, payload, requestId)
+        break
+      case MiniappRequestType.CAMERA_OPEN:
+      case MiniappRequestType.CAMERA_SESSION_CAPTURE:
+      case MiniappRequestType.CAMERA_SESSION_READY:
+      case MiniappRequestType.CAMERA_CLOSE:
+        void this.handleCameraSession(packageName, requestType, payload, requestId)
+        break
       case MiniappRequestType.CAMERA_WARM_UP:
         void this.handleCameraWarmUp(packageName, payload, requestId)
+        break
+      case MiniappRequestType.CAMERA_WARM_UP_RELEASE:
+        void phonePhotoCoordinator
+          .releaseWarmUp(packageName, String(payload.warmUpId ?? ""))
+          .catch((error) => console.warn(`${LOG_TAG}: warm-up release failed for ${packageName}`, error))
+          .finally(() => this.sendResult(packageName, requestId, true))
         break
       case MiniappRequestType.VIDEO_RECORDING_START:
         void this.handleVideoRecordingStart(packageName, payload, requestId)
@@ -1827,16 +1913,20 @@ class LocalMiniappRuntime {
         capabilities,
         permissions: declaredPermissions,
         visibility: this.currentVisiblePackage() === packageName ? "foreground" : "background",
-        configuration: getMiniappConfiguration(packageName),
+        ...this.configurationOf(packageName, existing.installedManifest),
         // The SDK's HostFeatures. miniappInstall: system-list miniapps may call session.miniapps.install({url});
         // the Mentra Apps before it answer NOT_PERMITTED.
         // telemetry: `session.telemetry.capture` reaches the workspace's Fleet Management (Phase 12).
-        hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true},
+        // videoPassthrough: the relay's native passthrough codecs exist on Android only.
+        // Every request type this runtime implements; the SDK refuses any other with "needs a newer Mentra App".
+        requestTypes: Object.values(MiniappRequestType),
+        hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true, videoPassthrough: Platform.OS === "android"},
       },
       requestId,
     )
     this.deliverInitialMiniappAuth(packageName, authPromise, 0)
     this.sendCloudStatusToMiniapp(packageName)
+    this.configuration.ensureFiles(packageName)
 
     // Handshake complete — unblock any launcher.waitForConnect() callers.
     this.handshookApps.add(packageName)
@@ -2782,7 +2872,9 @@ class LocalMiniappRuntime {
     const voice = ((payload.voice_id ?? payload.voice) as string) || "default"
     const audioRequestId = requestId || `tts_${Date.now()}`
     const volume = typeof payload.volume === "number" ? payload.volume : 1.0
-    const stopOtherAudio = payload.stopOtherAudio !== false
+    // Opt-in barge-in: cut off this miniapp's own speech, said and queued, and
+    // other audio. Otherwise the sentence waits for the miniapp's earlier ones.
+    const stopOtherAudio = payload.stopOtherAudio === true
     const voiceSettings =
       payload.voice_settings && typeof payload.voice_settings === "object"
         ? (payload.voice_settings as Record<string, unknown>)
@@ -2790,9 +2882,7 @@ class LocalMiniappRuntime {
     const speed = typeof voiceSettings?.speed === "number" ? voiceSettings.speed : undefined
     const run: SpeechRun = {id: audioRequestId, cancelled: false}
 
-    this.cancelSpeech(packageName)
-    this.speechRuns.set(packageName, run)
-    this.setSpeakerState(packageName, "loading")
+    if (stopOtherAudio) this.cancelSpeech(packageName)
 
     let terminalSent = false
     const sendPlaybackResult = (
@@ -2835,8 +2925,20 @@ class LocalMiniappRuntime {
             }
           : undefined,
       )
+      if (ownsSpeakerState) this.startNextSpeech(packageName)
     }
     run.onCancelled = () => sendPlaybackResult(true, null, null, "tts playback stopped", false)
+
+    if (this.speechRuns.has(packageName)) {
+      await new Promise<void>((resolve) => {
+        run.start = resolve
+        this.queuedSpeech.set(packageName, [...(this.queuedSpeech.get(packageName) ?? []), run])
+      })
+      // Cancelled while queued: onCancelled already settled speak().
+      if (run.cancelled) return
+    }
+    this.speechRuns.set(packageName, run)
+    this.setSpeakerState(packageName, "loading")
 
     try {
       const voiceExplicit = payload.voice_id !== undefined || payload.voice !== undefined
@@ -3066,13 +3168,28 @@ class LocalMiniappRuntime {
     }
   }
 
+  /** Starts the miniapp's next queued sentence, once the one it was saying has ended. */
+  private startNextSpeech(packageName: string): void {
+    const queue = this.queuedSpeech.get(packageName)
+    const next = queue?.shift()
+    if (!queue?.length) this.queuedSpeech.delete(packageName)
+    if (!next) return
+    // Owns the speaker from now, so a sentence asked for meanwhile queues behind it.
+    this.speechRuns.set(packageName, next)
+    next.start?.()
+  }
+
+  /** Cuts off the miniapp's speech: the sentence it is saying and every one queued behind it. */
   private cancelSpeech(packageName: string): void {
-    const run = this.speechRuns.get(packageName)
-    if (!run) return
-    run.cancelled = true
+    const runs = [this.speechRuns.get(packageName), ...(this.queuedSpeech.get(packageName) ?? [])]
     this.speechRuns.delete(packageName)
-    if (run.playbackRequestId) audioPlaybackService.cancelPlayback(run.playbackRequestId)
-    run.onCancelled?.()
+    this.queuedSpeech.delete(packageName)
+    for (const run of runs) {
+      if (!run) continue
+      run.cancelled = true
+      if (run.playbackRequestId) audioPlaybackService.cancelPlayback(run.playbackRequestId)
+      run.onCancelled?.()
+    }
   }
 
   private async handleRgbLed(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
@@ -3724,7 +3841,10 @@ class LocalMiniappRuntime {
 
     // A voice call gets a microphone profile tuned for close-talk speech, so which app may ask for
     // one is a product decision, not a permission a manifest can grant itself.
-    if (useCase === "voice_call" && !VOICE_CALL_PACKAGES.includes(packageName)) {
+    if (
+      useCase === "voice_call" &&
+      !isVoiceCallPackage(packageName, this.connectedApps.get(packageName)?.installedManifest?.variant?.of)
+    ) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.PERMISSION_DENIED,
         message: `${packageName} is not allowed to acquire a voice_call microphone session`,
@@ -3879,51 +3999,269 @@ class LocalMiniappRuntime {
     return false
   }
 
-  private async handlePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
-    // Manifest CAMERA permission gate.
-    const app = this.connectedApps.get(packageName)
-    const hasCameraPermission = app?.installedManifest?.permissions?.some((p) => p.type === "CAMERA")
-    if (!hasCameraPermission) {
-      logPermissionNotDeclared(packageName, "CAMERA", "to take a photo", `{"type": "CAMERA"}`)
-      this.sendResult(packageName, requestId, false, undefined, {
-        code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
-        message: `CAMERA permission not declared in miniapp.json. Add {"type": "CAMERA"} to the "permissions" array.`,
-        permission: "CAMERA",
-        operation: MiniappRequestType.PHOTO,
-      })
-      return
-    }
-
+  /**
+   * The directory holding `packageName`'s own files (its blobs), as a file:// URI: what its screen's origin serves
+   * under /.mentra/files/. Null while no account is known.
+   */
+  public ownFilesDirectoryUri(packageName: string): string | null {
     try {
-      const result = await phonePhotoCoordinator.takePhoto(packageName, {
-        size: payload.size as "low" | "medium" | "high" | "max" | "small" | "large" | "full" | undefined,
-        mode: payload.mode as "photo" | "text" | undefined,
-        transferMethod: payload.transferMethod as "auto" | "direct" | "ble" | undefined,
-        compress: parsePhotoCompression(payload.compress),
-        sound: payload.sound as boolean | undefined,
-        saveToGallery: payload.saveToGallery as boolean | undefined,
-        exposureTimeNs: payload.exposureTimeNs as number | undefined,
-        iso: payload.iso as number | null | undefined,
-        aeExposureDivisor: payload.aeExposureDivisor as number | undefined,
-        isoCap: payload.isoCap as number | undefined,
-        noiseReduction: payload.noiseReduction as boolean | undefined,
-        edgeEnhancement: payload.edgeEnhancement as boolean | undefined,
-        zsl: payload.zsl as boolean | undefined,
-        mfnr: payload.mfnr as boolean | undefined,
-        ispDigitalGain: payload.ispDigitalGain as number | undefined,
-        ispAnalogGain: payload.ispAnalogGain as string | undefined,
-      })
+      return this.blobStore.ownFilesDirectory(packageName).uri
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Take a photo that stays on the phone and hand it to the miniapp as a cached blob:
+   * it reads the bytes with `session.blob` under `key`, and its screen shows it from `url`.
+   */
+  private async takeLocalPhoto(packageName: string, opts: PhotoOpts): Promise<MiniappPhotoTaken> {
+    return this.keepPhotoForMiniapp(packageName, await phonePhotoCoordinator.takeLocalPhoto(packageName, opts))
+  }
+
+  /**
+   * Hand a photo file on the phone to the miniapp as a cached blob (see takeLocalPhoto), and its
+   * thumbnail as another under `photo/<id>/thumbnail`. The thumbnail goes first: a cached write may
+   * evict older ones to make room, and the photo is the one that must reach the miniapp.
+   */
+  private async keepPhotoForMiniapp(packageName: string, photo: LocalPhotoTaken): Promise<MiniappPhotoTaken> {
+    const key = `photo/${photo.requestId}`
+    try {
+      const thumbnail = photo.thumbnail && this.keepThumbnailForMiniapp(packageName, key, photo.thumbnail)
+      const blob = this.blobStore.storeCachedFile(packageName, key, photo.fileUri, photo.mimeType)
+      // The screen's own origin serves the file.
+      const url = blob.url
+      return {
+        requestId: photo.requestId,
+        key: blob.key,
+        ...(url ? {url} : {}),
+        mimeType: blob.mimeType,
+        size: blob.bytes,
+        ...(thumbnail ? {thumbnail} : {}),
+      }
+    } catch (err) {
+      // The photo was taken but can't reach the miniapp; don't leave it in the cache folder.
+      this.blobStore.discardFile(photo.fileUri)
+      if (photo.thumbnail) this.blobStore.discardFile(photo.thumbnail.fileUri)
+      throw new PhotoError(
+        "PHOTO_STORE_FAILED",
+        `Could not store the photo for the miniapp: ${err instanceof Error ? err.message : String(err)}`,
+        "save",
+      )
+    }
+  }
+
+  /** A photo's thumbnail stored with it; without one (it couldn't be stored) the photo still goes. */
+  private keepThumbnailForMiniapp(
+    packageName: string,
+    photoKey: string,
+    thumbnail: LocalPhotoThumbnail,
+  ): MiniappPhotoThumbnail | undefined {
+    try {
+      const blob = this.blobStore.storeCachedFile(
+        packageName,
+        `${photoKey}/thumbnail`,
+        thumbnail.fileUri,
+        thumbnail.mimeType,
+      )
+      const url = blob.url
+      return {
+        key: blob.key,
+        ...(url ? {url} : {}),
+        width: thumbnail.width,
+        height: thumbnail.height,
+        mimeType: blob.mimeType,
+      }
+    } catch (err) {
+      console.warn(`${LOG_TAG}: could not store the thumbnail of ${photoKey} for ${packageName}`, err)
+      this.blobStore.discardFile(thumbnail.fileUri)
+      return undefined
+    }
+  }
+
+  /** The manifest's CAMERA permission, or an error answer naming the operation. */
+  private cameraPermitted(packageName: string, requestId: string | undefined, operation: string): boolean {
+    const app = this.connectedApps.get(packageName)
+    if (app?.installedManifest?.permissions?.some((p) => p.type === "CAMERA")) return true
+    logPermissionNotDeclared(packageName, "CAMERA", "to take a photo", `{"type": "CAMERA"}`)
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
+      message: `CAMERA permission not declared in miniapp.json. Add {"type": "CAMERA"} to the "permissions" array.`,
+      permission: "CAMERA",
+      operation,
+    })
+    return false
+  }
+
+  private photoOpts(payload: Record<string, unknown>): PhotoOpts {
+    return {
+      size: payload.size as PhotoOpts["size"],
+      mode: payload.mode as "photo" | "text" | undefined,
+      transferMethod: payload.transferMethod as "auto" | "direct" | "ble" | undefined,
+      compress: parsePhotoCompression(payload.compress),
+      sound: payload.sound as boolean | undefined,
+      saveToGallery: payload.saveToGallery as boolean | undefined,
+      exposureTimeNs: payload.exposureTimeNs as number | undefined,
+      iso: payload.iso as number | null | undefined,
+      aeExposureDivisor: payload.aeExposureDivisor as number | undefined,
+      isoCap: payload.isoCap as number | undefined,
+      noiseReduction: payload.noiseReduction as boolean | undefined,
+      edgeEnhancement: payload.edgeEnhancement as boolean | undefined,
+      zsl: payload.zsl as boolean | undefined,
+      mfnr: payload.mfnr as boolean | undefined,
+      ispDigitalGain: payload.ispDigitalGain as number | undefined,
+      ispAnalogGain: payload.ispAnalogGain as string | undefined,
+      preview: payload.preview === true,
+      // Call pauses its stream to take a full-size photo; a stream frame must not replace it.
+      streamFrame: !acsMeetingService.photoPauseHeld(),
+    }
+  }
+
+  private async handlePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
+    if (!this.cameraPermitted(packageName, requestId, MiniappRequestType.PHOTO)) return
+    try {
+      const opts = this.photoOpts(payload)
+      // A request for local delivery gets the photo as one of the miniapp's own files and never
+      // touches the cloud. Miniapps built before local delivery don't ask, and keep the cloud URL.
+      const result =
+        payload.delivery === "local"
+          ? await this.takeLocalPhoto(packageName, opts)
+          : await phonePhotoCoordinator.takePhoto(packageName, opts)
       this.sendResult(packageName, requestId, true, result)
       // The photo reached the miniapp. A call with no request ID has nobody to answer, so nothing was delivered.
       if (requestId) fleetEvents.photo({operationId: result.requestId, stage: "delivered"})
     } catch (err) {
-      this.sendResult(packageName, requestId, false, undefined, {
-        code: (err as {code?: string}).code || MiniappErrorCode.INTERNAL,
-        message: err instanceof Error ? err.message : "Photo request failed",
-        stage: (err as {stage?: string}).stage,
-        transport: (err as {transport?: string}).transport,
-      })
+      this.sendPhotoError(packageName, requestId, err, "Photo request failed")
     }
+  }
+
+  /** `camera.capture()`: start a capture, answer one of its stages, or release it. */
+  private async handlePhotoCapture(
+    packageName: string,
+    type: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const photoId = typeof payload.photoId === "string" ? payload.photoId : ""
+    try {
+      if (type === MiniappRequestType.PHOTO_CAPTURE) {
+        if (!this.cameraPermitted(packageName, requestId, type)) return
+        phonePhotoCoordinator.capturePhoto(packageName, this.photoOpts(payload), photoId || undefined)
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      const capture = phonePhotoCoordinator.capture(packageName, photoId)
+      if (type === MiniappRequestType.PHOTO_RELEASE) {
+        await capture.release()
+        this.sendResult(packageName, requestId, true)
+      } else if (payload.stage === "captured") {
+        this.sendResult(packageName, requestId, true, await capture.captured)
+      } else if (payload.stage === "preview") {
+        this.sendResult(packageName, requestId, true, await capture.preview)
+      } else {
+        this.sendResult(packageName, requestId, true, await this.keepPhotoForMiniapp(packageName, await capture.photo()))
+        if (requestId) fleetEvents.photo({operationId: photoId, stage: "delivered"})
+      }
+    } catch (err) {
+      this.sendPhotoError(packageName, requestId, err, "Photo capture failed")
+    }
+  }
+
+  /**
+   * `camera.open()`: the Bluetooth SDK's camera session over this miniapp's captures. From open to
+   * close the session holds the glasses fast link and the warm camera; every photo (`capture`, queued
+   * or not) goes through it as an ordinary capture by photo ID, and `ready` paces photos taken back to back.
+   * The miniapp closing closes its sessions and gives the link back.
+   */
+  private async handleCameraSession(
+    packageName: string,
+    type: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const cameraId = typeof payload.cameraId === "string" ? payload.cameraId : ""
+    const sessions = this.cameraSessions.get(packageName) ?? new Map<string, MiniappCameraSession>()
+    try {
+      if (type === MiniappRequestType.CAMERA_OPEN) {
+        if (!this.cameraPermitted(packageName, requestId, type)) return
+        if (!cameraId) throw new Error("A camera session needs a cameraId")
+        // One open camera per miniapp: the camera's warm-up, like the camera itself, is the miniapp's one.
+        if (sessions.size > 0) throw new Error("The camera is already open: close it before opening it again")
+        const defaults = this.photoOpts(payload)
+        const camera = openCameraSession(
+          (options: PhotoOpts & {photoId?: string}, released) =>
+            phonePhotoCoordinator.capturePhoto(packageName, options, options.photoId, released),
+          defaults as PhotoOpts & {photoId?: string},
+          `miniapp ${packageName}`,
+          async () => {
+            const warmUpId = `camera-${cameraId}`
+            await phonePhotoCoordinator.holdWarmUp(packageName, warmUpId, {
+              size: defaults.size,
+              mode: defaults.mode,
+              exposureTimeNs: defaults.exposureTimeNs,
+              zsl: defaults.zsl,
+              mfnr: defaults.mfnr,
+              streamFrame: defaults.streamFrame,
+            })
+            return {release: () => phonePhotoCoordinator.releaseWarmUp(packageName, warmUpId)}
+          },
+        )
+        sessions.set(cameraId, {camera})
+        this.cameraSessions.set(packageName, sessions)
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      const entry = sessions.get(cameraId)
+      if (type === MiniappRequestType.CAMERA_CLOSE) {
+        sessions.delete(cameraId)
+        await entry?.camera.close()
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      if (!entry) throw new Error(`No camera session ${cameraId}`)
+      if (type === MiniappRequestType.CAMERA_SESSION_READY) {
+        await entry.camera.ready()
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      const photoId = typeof payload.photoId === "string" ? payload.photoId : undefined
+      await entry.camera.capture({
+        ...this.photoOverrides(payload),
+        ...(payload.queue === true ? {queue: true} : {}),
+        photoId,
+      })
+      this.sendResult(packageName, requestId, true)
+    } catch (err) {
+      this.sendPhotoError(packageName, requestId, err, "Camera session failed")
+    }
+  }
+
+  /** A camera session photo's own options: only those it sets, over the session's. */
+  private photoOverrides(payload: Record<string, unknown>): Partial<PhotoOpts> {
+    const opts = this.photoOpts(payload)
+    const overrides: Partial<PhotoOpts> = {}
+    for (const key of Object.keys(opts) as Array<keyof PhotoOpts>) {
+      // `preview` and the stream-frame rule belong to the session.
+      if (key === "preview" || key === "streamFrame") continue
+      if (payload[key] !== undefined) (overrides as Record<string, unknown>)[key] = opts[key]
+    }
+    return overrides
+  }
+
+  /** A miniapp closed: its camera sessions stop taking photos and give the link back once their photos are released. */
+  private closeCameraSessions(packageName: string): void {
+    const sessions = this.cameraSessions.get(packageName)
+    this.cameraSessions.delete(packageName)
+    for (const {camera} of sessions?.values() ?? []) void camera.close()
+  }
+
+  private sendPhotoError(packageName: string, requestId: string | undefined, err: unknown, fallback: string) {
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: (err as {code?: string}).code || MiniappErrorCode.INTERNAL,
+      message: err instanceof Error ? err.message : fallback,
+      stage: (err as {stage?: string}).stage,
+      transport: (err as {transport?: string}).transport,
+    })
   }
 
   private async handleCameraWarmUp(
@@ -3946,13 +4284,27 @@ class LocalMiniappRuntime {
     }
 
     try {
+      // A current Miniapp SDK holds its warm-up until it releases it; a 3.4 one asks for a duration.
+      if (payload.hold === true && typeof payload.warmUpId === "string") {
+        await phonePhotoCoordinator.holdWarmUp(packageName, payload.warmUpId, {
+          size: payload.size as PhotoOpts["size"],
+          mode: payload.mode as "photo" | "text" | undefined,
+          exposureTimeNs: payload.exposureTimeNs as number | undefined,
+          zsl: payload.zsl as boolean | undefined,
+          mfnr: payload.mfnr as boolean | undefined,
+          streamFrame: !acsMeetingService.photoPauseHeld(),
+        })
+        this.sendResult(packageName, requestId, true)
+        return
+      }
       await phonePhotoCoordinator.warmUpCamera(packageName, {
-        size: payload.size as "low" | "medium" | "high" | "max" | undefined,
+        size: payload.size as PhotoOpts["size"],
         mode: payload.mode as "photo" | "text" | undefined,
         exposureTimeNs: payload.exposureTimeNs as number | undefined,
         durationMs: payload.durationMs as number | undefined,
         zsl: payload.zsl as boolean | undefined,
         mfnr: payload.mfnr as boolean | undefined,
+        streamFrame: !acsMeetingService.photoPauseHeld(),
       })
       this.sendResult(packageName, requestId, true)
     } catch (err) {
@@ -4132,6 +4484,7 @@ class LocalMiniappRuntime {
         sound: payload.sound as boolean | undefined,
         ingest: payload.ingest as "srt" | "whip" | "rtmp" | undefined,
         captureAudio: normalizeCaptureAudio(payload.captureAudio),
+        ...(payload.videoPassthrough === true && Platform.OS === "android" ? {videoPassthrough: true} : {}),
       })
       this.sendResult(packageName, requestId, true, result)
     } catch (err) {
@@ -4349,7 +4702,8 @@ class LocalMiniappRuntime {
     // Other joiners are not required to: without a session the BLE LC3 uplink is simply not
     // selected and the audio rides the WHIP capture path, exactly as it did before.
     const glassesSession = micSessionManager.hasGlassesSession(packageName)
-    if (VOICE_CALL_PACKAGES.includes(packageName) && !glassesSession) {
+    const voiceCall = isVoiceCallPackage(packageName, this.connectedApps.get(packageName)?.installedManifest?.variant?.of)
+    if (voiceCall && !glassesSession) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.MIC_SESSION_REQUIRED,
         message: "acquire a glasses microphone session before joining a meeting",
@@ -4477,8 +4831,7 @@ class LocalMiniappRuntime {
    * Everything is hung off one [SoftapAttempt] registered before the first `await`, because the
    * cancellable part of this starts immediately and the transport only exists halfway through.
    * The attempt is also what `meeting.leave` unwinds: leaving only the ACS call would strand the
-   * glasses publishing into a listener nobody reads, the phone on a hotspot it no longer needs,
-   * and this process pinned to cellular.
+   * glasses publishing into a listener nobody reads, and the phone on a link it no longer needs.
    */
   private async joinSoftapMeeting(
     packageName: string,
@@ -4514,8 +4867,8 @@ class LocalMiniappRuntime {
         reason: error instanceof Error ? error.message : String(error),
         attemptAgeMs: Date.now() - attempt.startedAt,
       })
-      // Unwind whatever the attempt reached — including the preflight-owned agent and cellular
-      // pin, which the transport never sees — before the failure surfaces.
+      // Unwind whatever the attempt reached — including the preflight-owned agent, which the
+      // transport never sees — before the failure surfaces.
       await this.retireSoftapAttempt({attempt}).catch(() => undefined)
       throw error
     }
@@ -4541,7 +4894,7 @@ class LocalMiniappRuntime {
         elapsedMs: 0,
         mediaGeneration: 0,
       },
-      scopedLostUnsub: null,
+      linkLostUnsub: null,
       recovery: null,
       recoveryActive: false,
       recoveryDeadlineAt: null,
@@ -4636,7 +4989,7 @@ class LocalMiniappRuntime {
   /**
    * Narrates preflight work on the first row while it is still pending.
    *
-   * Permissions, mobile data, and the ACS sign-in take most of a minute between them and happen
+   * Permissions and the ACS sign-in take most of a minute between them and happen
    * before the transport exists, so without this the wearer watches five pending rows and
    * concludes the app has hung. No new step and no protocol change: it is the `hotspot` row's
    * detail, which the connecting screen renders as its one sub-line until step 1 starts.
@@ -4691,7 +5044,6 @@ class LocalMiniappRuntime {
       softapTraceFailure("softap_join_refused", {packageName, reason: cleanupError})
       throw new Error("Previous call cleanup has not finished yet. Please try joining again.")
     }
-    attempt.releaseHotspot = acquireGlassesHotspot()
     attempt.ownsResources = true
     this.narrateSoftapPreflight(attempt, "Checking the Nearby devices permission…")
     const permissionStartedAt = Date.now()
@@ -4722,12 +5074,16 @@ class LocalMiniappRuntime {
         awaitFirstFrame: (_report, options) => acsMeetingService.waitForFirstFrame(SOFTAP_FIRST_FRAME_MS, options),
         waitUntilLive: (timeoutMs) => acsMeetingService.waitUntilMediaLive(timeoutMs),
         subsystems: {
-          setHotspotState: async (enabled) => {
-            const status = await this.setGlassesHotspotState(enabled)
-            if (status.state === "enabled") {
-              return {state: status.state, ssid: status.ssid, password: status.password, localIp: status.localIp}
-            }
-            return {state: status.state}
+          holdWifi: async (report, signal) => {
+            // Native SoftAP trace lines carry this call's trace id.
+            await acsMeetingService.beginTrace()
+            const hold = await holdGlassesWifi({consumer: "mentra-call", purpose: "incoming-server", report, signal})
+            attempt.linkLostUnsub?.()
+            attempt.linkLostUnsub = hold.onChange((event) => {
+              if (event.type !== "lost") return
+              this.onSoftapLinkLost(attempt, {code: "SOFTAP_NETWORK_LOST", message: event.reason})
+            })
+            return hold
           },
           isWifiEnabled: async () => {
             // A host that cannot answer reports "on" so the preflight stands aside; the native
@@ -4735,19 +5091,11 @@ class LocalMiniappRuntime {
             const enabled = await acsMeetingService.isWifiEnabled()
             return enabled ?? true
           },
-          joinScopedNetwork: (ssid, passphrase, gateway, report) =>
-            keepHotspotUpWhileJoining(acsMeetingService.joinScopedNetwork(ssid, passphrase, gateway, report), {
-              enable: () => this.setGlassesHotspotState(true),
-              cancel: () => void acsMeetingService.cancelScopedNetworkJoin().catch(() => undefined),
-            }),
-          leaveScopedNetwork: () => acsMeetingService.leaveScopedNetwork(),
-          cancelScopedNetworkJoin: () => acsMeetingService.cancelScopedNetworkJoin(),
           probeGateway: async () => {
             const verdict = await acsMeetingService.probeScopedGateway()
             // No native probe means no verdict, and the orchestrator must not read that as "down".
             return verdict ?? {reachable: true, detail: "probe unsupported on this host"}
           },
-          awaitValidatedDefaultNetwork: () => acsMeetingService.awaitValidatedDefaultNetwork(),
           onGlassesStreamStatus: (listener) => {
             const sub = BluetoothSdk.addListener("stream_status", (event) => {
               // The glasses narrate over BLE, which is slow enough that a status from the previous
@@ -4806,41 +5154,9 @@ class LocalMiniappRuntime {
       },
     })
     attempt.transport = transport
-    // A hotspot that vanishes mid-call is a real failure and a normal teardown is not, so both
-    // guards are checked: the attempt must still be the current one (a stale event from a finished
-    // call must never touch the next one) and it must not already be terminating. The unsubscribe
-    // lives on the attempt, so retiring attempt N cannot clear attempt N+1's listener. Teardown
-    // itself is left to the miniapp's terminal path, which calls `meeting.leave` — one owner.
-    attempt.scopedLostUnsub = acsMeetingService.onScopedNetworkLost((error) => {
-      if (this.softapAttempt !== attempt || attempt.cancelled) {
-        console.log("[LocalMiniappRuntime] scoped loss for a superseded SoftAP call; ignoring", error)
-        softapTrace("softap_scoped_loss_dropped", {
-          attempt: attempt.id,
-          code: error.code,
-          cause: attempt.cancelled ? "retired" : "superseded",
-          current: this.softapAttempt?.id ?? "none",
-        })
-        return
-      }
-      if (transport.isTerminating()) {
-        console.log("[LocalMiniappRuntime] scoped loss during teardown; expected", error)
-        softapTrace("softap_scoped_loss_dropped", {attempt: attempt.id, code: error.code, cause: "terminating"})
-        return
-      }
-      console.warn("[LocalMiniappRuntime] SoftAP hotspot lost mid-call", error)
-      softapTraceFailure("softap_scoped_loss_reported", {
-        attempt: attempt.id,
-        code: error.code,
-        reason: error.message,
-        attemptAgeMs: Date.now() - attempt.startedAt,
-      })
-      this.beginSoftapRecovery(attempt, transport, error)
-    })
-
     // Sign in on the phone's current internet *before* the glasses hotspot takes DNS. On device,
     // createCallAgent after the scoped join timed out at 20s and only finished once SoftAP was
-    // released. It also waits for validated mobile data, which is why the wearer is told one
-    // honest thing about the whole window rather than nothing at all.
+    // released. The wearer is told one honest thing about the whole window rather than nothing.
     this.narrateSoftapPreflight(attempt, "Signing in to Teams…")
     const prepareStartedAt = Date.now()
     softapTrace("softap_prepare_agent_begin", {attempt: attempt.id})
@@ -4876,6 +5192,39 @@ class LocalMiniappRuntime {
       attemptAgeMs: Date.now() - attempt.startedAt,
     })
     return state
+  }
+
+  /**
+   * The glasses Wi-Fi link went down mid-call. A real failure, unlike a normal teardown, so both
+   * guards are checked: the attempt must still be the current one (a stale event from a finished
+   * call must never touch the next one) and it must not already be terminating.
+   */
+  private onSoftapLinkLost(attempt: SoftapAttempt, error: {code: string; message: string}): void {
+    const transport = attempt.transport
+    if (!transport) return
+    if (this.softapAttempt !== attempt || attempt.cancelled) {
+      console.log("[LocalMiniappRuntime] scoped loss for a superseded SoftAP call; ignoring", error)
+      softapTrace("softap_scoped_loss_dropped", {
+        attempt: attempt.id,
+        code: error.code,
+        cause: attempt.cancelled ? "retired" : "superseded",
+        current: this.softapAttempt?.id ?? "none",
+      })
+      return
+    }
+    if (transport.isTerminating()) {
+      console.log("[LocalMiniappRuntime] scoped loss during teardown; expected", error)
+      softapTrace("softap_scoped_loss_dropped", {attempt: attempt.id, code: error.code, cause: "terminating"})
+      return
+    }
+    console.warn("[LocalMiniappRuntime] SoftAP hotspot lost mid-call", error)
+    softapTraceFailure("softap_scoped_loss_reported", {
+      attempt: attempt.id,
+      code: error.code,
+      reason: error.message,
+      attemptAgeMs: Date.now() - attempt.startedAt,
+    })
+    this.beginSoftapRecovery(attempt, transport, error)
   }
 
   /**
@@ -5110,9 +5459,8 @@ class LocalMiniappRuntime {
    * Releases everything one attempt could own, in the reverse of the order it was taken.
    *
    * The scoped network and the ACS agent are released unconditionally, not only when the transport
-   * built them: `prepareAgent` signs in and pins this whole process to cellular *before* the
-   * transport exists, so a Cancel during sign-in would otherwise leave both behind. Both releases
-   * are idempotent.
+   * built them: `prepareAgent` signs in *before* the transport exists, so a Cancel during sign-in
+   * would otherwise leave the agent behind. Both releases are idempotent.
    *
    * Failures are collected rather than swallowed. Reporting a clean teardown that did not happen
    * is what lets the next call start on leaked state.
@@ -5121,9 +5469,9 @@ class LocalMiniappRuntime {
     // A cancelled reservation waiting behind another call never acquired any shared resources.
     // Its cleanup must not release the preceding call's native agent or network.
     if (!attempt.ownsResources) return
-    // Terminal intent before the first release, so the scoped network we are about to drop cannot
-    // be reported as a hotspot that walked away.
-    acsMeetingService.beginScopedTeardown()
+    // Stop listening before the first release: the link we are about to give back is not a loss.
+    attempt.linkLostUnsub?.()
+    attempt.linkLostUnsub = null
     const failures: string[] = []
     let endFailure: unknown = null
     const teardownStartedAt = Date.now()
@@ -5179,44 +5527,6 @@ class LocalMiniappRuntime {
         })
       }
     }
-    const scopedFailure = await releaseStep("leaveScopedNetwork", () => acsMeetingService.leaveScopedNetwork())
-    if (scopedFailure) {
-      failures.push(
-        `leaveScopedNetwork: ${scopedFailure instanceof Error ? scopedFailure.message : String(scopedFailure)}`,
-      )
-    }
-    // Stay pinned across this wait. Unpinning onto a leftover glasses AP is what made the next
-    // Start Call's `teams:create` return `Request failed (503)` — Cloudflare, no internet, not a
-    // Teams configuration problem.
-    const defaultNetworkStartedAt = Date.now()
-    let defaultNetworkOk = false
-    try {
-      const network = await acsMeetingService.awaitDefaultNetworkAfterHotspot()
-      defaultNetworkOk = true
-      softapTrace("softap_teardown_step", {
-        attempt: attempt.id,
-        step: "awaitValidatedDefaultNetwork",
-        outcome: "ok",
-        durationMs: Date.now() - defaultNetworkStartedAt,
-        // Null is "this host cannot tell", which is a different fact from an unusable route, and
-        // the cellular pin is dropped on the strength of this answer.
-        network: network?.detail ?? "unknown",
-        usable: network?.usable ?? "unknown",
-      })
-    } catch (error) {
-      console.warn("[LocalMiniappRuntime] default network after SoftAP teardown is unverified", {
-        attempt: attempt.id,
-        error: error instanceof Error ? error.message : String(error),
-      })
-      softapTraceFailure("softap_teardown_step", {
-        attempt: attempt.id,
-        step: "awaitValidatedDefaultNetwork",
-        outcome: "failed",
-        durationMs: Date.now() - defaultNetworkStartedAt,
-        reason: error instanceof Error ? error.message : String(error),
-      })
-    }
-    const defaultNetworkMs = Date.now() - defaultNetworkStartedAt
     const acsLeaveStartedAt = Date.now()
     let acsLeaveOk = false
     try {
@@ -5247,18 +5557,9 @@ class LocalMiniappRuntime {
       })
       failures.push(`ACS leave: ${error instanceof Error ? error.message : String(error)}`)
     }
-    const hadScopedLostListener = Boolean(attempt.scopedLostUnsub)
-    attempt.scopedLostUnsub?.()
-    attempt.scopedLostUnsub = null
-    softapTrace("softap_teardown_step", {
-      attempt: attempt.id,
-      step: "scopedLostListener",
-      outcome: hadScopedLostListener ? "ok" : "not taken",
-    })
     failures.push(
       ...(await this.settleSoftapTeardown(attempt, {
         acsLeave: {ok: acsLeaveOk, durationMs: Date.now() - acsLeaveStartedAt},
-        defaultNetwork: {ok: defaultNetworkOk, durationMs: defaultNetworkMs},
       })),
     )
     if (failures.length > 0) {
@@ -5274,61 +5575,26 @@ class LocalMiniappRuntime {
       failures: failures.join("; "),
       endRefused: Boolean(endFailure),
     })
-    attempt.releaseHotspot?.()
-    attempt.releaseHotspot = undefined
     if (endFailure) throw endFailure
   }
 
   /**
-   * Send one hotspot command, re-sending it once if a session refresh cancelled it.
+   * The last gate, and the point where a timeout stops being treated as consent.
    *
-   * The retry lives inside the unit chained onto [glassesHotspotCommand] rather than around it,
-   * which is what holds the invariant: one logical hotspot operation issues at most two native
-   * commands, and no later operation runs between them. A retry outside the queue would let an
-   * `on` land between the two halves of an `off` and leave the glasses in the opposite state.
+   * Before the next call may start, this device is out of the ACS call, the WHIP listener's port
+   * is released, and the phone has a validated default route again. The first and last already
+   * ran; this waits for the port, which produced the stop-then-start failure when the listener was
+   * still inside its 3s tombstone. The glasses hotspot is the glasses Wi-Fi service's, released
+   * with the call's hold.
    *
-   * Re-sending is free because ASG compares against current state first and answers a same-state
-   * command with its current status instead of cycling the AP.
-   */
-  private setGlassesHotspotState(enabled: boolean) {
-    const send = async () => {
-      try {
-        return await BluetoothSdk.setHotspotState(enabled)
-      } catch (error) {
-        const code = (error as {code?: string} | null | undefined)?.code
-        if (!code || !HOTSPOT_SESSION_REFRESH_CODES.has(code)) throw error
-        softapTrace("softap_hotspot_session_retry", {enabled, code})
-        await new Promise<void>((resolve) => setTimeout(resolve, HOTSPOT_SESSION_RETRY_DELAY_MS))
-        return await BluetoothSdk.setHotspotState(enabled)
-      }
-    }
-    const run = this.glassesHotspotCommand.then(send, send)
-    this.glassesHotspotCommand = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
-  }
-
-  /**
-   * The last two gates, and the point where a timeout stops being treated as consent.
-   *
-   * Four things have to be true before the next call may start: this device is out of the ACS
-   * call, the WHIP listener's port is released, the glasses have acknowledged their hotspot off,
-   * and the phone has a validated default route again. The first and last already ran; this adds
-   * the two that were never waited for at all, and the ones that produced the stop-then-start
-   * failure — the listener was still inside its 3s tombstone and the glasses AP was still up.
-   *
-   * A bound that expires is not success. It means the resource is still held by a call nobody is
-   * in any more, so it is taken by force and re-verified. An ingest port that is still held
-   * refuses the next join. A glasses hotspot that missed its off-ack does not — the next join
-   * wants the AP up and will raise it again.
+   * A bound that expires is not success: the port is still held by a call nobody is in any more,
+   * so it is taken by force and re-verified, and a port still held refuses the next join.
    *
    * @returns failures to record; a non-empty list refuses the next join.
    */
   private async settleSoftapTeardown(
     attempt: SoftapAttempt,
-    earlier: {acsLeave: {ok: boolean; durationMs: number}; defaultNetwork: {ok: boolean; durationMs: number}},
+    earlier: {acsLeave: {ok: boolean; durationMs: number}},
   ): Promise<string[]> {
     const ingestStartedAt = Date.now()
     let ingestClosed = false
@@ -5342,91 +5608,24 @@ class LocalMiniappRuntime {
         reason: error instanceof Error ? error.message : String(error),
       })
     }
-    const ingestMs = Date.now() - ingestStartedAt
-
-    const hotspotStartedAt = Date.now()
-    let hotspotOff = false
-    let hotspotReason = ""
-    try {
-      // Idempotent by design — the command asks for "disabled" rather than toggling — so sending
-      // it again after the transport's own stop costs nothing and is the only way to get an ack
-      // that is bound to a deadline we chose.
-      const status = await withTimeout(
-        this.setGlassesHotspotState(false),
-        SOFTAP_HOTSPOT_OFF_ACK_MS,
-        "hotspot_off_ack_timeout",
-      )
-      hotspotOff = status.state === "disabled"
-      hotspotReason = status.state
-    } catch (error) {
-      hotspotReason = error instanceof Error ? error.message : String(error)
-    }
-    const hotspotMs = Date.now() - hotspotStartedAt
-
     softapTrace("softap_teardown_settled", {
       attempt: attempt.id,
       acsLeaveMs: earlier.acsLeave.durationMs,
       acsLeaveOk: earlier.acsLeave.ok,
-      ingestClosedMs: ingestMs,
+      ingestClosedMs: Date.now() - ingestStartedAt,
       ingestClosed,
-      hotspotOffMs: hotspotMs,
-      hotspotOff,
-      hotspotDetail: hotspotReason,
-      defaultNetworkMs: earlier.defaultNetwork.durationMs,
-      defaultNetworkOk: earlier.defaultNetwork.ok,
     })
-
-    if (ingestClosed && hotspotOff) return []
-    return this.forceSoftapCleanup(attempt, {ingestClosed, hotspotOff, hotspotReason})
-  }
-
-  /**
-   * Take back what the bounded waits could not confirm was released.
-   *
-   * Runs only after a gate timed out, and re-verifies rather than assuming: the whole reason the
-   * barrier exists is that "it has probably finished by now" is what broke restarts.
-   */
-  private async forceSoftapCleanup(
-    attempt: SoftapAttempt,
-    gates: {ingestClosed: boolean; hotspotOff: boolean; hotspotReason: string},
-  ): Promise<string[]> {
+    if (ingestClosed) return []
+    softapTraceFailure("softap_teardown_forced", {attempt: attempt.id, ingestClosed})
     const failures: string[] = []
-    softapTraceFailure("softap_teardown_forced", {
-      attempt: attempt.id,
-      ingestClosed: gates.ingestClosed,
-      hotspotOff: gates.hotspotOff,
-      hotspotDetail: gates.hotspotReason,
-    })
-    if (!gates.ingestClosed) {
-      try {
-        await acsMeetingService.forceCloseIngest()
-        // Re-asked, not assumed: `forceCloseIngest` skips the tombstone, so the latch should be
-        // open immediately. A short bound here is enough and a failure is real.
-        const closed = await acsMeetingService.awaitIngestClosed(SOFTAP_FORCED_VERIFY_MS)
-        if (!closed) failures.push("the video receiver did not release its port")
-      } catch (error) {
-        failures.push(`forced ingest close: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-    if (!gates.hotspotOff) {
-      try {
-        const status = await withTimeout(
-          this.setGlassesHotspotState(false),
-          SOFTAP_HOTSPOT_OFF_ACK_MS,
-          "hotspot_off_ack_timeout",
-        )
-        if (status.state !== "disabled") {
-          console.warn("[LocalMiniappRuntime] glasses hotspot still reported after disable; next join will raise it", {
-            attempt: attempt.id,
-            state: status.state,
-          })
-        }
-      } catch (error) {
-        console.warn("[LocalMiniappRuntime] glasses hotspot off ack missed; next join will raise it", {
-          attempt: attempt.id,
-          reason: error instanceof Error ? error.message : String(error),
-        })
-      }
+    try {
+      await acsMeetingService.forceCloseIngest()
+      // Re-asked, not assumed: `forceCloseIngest` skips the tombstone, so the latch should be
+      // open immediately. A short bound here is enough and a failure is real.
+      const closed = await acsMeetingService.awaitIngestClosed(SOFTAP_FORCED_VERIFY_MS)
+      if (!closed) failures.push("the video receiver did not release its port")
+    } catch (error) {
+      failures.push(`forced ingest close: ${error instanceof Error ? error.message : String(error)}`)
     }
     softapTrace("softap_teardown_forced_done", {
       attempt: attempt.id,
@@ -5445,8 +5644,8 @@ class LocalMiniappRuntime {
       attempt: this.softapAttempt?.id ?? "none",
     })
     try {
-      // A SoftAP call owns the hotspot, the scoped network, and the cellular pin as well as the
-      // ACS call, and retiring the attempt releases all of them. Returning before that finishes is
+      // A SoftAP call holds the glasses Wi-Fi link as well as the ACS call, and retiring the
+      // attempt releases both. Returning before that finishes is
       // what let the next Start race this teardown.
       if (this.softapAttempt) {
         await this.retireSoftapAttempt()
@@ -6377,12 +6576,17 @@ class LocalMiniappRuntime {
         // the retry backoff (or a full manual reconnect).
         this.redriveMiniappAuthDelivery()
       }
-      // A disconnect can hand cloud Captions back to the shared native model.
-      // Recompute ownership on both disconnect and reconnect.
-      this.updateCloudSubscriptions()
       this.broadcastCloudStatus()
     })
+    // Routing reads isConnected(), which flips after the status event: a disconnect recomputed on the
+    // status still saw the cloud up, and the reconnect attempts that followed changed no status, so
+    // on-device transcription waited minutes for an unrelated event. The connection's own change
+    // hands listeners to the on-device model at once, and back on reconnect.
+    cloudClientService.onConnectionChange(() => this.updateCloudSubscriptions())
     sttModelManager.onSelectionChanged(() => this.updateCloudSubscriptions())
+    // Routing compares each listener's language with the picked model's, so read
+    // the saved Speech-page choice now, not only once on-device speech is needed.
+    void sttModelManager.getCurrentLanguageFromPreferences()
     // On-device transcription starting or stopping moves preferLocal and fallback listeners.
     localSttFallbackCoordinator.onModelStatusChanged(() => this.updateCloudSubscriptions())
 
@@ -6426,11 +6630,7 @@ class LocalMiniappRuntime {
     // "auto" follows the picked model; any other language must be the picked one.
     const hints = this.transcriptionHintsByApp.get(packageName) ?? []
     if (!onDeviceListeners.some((listener) => onDeviceServes(listener, language, hints))) {
-      return {
-        language,
-        state: "unavailable",
-        reason: `The on-device speech model is ${language}; choose another language on the Speech page`,
-      }
+      return {language, state: "unavailable", reason: this.otherLanguageReason(language, onDeviceListeners)}
     }
     switch (status.state) {
       case "downloading":
@@ -6443,6 +6643,23 @@ class LocalMiniappRuntime {
         // "idle" only lasts until the coordinator picks up this subscription.
         return {language, state: "loading"}
     }
+  }
+
+  /**
+   * Why on-device listeners in another language than the picked model's get
+   * nothing: either the phone has a model for their language that isn't the
+   * picked one, or it has no model for it at all.
+   */
+  private otherLanguageReason(language: string, listeners: readonly {stream: string}[]): string {
+    const requested = listeners
+      .map((listener) => listener.stream.slice("transcription:".length))
+      .find((stream) => stream !== "auto")
+    if (!requested) {
+      return `The on-device speech model is ${language}; choose another language on the Speech page`
+    }
+    const model = sttModelManager.findModelForLanguage(requested)
+    if (!model) return `No on-device speech model for ${requested}`
+    return `The on-device speech model is ${language}; choose ${model.displayName} on the Speech page`
   }
 
   private sendTranscriptionModelStatus(packageName: string, force = false): void {
@@ -7073,41 +7290,24 @@ class LocalMiniappRuntime {
     return false
   }
 
-  /** The host's compatibility policy for installs and updates, or null until configured. */
-  public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy | null {
-    const {hostVersion, supportedMiniappSdkRange} = getConfigValues()
-    if (!hostVersion || !supportedMiniappSdkRange) return null
+  /** The host's compatibility policy for installs and updates. */
+  public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy {
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
       | DeviceTypes
       | undefined
     return {
-      hostVersion,
-      supportedSdkRange: supportedMiniappSdkRange,
+      hostVersion: getConfigValues().hostVersion,
       hardwareCapabilities: getModelCapabilities(defaultWearable || DeviceTypes.NONE),
     }
   }
 
   private evaluateInstallCompatibility(payload: Record<string, unknown>): MiniappInstallCompatibility {
-    const policy = this.currentInstallCompatibilityPolicy()
-    if (!policy) {
-      return {compatible: false, blocker: "host", reason: "Host miniapp compatibility policy is not configured"}
-    }
     return checkMiniappInstallCompatibility(
       {
         minHostVersion: typeof payload.minHostVersion === "string" ? payload.minHostVersion.trim() : undefined,
-        sdkVersion: typeof payload.sdkVersion === "string" ? payload.sdkVersion.trim() : undefined,
         hardwareRequirements: payload.hardwareRequirements,
       },
-      policy,
-    )
-  }
-
-  /** A QR-selected build or snapshot is the user's choice; automatic updates leave it alone. */
-  public hasDevelopmentSelection(packageName: string): boolean {
-    return (
-      this.interopApps().some((app) => app.packageName === packageName && app.isMiniappDev) ||
-      getDevAppRecords().some((record) => record.packageName === packageName) ||
-      appRegistry.getSelectedDevSnapshot(packageName) !== null
+      this.currentInstallCompatibilityPolicy(),
     )
   }
 
@@ -7172,7 +7372,7 @@ class LocalMiniappRuntime {
     if (!version) return {code: MiniappErrorCode.APP_NOT_FOUND, message: `${target} is not installed`}
     const identity = appRegistry.getReleaseIdentity(target, version)
     const fromUrlOnly = appRegistry.getInstallReasons(target).every((reason) => reason === "explicit")
-    if (identity?.source !== "url" || !fromUrlOnly || this.hasDevelopmentSelection(target)) {
+    if (identity?.source !== "url" || !fromUrlOnly || appRegistry.isDevelopmentBuild(target)) {
       return {code: MiniappErrorCode.NOT_PERMITTED, message: `${target} wasn't installed from a miniapp URL`}
     }
     return null
@@ -7297,6 +7497,9 @@ class LocalMiniappRuntime {
       throw this.actionError(MiniappErrorCode.ACTION_NOT_FOUND, `${target} does not declare action "${actionId}"`)
     }
 
+    // A routed action runs on the miniapp's backend: nothing on the phone needs to wake.
+    if (action.route) return this.invokeRoutedAction(target, actionId, action.route, params, timeoutMs)
+
     let releaseWake: (() => Promise<void>) | undefined
     try {
       if (action.lifecycle === "transient") {
@@ -7345,6 +7548,67 @@ class LocalMiniappRuntime {
         callerPackageName,
       })
     })
+  }
+
+  /**
+   * Run a routed action at its route on the miniapp's backend (its `backendUrl` setting), with the person's miniapp
+   * token for that package, as Mentra's Core does for the Mentra MCP. The backend answers `{result}` or
+   * `{error: {code, message}}`; its message comes back to the caller.
+   */
+  private async invokeRoutedAction(
+    target: string,
+    actionId: string,
+    route: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const version = await appRegistry.getActiveVersion(target)
+    if (!version) throw this.actionError(MiniappErrorCode.APP_NOT_FOUND, `Miniapp not found: ${target}`)
+    const manifest = appRegistry.getMiniappManifest(target, version) as InstalledMiniappManifest | null
+    const backendUrl = this.configurationOf(target, manifest ?? undefined).configuration.backendUrl
+    if (typeof backendUrl !== "string" || !backendUrl.trim()) {
+      throw this.actionError(MiniappErrorCode.INTERNAL, `${target} names no backend for action "${actionId}"`)
+    }
+    // The build the call runs decides the token, as at launch (`MiniappLauncher`): a development build may claim any
+    // package name, so its backend gets a local build's token, whether or not a context of it ever ran.
+    if (!cloudClientService.hasCore()) {
+      throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
+    }
+    const auth = await cloudClientService.getMiniappAuthToken(target, {localBuild: version.startsWith("dev-")})
+    const controller = new AbortController()
+    const timer = BgTimer.setTimeout(() => controller.abort(), timeoutMs)
+    let response: Response
+    try {
+      response = await fetch(`${backendUrl.trim().replace(/\/+$/, "")}${route}`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "Authorization": `Bearer ${auth.token}`},
+        body: JSON.stringify(params ?? {}),
+        signal: controller.signal,
+      })
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`)
+      }
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        `${target}'s backend could not be reached: ${(error as Error)?.message}`,
+      )
+    } finally {
+      BgTimer.clearTimeout(timer)
+    }
+    const body = (await response.json().catch(() => null)) as {result?: unknown; error?: unknown} | null
+    const error = body?.error
+    if (!response.ok || error !== undefined || !body || !("result" in body)) {
+      const message = typeof error === "string" ? error : (error as {message?: unknown} | undefined)?.message
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        typeof message === "string" && message ? message : `${target}'s backend answered ${response.status}`,
+      )
+    }
+    if (this.actionPayloadTooLarge(body.result)) {
+      throw this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action result exceeded the 256 KB cap")
+    }
+    return body.result
   }
 
   /** The host invokes a miniapp's action, host-only actions included. The host is not represented as a miniapp. */
@@ -7628,9 +7892,9 @@ class LocalMiniappRuntime {
   public cleanup(): void {
     console.log(`${LOG_TAG}: cleanup()`)
     // Installs already in flight belong to the ending session: they must
-    // not activate afterwards, and their open update prompts close unanswered.
+    // not activate afterwards, and the updates they offered go.
     this.installSessionEpoch += 1
-    dismissRunningUpdatePrompts()
+    clearRunningUpdateOffers()
     this.visibilityUnsubscribe?.()
     this.visibilityUnsubscribe = null
     this.appStateSubscription?.remove()

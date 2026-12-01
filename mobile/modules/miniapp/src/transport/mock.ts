@@ -23,6 +23,12 @@ import type {Transport, TransportDisconnectHandler, TransportMessageHandler} fro
 
 const LOG_PREFIX = "[mock-transport]"
 
+/** The one photo the mock ever takes: a 1×1 transparent PNG, so consumers that render it don't 404. */
+const MOCK_PHOTO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII="
+const MOCK_PHOTO_KEY = "photo/mock-photo"
+const MOCK_PHOTO_HANDLE = "mock-photo-read"
+const MOCK_PHOTO_BYTES = 68
+
 /**
  * Returns true if the current environment requested the mock transport
  * explicitly. Checks `?mentra=mock` query param and `localStorage.MENTRA_MOCK`.
@@ -57,7 +63,9 @@ export interface MockTransportOptions {
   /** Suppress the [mock-transport] console logs. Default false. */
   silent?: boolean
   /** Package-scoped host configuration returned in CONNECT_ACK. */
-  configuration?: Readonly<Record<string, string>>
+  configuration?: Readonly<Record<string, unknown>>
+  /** The layer each configuration key came from, returned in CONNECT_ACK. */
+  configurationSources?: Readonly<Record<string, string>>
 }
 
 export class MockTransport implements Transport {
@@ -68,7 +76,8 @@ export class MockTransport implements Transport {
   private readonly authToken: string
   private readonly packageName: string | null
   private readonly silent: boolean
-  private readonly configuration: Readonly<Record<string, string>>
+  private readonly configuration: Readonly<Record<string, unknown>>
+  private readonly configurationSources: Readonly<Record<string, string>>
 
   constructor(options: MockTransportOptions = {}) {
     this.userId = options.userId ?? "mock-user"
@@ -76,6 +85,7 @@ export class MockTransport implements Transport {
     this.packageName = options.packageName ?? null
     this.silent = options.silent === true
     this.configuration = {...(options.configuration ?? {})}
+    this.configurationSources = {...(options.configurationSources ?? {})}
   }
 
   async open(): Promise<void> {
@@ -153,6 +163,7 @@ export class MockTransport implements Transport {
       visibility: "foreground",
       colorScheme: "light",
       configuration: {...this.configuration},
+      configurationSources: {...this.configurationSources},
       auth: {
         mentraUserId: this.userId,
         oemId: "mock",
@@ -163,6 +174,12 @@ export class MockTransport implements Transport {
     const envelope: MiniappEnvelope = {payload: ackPayload}
     this.log(`-> CONNECT_ACK userId=${this.userId} pkg=${incomingPackage}`)
     // Deliver asynchronously so it doesn't fire during the same tick as send().
+    queueMicrotask(() => this.messageHandler?.(serializeEnvelope(envelope)))
+  }
+
+  /** Deliver a push from the host, as the Mentra App sends one with no requestId (tests). */
+  push(payload: Record<string, unknown>): void {
+    const envelope: MiniappEnvelope = {payload}
     queueMicrotask(() => this.messageHandler?.(serializeEnvelope(envelope)))
   }
 
@@ -215,13 +232,38 @@ function syntheticDataFor(requestId: string, requestType: string, requestPayload
       }
     }
 
-    case MiniappRequestType.PHOTO:
-      // 1×1 transparent PNG so consumers that try to render don't 404.
+    case MiniappRequestType.PHOTO: {
+      const dataUrl = `data:image/png;base64,${MOCK_PHOTO_BASE64}`
+      // `takePhoto()` asks for the photo on the phone; `takeCloudPhoto()` still expects a download URL.
+      if (requestPayload.delivery !== "local") return {photoUrl: dataUrl, requestId: "mock-photo"}
       return {
-        photoUrl:
-          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=",
         requestId: "mock-photo",
+        key: MOCK_PHOTO_KEY,
+        url: dataUrl,
+        mimeType: "image/png",
+        size: MOCK_PHOTO_BYTES,
       }
+    }
+
+    // Enough of `session.blob` to read the mock photo back: `session.blob.bytes(photo.key)`.
+    case MiniappRequestType.BLOB_OPEN_READ: {
+      if (requestPayload.key !== MOCK_PHOTO_KEY) return null
+      const now = Date.now()
+      return {
+        handle: MOCK_PHOTO_HANDLE,
+        meta: {
+          key: MOCK_PHOTO_KEY,
+          mimeType: "image/png",
+          bytes: MOCK_PHOTO_BYTES,
+          createdAt: now,
+          updatedAt: now,
+          uri: `data:image/png;base64,${MOCK_PHOTO_BASE64}`,
+        },
+      }
+    }
+
+    case MiniappRequestType.BLOB_READ:
+      return requestPayload.handle === MOCK_PHOTO_HANDLE ? {base64: MOCK_PHOTO_BASE64, done: true} : null
 
     case MiniappRequestType.RGB_LED:
       return {type: "rgb_led_control_response", state: "success", requestId}

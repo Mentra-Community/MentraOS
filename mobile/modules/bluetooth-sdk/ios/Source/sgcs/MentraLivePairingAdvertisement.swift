@@ -156,15 +156,18 @@ enum MentraLiveConnectionAttemptPolicy {
         (windowMs > 0 ? windowMs : defaultPairingWindowMs) + pairingResumeMarginMs
     }
 
-    /// Automatic reconnect must not take the single BLE slot while the saved glasses advertise
-    /// pairing mode. An explicit pairing attempt (the new phone, or Pair Again) still connects.
-    /// Mirrors Android `MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect`.
-    static func shouldStandDownInsteadOfReconnect(
-        pairingMode: Bool,
-        savedGlasses: Bool,
-        explicitPairing: Bool
+
+    /// The same stand-down, read from the link instead of the advertisement: ownership-transfer
+    /// glasses leave `owner_committed` false while their window is open and refuse an automatic
+    /// link after 3 s without `pair_select`. Mirrors Android
+    /// `MentraLiveOwnerLossPolicy.pairingInfoShowsOpenWindow`.
+    static func pairingInfoShowsOpenWindow(
+        explicitPairing: Bool,
+        securePairingCapable: Bool,
+        ownershipTransfer: Bool,
+        ownerCommitted: Bool
     ) -> Bool {
-        pairingMode && savedGlasses && !explicitPairing
+        !explicitPairing && securePairingCapable && ownershipTransfer && !ownerCommitted
     }
 
     /// Remaining pause after a process restart. A missing, expired, or implausible deadline (more

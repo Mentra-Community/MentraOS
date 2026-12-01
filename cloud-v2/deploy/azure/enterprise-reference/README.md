@@ -5,7 +5,8 @@ cloud-neutral image and configuration contract is in
 [private-deployment.md](../../private-deployment.md). The Azure template starts the
 same immutable Mentra Cloud image as two Container Apps:
 
-- customer Core with Cosmos DB for MongoDB-compatible persistence and Azure Files for durable report attachments; and
+- customer Core, with its data in the company's own MongoDB 8.0 replica set (MongoDB Atlas on Azure is the
+  recommended one; see [The database](./customer-setup.md#the-database)) and Azure Files for durable report attachments; and
 - meetings-only Runtime with the `acs-teams` provider.
 
 It also creates ACS, a Container Apps environment, per-app identities, managed TLS
@@ -13,8 +14,11 @@ for the workspace hostname, and the served deployment manifest. The Runtime
 profile does not start Redis, UDP, cloud audio, camera, Cloudflare, speech,
 maps, Store, or reporting dependencies.
 
-The Acme demo stacks differ in one way, for the Enterprise Demo miniapp they
-add from [demo-miniapps.json](./demo-miniapps.json). With `cloudSpeechAndPhotos`
+The Acme demo stacks differ in two ways, for the Enterprise Demo miniapp they
+add from [demo-miniapps.json](./demo-miniapps.json). With `onDeviceSpeech` on,
+phones download the on-device speech models from GitHub and transcribe on the
+phone whenever a miniapp prefers it, as Enterprise Demo does, instead of through
+Soniox. With `cloudSpeechAndPhotos`
 on, Runtime also runs speech-to-text (Soniox), text-to-speech (ElevenLabs) and
 glasses photos, stored on the replica, with a Redis sidecar. Speech and questions
 then leave the stack for Soniox, ElevenLabs and the miniapp's hosted backend. The
@@ -104,9 +108,12 @@ demo-dev, and `staging` releases deploy the sales demo. The release:
 1. builds `ghcr.io/mentra-community/mentra-cloud` from the exact release commit;
 2. signs build provenance and an SPDX SBOM;
 3. imports that digest into the stack's ACR;
-4. deploys Core and Runtime from the same imported digest;
+4. deploys Core and Runtime from the same imported digest, with Fleet:
+   Mentra Portal and MFM, imported from the release's private
+   `mentra-portal` and `mentra-fleet` images, MFM on its own database;
 5. verifies Core health/readiness/JWKS and Runtime health/readiness/version/
-   manifest/legal/branding/auth boundaries; and
+   manifest/legal/branding/auth boundaries, that Core reaches MFM's computed
+   organization overview, and that Mentra Portal starts sign-in at Core; and
 6. records both revisions and the immutable digest in release evidence.
 
 The channel's Private Cloud download (`dev` or `beta`) then moves to that
@@ -129,6 +136,21 @@ each stack's Key Vault, which `bootstrap.bicep` created once with Owner rights,
 together with `access.bicep`'s per-secret grants. Each Container App reads only
 its own secrets with its own identity, so the CI deployment passes just the
 vault name. Customer deployments get their own vault the same way.
+
+Fleet's were made the same way, once per stack, before its first release with
+Fleet: `bootstrap.bicep` with `portalIdentityName`, `fleetIdentityName` and
+`fleetArchive=true` (the archive's storage account, its container and MFM's
+grant on it),
+MFM's own Atlas database user on `private-cloud-demo` (`<stack>-fleet`,
+`readWrite` on the database `<stack>-fleet`) stored as `fleet-mongo-url`,
+`scripts/ensure-vault-secrets.sh --fleet` for the shared secrets, the Core API
+app's client secret as `entra-browser-client-secret` with
+`scripts/configure-entra.sh --admin-portal-only` for the stack's Core, then
+`access.bicep` with `fleet=true adminPortalSignIn=true`. The operator key is
+minted again with `installer/admin-key.ts` once the stack's Core runs a release
+with Fleet, so it holds Fleet's `organization.fleet.administer`; until then the
+release warns that it could not check Fleet's overview. Alice (`alice@acmeworkspace.com`) is the demo's
+Organization Admin.
 
 Each stack's deployer is federated to its branch only, and is Contributor on
 its resource group plus **Key Vault Secrets User** on that vault's
@@ -205,6 +227,17 @@ DNS-only CNAME to the printed `generatedRuntimeHostname`, and create
 helper. The Core reference uses its Azure-generated TLS hostname and is declared
 separately in `services.coreUrl`.
 
+Mentra Portal takes a custom hostname the same way, on its own app: with Fleet
+on, `portalHostname` (for example `portal.example.com`, never the workspace's)
+needs a DNS-only CNAME to the portal app's Azure address and an
+`asuid.<portal-hostname>` TXT with the same `customDomainVerificationId`. The
+helper deploys without it first when the portal app does not exist yet, then
+adds the hostname to the portal app and binds its managed certificate
+(`portalCertificateName`, default `<portalName>-hostname`). Core's portal URL and
+the portal's sign-in callback follow it. demo-dev's is
+`portal-dev.acmeworkspace.com`; the sales demo's portal stays on its Azure
+address.
+
 When migrating an existing hostname, set `workspaceCertificateName` to a new
 managed-certificate resource name; Azure certificates cannot change their subject
 in place. Azure issues it only for a hostname already on an app in the
@@ -246,13 +279,13 @@ environment's static inbound IP plus TXT or HTTP domain-control validation,
 which `main.bicep` (hard-wired to CNAME validation) does not configure. Use a
 subdomain, or extend the template before qualifying an apex hostname.
 
-Cosmos DB keeps `publicNetworkAccess: Enabled` in this reference. Core reaches
-it over the authenticated public endpoint because the Container Apps
-environment has no VNet; disabling public access requires a VNet-integrated
-environment and a Cosmos private endpoint, and the Container Apps outbound IPs
-are not known before Core exists, so an IP firewall cannot be templated here.
-Treat this as a documented tradeoff, not a production network posture; see
-[customer-setup.md](./customer-setup.md) for the private-networking guidance.
+The templates create no database. Core reads its MongoDB connection string from
+the Key Vault secret `mongo-url`, which setup asks for and stores (see
+[The database](./customer-setup.md#the-database)); Azure Cosmos DB and Azure
+DocumentDB are not supported. The Container Apps environment is created in the
+deployment's virtual network (`network.bicep`), and Core reaches Atlas through a
+private endpoint there, so the database is never reachable from the internet
+(see [Connecting Atlas privately](./customer-setup.md#connecting-atlas-privately)).
 
 ## Smoke test
 
@@ -280,8 +313,8 @@ and version in the ZIP's `miniapp.json`. The coordinated deployment passes the
 managed list to Bicep and verifies the served bundle's SHA-256. The reference adopts
 a newer Call deliberately: put the new ZIP in
 `cloud-v2/deploy/azure/enterprise-reference/miniapps/` and update the version,
-`bundleUrl`, and SHA-256 together. `scripts/sync-miniapp.mjs` updates only the
-Mentra App copy and generated bundle list, never the reference.
+`bundleUrl`, and SHA-256 together. Publishing Call to Mentra's miniapp hosts
+never changes the reference.
 
 Use the matching Mentra App native build from this change, then re-select the
 workspace to refresh an already cached deployment manifest. Call uses the selected
@@ -291,6 +324,35 @@ confirmed missing Teams license; the call screen reports the selected mode.
 Existing installed consumer clients continue using the existing Call backend routes.
 The new Call bundle requires host meeting-policy discovery; hosts lacking that API
 show an update message and cannot send requests to a public Call backend.
+
+### Your own variant of Mentra Call
+
+A customer runs Call under its own package name and backend with one setting,
+`miniappVariants` in `deployment.config.json`, keyed by Mentra's package name:
+
+```json
+"miniappVariants": {
+  "com.mentra.call": {"packageName": "com.acme.call", "backendUrl": "https://call.acme.example"}
+}
+```
+
+`deploy.sh` passes it to `main.bicep`, which gives it to Runtime as
+`DEPLOYMENT_MINIAPP_VARIANTS`. Runtime stamps the pinned Call ZIP from the image
+and serves it, with its manifest entry, under the customer's package name, so the
+image stays Mentra's. Setup prints the `PACKAGE_NAME` and `PUBLIC_BASE_URL` the
+customer's Call backend needs from the same pair, and the `MENTRA_CORE_URL` (this
+deployment's Core) it trusts tokens from, and its smoke test expects Call
+under the variant's name. This reference deploys no miniapp backend, so the
+customer runs Mentra's Call backend image themselves. Leaving `miniappVariants`
+empty, as Mentra's own deployments do, serves Mentra's Call unchanged. Only a Call
+build that declares `"acceptsVariant": true` can be stamped: the pinned 2.1.62
+predates it, so Runtime refuses to start with a Call variant until the reference
+pins a newer Call. See
+[Your own variant of a Mentra miniapp](../../deployment-manifest-reference.md#your-own-variant-of-a-mentra-miniapp).
+
+Under a private workspace's meeting policy Call still sends only Zoom and Google
+Meet requests to its backend; with a variant those reach the customer's backend
+instead of Mentra's.
 
 Before releasing, qualify licensed and unlicensed joins on both Android and iOS,
 including lobby admission, remote identity, two-way audio/video and cancellation.

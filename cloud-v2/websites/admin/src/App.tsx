@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { AppShell, type NavItem } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import mentraLogo from "./assets/mentra-logo.svg";
-import { resolvePage, visiblePages, type AdminMe, type AdminPageKey } from "./lib/admin-access";
+import { pageFromSearch, resolvePage, visiblePages, type AdminMe, type AdminPageKey } from "./lib/admin-access";
 import { api, ApiError } from "./lib/api";
 import { LicensesPage } from "./pages/licenses";
 import { OperatorKeysPage } from "./pages/operator-keys";
@@ -133,13 +133,16 @@ export function App() {
 // out the param must stay in the address bar so LoginGate's return_to brings
 // it back through the auth round-trip. Navigating between pages spends it.
 let pendingDeepLinkReportId = new URLSearchParams(window.location.search).get("report");
+// A link to a page: /?page=workspaces opens on it (the Teammate portal links to Workspaces this way). It stays in
+// the address bar, which survives the sign-in round-trip as the report link does; it is only where the portal starts.
+const deepLinkPage = pageFromSearch(window.location.search);
 
 function AdminPage() {
   const qc = useQueryClient();
   const env = ENVIRONMENT;
   // The page asked for, if any. What shows is `resolvePage(page, visible)`: a page this principal cannot
   // open (a deep link, say) falls back to their first visible page.
-  const [page, setPage] = useState<AdminPageKey | null>(() => pendingDeepLinkReportId ? "incidents" : null);
+  const [page, setPage] = useState<AdminPageKey | null>(() => pendingDeepLinkReportId ? "incidents" : deepLinkPage);
   const [deepLinkReportId, setDeepLinkReportId] = useState<string | null>(pendingDeepLinkReportId);
   // Signing out, then on the way to Core's sign-out ("leaving"), or signed out here without one ("signed-out").
   const [signOutState, setSignOutState] = useState<"signing-out" | "leaving" | "signed-out" | null>(null);
@@ -174,7 +177,7 @@ function AdminPage() {
 
   const pageMeta: Record<AdminPageKey, { title: string; body: string }> = {
     incidents: { title: "Incident system", body: "Bug reports and feedback filed from the Mentra App, with their screenshots and log bundles." },
-    workspaces: { title: "Workspaces", body: "Every workspace in this organization: members, invitations, keys, settings, audit, and ownership recovery." },
+    workspaces: { title: "Workspaces", body: "Every workspace in this organization: find one, or make one and invite its owner. Manage an active one in Mentra Portal, with its Admin tools." },
     licenses: { title: "Licenses", body: "Every product bought in this organization's workspaces: which workspace holds it, how many licenses are assigned and what it is paid through." },
     registry: { title: "Miniapp registry", body: "Every miniapp URL installed in the Mentra App. Archive a URL, a package, a domain or everything one account registered, and register URLs yourself." },
     websites: { title: "Miniapp websites", body: "The websites registered to sign people in with Mentra, each for one miniapp." },
@@ -222,7 +225,9 @@ function AdminPage() {
       signingOut={signingOut}
     >
       {active === "incidents" ? <ReportsPage initialReportId={deepLinkReportId} /> : null}
-      {active === "workspaces" ? <WorkspacesPage fleetInstalled={principal.fleet?.installed === true} resetEnabled={ENVIRONMENT === "staging" || ENVIRONMENT === "dev"} /> : null}
+      {active === "workspaces" ? (
+        <WorkspacesPage portalUrl={principal.portal?.url ?? null} />
+      ) : null}
       {active === "licenses" ? <LicensesPage /> : null}
       {active === "registry" ? <RegistryPage /> : null}
       {active === "websites" ? <WebsitesPage /> : null}
@@ -376,6 +381,7 @@ function ReportsPage({ initialReportId = null }: { initialReportId?: string | nu
                   <div className="flex flex-wrap items-center gap-2">
                     <ReportKindTag kind={report.kind} />
                     <ReportStatusTag status={report.status} />
+                    {isBesCrashReport(report) ? <BesCrashTag /> : null}
                     {report.artifactCount > 0 ? (
                       <span className="rounded-full bg-[#f0f2ef] px-2.5 py-0.5 text-xs font-semibold text-[#4f5d54]">
                         {report.artifactCount} artifact{report.artifactCount === 1 ? "" : "s"}
@@ -473,6 +479,7 @@ function ReportDetailDrawer(props: { reportId: string; onClose: () => void }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <ReportKindTag kind={report.kind} />
                   <ReportStatusTag status={report.status} />
+                  {isBesCrashReport(report) ? <BesCrashTag /> : null}
                 </div>
                 <div className="mt-3 font-mono text-xs text-[#68746d]">{report.reportId}</div>
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#14151b]">{reportSummaryText(report)}</p>
@@ -612,9 +619,14 @@ function LogArtifactViewer({ url }: { url: string }) {
 
   if (!open) {
     return (
-      <Button variant="ghost" className="mt-2 h-8 rounded-full px-3 text-xs text-[#087d50] hover:bg-white" onClick={() => setOpen(true)}>
-        <FileText className="size-3.5" /> View log entries
-      </Button>
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        <Button variant="ghost" className="h-8 rounded-full px-3 text-xs text-[#087d50] hover:bg-white" onClick={() => setOpen(true)}>
+          <FileText className="size-3.5" /> View log entries
+        </Button>
+        <a className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold text-[#087d50] hover:bg-white" href={url} download>
+          Download log
+        </a>
+      </div>
     );
   }
   if (logs.isLoading) return <div className="mt-2"><InlineLoading label="Loading log entries" /></div>;
@@ -642,6 +654,20 @@ function ReportKindTag({ kind }: { kind: ReportKind }) {
     automatic: "bg-[#f0f2ef] text-[#68746d]",
   };
   return <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold uppercase tracking-[0.08em] ${tone[kind]}`}>{kind}</span>;
+}
+
+export const BES_CRASH_TRIGGER_SOURCE = "glasses_firmware_crash";
+
+export function isBesCrashReport(report: Pick<ReportSummary, "kind" | "trigger">): boolean {
+  return report.kind === "automatic" && report.trigger?.source === BES_CRASH_TRIGGER_SOURCE;
+}
+
+export function BesCrashTag() {
+  return (
+    <span className="rounded-full bg-[#fff3f1] px-2.5 py-0.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#a64235]">
+      BES crash
+    </span>
+  );
 }
 
 function ReportStatusTag({ status }: { status: ReportStatus }) {
@@ -753,6 +779,15 @@ export function LoginGate({ denied = false, onSignOut, signingOut = false }: { d
                 href={loginUrl}
               >
                 Sign in
+              </a>
+            )}
+            {denied ? null : (
+              // The identity provider would otherwise sign in the account it already holds, without asking.
+              <a
+                className="mt-3 block font-display text-[13px] font-semibold text-[#14141a] underline-offset-4 hover:underline"
+                href={`${loginUrl}&prompt=select_account`}
+              >
+                Use another account
               </a>
             )}
 

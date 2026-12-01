@@ -125,6 +125,168 @@ request decide nothing, even after the person is unassigned, and deliveries
 that race decide it once. The request names the person who opened the session,
 never the buyer `assignTo` names. A Core that predates it ignores the field.
 
+## Granting licenses
+
+A sale made outside the workspace portal (by a reseller, for a pilot, prepaid by
+invoice) is collected outside billing, and its licenses are granted:
+`POST /api/organization/workspaces/:workspaceId/license-grants` gives the
+workspace a number of licenses of a product until a date, and nothing is ever
+charged. It needs `organization.licenses.grant`: an Organization Admin holds
+it, and so does an operator key created with it (a workspace key never may).
+Billing records a key's grant by the key's ID and name and the person who
+created it. It is also under `/api/portal/organization` for the workspace
+portal's session (and `/api/admin/organization` for the admin portal's): a
+workspace's **Admin tools** page in the workspace portal, which only Organization
+Admins see, offers **Grant licenses** to a caller holding the capability, and
+sends the request with an idempotency key it keeps while the form asks for the
+same grant, so a retry after a timeout makes nothing new. The page lists what
+the workspace holds, with **End grant** on each active license
+([Ending a grant early](#ending-a-grant-early)). The admin portal's Workspaces
+page makes a workspace for a customer and invites its Owner
+([Workspaces](workspaces.md#apis)), and links each workspace to the workspace
+portal.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/organization/workspaces/:workspaceId/license-grants` | Gives the workspace licenses of a product until a date. |
+| `POST /api/organization/workspaces/:workspaceId/license-grants/:product/end` | Ends the workspace's grant of that product now, before its date. |
+
+Both need `organization.licenses.grant`, and both are also under
+`/api/portal/organization` and `/api/admin/organization`.
+
+```sh
+curl -X POST "$MENTRA_CORE_URL/api/organization/workspaces/ws_123/license-grants" \
+  -H "Authorization: Bearer $MENTRA_OPERATOR_KEY" \
+  -H "Idempotency-Key: pilot-2026-11-17" \
+  -H "Content-Type: application/json" \
+  -d '{"product": "mentra.call.unlimited", "seats": 2, "endsAt": "2027-11-17", "note": "Pilot through a reseller"}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `product` | The product's key, such as `mentra.call.unlimited`. Billing must sell it at a price per license. |
+| `seats` | How many licenses: a whole number from 1 to 1000. |
+| `endsAt` | When they end: an RFC 3339 date-time with its offset (`2027-11-17T00:00:00Z`), or a date (`2027-11-17`), which is the start of that day in UTC. A new grant ends at least an hour and at most 730 days from now. |
+| `note` | Optional: why, in at most 500 characters, kept with the grant. |
+| `Idempotency-Key` (header) | Required: 1 to 200 visible ASCII characters of the caller's choosing. A repeat with the same key answers the grant it made and makes nothing new, however near or past that grant's end, so a request that timed out is repeated with its key. |
+
+Core checks the request and that the workspace is active, then forwards it to
+billing's `POST /v1/portal/workspaces/:workspaceId/license-grants`, signed as it
+forwards everything to billing ([Portal modules](portal-modules.md)), with the
+caller as its principal: the person, or the key (a `credential` principal, its
+ID and name). Of the end, Core refuses only one more than 730 days away: an end
+that is past or under an hour away may be a repeat's, so billing answers a
+repeat with the key's grant first, and holds only a new grant to the rule.
+Billing makes the grant a subscription of the product in a free
+trial that ends at `endsAt` and is cancelled then, and writes its license as it
+writes any ([Writing licenses](#writing-licenses)): quantity `seats`, paid through
+`endsAt` plus 3 days, assigned to nobody. It answers `201`, `200` for a repeat:
+
+```json
+{
+  "workspaceId": "ws_123",
+  "product": "mentra.call.unlimited",
+  "seats": 2,
+  "endsAt": "2027-11-17T00:00:00Z",
+  "status": "trialing",
+  "subscriptionId": "sub_...",
+  "licenseId": "01J...",
+  "replayed": false
+}
+```
+
+`licenseId` is the license in Core once billing has made it, which is within
+seconds (`null` until then). Assign its licenses with the seat-assignment routes
+([Assigning licenses](#assigning-licenses)). Core records each grant in the admin
+action log (`workspace.licenses.granted`, by the caller, with the note).
+
+| Answer | When |
+| --- | --- |
+| `400 invalid_request` | The request does not meet the table above; `error_description` says how. |
+| `400 not_for_sale` | Billing does not sell the product, or not at a price per license. |
+| `403 forbidden` | The caller does not hold `organization.licenses.grant`. |
+| `404 workspace_not_found` | The workspace is deleted or never existed. |
+| `409 already_licensed` | The workspace already holds the product (with its `licenseId` once billing has made it). A grant never changes a license the workspace holds. |
+| `409 idempotency_conflict` | The key made a grant of another product, number of licenses or end. |
+| `409 checkout_in_progress` | A purchase or another grant of the product is being set up in the workspace; try again in a minute, with the same key. |
+| `409 reset_in_progress` | On dev or staging, the workspace's licenses are being reset (a grant made meanwhile is cancelled); try again, with the same key. |
+| `503 billing_unavailable` | Billing is not installed on this Core, or did not answer. A repeat with the same key is safe. |
+
+A grant ends on its date, by itself. Its subscription is never edited at the
+payment processor: not its end, its number of licenses or its items. To change
+a grant's licenses or its end, end it early and grant again, with a new key;
+the new grant is a new license, whose licenses are assigned again. (A repeat of
+the ended grant's own key answers that grant, ended, and makes nothing.)
+
+### Ending a grant early
+
+`POST /api/organization/workspaces/:workspaceId/license-grants/:product/end`
+ends the workspace's grant of `product` now. It needs
+`organization.licenses.grant`, as the grant does, from a person or an operator
+key. **End grant**, on the workspace portal's Admin tools page, asks
+first in a dialog that names the workspace and the product and says how many
+people lose it. The organization-wide Licenses page stays read-only.
+
+```sh
+curl -X POST "$MENTRA_CORE_URL/api/organization/workspaces/ws_123/license-grants/mentra.call.unlimited/end" \
+  -H "Authorization: Bearer $MENTRA_OPERATOR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"note": "The pilot ended early"}'
+```
+
+The body is optional: none, or `{"note"}`, why, in at most 500 characters. Core
+checks the product key and the note, and that the workspace is active, then
+forwards the request to billing's
+`POST /v1/portal/workspaces/:workspaceId/license-grants/:product/end`, signed as
+a grant is, with the caller as its principal and no body. Billing finds the
+workspace's live subscription of the product, cancels it at once and answers
+`200`:
+
+```json
+{
+  "workspaceId": "ws_123",
+  "product": "mentra.call.unlimited",
+  "subscriptionId": "sub_...",
+  "licenseId": "01J...",
+  "endedAt": "2026-11-26T12:00:00Z"
+}
+```
+
+Core records it in the admin action log (`workspace.licenses.grant_ended`, by
+the caller, with the note as its reason and the answer's fields). The note is
+kept there and nowhere else.
+
+**What becomes of the license.** Billing writes the license at once, as it
+writes any subscription cancelled before its period's end
+([Writing licenses](#writing-licenses)): `paidThrough` is the cancellation
+itself (`endedAt`), with none of the 3 days a license gets when its term runs
+its course, and the same write ends it (`endedReason: "lapsed"`), since that
+time has come. Core ends the license in that write's transaction: every seat of
+it is released (`seat.released`, reason `license_ended`) and `license.ended` is
+recorded ([Audit and the change feed](#audit-and-the-change-feed)). So the people
+it was assigned to are unassigned at once, and lose the product's features at
+their next miniapp token: a token already minted keeps them until it expires, an
+hour by default ([Features in miniapp tokens](#features-in-miniapp-tokens)). The
+license leaves the workspace's Licenses page. Nothing is refunded, because a
+grant is never charged. If billing's write cannot be made or delivered at once
+(Core or the payment processor not answering), billing tries again until it is,
+as for any license write, and the license ends when it arrives.
+
+Only a grant is ended this way, and only while it is still the grant it was
+made as:
+
+| Answer | When |
+| --- | --- |
+| `400 invalid_request` | The path's product is not a product key, the note is not a string or is over 500 characters, or the body is not a JSON object. |
+| `403 forbidden` | The caller does not hold `organization.licenses.grant`. |
+| `404 workspace_not_found` | The workspace is deleted or never existed. Deleting a workspace has already ended its licenses, and billing cancels its subscriptions then, so there is no grant left to end. |
+| `404 grant_not_found` | The workspace has no grant of the product running: it ended already (on its date, or by an earlier request), or there never was one. |
+| `409 not_a_grant` | The workspace holds the product by a purchase, not a grant. Its Admins and Owners cancel what it bought themselves, on the workspace's Licenses page. |
+| `409 grant_renewed` | The workspace renewed the grant (Renew, on its Licenses page, which undoes the grant's scheduled end so that a card is charged from then on). It is the workspace's own subscription now, and the workspace cancels it. |
+| `409 checkout_in_progress` | A purchase or a grant of the product is being set up in the workspace; try again in a minute. |
+| `409 reset_in_progress` | On dev or staging, the workspace's licenses are being reset; the reset ends the grant. |
+| `503 billing_unavailable` | Billing is not installed on this Core, did not answer, or answered something Core could not read. Asking again is safe: `grant_not_found` then means the grant had ended. |
+
 ## Assigning licenses
 
 People assign licenses (Core calls an assigned license a seat) through the workspace routes, under each portal's route
@@ -137,7 +299,10 @@ group ([APIs](workspaces.md#apis)):
 | `DELETE /:workspaceId/licenses/:licenseId/seats/:membershipId` | `workspace.licenses.assign` | `204`. Unassigning a seat nobody holds changes nothing. |
 | `POST /:workspaceId/seat-assignments` | `workspace.licenses.assign` | `{licenses}`: every license the request names, with its seats. Assigns several seats at once, all of them or none. |
 
-They are for people: a key gets `403`. A seat assignment is refused with
+They are for people and operator keys: an operator key holding
+`organization.workspaces.administer` acts as an Owner, as an Organization Admin
+does, and is named in the audit log with the person who created it; any other
+key gets `403`. A seat assignment is refused with
 `404 license_not_found` for a license that is not this workspace's,
 `409 license_ended` for one that has ended, `404 not_found` for a membership
 that is not an active one of this workspace, `400 invalid_request` for an
@@ -420,6 +585,9 @@ for what its viewer's view needs ([Who sees what](#who-sees-what)).
 
 - **Deleting a workspace** ends its licenses (`endedReason: "workspace_deleted"`)
   and frees their seats in the deletion's transaction.
+- **Ending a grant early** ends its license through billing's write
+  (`endedReason: "lapsed"`), which frees its seats in that write's transaction
+  ([Ending a grant early](#ending-a-grant-early)).
 - **Deleting an account** ends no license. The person's memberships end, and the
   licenses assigned to them are freed with them (`seat.released`, reason
   `account_deleted`), before its `user.deleted` tombstone.
@@ -432,9 +600,10 @@ deletion from the change feed (`workspace.deleted`) and stops charging.
 
 ### Dev and staging support reset
 
-On dev or staging, an Organization Admin can use **Admin → Workspaces → Reset licenses & billing**.
+On dev or staging, an Organization Admin can use **Reset licenses & billing** on a workspace's Admin tools page in
+the workspace portal, which offers it where `GET /api/portal/me` answers `organization.licenseReset: true`.
 A short confirmation dialog names the workspace and offers Cancel or Reset; no reason or typed confirmation is required.
-`GET /api/admin/workspace-license-resets/:workspaceId` previews the workspace's license and assignment counts.
+`GET /api/portal/workspace-license-resets/:workspaceId` previews the workspace's license and assignment counts.
 `POST` to the same address takes `{confirmWorkspaceId}`. Both routes require an Organization Admin person
 and `CLOUD_CORE_ENVIRONMENT=dev` or `staging`; other deployments refuse them.
 
@@ -454,9 +623,9 @@ produces a successful local reset. No additional secrets or environment settings
 
 An Organization Admin lists every license, with the workspace that holds it, in
 the admin portal's Licenses page, which reads `GET /api/admin/licenses?query=&cursor=`. It
-needs `organization.licenses.read`, which only an Organization Admin holds: an
-operator key never does, and neither do a workspace admin, a workspace key or a
-phone. The list is read-only: no admin route changes a license or a seat.
+needs `organization.licenses.read`: an Organization Admin holds it, and so does
+an operator key created with it; a workspace admin, a workspace key and a phone
+never do. The list is read-only: no admin route changes a license or a seat.
 
 - **Items.** Newest first, 50 to a page: `{items, next}`. Each item is an
   `AdminLicenseView` (the license's id, owner, product, quantity, `seatsUsed`,
@@ -522,8 +691,8 @@ and the seated licenses by `_id`. A person with no seat costs one query.
 | `workspace.billing.manage`: buy, change or cancel, payment methods, invoices | | | Yes | Yes |
 
 Organization Admins act as Owner in every workspace, and hold
-`organization.licenses.read`: every license on their Core, for support. It allows no seat change and no billing. Operator keys
-never carry it.
+`organization.licenses.read`: every license on their Core, for support. It allows no seat change and no billing. An operator key
+may be created with either: `organization.workspaces.administer` to act as Owner, `organization.licenses.read` to read the list.
 
 The Licenses page draws what the viewer's capabilities and the portal's offer of
 billing allow, and asks for no more than that. Core refuses the rest whatever

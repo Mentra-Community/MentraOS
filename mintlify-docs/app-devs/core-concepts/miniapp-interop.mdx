@@ -56,6 +56,9 @@ reads, so say *when* the action should be used.
 | `outputSchema` | Optional JSON Schema describing the handler's structured return value. Declaring it lets result-aware agents interpret the result reliably instead of guessing from arbitrary JSON. |
 | `lifecycle` | Optional. `"persistent"` (default) starts your miniapp as normal activity that keeps running after the call. `"transient"` wakes it invisibly for the call only: it does not show as running and stops when the call settles, unless the user opens it meanwhile. |
 | `audience` | Optional. `"system"` (default) lets system miniapps such as Mentra AI find and call the action. `"host"` reserves it for the Mentra App itself; it is never listed to miniapps. |
+| `route` | Optional. A path on your `backendUrl` that serves the action, such as `"/mcp/get_notes"`. Mentra posts the arguments to it as JSON with the person's miniapp token as the bearer, and expects `{"result": ...}` or `{"error": {"code", "message"}}`. Only an action with a route can be reached from AI clients through the Mentra MCP; an action without one runs on the phone only. A Mentra App that knows routes calls the route for `session.actions.invoke` too, without waking your miniapp, so the backend is the action's one implementation; keep a `handle` for it only while you support older Mentra App releases. |
+| `access` | With a route. `"read"` for an action that only reads; `"write"` (default) for anything that creates, changes, deletes or sends. |
+| `role` | With a route. The least workspace role (`member`, `developer`, `admin`, `owner`) that is shown the action. It only hides it: your backend still decides from the token's `workspaceRole`. |
 
 ## Handle it
 

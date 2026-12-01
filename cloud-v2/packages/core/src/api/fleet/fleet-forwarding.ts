@@ -5,13 +5,13 @@
  * caller, decides what the caller may do, then forwards the request to Fleet and relays the answer.
  *
  *   /api/client/fleet/<rest>  ->  ${CLOUD_CORE_FLEET_URL}/v1/client/<rest>   (a signed-in phone)
- *   /api/admin/fleet/<rest>   ->  ${CLOUD_CORE_FLEET_URL}/v1/admin/<rest>    (an Organization Admin)
+ *   /api/admin/fleet/<rest>   ->  ${CLOUD_CORE_FLEET_URL}/v1/admin/<rest>    (an Organization Admin, or an operator key)
  *   /api/portal/fleet/workspaces/:workspaceId/<rest>
  *                             ->  ${CLOUD_CORE_FLEET_URL}/v1/portal/workspaces/:workspaceId/<rest>
  *                                                                        (a workspace Admin or Owner, or an Organization Admin)
- *   /api/portal/fleet/workspaces/:workspaceId/ui/<rest>
- *                             ->  ${CLOUD_CORE_FLEET_URL}/v1/portal/ui/<rest>   (the workspace portal's Fleet UI assets,
- *                                                                        for a person holding `fleet.read` there)
+ *   /api/portal/fleet/organization/<rest>
+ *                             ->  ${CLOUD_CORE_FLEET_URL}/v1/admin/<rest>    (the workspace portal's organization view:
+ *                                                                        an Organization Admin, GET and HEAD only)
  *
  * What is Fleet's here is who may call, what the request covers and how Fleet is configured. How a request
  * is signed and sent, what Fleet receives, how its answer is mapped and how its UI assets are relayed are
@@ -19,26 +19,38 @@
  * use as well; read its headers for those rules. Core's own error codes for Fleet are `fleet_unavailable` and
  * `fleet_not_installed`.
  *
- * Who may call. Only people reach Fleet.
+ * Who may call. People, and on the admin surface operator keys.
  *  - `/api/client/fleet`: a phone, by its access token (`userAuth`). Anything else, an admin portal
  *    session cookie included, is 401 and nothing is forwarded.
- *  - `/api/admin/fleet`: a signed-in person (`requireUserPrincipal("admin")`: a workspace key or an
- *    operator key is 403) who holds `organization.fleet.administer` (an Organization Admin; 403
- *    otherwise). The gates are this router's own, so every path under it has them, `ui/*` included. *
- *  - `/api/portal/fleet`: a person signed in to the workspace portal by its session cookie (a bearer, a workspace
- *    key or an operator key is 403; the admin portal's cookie is not read here). A workspace path then needs a
- *    capability in that workspace, decided by Core's `authorize`: `fleet.read` for GET and HEAD, `miniapps.assign`
- *    for every other method. An Organization Admin holds every workspace capability as an Owner does, member or
- *    not; a Member or Developer holds neither and gets 403; an unknown or deleted workspace is 404. Fleet is not
- *    called for a refused request. A workspace's UI assets (`/workspaces/:workspaceId/ui/*`) need `fleet.read`
- *    there, whatever the method. There is no unscoped `/api/portal/fleet/ui/*`: it is a 404.
+ *  - `/api/admin/fleet`: a signed-in person or an operator key (`requirePersonOrOperatorKey("admin")`: a
+ *    workspace key is 403) who holds `organization.fleet.administer` (an Organization Admin, or a key created
+ *    with that scope; 403 otherwise). The gates are this router's own, so every path under it has them, `ui/*`
+ *    included.
+ *  - `/api/portal/fleet`: a person signed in to the workspace portal by its session cookie, or, on a workspace
+ *    path, a workspace key (`msk_`) of that same workspace (a person's bearer or an operator key is 403; the admin
+ *    portal's cookie is not read here). A workspace path then needs a capability in that workspace, decided by
+ *    Core's `authorize`: `fleet.read` for GET and HEAD, `miniapps.assign` for every other method. An Organization
+ *    Admin holds every workspace capability as an Owner does, member or not; a Member or Developer holds neither and
+ *    gets 403; an unknown or deleted workspace is 404. A key holds what its scopes say, intersected with its
+ *    creator's role now (`credential.service`), in its own workspace only. A key acts as its creator, as a personal
+ *    access token does: Fleet is told the person who created it (never an Organization Admin, with no organization
+ *    capability), and Core logs the key beside them. A key a service minted has no creator and is 403. A key
+ *    restricted to packages never holds a Fleet scope (`credential.service`), so `authorize` refuses it. Fleet is
+ *    not called for a refused request. Process for a form setting (`/workspaces/:workspaceId/miniapp-forms/process`,
+ *    `processForm`) is Core's own route among a workspace's paths, answered ahead of the forwarder with the same
+ *    gates as a POST. The organization view (`/organization/*`) is the admin surface's data, read
+ *    from the portal: it needs `organization.fleet.administer` (403 otherwise), takes `GET` and `HEAD` only (405
+ *    otherwise), and is signed with the organization scope, as `/api/admin/fleet` is. The portal's Fleet screens
+ *    are the portal's own code: nothing under `/api/portal/fleet` serves a UI.
  *
- * The scope is Core's decision. A person's Fleet request covers the organization (`scope:
+ * The scope is Core's decision. An admin Fleet request covers the organization (`scope:
  * {kind: "organization"}`) and nothing the request carries, in its query, body or headers, can say
  * otherwise: the principal is built from the authenticated caller and from nothing else. A phone's principal
  * is `{kind: "phone", mentraUserId, tenantId, sessionId, email}`, where `email` is the account's verified
  * email or null (a display attribute, never an identity key); a person's is `forwardedUser(person,
- * organization scope)`. `/v1/client` only ever receives phone principals and `/v1/admin` only user ones.
+ * organization scope)`, and an operator key's `forwardedCredential(key, organization scope)`: the key's ID,
+ * name and creator, never a person. `/v1/client` only ever receives phone principals, `/v1/admin` user and
+ * credential ones, and `/v1/portal` user ones.
  *
  * Configuration comes from `fleetConfig()` and `fleetLimits()` (`services/fleet/fleet-config.ts`),
  * read on every request. Outcomes, in this order:
@@ -69,10 +81,12 @@
 import type {Logger} from "@mentra/cloud-shared"
 import type {ForwardedPrincipal} from "@mentra/workspace-contract/server"
 import {Hono, type Handler, type MiddlewareHandler} from "hono"
+import {bodyLimit} from "hono/body-limit"
 import {fleetConfig, fleetLimits, type FleetConfig, type FleetLimits} from "../../services/fleet/fleet-config"
 import {phoneEmail} from "../../services/fleet/phone-email"
 import {assetResponseHeaders, methodNotAllowed, relayAsset, UI_ASSET_SEGMENT} from "../../services/forwarding/assets"
 import {
+  forwardedCredential,
   forwardJson,
   forwardedUser,
   jsonAnswerHeaders,
@@ -80,12 +94,15 @@ import {
   type Upstream,
 } from "../../services/forwarding/forward"
 import {isSafeSuffix, joinUpstreamUrl, rawPathAndQuery} from "../../services/forwarding/upstream-url"
-import type {UserPrincipal} from "../../services/signin/principal.service"
+import type {CredentialPrincipal, UserPrincipal} from "../../services/signin/principal.service"
 import type {AppContext, AppEnv, AppVariables} from "../../types/hono.types"
 import {InvalidGrant, InvalidRequest} from "../../types/oauth.types"
-import {authorize} from "../../services/workspaces/authorization.service"
-import {denied, requireOrganizationCapability, requireUserPrincipal} from "../middleware/principal.middleware"
+import {authorize, organizationCapabilities} from "../../services/workspaces/authorization.service"
+import {denied, principalAuth, requireOrganizationCapability, requirePersonOrOperatorKey} from "../middleware/principal.middleware"
 import {userAuth} from "../middleware/user-auth.middleware"
+import {fail} from "../../services/workspaces/workspace-error"
+import {FORM_PROCESS_MAX_BODY_BYTES, processMiniappForm} from "../../services/registry/form-process.service"
+import {readJsonObject, requiredString} from "../workspaces/request"
 
 type Audience = "client" | "admin" | "portal"
 
@@ -99,7 +116,7 @@ const MOUNT_PREFIX: Record<Audience, string> = {
 /** The `error` of Core's 503 when Fleet is installed but cannot answer. */
 const FLEET_UNAVAILABLE = "fleet_unavailable"
 
-/** What a person's Fleet request covers: the organization. Core decides; nothing in a request can change it. */
+/** What an admin Fleet request covers: the organization. Core decides; nothing in a request can change it. */
 const ORGANIZATION_SCOPE = {kind: "organization"} as const
 
 /** The path Fleet is sent for an audience and the caller's own path suffix: `/v1/<audience>` then the suffix. */
@@ -119,10 +136,12 @@ export function upstreamTarget(baseUrl: URL, audience: Audience, suffix: string,
 type Caller =
   | {audience: "client"; phone: NonNullable<AppVariables["user"]>}
   | {audience: "admin" | "portal"; person: UserPrincipal}
+  | {audience: "admin" | "portal"; key: CredentialPrincipal}
 
 /**
  * The caller, or the refusal to send. Fail closed: the gates in front of a route set the caller, and a
- * route mounted without them must not forward an anonymous request, nor a credential as a person.
+ * route mounted without them must not forward an anonymous request. The admin surface takes an operator key
+ * and the workspace portal a workspace key; any other key is refused.
  */
 function callerOf(c: AppContext, audience: Audience): Caller | Response {
   if (audience === "client") {
@@ -131,7 +150,10 @@ function callerOf(c: AppContext, audience: Audience): Caller | Response {
   }
   const principal = c.get("principal")
   if (!principal) return c.json({error: "unauthorized"}, 401)
-  return principal.kind === "user" ? {audience, person: principal} : c.json({error: "forbidden"}, 403)
+  if (principal.kind === "user") return {audience, person: principal}
+  if (audience === "admin" && principal.credentialKind === "organization") return {audience, key: principal}
+  if (audience === "portal" && principal.credentialKind === "workspace") return {audience, key: principal}
+  return c.json({error: "forbidden"}, 403)
 }
 
 /**
@@ -146,7 +168,7 @@ async function principalOf(caller: Caller, log: Logger): Promise<ForwardedPrinci
   // The workspace portal's scope is the authorized workspace in the path (`forwardPortal`); it must never fall
   // back to the organization's.
   if (caller.audience === "portal") throw new Error("a portal request's scope comes from its workspace path")
-  return forwardedUser(caller.person, ORGANIZATION_SCOPE)
+  return "key" in caller ? forwardedCredential(caller.key, ORGANIZATION_SCOPE) : forwardedUser(caller.person, ORGANIZATION_SCOPE)
 }
 
 /** A Fleet that is installed and usable. */
@@ -271,14 +293,15 @@ clientFleetApi.use("*", jsonAnswerHeaders, phoneAuth)
 clientFleetApi.all("/*", limitFleetBody, forward("client"))
 
 /**
- * The admin forwarder, mounted at `/fleet` inside the admin API. Its own gates are a signed-in person
- * (a key gets 403) who holds `organization.fleet.administer`. A request with no principal is refused (401).
+ * The admin forwarder, mounted at `/fleet` inside the admin API. Its own gates are a signed-in person or an
+ * operator key (a workspace key gets 403) that holds `organization.fleet.administer`. A request with no
+ * principal is refused (401).
  */
 export const adminFleetApi = new Hono<AppEnv>()
 adminFleetApi.use(
   "*",
   jsonAnswerHeaders,
-  requireUserPrincipal("admin"),
+  requirePersonOrOperatorKey("admin"),
   requireOrganizationCapability("organization.fleet.administer"),
 )
 // The UI assets, ahead of the JSON forwarder and behind the gates above: GET and HEAD relay the asset, any
@@ -297,32 +320,17 @@ const WORKSPACES_SEGMENT = "workspaces"
  * A path under the workspace portal's Fleet mount: one workspace's API, one workspace's UI assets (`assetPath`
  * is the rest after that workspace's `ui`, as received), or the UI assets outside any workspace.
  */
-type PortalRoute =
-  | {kind: "workspace"; workspaceId: string}
-  | {kind: "workspace-ui"; workspaceId: string; assetPath: string}
-
-/** Whether `rest` (the path after a `ui` segment) names an asset: a `/` and at least one more character. */
-function isAssetRest(rest: string): boolean {
-  return rest.length > 1 && rest.startsWith("/")
-}
+const ORGANIZATION_SEGMENT = "organization"
 
 /**
- * The route for a path suffix (`/workspaces/ws_1/x`, `/workspaces/ws_1/ui/entry.js`), or null when
- * it is none. Segments are matched exactly, as received: no case folding, no decoding, so a spelling Fleet's own
- * router might read differently is not a route, and a workspace path whose third segment is another spelling of
- * `ui` (`UI`, `%75i`) is refused rather than forwarded as JSON. `isSafeSuffix` has already decoded every segment
- * once, so this cannot throw.
+ * The workspace a path suffix (`/workspaces/ws_1/x`) is about, or null when it names none. Segments are matched
+ * exactly, as received: no case folding, no decoding, so a spelling Fleet's own router might read differently is not
+ * a workspace path. `isSafeSuffix` has already decoded every segment once, so this cannot throw.
  */
-function portalRouteOf(suffix: string): PortalRoute | null {
-  const [, first, second, third] = suffix.split("/")
+function portalWorkspaceOf(suffix: string): string | null {
+  const [, first, second] = suffix.split("/")
   if (first !== WORKSPACES_SEGMENT || !second) return null
-  const workspaceId = decodeURIComponent(second)
-  if (third === undefined || decodeURIComponent(third).toLowerCase() !== UI_ASSET_SEGMENT) {
-    return {kind: "workspace", workspaceId}
-  }
-  if (third !== UI_ASSET_SEGMENT) return null
-  const assetPath = suffix.slice(`/${first}/${second}/${third}`.length)
-  return isAssetRest(assetPath) ? {kind: "workspace-ui", workspaceId, assetPath} : null
+  return decodeURIComponent(second)
 }
 
 /** Reading is `fleet.read`; every other method changes something, which is `miniapps.assign`. */
@@ -333,44 +341,163 @@ function capabilityFor(method: string): "fleet.read" | "miniapps.assign" {
 /**
  * The workspace portal's forwarder, mounted at `/api/portal/fleet` behind the portal's person gate. In this
  * order: the caller is a person on the portal's session cookie; Fleet is installed and usable; the path is a
- * workspace path or an asset path; for a workspace path, `authorize` allows the capability the method needs in
- * that workspace. Only then is anything read, signed or sent.
+ * workspace path; `authorize` allows the capability the method needs in that workspace. Only then is anything read,
+ * signed or sent.
  */
 function forwardPortal(): Handler<AppEnv> {
   return async c => {
-    const caller = callerOf(c, "portal")
+    const caller = portalWorkspaceCaller(c)
     if (caller instanceof Response) return caller
-    if (caller.audience !== "portal") return c.json({error: "forbidden"}, 403)
-    // Only the portal's own session reaches Fleet from here: a bearer (a Core access token) is not a portal.
-    if (caller.person.via !== "session") return c.json({error: "forbidden", error_description: "sign in to the portal"}, 403)
 
     const admitted = admit(c, "portal")
     if (admitted instanceof Response) return admitted
     const {upstream, suffix, query} = admitted
-    const route = portalRouteOf(suffix)
-    if (!route) return c.json({error: "not_found"}, 404)
+    const workspaceId = portalWorkspaceOf(suffix)
+    if (workspaceId === null) return c.json({error: "not_found"}, 404)
 
-    const request = {upstream, path: fleetPath("portal", suffix), query, audience: "portal"}
-    const person = () => forwardedUser(caller.person, {kind: "person"})
-    const capability = route.kind === "workspace-ui" ? "fleet.read" : capabilityFor(c.req.method)
-    const decision = await authorize(caller.person, {workspaceId: route.workspaceId, capability})
+    const principal = "key" in caller ? caller.key : caller.person
+    const decision = await authorize(principal, {workspaceId, capability: capabilityFor(c.req.method)})
     if (!decision.allowed) return denied(c, decision)
-    if (route.kind === "workspace-ui") {
-      // The module is the same for every workspace: Fleet serves it once, at `/v1/portal/ui`, for the person.
-      if (c.req.method !== "GET" && c.req.method !== "HEAD") return methodNotAllowed(c)
-      return relayAsset(c, {...request, path: fleetPath("portal", `/${UI_ASSET_SEGMENT}${route.assetPath}`), principal: person})
+    const scope = {kind: "workspace", workspaceId} as const
+    if ("key" in caller) {
+      c.get("logger")?.info(
+        {credentialId: caller.key.credentialId, actsAs: caller.key.createdByMentraUserId, workspaceId},
+        "workspace key forwarded to Fleet as its creator",
+      )
     }
-    const scope = {kind: "workspace", workspaceId: route.workspaceId} as const
-    return forwardJson(c, {...request, principal: () => forwardedUser(caller.person, scope)})
+    return forwardJson(c, {
+      upstream,
+      path: fleetPath("portal", suffix),
+      query,
+      audience: "key" in caller ? "portal-key" : "portal",
+      principal: () => ("key" in caller ? keyCreator(caller.key, scope) : forwardedUser(caller.person, scope)),
+    })
+  }
+}
+
+/** A workspace path's caller: a person on the portal's session, or a workspace key that has a creator. */
+function portalWorkspaceCaller(c: AppContext): Extract<Caller, {audience: "admin" | "portal"}> | Response {
+  const caller = callerOf(c, "portal")
+  if (caller instanceof Response) return caller
+  if (!("key" in caller)) return portalCaller(c)
+  if (!caller.key.createdByMentraUserId) {
+    return c.json({error: "forbidden", error_description: "a key without a creator cannot use Fleet"}, 403)
+  }
+  return caller
+}
+
+/**
+ * A workspace key as Fleet is told about it: the member who created it, scoped to the workspace. Never an
+ * Organization Admin and with no organization capability, so Fleet's own check (Core's `authorize` for that
+ * person) grants the key nothing beyond the creator's role; Core has already held it to the key's own scopes.
+ */
+function keyCreator(key: CredentialPrincipal, scope: {kind: "workspace"; workspaceId: string}): ForwardedPrincipal {
+  if (!key.createdByMentraUserId) throw new Error("only a key with a creator is forwarded as its creator")
+  return {
+    kind: "user",
+    mentraUserId: key.createdByMentraUserId,
+    email: key.createdByEmail ?? null,
+    emailVerified: false,
+    isOrganizationAdmin: false,
+    organizationCapabilities: [],
+    scope,
   }
 }
 
 /**
- * The workspace portal's Fleet router, mounted at `/fleet` inside the portal's API, behind `requireUserPrincipal("portal")`
- * (a workspace key or an operator key is 403, no principal 401). Fleet is not a portal module: it is not in the
- * portal modules' list, so the module routes never forward to it.
+ * The organization view's forwarder, `/api/portal/fleet/organization/<rest>` to `/v1/admin/<rest>`. In this order:
+ * the caller is a person on the portal's session cookie who holds `organization.fleet.administer`; the method reads;
+ * Fleet is installed and usable; the path is safe and not under `ui`. The request is then the admin surface's,
+ * signed with the organization scope: Fleet cannot tell it came through the portal, and has no new route to trust.
+ */
+function forwardOrganization(): Handler<AppEnv> {
+  return async c => {
+    const caller = portalCaller(c)
+    if (caller instanceof Response) return caller
+    if (!organizationCapabilities(caller.person).has("organization.fleet.administer")) {
+      return c.json({error: "forbidden", error_description: "organization.fleet.administer is required"}, 403)
+    }
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") return methodNotAllowed(c)
+
+    const admitted = admit(c, "portal")
+    if (admitted instanceof Response) return admitted
+    const {upstream, suffix, query} = admitted
+    const prefix = `/${ORGANIZATION_SEGMENT}`
+    const rest = suffix.slice(prefix.length)
+    if (!suffix.startsWith(prefix) || (rest !== "" && !rest.startsWith("/")) || isUiAssetPath(rest)) {
+      return c.json({error: "not_found"}, 404)
+    }
+    return forwardJson(c, {
+      upstream,
+      path: fleetPath("admin", rest),
+      query,
+      audience: "portal-organization",
+      principal: () => forwardedUser(caller.person, ORGANIZATION_SCOPE),
+    })
+  }
+}
+
+/**
+ * Process for a `form` setting, `POST /workspaces/:workspaceId/miniapp-forms/process`
+ * `{url, key, field?, document: {name, type, data}, instructions?}` (`field` for a list's form field): Core's own route among the workspace's settings, ahead of
+ * the forwarder, because Core calls the miniapp's backend itself and Fleet has nothing to add
+ * (`services/registry/form-process.service.ts`). The same callers and `miniapps.assign` as a settings save: a person,
+ * or a workspace key, which acts as its creator. It answers
+ * the template's `{fields, tables}`; 422 `form_not_processed` carries the backend's own message, 503
+ * `miniapp_unavailable` a backend or miniapp that can't answer. Bodies of at most 1 MiB, the document in base64.
+ */
+function processForm(): Handler<AppEnv> {
+  return async c => {
+    const caller = portalWorkspaceCaller(c)
+    if (caller instanceof Response) return caller
+    const workspaceId = c.req.param("workspaceId") ?? ""
+    const decision = await authorize("key" in caller ? caller.key : caller.person, {workspaceId, capability: "miniapps.assign"})
+    if (!decision.allowed) return denied(c, decision)
+    // A key acts as the member who created it, as it does for the settings it saves.
+    const mentraUserId = "key" in caller ? caller.key.createdByMentraUserId! : caller.person.mentraUserId
+    const body = await readJsonObject(c)
+    const document = body.document as Record<string, unknown> | undefined
+    if (!document || typeof document.name !== "string" || typeof document.type !== "string" || typeof document.data !== "string") {
+      fail("invalid_request", "document must be {name, type, data: base64}")
+    }
+    const {instructions, field} = body
+    if (instructions !== undefined && typeof instructions !== "string") fail("invalid_request", "instructions must be a string")
+    if (field !== undefined && typeof field !== "string") fail("invalid_request", "field must be a string")
+    const answer = await processMiniappForm({
+      workspaceId,
+      mentraUserId,
+      url: requiredString(body, "url"),
+      key: requiredString(body, "key"),
+      ...(field !== undefined ? {field} : {}),
+      document: {name: document.name, type: document.type, data: document.data},
+      ...(instructions !== undefined ? {instructions} : {}),
+    })
+    c.header("cache-control", "no-store")
+    return c.json(answer)
+  }
+}
+
+/** The workspace portal's caller: a person on the portal's own session. A bearer (a Core access token) is not a portal. */
+function portalCaller(c: AppContext): Extract<Caller, {person: UserPrincipal}> | Response {
+  const caller = callerOf(c, "portal")
+  if (caller instanceof Response) return caller
+  if (caller.audience !== "portal" || !("person" in caller)) return c.json({error: "forbidden"}, 403)
+  if (caller.person.via !== "session") return c.json({error: "forbidden", error_description: "sign in to the portal"}, 403)
+  return caller
+}
+
+/**
+ * The workspace portal's Fleet router, mounted at `/fleet` inside the portal's API ahead of its person gate, behind
+ * `principalAuth("portal")` (no principal 401; who may go on is decided per route above). Fleet is not a portal
+ * module: it is not in the portal modules' list, so the module routes never forward to it.
  */
 export const portalFleetApi = new Hono<AppEnv>()
-portalFleetApi.use("*", jsonAnswerHeaders)
-portalFleetApi.use(`/${WORKSPACES_SEGMENT}/:workspaceId/${UI_ASSET_SEGMENT}/*`, assetResponseHeaders)
+portalFleetApi.use("*", jsonAnswerHeaders, principalAuth("portal"))
+portalFleetApi.all(`/${ORGANIZATION_SEGMENT}`, forwardOrganization())
+portalFleetApi.all(`/${ORGANIZATION_SEGMENT}/*`, forwardOrganization())
+portalFleetApi.post(
+  `/${WORKSPACES_SEGMENT}/:workspaceId/miniapp-forms/process`,
+  bodyLimit({maxSize: FORM_PROCESS_MAX_BODY_BYTES, onError: c => c.json({error: "payload_too_large"}, 413)}),
+  processForm(),
+)
 portalFleetApi.all("/*", limitFleetBody, forwardPortal())

@@ -5,8 +5,10 @@
  * does anything else in Core that needs a person's token for a package, so every token for a person and a
  * package is decided by the same rules. Around the identity (`sub`, `tenantId`, `aud`) a token carries:
  *
- *  - `email` and `email_verified`: the verified account email. Best effort: a slow or failing lookup mints
- *    the token without them.
+ *  - `email` and `email_verified`: the verified account email, and `name`: the account's full name, when it
+ *    has one. Only the name: the token goes to every miniapp backend, so it carries only what one needs to
+ *    name the person, and nothing else from the profile. Best effort, from one lookup: a slow or failing
+ *    lookup mints the token without them.
  *  - `features`: the licensed features the person holds for the package (`licenses/features.service.ts`).
  *    Required: a token missing paid features would lock the person out of what they bought.
  *  - `workspaceId`: the person's workspace, only when that workspace assigned the package through Fleet
@@ -27,7 +29,7 @@
  */
 
 import {createLogger} from "@mentra/cloud-shared"
-import {trustedAccountEmail} from "./account/trusted-email.service"
+import {trustedAccount} from "./account/trusted-email.service"
 import {featuresFor} from "./licenses/features.service"
 import {issueMiniappToken} from "./session.service"
 import {assigningMembership, workspaceNameOf, type AssigningMembership} from "./workspaces/assigned-packages.service"
@@ -61,13 +63,16 @@ export async function mintMiniappTokenFor(args: {
   packageName: string
   localBuild?: boolean
   assigningWorkspaceId?: string
-  /** A miniapp website's token: it names the website (`client_id`) and lives `ttlSec`. */
-  website?: {clientId: string; ttlSec: number}
+  /**
+   * A token for someone other than the phone: it names them (`client_id`). A miniapp website's lives `ttlSec`; an AI
+   * client's call through the Mentra MCP (`mcp:<client ID>`) carries the `scope` its grant allows.
+   */
+  client?: {clientId: string; ttlSec?: number; scope?: string}
 }): Promise<{token: string; expiresAt: number}> {
   const {mentraUserId, packageName} = args
   const localBuild = args.localBuild === true
-  // The email lookup never rejects, so abandoning it when a required lookup fails is safe.
-  const emailLookup = miniappTokenEmail(mentraUserId)
+  // The account lookup never rejects, so abandoning it when a required lookup fails is safe.
+  const accountLookup = miniappTokenAccount(mentraUserId)
   const workspaceLookup = (): Promise<AssigningMembership | null> | {workspaceId: string; role?: undefined} | null => {
     if (localBuild) return null
     if (args.assigningWorkspaceId) return {workspaceId: args.assigningWorkspaceId}
@@ -82,17 +87,19 @@ export async function mintMiniappTokenFor(args: {
     workspaceLookup(),
   ])
   const workspaceName = workspace?.workspaceId ? await miniappTokenWorkspaceName(workspace.workspaceId) : null
+  const account = await accountLookup
   return issueMiniappToken({
     mentraUserId,
     tenantId: args.tenantId,
     packageName,
-    email: await emailLookup,
+    email: account.email,
+    name: account.name,
     features,
     workspaceId: workspace?.workspaceId ?? null,
     workspaceRole: workspace?.role ?? null,
     workspaceName,
     localBuild,
-    ...(args.website ? {websiteClientId: args.website.clientId, ttlSec: args.website.ttlSec} : {}),
+    ...(args.client ? {clientId: args.client.clientId, ttlSec: args.client.ttlSec, scope: args.client.scope} : {}),
   })
 }
 
@@ -112,17 +119,16 @@ async function required<T>(
 }
 
 /**
- * Verified account email for the miniapp token's optional `email` claim. The
- * claim is best-effort: a slow or failing account lookup (user row or account
- * directory) must never block a miniapp from authenticating, so the whole
- * lookup races a deadline and degrades to a token without email.
+ * Verified account email and full name for the miniapp token's optional `email` and `name` claims. They are
+ * best-effort: a slow or failing account lookup (user row or account directory) must never block a miniapp
+ * from authenticating, so the whole lookup races a deadline and degrades to a token without them.
  */
-async function miniappTokenEmail(mentraUserId: string): Promise<string | null> {
+async function miniappTokenAccount(mentraUserId: string): Promise<{email: string | null; name: string | null}> {
   try {
-    return await withinDeadline("account email lookup", (signal) => trustedAccountEmail(mentraUserId, {signal}))
+    return await withinDeadline("account lookup", (signal) => trustedAccount(mentraUserId, {signal}))
   } catch (error) {
-    logger.warn({mentraUserId, error: (error as Error)?.message}, "miniapp token issued without email claim")
-    return null
+    logger.warn({mentraUserId, error: (error as Error)?.message}, "miniapp token issued without email and name claims")
+    return {email: null, name: null}
   }
 }
 

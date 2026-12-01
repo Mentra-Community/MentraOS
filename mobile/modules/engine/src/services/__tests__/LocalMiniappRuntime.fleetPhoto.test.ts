@@ -8,11 +8,14 @@ import {fleetEvents, type FleetPhotoEvent} from "../fleet/fleetEvents"
 // Same approach as LocalMiniappRuntime.softap.test.ts: run the shipped handlePhoto against faked I/O instead of
 // loading the Expo app singleton and every hardware service behind it.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
-const start = source.search(/^ {2}private async handlePhoto\(/m)
-if (start < 0) throw new Error("Missing runtime method handlePhoto")
+// From the permission check and option parsing handlePhoto shares with camera.capture().
+const start = source.search(/^ {2}private cameraPermitted\(/m)
+if (start < 0) throw new Error("Missing runtime method cameraPermitted")
 const rest = source.slice(start)
-const end = rest.search(/^ {2}}$/m)
-if (end < 0) throw new Error("Missing end of runtime method handlePhoto")
+// Through sendPhotoError, which the photo handlers answer failures with.
+const errorAt = rest.indexOf("  private sendPhotoError(")
+const end = errorAt < 0 ? -1 : errorAt + rest.slice(errorAt).search(/^ {2}}$/m)
+if (end < 0) throw new Error("Missing runtime method sendPhotoError")
 const compiled = new Bun.Transpiler({loader: "ts"}).transformSync(`class Host { ${rest.slice(0, end + 3)} }`)
 
 const PACKAGE = "com.mentra.camera"
@@ -27,13 +30,14 @@ interface Taken {
 /** Events and results in the order they happened, so a test can say which came first. */
 const log: string[] = []
 
-function fixture(opts: {camera?: boolean; takePhoto?: () => Promise<Taken>} = {}) {
+function fixture(opts: {camera?: boolean; takePhoto?: () => Promise<Taken>; photoPauseHeld?: boolean} = {}) {
   const takePhoto = mock(
     opts.takePhoto ??
       (async () => ({photoUrl: "https://r2.test/p.jpg", mimeType: "image/jpeg", size: -1, requestId: "rq-77"})),
   )
   const Host = new Function(
     "phonePhotoCoordinator",
+    "acsMeetingService",
     "fleetEvents",
     "parsePhotoCompression",
     "logPermissionNotDeclared",
@@ -42,6 +46,7 @@ function fixture(opts: {camera?: boolean; takePhoto?: () => Promise<Taken>} = {}
     `${compiled}; return Host`,
   )(
     {takePhoto},
+    {photoPauseHeld: () => opts.photoPauseHeld === true},
     fleetEvents,
     (value: unknown) => value ?? "none",
     () => {},
@@ -126,5 +131,15 @@ describe("handlePhoto and Fleet", () => {
     } finally {
       console.warn = warn
     }
+  })
+
+  test("a photo during a stream may be a frame of it, unless the caller paused the stream for the camera", async () => {
+    const live = fixture()
+    await live.host.handlePhoto(PACKAGE, {}, "req-1")
+    expect(live.takePhoto.mock.calls[0]?.[1]).toMatchObject({streamFrame: true})
+
+    const paused = fixture({photoPauseHeld: true})
+    await paused.host.handlePhoto(PACKAGE, {}, "req-2")
+    expect(paused.takePhoto.mock.calls[0]?.[1]).toMatchObject({streamFrame: false})
   })
 })

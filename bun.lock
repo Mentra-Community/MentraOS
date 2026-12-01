@@ -30,14 +30,14 @@
     },
     "cloud-v2/packages/auth": {
       "name": "@mentra/auth",
-      "version": "0.1.0-dev.1",
+      "version": "0.1.0-dev.2",
       "dependencies": {
         "jose": "^5.9.6",
       },
     },
     "cloud-v2/packages/cli": {
       "name": "@mentra/cli",
-      "version": "2.0.0-dev.2",
+      "version": "2.0.0-dev.3",
       "bin": {
         "mentra": "./src/index.ts",
       },
@@ -56,9 +56,9 @@
     },
     "cloud-v2/packages/cloud-client": {
       "name": "@mentra/cloud-client",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.4.0",
+        "@mentra/cloud-protocol": "3.5.0",
         "tweetnacl": "^1.0.3",
       },
       "devDependencies": {
@@ -80,6 +80,7 @@
         "mentra-console-mcp": "./src/index.ts",
       },
       "dependencies": {
+        "@mentra/cloud-protocol": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.29.0",
         "zod": "^4.4.3",
       },
@@ -117,7 +118,7 @@
     },
     "cloud-v2/packages/protocol": {
       "name": "@mentra/cloud-protocol",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
         "tldts": "7.4.19",
         "zod": "^3.24.1",
@@ -135,7 +136,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@azure/communication-identity": "^1.3.1",
-        "@mentra/cloud-protocol": "^3.4.0",
+        "@mentra/cloud-protocol": "^3.5.0",
         "@mentra/cloud-shared": "workspace:*",
         "@soniox/node": "2.3.0",
         "hono": "^4.11.1",
@@ -207,6 +208,7 @@
         "tailwindcss": "^4.0.8",
       },
       "devDependencies": {
+        "@happy-dom/global-registrator": "^17.6.3",
         "@mentra/miniapp-cli": "workspace:*",
         "@types/react": "^19.1.6",
         "@types/react-dom": "^19.1.6",
@@ -293,9 +295,9 @@
     },
     "mobile/modules/miniapp": {
       "name": "@mentra/miniapp",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.4.1",
+        "@mentra/cloud-protocol": "3.5.0",
         "eventemitter3": "^5.0.1",
       },
       "devDependencies": {
@@ -316,7 +318,7 @@
     },
     "sdk/miniapp-cli": {
       "name": "@mentra/miniapp-cli",
-      "version": "0.1.0-dev.2",
+      "version": "0.1.0-dev.3",
       "bin": {
         "mentra-miniapp": "./src/index.ts",
       },

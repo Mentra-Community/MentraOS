@@ -14,14 +14,14 @@
     },
     "packages/auth": {
       "name": "@mentra/auth",
-      "version": "0.1.0-dev.1",
+      "version": "0.1.0-dev.2",
       "dependencies": {
         "jose": "^5.9.6",
       },
     },
     "packages/cli": {
       "name": "@mentra/cli",
-      "version": "2.0.0-dev.2",
+      "version": "2.0.0-dev.3",
       "bin": {
         "mentra": "./src/index.ts",
       },
@@ -40,9 +40,9 @@
     },
     "packages/cloud-client": {
       "name": "@mentra/cloud-client",
-      "version": "3.4.0",
+      "version": "3.5.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.4.0",
+        "@mentra/cloud-protocol": "3.5.0",
         "tweetnacl": "^1.0.3",
       },
       "devDependencies": {
@@ -64,6 +64,7 @@
         "mentra-console-mcp": "./src/index.ts",
       },
       "dependencies": {
+        "@mentra/cloud-protocol": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.29.0",
         "zod": "^4.4.3",
       },
@@ -101,7 +102,7 @@
     },
     "packages/protocol": {
       "name": "@mentra/cloud-protocol",
-      "version": "3.4.0",
+      "version": "3.5.0",
       "dependencies": {
         "tldts": "7.4.19",
         "zod": "^3.24.1",
@@ -119,7 +120,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@azure/communication-identity": "^1.3.1",
-        "@mentra/cloud-protocol": "^3.4.0",
+        "@mentra/cloud-protocol": "^3.5.0",
         "@mentra/cloud-shared": "workspace:*",
         "@soniox/node": "2.3.0",
         "hono": "^4.11.1",
@@ -234,33 +235,6 @@
         "typescript": "^5.7.0",
       },
     },
-    "websites/portal": {
-      "name": "@mentra/cloud-v2-portal",
-      "version": "0.1.0",
-      "dependencies": {
-        "@mentra/workspace-contract": "workspace:*",
-        "@mentra/workspace-ui": "workspace:*",
-        "@radix-ui/react-label": "^2.1.7",
-        "@radix-ui/react-select": "^2.2.6",
-        "@radix-ui/react-slot": "^1.2.3",
-        "@tanstack/react-query": "^5.101.0",
-        "bun-plugin-tailwind": "^0.1.2",
-        "class-variance-authority": "^0.7.1",
-        "clsx": "^2.1.1",
-        "lucide-react": "^1",
-        "react": "^19",
-        "react-dom": "^19",
-        "tailwind-merge": "^3.3.1",
-        "tailwindcss": "^4.1.11",
-        "tw-animate-css": "^1.4.0",
-      },
-      "devDependencies": {
-        "@types/bun": "latest",
-        "@types/react": "^19",
-        "@types/react-dom": "^19",
-        "typescript": "^5.7.0",
-      },
-    },
   },
   "patchedDependencies": {
     "@soniox/node@2.3.0": "patches/@soniox%2Fnode@2.3.0.patch",
@@ -327,8 +301,6 @@
     "@mentra/cloud-v2-account": ["@mentra/cloud-v2-account@workspace:websites/account"],
 
     "@mentra/cloud-v2-admin": ["@mentra/cloud-v2-admin@workspace:websites/admin"],
-
-    "@mentra/cloud-v2-portal": ["@mentra/cloud-v2-portal@workspace:websites/portal"],
 
     "@mentra/console-mcp": ["@mentra/console-mcp@workspace:packages/console-mcp"],
 
@@ -1004,7 +976,7 @@
 
     "@mentra/cli/@mentra/miniapp-cli": ["@mentra/miniapp-cli@file:../sdk/miniapp-cli", { "dependencies": { "@clack/prompts": "^1.2.0", "jszip": "^3.10.1", "qrcode": "^1.5.4", "typescript": "^5.0.0" }, "devDependencies": { "@types/qrcode": "^1.5.5", "bun-types": "1.3.14" }, "bin": { "mentra-miniapp": "./src/index.ts" } }],
 
-    "@mentra/console-mcp/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
+    "@mentra/console-mcp/@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
     "@mentra/console-mcp/zod": ["zod@4.4.3", "", {}, "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ=="],
 
@@ -1036,7 +1008,7 @@
 
     "type-is/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
 
-    "@mentra/console-mcp/@types/bun/bun-types": ["bun-types@1.4.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-bxV1FgK7yBIzjRe5zBozIM4Bem11ZJcCXSrjWRG3YWLt8yFDePu4cLjpebO8OvPeIE9trbyPF4fuj3Cia4Fj3w=="],
+    "@mentra/console-mcp/@types/bun/bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
     "accepts/mime-types/mime-db": ["mime-db@1.52.0", "", {}, "sha512-sPU4uV7dYlvtWJxwwxHD0PuihVNiE7TyAbQ5SWxDCB9mUYvOgroQOwYQQOKPJ8CIbE+1ETVlOoK1UC2nU3gYvg=="],
 

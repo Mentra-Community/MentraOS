@@ -33,14 +33,19 @@ class PhotoRequestTest {
     }
 
     @Test
-    fun `thumbnail is opt in and survives request routing copies`() {
-        val fields = mapOf("size" to "medium", "webhookUrl" to "https://example.com/upload")
-        assertThat(PhotoRequest.fromMap(fields).presendThumbnail).isFalse()
-        assertThat(PhotoRequest.fromMap(fields + ("presend_thumbnail" to false)).presendThumbnail).isFalse()
-        val request = PhotoRequest.fromMap(fields + ("presend_thumbnail" to true))
-        assertThat(request.copy(requestId = "routed").presendThumbnail).isTrue()
-        assertThat(request.transferMethod).isEqualTo("auto")
+    fun `a preview is asked for only with preview true`() {
+        assertThat(PhotoRequest.fromMap(emptyMap()).preview).isFalse()
+        assertThat(PhotoRequest.fromMap(mapOf("preview" to true)).preview).isTrue()
     }
+
+    @Test
+    fun `size defaults to auto and keeps a named size`() {
+        assertThat(PhotoRequest(sound = true).size).isEqualTo(PhotoSize.AUTO)
+        assertThat(PhotoRequest.fromMap(emptyMap()).size).isEqualTo(PhotoSize.AUTO)
+        assertThat(PhotoRequest.fromMap(mapOf("size" to "auto")).size).isEqualTo(PhotoSize.AUTO)
+        assertThat(PhotoRequest.fromMap(mapOf("size" to "high")).size).isEqualTo(PhotoSize.HIGH)
+    }
+
     @Test
     fun `constructor generates requestId when omitted`() {
         val request =

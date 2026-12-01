@@ -2,9 +2,10 @@
 
 ## Reports and durable attachments
 
-Core stores report records in the deployment's Cosmos DB (MongoDB API).
-Core's report-asset schema creates the `createdAt` index required by Cosmos
-for the ordered attachment lookup.
+Core stores report records in the deployment's MongoDB database (see
+[The database](./customer-setup.md#the-database)).
+Core's report-asset schema creates the `createdAt` index for the ordered
+attachment lookup.
 The Azure setup also creates an Azure Files share and mounts it at
 `/mnt/core-attachments` in Core. `CLOUD_STORAGE_PROVIDER=local` refers to this
 durable mount, not the container's temporary filesystem. Logs and screenshots
@@ -108,6 +109,32 @@ Use the release identity and Mentra Cloud digest from one coordinated Mentra
 release bill of materials. Do not combine a Runtime from one release with a
 Mentra App selected from another without explicit compatibility qualification.
 
+## Fleet secrets
+
+With Fleet on, Core and MFM share two secrets in Key Vault, each stored once
+raw and once the way its other reader takes it:
+
+| Secret | Read by | Holds |
+| --- | --- | --- |
+| `fleet-forwarding-secret` | Core (`CLOUD_CORE_FLEET_SECRET`) | the secret Core signs forwarded requests with |
+| `fleet-forwarding-secrets` | MFM (`MFM_CORE_FORWARDING_SECRETS`) | a JSON array of those secrets, newest first |
+| `fleet-service-secret` | MFM (`MFM_CORE_SERVICE_SECRET`) | the secret MFM calls Core with |
+| `core-service-secrets` | Core (`CLOUD_CORE_SERVICE_SECRETS`) | `{"fleet": [...]}`, those secrets newest first |
+| `fleet-mongo-url` | MFM (`MONGO_URL`) | MFM's own database |
+
+`scripts/ensure-vault-secrets.sh --fleet` creates the four shared ones together
+and refuses a vault that holds only some of them. To rotate the forwarding
+secret, put a new one first in `fleet-forwarding-secrets` and restart MFM's two
+apps, then set `fleet-forwarding-secret` to it and restart Core, then drop the
+old one from `fleet-forwarding-secrets`. To rotate the service secret, add a new
+one first under `fleet` in `core-service-secrets` and restart Core, then set
+`fleet-service-secret` to it and restart MFM, then drop the old one. Container
+Apps reads a changed secret at the next restart, or within about 30 minutes.
+
+An operator key minted before Fleet lacks `organization.fleet.administer`;
+running setup again (the Administrator key step) replaces it with one that holds
+every current scope and revokes the old one.
+
 ## Import an immutable Mentra Cloud image
 
 Mentra provides a digest-pinned source such as:
@@ -173,8 +200,9 @@ Record and approve these values before deployment:
   who sign in to the admin portal;
 - the Android/iOS Mentra App distribution channels and matching redirect URIs;
 - employee/group assignment, administrator consent, MFA, and Conditional Access;
-- persistent Mongo, refresh pepper, access/Runtime signing key, miniapp signing
-  key, backup, and rotation ownership;
+- the MongoDB database and its backups (MongoDB Atlas's Cloud Backup, or yours
+  for a replica set you run), and the refresh pepper, access/Runtime signing
+  key, miniapp signing key and rotation ownership;
 - approved SYSTEM miniapps and glasses models;
 - customer-managed userland miniapp package, version, URL, and SHA-256 pins;
 - privacy, terms, documentation, support, logo, and wallpaper assets;
@@ -284,9 +312,9 @@ running the current release until the operator confirms. Setup:
    (or `--previous-package PATH`), and refuses a package older than it and a
    deployment that has not finished setup;
 2. shows Azure's `what-if` preview of the change;
-3. prints how data is protected: signing keys stay in Key Vault; Azure backs up
-   Cosmos DB every 4 hours (restored through an Azure support request), so export
-   the database with your own tools for a restore point you control; and
+3. prints how data is protected: signing keys stay in Key Vault; back up the
+   MongoDB database first (on Atlas, an on-demand snapshot; on a replica set you
+   run, your own backup); and
    the report share is snapshotted with
    `az storage share-rm snapshot --resource-group <rg> --name core-attachments --storage-account <account>`;
 4. asks **Have you backed up the database and report files, and are you ready

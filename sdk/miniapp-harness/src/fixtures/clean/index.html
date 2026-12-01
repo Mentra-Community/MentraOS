@@ -1,0 +1,6 @@
+<!doctype html>
+<html><body><p id="hello">Hello</p>
+<script>
+  mentra.request("greeting", {}).then((text) => { document.getElementById("hello").textContent = text })
+  mentra.ready()
+</script></body></html>

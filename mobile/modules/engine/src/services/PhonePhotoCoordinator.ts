@@ -6,24 +6,45 @@
  *          → coordinator.takePhoto(packageName, opts)
  *            ├── (precheck) glasses connected + hasCamera
  *            ├── cloudClientService.startManagedPhoto → {requestId, uploadUrl, readUrl}  (cloud-v2 runtime presign)
- *            ├── BluetoothSdk.requestPhoto(requestId, size, uploadUrl, compress, sound)
+ *            ├── BluetoothSdk.uploadPhoto(requestId, size, uploadUrl, compress, sound)
  *            └── race:
  *                  - cloudClientService.awaitManagedPhotoReady(requestId) resolves on photo.ready push
- *                  - BluetoothSdk.requestPhoto rejects if terminal photo_response is an error
+ *                  - BluetoothSdk.uploadPhoto rejects if terminal photo_response is an error
  *                  - handlePhotoError(requestId, code, message) rejects if MantleManager observes
  *                    the same BLE photo_response error before the native promise crosses the bridge
  *
  * `activeRequests` lets MantleManager's gated `photo_response` listener
  * short-circuit our long-poll with a typed error (CAMERA_BUSY, BATTERY_LOW,
  * etc.) instead of waiting 30s for cloud's timeout.
+ *
+ * takeLocalPhoto() is the same capture without the cloud: the photo comes over
+ * BLE, native saves it as a file, and the caller gets that file. It is where
+ * photos are going (design_docs: platform/media/local-photos); takePhoto()'s
+ * managed path stays for miniapps built before it.
+ *
+ * While this phone relays a glasses stream (a Teams call, a managed WebRTC
+ * stream) the glasses camera is taken, so on either path the photo is the
+ * stream's next decoded frame instead: no BLE command, and the phone uploads
+ * or saves the JPEG itself. See StreamFrameSource. Any other stream still gets
+ * the glasses' CAMERA_BUSY.
  */
 
 import {parsePhotoCompression, type PhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
-import type {PhotoSize, PhotoTransferMethod} from "@mentra/bluetooth-sdk/internal"
+import {Buffer} from "buffer"
+import {BgTimer} from "../utils/timers"
+import BluetoothSdk, {holdCameraWarm, type CameraWarmHold} from "@mentra/bluetooth-sdk/internal"
+import type {
+  PhotoCapture as BluetoothPhotoCapture,
+  PhotoCaptureWithPreview as BluetoothPhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoSize,
+  PhotoThumbnail,
+  PhotoTransferMethod,
+} from "@mentra/bluetooth-sdk/internal"
 import {cloudClientService} from "./CloudClientService"
 import {fleetEvents} from "./fleet/fleetEvents"
 import {isGlassesConnected} from "./GlassesReadiness"
+import {nativeStreamFrames, type StreamFrame, type StreamFrameSource} from "./StreamFrameSource"
 import {useGlassesStore} from "../stores/glasses"
 
 interface PhotoResult {
@@ -43,13 +64,15 @@ function normalizePhotoSize(value: unknown): PhotoSize {
     case "full":
       return "max"
     default:
-      return (["low", "medium", "high", "max"] as const).includes(value as PhotoSize) ? (value as PhotoSize) : "medium"
+      return (["auto", "low", "medium", "high", "max"] as const).includes(value as PhotoSize) ? (value as PhotoSize) : "medium"
   }
 }
 
 export interface PhotoOpts {
+  /** Wait in the glasses camera's queue while another photo is taken, instead of `CAMERA_BUSY`: a camera session's trigger only. */
+  queue?: boolean
   /** Legacy cloud size names are normalized before the native take_photo command. */
-  size?: "low" | "medium" | "high" | "max" | "small" | "large" | "full"
+  size?: PhotoSize | "small" | "large" | "full"
   mode?: "photo" | "text"
   /** Select direct-only, phone-relayed BLE, or the default Wi-Fi/BLE fallback policy. */
   transferMethod?: PhotoTransferMethod
@@ -68,6 +91,13 @@ export interface PhotoOpts {
   mfnr?: boolean
   ispDigitalGain?: number
   ispAnalogGain?: string
+  /** A capture (`capturePhoto`) also sends its small preview. */
+  preview?: boolean
+  /**
+   * False when the caller paused the stream to give the camera to this photo, so a frame from
+   * that stream must not stand in for it. Default true.
+   */
+  streamFrame?: boolean
 }
 
 export interface PhotoTaken {
@@ -77,9 +107,43 @@ export interface PhotoTaken {
   requestId: string
 }
 
+/** A photo's thumbnail, made natively on the phone (the Bluetooth SDK's PhotoThumbnail). */
+export interface LocalPhotoThumbnail {
+  fileUri: string
+  width: number
+  height: number
+  mimeType: string
+}
+
+/**
+ * A photo kept on the phone. The file is in the app's cache folder and is the caller's to move, as
+ * is its thumbnail beside it (absent when the photo couldn't be read as an image).
+ */
+export interface LocalPhotoTaken {
+  fileUri: string
+  mimeType: string
+  size: number
+  requestId: string
+  thumbnail?: LocalPhotoThumbnail
+}
+
+/**
+ * One photo kept on the phone, in stages (the Bluetooth SDK's PhotoCapture, with the Wi-Fi link
+ * for the full photo): `captured` when the camera is free again, `preview` (at most 500 px) when
+ * the capture asked for one (it rejects with `PREVIEW_NOT_REQUESTED` otherwise), `photo()` the full size, which waits on the glasses until first asked for, and
+ * `release()` when it isn't needed.
+ */
+export interface PhoneCapture {
+  readonly photoId: string
+  readonly captured: Promise<void>
+  readonly preview: Promise<PhotoPreview>
+  photo(): Promise<LocalPhotoTaken>
+  release(): Promise<void>
+}
+
 /** Pipeline stage a photo request failed at — surfaced to the miniapp so a dev
  *  sees exactly where it broke, not just a flattened message. */
-export type PhotoStage = "presign" | "command" | "capture" | "upload" | "push"
+export type PhotoStage = "presign" | "command" | "capture" | "upload" | "push" | "save"
 /** Transport in play at the point of failure. */
 export type PhotoTransport = "cloud-rest" | "ble" | "wifi" | "ws"
 
@@ -123,14 +187,86 @@ interface ActiveRequest {
 export const CAPTURE_PIPELINE_TIMEOUT_MS = 45_000
 export const CAMERA_WARM_UP_DEFAULT_DURATION_MS = 15_000
 export const CAMERA_WARM_UP_MAX_DURATION_MS = 300_000
+/** A stream frame is a few hundred kilobytes; a PUT slower than this has stalled. */
+export const STREAM_FRAME_UPLOAD_TIMEOUT_MS = 20_000
+
+/** PUT the JPEG to the managed-photo upload URL. Throws unless the store accepted it. */
+export type StreamFrameUpload = (uploadUrl: string, jpeg: Uint8Array) => Promise<void>
+
+const putStreamFrame: StreamFrameUpload = async (uploadUrl, jpeg) => {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), STREAM_FRAME_UPLOAD_TIMEOUT_MS)
+  try {
+    // The content type is part of what the upload URL was signed for.
+    const response = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {"Content-Type": "image/jpeg"},
+      // An exact-length copy: the view may sit inside a larger pooled buffer.
+      body: new Uint8Array(jpeg).buffer,
+      signal: abort.signal,
+    })
+    if (!response.ok) throw new Error(`upload returned ${response.status}`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Write the JPEG to a file in the app's cache folder, named after the request, and return its URI. */
+export type StreamFrameSave = (requestId: string, jpeg: Uint8Array) => string
+
+const saveStreamFrameFile: StreamFrameSave = (requestId, jpeg) => {
+  // Loaded here, not at the top: only a stream-frame photo for local delivery writes a file.
+  const {File, Paths} = require("expo-file-system") as typeof import("expo-file-system")
+  const file = new File(Paths.cache, `stream-photo-${requestId}.jpg`)
+  file.create({overwrite: true})
+  file.write(new Uint8Array(jpeg))
+  return file.uri
+}
 
 let bleRequestCounter = 0
+
+/** The Bluetooth SDK's thumbnail as a local photo carries it. */
+function thumbnailOf(t: PhotoThumbnail): LocalPhotoThumbnail {
+  return {fileUri: t.fileUri, width: t.width, height: t.height, mimeType: t.mimeType}
+}
+
+/** A stage the caller may never await is not an unhandled rejection. */
+function quiet<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => undefined)
+  return promise
+}
 
 /** Short 4-hex-char correlation id sent over BLE instead of the full cloud
  *  requestId UUID (wire v2 keeps BLE JSON small). */
 function mintBleRequestId(): string {
   bleRequestCounter = (bleRequestCounter + 1) & 0xffff
   return bleRequestCounter.toString(16).padStart(4, "0")
+}
+
+/** A local photo has no cloud request to name it, so the phone does. */
+function mintLocalRequestId(): string {
+  return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** The capture settings of a native take_photo request, shared by both delivery paths. */
+function captureParams(opts: PhotoOpts, compress: PhotoCompression) {
+  return {
+    size: normalizePhotoSize(opts.size ?? "medium"),
+    mode: opts.mode ?? "photo",
+    compress,
+    save: opts.saveToGallery ?? false,
+    sound: opts.sound ?? true,
+    exposureTimeNs: opts.exposureTimeNs ?? null,
+    iso: opts.iso,
+    aeExposureDivisor: opts.aeExposureDivisor,
+    isoCap: opts.isoCap,
+    noiseReduction: opts.noiseReduction,
+    edgeEnhancement: opts.edgeEnhancement,
+    ...(opts.zsl != null ? {zsl: opts.zsl} : {}),
+    ...(opts.mfnr != null ? {mfnr: opts.mfnr} : {}),
+    ispDigitalGain: opts.ispDigitalGain,
+    ispAnalogGain: opts.ispAnalogGain,
+  }
 }
 
 export class PhonePhotoCoordinator {
@@ -144,12 +280,25 @@ export class PhonePhotoCoordinator {
     string,
     {requestId: string; durationMs: number; expiryTimer?: ReturnType<typeof setTimeout>}
   >()
+  /** Each miniapp's held warm-up (`camera.warmUp()`), by package: one at a time, until it releases it or closes. */
+  private readonly heldWarmUps = new Map<string, {warmUpId: string; hold: Promise<CameraWarmHold | null>}>()
+
+  constructor(
+    private readonly streamFrames: StreamFrameSource = nativeStreamFrames,
+    private readonly uploadStreamFrame: StreamFrameUpload = putStreamFrame,
+    private readonly saveStreamFrame: StreamFrameSave = saveStreamFrameFile,
+  ) {}
+
+  /** The relayed stream's next frame, or null when no stream passes through this phone. */
+  private async grabStreamFrame(opts: PhotoOpts): Promise<StreamFrame | null> {
+    return opts.streamFrame !== false && this.streamFrames.isLive() ? this.streamFrames.grab() : null
+  }
 
   /** Report-safe camera ownership snapshot for incident diagnostics. */
   getDiagnosticSnapshot(): Record<string, unknown> {
     return {
       captureOwners: [...new Set([...this.activeRequests.values()].map((request) => request.packageName))].sort(),
-      warmUpOwners: [...this.activeWarmUps.keys()].sort(),
+      warmUpOwners: [...new Set([...this.activeWarmUps.keys(), ...this.heldWarmUps.keys()])].sort(),
       activeCaptureCount: this.activeRequests.size,
     }
   }
@@ -172,6 +321,11 @@ export class PhonePhotoCoordinator {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) {
       throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
     }
+
+    // A stream this phone relays holds the glasses camera, so the photo is that stream's next
+    // frame. Null when there is no such stream or it just stopped; the glasses then decide,
+    // and answer CAMERA_BUSY if they are still streaming some other way.
+    const streamFrame = await this.grabStreamFrame(opts)
 
     // Text-mode sensor resolution is owned by ASG constants; the glasses ignore the public
     // size when mode=text.
@@ -202,6 +356,8 @@ export class PhonePhotoCoordinator {
     } catch (err) {
       throw this.toPhotoError(err, "PHOTO_REQUEST_FAILED", "presign", "cloud-rest")
     }
+
+    if (streamFrame) return this.deliverStreamFrame(requestId, uploadUrl, readUrl, streamFrame)
 
     // 2) Build the outcome Promise FIRST so both resolve+reject handles
     //    are wired into activeRequests BEFORE any code path can produce
@@ -250,32 +406,18 @@ export class PhonePhotoCoordinator {
     // Every stage reports under that ID, and no report can throw or wait.
     fleetEvents.photo({operationId: requestId, stage: "requested"})
 
-    // 3) Drive glasses over BLE. requestPhoto now resolves at terminal
+    // 3) Drive glasses over BLE. uploadPhoto now resolves at terminal
     //    photo_response success, so run it beside the cloud poll instead of
     //    awaiting it before polling. Native defaults transferMethod to "auto"
     //    (Wi-Fi direct with BLE fallback) unless the miniapp forces BLE.
     try {
-      void BluetoothSdk.requestPhoto({
+      void BluetoothSdk.uploadPhoto({
         requestId: bleRequestId,
         appId: packageName,
-        size: normalizePhotoSize(captureSize),
-        mode: opts.mode ?? "photo",
+        ...captureParams(opts, compress),
         webhookUrl: uploadUrl,
         authToken: null,
         ...(isLoopbackUpload ? {transferMethod: "ble" as const} : transferMethod ? {transferMethod} : {}),
-        compress,
-        save: opts.saveToGallery ?? false,
-        sound: opts.sound ?? true,
-        exposureTimeNs: opts.exposureTimeNs ?? null,
-        iso: opts.iso,
-        aeExposureDivisor: opts.aeExposureDivisor,
-        isoCap: opts.isoCap,
-        noiseReduction: opts.noiseReduction,
-        edgeEnhancement: opts.edgeEnhancement,
-        ...(opts.zsl != null ? {zsl: opts.zsl} : {}),
-        ...(opts.mfnr != null ? {mfnr: opts.mfnr} : {}),
-        ispDigitalGain: opts.ispDigitalGain,
-        ispAnalogGain: opts.ispAnalogGain,
       }).then((response) => {
         // Native success is emitted only after the direct/phone-relayed upload
         // completes. It is an independent completion signal when photo.ready
@@ -342,6 +484,173 @@ export class PhonePhotoCoordinator {
     }
   }
 
+  /**
+   * Upload a frame taken from the stream as this request's photo. The capture options do not
+   * apply: the frame has the stream's resolution and exposure, and the glasses play no shutter
+   * sound because they were never asked.
+   */
+  private async deliverStreamFrame(
+    requestId: string,
+    uploadUrl: string,
+    readUrl: string,
+    frame: StreamFrame,
+  ): Promise<PhotoTaken> {
+    fleetEvents.photo({operationId: requestId, stage: "requested"})
+    try {
+      await this.uploadStreamFrame(uploadUrl, Buffer.from(frame.base64, "base64"))
+    } catch (err) {
+      fleetEvents.photo({operationId: requestId, stage: "failed", failedStage: "requested"})
+      const detail = err instanceof Error ? err.message : String(err)
+      throw new PhotoError(
+        "PHONE_UPLOAD_FAILED",
+        `Could not upload the photo taken from the stream: ${detail}`,
+        "upload",
+        "cloud-rest",
+      )
+    }
+    fleetEvents.photo({operationId: requestId, stage: "captured"})
+    return {photoUrl: readUrl, mimeType: "image/jpeg", size: frame.bytes, requestId}
+  }
+
+  /** Each miniapp's captures, so one miniapp never reaches another's and a closing one releases its own. */
+  private readonly captures = new Map<string, Map<string, PhoneCapture>>()
+
+  /**
+   * Take a photo that stays on the phone, in stages: no cloud request and no upload. Any number can
+   * be in flight; the glasses refuse a capture only while another is being taken (`CAMERA_BUSY`).
+   * The full photo comes over the glasses Wi-Fi link when it is up, else over Bluetooth.
+   */
+  capturePhoto(
+    packageName: string,
+    opts: PhotoOpts,
+    photoId = mintLocalRequestId(),
+    /** Called once the capture is released, by the miniapp or by its closing. */
+    onReleased?: () => void,
+  ): PhoneCapture {
+    const owned = this.captures.get(packageName) ?? new Map<string, PhoneCapture>()
+    this.captures.set(packageName, owned)
+    const forget = () => {
+      if (owned.delete(photoId)) onReleased?.()
+    }
+    const capture = this.startCapture(packageName, opts, photoId, forget)
+    owned.set(photoId, capture)
+    return capture
+  }
+
+  /** A miniapp's own capture by its photo ID. */
+  capture(packageName: string, photoId: string): PhoneCapture {
+    const capture = this.captures.get(packageName)?.get(photoId)
+    if (!capture) throw new PhotoError("PHOTO_RELEASED", `No photo ${photoId} for this miniapp`, "command")
+    return capture
+  }
+
+  /** A miniapp closed: its photos still on the glasses are deleted. */
+  async releaseCaptures(packageName: string): Promise<void> {
+    const owned = this.captures.get(packageName)
+    this.captures.delete(packageName)
+    await Promise.all([...(owned?.values() ?? [])].map((capture) => capture.release().catch(() => undefined)))
+  }
+
+  /** takePhoto's local delivery: the whole photo, as capturePhoto(...).photo() gives it. */
+  async takeLocalPhoto(packageName: string, opts: PhotoOpts): Promise<LocalPhotoTaken> {
+    const capture = this.capturePhoto(packageName, {...opts, preview: false})
+    try {
+      return await capture.photo()
+    } finally {
+      void capture.release().catch(() => undefined)
+    }
+  }
+
+  private startCapture(packageName: string, opts: PhotoOpts, photoId: string, forget: () => void): PhoneCapture {
+    const failed = (err: unknown) => {
+      fleetEvents.photo({operationId: photoId, stage: "failed", failedStage: "requested"})
+      throw this.toPhotoError(err, "BLE_SEND_FAILED", "capture", "ble")
+    }
+    const started = (async () => {
+      if (!isGlassesConnected(useGlassesStore.getState().connection)) {
+        throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
+      }
+      // A stream this phone relays holds the glasses camera, and its next frame is the photo.
+      return (await this.grabStreamFrame(opts)) ?? null
+    })()
+    fleetEvents.photo({operationId: photoId, stage: "requested"})
+    const glasses = started.then((frame) =>
+      frame
+        ? null
+        : BluetoothSdk.capturePhoto({
+            requestId: photoId,
+            appId: packageName,
+            ...captureParams(opts, parsePhotoCompression(opts.compress)),
+            preview: opts.preview === true,
+            ...(opts.queue ? {queue: true} : {}),
+          }),
+    )
+    const stage = <T>(
+      fromGlasses: (c: BluetoothPhotoCapture) => Promise<T>,
+      fromFrame: (f: StreamFrame) => T | Promise<T>,
+    ) => quiet(Promise.all([started, glasses]).then(([frame, c]) => (c ? fromGlasses(c) : fromFrame(frame!))))
+    const captured = stage(
+      (c) => c.captured,
+      () => undefined,
+    ).then(() => fleetEvents.photo({operationId: photoId, stage: "captured"}), failed)
+    let preview: Promise<PhotoPreview> | undefined
+    let photo: Promise<LocalPhotoTaken> | undefined
+    return {
+      photoId,
+      captured: quiet(captured),
+      get preview() {
+        if (!opts.preview) {
+          return (preview ??= quiet(
+            Promise.reject(new PhotoError("PREVIEW_NOT_REQUESTED", "Ask for a preview with preview: true when capturing", "command")),
+          ))
+        }
+        return (preview ??= stage(
+          (c) => (c as BluetoothPhotoCaptureWithPreview).preview,
+          (f) => ({url: `data:image/jpeg;base64,${f.base64}`, width: f.width, height: f.height}),
+        ))
+      },
+      photo: () =>
+        (photo ??= stage(
+          // The Bluetooth SDK fetches it over the glasses Wi-Fi link when that is up.
+          (c) =>
+            c.photo().then((p) => ({
+              fileUri: p.fileUri,
+              mimeType: p.mimeType,
+              size: p.size,
+              requestId: photoId,
+              ...(p.thumbnail ? {thumbnail: thumbnailOf(p.thumbnail)} : {}),
+            })),
+          (f) => this.saveStreamFramePhoto(photoId, f),
+        )),
+      release: async () => {
+        forget()
+        await (await glasses.catch(() => null))?.release()
+      },
+    }
+  }
+
+  /** A frame taken from the stream, saved as this photo's file, with its thumbnail as a glasses photo has. */
+  private async saveStreamFramePhoto(requestId: string, frame: StreamFrame): Promise<LocalPhotoTaken> {
+    let fileUri: string
+    try {
+      fileUri = this.saveStreamFrame(requestId, Buffer.from(frame.base64, "base64"))
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      throw new PhotoError("LOCAL_PHOTO_UNAVAILABLE", `Could not save the photo taken from the stream: ${detail}`, "save")
+    }
+    const thumbnail = await BluetoothSdk.makePhotoThumbnail(fileUri).catch((err: unknown) => {
+      console.warn(`[PhonePhotoCoordinator] No thumbnail for stream photo ${requestId}:`, err)
+      return null
+    })
+    return {
+      fileUri,
+      mimeType: "image/jpeg",
+      size: frame.bytes,
+      requestId,
+      ...(thumbnail ? {thumbnail: thumbnailOf(thumbnail)} : {}),
+    }
+  }
+
   /** Map a short BLE requestId from photo_response back to the cloud requestId. */
   resolveCloudRequestId(bleOrCloudId: string): string {
     return this.bleIdToCloud.get(bleOrCloudId) ?? bleOrCloudId
@@ -357,12 +666,14 @@ export class PhonePhotoCoordinator {
   async warmUpCamera(
     packageName: string,
     opts: {
-      size?: "low" | "medium" | "high" | "max"
+      size?: PhotoOpts["size"]
       mode?: "photo" | "text"
       exposureTimeNs?: number
       durationMs?: number
       zsl?: boolean
       mfnr?: boolean
+      /** False when the caller paused the stream to give the camera to its photo. Default true. */
+      streamFrame?: boolean
     },
   ): Promise<void> {
     // Pre-check: if glasses aren't connected, the BLE warm-up command would be
@@ -370,6 +681,10 @@ export class PhonePhotoCoordinator {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) {
       throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
     }
+
+    // The stream already has the camera open, and the next photo comes from its frames. The
+    // glasses would refuse a warm-up while they stream.
+    if (opts.streamFrame !== false && this.streamFrames.isLive()) return
 
     let lease: {requestId: string; durationMs: number; expiryTimer?: ReturnType<typeof setTimeout>} | undefined
     try {
@@ -407,8 +722,82 @@ export class PhonePhotoCoordinator {
     }
   }
 
-  /** Release a miniapp's warm-up even if its original warmUpCamera promise is still opening. */
+  /**
+   * Keep the camera warm for a miniapp until it releases `warmUpId` or closes, however long that is: the Bluetooth
+   * SDK's hold re-arms the glasses' 5-minute lease. A miniapp's new warm-up replaces its previous one. Resolves once
+   * the camera is warm.
+   */
+  async holdWarmUp(
+    packageName: string,
+    warmUpId: string,
+    opts: {
+      size?: PhotoOpts["size"]
+      mode?: "photo" | "text"
+      exposureTimeNs?: number
+      zsl?: boolean
+      mfnr?: boolean
+      /** False when the caller paused the stream to give the camera to its photo. Default true. */
+      streamFrame?: boolean
+    },
+  ): Promise<void> {
+    if (!isGlassesConnected(useGlassesStore.getState().connection)) {
+      throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
+    }
+    const previous = this.heldWarmUps.get(packageName)
+    const entry: {warmUpId: string; hold: Promise<CameraWarmHold | null>} = {warmUpId, hold: Promise.resolve(null)}
+    // Registered before any wait: a warm-up asked for meanwhile replaces this one instead of missing it.
+    this.heldWarmUps.set(packageName, entry)
+    const current = () => this.heldWarmUps.get(packageName) === entry
+    entry.hold = (async () => {
+      if (previous) await (await previous.hold.catch(() => null))?.release()
+      await this.stopTimedWarmUp(packageName)
+      // As warmUpCamera: the stream has the camera open, and the next photo comes from its frames.
+      if (!current() || (opts.streamFrame !== false && this.streamFrames.isLive())) return null
+      const hold = await holdCameraWarm(
+        BluetoothSdk as never,
+        {
+          size: normalizePhotoSize(opts.size ?? "medium"),
+          mode: opts.mode ?? "photo",
+          exposureTimeNs: opts.exposureTimeNs ?? null,
+          ...(opts.zsl != null ? {zsl: opts.zsl} : {}),
+          ...(opts.mfnr != null ? {mfnr: opts.mfnr} : {}),
+        },
+        // Renewals keep running while the app is in the background.
+        (ms) => new Promise<void>((resolve) => BgTimer.setTimeout(resolve, ms)),
+      )
+      // Replaced or released while the camera warmed: the newer warm-up, if any, holds the camera.
+      if (!current()) {
+        await hold.release()
+        return null
+      }
+      return hold
+    })()
+    try {
+      await entry.hold
+    } catch (err) {
+      if (current()) this.heldWarmUps.delete(packageName)
+      throw this.toPhotoError(err, "WARM_UP_FAILED", "command", "ble")
+    }
+  }
+
+  /** A miniapp released its held warm-up. A stale ID (replaced since) releases nothing. */
+  async releaseWarmUp(packageName: string, warmUpId: string): Promise<void> {
+    const entry = this.heldWarmUps.get(packageName)
+    if (!entry || entry.warmUpId !== warmUpId) return
+    this.heldWarmUps.delete(packageName)
+    await (await entry.hold.catch(() => null))?.release()
+  }
+
+  /** Release a miniapp's warm-ups, held or timed, even if one is still opening. */
   async stopWarmUpForApp(packageName: string): Promise<void> {
+    const held = this.heldWarmUps.get(packageName)
+    if (held) await this.releaseWarmUp(packageName, held.warmUpId)
+    // Nothing timed to stop: return at once, as a warm-up that follows waits on this.
+    if (this.activeWarmUps.has(packageName)) await this.stopTimedWarmUp(packageName)
+  }
+
+  /** Stop a 3.4 miniapp's timed warm-up. */
+  private async stopTimedWarmUp(packageName: string): Promise<void> {
     const active = this.activeWarmUps.get(packageName)
     if (!active) return
     await BluetoothSdk.stopCameraWarmUp(active.requestId)

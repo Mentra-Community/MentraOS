@@ -8,6 +8,7 @@ import {beforeEach, describe, expect, mock, test} from "bun:test"
 import type {
   FleetAssignmentOutcomePayload,
   FleetDesiredState,
+  FleetDesiredStateWithPins,
   RegistryRegisterRequest,
   RegistryRegisterResponse,
 } from "@mentra/cloud-protocol"
@@ -17,7 +18,6 @@ import {cloudClientService} from "../../__tests__/cloudClientServiceTestMock"
 import {configure, resetForTests} from "../../../runtime/bootstrap"
 import {MiniappRunningError} from "../../../utils/storeInstallRuntime"
 import type {MiniappAssignment, MiniappReleaseIdentity} from "../../AppRegistry"
-import {assertMiniappUpdateVersion} from "../../miniappInstallIdentity"
 import type {ReleaseInstallOptions} from "../../miniappReleaseInstall"
 import {TRIGGER_JITTER_MS} from "../assignmentReconciler"
 import {MemoryFleetStore} from "./memoryFleetStore"
@@ -42,6 +42,8 @@ interface Site {
   admits?: (authorization: string) => boolean
   zip: Uint8Array
   sha256: string
+  /** `miniapp.json`'s `versions`, and the ZIP each names by file name. */
+  listed?: Array<{version: string; url: string; sha256: string; zip: Uint8Array}>
 }
 
 interface Sent {
@@ -83,15 +85,18 @@ async function serve(target: string, init: {headers: Record<string, string>; red
     return respond(target, 401, null, {"WWW-Authenticate": `Bearer realm="mentra", package="${found.challengeFor}"`})
   }
   if (asks && !(found.admits ?? (() => true))(authorization!)) return respond(target, 403, null)
-  if (isZip) return respond(target, 200, found.zip)
+  if (isZip) {
+    const listed = found.listed?.find((entry) => target.endsWith(`/${entry.url}`))
+    return respond(target, 200, listed ? listed.zip : found.zip)
+  }
   const version = found.versions.length > 1 ? found.versions.shift()! : found.versions[0]!
   const manifest = {
     packageName: found.packageName,
     version,
     name: found.packageName.split(".").at(-1),
-    sdkVersion: "3.3.0",
     minHostVersion: "3.3.0",
     bundle: {url: `${found.packageName}-${version}.zip`, sha256: found.sha256},
+    ...(found.listed ? {versions: found.listed.map(({version, url, sha256}) => ({version, url, sha256}))} : {}),
   }
   return respond(target, 200, JSON.stringify(manifest))
 }
@@ -126,7 +131,9 @@ interface Installed {
 }
 let phone: Map<string, Installed>
 let running: Set<string>
-let prompts: Map<string, (answer: "update" | "not_now") => void>
+/** Running miniapps offered their update, and those whose offer the person took. */
+let offered: Set<string>
+let accepted: Set<string>
 let releaseInstalls: Array<{bundleUrl: string; options: ReleaseInstallOptions}>
 let outcomes: FleetAssignmentOutcomePayload[]
 let workspaces: Array<string | null>
@@ -142,8 +149,7 @@ mock.module("../../AppRegistry", () => ({
     getInstallReasons: (packageName: string) => phone.get(packageName)?.reasons ?? [],
     getMiniappAssignment: (packageName: string) => phone.get(packageName)?.assignment ?? null,
     getAssignedPackages: () => [...phone].filter(([, app]) => app.reasons.includes("assignment")).map(([name]) => name),
-    hasDevelopmentSelection: () => false,
-    clearDevelopmentSelection: async () => true,
+    isDevelopmentBuild: () => false,
     setMiniappAssignment: (packageName: string, assignment: MiniappAssignment) => {
       const app = phone.get(packageName)!
       app.assignment = assignment
@@ -158,24 +164,20 @@ mock.module("../../AppRegistry", () => ({
     },
     restoreMiniappAccess: () => {},
     isMiniappAccessRevoked: () => false,
-    assertCanInstallVersion: (packageName: string, version: string) =>
-      assertMiniappUpdateVersion(packageName, version, phone.get(packageName)?.versions ?? []),
     gcReleaseVersions: async () => {},
   },
 }))
 
 class InstallCancelled extends Error {}
-/** The shared installer: download through the caller, then ask a running miniapp's person, then commit. */
+/** The shared installer: a running miniapp's update is offered until the person takes it; then download and commit. */
 async function installRelease(bundleUrl: string, options: ReleaseInstallOptions): Promise<void> {
   releaseInstalls.push({bundleUrl, options})
   const packageName = options.expectedPackageName
-  await options.downloadBundle!(bundleUrl)
-  if (running.has(packageName) && options.askIfRunning) {
-    options.onAsking?.()
-    const answer = await new Promise<"update" | "not_now">((resolve) => prompts.set(packageName, resolve))
-    prompts.delete(packageName)
-    if (answer !== "update") throw new MiniappRunningError(packageName)
+  if (running.has(packageName) && options.offerIfRunning && !accepted.has(packageName)) {
+    offered.add(packageName)
+    throw new MiniappRunningError(packageName)
   }
+  await options.downloadBundle!(bundleUrl)
   if (options.isCancelled?.()) throw new InstallCancelled()
   const app = phone.get(packageName) ?? {versions: [], identities: new Map(), reasons: [], assignment: null}
   app.versions.push(options.expectedVersion)
@@ -191,8 +193,8 @@ mock.module("../../miniappReleaseInstall", () => ({
     error instanceof MiniappRunningError
       ? {kind: "running", retryable: true}
       : error instanceof InstallCancelled
-        ? {kind: "cancelled", retryable: true}
-        : {kind: "download_failed", retryable: true},
+      ? {kind: "cancelled", retryable: true}
+      : {kind: "download_failed", retryable: true},
   stopMiniappForRevocation: async () => {},
   uninstallManagedMiniapp: async (packageName: string) => void phone.delete(packageName),
 }))
@@ -207,20 +209,24 @@ mock.module("../../LocalMiniappRuntime", () => ({
   default: {
     currentInstallCompatibilityPolicy: () => ({
       hostVersion: "3.4.0",
-      supportedSdkRange: ">=3.0.0 <4.0.0",
       hardwareCapabilities: {},
     }),
     installSession: () => 1,
+    configuration: {setWorkspace: async () => {}, workspacePackages: () => []},
   },
 }))
 mock.module("../../MiniappLauncher", () => ({miniappLauncher: {isRunning: (name: string) => running.has(name)}}))
 mock.module("../../miniappDataPartition", () => ({
   setFleetWorkspace: (_session: unknown, workspaceId: string | null) => workspaces.push(workspaceId),
 }))
-mock.module("../../runningUpdatePrompt", () => ({
-  dismissRunningUpdatePrompt: (packageName: string) => prompts.get(packageName)?.("not_now"),
-  onRunningUpdatePromptDue: () => () => {},
+mock.module("../../runningUpdateOffer", () => ({
+  clearRunningUpdateOffer: (packageName: string) => offered.delete(packageName),
+  onRunningUpdateAccepted: (listener: (packageName: string) => void) => {
+    acceptedListeners.add(listener)
+    return () => acceptedListeners.delete(listener)
+  },
 }))
+const acceptedListeners = new Set<(packageName: string) => void>()
 mock.module("@react-native-community/netinfo", () => ({default: {addEventListener: () => () => {}}}))
 mock.module("../fleetRevisionSignal", () => ({
   emitAssignmentOutcome: (outcome: FleetAssignmentOutcomePayload) => outcomes.push(outcome),
@@ -295,7 +301,7 @@ function start(): void {
 beforeEach(() => {
   stopAssignmentReconciler()
   resetForTests()
-  configure({auth: {}, config: {hostVersion: "3.4.0", supportedMiniappSdkRange: ">=3.0.0 <4.0.0"}})
+  configure({auth: {}, config: {hostVersion: "3.4.0"}})
   sites = new Map()
   sent = []
   tokens = []
@@ -303,7 +309,8 @@ beforeEach(() => {
   registryAnswer = () => ({result: "accepted", entry: {} as never, manifest: {} as never})
   phone = new Map()
   running = new Set()
-  prompts = new Map()
+  offered = new Set()
+  accepted = new Set()
   releaseInstalls = []
   outcomes = []
   workspaces = []
@@ -332,7 +339,7 @@ describe("an assigned miniapp", () => {
       assignment: {assignmentId: "asg_notes", workspaceId: "ws_acme", coreUrl: CORE, mentraUserId: "mu_1"},
       // Headless: a first install is silent, and a running miniapp is never closed without the person.
       onlyIfStopped: true,
-      askIfRunning: true,
+      offerIfRunning: true,
       firstInstall: true,
     })
     expect(phone.get(notes)!.identities.get("1.0.0")).toEqual({
@@ -438,8 +445,55 @@ describe("an assigned miniapp", () => {
   })
 })
 
+describe("a pinned assignment", () => {
+  async function pinnedSite(): Promise<{latest: string; old: string}> {
+    const latest = await site(notes, ["2.0.0"])
+    const zip = new TextEncoder().encode("notes 1.5.0 zip")
+    const old = Buffer.from(await crypto.subtle.digest("SHA-256", zip)).toString("hex")
+    latest.listed = [
+      {version: "2.0.0", url: `${notes}-2.0.0.zip`, sha256: latest.sha256, zip: latest.zip},
+      {version: "1.5.0", url: `old/${notes}-1.5.0.zip`, sha256: old, zip},
+    ]
+    sites.set(notesUrl, latest)
+    return {latest: latest.sha256, old}
+  }
+
+  function pinnedTo(version: string, sha256: string): FleetDesiredState {
+    const state = managed(1, [notesEntry]) as Extract<FleetDesiredStateWithPins, {status: "managed"}>
+    state.entries = [{...state.entries[0]!, selection: "pinned", pin: {version, sha256}}]
+    return state as unknown as FleetDesiredState
+  }
+
+  test("keeps its pin on the phone and installs the pinned version's ZIP, checked against its hash", async () => {
+    const {old} = await pinnedSite()
+    desired = pinnedTo("1.5.0", old)
+    start()
+    await reconcileUntil(() => states(notes).includes("installed"))
+
+    expect(JSON.parse(store.getString(`miniapp.pins.v1/${notes}`)!)).toMatchObject({
+      fleet: {version: "1.5.0", sha256: old, assignmentId: "asg_notes", workspaceId: "ws_acme", url: notesUrl},
+    })
+    expect(releaseInstalls).toHaveLength(1)
+    expect(releaseInstalls[0]!.bundleUrl).toBe(`${notesUrl}old/${notes}-1.5.0.zip`)
+    expect(releaseInstalls[0]!.options).toMatchObject({expectedVersion: "1.5.0", expectedBundleSha256: old})
+    expect(phone.get(notes)!.identities.get("1.5.0")).toMatchObject({bundleSha256: old})
+    expect(last(notes)).toMatchObject({state: "installed", selectedVersion: "1.5.0", installedVersion: "1.5.0"})
+  })
+
+  test("whose version now has other bytes installs nothing and reports pin_hash_changed", async () => {
+    await pinnedSite()
+    desired = pinnedTo("1.5.0", "9".repeat(64))
+    start()
+    await reconcileUntil(() => states(notes).length > 0)
+
+    expect(states(notes)).toEqual(["blocked:pin_hash_changed"])
+    expect(releaseInstalls).toEqual([])
+    expect(phone.has(notes)).toBe(false)
+  })
+})
+
 describe("an assigned miniapp that is running", () => {
-  test("waits for the person's answer to its update prompt while other assignments go on", async () => {
+  test("offers its update while other assignments go on, and installs it once the person chooses Update", async () => {
     sites.set(notesUrl, await site(notes, ["1.1.0"]))
     sites.set(toolsUrl, await site(tools, ["2.0.0"]))
     phone.set(notes, {
@@ -453,17 +507,17 @@ describe("an assigned miniapp that is running", () => {
     start()
     await reconcileUntil(() => states(tools).includes("installed"))
 
-    // The update is staged and asks; the reconciler went on to the next assignment.
     expect(states(notes)).toEqual(["downloading", "deferred_running"])
-    expect(prompts.has(notes)).toBe(true)
+    expect(offered.has(notes)).toBe(true)
     expect(phone.get(notes)!.versions).toEqual(["1.0.0"])
 
-    prompts.get(notes)!("update")
+    accepted.add(notes)
+    for (const listener of [...acceptedListeners]) listener(notes)
     await reconcileUntil(() => states(notes).includes("installed"))
     expect(last(notes)).toMatchObject({state: "installed", installedVersion: "1.1.0"})
   })
 
-  test("waits for it to stop when the person says Not now", async () => {
+  test("ignored, the offer waits for the miniapp to stop", async () => {
     sites.set(notesUrl, await site(notes, ["1.1.0"]))
     phone.set(notes, {
       versions: ["1.0.0"],
@@ -473,10 +527,7 @@ describe("an assigned miniapp that is running", () => {
     })
     running.add(notes)
     start()
-    await reconcileUntil(() => prompts.has(notes))
-    prompts.get(notes)!("not_now")
-    await reconcileUntil(() => releaseInstalls.length === 1 && prompts.size === 0)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await reconcileUntil(() => offered.has(notes) && states(notes).includes("deferred_running"))
 
     expect(states(notes)).toEqual(["downloading", "deferred_running"])
     expect(phone.get(notes)!.versions).toEqual(["1.0.0"])
@@ -496,7 +547,6 @@ describe("a workspace deployment whose developer tools are off", () => {
       auth: {},
       config: {
         hostVersion: "3.4.0",
-        supportedMiniappSdkRange: ">=3.0.0 <4.0.0",
         localMiniappPolicy: {systemPackageNames: ["com.mentra.settings"], managed: []},
       },
     })

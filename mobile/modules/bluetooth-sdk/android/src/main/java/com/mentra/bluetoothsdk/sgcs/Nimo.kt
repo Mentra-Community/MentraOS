@@ -1493,8 +1493,8 @@ class Nimo : SGCManager() {
 
     // ---------- SGCManager: Camera & Media (no camera) ----------
 
-    override fun requestPhoto(request: PhotoRequest) {
-        Bridge.log("NIMO: requestPhoto - not supported (no camera)")
+    override fun uploadPhoto(request: PhotoRequest) {
+        Bridge.log("NIMO: uploadPhoto - not supported (no camera)")
     }
 
     override fun startStream(message: MutableMap<String, Any>) {
@@ -1503,10 +1503,6 @@ class Nimo : SGCManager() {
 
     override fun stopStream() {
         Bridge.log("NIMO: stopStream - not supported")
-    }
-
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("NIMO: sendStreamKeepAlive - not supported")
     }
 
     override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {

@@ -124,7 +124,8 @@ test("records observed image digests, Porter revision, and every public readines
     ["core", "runtime"],
   )
   assert.equal(record.observedServices[0].digest, `sha256:${"b".repeat(64)}`)
-  assert.equal(record.checks.length, 4)
+  // Staging's Core answers on its own host and on the Mentra MCP's; Runtime on one.
+  assert.equal(record.checks.length, 6)
   assert.equal(validateCloudV2DeploymentRecord({plan: releasePlan, record}), record)
 })
 

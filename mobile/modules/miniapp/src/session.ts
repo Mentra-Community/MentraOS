@@ -16,13 +16,15 @@ import {EventEmitter} from "eventemitter3"
 
 import {makeRequestId, MiniappEnvelope, parseEnvelope, serializeEnvelope} from "./envelope"
 import {getMentraOSGlobals, MiniappColorScheme} from "./globals"
+import {needsNewerMentraApp} from "./needsNewerApp"
 import {MiniappErrorCode, MiniappRequestType, MiniappResponseType} from "./protocol"
+
 import {createTransport, CreateTransportOptions} from "./transport/auto"
 import {Transport} from "./transport/types"
 import {CameraModule} from "./modules/camera"
 import {AuthModule} from "./modules/auth"
 import {CloudModule} from "./modules/cloud"
-import {ConfigurationModule} from "./modules/configuration"
+import {ConfigurationModule, type ConfigurationSource} from "./modules/configuration"
 import {DashboardAPI} from "./modules/dashboard"
 import {DisplayManager} from "./modules/display"
 import {EventManager, type TranscriptionEventRoute, type UnsubscribeFn} from "./modules/events"
@@ -57,6 +59,8 @@ import {
   parseMeetingRecovery,
   parseMeetingSoftApProgress,
 } from "./modules/meeting"
+
+const REQUEST_TYPES: ReadonlySet<string> = new Set(Object.values(MiniappRequestType))
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -119,10 +123,22 @@ export interface ConnectAckPayload {
   permissions?: PermissionRecord
   /** Miniapp-scoped backend auth. Never a Core or runtime token. */
   auth?: MiniappAuthState
-  /** Optional read-only configuration supplied to this exact package by the host. */
-  configuration?: Readonly<Record<string, string>>
+  /**
+   * Read-only configuration (managed settings) for this exact package: its declared keys merged from the shipped,
+   * deployment and workspace layers, or a deployment's strings for a bundle that declares none.
+   */
+  configuration?: Readonly<Record<string, unknown>>
+  /** The layer each key's value came from. Absent on Mentra Apps before managed settings. */
+  configurationSources?: Readonly<Record<string, ConfigurationSource>>
   /** Host-advertised optional features. Absent on older Mentra Apps. */
   hostFeatures?: HostFeatures
+  /**
+   * Every request type this Mentra App implements. The SDK refuses any other with `NeedsNewerMentraAppError` before
+   * sending it. Absent on Mentra Apps before it: everything is sent.
+   */
+  requestTypes?: string[]
+  /** Configured keys whose value this Mentra App doesn't understand; `configuration.get` throws for them. */
+  configurationUnsupported?: string[]
 }
 
 export interface HostFeatures {
@@ -130,6 +146,11 @@ export interface HostFeatures {
   transcriptionListeners?: boolean
   /** Host honors `startStream({captureAudio})` for the lifetime of a WHIP session. */
   captureAudio?: boolean
+  /**
+   * Host honors `startStream({ingest: "whip", videoPassthrough})`: on a managed WHIP stream the phone
+   * forwards the glasses' encoded video without decoding and re-encoding it. Android only.
+   */
+  videoPassthrough?: boolean
   /** Host keeps the UI closed until a background session that announced it sends READY. */
   initReady?: boolean
   /**
@@ -244,6 +265,7 @@ type SessionEmitterEvents = {
   meetingVideoPublisher: (event: import("./modules/meeting").MeetingVideoPublisherEvent) => void
   meetingStill: (event: import("./modules/meeting").MeetingStillProgressEvent) => void
   auth: (auth: MiniappAuthState) => void
+  configuration: (changed: string[]) => void
 }
 
 // The default preserves the pre-channel-registry behavior for code that creates
@@ -330,7 +352,11 @@ export class MiniappSession<TChannels extends object = any> {
   private readonly connectTimeoutMs: number
   private readonly emitter = new EventEmitter<SessionEmitterEvents>()
   private authState: MiniappAuthState | null = null
-  private configurationState: Readonly<Record<string, string>> = {}
+  private configurationState: Readonly<Record<string, unknown>> = {}
+  private configurationSources: Readonly<Record<string, ConfigurationSource>> = {}
+  private configurationUnsupported: ReadonlySet<string> = new Set()
+  /** The request types the host implements (CONNECT_ACK `requestTypes`), or null when it doesn't say. */
+  private hostRequestTypes: ReadonlySet<string> | null = null
   private readonly authWaiters = new Set<{
     minTtlMs: number
     resolve: (auth: MiniappAuthState) => void
@@ -344,7 +370,7 @@ export class MiniappSession<TChannels extends object = any> {
    * once the phone responds with CONNECT_ACK. A queued request carries its id so
    * one that has already been rejected is dropped instead of sent.
    */
-  private readonly outboundQueue: Array<{raw: string; requestId?: string}> = []
+  private readonly outboundQueue: Array<{raw: string; requestId?: string; type?: unknown}> = []
   private readonly pendingRequests = new Map<string, PendingRequest>()
   /** In flight or succeeded. A failed attempt clears it so `connect()` can send CONNECT again. */
   private connectPromise: Promise<void> | null = null
@@ -455,8 +481,18 @@ export class MiniappSession<TChannels extends object = any> {
   }
 
   /** @internal — immutable package configuration received in CONNECT_ACK. */
-  _getConfiguration(): Readonly<Record<string, string>> {
+  _getConfiguration(): Readonly<Record<string, unknown>> {
     return {...this.configurationState}
+  }
+
+  /** @internal — configured keys whose value the host doesn't understand. */
+  _getConfigurationUnsupported(): ReadonlySet<string> {
+    return this.configurationUnsupported
+  }
+
+  /** @internal — the layer each configuration key came from. */
+  _getConfigurationSources(): Readonly<Record<string, ConfigurationSource>> {
+    return {...this.configurationSources}
   }
 
   /**
@@ -715,8 +751,22 @@ export class MiniappSession<TChannels extends object = any> {
 
   /** Send a fire-and-forget request that does not need a response. */
   sendOneShot(payload: object): void {
+    const type = (payload as {type?: unknown}).type
+    if (!this.hostImplements(type)) {
+      needsNewerMentraApp(String(type))
+      return
+    }
     const envelope: MiniappEnvelope = {payload}
-    this.enqueueOrSend(serializeEnvelope(envelope))
+    this.enqueueOrSend(serializeEnvelope(envelope), undefined, type)
+  }
+
+  /**
+   * Whether the host implements a request type; true until CONNECT_ACK says, and on hosts that don't say. Only
+   * `MiniappRequestType`s are checked: the host's list names those, and other frames (the UI channel's `UI_SEND`)
+   * are relayed by every host.
+   */
+  private hostImplements(type: unknown): boolean {
+    return this.hostRequestTypes === null || !REQUEST_TYPES.has(type as string) || this.hostRequestTypes.has(type as string)
   }
 
   /**
@@ -733,6 +783,8 @@ export class MiniappSession<TChannels extends object = any> {
     if (this.disposed) {
       return Promise.reject(new NotConnectedError())
     }
+    const type = (payload as {type?: unknown}).type
+    if (!this.hostImplements(type)) return Promise.reject(needsNewerMentraApp(String(type)))
     const requestId = makeRequestId()
     const envelope: MiniappEnvelope = {payload, requestId}
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
@@ -759,7 +811,7 @@ export class MiniappSession<TChannels extends object = any> {
         reject,
         timer,
       })
-      this.enqueueOrSend(serializeEnvelope(envelope), requestId)
+      this.enqueueOrSend(serializeEnvelope(envelope), requestId, type)
     })
   }
 
@@ -804,7 +856,7 @@ export class MiniappSession<TChannels extends object = any> {
   // Internal — transport glue
   // -------------------------------------------------------------------------
 
-  private enqueueOrSend(raw: string, requestId?: string): void {
+  private enqueueOrSend(raw: string, requestId?: string, type?: unknown): void {
     if (this.ready) {
       try {
         this.transport.send(raw)
@@ -814,15 +866,26 @@ export class MiniappSession<TChannels extends object = any> {
       }
       return
     }
-    this.outboundQueue.push(requestId === undefined ? {raw} : {raw, requestId})
+    this.outboundQueue.push(requestId === undefined ? {raw, type} : {raw, requestId, type})
   }
 
   private flushQueue(): void {
     const queue = this.outboundQueue.splice(0)
-    for (const {raw, requestId} of queue) {
+    for (const {raw, requestId, type} of queue) {
       // Rejected while waiting for the handshake (a CONNECT_ACK timeout or its own
       // timeout). Its caller has seen the failure, so the host must not run it.
       if (requestId !== undefined && !this.pendingRequests.has(requestId)) continue
+      // Queued before CONNECT_ACK named what the host implements.
+      if (!this.hostImplements(type)) {
+        const error = needsNewerMentraApp(String(type))
+        const pending = requestId === undefined ? undefined : this.pendingRequests.get(requestId)
+        if (pending) {
+          clearTimeout(pending.timer)
+          this.pendingRequests.delete(pending.requestId)
+          pending.reject(error)
+        }
+        continue
+      }
       try {
         this.transport.send(raw)
       } catch (err) {
@@ -849,6 +912,7 @@ export class MiniappSession<TChannels extends object = any> {
         if (ack.packageName) this.packageName = ack.packageName
         this.capabilities = ack.capabilities ?? null
         this.hostFeatures = ack.hostFeatures ?? null
+        this.hostRequestTypes = Array.isArray(ack.requestTypes) ? new Set(ack.requestTypes) : null
         if (ack.visibility) this.visibility = ack.visibility
         if (ack.colorScheme === "light" || ack.colorScheme === "dark") {
           this.colorScheme = ack.colorScheme
@@ -857,7 +921,7 @@ export class MiniappSession<TChannels extends object = any> {
           this.applyAuth(ack.auth)
           if (!this.userId) this.userId = ack.auth.mentraUserId
         }
-        this.configurationState = Object.freeze({...ack.configuration})
+        this.applyConfiguration(ack.configuration, ack.configurationSources, false, [], ack.configurationUnsupported)
         // Populate the manifest-declared permission cache. Older runtimes
         // that don't send `permissions` leave the all-false default in place
         // — `hasPermission` getters will simply return false.
@@ -876,6 +940,17 @@ export class MiniappSession<TChannels extends object = any> {
           this.applyAuth(next)
           if (!this.userId) this.userId = next.mentraUserId
         }
+        return
+      }
+
+      case MiniappResponseType.CONFIGURATION_UPDATE: {
+        this.applyConfiguration(
+          payload.configuration as Record<string, unknown> | undefined,
+          payload.configurationSources as Record<string, ConfigurationSource> | undefined,
+          true,
+          payload.configurationFiles as string[] | undefined,
+          payload.configurationUnsupported as string[] | undefined,
+        )
         return
       }
 
@@ -1132,6 +1207,38 @@ export class MiniappSession<TChannels extends object = any> {
    * only when the record actually changed. Sanitizes incoming objects to
    * the v3 PermissionType union.
    */
+  /** Keep the host's configuration; on a push, name the keys whose value or layer changed to `configuration` handlers. */
+  private applyConfiguration(
+    next: Record<string, unknown> | undefined,
+    sources: Record<string, ConfigurationSource> | undefined,
+    notify: boolean,
+    recovered: string[] = [],
+    unsupported: string[] = [],
+  ): void {
+    const before = this.configurationState
+    const beforeSources = this.configurationSources
+    const beforeUnsupported = this.configurationUnsupported
+    this.configurationState = Object.freeze({...next})
+    this.configurationSources = Object.freeze({...sources})
+    this.configurationUnsupported = new Set(Array.isArray(unsupported) ? unsupported : [])
+    if (!notify) return
+    const keys = new Set([
+      ...Object.keys(before),
+      ...Object.keys(this.configurationState),
+      ...beforeUnsupported,
+      ...this.configurationUnsupported,
+    ])
+    const changed = [...keys].filter(
+      (key) =>
+        JSON.stringify(before[key]) !== JSON.stringify(this.configurationState[key]) ||
+        beforeSources[key] !== this.configurationSources[key] ||
+        beforeUnsupported.has(key) !== this.configurationUnsupported.has(key) ||
+        // A file this key names is back in the blob store: `file()` has it now.
+        recovered.some((sha256) => JSON.stringify(this.configurationState[key] ?? null).includes(sha256)),
+    )
+    if (changed.length > 0) this.emitter.emit("configuration", changed)
+  }
+
   private applyPermissions(next: Partial<PermissionRecord>): void {
     let changed = false
     const updated: PermissionRecord = {...this._permissions}

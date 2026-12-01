@@ -1,4 +1,4 @@
-import { ArrowUpRight, LogOut, Menu, MoreHorizontal, X } from "lucide-react";
+import { ArrowUpRight, LogOut, ShieldCheck, Menu, MoreHorizontal, X } from "lucide-react";
 import { useCallback, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Avatar } from "../components/common";
 import { cn } from "../lib/utils";
@@ -26,6 +26,8 @@ export type ExternalNavItem = {
 export type NavGroup = {
   key: string;
   label?: string;
+  /** A small tag after the label saying who the group is for, such as "Admin" for a part only admins see. */
+  badge?: string;
   items: readonly NavItem[];
 };
 
@@ -59,6 +61,13 @@ export type AppShellProps = {
   links?: readonly ExternalNavItem[];
   /** The person's own pages and actions, which the account menu offers above Sign out ("Billing"). */
   accountItems?: readonly NavItem[];
+  /**
+   * A strip across the very top of the frame, above the sidebar and the page, for something that holds on every
+   * page while it shows (the portal's Organization Admin ribbon). The host draws it; the shell gives it the width.
+   */
+  banner?: ReactNode;
+  /** The page uses the window's whole width rather than the reading column (a wide editor). */
+  wide?: boolean;
   /** The page header. Without a title there is no header (a full-page message), only the mobile menu bar. */
   title?: ReactNode;
   description?: ReactNode;
@@ -89,6 +98,8 @@ export function AppShell({
   navLabel = "Workspace",
   links = [],
   accountItems = [],
+  banner,
+  wide = false,
   title,
   description,
   headerAction,
@@ -116,11 +127,14 @@ export function AppShell({
   );
 
   return (
-    <div className="bg-background text-foreground h-dvh overflow-hidden">
+    <div className="bg-background text-foreground flex h-dvh flex-col overflow-hidden">
+      {banner ? <div className="relative z-40 shrink-0">{banner}</div> : null}
+      <div className="relative min-h-0 flex-1">
       {mobileSidebarOpen ? (
         <button
           type="button"
-          className="fixed inset-0 z-20 bg-black/45 backdrop-blur-[4px] md:hidden"
+          // Above the banner too, so nothing behind the open drawer can be used.
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[4px] md:hidden"
           aria-label="Close sidebar"
           onClick={() => setMobileSidebarOpen(false)}
         />
@@ -128,7 +142,7 @@ export function AppShell({
 
       <aside
         className={cn(
-          "bg-background fixed inset-y-0 left-0 z-30 flex w-[264px] flex-col border-r transition-transform duration-200 md:z-20 md:translate-x-0 md:shadow-none",
+          "bg-background absolute inset-y-0 left-0 z-[60] flex w-[264px] flex-col border-r transition-transform duration-200 md:z-20 md:translate-x-0 md:shadow-none",
           mobileSidebarOpen ? "shadow-dialog translate-x-0" : "-translate-x-full",
         )}
       >
@@ -164,7 +178,15 @@ export function AppShell({
           {groups.map(group => (
             <div key={group.key}>
               {group.label ? (
-                <div className="text-muted-foreground px-4 pb-2 text-xs font-semibold">{group.label}</div>
+                <div className="text-muted-foreground flex items-center gap-2 px-4 pb-2 text-xs font-semibold">
+                  {group.label}
+                  {group.badge ? (
+                    <span className="bg-surface inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-[10px] leading-4">
+                      <ShieldCheck className="size-3" aria-hidden="true" />
+                      {group.badge}
+                    </span>
+                  ) : null}
+                </div>
               ) : null}
               <ul className="space-y-0.5">
                 {group.items.map(item => (
@@ -206,10 +228,10 @@ export function AppShell({
         />
       </aside>
 
-      <div className="h-dvh overflow-y-auto overflow-x-hidden overscroll-contain md:pl-[264px]">
+      <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain md:pl-[264px]">
         {title ? (
           <header className="bg-background/90 sticky top-0 z-10 border-b backdrop-blur">
-            <div className="mx-auto flex min-h-[68px] max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4">
+            <div className={cn("mx-auto flex min-h-[68px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4", wide ? "max-w-none" : "max-w-5xl")}>
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 {menuButton}
                 <div className="min-w-0">
@@ -224,7 +246,8 @@ export function AppShell({
           <div className="px-4 pt-3 md:hidden">{menuButton}</div>
         )}
 
-        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-5 md:px-8 md:py-8">{children}</main>
+        <main className={cn("mx-auto px-4 py-6 sm:px-5 md:px-8 md:py-8", wide ? "max-w-none" : "max-w-5xl")}>{children}</main>
+      </div>
       </div>
     </div>
   );

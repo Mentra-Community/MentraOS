@@ -28,6 +28,8 @@ const NEW_KEYS = [
   "pairing.pairingModeAlertTitle",
   "pairing.pairingModeAlertBody",
   "home.pairAgain",
+  "home.connectedToAnotherPhone",
+  "home.takeBackHint",
   "onboarding.btClassicStep1",
   "onboarding.btClassicStep2",
   "onboarding.btClassicStep3",
@@ -91,6 +93,8 @@ describe("pairing copy audit", () => {
     expect(en.pairing.pairingModeAlertTitle).toBe("Your glasses are in pairing mode")
     expect(en.pairing.pairingModeAlertBody).toBe("Press the power button 3 times to exit.")
     expect(en.home.pairAgain).toBe("Pair Again")
+    expect(en.home.connectedToAnotherPhone).toBe("Connected to another phone")
+    expect(en.home.takeBackHint).toBe("Press the power button 3 times to use them here.")
     expect(en.onboarding.btClassicStep1).toBe("Tap Open Settings")
     expect(en.onboarding.btClassicStep2).toBe("Tap Bluetooth")
     expect(en.onboarding.btClassicStep3).toBe('Tap "{{name}}" under My Devices or Other Devices')

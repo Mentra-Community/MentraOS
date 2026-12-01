@@ -7,8 +7,9 @@
  *  1. load the workspace (missing: `not_found`; deleted: `workspace_deleted`);
  *  2. compare `authorizationRevision` with the caller's `expectedRevision`
  *     (mismatch: `membership_changed`);
- *  3. resolve the actor's role (Organization Admins and the system act as
- *     `owner`; service actors have none);
+ *  3. resolve the actor's role (Organization Admins, operator keys holding
+ *     `organization.workspaces.administer` and the system act as `owner`;
+ *     service actors and other keys have none);
  *  4. check the role-transition rules (`forbidden`) and the last-owner guard
  *     (`last_owner`);
  *  5. write the change, bump `authorizationRevision` and record the audit event.
@@ -37,6 +38,9 @@ import {
   describeDeletionHolds,
   roleAtLeast,
   WORKSPACE_ROLES,
+  type OrganizationCapability,
+  type OrganizationWorkspaceCreated,
+  type OrganizationWorkspaceListItem,
   type PrincipalResponse,
   type WorkspaceRole,
   type WorkspaceSummary,
@@ -71,6 +75,13 @@ export const WORKSPACE_NAME_MAX_LENGTH = 80
  * Who is acting. For a user, `emailVerified` says whether the identity provider
  * verified `email`; anything that matches on the address (accepting an
  * invitation) requires it.
+ *
+ * An operator key (`operatorKey`) acts for the organization with the
+ * capabilities it holds now (`organizationCapabilities`): holding
+ * `organization.workspaces.administer` it acts as an Owner in every workspace,
+ * as an Organization Admin does. It is never a member of anything, and never
+ * creates a credential. `name` and `createdByEmail` (the person who created the
+ * key) are recorded with what it does, so the audit log names both.
  */
 export type Actor =
   | {
@@ -82,6 +93,13 @@ export type Actor =
     }
   | {kind: "system"}
   | {kind: "service"; service: string; email: string | null}
+  | {
+      kind: "operatorKey"
+      credentialId: string
+      name: string
+      createdByEmail: string | null
+      organizationCapabilities: readonly OrganizationCapability[]
+    }
 
 export type MembershipRow = WorkspaceMembershipRow
 
@@ -141,17 +159,56 @@ export async function listWorkspacesForUser(
 /**
  * Every workspace in the organization, deleted ones included (their summary
  * carries `status`), newest first. `before` is the `workspaceId` of the last
- * item of the previous page.
+ * item of the previous page. Each says how many live Owners it has (`owners`,
+ * `countActiveOwners`'s count; 0 for a deleted workspace, whose memberships ended), so an
+ * administrator sees the one that has none: made for an Owner whose invitation is still pending
+ * or has expired, or left by its last Owner's account being deleted.
  */
-export async function listAllWorkspaces(opts: {limit: number; before?: string}): Promise<WorkspaceSummary[]> {
+export async function listAllWorkspaces(opts: {
+  limit: number
+  before?: string
+  /** Search text (trimmed; at most {@link WORKSPACE_SEARCH_MAX_LENGTH}): see {@link workspaceSearchFilter}. */
+  query?: string
+  /** With `query`, also match the workspaces whose members or pending invitations have an email containing it. */
+  searchEmails?: boolean
+}): Promise<OrganizationWorkspaceListItem[]> {
   const filter: Record<string, unknown> = {}
+  const query = opts.query?.trim() ?? ""
+  if (query) {
+    const search = await workspaceSearchFilter(query, opts.searchEmails === true)
+    if (!search) return []
+    Object.assign(filter, search)
+  }
   if (opts.before) {
     const cursor = await WorkspaceModel.findOne({workspaceId: opts.before}).select({_id: 1}).lean()
     if (!cursor) fail("invalid_request", "unknown pagination cursor")
     filter._id = {$lt: cursor._id}
   }
   const rows = await WorkspaceModel.find(filter).sort({_id: -1}).limit(clampPageSize(opts.limit)).lean()
-  return rows.map(toSummary)
+  const owners = await countActiveOwnersOf(rows.map(row => row.workspaceId))
+  return rows.map(row => ({...toSummary(row), owners: owners.get(row.workspaceId) ?? 0}))
+}
+
+/** The longest search text the organization's workspace list takes. */
+export const WORKSPACE_SEARCH_MAX_LENGTH = 100
+
+/**
+ * The filter for the workspaces `query` finds, case-insensitively: those whose name contains it or whose id is it;
+ * with `searchEmails`, also those with an active member or a pending invitation whose email contains it, so a
+ * customer's workspace is found by its owner's address, invited or joined. Null when nothing can match.
+ */
+async function workspaceSearchFilter(query: string, searchEmails: boolean): Promise<Record<string, unknown> | null> {
+  const contains = {$regex: query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i"}
+  const either: Array<Record<string, unknown>> = [{name: contains}, {workspaceId: query}]
+  if (searchEmails) {
+    const [members, invited] = await Promise.all([
+      WorkspaceMembershipModel.distinct("workspaceId", {status: "active", email: contains}),
+      WorkspaceInvitationModel.distinct("workspaceId", {status: "pending", email: contains}),
+    ])
+    const ids = [...new Set([...members, ...invited].filter((id): id is string => typeof id === "string"))]
+    if (ids.length > 0) either.push({workspaceId: {$in: ids}})
+  }
+  return {$or: either}
 }
 
 export async function getActiveMembership(workspaceId: string, mentraUserId: string): Promise<MembershipRow | null> {
@@ -201,21 +258,45 @@ export async function claimableLegacyUserIds(legacyUserIds: string[], session?: 
  * account that claimed it is deleted) nobody ever will, so it does not count.
  */
 export async function countActiveOwners(workspaceId: string, session?: ClientSession): Promise<number> {
-  const owners = await WorkspaceMembershipModel.find({workspaceId, role: "owner", status: "active"})
-    .select({_id: 0, mentraUserId: 1, pendingWorkosUserId: 1})
+  return (await countActiveOwnersOf([workspaceId], session)).get(workspaceId) ?? 0
+}
+
+/**
+ * {@link countActiveOwners} for several workspaces at once, in three reads whatever their number: each id's
+ * count of live Owners, 0 for one that has none (or that does not exist).
+ */
+export async function countActiveOwnersOf(
+  workspaceIds: readonly string[],
+  session?: ClientSession,
+): Promise<Map<string, number>> {
+  const counts = new Map(workspaceIds.map(workspaceId => [workspaceId, 0]))
+  if (counts.size === 0) return counts
+  const owners = await WorkspaceMembershipModel.find({workspaceId: {$in: [...counts.keys()]}, role: "owner", status: "active"})
+    .select({_id: 0, workspaceId: 1, mentraUserId: 1, pendingWorkosUserId: 1})
     .session(session ?? null)
-    .lean<Array<{mentraUserId?: string | null; pendingWorkosUserId?: string | null}>>()
-  const userIds = owners.flatMap(owner => (isId(owner.mentraUserId) ? [owner.mentraUserId] : []))
+    .lean<Array<{workspaceId: string; mentraUserId?: string | null; pendingWorkosUserId?: string | null}>>()
+  const userIds = [...new Set(owners.flatMap(owner => (isId(owner.mentraUserId) ? [owner.mentraUserId] : [])))]
   const waitingFor = owners.flatMap(owner =>
     !isId(owner.mentraUserId) && isId(owner.pendingWorkosUserId) ? [owner.pendingWorkosUserId] : [],
   )
-  const deleted = userIds.length
-    ? await UserModel.countDocuments({mentraUserId: {$in: userIds}, supportTelemetryDeletedAt: {$ne: null}}).session(
-        session ?? null,
-      )
-    : 0
+  const deleted = new Set(
+    userIds.length
+      ? (
+          await UserModel.find({mentraUserId: {$in: userIds}, supportTelemetryDeletedAt: {$ne: null}})
+            .select({_id: 0, mentraUserId: 1})
+            .session(session ?? null)
+            .lean<Array<{mentraUserId: string}>>()
+        ).map(user => user.mentraUserId)
+      : [],
+  )
   const claimable = await claimableLegacyUserIds(waitingFor, session)
-  return userIds.length - deleted + waitingFor.filter(legacyUserId => claimable.has(legacyUserId)).length
+  for (const owner of owners) {
+    const live = isId(owner.mentraUserId)
+      ? !deleted.has(owner.mentraUserId)
+      : isId(owner.pendingWorkosUserId) && claimable.has(owner.pendingWorkosUserId)
+    if (live) counts.set(owner.workspaceId, (counts.get(owner.workspaceId) ?? 0) + 1)
+  }
+  return counts
 }
 
 // --- Lifecycle -------------------------------------------------------------
@@ -270,10 +351,88 @@ export async function insertWorkspace(
   actor: Actor & {kind: "user"},
   input: {name: string; automatic: boolean},
 ): Promise<{workspace: WorkspaceSummary; membership: {membershipId: string; role: "owner"}}> {
+  const {workspace, membershipId} = await insertOwnedWorkspace(session, actor, {
+    name: input.name,
+    automatic: input.automatic,
+    owner: {mentraUserId: actor.mentraUserId, email: actor.email},
+  })
+  return {workspace, membership: {membershipId, role: "owner"}}
+}
+
+/**
+ * Create a workspace for someone else: `input.owner` (by Core user id, with the address they were named by,
+ * if any) becomes its first Owner, and `actor` is not a member of it. Organization administration only: an
+ * Organization Admin, an operator key holding `organization.workspaces.administer`, or the system
+ * (`forbidden` otherwise). The workspace is not anyone's automatic workspace, and the creation policy
+ * (`CLOUD_CORE_WORKSPACE_CREATION`) does not apply: only organization administrators reach this.
+ *
+ * The owner must be a Core user whose account is not deleted (`user_not_found`), as `recoverOwnership`
+ * requires. In the same transaction, the owner's own automatic workspace gives way when it holds nothing
+ * (`yieldAutomaticWorkspace`), as it does whenever a person gains a workspace. `workspace.created` names
+ * the owner in its target (`membershipId`, `mentraUserId`, `email`), so the audit log says whose it is.
+ *
+ * `owner: null` creates the workspace with no members, for a person who has no account yet: the caller
+ * invites them as its Owner next (`createInvitation`, which an organization administrator may do in any
+ * workspace), and acts as an Owner there until they accept. It answers `owner: null`, and
+ * `workspace.created` names no membership. A workspace with no Owner is nothing new to Core (deleting the
+ * last Owner's account leaves one), and nothing ends it: only its deletion does. The last-owner guard holds
+ * from its first Owner on.
+ */
+export async function createWorkspaceForOwner(
+  actor: Actor,
+  input: {name: string; owner: {mentraUserId: string; email?: string | null} | null},
+): Promise<OrganizationWorkspaceCreated> {
+  if (!actsForOrganization(actor, "organization.workspaces.administer")) {
+    fail("forbidden", "only an organization admin can create a workspace for someone else")
+  }
+  const name = validateName(input?.name)
+  // Only an explicit null means no owner: a caller that lost the owner it meant to name is refused.
+  if (input?.owner === null) {
+    return withTransaction(async session => {
+      const {workspace} = await insertOwnedWorkspace(session, actor, {name, automatic: false, owner: null})
+      return {...workspace, owner: null}
+    })
+  }
+  if (!isId(input?.owner?.mentraUserId)) fail("invalid_request", "owner is required")
+  const owner = {mentraUserId: input.owner.mentraUserId.trim(), email: input.owner.email?.trim() || null}
+  return withTransaction(async session => {
+    if (!(await UserModel.exists({mentraUserId: owner.mentraUserId, supportTelemetryDeletedAt: null}).session(session))) {
+      fail("user_not_found", "no such person")
+    }
+    const {workspace, membershipId} = await insertOwnedWorkspace(session, actor, {name, automatic: false, owner})
+    // A person who gains a workspace here no longer needs an empty automatic one of their own.
+    await yieldAutomaticWorkspace(session, actor, owner.mentraUserId, {except: workspace.workspaceId})
+    return {...workspace, owner: {membershipId, ...owner}}
+  })
+}
+
+/**
+ * Insert a workspace whose first Owner is `input.owner`, inside the caller's transaction, and record
+ * `workspace.created` for `actor`. When the owner is not the actor, the event's target names them too.
+ * With `owner: null` it inserts no membership (`membershipId: null`), and the event names none: its target
+ * is the workspace alone and its `after` carries no role.
+ */
+async function insertOwnedWorkspace(
+  session: ClientSession,
+  actor: Actor,
+  input: {name: string; automatic: boolean; owner: {mentraUserId: string; email: string | null}},
+): Promise<{workspace: WorkspaceSummary; membershipId: string}>
+async function insertOwnedWorkspace(
+  session: ClientSession,
+  actor: Actor,
+  input: {name: string; automatic: false; owner: null},
+): Promise<{workspace: WorkspaceSummary; membershipId: null}>
+async function insertOwnedWorkspace(
+  session: ClientSession,
+  actor: Actor,
+  input: {name: string; automatic: boolean; owner: {mentraUserId: string; email: string | null} | null},
+): Promise<{workspace: WorkspaceSummary; membershipId: string | null}> {
   const name = validateName(input.name)
+  const {owner} = input
   const workspaceId = `ws_${ulid()}`
-  const membershipId = `wm_${ulid()}`
+  const membershipId = owner ? `wm_${ulid()}` : null
   const now = new Date()
+  const ownSelf = owner !== null && actor.kind === "user" && actor.mentraUserId === owner.mentraUserId
   await WorkspaceModel.create(
     [
       {
@@ -281,38 +440,42 @@ export async function insertWorkspace(
         name,
         status: "active",
         authorizationRevision: 0,
-        createdByMentraUserId: actor.mentraUserId,
+        // The person who made it; a key or the system is nobody's account.
+        createdByMentraUserId: actor.kind === "user" ? actor.mentraUserId : null,
         ...(input.automatic ? {automatic: true} : {}),
       },
     ],
     {session},
   )
-  await WorkspaceMembershipModel.create(
-    [
-      {
-        membershipId,
-        workspaceId,
-        mentraUserId: actor.mentraUserId,
-        email: actor.email,
-        role: "owner",
-        roleHistory: [roleEntry("owner", now, 0)],
-        status: "active",
-        startedAt: now,
-      },
-    ],
-    {session},
-  )
+  if (owner) {
+    await WorkspaceMembershipModel.create(
+      [
+        {
+          membershipId,
+          workspaceId,
+          mentraUserId: owner.mentraUserId,
+          email: owner.email,
+          role: "owner",
+          roleHistory: [roleEntry("owner", now, 0)],
+          status: "active",
+          startedAt: now,
+        },
+      ],
+      {session},
+    )
+  }
   await recordWorkspaceEvent(session, {
     workspaceId,
     action: "workspace.created",
     actor: auditActor(actor),
-    target: {workspaceId, membershipId},
-    after: {name, role: "owner", ...(input.automatic ? {automatic: true} : {})},
+    target: !owner
+      ? {workspaceId}
+      : ownSelf
+        ? {workspaceId, membershipId}
+        : {workspaceId, membershipId, mentraUserId: owner.mentraUserId, email: owner.email},
+    after: {name, ...(owner ? {role: "owner"} : {}), ...(input.automatic ? {automatic: true} : {})},
   })
-  return {
-    workspace: {workspaceId, name, status: "active", authorizationRevision: 0},
-    membership: {membershipId, role: "owner"},
-  }
+  return {workspace: {workspaceId, name, status: "active", authorizationRevision: 0}, membershipId}
 }
 
 export async function renameWorkspace(
@@ -524,8 +687,10 @@ export async function leaveWorkspace(actor: Actor & {kind: "user"}, workspaceId:
 
 /**
  * Give `targetMentraUserId` the owner role, creating the membership if they
- * have none. Organization Admins (and the system) only: this is how a workspace
- * whose owners are all gone gets an owner again. The target must be a Core user
+ * have none. Organization administration only (an Organization Admin, an
+ * operator key holding `organization.workspaces.administer`, or the system):
+ * this is how a workspace whose owners are all gone gets an owner again, and how
+ * an organization administrator names a workspace's Owners. The target must be a Core user
  * whose account is not deleted (`user_not_found` otherwise): a deleted account
  * keeps its users row as a tombstone, and an owner nobody can sign in as would
  * still count for the last-owner guard.
@@ -540,7 +705,7 @@ export async function recoverOwnership(
   targetMentraUserId: string,
   opts: {email?: string | null} = {},
 ): Promise<WorkspaceSummary> {
-  if (!(actor.kind === "system" || (actor.kind === "user" && actor.isOrganizationAdmin))) {
+  if (!actsForOrganization(actor, "organization.workspaces.administer")) {
     fail("forbidden", "only an organization admin can recover workspace ownership")
   }
   if (!isId(targetMentraUserId)) fail("invalid_request", "targetMentraUserId is required")
@@ -672,9 +837,28 @@ function assertRevision(workspace: WorkspaceRow, expectedRevision: number): void
 }
 
 /**
- * The role the actor acts with in this workspace. Organization Admins and the
- * system act as `owner` anywhere; a user otherwise has their membership's role;
- * service actors and non-members have none.
+ * Whether `actor` may do what `capability` allows to the organization: the system and an Organization Admin
+ * always, an operator key while it holds the capability, anyone else never. Checks that once read "the system
+ * or an Organization Admin" read this, so a key with the matching scope passes them too.
+ */
+export function actsForOrganization(actor: Actor, capability: OrganizationCapability): boolean {
+  switch (actor?.kind) {
+    case "system":
+      return true
+    case "user":
+      return actor.isOrganizationAdmin === true
+    case "operatorKey":
+      return actor.organizationCapabilities.includes(capability)
+    default:
+      return false
+  }
+}
+
+/**
+ * The role the actor acts with in this workspace. Organization Admins, operator
+ * keys holding `organization.workspaces.administer`, and the system act as
+ * `owner` anywhere; a user otherwise has their membership's role; service
+ * actors, other keys and non-members have none.
  */
 export async function actingRole(
   session: ClientSession | null,
@@ -682,6 +866,9 @@ export async function actingRole(
   workspaceId: string,
 ): Promise<WorkspaceRole | null> {
   if (actor.kind === "system") return "owner"
+  if (actor.kind === "operatorKey") {
+    return actsForOrganization(actor, "organization.workspaces.administer") ? "owner" : null
+  }
   if (actor.kind !== "user") return null
   if (actor.isOrganizationAdmin) return "owner"
   if (!isId(actor.mentraUserId)) return null
@@ -856,12 +1043,24 @@ export async function endMembership(
   return toSummary(workspace)
 }
 
+/**
+ * How an audit event records `actor`. An operator key is recorded as a `credential` actor with its id, its
+ * name and the address of the person who created it (`email`), so the audit log names both the key and the
+ * person answerable for it.
+ */
 export function auditActor(actor: Actor): WorkspaceAuditEventInput["actor"] {
   switch (actor.kind) {
     case "user":
       return {kind: "user", mentraUserId: actor.mentraUserId, ...(actor.email ? {email: actor.email} : {})}
     case "service":
       return {kind: "service", service: actor.service, ...(actor.email ? {email: actor.email} : {})}
+    case "operatorKey":
+      return {
+        kind: "credential",
+        credentialId: actor.credentialId,
+        ...(actor.name ? {credentialName: actor.name} : {}),
+        ...(actor.createdByEmail ? {email: actor.createdByEmail} : {}),
+      }
     case "system":
       return {kind: "system"}
   }

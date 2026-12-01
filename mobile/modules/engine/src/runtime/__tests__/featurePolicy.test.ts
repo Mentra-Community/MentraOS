@@ -20,6 +20,15 @@ import {
 describe("deployment feature policy", () => {
   afterEach(() => resetForTests())
 
+  test("runs miniapps as the engine's own version and SDK range unless the host names its own", () => {
+    const {version} = require("../../../package.json") as {version: string}
+    configure({auth: {}})
+    expect(getConfigValues()).toMatchObject({hostVersion: version})
+    resetForTests()
+    configure({auth: {}, config: {hostVersion: "9.9.9"}})
+    expect(getConfigValues().hostVersion).toBe("9.9.9")
+  })
+
   test("preserves consumer behavior when no policy is supplied", () => {
     configure({auth: {}})
     expect(isFeatureEnabled("managedStreams")).toBe(true)
@@ -90,7 +99,7 @@ describe("deployment feature policy", () => {
     configure({
       auth: {},
       config: {
-        bundledSystemMiniappPackages: ["com.mentra.captions"],
+        systemMiniappPackages: ["com.mentra.captions"],
         localMiniappPolicy: {
           systemPackageNames: approved,
           managed: [
@@ -124,7 +133,7 @@ describe("deployment feature policy", () => {
     configure({
       auth: {},
       config: {
-        bundledSystemMiniappPackages: ["com.mentra.captions"],
+        systemMiniappPackages: ["com.mentra.captions"],
         localMiniappPolicy: {
           systemPackageNames: ["com.mentra.settings"],
           managed: [
@@ -234,7 +243,7 @@ describe("bundled releases the retired Store updated", () => {
     configure({
       auth: {},
       config: {
-        bundledSystemMiniappPackages: ["com.mentra.notes"],
+        systemMiniappPackages: ["com.mentra.notes"],
         localMiniappPolicy: {
           systemPackageNames: approved,
           managed: managed
