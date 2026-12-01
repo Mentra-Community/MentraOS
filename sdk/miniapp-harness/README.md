@@ -1,6 +1,7 @@
 # Miniapp harness
 
-A miniapp's screen and background on a fake phone, in headless Chrome: no Mentra App build, no glasses, no lab. Each
+A miniapp's screen and background on a fake phone, in headless Chrome (the installed Google Chrome, `CHROME_PATH`, or
+Playwright's headless Chromium after `bunx playwright-core install --only-shell chromium` here): no Mentra App build, no glasses, no lab. Each
 scenario is data — what the phone holds, what the glasses do, what the backend answers — and the harness plays it on
 the miniapp's real background, opens its built screen in light and dark on a small and a large phone, checks what it
 shows and takes the screenshots. Docs' ten scenarios, four screens each, take about ten seconds.

@@ -4,7 +4,7 @@
  * runner plays each one on a `fakeSession` with the miniapp's real background, opens its built screen on the fake host
  * in light and dark, on a small and a large phone, checks what it shows and takes the screenshots.
  */
-import {mkdirSync, rmSync, writeFileSync} from "node:fs"
+import {mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {join} from "node:path"
 
 import {fakeSession, type FakeSession, type FakeSessionOptions} from "@mentra/miniapp/testing"
@@ -336,9 +336,29 @@ async function play<S extends Scenario>(
   }
 }
 
-/** Chrome: `executablePath`, else `CHROME_PATH`, else the installed Chrome. */
-export const launchOptions = (executablePath = process.env.CHROME_PATH) =>
-  executablePath ? {executablePath} : {channel: "chrome"}
+/**
+ * Chrome: `executablePath`, else `CHROME_PATH`, else the installed Google Chrome, else Playwright's own Chromium (on a
+ * machine without Chrome: `bunx playwright-core install --only-shell chromium` in this package's folder puts it in the
+ * user's cache).
+ */
+export async function launchChrome(
+  executablePath = process.env.CHROME_PATH,
+  launch: (options: {executablePath?: string; channel?: string}) => Promise<Browser> = (options) =>
+    chromium.launch(options),
+): Promise<Browser> {
+  if (executablePath) return launch({executablePath})
+  try {
+    return await launch({channel: "chrome"})
+  } catch (chrome) {
+    try {
+      return await launch({})
+    } catch {
+      throw new Error(
+        `No Chrome: install Google Chrome, set CHROME_PATH, or run \`bunx playwright-core install --only-shell chromium\` in public/mentraos/sdk/miniapp-harness (${chrome instanceof Error ? chrome.message.split("\n")[0] : chrome})`,
+      )
+    }
+  }
+}
 
 /**
  * Runs `scenarios` on every variant, writes their screenshots and `results.json` and `summary.md` to `out`, and returns
@@ -356,7 +376,7 @@ export async function runScenarios<S extends Scenario>(
     )
   rmSync(options.out, {recursive: true, force: true})
   mkdirSync(options.out, {recursive: true})
-  const browser = await chromium.launch(launchOptions(options.executablePath))
+  const browser = await launchChrome(options.executablePath)
   const server = new ScreenServer(miniapp.ui)
   const results: ScenarioResult[] = []
   try {
@@ -376,6 +396,7 @@ export async function runScenarios<S extends Scenario>(
         )
       }
     }
+    await contactSheet(browser, results, options.out)
   } finally {
     server.close()
     await browser.close()
@@ -383,6 +404,37 @@ export async function runScenarios<S extends Scenario>(
   writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2))
   writeFileSync(join(options.out, "summary.md"), summary(results))
   return results
+}
+
+/**
+ * `sheet.png`: every scenario's shots on the first screen (small, light), and every failed screen's, captioned, in one
+ * image: what a person looks at first, on a lab run's page or in a PR.
+ */
+async function contactSheet(browser: Browser, results: ScenarioResult[], out: string): Promise<void> {
+  const first = results[0]?.variant
+  const tiles = results.flatMap((result) =>
+    result.variant === first || !result.ok
+      ? result.shots.map((shot) => ({
+          shot,
+          failed: !result.ok,
+          caption: `${result.ok ? "" : "FAILED "}${shot.replace(/\.png$/, "")}`,
+        }))
+      : [],
+  )
+  if (!tiles.length) return
+  const page = await browser.newPage({viewport: {width: 1400, height: 800}})
+  try {
+    const tile = ({shot, failed, caption}: (typeof tiles)[number]) =>
+      `<figure${failed ? ' class="failed"' : ""}><img src="data:image/png;base64,${readFileSync(join(out, shot)).toString("base64")}"><figcaption>${caption}</figcaption></figure>`
+    await page.setContent(
+      `<style>body{margin:0;background:#fff;font:500 13px system-ui}main{display:grid;grid-template-columns:repeat(6,200px);gap:12px;padding:12px;width:max-content}` +
+        `img{width:200px;border:1px solid #ccc;display:block}figure{margin:0}.failed img{border:3px solid #d00}figcaption{padding-top:3px;color:#333;overflow-wrap:anywhere}</style>` +
+        `<main>${tiles.map(tile).join("")}</main>`,
+    )
+    await page.locator("main").screenshot({path: join(out, "sheet.png")})
+  } finally {
+    await page.close()
+  }
 }
 
 /** The results as a Markdown table: one row per scenario, a column per variant. */
