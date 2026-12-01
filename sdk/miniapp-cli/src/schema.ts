@@ -247,6 +247,24 @@ export function generateSchema(): Record<string, unknown> {
               enum: ['system', 'host'],
               description: 'Who may invoke the action. Host actions are omitted from miniapp action discovery.',
             },
+            route: {
+              type: 'string',
+              pattern: '^(/[A-Za-z0-9._~-]+)+/?$',
+              maxLength: 200,
+              description:
+                "A path on the miniapp's backendUrl that serves the action. Core posts the arguments as JSON, as the person, and expects {result} or {error: {code, message}}. Only actions with a route are reachable through the Mentra MCP.",
+            },
+            access: {
+              type: 'string',
+              enum: ['read', 'write'],
+              description:
+                "What a routed action needs: 'read', or 'write' for anything that creates, changes, deletes or sends. Defaults to 'write'.",
+            },
+            role: {
+              type: 'string',
+              enum: ['member', 'developer', 'admin', 'owner'],
+              description: 'The least workspace role shown a routed action. Without it, everyone who has the miniapp is.',
+            },
           },
         },
       },

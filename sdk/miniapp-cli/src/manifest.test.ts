@@ -259,6 +259,43 @@ describe('validateManifest', () => {
       expect(errors.some((e) => e.includes('audience'))).toBe(true);
     });
 
+    test('accepts a routed action with access and role', () => {
+      const {valid, errors} = validateManifest({
+        ...minimalValid,
+        actions: [{id: 'list_reports', description: 'List reports.', route: '/mcp/list_reports', access: 'read', role: 'admin'}],
+      });
+      expect(errors).toEqual([]);
+      expect(valid).toBe(true);
+    });
+
+    test.each(['mcp/list', '/mcp//list', '/mcp/../admin', '/mcp/list?x=1', '/mcp/list#a', `/${'a'.repeat(200)}`, 42])(
+      'rejects the route %p',
+      (route) => {
+        const {valid, errors} = validateManifest({...minimalValid, actions: [{id: 'go', description: 'x', route}]});
+        expect(valid).toBe(false);
+        expect(errors.some((e) => e.includes('actions[0].route'))).toBe(true);
+      },
+    );
+
+    test('rejects unknown access and role values', () => {
+      const {valid, errors} = validateManifest({
+        ...minimalValid,
+        actions: [{id: 'go', description: 'x', route: '/go', access: 'admin', role: 'manager'}],
+      });
+      expect(valid).toBe(false);
+      expect(errors.some((e) => e.includes('access'))).toBe(true);
+      expect(errors.some((e) => e.includes('role'))).toBe(true);
+    });
+
+    test('rejects access or role on an action without a route', () => {
+      const {valid, errors} = validateManifest({
+        ...minimalValid,
+        actions: [{id: 'go', description: 'x', access: 'read'}],
+      });
+      expect(valid).toBe(false);
+      expect(errors.some((e) => e.includes('only to an action with a route'))).toBe(true);
+    });
+
     test('rejects a non-object output schema', () => {
       const {valid, errors} = validateManifest({
         ...minimalValid,

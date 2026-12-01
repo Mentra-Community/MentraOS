@@ -109,7 +109,21 @@ export interface ManifestAction {
   lifecycle?: 'persistent' | 'transient';
   /** Restrict an internal action to direct host invocation. Defaults to `system`. */
   audience?: 'system' | 'host';
+  /**
+   * A path on the miniapp's `backendUrl` that serves the action. Core posts the arguments to it as JSON, as the
+   * person, and expects `{result}` or `{error: {code, message}}`. Only an action with a route is reachable
+   * through the Mentra MCP; an action without one runs on the phone only.
+   */
+  route?: string;
+  /** What the call needs: `read`, or `write` for anything that creates, changes, deletes or sends. Defaults to `write`. */
+  access?: 'read' | 'write';
+  /** The least workspace role that is shown the tool. Without it, everyone who has the miniapp is. */
+  role?: ManifestActionRole;
 }
+
+/** Workspace roles, least first. */
+export const ACTION_ROLES = ['member', 'developer', 'admin', 'owner'] as const;
+export type ManifestActionRole = (typeof ACTION_ROLES)[number];
 
 export interface MiniappManifestV1 {
   packageName: string;
@@ -182,6 +196,19 @@ function validateConfiguration(configuration: unknown, errors: string[]): void {
 }
 
 const ACTION_ID_RE = /^[a-z][a-z0-9_]*$/;
+/** An action's backend route: an absolute path of plain segments, no query, fragment, `..` or `//`. */
+const ACTION_ROUTE_RE = /^(\/[A-Za-z0-9._~-]+)+\/?$/;
+const ACTION_ROUTE_MAX_LENGTH = 200;
+
+/** Whether `route` is a path an action may name on its backend. */
+export function isActionRoute(route: unknown): route is string {
+  return (
+    typeof route === 'string' &&
+    route.length <= ACTION_ROUTE_MAX_LENGTH &&
+    ACTION_ROUTE_RE.test(route) &&
+    !route.split('/').some((segment) => segment === '.' || segment === '..')
+  );
+}
 
 function validateActionParameters(parameters: unknown, actionIndex: number, errors: string[]): void {
   if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters)) {
@@ -390,6 +417,20 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
         }
         if (a.audience !== undefined && a.audience !== 'system' && a.audience !== 'host') {
           errors.push(`actions[${i}].audience must be "system" or "host" when set`);
+        }
+        if (a.route !== undefined && !isActionRoute(a.route)) {
+          errors.push(
+            `actions[${i}].route must be a path on the miniapp's backendUrl, such as "/mcp/get_notes": starting with /, at most ${ACTION_ROUTE_MAX_LENGTH} characters, with no query, "..", or "//"`,
+          );
+        }
+        if (a.access !== undefined && a.access !== 'read' && a.access !== 'write') {
+          errors.push(`actions[${i}].access must be "read" or "write" when set`);
+        }
+        if (a.role !== undefined && !(ACTION_ROLES as readonly unknown[]).includes(a.role)) {
+          errors.push(`actions[${i}].role must be one of ${ACTION_ROLES.join(', ')} when set`);
+        }
+        if (a.route === undefined && (a.access !== undefined || a.role !== undefined)) {
+          errors.push(`actions[${i}].access and role apply only to an action with a route`);
         }
       });
     }
