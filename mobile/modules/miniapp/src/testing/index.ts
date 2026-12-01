@@ -39,7 +39,9 @@ import type {BlobMeta, BlobReader, BlobWriter} from "../modules/blob"
 import {base64ToBytes} from "../modules/base64"
 import type {ActionHandler} from "../modules/actions"
 import type {SpeakerStreamWriter} from "../modules/speaker"
-import type {IsRpc, RpcReq} from "../modules/ui"
+import {rpcErrorFromUnknown, type IsRpc, type RpcReq, type UIInboundEnvelope, type UISendEnvelope} from "../modules/ui"
+
+export type {RpcReplyEnvelope, UIInboundEnvelope, UISendEnvelope} from "../modules/ui"
 
 /** The fetch the session's `auth.fetch`, `blob.upload` and `blob.setFromUrl` go to. */
 export type FakeFetch = (url: string, init?: RequestInit) => Promise<Response>
@@ -63,6 +65,14 @@ export interface FakeSessionOptions {
   userId?: string
   /** Glasses connected from the start (default false: `connect()` connects them). */
   connected?: boolean
+  /**
+   * A screen the session talks to, as the Mentra App's web view does: every frame the SDK would send it (`ui.send`, and
+   * the replies to the screen's calls given with `fromScreen`). A fake host passes them to its page (the miniapp
+   * harness); without it, they are only recorded.
+   */
+  screen?: (frame: UISendEnvelope) => void
+  /** The URL a blob's `url` gives the screen (default `mentra-blob://<key>`): a fake host serves it. */
+  blobUrl?: (key: string) => string
 }
 
 /** A photo the camera handed out: which one, its blob key, and the options it was taken with. */
@@ -145,6 +155,11 @@ export interface FakeSession<TChannels extends object = any> {
     channel: C,
     payload?: IsRpc<TChannels[C]> extends true ? RpcReq<TChannels[C]> : TChannels[C],
   ): Promise<unknown>
+  /**
+   * A frame from the screen, as the Mentra App delivers it: it opens (`UI_OPEN`), closes, calls a channel (`UI_MESSAGE`,
+   * answered to `screen` with its `requestId`) or cancels a call. For a fake host; a script calls `request` instead.
+   */
+  fromScreen(frame: UIInboundEnvelope): void
   /** Another miniapp calls this miniapp's action (`actions.handle`). */
   invoke(actionId: string, params?: Record<string, unknown>, callerPackageName?: string): Promise<unknown>
   /** Resolves once no fetch, blob transfer or speech has been in flight for `quietMs` (default 100). */
@@ -198,6 +213,9 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
   const handlers = new Map<Fn, Set<Fn>>()
   const events = new Map<string, Set<Fn>>()
   const screen = {handlers: new Map<string, Fn>(), listeners: new Map<string, Set<Fn>>()}
+  /** The calls the screen made that are still running, to abort when it cancels one. */
+  const screenCalls = new Map<string, AbortController>()
+  let screenSeq = 0
   const actions = new Map<string, ActionHandler>()
   let lastLocation: LocationData | undefined
   let connected = options.connected ?? false
@@ -243,7 +261,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       createdAt: meta.get(key)?.createdAt ?? now,
       updatedAt: now,
       uri: `file:///fake/${key}`,
-      url: `mentra-blob://${key}`,
+      url: options.blobUrl ? options.blobUrl(key) : `mentra-blob://${key}`,
     } as BlobMeta
     meta.set(key, entry)
     return entry
@@ -601,6 +619,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       send: (channel: string, payload: unknown) => {
         sent.push({channel, payload})
         lastSent.set(channel, payload)
+        options.screen?.({type: "UI_SEND", channel, payload, seq: ++screenSeq})
       },
       on: ((channel: string, handler: Fn) => {
         const set = screen.listeners.get(channel) ?? new Set()
@@ -761,6 +780,34 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       if (!heard?.size) throw new Unscripted(`The miniapp doesn't listen on ${channel}.`)
       for (const listener of [...heard]) listener(payload)
       return undefined
+    },
+    fromScreen: (frame) => {
+      if (frame.type === "UI_OPEN") return fire(session.ui.onOpen)
+      if (frame.type === "UI_CLOSE") return fire(session.ui.onClose)
+      if (frame.type === "UI_CANCEL") return screenCalls.get(frame.requestId)?.abort()
+      const {channel, payload, requestId} = frame
+      if (requestId === undefined) {
+        for (const listener of [...(screen.listeners.get(channel) ?? [])]) listener(payload)
+        return
+      }
+      // As the SDK's `ui.handle`: the handler's result or error goes back with the call's id, unless it was cancelled.
+      const reply = (answer: {ok: true; result: unknown} | {ok: false; error: unknown}) => {
+        const cancelled = screenCalls.get(requestId)?.signal.aborted
+        screenCalls.delete(requestId)
+        if (cancelled) return
+        const payload = answer.ok ? answer : {ok: false as const, error: rpcErrorFromUnknown(answer.error)}
+        options.screen?.({type: "UI_SEND", channel, payload, seq: ++screenSeq, requestId})
+      }
+      const handler = screen.handlers.get(channel)
+      if (!handler) return reply({ok: false, error: new Error(`no handler registered for "${channel}"`)})
+      const controller = new AbortController()
+      screenCalls.set(requestId, controller)
+      Promise.resolve()
+        .then(() => handler(payload, {signal: controller.signal}))
+        .then(
+          (result) => reply({ok: true, result}),
+          (error) => reply({ok: false, error}),
+        )
     },
     invoke: async (actionId, params = {}, callerPackageName = "com.example.caller") => {
       const handler = actions.get(actionId)

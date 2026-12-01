@@ -139,4 +139,38 @@ describe("fakeSession", () => {
     fake.open()
     expect(opened).toBe(1)
   })
+
+  test("a fake host's screen gets the frames the SDK sends it, and its calls are answered with their ids", async () => {
+    type Channels = {state: {n: number}; add: Rpc<{n: number}, number>; fail: Rpc<object, never>; tap: {at: number}}
+    const frames: unknown[] = []
+    const fake = fakeSession<Channels>({screen: (frame) => frames.push(frame), blobUrl: (key) => `http://host/${key}`})
+    const taps: number[] = []
+    let opened = 0
+    fake.session.ui.onOpen(() => opened++)
+    fake.session.ui.handle("add", ({n}) => n + 1)
+    fake.session.ui.handle("fail", () => {
+      throw Object.assign(new Error("nope"), {code: "NOPE"})
+    })
+    fake.session.ui.on("tap", ({at}) => taps.push(at))
+    fake.fromScreen({type: "UI_OPEN"})
+    fake.session.ui.send("state", {n: 1})
+    fake.fromScreen({type: "UI_MESSAGE", channel: "add", payload: {n: 2}, seq: 1, requestId: "r1"})
+    fake.fromScreen({type: "UI_MESSAGE", channel: "fail", payload: {}, seq: 2, requestId: "r2"})
+    fake.fromScreen({type: "UI_MESSAGE", channel: "tap", payload: {at: 5}, seq: 3})
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(opened).toBe(1)
+    expect(taps).toEqual([5])
+    expect(frames).toEqual([
+      {type: "UI_SEND", channel: "state", payload: {n: 1}, seq: 1},
+      {type: "UI_SEND", channel: "add", payload: {ok: true, result: 3}, seq: 2, requestId: "r1"},
+      {
+        type: "UI_SEND",
+        channel: "fail",
+        payload: {ok: false, error: {message: "nope", code: "NOPE"}},
+        seq: 3,
+        requestId: "r2",
+      },
+    ])
+    expect((await fake.session.blob.set("a", new Uint8Array([1]))).url).toBe("http://host/a")
+  })
 })
