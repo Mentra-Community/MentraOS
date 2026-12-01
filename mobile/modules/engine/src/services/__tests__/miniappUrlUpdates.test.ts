@@ -1037,19 +1037,27 @@ describe("the registry status", () => {
       statuses: {[sourceUrl]: "active", [acmeUrl]: "active"},
     })
 
-    // Still valid: no call, here or in an updater that starts from what was kept.
+    // Still valid: no call from this updater.
     now += 59 * 60_000
     responses = [served(manifest("1.0.0")), served(acmeManifest("1.0.0"), {url: `${acmeUrl}miniapp.json`})]
     await u.checkAll()
-    responses = [served(manifest("1.0.0")), served(acmeManifest("1.0.0"), {url: `${acmeUrl}miniapp.json`})]
-    await updater().checkAll()
     expect(statusCalls).toHaveLength(1)
 
+    // An updater that starts from what was kept, as the app does at each start, reports once anyway: the call is also
+    // the phone's report of what it has installed. Its later passes use the answer it got.
+    const restarted = updater()
+    responses = [served(manifest("1.0.0")), served(acmeManifest("1.0.0"), {url: `${acmeUrl}miniapp.json`})]
+    await restarted.checkAll()
+    expect(statusCalls).toHaveLength(2)
+    responses = [served(manifest("1.0.0")), served(acmeManifest("1.0.0"), {url: `${acmeUrl}miniapp.json`})]
+    await restarted.checkAll()
+    expect(statusCalls).toHaveLength(2)
+
     // Expired: the next check asks again.
-    now += 60_000
+    now += 60 * 60_000 + 60_000
     responses = [served(manifest("1.0.0"))]
     await u.check(pkg)
-    expect(statusCalls).toHaveLength(2)
+    expect(statusCalls).toHaveLength(3)
   })
 
   test("an archived URL is never fetched or updated; the other miniapps update", async () => {
