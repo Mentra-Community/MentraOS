@@ -77,7 +77,6 @@ object DeviceStore {
         store.set("glasses", "deviceModel", "")
         store.set("glasses", "firmwareVersion", "")
         store.set("glasses", "hotspotOtaVersion", 0)
-        store.set("glasses", "deferredPhotosVersion", 0)
         store.set("glasses", "micEnabled", false)
         store.set("glasses", "voiceActivityDetectionEnabled", BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED)
         store.set("glasses", "bluetoothClassicConnected", false)
@@ -183,6 +182,10 @@ object DeviceStore {
 
     fun set(category: String, key: String, value: Any) {
         store.set(category, key, value)
+    }
+
+    fun remove(category: String, key: String) {
+        store.remove(category, key)
     }
 
     /** Apply changes with side effects */

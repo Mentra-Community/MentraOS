@@ -614,8 +614,9 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
         AsyncFunction("capturePhoto") { (params: [String: Any]) in
             let request = try PhotoRequest.from(params: params)
-            return try await MainActor.run {
-                let capture = try self.bluetoothSdk().capturePhoto(request)
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            let capture = try await sdk.capturePhoto(request)
+            return await MainActor.run {
                 let cutoff = Date().addingTimeInterval(-30 * 60)
                 self.photoCaptures = self.photoCaptures.filter { $0.value.createdAt > cutoff }
                 self.photoCaptures[capture.requestId] = capture

@@ -125,6 +125,8 @@ class MentraBluetoothSdk private constructor(
         private val SCAN_STATE_KEYS = setOf("searching", "searchingController", "searchResults")
         private const val DEFAULT_SCAN_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+        // The service app answers glasses_ready's request_version within a second or two.
+        private const val CAPABILITIES_WAIT_MS = 10_000L
         private const val UPDATE_LOG_TAG = "MentraBluetoothSDK"
         private val MIC_STATE_KEYS = setOf("currentMic", "should_send_transcript", "local_stt_fallback_active")
         // Mirrors AsgConstants: one active + one coalesced pending FOV update, plus BLE margin.
@@ -1238,7 +1240,7 @@ class MentraBluetoothSdk private constructor(
      * flight: the glasses refuse a capture only while another one is being taken (`CAMERA_BUSY`),
      * unless it asks to wait ([PhotoRequest.queue]).
      */
-    fun capturePhoto(request: PhotoRequest): PhotoCapture {
+    suspend fun capturePhoto(request: PhotoRequest): PhotoCapture {
         val routed =
             nonBlankRequestId(request.requestId)
                 ?.let { if (it == request.requestId) request else request.copy(requestId = it) }
@@ -1246,7 +1248,7 @@ class MentraBluetoothSdk private constructor(
         // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
         val cutoff = System.currentTimeMillis() - 30 * 60_000L
         photoCaptures.values.removeIf { it.done || it.createdAtMs < cutoff }
-        val deferred = getRawGlassesStatus().deferredPhotosVersion >= PhotoCapture.DEFERRED_PHOTOS_VERSION
+        val deferred = deferredPhotosVersion() >= PhotoCapture.DEFERRED_PHOTOS_VERSION
         val capture = PhotoCapture(routed, deferred, captureGlasses)
         photoCaptures[routed.requestId] = capture
         try {
@@ -1256,6 +1258,26 @@ class MentraBluetoothSdk private constructor(
             throw e
         }
         return capture
+    }
+
+    /**
+     * The glasses' deferred-photos version, which decides how a photo comes back. It is unknown from
+     * connection until the service app's version_info arrives: wait for it, since reading "unknown"
+     * as "none" sends the photo the wrong way.
+     */
+    private suspend fun deferredPhotosVersion(): Int {
+        getRawGlassesStatus().deferredPhotosVersion?.let { return it }
+        val known = CompletableDeferred<Unit>()
+        val listener = DeviceStore.store.addListener { category, changes ->
+            if (category == "glasses" && changes.containsKey("deferredPhotosVersion")) known.complete(Unit)
+        }
+        try {
+            if (getRawGlassesStatus().deferredPhotosVersion == null) withTimeoutOrNull(CAPABILITIES_WAIT_MS) { known.await() }
+        } finally {
+            DeviceStore.store.removeListener(listener)
+        }
+        return getRawGlassesStatus().deferredPhotosVersion
+            ?: throw BluetoothSdkException("glasses_not_ready", "The glasses haven't said what they support yet: check they're connected and try again.")
     }
 
     fun stopCameraWarmUp(requestId: String) {

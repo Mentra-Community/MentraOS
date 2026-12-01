@@ -63,8 +63,11 @@ internal data class GlassesStatus(
      */
     val packageName: String,
     val hotspotOtaVersion: Int,
-    /** Deferred photos (capturePhoto): the glasses' version, 0 without. */
-    val deferredPhotosVersion: Int = 0,
+    /**
+     * Deferred photos (capturePhoto): the glasses' version, 0 without. Null until the glasses'
+     * service app has said, in this connection's version_info.
+     */
+    val deferredPhotosVersion: Int? = null,
     val bluetoothName: String,
     val serialNumber: String,
     val style: String,
@@ -119,7 +122,6 @@ internal data class GlassesStatus(
             "appVersion" to appVersion,
             "packageName" to packageName,
             "hotspotOtaVersion" to hotspotOtaVersion,
-            "deferredPhotosVersion" to deferredPhotosVersion,
             "bluetoothName" to bluetoothName,
             "serialNumber" to serialNumber,
             "style" to style,
@@ -141,6 +143,7 @@ internal data class GlassesStatus(
             "ringSignalStrength" to ringSignalStrength,
         )
         systemTimeMs?.let { values["systemTimeMs"] = it }
+        deferredPhotosVersion?.let { values["deferredPhotosVersion"] = it }
         pairingState?.let { values["pairingState"] = it }
         values["audioSetup"] = audioSetup
         return values
@@ -178,7 +181,7 @@ internal data class GlassesStatus(
                 appVersion = stringValue(values, "appVersion") ?: "",
                 packageName = stringValue(values, "packageName") ?: "",
                 hotspotOtaVersion = numberValue(values, "hotspotOtaVersion") ?: 0,
-                deferredPhotosVersion = numberValue(values, "deferredPhotosVersion") ?: 0,
+                deferredPhotosVersion = numberValue(values, "deferredPhotosVersion"),
                 bluetoothName = stringValue(values, "bluetoothName") ?: "",
                 serialNumber = stringValue(values, "serialNumber") ?: "",
                 style = stringValue(values, "style") ?: "",

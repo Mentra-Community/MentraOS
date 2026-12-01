@@ -1266,9 +1266,27 @@ public final class MentraBluetoothSDK {
 
     private var photoCaptures: [String: PhotoCapture] = [:]
 
+    // The service app answers glasses_ready's request_version within a second or two.
+    private static let capabilitiesWaitSeconds = 10.0
+
+    /// The glasses' deferred-photos version, which decides how a photo comes back. It is unknown from
+    /// connection until the service app's version_info arrives: wait for it, since reading "unknown"
+    /// as "none" sends the photo the wrong way.
+    private func deferredPhotosVersion() async throws -> Int {
+        let deadline = Date().addingTimeInterval(Self.capabilitiesWaitSeconds)
+        while glassesStatus.deferredPhotosVersion == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if let version = glassesStatus.deferredPhotosVersion { return version }
+        throw BluetoothSdkError(
+            code: "glasses_not_ready",
+            message: "The glasses haven't said what they support yet: check they're connected and try again."
+        )
+    }
+
     /// A photo kept on the phone, whole, with no preview: `capturePhoto`, its `photo()`, then its release.
     public func takePhoto(_ request: PhotoRequest) async throws -> PhotoResponseEvent {
-        let capture = try capturePhoto(request.withPreview(false))
+        let capture = try await capturePhoto(request.withPreview(false))
         defer { capture.release() }
         return try await capture.photo()
     }
@@ -1276,13 +1294,13 @@ public final class MentraBluetoothSDK {
     /// Take a photo that is kept on the phone, in stages: see `PhotoCapture`. Any number can be in
     /// flight: the glasses refuse a capture only while another one is being taken (`CAMERA_BUSY`),
     /// unless it asks to wait (`PhotoRequest.queue`).
-    public func capturePhoto(_ request: PhotoRequest) throws -> PhotoCapture {
+    public func capturePhoto(_ request: PhotoRequest) async throws -> PhotoCapture {
         let routed = nonBlankRequestId(request.requestId).map { request.withRequestId($0) }
             ?? request.withRequestId(generatedCameraRequestId("photo"))
         // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
         let cutoff = Date().addingTimeInterval(-30 * 60)
         photoCaptures = photoCaptures.filter { !$0.value.done && $0.value.createdAt > cutoff }
-        let deferred = glassesStatus.deferredPhotosVersion >= PhotoCapture.deferredPhotosVersion
+        let deferred = try await deferredPhotosVersion() >= PhotoCapture.deferredPhotosVersion
         let capture = PhotoCapture(
             request: routed,
             deferred: deferred,

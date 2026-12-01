@@ -792,7 +792,7 @@ class BluetoothSdkModule : Module() {
         }
 
         // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
-        SdkAsyncFunction("capturePhoto") { params: Map<String, Any?> ->
+        SdkCoroutineFunction("capturePhoto") { params: Map<String, Any?> ->
             val capture = requireSdk().capturePhoto(PhotoRequest.fromMap(params))
             val cutoff = System.currentTimeMillis() - 30 * 60_000L
             photoCaptures.values.removeIf { it.createdAtMs < cutoff }

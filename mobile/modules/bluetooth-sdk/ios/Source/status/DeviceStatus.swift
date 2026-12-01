@@ -231,9 +231,10 @@ struct GlassesStatus: CustomStringConvertible {
         intValue(values["hotspotOtaVersion"]) ?? 0
     }
 
-    /// Deferred photos (`capturePhoto`): the glasses' version, 0 without.
-    var deferredPhotosVersion: Int {
-        intValue(values["deferredPhotosVersion"]) ?? 0
+    /// Deferred photos (`capturePhoto`): the glasses' version, 0 without. Nil until the glasses'
+    /// service app has said, in this connection's version_info.
+    var deferredPhotosVersion: Int? {
+        intValue(values["deferredPhotosVersion"])
     }
 
     var bluetoothName: String {

@@ -1525,7 +1525,7 @@ class MentraLive: NSObject, SGCManager {
             DeviceStore.shared.apply("glasses", "bluetoothMacAddress", "")
             DeviceStore.shared.apply("glasses", "wifiMacAddress", "")
             DeviceStore.shared.apply("glasses", "hotspotOtaVersion", 0)
-            DeviceStore.shared.apply("glasses", "deferredPhotosVersion", 0)
+            DeviceStore.shared.remove("glasses", "deferredPhotosVersion")
         }
         connectionState = state
         pairFlow(
@@ -2818,7 +2818,8 @@ class MentraLive: NSObject, SGCManager {
 
     func sendStreamKeepAlive(_ message: [String: Any]) {
         Bridge.log("Sending stream keep alive")
-        sendJson(message)
+        // Repeated every few seconds while streaming: one that is lost is covered by the next.
+        sendJson(message, wakeUp: false)
     }
 
     @objc func startRecordVideo() {
@@ -6121,7 +6122,8 @@ class MentraLive: NSObject, SGCManager {
             "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
         ]
 
-        sendJson(json, requireAck: false)
+        // An ACK answers a message the glasses just sent, so they are awake; it never wakes them.
+        sendJson(json, wakeUp: false, requireAck: false)
     }
 
     private func sendTransferCompleteConfirmation(fileName: String, success: Bool) {
@@ -6569,9 +6571,11 @@ class MentraLive: NSObject, SGCManager {
         return true
     }
 
+    /// Sends with wakeup by default: the glasses can drop a frame sent without it, even while awake.
+    /// Pass `wakeUp: false` only for a message that may be lost, like a periodic keep-alive.
     func sendJson(
         _ jsonOriginal: [String: Any],
-        wakeUp: Bool = false,
+        wakeUp: Bool = true,
         requireAck: Bool = true
     ) {
         sendJson(jsonOriginal, wakeUp: wakeUp, requireAck: requireAck, bridgeLogging: true)
@@ -7193,7 +7197,8 @@ class MentraLive: NSObject, SGCManager {
 
         // Send ping message to glasses hardware (no ACK needed for heartbeats)
         let pingJson: [String: Any] = ["type": "ping"]
-        sendJson(pingJson, requireAck: false)
+        // Periodic: a lost one is covered by the next, and it must not wake the MTK every tick.
+        sendJson(pingJson, wakeUp: false, requireAck: false)
 
         // Send heartbeat to AsgClientService for connection monitoring
         let serviceHeartbeat: [String: Any] = [
@@ -7201,7 +7206,7 @@ class MentraLive: NSObject, SGCManager {
             "timestamp": Int64(Date().timeIntervalSince1970 * 1000), // milliseconds
             "heartbeat_counter": heartbeatCounter,
         ]
-        sendJson(serviceHeartbeat, requireAck: false)
+        sendJson(serviceHeartbeat, wakeUp: false, requireAck: false)
 
         heartbeatCounter += 1
         Bridge.log("LIVE: 💓 Heartbeat #\(heartbeatCounter) sent (BLE ping + service heartbeat)")

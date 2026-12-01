@@ -1347,7 +1347,7 @@ class MentraLive : SGCManager() {
         if (state == ConnTypes.DISCONNECTED) {
             wifiAdbPeerIdentity = null
             DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
-            DeviceStore.apply("glasses", "deferredPhotosVersion", 0)
+            DeviceStore.remove("glasses", "deferredPhotosVersion")
             GlassesWifiDirect.onGlassesDisconnected()
         }
         val isEqual = state == connectionState
@@ -3916,8 +3916,12 @@ class MentraLive : SGCManager() {
         return false
     }
 
+    /**
+     * Sends with wakeup: the glasses can drop a frame sent without it, even while awake. Pass
+     * wakeup = false only for a message that may be lost, like a periodic keep-alive.
+     */
     private fun sendJson(json: JSONObject?) {
-        sendJson(json, false)
+        sendJson(json, true)
     }
 
     fun sendJson(jsonOriginal: Map<String, Any>, wakeUp: Boolean) {}
@@ -5266,11 +5270,9 @@ class MentraLive : SGCManager() {
                 // Request version info from ASG client
                 Bridge.log("LIVE: 🔄 Requesting version info from ASG client")
                 try {
-                    val versionRequest = JSONObject()
-                    versionRequest.put("type", "request_version")
                     // Wi-Fi Direct is unknown, not unsupported, until the answer says.
                     GlassesWifiDirect.version = null
-                    sendJson(versionRequest)
+                    requestVersionInfo()
                 } catch (t: Throwable) {
                     Bridge.log("LIVE: ⚠️ glasses_ready: request_version threw: " + t)
                 }
@@ -5441,6 +5443,8 @@ class MentraLive : SGCManager() {
                         if (otaVersionUrlLegacy != null) otaVersionUrlLegacy else ""
                 )
                 DeviceStore.apply("glasses", "firmwareVersion", firmwareVersionLegacy)
+                // A service app this old keeps no photos for the phone to fetch.
+                DeviceStore.apply("glasses", "deferredPhotosVersion", 0)
                 btMacAddressLegacy.trim().takeIf { it.isNotEmpty() }?.let {
                     wifiAdbPeerIdentity = bleSessionGeneration.get() to it
                     DeviceStore.apply("glasses", "bluetoothMacAddress", it)
@@ -7814,7 +7818,8 @@ class MentraLive : SGCManager() {
 
         try {
             val json = JSONObject(message as Map<*, *>)
-            sendJson(json)
+            // Repeated every few seconds while streaming: one that is lost is covered by the next.
+            sendJson(json, false)
         } catch (e: Exception) {
             Log.e(TAG, "Error sending RTMP stream keep alive", e)
         }
@@ -9930,7 +9935,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "shutdown")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating shutdown command", e)
         }
@@ -9942,7 +9947,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "reboot")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating reboot command", e)
         }
@@ -9961,7 +9966,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_single")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU single request", e)
         }
@@ -9979,7 +9984,7 @@ class MentraLive : SGCManager() {
             json.put("type", "imu_stream_start")
             json.put("rate_hz", rateHz)
             json.put("batch_ms", batchMs)
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU stream start request", e)
         }
@@ -9991,7 +9996,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_stream_stop")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU stream stop request", e)
         }
@@ -10008,7 +10013,7 @@ class MentraLive : SGCManager() {
             val json = JSONObject()
             json.put("type", "imu_subscribe_gesture")
             json.put("gestures", JSONArray(gestures))
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU gesture subscription", e)
         }
@@ -10020,7 +10025,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_unsubscribe_gesture")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU gesture unsubscription", e)
         }
@@ -12357,7 +12362,7 @@ class MentraLive : SGCManager() {
             json.put("type", "set_ble_mtu")
             json.put("mtu", mtu)
 
-            sendJson(json, false)
+            sendJson(json)
             Bridge.log("LIVE: 📦 Sent BLE MTU config to glasses: " + mtu)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating BLE MTU config message", e)

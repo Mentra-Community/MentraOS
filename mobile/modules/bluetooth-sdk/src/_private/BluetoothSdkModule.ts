@@ -863,6 +863,8 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
     })
   // Glasses that keep the full photo serve it by ID, over the glasses Wi-Fi link when it is up.
   const fetchPhoto = async (): Promise<PhotoTaken> => {
+    // The native capture has the glasses' version once it has started: read it after, not before.
+    await started
     const status = await NativeBluetoothSdkModule.getGlassesStatus().catch(() => null)
     if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return overBluetooth()
     await stage("captured")
