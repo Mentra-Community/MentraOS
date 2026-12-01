@@ -79,6 +79,7 @@ const TYPES: {type: FormFieldType; label: string}[] = [
   {type: "photo", label: "Photos"},
   {type: "location", label: "Location"},
   {type: "sessionDate", label: "Session date"},
+  {type: "vin", label: "VIN"},
 ]
 const TYPE_OPTIONS = TYPES.map((item) => ({value: item.type, label: item.label}))
 

@@ -20,9 +20,10 @@ export interface ConfigurationFile {
 /**
  * `photo`: the photos that show it, none or several, attached by the miniapp that fills it. `location` and
  * `sessionDate`: where and when the session took place, which the miniapp fills itself (`isSessionField`). A plain
- * `date` is any other date, said like any value.
+ * `date` is any other date, said like any value. `vin`: a vehicle identification number, kept only when it checks
+ * out (17 characters, no I, O or Q, the check digit), and the vehicle it names confirmed by the worker.
  */
-export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice" | "photo" | "location" | "sessionDate"
+export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice" | "photo" | "location" | "sessionDate" | "vin"
 
 /**
  * A place a session has one value of, its own place or date, which the miniapp fills rather than the worker: a table
@@ -88,9 +89,9 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       id: {type: "string", pattern: "^[a-z0-9_]{1,40}$", description: "Stable: values are kept by it; a rename keeps it."},
       label: {type: "string", minLength: 1, maxLength: 200, description: "As printed"},
       type: {
-        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate"],
+        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "vin"],
         description:
-          "photo: the photos that show it; location and sessionDate: where and when the session took place, filled by the miniapp (a column of either is perSession); date: any other date",
+          "photo: the photos that show it; location and sessionDate: where and when the session took place, filled by the miniapp (a column of either is perSession); date: any other date; vin: a vehicle identification number, checked and decoded",
       },
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},

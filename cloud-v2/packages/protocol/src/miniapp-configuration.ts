@@ -62,7 +62,7 @@ const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
     label: z.string().min(1).max(200),
-    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate"]),
+    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "vin"]),
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
