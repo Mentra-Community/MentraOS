@@ -25,6 +25,20 @@ describe("normalizeManifestActions", () => {
     ])
   })
 
+  test("keeps a backend route the CLI allows, and drops any other", () => {
+    expect(
+      normalizeManifestActions([
+        {id: "get_notes", description: "Notes.", route: "/mcp/get_notes"},
+        {id: "escape", description: "No.", route: "/mcp/../admin"},
+        {id: "elsewhere", description: "No.", route: "https://evil.example/x"},
+      ]).map((action) => [action.id, action.route]),
+    ).toEqual([
+      ["get_notes", "/mcp/get_notes"],
+      ["escape", undefined],
+      ["elsewhere", undefined],
+    ])
+  })
+
   test("drops malformed output schemas", () => {
     expect(normalizeManifestActions([{id: "go", description: "Go.", outputSchema: ["not", "a", "schema"]}])).toEqual([
       {id: "go", description: "Go.", lifecycle: "persistent", audience: "system"},

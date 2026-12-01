@@ -204,6 +204,7 @@ export interface InstalledMiniappManifest {
     outputSchema?: unknown
     lifecycle?: unknown
     audience?: unknown
+    route?: unknown
   }>
   /** The bundle's variant stamp, set only for a release the current deployment manages. */
   variant?: MiniappVariant
@@ -7496,6 +7497,9 @@ class LocalMiniappRuntime {
       throw this.actionError(MiniappErrorCode.ACTION_NOT_FOUND, `${target} does not declare action "${actionId}"`)
     }
 
+    // A routed action runs on the miniapp's backend: nothing on the phone needs to wake.
+    if (action.route) return this.invokeRoutedAction(target, actionId, action.route, params, timeoutMs)
+
     let releaseWake: (() => Promise<void>) | undefined
     try {
       if (action.lifecycle === "transient") {
@@ -7544,6 +7548,67 @@ class LocalMiniappRuntime {
         callerPackageName,
       })
     })
+  }
+
+  /**
+   * Run a routed action at its route on the miniapp's backend (its `backendUrl` setting), with the person's miniapp
+   * token for that package, as Mentra's Core does for the Mentra MCP. The backend answers `{result}` or
+   * `{error: {code, message}}`; its message comes back to the caller.
+   */
+  private async invokeRoutedAction(
+    target: string,
+    actionId: string,
+    route: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const version = await appRegistry.getActiveVersion(target)
+    if (!version) throw this.actionError(MiniappErrorCode.APP_NOT_FOUND, `Miniapp not found: ${target}`)
+    const manifest = appRegistry.getMiniappManifest(target, version) as InstalledMiniappManifest | null
+    const backendUrl = this.configurationOf(target, manifest ?? undefined).configuration.backendUrl
+    if (typeof backendUrl !== "string" || !backendUrl.trim()) {
+      throw this.actionError(MiniappErrorCode.INTERNAL, `${target} names no backend for action "${actionId}"`)
+    }
+    // The build the call runs decides the token, as at launch (`MiniappLauncher`): a development build may claim any
+    // package name, so its backend gets a local build's token, whether or not a context of it ever ran.
+    if (!cloudClientService.hasCore()) {
+      throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
+    }
+    const auth = await cloudClientService.getMiniappAuthToken(target, {localBuild: version.startsWith("dev-")})
+    const controller = new AbortController()
+    const timer = BgTimer.setTimeout(() => controller.abort(), timeoutMs)
+    let response: Response
+    try {
+      response = await fetch(`${backendUrl.trim().replace(/\/+$/, "")}${route}`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "Authorization": `Bearer ${auth.token}`},
+        body: JSON.stringify(params ?? {}),
+        signal: controller.signal,
+      })
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`)
+      }
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        `${target}'s backend could not be reached: ${(error as Error)?.message}`,
+      )
+    } finally {
+      BgTimer.clearTimeout(timer)
+    }
+    const body = (await response.json().catch(() => null)) as {result?: unknown; error?: unknown} | null
+    const error = body?.error
+    if (!response.ok || error !== undefined || !body || !("result" in body)) {
+      const message = typeof error === "string" ? error : (error as {message?: unknown} | undefined)?.message
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        typeof message === "string" && message ? message : `${target}'s backend answered ${response.status}`,
+      )
+    }
+    if (this.actionPayloadTooLarge(body.result)) {
+      throw this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action result exceeded the 256 KB cap")
+    }
+    return body.result
   }
 
   /** The host invokes a miniapp's action, host-only actions included. The host is not represented as a miniapp. */
