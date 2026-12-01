@@ -191,6 +191,19 @@ describe("@mentra/auth miniapp auth", () => {
     expect("email" in absent).toBe(false);
   });
 
+  test("exposes the account's full name when the token has one, and none for an empty claim", async () => {
+    const auth = createMentraAuth({
+      packageName: TEST_PACKAGE,
+      jwksUrl: `${server.url.origin}/.well-known/jwks.json`,
+    });
+    const named = await auth.verifyToken(await mintMiniappToken(TEST_PACKAGE, { claims: { name: "Ada Lovelace" } }));
+    expect(named.name).toBe("Ada Lovelace");
+    for (const claims of [{}, { name: "" }, { name: "  " }]) {
+      const unnamed = await auth.verifyToken(await mintMiniappToken(TEST_PACKAGE, { claims }));
+      expect("name" in unnamed).toBe(false);
+    }
+  });
+
   test("extractBearerToken accepts Bearer auth and rejects missing auth", () => {
     expect(extractBearerToken("Bearer abc.def.ghi")).toBe("abc.def.ghi");
     expect(() => extractBearerToken(undefined)).toThrow(MentraAuthError);

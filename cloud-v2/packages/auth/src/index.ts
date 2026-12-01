@@ -54,6 +54,12 @@ export interface VerifiedMentraAuth {
    * `mentraUserId`: the email can change, the subject cannot.
    */
   email?: string;
+  /**
+   * The account's full name, when it has one (Google sign-in sets it; an
+   * email and password account has none): what to call the person. Never
+   * the email copied in, never empty.
+   */
+  name?: string;
   packageName: string;
   tokenId?: string;
   expiresAt?: number;
@@ -341,6 +347,7 @@ export class MentraAuth {
       mentraUserId: subject,
       tenantId: stringClaim(payload.tenantId),
       ...(payload.email_verified === true && stringClaim(payload.email) ? { email: stringClaim(payload.email) } : {}),
+      ...(stringClaim(payload.name)?.trim() ? { name: stringClaim(payload.name)!.trim() } : {}),
       packageName: this.packageName,
       tokenId: stringClaim(payload.jti),
       expiresAt: typeof payload.exp === "number" ? payload.exp : undefined,

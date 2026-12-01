@@ -25,6 +25,10 @@ resolve one (from the token's `email` + `email_verified` claims). It is absent
 for OEM accounts and unverified addresses, and it can change, so key stored data
 on `mentraUserId`.
 
+`session.name` is the account's full name, when it has one (from the token's
+`name` claim; Google sign-in sets it, an email and password account has none):
+what to call the person. It is never empty and never the email in its place.
+
 `session.workspaceId` is the person's workspace, but only when that workspace
 assigned your miniapp through Fleet; for every other miniapp it is `null`, so a
 miniapp never learns which workspace someone belongs to unless the workspace

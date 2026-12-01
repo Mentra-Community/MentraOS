@@ -454,6 +454,7 @@ export async function verifyAccessToken(token: string): Promise<VerifiedAccessTo
  * `email` is the caller-resolved verified account email. When present it is
  * stamped as `email` + `email_verified: true` for every miniapp audience; when
  * absent (OEM users, unverified or unavailable) both claims are omitted.
+ * `name` is the account's full name, stamped as `name` only when it has one.
  *
  * `features` are the licensed feature keys the person holds for this package
  * (`services/licenses/features.service.ts`). They are stamped as the
@@ -478,6 +479,8 @@ export async function issueMiniappToken(args: {
   tenantId: string
   packageName: string
   email?: string | null
+  /** The account's full name; no claim when it has none. */
+  name?: string | null
   features?: string[]
   workspaceId?: string | null
   /** The person's role in `workspaceId`. Ignored without a workspace. */
@@ -498,6 +501,7 @@ export async function issueMiniappToken(args: {
     tenantId: args.tenantId,
     ...(args.websiteClientId ? {client_id: args.websiteClientId} : {}),
     ...(args.email ? {email: args.email, email_verified: true} : {}),
+    ...(args.name?.trim() ? {name: args.name.trim()} : {}),
     ...(args.features?.length ? {features: args.features} : {}),
     // A local build claims a package name no domain vouches for, so its token never names a workspace.
     ...(args.localBuild
