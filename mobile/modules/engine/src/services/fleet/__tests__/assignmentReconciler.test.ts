@@ -137,12 +137,9 @@ let policyAsked: string[]
 let servedAtInstall: string | undefined
 let revoked: Set<string>
 let stopListeners: Set<(packageName: string) => void>
-let dueListeners: Set<(packageName: string) => void>
+let acceptedListeners: Set<(packageName: string) => void>
 let installGate: Promise<void> | undefined
 let installError: InstallFailure | undefined
-/** Packages whose install asks the person before it replaces the running release. */
-let asks: Set<string>
-let prompts: Map<string, (choice: "update" | "not_now" | "not_shown") => void>
 let calls: string[]
 let outcomes: FleetAssignmentOutcomePayload[]
 let contexts: string[]
@@ -200,16 +197,10 @@ function start(): AssignmentReconciler {
         policyAsked.push(`${pkg}@${version} ${url}`)
         return !disallowed.has(pkg)
       },
-      install: async ({resolution, assignment, isCancelled, onAsking}) => {
+      install: async ({resolution, assignment, isCancelled}) => {
         calls.push(`install:${resolution.packageName}@${resolution.version}`)
         if (installGate) await installGate
         if (installError) throw installError
-        if (asks.has(resolution.packageName)) {
-          onAsking?.()
-          const choice = await new Promise((resolve) => prompts.set(resolution.packageName, resolve))
-          prompts.delete(resolution.packageName)
-          if (choice !== "update") throw new InstallFailure("running", true)
-        }
         if (isCancelled()) throw new InstallFailure("cancelled", true)
         const version = servedAtInstall ?? resolution.version
         installed.set(resolution.packageName, {version, bundleSha256: resolution.bundleSha256})
@@ -237,9 +228,9 @@ function start(): AssignmentReconciler {
         stopListeners.add(listener)
         return () => stopListeners.delete(listener)
       },
-      onUpdateDue: (listener) => {
-        dueListeners.add(listener)
-        return () => dueListeners.delete(listener)
+      onUpdateAccepted: (listener) => {
+        acceptedListeners.add(listener)
+        return () => acceptedListeners.delete(listener)
       },
       revokeAccess: async (pkg) => {
         calls.push(`revoke:${pkg}`)
@@ -251,9 +242,8 @@ function start(): AssignmentReconciler {
         revoked.delete(pkg)
       },
       isAccessRevoked: (pkg) => revoked.has(pkg),
-      dismissUpdatePrompt: (pkg) => {
-        calls.push(`dismiss:${pkg}`)
-        prompts.get(pkg)?.("not_shown")
+      withdrawUpdateOffer: (pkg) => {
+        calls.push(`withdraw:${pkg}`)
       },
       setWorkspaceContext: (s, ws) => contexts.push(`${s.mentraUserId}:${ws ?? "none"}`),
       setWorkspaceConfiguration: (pkg, values) => {
@@ -312,11 +302,9 @@ beforeEach(() => {
   servedAtInstall = undefined
   revoked = new Set()
   stopListeners = new Set()
-  dueListeners = new Set()
+  acceptedListeners = new Set()
   installGate = undefined
   installError = undefined
-  asks = new Set()
-  prompts = new Map()
   calls = []
   outcomes = []
   contexts = []
@@ -575,40 +563,19 @@ describe("managed desired state", () => {
     expect(installed.get(notes)?.version).toBe("1.0.0")
   })
 
-  test("a deferred update tries again when the person opens the miniapp after Not now, and not for others", async () => {
+  test("a deferred update tries again when the person chooses Update on its offer, and not for others", async () => {
     installed.set(notes, {version: "0.9.0"})
     running.add(notes)
     installError = new InstallFailure("running", true)
     await startAndSettle()
-    for (const listener of [...dueListeners]) listener("com.acme.other")
+    for (const listener of [...acceptedListeners]) listener("com.acme.other")
     await timers.advance(TRIGGER_JITTER_MS)
     expect(fetches).toBe(1)
     installError = undefined
-    for (const listener of [...dueListeners]) listener(notes)
+    for (const listener of [...acceptedListeners]) listener(notes)
     await timers.advance(TRIGGER_JITTER_MS)
     expect(fetches).toBe(2)
     expect(states()).toEqual(["downloading", "deferred_running", "downloading", "installed"])
-  })
-
-  test("an unanswered update prompt holds neither other assignments nor later triggers", async () => {
-    const other = "com.acme.other"
-    const otherUrl = "https://other.acme.example/app"
-    serve("2.0.0", {packageName: other}, otherUrl)
-    answer = async () => managed(1, [{}, {id: "asg_other", pkg: other, url: otherUrl}])
-    installed.set(notes, {version: "0.9.0"})
-    running.add(notes)
-    asks.add(notes)
-    const r = await startAndSettle()
-    expect(states(notes)).toEqual(["downloading", "deferred_running"])
-    expect(states(other)).toEqual(["downloading", "installed"])
-    r.trigger("foreground")
-    await timers.advance(TRIGGER_JITTER_MS)
-    expect(fetches).toBe(2)
-    expect(calls.filter((call) => call.startsWith(`install:${notes}`))).toHaveLength(1)
-    prompts.get(notes)!("update")
-    await settle()
-    expect(installed.get(notes)?.version).toBe("1.0.0")
-    expect(states(notes)).toEqual(["downloading", "deferred_running", "installed"])
   })
 
   test("a refused build is downloaded again once the URL serves other bytes under the same version", async () => {
@@ -626,57 +593,16 @@ describe("managed desired state", () => {
     expect(states().at(-1)).toBe("installed")
   })
 
-  test("other bytes under the same version dismiss the unanswered prompt of the build they replace", async () => {
+  test("a withdrawn assignment withdraws the update offered to its running miniapp", async () => {
     installed.set(notes, {version: "0.9.0"})
     running.add(notes)
-    asks.add(notes)
+    installError = new InstallFailure("running", true)
     const r = await startAndSettle()
-    serve("1.0.0", {bundleSha256: "d".repeat(64)})
-    answer = async () => managed(2, [{}])
-    r.trigger("revision", 2)
-    await timers.advance(TRIGGER_JITTER_MS)
-    expect(calls).toEqual(["install:com.acme.notes@1.0.0", "dismiss:com.acme.notes", "install:com.acme.notes@1.0.0"])
-    prompts.get(notes)!("update")
-    await settle()
-    expect(installed.get(notes)).toEqual({version: "1.0.0", bundleSha256: "d".repeat(64)})
-  })
-
-  test("a newer release dismisses the unanswered prompt of the one it supersedes", async () => {
-    installed.set(notes, {version: "0.9.0"})
-    running.add(notes)
-    asks.add(notes)
-    const r = await startAndSettle()
-    serve("1.1.0")
-    answer = async () => managed(2, [{}])
-    r.trigger("revision", 2)
-    await timers.advance(TRIGGER_JITTER_MS)
-    expect(calls).toEqual(["install:com.acme.notes@1.0.0", "dismiss:com.acme.notes", "install:com.acme.notes@1.1.0"])
-    prompts.get(notes)!("update")
-    await settle()
-    expect(installed.get(notes)?.version).toBe("1.1.0")
-  })
-
-  test("a withdrawn assignment and a context change dismiss its unanswered prompt", async () => {
-    installed.set(notes, {version: "0.9.0"})
-    running.add(notes)
-    asks.add(notes)
-    const r = await startAndSettle()
+    expect(states()).toEqual(["downloading", "deferred_running"])
     answer = async () => managed(2, [])
     r.trigger("revision", 2)
     await timers.advance(TRIGGER_JITTER_MS)
-    expect(calls).toEqual(["install:com.acme.notes@1.0.0", "dismiss:com.acme.notes"])
-    expect(installed.get(notes)?.version).toBe("0.9.0")
-
-    calls = []
-    answer = async () => managed(3, [{}])
-    r.trigger("revision", 3)
-    await timers.advance(TRIGGER_JITTER_MS)
-    expect(calls).toEqual(["install:com.acme.notes@1.0.0"])
-    session = sessionB
-    answer = async () => unmanaged(1)
-    r.sessionChanged()
-    expect(calls).toContain("dismiss:com.acme.notes")
-    await timers.advance(TRIGGER_JITTER_MS)
+    expect(calls).toContain("withdraw:com.acme.notes")
     expect(installed.get(notes)?.version).toBe("0.9.0")
   })
 
@@ -1002,7 +928,7 @@ describe("managed signal", () => {
     expect(last()).toEqual({status: "unknown"})
     r.stop()
     stopListeners.clear()
-    dueListeners.clear()
+    acceptedListeners.clear()
     session = sessionA
     management = []
     r = start()

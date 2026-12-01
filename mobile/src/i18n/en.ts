@@ -646,12 +646,6 @@ const en = {
     miniappUpdatingLabel: "{{app}} is updating",
     miniappUpdatingTitle: "Miniapp updating",
     miniappUpdatingMessage: "This miniapp is updating. Please try again shortly.",
-    miniappUpdatePromptTitle: "Update {{name}}?",
-    miniappUpdatePromptMessage: "Version {{version}} is ready. {{name}} will close and reopen to update.",
-    miniappUpdatePromptUpdate: "Update",
-    miniappUpdatePromptNotNow: "Not now",
-    miniappUpdateFailedTitle: "Couldn't update {{name}}",
-    miniappUpdateFailedMessage: "You're still on version {{version}}.",
     pairGlasses: "Pair glasses",
     pairController: "Pair ring",
     setupWithoutGlasses: "Set up without glasses",
@@ -1497,11 +1491,9 @@ const en = {
     lastOwner:
       "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
     somethingWentWrong: "Something went wrong. Try again.",
-    // The update prompt for a running miniapp (UPDATE-2026-10-20.md); the Fleet Phase 11 plan fixes the wording.
-    updatePromptTitle: "Update {{name}}?",
-    updatePromptMessage: "{{name}} will restart.",
-    updatePromptNotNow: "Not now",
-    updatePromptUpdate: "Update",
+    // The update offered to a running miniapp, beside its close button: tapping it restarts the miniapp on the update.
+    updateOffer: "Update",
+    updateOfferLabel: "Update {{name}}. It will restart.",
     // The toast after an accepted update fails (provisioning spec, "Running miniapps and update UI").
     updateFailed: "Couldn't update {{name}}. You're still on version {{version}}.",
     // Not worded by the spec or the board. The phone shows the roles with the words of Mentra Portal

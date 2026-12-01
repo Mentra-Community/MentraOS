@@ -507,29 +507,29 @@ describe("updates from a miniapp's own URL", () => {
       expectedVersion: "1.1.0",
       expectedBundleSha256: sha,
       onlyIfStopped: true,
-      askIfRunning: true,
+      offerIfRunning: true,
       releaseIdentity: {source: "url", sourceUrl, bundleSha256: sha},
     })
     expect(kept).toEqual([{packageName: pkg, versions: ["1.1.0", "1.0.0"]}])
   })
 
-  test("a pass and a check of one miniapp alike ask about a running miniapp whose release launches with the paired glasses", async () => {
+  test("a pass and a check of one miniapp alike offer the update of a running miniapp whose release launches with the paired glasses", async () => {
     responses = [served(manifest("1.1.0", {hardwareRequirements: [{type: "CAMERA", level: "REQUIRED"}]}))]
     responses.push(responses[0]!)
     installError = new RunningError("running")
     const u = updater()
     await u.checkAll()
     await u.check(pkg)
-    expect(installs.map((install) => install.options.askIfRunning)).toEqual([true, true])
+    expect(installs.map((install) => install.options.offerIfRunning)).toEqual([true, true])
     expect(glassesAsked).toEqual([[{type: "CAMERA", level: "REQUIRED"}], [{type: "CAMERA", level: "REQUIRED"}]])
   })
 
-  test("a release the paired glasses can't launch is not asked about: it waits for the miniapp to stop", async () => {
+  test("a release the paired glasses can't launch is not offered: it waits for the miniapp to stop", async () => {
     glassesLaunch = false
     responses = [served(manifest("1.1.0"))]
     installError = new RunningError("running")
     await updater().checkAll()
-    expect(installs.map((install) => install.options.askIfRunning)).toEqual([false])
+    expect(installs.map((install) => install.options.offerIfRunning)).toEqual([false])
     expect(warnings).toHaveLength(0)
   })
 
@@ -548,7 +548,7 @@ describe("updates from a miniapp's own URL", () => {
     expect(installs).toHaveLength(1)
   })
 
-  test("a pass checks first the miniapp whose update waited for it to stop, or for an answer", async () => {
+  test("a pass checks first the miniapp whose update waited for it to stop, or for the person to choose Update", async () => {
     const notes = "com.mentra.notes"
     active = {[pkg]: "1.0.0", [notes]: "1.0.0"}
     identities = {[pkg]: {source: "bundled_asset"}, [notes]: {source: "bundled_asset"}}
@@ -568,7 +568,7 @@ describe("updates from a miniapp's own URL", () => {
     await u.checkAll()
     expect(fetched.map((call) => call.url)).toEqual([`${sourceUrl}miniapp.json`, `${host}${notes}/miniapp.json`])
 
-    // It stopped, or was opened again after Not now: the pass that follows starts with it.
+    // It stopped, or the person chose Update: the pass that follows starts with it.
     fetched = []
     installError = undefined
     await u.checkAll()
@@ -579,37 +579,6 @@ describe("updates from a miniapp's own URL", () => {
     fetched = []
     await u.checkAll()
     expect(fetched.map((call) => call.url)).toEqual([`${sourceUrl}miniapp.json`, `${host}${notes}/miniapp.json`])
-  })
-
-  test("a pass moves on while a prompt waits for the person's answer", async () => {
-    const notes = "com.mentra.notes"
-    active = {[pkg]: "1.0.0", [notes]: "1.0.0"}
-    identities = {[pkg]: {source: "bundled_asset"}, [notes]: {source: "bundled_asset"}}
-    responses = [
-      served(manifest("1.1.0")),
-      served(manifest("1.1.0", {packageName: notes, bundle: {url: `${notes}-1.1.0.zip`, sha256: sha}}), {
-        url: `${host}${notes}/miniapp.json`,
-      }),
-    ]
-    let answer: () => void = () => {}
-    const u = new MiniappUrlUpdater({
-      ...updaterDeps(),
-      install: async (bundleUrl, options) => {
-        installs.push({bundleUrl, options})
-        if (options.expectedPackageName === pkg) {
-          options.onAsking?.()
-          await new Promise<void>((resolve) => {
-            answer = resolve
-          })
-        }
-        active[options.expectedPackageName] = options.expectedVersion
-      },
-    })
-    await u.checkAll()
-    expect(active).toEqual({[pkg]: "1.0.0", [notes]: "1.1.0"})
-    answer()
-    await u.check(pkg)
-    expect(active[pkg]).toBe("1.1.0")
   })
 
   test("an update that waited for a running miniapp is checked again the next time it starts, even within a minute", async () => {
@@ -1012,7 +981,7 @@ describe("a pinned miniapp", () => {
     await ownUrl().checkBeforeStart(pkg, {checkMs: 1000, installMs: 1000})
     expect(installs).toHaveLength(1)
     // The installer checks the ZIP's own manifest, and asks a running miniapp only once that passes.
-    expect(installs[0].options).toMatchObject({expectedVersion: "1.0.0", askIfRunning: true})
+    expect(installs[0].options).toMatchObject({expectedVersion: "1.0.0", offerIfRunning: true})
     expect(glassesAsked).toEqual([])
   })
 

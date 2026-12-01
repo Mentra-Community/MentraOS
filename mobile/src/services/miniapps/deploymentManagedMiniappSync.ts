@@ -1,11 +1,12 @@
 import {
   appRegistry,
-  canShowRunningUpdatePrompt,
+  offerRunningUpdate,
   installMiniappRelease,
   markMiniappUpdateDeferred,
   MiniappInstallCancelledError,
   miniappLauncher,
   MiniappRunningError,
+  reportChosenRunningUpdateFailed,
   sha256Hex,
 } from "@mentra/engine-host-internal"
 import {Directory, File, Paths} from "expo-file-system"
@@ -231,9 +232,9 @@ async function installEntry(
   }
 
   const isUpdate = installedVersions.length > 0 && !installedVersions.includes(entry.version)
-  if (isUpdate && miniappLauncher.isRunning(entry.packageName) && !canAskToUpdate(entry.packageName)) {
-    // Like a Store release, an update the user would not be asked about now is
-    // not downloaded: it waits until the miniapp closes or a prompt can appear.
+  if (isUpdate && miniappLauncher.isRunning(entry.packageName) && !updateChosen(entry.packageName, entry.version)) {
+    // Like a Store release, an open miniapp's update is offered and not
+    // downloaded: it waits until the miniapp closes or the person chooses Update.
     markMiniappUpdateDeferred(entry.packageName)
     console.log(`${LOG_TAG}: ${entry.packageName}@${entry.version} waits until the open miniapp closes`)
     return false
@@ -258,11 +259,10 @@ async function installEntry(
     }
     if (isUpdate) {
       // A new version of an installed miniapp updates like a Store release: an
-      // idle one at once, an open one after asking. "Not now" waits until it
-      // closes, when its deferred update syncs the workspace again.
+      // idle one at once, an open one once the person chose Update on its offer.
       await installMiniappRelease(
         {localZipPath: zipPath, adoptIdenticalInstalledVersion},
-        {...release, onlyIfStopped: true, askIfRunning: true, isCancelled: () => context.signal.aborted},
+        {...release, onlyIfStopped: true, offerIfRunning: true, isCancelled: () => context.signal.aborted},
       )
       return true
     }
@@ -279,6 +279,8 @@ async function installEntry(
     // AppRegistry owns rollback of the directory it creates. A pre-download
     // existence snapshot cannot establish ownership of a later installation.
     console.warn(`${LOG_TAG}: failed to install ${entry.packageName}@${entry.version}`, error)
+    // A download that failed after the person chose Update says so, as the installer does for its own failures.
+    if (isUpdate) await reportChosenRunningUpdateFailed(entry.packageName)
     return false
   } finally {
     if (zipPath) {
@@ -287,9 +289,9 @@ async function installEntry(
   }
 }
 
-/** An open miniapp's update asks first; that is possible only for one the user sees, when a prompt may appear. */
-function canAskToUpdate(packageName: string): boolean {
-  return miniappLauncher.isProjectedRunning(packageName) && canShowRunningUpdatePrompt(packageName)
+/** An open miniapp's update is offered first, only to one the user sees: true once they chose Update for `version`. */
+function updateChosen(packageName: string, version: string): boolean {
+  return miniappLauncher.isProjectedRunning(packageName) && offerRunningUpdate({packageName, version})
 }
 
 async function syncWorkspace(

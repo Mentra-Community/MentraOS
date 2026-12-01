@@ -97,18 +97,13 @@ export interface InstallMiniappOptions {
    * (`installMiniapp`).
    */
   onResolved?: (packageName: string, previousVersion: string | null, version: string) => void
-  /**
-   * Headless only: called when the update of a running miniapp is staged and waits for the person's answer to its
-   * update prompt. The call resolves once they answer: `installed`, or `deferred` for Not now.
-   */
-  onAsking?: () => void
 }
 
 export interface InstallMiniappResult {
   /**
    * `installed`: this release installed. `opened`: nothing installed, because the package is installed from this URL
-   * already; the caller opens it, if it opens anything. `deferred`: a headless update of a running miniapp waits for
-   * it to stop, or for the person's answer to the update prompt.
+   * already; the caller opens it, if it opens anything. `deferred`: a headless update of a running miniapp is offered
+   * and waits for it to stop, or for the person to choose Update.
    */
   status: "installed" | "opened" | "deferred"
   packageName: string
@@ -334,9 +329,8 @@ export function createMiniappInstaller(
         installReason: options.assignment ? "assignment" : "explicit",
         ...(options.assignment ? {assignment: options.assignment} : {}),
         isCancelled: cancelled,
-        // A headless install never closes a running miniapp: its update waits, or asks.
-        ...(headless ? {onlyIfStopped: true, askIfRunning: true, firstInstall: true} : {}),
-        ...(headless && options.onAsking ? {onAsking: options.onAsking} : {}),
+        // A headless install never closes a running miniapp unasked: its update is offered and waits.
+        ...(headless ? {onlyIfStopped: true, offerIfRunning: true, firstInstall: true} : {}),
       })
     } catch (error) {
       if (error instanceof MiniappRunningError) {
