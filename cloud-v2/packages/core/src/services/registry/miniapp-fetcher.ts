@@ -136,7 +136,8 @@ interface Settings {
 
 /** A backend post's answer: its status and body, whatever the status. */
 export type MiniappPostResult =
-  | {kind: "answered"; status: number; body: string}
+  /** `retryAfter`: a `Retry-After` in seconds, when the answer carries one. */
+  | {kind: "answered"; status: number; body: string; retryAfter: number | null}
   | {kind: "unreachable"; reason: MiniappUnreachableReason}
 
 type HopResult = MiniappFetchResult | MiniappPostResult | {kind: "redirect"; location: string | null}
@@ -386,6 +387,7 @@ class ResponseReader {
   private interimBytes = 0
   private body: BodyReader | null = null
   private etag: string | null = null
+  private retryAfter: number | null = null
   private status = 0
 
   constructor(
@@ -426,7 +428,12 @@ class ResponseReader {
   private onHead(head: ParsedHead, rest: Buffer): HopResult | null {
     const {status, headers} = head
     this.status = status
-    if (this.mode === "post") return REDIRECT_STATUSES.has(status) ? unreachable("bad_redirect") : this.readBody(headers, rest)
+    if (this.mode === "post") {
+      if (REDIRECT_STATUSES.has(status)) return unreachable("bad_redirect")
+      const retryAfter = headers.get("retry-after")?.[0]?.trim() ?? ""
+      this.retryAfter = /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : null
+      return this.readBody(headers, rest)
+    }
     if (REDIRECT_STATUSES.has(status)) {
       const location = headers.get("location")
       return {kind: "redirect", location: location?.length === 1 ? location[0]! : null}
@@ -460,7 +467,7 @@ class ResponseReader {
   private complete(): HopResult {
     if (!this.body) return unreachable("connect")
     const body = new TextDecoder("utf-8").decode(this.body.bytes())
-    if (this.mode === "post") return {kind: "answered", status: this.status, body}
+    if (this.mode === "post") return {kind: "answered", status: this.status, body, retryAfter: this.retryAfter}
     return {kind: "ok", manifest: {finalUrl: this.finalUrl, status: 200, body, etag: this.etag}}
   }
 }

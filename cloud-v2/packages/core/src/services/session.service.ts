@@ -488,8 +488,13 @@ export async function issueMiniappToken(args: {
   /** The name of `workspaceId`, for the miniapp to show. Ignored without a workspace. */
   workspaceName?: string | null
   localBuild?: boolean
-  /** The miniapp website the token is issued to; a phone's token carries none. */
-  websiteClientId?: string | null
+  /**
+   * Who the token is issued to, its `client_id` claim: a miniapp website's client ID, or `mcp:<client ID>` for an AI
+   * client through the Mentra MCP. A phone's token carries none.
+   */
+  clientId?: string | null
+  /** What the token's holder may do, its `scope` claim (`read`, or `read write`): set only for an AI client's call. */
+  scope?: string | null
   /** Overrides the configured lifetime, for a website's short-lived token. */
   ttlSec?: number
 }): Promise<{token: string; expiresAt: number}> {
@@ -499,7 +504,8 @@ export async function issueMiniappToken(args: {
 
   const token = await new jose.SignJWT({
     tenantId: args.tenantId,
-    ...(args.websiteClientId ? {client_id: args.websiteClientId} : {}),
+    ...(args.clientId ? {client_id: args.clientId} : {}),
+    ...(args.scope ? {scope: args.scope} : {}),
     ...(args.email ? {email: args.email, email_verified: true} : {}),
     ...(args.name?.trim() ? {name: args.name.trim()} : {}),
     ...(args.features?.length ? {features: args.features} : {}),

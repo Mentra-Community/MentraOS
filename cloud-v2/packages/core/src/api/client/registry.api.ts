@@ -25,6 +25,7 @@ import {
   RegistryStatusRequestSchema,
   type RegistryRegisterResponse,
 } from "@mentra/cloud-protocol"
+import {normalizeMiniappUrl} from "@mentra/cloud-protocol"
 import {Hono} from "hono"
 import type {MiddlewareHandler} from "hono"
 import {bodyLimit} from "hono/body-limit"
@@ -37,6 +38,7 @@ import {
   type PersonRegistration,
   type RegisterMiniappUrlResult,
 } from "../../services/registry/registry.service"
+import {recordInstalls} from "../../services/registry/installs.service"
 import {isDeletedAccountId} from "../../services/user.service"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 import {InvalidGrant, InvalidRequest} from "../../types/oauth.types"
@@ -114,9 +116,13 @@ app.post("/register", limitBody(REGISTER_BODY_LIMIT_BYTES), async (c) => {
     case "rate_limited":
       c.header("retry-after", String(registration.retryAfterSeconds))
       return c.json({error: "rate_limited", error_description: "too many miniapps registered in the last hour"}, 429)
-    case "answered":
+    case "answered": {
+      const result = registration.result
+      // The person has this miniapp now: the Mentra MCP lists its tools to them. Never delays the answer.
+      if (result.result === "accepted" || result.result === "accepted_unverified") void recordInstalls(user.mentraUserId, [result.entry.url])
       c.header("cache-control", "no-store")
-      return c.json(toResponse(registration.result))
+      return c.json(toResponse(result))
+    }
   }
 })
 
@@ -133,6 +139,11 @@ app.post("/status", limitBody(STATUS_BODY_LIMIT_BYTES), async (c) => {
     caller,
     reverify: await accountIsVerified(caller).catch(() => false),
   })
+  // The phone lists every miniapp it has: each one the registry knows and hasn't archived is still installed.
+  void recordInstalls(
+    user.mentraUserId,
+    answer.statuses.filter((entry) => entry.status === "active").map((entry) => normalizeMiniappUrl(entry.url)?.url).filter((url): url is string => !!url),
+  )
   c.header("cache-control", "no-store")
   return c.json(answer)
 })

@@ -634,11 +634,18 @@ describe("postToMiniappBackend", () => {
   test("sends the JSON with the token and answers any status with its body", async () => {
     handler = (_request, socket) => respond(socket, 422, {"Content-Type": "application/json"}, JSON.stringify({error: "not a form"}))
     const result = await post("https://miniapp.example.com/api/forms/process")
-    expect(result).toEqual({kind: "answered", status: 422, body: JSON.stringify({error: "not a form"})})
+    expect(result).toEqual({kind: "answered", status: 422, body: JSON.stringify({error: "not a form"}), retryAfter: null})
     expect(requests[0]!.requestLine).toBe("POST /api/forms/process HTTP/1.1")
     expect(requests[0]!.headers.authorization).toBe("Bearer token.abc")
     expect(requests[0]!.headers["content-length"]).toBe(String(Buffer.byteLength(JSON.stringify({instructions: "VIN é"}))))
     expect(requests[0]!.headers["content-type"]).toBe("application/json")
+  })
+
+  test("reads a Retry-After in seconds, and only that", async () => {
+    handler = (_request, socket) => respond(socket, 429, {"Retry-After": "12"}, "")
+    expect(await post("https://miniapp.example.com/x")).toEqual({kind: "answered", status: 429, body: "", retryAfter: 12})
+    handler = (_request, socket) => respond(socket, 429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, "")
+    expect(await post("https://miniapp.example.com/x")).toEqual({kind: "answered", status: 429, body: "", retryAfter: null})
   })
 
   test("refuses a private address, plain HTTP and a redirect", async () => {

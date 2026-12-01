@@ -63,8 +63,11 @@ export async function mintMiniappTokenFor(args: {
   packageName: string
   localBuild?: boolean
   assigningWorkspaceId?: string
-  /** A miniapp website's token: it names the website (`client_id`) and lives `ttlSec`. */
-  website?: {clientId: string; ttlSec: number}
+  /**
+   * A token for someone other than the phone: it names them (`client_id`). A miniapp website's lives `ttlSec`; an AI
+   * client's call through the Mentra MCP (`mcp:<client ID>`) carries the `scope` its grant allows.
+   */
+  client?: {clientId: string; ttlSec?: number; scope?: string}
 }): Promise<{token: string; expiresAt: number}> {
   const {mentraUserId, packageName} = args
   const localBuild = args.localBuild === true
@@ -96,7 +99,7 @@ export async function mintMiniappTokenFor(args: {
     workspaceRole: workspace?.role ?? null,
     workspaceName,
     localBuild,
-    ...(args.website ? {websiteClientId: args.website.clientId, ttlSec: args.website.ttlSec} : {}),
+    ...(args.client ? {clientId: args.client.clientId, ttlSec: args.client.ttlSec, scope: args.client.scope} : {}),
   })
 }
 
