@@ -18,6 +18,7 @@ import {makeRequestId, MiniappEnvelope, parseEnvelope, serializeEnvelope} from "
 import {getMentraOSGlobals, MiniappColorScheme} from "./globals"
 import {needsNewerMentraApp} from "./needsNewerApp"
 import {MiniappErrorCode, MiniappRequestType, MiniappResponseType} from "./protocol"
+
 import {createTransport, CreateTransportOptions} from "./transport/auto"
 import {Transport} from "./transport/types"
 import {CameraModule} from "./modules/camera"
@@ -58,6 +59,8 @@ import {
   parseMeetingRecovery,
   parseMeetingSoftApProgress,
 } from "./modules/meeting"
+
+const REQUEST_TYPES: ReadonlySet<string> = new Set(Object.values(MiniappRequestType))
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -757,9 +760,13 @@ export class MiniappSession<TChannels extends object = any> {
     this.enqueueOrSend(serializeEnvelope(envelope), undefined, type)
   }
 
-  /** Whether the host implements a request type; true until CONNECT_ACK says, and on hosts that don't say. */
+  /**
+   * Whether the host implements a request type; true until CONNECT_ACK says, and on hosts that don't say. Only
+   * `MiniappRequestType`s are checked: the host's list names those, and other frames (the UI channel's `UI_SEND`)
+   * are relayed by every host.
+   */
   private hostImplements(type: unknown): boolean {
-    return this.hostRequestTypes === null || typeof type !== "string" || this.hostRequestTypes.has(type)
+    return this.hostRequestTypes === null || !REQUEST_TYPES.has(type as string) || this.hostRequestTypes.has(type as string)
   }
 
   /**

@@ -82,6 +82,14 @@ describe("a request this Mentra App doesn't implement", () => {
     await supported.catch(() => {})
   })
 
+  test("only request types are checked: a host listing them all, as the engine does, gets every frame, UI_SEND too", async () => {
+    // The engine's CONNECT_ACK lists Object.values(MiniappRequestType); the UI channel's frames are relayed apart.
+    const {session, transport} = await connected(ack(Object.values(MiniappRequestType)))
+    session.sendOneShot({type: "UI_SEND", channel: "state", payload: {}, seq: 0})
+    for (const type of Object.values(MiniappRequestType)) session.sendOneShot({type})
+    expect(transport.types()).toEqual([MiniappRequestType.CONNECT, "UI_SEND", ...Object.values(MiniappRequestType)])
+  })
+
   test("is sent to a host that doesn't list its request types", async () => {
     const {session, transport} = await connected({})
     void session.sendRequest({type: MiniappRequestType.CAMERA_SESSION_READY}).catch(() => {})
