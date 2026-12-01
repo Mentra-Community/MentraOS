@@ -561,7 +561,8 @@ describe("settings panel", () => {
   test("every field has an accessible name", () => {
     const markup = render(detailFor("owner"));
     const inputs = markup.match(/<input[^>]*>/g) ?? [];
-    expect(inputs).toHaveLength(1);
+    // The name, and the three member-policy switches.
+    expect(inputs).toHaveLength(4);
     for (const input of inputs) {
       const id = /id="([^"]+)"/.exec(input)?.[1];
       expect(id).toBeTruthy();

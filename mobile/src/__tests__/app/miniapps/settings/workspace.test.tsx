@@ -1,4 +1,4 @@
-import {act, fireEvent, render} from "@testing-library/react-native"
+import {act, fireEvent, render, within} from "@testing-library/react-native"
 import i18n from "i18next"
 import Toast from "react-native-toast-message"
 
@@ -11,11 +11,13 @@ import {useMyWorkspaceStore} from "@/services/fleet/myWorkspace"
 import {type MyWorkspace, setWorkspaceApi, type WorkspaceApi} from "@/services/fleet/workspaceApi"
 
 /** The engine's Fleet answer. The Jest setup runs the engine's real (pure) module, so tests drive it directly. */
-const {resetFleetManagementStateForTests, setFleetManagementState} = jest.requireMock(
+const {resetFleetManagementStateForTests, setFleetManagementState, fleetMiniappsLeavingWith} = jest.requireMock(
   "@mentra/engine-host-internal",
 ) as {
   resetFleetManagementStateForTests(): void
   setFleetManagementState(state: FleetManagementState): void
+  /** The miniapps the leave confirm lists: none unless a test says which. */
+  fleetMiniappsLeavingWith: jest.Mock
 }
 
 const mockNav = {goBack: jest.fn(), push: jest.fn()}
@@ -175,6 +177,7 @@ beforeEach(() => {
   mockFocusEffects.clear()
   useMyWorkspaceStore.getState().reset()
   ;(Toast.show as jest.Mock).mockClear()
+  fleetMiniappsLeavingWith.mockReset().mockReturnValue([])
 })
 
 afterEach(() => setWorkspaceApi(null))
@@ -316,7 +319,7 @@ describe("Settings: the workspace page", () => {
       fireEvent.press(screen.getByTestId("workspace.leave"))
     })
     expect(await screen.findByText("Leave Ridgeline Field Services?")).toBeTruthy()
-    expect(screen.getByText("Its miniapps come off this phone.")).toBeTruthy()
+    expect(screen.getByText("No miniapps come off this phone.")).toBeTruthy()
     // Nothing is called until the person confirms.
     expect(core.api.leave).not.toHaveBeenCalled()
     expect(core.api.refreshDesiredState).not.toHaveBeenCalled()
@@ -330,6 +333,44 @@ describe("Settings: the workspace page", () => {
     expect(mockNav.goBack).toHaveBeenCalled()
     expect(screen.queryByText("Leave workspace")).toBeNull()
     expect(useMyWorkspaceStore.getState().workspace).toBeNull()
+  })
+
+  it("names the miniapps the workspace installed on this phone in the confirm", async () => {
+    fleetMiniappsLeavingWith.mockReturnValue([
+      {packageName: "com.acme.checklist", name: "Checklist"},
+      {packageName: "com.acme.inspect", name: "Site Inspect"},
+    ])
+    const core = fakeCore(RIDGELINE)
+    setWorkspaceApi(core.api)
+    const screen = renderPage()
+    await settle()
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("workspace.leave"))
+    })
+    await screen.findByText("Leave Ridgeline Field Services?")
+    // It asks about the workspace the page shows.
+    expect(fleetMiniappsLeavingWith).toHaveBeenCalledWith("ws-r")
+    expect(screen.getByText("These miniapps come off this phone:")).toBeTruthy()
+    const list = within(screen.getByTestId("fleet.leavingMiniapps"))
+    expect(list.getByText("Checklist")).toBeTruthy()
+    expect(list.getByText("Site Inspect")).toBeTruthy()
+    expect(screen.queryByText("No miniapps come off this phone.")).toBeNull()
+  })
+
+  it("keeps the general words when the phone cannot read what is installed", async () => {
+    fleetMiniappsLeavingWith.mockImplementation(() => {
+      throw new Error("registry unreadable")
+    })
+    const core = fakeCore(RIDGELINE)
+    setWorkspaceApi(core.api)
+    const screen = renderPage()
+    await settle()
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("workspace.leave"))
+    })
+    await screen.findByText("Leave Ridgeline Field Services?")
+    expect(screen.getByText("Its miniapps come off this phone.")).toBeTruthy()
+    expect(screen.queryByTestId("fleet.leavingMiniapps")).toBeNull()
   })
 
   it("leaves nothing changed when the confirm is cancelled", async () => {
@@ -372,6 +413,48 @@ describe("Settings: the workspace page", () => {
       "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
     )
     expect(screen.queryByText("Leave workspace")).toBeNull()
+    expect(screen.queryByText("raw server text")).toBeNull()
+    expect(core.api.refreshDesiredState).not.toHaveBeenCalled()
+    expect(mockNav.goBack).not.toHaveBeenCalled()
+    expect(Toast.show).not.toHaveBeenCalled()
+  })
+
+  it("offers no Leave, and says why, while the workspace's Owners don't let members leave", async () => {
+    const core = fakeCore({...RIDGELINE, mayLeave: false})
+    setWorkspaceApi(core.api)
+    const screen = renderPage()
+    await settle()
+    expect(screen.getByTestId("workspace.leaveNotAllowed").props.children).toBe(
+      "This workspace's Owners don't let members leave. Ask an Owner.",
+    )
+    expect(screen.queryByTestId("workspace.leave")).toBeNull()
+
+    // The Owners allow it again: the next look at the page offers Leave.
+    core.state.mine = {...RIDGELINE, mayLeave: true}
+    await refocus()
+    expect(screen.getByTestId("workspace.leave")).toBeTruthy()
+    expect(screen.queryByTestId("workspace.leaveNotAllowed")).toBeNull()
+  })
+
+  it("replaces Leave with why when Core refuses the leave as not allowed", async () => {
+    const core = fakeCore(RIDGELINE)
+    ;(core.api.leave as jest.Mock).mockRejectedValue(
+      Object.assign(new Error("raw server text"), {code: "leave_not_allowed"}),
+    )
+    setWorkspaceApi(core.api)
+    const screen = renderPage()
+    await settle()
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("workspace.leave"))
+    })
+    await screen.findByText("Leave Ridgeline Field Services?")
+    await act(async () => {
+      fireEvent.press(screen.getByText("Leave"))
+    })
+    await settle()
+
+    expect(screen.getByTestId("workspace.leaveNotAllowed")).toBeTruthy()
+    expect(screen.queryByTestId("workspace.leave")).toBeNull()
     expect(screen.queryByText("raw server text")).toBeNull()
     expect(core.api.refreshDesiredState).not.toHaveBeenCalled()
     expect(mockNav.goBack).not.toHaveBeenCalled()

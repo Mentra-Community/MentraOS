@@ -14,6 +14,7 @@ export const WORKSPACE_CAPABILITIES = [
   "workspace.settings.manage",
   "workspace.audit.read",
   "workspace.roles.managePrivileged",
+  "workspace.memberPolicy.manage",
   "workspace.delete",
   "fleet.read",
   "fleet.devices.manage",
@@ -62,7 +63,7 @@ const ROLE_ADDITIONS: Record<WorkspaceRole, readonly WorkspaceCapability[]> = {
     "workspace.licenses.assign",
     "workspace.billing.manage",
   ],
-  owner: ["workspace.roles.managePrivileged", "workspace.delete"],
+  owner: ["workspace.roles.managePrivileged", "workspace.memberPolicy.manage", "workspace.delete"],
 }
 
 const CAPABILITIES_BY_ROLE = (() => {

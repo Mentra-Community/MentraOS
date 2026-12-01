@@ -207,7 +207,12 @@ export type {CredentialLocation, CredentialVault} from "./utils/credentials/cred
 export {cloudClientService} from "./services/CloudClientService"
 export {createCloudUdpSocket} from "./utils/cloudClient/RnUdpAdapter"
 // Fleet: the workspace screens ask the assignment reconciler to read desired state now.
-export {notifyFleetWorkspaceLeft, triggerAssignmentReconcile} from "./services/fleet/assignmentReconcilerHost"
+export {
+  fleetMiniappsLeavingWith,
+  notifyFleetWorkspaceLeft,
+  triggerAssignmentReconcile,
+} from "./services/fleet/assignmentReconcilerHost"
+export type {LeavingMiniapp} from "./services/fleet/leavingMiniapps"
 export {fleetEvents} from "./services/fleet/fleetEvents"
 export {
   getFleetManagementState,

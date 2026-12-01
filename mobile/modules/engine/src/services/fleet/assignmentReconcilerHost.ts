@@ -39,6 +39,7 @@ import {
   type ReconcilerSession,
 } from "./assignmentReconciler"
 import {emitAssignmentOutcome, onFleetRevision} from "./fleetRevisionSignal"
+import {miniappsLeavingWith, type LeavingMiniapp} from "./leavingMiniapps"
 import {setFleetManagementState} from "./fleetManagementState"
 import {getFleetStore} from "./fleetStorage"
 
@@ -176,6 +177,31 @@ const miniapps: ManagedMiniappPort = {
   setWorkspaceConfiguration: (packageName, values, session) =>
     void miniappConfiguration().setWorkspace(packageName, values, session),
   configuredPackages: () => miniappConfiguration().workspacePackages(),
+}
+
+/** The installed miniapp's name, from the manifest of the release (or build) it runs. */
+function installedName(packageName: string): string | null {
+  const version = appRegistry.getActiveReleaseVersion(packageName) ?? appRegistry.getInstalledVersions(packageName)[0]
+  if (!version) return null
+  try {
+    const name: unknown = appRegistry.getMiniappManifest(packageName, version)?.name
+    return typeof name === "string" ? name : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The miniapps that come off this phone if its person leaves `workspaceId`, the workspace managing it
+ * (`leavingMiniapps.ts`): what the leave confirm lists. Reads the registry only.
+ */
+export function fleetMiniappsLeavingWith(workspaceId: string): LeavingMiniapp[] {
+  return miniappsLeavingWith(workspaceId, {
+    assignedPackages: miniapps.assignedPackages,
+    assignmentWorkspace: (packageName) => miniapps.assignment(packageName)?.workspaceId ?? null,
+    hasOtherReason: miniapps.hasOtherReason,
+    displayName: installedName,
+  })
 }
 
 let reconciler: AssignmentReconciler | null = null

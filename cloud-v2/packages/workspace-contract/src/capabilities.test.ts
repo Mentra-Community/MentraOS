@@ -47,7 +47,12 @@ describe("capabilitiesForRole", () => {
       "workspace.licenses.assign",
       "workspace.billing.manage",
     ]
-    const owner: WorkspaceCapability[] = [...admin, "workspace.roles.managePrivileged", "workspace.delete"]
+    const owner: WorkspaceCapability[] = [
+      ...admin,
+      "workspace.roles.managePrivileged",
+      "workspace.memberPolicy.manage",
+      "workspace.delete",
+    ]
     const expected: Record<WorkspaceRole, WorkspaceCapability[]> = {member, developer, admin, owner}
     for (const role of WORKSPACE_ROLES) {
       expect([...capabilitiesForRole(role)].sort()).toEqual([...expected[role]].sort())
