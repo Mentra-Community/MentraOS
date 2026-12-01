@@ -206,6 +206,11 @@
       "groups": ["mentra-documentation-dev-doppler"]
     },
     {
+      "name": "mentra-documentation-staging",
+      "cluster": 5783,
+      "groups": ["mentra-documentation-staging-doppler"]
+    },
+    {
       "name": "mentra-paperwork-miniapp-dev",
       "cluster": 5783,
       "groups": ["mentra-paperwork-dev-doppler"]
@@ -1613,6 +1618,28 @@
       ]
     },
     {
+      "name": "mentra-documentation-staging-doppler",
+      "cluster": 5783,
+      "project": "mentra-documentation",
+      "config": "stg",
+      "keys": [
+        "CEREBRAS_API_KEY",
+        "CLOUDFLARE_R2_ACCESS_KEY_ID",
+        "CLOUDFLARE_R2_BUCKET_NAME",
+        "CLOUDFLARE_R2_ENDPOINT",
+        "CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+        "DOPPLER_CONFIG",
+        "DOPPLER_ENVIRONMENT",
+        "DOPPLER_PROJECT",
+        "GEMINI_API_KEY",
+        "MENTRA_CORE_URL",
+        "MONGODB_DB",
+        "MONGODB_URI",
+        "NODE_ENV",
+        "PORT"
+      ]
+    },
+    {
       "name": "mentra-paperwork-dev-doppler",
       "cluster": 5783,
       "project": "mentra-paperwork",
@@ -1695,6 +1722,16 @@
     }
   ],
   "isolation": [
+    {
+      "name": "Documentation database",
+      "keys": ["MONGODB_URI", "MONGODB_DB"],
+      "groups": ["mentra-documentation-dev-doppler", "mentra-documentation-staging-doppler"]
+    },
+    {
+      "name": "Documentation photos",
+      "keys": ["CLOUDFLARE_R2_ACCESS_KEY_ID", "CLOUDFLARE_R2_BUCKET_NAME"],
+      "groups": ["mentra-documentation-dev-doppler", "mentra-documentation-staging-doppler"]
+    },
     {
       "name": "Paperwork database",
       "keys": ["MONGODB_URI", "MONGODB_DB"],
