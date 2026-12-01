@@ -677,9 +677,9 @@ export type SettingsAckSuccessEvent = Omit<SettingsAckEvent, "status"> & {
 export type RgbLedAction = "on" | "off"
 export type RgbLedColor = "red" | "green" | "blue" | "orange" | "white"
 /**
- * A photo's size. `auto` is the largest photo that arrives in about 2 seconds on the link it is
- * sent over, which the glasses decide when they send it: 1280x960 over Bluetooth, the full sensor
- * over the glasses Wi-Fi link. `low` is 640x480, `medium` 1280x960, `high` 2560x1920 and `max`
+ * A photo's size. `auto` is a size for the link the photo is sent over, which the glasses decide
+ * when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+ * 2560x1920 (5 MP) over the glasses Wi-Fi link. `low` is 640x480, `medium` 1280x960, `high` 2560x1920 and `max`
  * the full sensor, 4032x3024, except that over Bluetooth `high` arrives at 1600x1200 and `max` at
  * 1920x1440.
  * Glasses from before `auto` take it as `medium`.
