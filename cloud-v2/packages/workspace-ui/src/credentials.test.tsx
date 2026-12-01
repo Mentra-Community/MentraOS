@@ -36,7 +36,7 @@ describe("credentials panel: the token is shown once", () => {
   test("the creation dialog shows the token with a copy button and says it will not be shown again", () => {
     const markup = screen({ status: "shown", name: "CI publisher", token: TOKEN });
     expect(markup).toContain(TOKEN);
-    expect(markup).toMatch(/role="dialog"/);
+    expect(markup).toContain("<dialog");
     expect(markup).toContain("Copy key");
     expect(markup).toContain("Copy your new key");
     expect(markup).toContain("cannot be shown again");
@@ -48,7 +48,7 @@ describe("credentials panel: the token is shown once", () => {
     const markup = screen(closed);
     expect(markup).not.toContain(TOKEN);
     expect(markup).not.toContain("abcdefghijklmnopqrstuvwxyz");
-    expect(markup).not.toContain('role="dialog"');
+    expect(markup).not.toContain("<dialog");
     expect(markup).toContain("msk_prod_…abcd");
     expect(markup).toContain("CI publisher");
   });
@@ -85,7 +85,7 @@ describe("credentials panel: the token is shown once", () => {
     );
     expect(markup).not.toContain(TOKEN);
     expect(markup).not.toContain("Leaked");
-    expect(markup).not.toMatch(/role="dialog"/);
+    expect(markup).not.toContain("<dialog");
     expect(markup).toContain("msk_prod_…abcd");
   });
 
@@ -132,7 +132,7 @@ describe("credentials panel: the one-time dialog survives a failed refetch", () 
       ["detail", "credentials"],
     );
     expect(markup).toContain(TOKEN);
-    expect(markup).toMatch(/role="dialog"/);
+    expect(markup).toContain("<dialog");
     expect(markup).toContain("CI publisher");
     expect(markup).not.toContain("Try again");
   });

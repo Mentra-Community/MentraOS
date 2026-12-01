@@ -78,7 +78,8 @@ export {
   type BadgeTone,
 } from "./components/common";
 export { CreateWorkspaceForm, useCreateWorkspace } from "./components/create-workspace";
-export { expiryFromDateInput, SecretDialog, WorkspaceCredentialsPanel } from "./components/credentials-panel";
+export { expiryFromDateInput, WorkspaceCredentialsPanel } from "./components/credentials-panel";
+export { KeySecretDialog, SecretDialog } from "./components/secret-dialog";
 export {
   acceptErrorMessage,
   InvitationAcceptCard,

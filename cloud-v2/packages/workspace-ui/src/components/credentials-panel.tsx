@@ -9,7 +9,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { CredentialView } from "@mentra/workspace-contract";
-import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useId, useReducer, useState, type FormEvent } from "react";
 import type { CreateCredentialInput, WorkspaceApi } from "../api";
 import { formatDate, formatDateTime } from "../lib/format";
 import { credentialsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
@@ -19,8 +19,9 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
-import { CopyButton, ErrorNotice, Panel, QueryGate, Restricted } from "./common";
+import { ErrorNotice, Panel, QueryGate, Restricted } from "./common";
 import { ConfirmDialog, useAsking } from "./confirm-dialog";
+import { KeySecretDialog } from "./secret-dialog";
 
 const TITLE = "Keys";
 const DESCRIPTION = "Keys that let CI and tools publish miniapps for this workspace. A key acts as the person who created it.";
@@ -133,6 +134,7 @@ export function CredentialsScreen({
                     canCreate={canCreateCredentials(detail)}
                     canManageSettings={canCreateSettingsKeys(detail)}
                     busy={create.isPending || revoke.isPending}
+                    createError={create.error}
                     onCreate={(input, onCreated) => create.mutate(input, { onSuccess: onCreated })}
                     onRevoke={async (credentialId) => {
                       create.reset();
@@ -144,10 +146,9 @@ export function CredentialsScreen({
             )
           }
         </QueryGate>
-        <ErrorNotice error={create.error} />
       </Panel>
       {secret.status === "shown" ? (
-        <SecretDialog name={secret.name} token={secret.token} onDone={() => dispatch({ type: "dismissed" })} />
+        <KeySecretDialog name={secret.name} token={secret.token} onDone={() => dispatch({ type: "dismissed" })} />
       ) : null}
     </>
   );
@@ -160,6 +161,8 @@ interface CredentialsContentProps {
   /** Whether the viewer may create a key that also reads and changes miniapp settings (see `canCreateSettingsKeys`). */
   canManageSettings?: boolean;
   busy: boolean;
+  /** Why the last Create key failed, shown under the form that sent it. */
+  createError?: unknown;
   /** `onCreated` runs when the server accepted the credential, so the form can clear itself. */
   onCreate(input: CreateCredentialInput, onCreated: () => void): void;
   /** Revokes it: rejects with the refusal, which the dialog that asked shows. */
@@ -172,7 +175,7 @@ interface CredentialsContentProps {
  * and the listing does not say who the viewer is, so a developer revoking their own key must not be hidden
  * from them.
  */
-function CredentialsContent({ credentials, canCreate, canManageSettings = false, busy, onCreate, onRevoke }: CredentialsContentProps) {
+function CredentialsContent({ credentials, canCreate, canManageSettings = false, busy, createError, onCreate, onRevoke }: CredentialsContentProps) {
   const [name, setName] = useState("");
   const [settings, setSettings] = useState(false);
   const [packages, setPackages] = useState("");
@@ -253,6 +256,9 @@ function CredentialsContent({ credentials, canCreate, canManageSettings = false,
           <Button type="submit" disabled={busy || name.trim() === ""}>
             Create key
           </Button>
+          <div className="basis-full empty:hidden">
+            <ErrorNotice error={createError} />
+          </div>
         </form>
       ) : (
         <Restricted>
@@ -331,66 +337,5 @@ function CredentialsContent({ credentials, canCreate, canManageSettings = false,
         />
       ) : null}
     </>
-  );
-}
-
-/**
- * The creation dialog. Only Done closes it: no Escape, no click outside, so the one chance to copy the
- * token cannot be lost by accident. Focus moves into it on open, stays inside it (Tab wraps between its
- * buttons), and goes back to where it was when it closes.
- */
-export function SecretDialog({ name, token, onDone }: { name: string; token: string; onDone: () => void }) {
-  const titleId = useId();
-  const dialog = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialog.current?.querySelector<HTMLElement>("button")?.focus();
-    return () => {
-      if (opener?.isConnected) opener.focus();
-    };
-  }, []);
-
-  function keepFocusInside(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Tab") return;
-    const buttons = [...(dialog.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [])];
-    const first = buttons[0];
-    const last = buttons[buttons.length - 1];
-    if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[4px]">
-      <div
-        ref={dialog}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onKeyDown={keepFocusInside}
-        className="bg-background text-foreground rounded-card w-full max-w-lg space-y-5 p-6 shadow-dialog sm:p-7"
-      >
-        <h2 id={titleId} className="text-xl leading-tight font-semibold">
-          Copy your new key
-        </h2>
-        <p className="text-muted-foreground text-sm">
-          <strong>{name}</strong> is ready. This key is shown only once and cannot be shown again. Store it somewhere
-          safe before you close this dialog.
-        </p>
-        <code className="rounded-notice bg-surface block border p-3 font-mono text-xs break-all select-all">{token}</code>
-        <div className="flex justify-end gap-2.5">
-          <CopyButton text={token} label="Copy key" size="default" />
-          <Button type="button" onClick={onDone}>
-            Done
-          </Button>
-        </div>
-      </div>
-    </div>
   );
 }

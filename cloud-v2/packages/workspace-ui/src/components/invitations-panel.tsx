@@ -180,28 +180,28 @@ function newestFirst(invitations: InvitationView[]): InvitationView[] {
 /**
  * The pending invitations as a table: each address (with a mail mark: nobody has signed in as it yet), its role and when
  * it expires ("In 6 days", "Tomorrow"), newest first, as the design board draws them. Where the viewer could have sent
- * one, its row's "…" menu has Resend and Revoke. Revoke asks in a dialog, which shows a refusal itself; a failed Resend
- * is shown under the list. `flush` is for a card that holds nothing else: its own border is the table's top edge.
+ * one, its row's "…" menu has Resend and Revoke. Revoke asks in a dialog, which shows a refusal itself. Resend shows the
+ * new link in a dialog over the row, and a failed Resend is shown in its row. `flush` is for a card that holds nothing else: its own border is the table's top edge.
  */
 function PendingInvitationsList({
   api,
   workspaceId,
   detail,
   invitations,
-  onResent,
   flush = false,
 }: {
   api: WorkspaceApi;
   workspaceId: string;
   detail: WorkspaceDetail;
   invitations: InvitationView[];
-  onResent(link: InvitationLink): void;
   flush?: boolean;
 }) {
   const viewer = effectiveRole(detail);
+  // The resent link, the only copy of its token, until its dialog closes.
+  const [resent, setResent] = useState<InvitationLink | null>(null);
   const resend = useWorkspaceMutation(api, workspaceId, async (invitation: InvitationView) => {
     const created = await api.createInvitation(workspaceId, { email: invitation.email, role: invitation.role });
-    onResent({ email: invitation.email, role: invitation.role, inviteUrl: created.inviteUrl, resent: true });
+    setResent({ email: invitation.email, role: invitation.role, inviteUrl: created.inviteUrl, resent: true });
     return created.invitationId;
   });
   const revoke = useWorkspaceMutation(api, workspaceId, (invitationId: string) =>
@@ -268,6 +268,11 @@ function PendingInvitationsList({
                       </span>
                       <span className="min-w-0 text-[15px] font-semibold [overflow-wrap:anywhere]">{invitation.email}</span>
                     </div>
+                    {resend.variables?.invitationId === invitation.invitationId ? (
+                      <div className="mt-2 empty:hidden">
+                        <ErrorNotice error={resend.error} />
+                      </div>
+                    ) : null}
                   </td>
                   <td className="text-muted-foreground py-3.5 pr-4 whitespace-nowrap">{ROLE_LABELS[invitation.role]}</td>
                   <td className="text-muted-foreground py-3.5 pr-4 whitespace-nowrap">{formatExpiry(invitation.expiresAt)}</td>
@@ -293,7 +298,18 @@ function PendingInvitationsList({
           </tbody>
         </table>
       </div>
-      <ErrorNotice error={resend.error} />
+      <Dialog open={resent !== null} onClose={() => setResent(null)} title="Invitation sent again">
+        {resent ? (
+          <div className="space-y-4">
+            <InvitationLinkNotice link={resent} />
+            <div className="flex justify-end">
+              <Button type="button" onClick={() => setResent(null)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
       {asking ? (
         <ConfirmDialog
           title={t.revokeInvitation.title(asking.email)}
@@ -359,7 +375,6 @@ export function InvitationsScreen({
                     workspaceId={workspaceId}
                     detail={detail}
                     invitations={invitations}
-                    onResent={setLink}
                   />
                 )}
               </QueryGate>
@@ -376,42 +391,28 @@ export function InvitationsScreen({
 /**
  * The workspace's pending invitations with Resend and Revoke, for a page that invites through
  * `WorkspaceInviteDialog`. Renders nothing for a viewer who cannot manage members, or when nothing is
- * pending and no link is waiting to be copied.
+ * pending.
  */
 export function WorkspacePendingInvitationsPanel({ api, workspaceId }: { api: WorkspaceApi; workspaceId: string }) {
   return <PendingInvitationsScreen key={workspaceId} api={api} workspaceId={workspaceId} />;
 }
 
-/** The panel itself. `initialLink` is for tests, as on `InvitationsScreen`. */
-export function PendingInvitationsScreen({
-  api,
-  workspaceId,
-  initialLink = null,
-}: {
-  api: WorkspaceApi;
-  workspaceId: string;
-  initialLink?: InvitationLink | null;
-}) {
+/** The panel itself. */
+export function PendingInvitationsScreen({ api, workspaceId }: { api: WorkspaceApi; workspaceId: string }) {
   const detailResult = useQuery(workspaceDetailQuery(api, workspaceId));
   const mayManage = can(detailResult.data, "workspace.members.manage");
   const invitationsResult = useQuery({ ...invitationsQuery(api, workspaceId), enabled: mayManage });
-  const [link, setLink] = useState<InvitationLink | null>(initialLink);
   const detail = detailResult.data;
 
   if (!detail || !mayManage) return null;
-  if (!link && invitationsResult.data?.length === 0) return null;
+  if (invitationsResult.data?.length === 0) return null;
   // The board draws the list as one card with no heading of its own: the Invited tab above it already says what it is.
   return (
     // No `overflow-hidden`: a row's "…" menu opens over the card's edge, and a card with one row is shorter than the
     // menu. The table has no fill, so nothing needs clipping to the card's rounded corners.
     <Card role="region" aria-label="Pending invitations" className="gap-0 py-0">
-      {link ? (
-        <div className="px-6 pt-6">
-          <InvitationLinkNotice link={link} onDismiss={() => setLink(null)} />
-        </div>
-      ) : null}
       {/* The table bleeds to the card's edges (its own -mx-6); a loading or failed state keeps the card's padding. */}
-      <div className={cn("px-6 [&:not(:has(table))]:py-6", link && "pt-4")}>
+      <div className="px-6 [&:not(:has(table))]:py-6">
         <QueryGate result={invitationsResult}>
           {(invitations) => (
             <PendingInvitationsList
@@ -419,8 +420,7 @@ export function PendingInvitationsScreen({
               workspaceId={workspaceId}
               detail={detail}
               invitations={invitations}
-              onResent={setLink}
-              flush={!link}
+              flush
             />
           )}
         </QueryGate>
