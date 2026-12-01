@@ -17,7 +17,8 @@ export interface ConfigurationFile {
  * options and flags (design: design_docs/platform/enterprise/miniapp-form-settings/spec.md). It never holds a
  * session's answers, which stay the miniapp's. Values are kept by `id`, which a rename never changes.
  */
-export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice"
+/** `photo`: the photos that show it, none or several, attached by the miniapp that fills it. */
+export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice" | "photo"
 export interface FormField {
   /** Stable: given when processed or added, never changed by a rename. Unique among its table's columns. */
   id: string
@@ -76,7 +77,7 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
     properties: {
       id: {type: "string", pattern: "^[a-z0-9_]{1,40}$", description: "Stable: values are kept by it; a rename keeps it."},
       label: {type: "string", minLength: 1, maxLength: 200, description: "As printed"},
-      type: {enum: ["text", "number", "date", "checkbox", "choice"]},
+      type: {enum: ["text", "number", "date", "checkbox", "choice", "photo"], description: "photo: the photos that show it"},
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},
       ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),

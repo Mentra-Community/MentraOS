@@ -55,6 +55,7 @@ const TYPES: {type: FormFieldType; label: string}[] = [
   {type: "date", label: "Date"},
   {type: "checkbox", label: "Checkbox"},
   {type: "choice", label: "Choice"},
+  {type: "photo", label: "Photos"},
 ]
 
 export const FORM_PREVIEW_COPY = {

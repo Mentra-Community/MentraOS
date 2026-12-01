@@ -68,7 +68,7 @@ describe("managed miniapp settings", () => {
     const forms = ConfigurationDeclarationSchema.parse([
       {key: "form", type: "form", setBy: ["workspace"]},
     ]) as ConfigurationDeclaration
-    const template = {fields: [{id: "damage", label: "Damage", type: "photo"}], tables: []}
+    const template = {fields: [{id: "signed", label: "Signed", type: "signature"}], tables: []}
     const merged = mergeConfiguration(forms, {workspace: {form: template}})
     expect(merged.values.form).toBeUndefined()
     expect(merged.unsupported).toEqual(["form"])
@@ -113,6 +113,7 @@ describe("form templates", () => {
         columns: [
           {id: "vin", label: "VIN", type: "text", perSession: true},
           {id: "type", label: "Type", type: "choice", options: ["12 - Scratched"]},
+          {id: "photos", label: "Photos", type: "photo"},
         ],
       },
     ],
@@ -135,6 +136,8 @@ describe("form templates", () => {
     expect(check("checklist", {...template, fields: [{id: "vin", label: "VIN", type: "text", perSession: true}]})).toBe(false)
     expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "choice"}]})).toBe(false)
     expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "text", options: ["x"]}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "photo", options: ["x"]}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "video"}]})).toBe(false)
     expect(check("checklist", {...template, fields: [{id: "Damage Area", label: "A", type: "text"}]})).toBe(false)
     expect(check("checklist", {...template, fields: [{id: "damages", label: "A", type: "text"}]})).toBe(false)
     expect(check("checklist", {...template, tables: [{...template.tables[0], columns: [column, column]}]})).toBe(false)
