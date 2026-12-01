@@ -11,7 +11,8 @@
     "start": "bun run src/index.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "smoke": "bun run scripts/smoke-test.ts"
+    "smoke": "bun run scripts/smoke-test.ts",
+    "settings": "bun run src/settings-copy.ts"
   },
   "dependencies": {
     "@mentra/cloud-protocol": "workspace:*",

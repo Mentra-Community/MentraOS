@@ -97,6 +97,16 @@ bun run start
 
 Report ids look like `rep_01ARZ...` (ULID) and appear in reports Slack notifications and the admin console. Short prefixes are resolved against the most recent ~600 reports.
 
+## Copying settings between workspaces
+
+Not an MCP tool: a command that copies one miniapp's workspace settings, files included, from a workspace in one environment to a workspace in another, and asks before writing.
+
+```bash
+bun run settings copy --package com.mentra.documentation --from dev:ws_A --to staging:ws_B
+```
+
+It shows the target's values as a diff against the source's and, on `y`, replaces them. Each side uses its environment's key: `MENTRA_DEV_WORKSPACE_KEY`, `MENTRA_STAGING_WORKSPACE_KEY` or `MENTRA_PROD_WORKSPACE_KEY`, a key of that workspace with **Can read and change miniapp settings** (`MENTRA_<ENV>_CORE_URL` replaces that environment's Core). Both workspaces must assign the miniapp already.
+
 ## Resources and prompts
 
 - Resources: `mentra://reports/recent`, `mentra://reports/{reportId}/summary`
