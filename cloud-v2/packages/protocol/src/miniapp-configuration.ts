@@ -12,7 +12,7 @@
  */
 import {z} from "zod"
 
-import {FORM_ID, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
+import {FORM_ID, isSessionField, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
 import {isLocalCanonicalHost} from "./miniapp-url"
 
 export * from "./miniapp-configuration-types"
@@ -62,7 +62,7 @@ const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
     label: z.string().min(1).max(200),
-    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo"]),
+    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate"]),
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
@@ -89,7 +89,11 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
               .array(FormFieldSchema)
               .min(1)
               .max(CONFIGURATION_LIMITS.maxFormColumns)
-              .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table"),
+              .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table")
+              .refine(
+                (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
+                "a location or session date column is once per session (perSession)",
+              ),
           })
           .strict(),
       )

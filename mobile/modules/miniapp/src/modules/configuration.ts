@@ -15,7 +15,7 @@ export type {
   FormTable,
   FormTemplate,
 } from "@mentra/cloud-protocol/miniapp-configuration-types"
-export {freshFormId} from "@mentra/cloud-protocol/miniapp-configuration-types"
+export {freshFormId, isSessionField} from "@mentra/cloud-protocol/miniapp-configuration-types"
 
 /** Where a value came from: the bundle's own default, the deployment, or the person's workspace. */
 export type ConfigurationSource = "shipped" | "deployment" | "workspace"

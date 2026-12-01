@@ -19,7 +19,7 @@
 
 import type {ReactNode} from "react"
 
-import {freshFormId, type FormField, type FormFieldType, type FormTable, type FormTemplate} from "../modules/configuration"
+import {freshFormId, isSessionField, type FormField, type FormFieldType, type FormTable, type FormTemplate} from "../modules/configuration"
 
 export {freshFormId}
 
@@ -77,6 +77,8 @@ const TYPES: {type: FormFieldType; label: string}[] = [
   {type: "checkbox", label: "Checkbox"},
   {type: "choice", label: "Choice"},
   {type: "photo", label: "Photos"},
+  {type: "location", label: "Location"},
+  {type: "sessionDate", label: "Session date"},
 ]
 const TYPE_OPTIONS = TYPES.map((item) => ({value: item.type, label: item.label}))
 
@@ -150,10 +152,14 @@ const PLAIN: FormControls = {
   ),
 }
 
-/** The field with a new type: a choice starts with one option, any other type has none. */
-function retyped(field: FormField, type: FormFieldType): FormField {
+/**
+ * The field with a new type: a choice starts with one option, any other type has none. A location or session date
+ * column is once per session: a session has one of each.
+ */
+function retyped(field: FormField, type: FormFieldType, column: boolean): FormField {
   const {options: _options, ...rest} = field
-  return type === "choice" ? {...rest, type, options: field.options?.length ? field.options : ["Option 1"]} : {...rest, type}
+  if (type === "choice") return {...rest, type, options: field.options?.length ? field.options : ["Option 1"]}
+  return isSessionField(type) && column ? {...rest, type, perSession: true} : {...rest, type}
 }
 
 /** The field with a flag on or off: a flag is `true` or absent. */
@@ -357,12 +363,17 @@ function FieldRow({field, column = false, editable, kit, onChange}: {field: Form
       />
     ) : null
   const once = column ? (
-    <ui.Checkbox label={copy.perSession} checked={field.perSession === true} onChange={(on) => onChange(flagged(field, "perSession", on))} />
+    <ui.Checkbox
+      label={copy.perSession}
+      checked={field.perSession === true}
+      disabled={isSessionField(field.type)}
+      onChange={(on) => onChange(flagged(field, "perSession", on))}
+    />
   ) : null
   return (
     <div className="mentra-form-field">
       <ui.Input label="Name" value={field.label} onChange={(label) => onChange({...field, label})} />
-      <ui.Select label={`${field.label} type`} value={field.type} options={TYPE_OPTIONS} onChange={(next) => onChange(retyped(field, next as FormFieldType))} />
+      <ui.Select label={`${field.label} type`} value={field.type} options={TYPE_OPTIONS} onChange={(next) => onChange(retyped(field, next as FormFieldType, column))} />
       {kit.table ? (
         options ? (
           <details className="mentra-form-options-box">

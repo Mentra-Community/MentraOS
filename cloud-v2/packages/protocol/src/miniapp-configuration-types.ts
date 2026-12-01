@@ -17,8 +17,18 @@ export interface ConfigurationFile {
  * options and flags (design: design_docs/platform/enterprise/miniapp-form-settings/spec.md). It never holds a
  * session's answers, which stay the miniapp's. Values are kept by `id`, which a rename never changes.
  */
-/** `photo`: the photos that show it, none or several, attached by the miniapp that fills it. */
-export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice" | "photo"
+/**
+ * `photo`: the photos that show it, none or several, attached by the miniapp that fills it. `location` and
+ * `sessionDate`: where and when the session took place, which the miniapp fills itself (`isSessionField`). A plain
+ * `date` is any other date, said like any value.
+ */
+export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice" | "photo" | "location" | "sessionDate"
+
+/**
+ * A place a session has one value of, its own place or date, which the miniapp fills rather than the worker: a table
+ * column of it is always `perSession`.
+ */
+export const isSessionField = (type: FormFieldType): boolean => type === "location" || type === "sessionDate"
 export interface FormField {
   /** Stable: given when processed or added, never changed by a rename. Unique among its table's columns. */
   id: string
@@ -29,7 +39,7 @@ export interface FormField {
   options?: string[]
   /** A report without it is incomplete. */
   required?: true
-  /** Table columns only: one value for the whole session, written on every row (the VIN on each damage row). */
+  /** Table columns only: one value for the whole session, written on every row (the VIN on each damage row). Always on a location or session date column. */
   perSession?: true
 }
 /** Rows of the same columns, one per item: one damage per row. */
@@ -77,7 +87,11 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
     properties: {
       id: {type: "string", pattern: "^[a-z0-9_]{1,40}$", description: "Stable: values are kept by it; a rename keeps it."},
       label: {type: "string", minLength: 1, maxLength: 200, description: "As printed"},
-      type: {enum: ["text", "number", "date", "checkbox", "choice", "photo"], description: "photo: the photos that show it"},
+      type: {
+        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate"],
+        description:
+          "photo: the photos that show it; location and sessionDate: where and when the session took place, filled by the miniapp (a column of either is perSession); date: any other date",
+      },
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},
       ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),
