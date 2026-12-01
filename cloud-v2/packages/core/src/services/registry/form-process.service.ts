@@ -120,7 +120,7 @@ export async function processMiniappForm(
     .lean<{packageNames?: string[]}>()
   if (!assigned?.packageNames?.includes(manifest.packageName)) fail("not_found", "This workspace doesn't assign that miniapp.")
 
-  const declaration = readConfigurationDeclaration(manifest) ?? []
+  const declaration = readConfigurationDeclaration(manifest)?.declaration ?? []
   const field = formSetting(declaration, input.key, input.field)
   if (!field?.process) fail("invalid_request", "That isn't a form setting with a process route.")
   if (!fits(field, input.document)) fail("invalid_request", "The setting doesn't take this document: its kind, or its size.")

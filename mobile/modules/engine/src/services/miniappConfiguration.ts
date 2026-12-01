@@ -143,25 +143,16 @@ export function createMiniappConfiguration(deps: MiniappConfigurationDeps) {
     },
 
     /**
-     * What the miniapp reads, from its installed `miniapp.json` and the layers held now. A declaration these rules
-     * can't read was written for a newer Mentra App: every key it names is unsupported, never read as no declaration.
+     * What the miniapp reads, from its installed `miniapp.json` and the layers held now. A declared entry these rules
+     * can't read was written for a newer Mentra App: its key is unsupported, and every other key reads as usual.
      */
     merged(packageName: string, manifest: unknown, deployment: Record<string, unknown>): MergedConfiguration {
-      const declaration = readConfigurationDeclaration(manifest)
-      const raw = (manifest as {configuration?: unknown} | null)?.configuration
-      if (raw !== undefined && !declaration) {
-        const keys = Array.isArray(raw) ? raw.map((entry) => (entry as {key?: unknown} | null)?.key) : []
-        return {
-          values: {},
-          sources: {},
-          rejected: {},
-          unsupported: keys.filter((key): key is string => typeof key === "string"),
-        }
-      }
-      return mergeConfiguration(declaration, {
+      const read = readConfigurationDeclaration(manifest)
+      const merged = mergeConfiguration(read?.declaration ?? null, {
         deployment,
         workspace: workspaceLayer(packageName),
       })
+      return {...merged, unsupported: [...new Set([...merged.unsupported, ...(read?.unsupported ?? [])])]}
     },
 
     /** Fetch again the workspace's files the blob cache dropped, then push the values. */

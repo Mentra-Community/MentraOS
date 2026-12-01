@@ -100,8 +100,10 @@ describe("managed miniapp settings", () => {
     expect(["http://docs.example.com", "ftp://192.168.1.20", "https://user:pw@docs.example.com"].some(takes)).toBe(false)
   })
 
-  test("a declaration whose default doesn't match its type is invalid", () => {
-    expect(readConfigurationDeclaration({configuration: [{key: "n", type: "number", default: "1"}]})).toBeNull()
+  test("an entry whose default doesn't match its type is left out and named, alone", () => {
+    expect(
+      readConfigurationDeclaration({configuration: [{key: "n", type: "number", default: "1"}, {key: "s", type: "string"}]}),
+    ).toEqual({declaration: [{key: "s", type: "string"}], unsupported: ["n"]})
   })
 })
 

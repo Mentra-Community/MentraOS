@@ -230,12 +230,31 @@ export const ConfigurationDeclarationSchema: z.ZodType<ConfigurationEntry[]> = z
 
 export type ConfigurationDeclaration = ConfigurationEntry[]
 
-/** The declaration a `miniapp.json` holds, or null when it has none or it is invalid. */
-export function readConfigurationDeclaration(manifest: unknown): ConfigurationDeclaration | null {
+/**
+ * The declaration a `miniapp.json` holds, or null when it has none. An entry these rules can't read (a type or a
+ * default written for newer rules) is left out and its key listed in `unsupported`: it affects only itself.
+ */
+export function readConfigurationDeclaration(
+  manifest: unknown,
+): {declaration: ConfigurationDeclaration; unsupported: string[]} | null {
   const raw = (manifest as {configuration?: unknown} | null)?.configuration
   if (raw === undefined) return null
-  const parsed = ConfigurationDeclarationSchema.safeParse(raw)
-  return parsed.success ? parsed.data : null
+  const keyOf = (entry: unknown) => (entry as {key?: unknown} | null)?.key
+  let readable: unknown[] = Array.isArray(raw) ? raw : []
+  const unsupported: string[] = []
+  for (;;) {
+    const parsed = ConfigurationDeclarationSchema.safeParse(readable)
+    if (parsed.success) return {declaration: parsed.data, unsupported}
+    const failing = new Set(parsed.error.issues.map((issue) => issue.path[0]))
+    // An issue with the whole list, not one entry: none of it can be read.
+    const whole = [...failing].some((index) => typeof index !== "number")
+    readable = readable.filter((entry, index) => {
+      if (!whole && !failing.has(index)) return true
+      const key = keyOf(entry)
+      if (typeof key === "string") unsupported.push(key)
+      return false
+    })
+  }
 }
 
 /** The layers a key may come from above `shipped`. `backendUrl` comes from a deployment only, whatever it says. */
