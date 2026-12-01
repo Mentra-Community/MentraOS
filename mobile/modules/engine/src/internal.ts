@@ -161,7 +161,6 @@ export {
   fetchVersionInfo,
   checkVersionUpdateAvailable,
   getLatestVersionInfo,
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkForOtaUpdate,
   checkCurrentGlassesForUpdate,

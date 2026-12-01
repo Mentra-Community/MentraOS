@@ -1,5 +1,4 @@
 import {
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkVersionUpdateAvailable,
   getPendingUpdatePromptAction,
@@ -27,41 +26,6 @@ describe("getPendingUpdatePromptAction", () => {
   it("prompts for install when WiFi or hotspot OTA is available", () => {
     expect(getPendingUpdatePromptAction(true, true, true, false)).toBe("install")
     expect(getPendingUpdatePromptAction(true, true, false, true)).toBe("install")
-  })
-})
-
-describe("findMatchingMtkPatch", () => {
-  const patches = [
-    {start_firmware: "MentraLive_20260101", end_firmware: "MentraLive_20260201", url: "https://cdn/patch1.zip"},
-    {start_firmware: "MentraLive_20260201", end_firmware: "MentraLive_20260301", url: "https://cdn/patch2.zip"},
-  ]
-
-  it("returns null for undefined patches", () => {
-    expect(findMatchingMtkPatch(undefined, "20260101")).toBeNull()
-  })
-
-  it("returns null for undefined current version", () => {
-    expect(findMatchingMtkPatch(patches, undefined)).toBeNull()
-  })
-
-  it("returns null when no patch matches", () => {
-    expect(findMatchingMtkPatch(patches, "20250101")).toBeNull()
-  })
-
-  it("matches exact server format", () => {
-    expect(findMatchingMtkPatch(patches, "MentraLive_20260101")).toBe(patches[0])
-  })
-
-  it("matches date-only glasses format against server prefixed format", () => {
-    expect(findMatchingMtkPatch(patches, "20260101")).toBe(patches[0])
-  })
-
-  it("matches second patch for sequential update", () => {
-    expect(findMatchingMtkPatch(patches, "20260201")).toBe(patches[1])
-  })
-
-  it("returns null for empty patches array", () => {
-    expect(findMatchingMtkPatch([], "20260101")).toBeNull()
   })
 })
 

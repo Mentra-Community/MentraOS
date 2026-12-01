@@ -14,7 +14,6 @@ export {
   fetchVersionInfo,
   checkVersionUpdateAvailable,
   getLatestVersionInfo,
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkForOtaUpdate,
 } from "@mentra/engine-host-internal"

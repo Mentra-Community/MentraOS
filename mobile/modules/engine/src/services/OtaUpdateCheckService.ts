@@ -6,7 +6,7 @@ import {getGlassesSystemTimeMs, isGlassesConnected, useGlassesStore, waitForGlas
 import {maybeFixGlassesClockFromVersionInfo} from "./glassesClockSync"
 import {hasConfiguredModernOtaManifestPin, isHeldByOtaOverride, isLegacyOtaManifestSelected, resolveOtaManifestUrl} from "./otaManifestUrl"
 import {resolveOtaReleaseVersion} from "./otaReleaseVersion"
-import {isNewerMtk, normalizeMtkVersion, resolveMtkDowngrade, type MtkDowngrade} from "./mtkDowngrade"
+import {selectMtkUpdate} from "./mtkUpdate"
 import {observeManifestNativeErrors} from "./otaNativeNetworkDiagnostics"
 
 export interface VersionInfo {
@@ -34,8 +34,7 @@ export interface MtkFullOta {
   size: number
 }
 
-export type {MtkDowngrade}
-export type MtkUpdate = MtkPatch | MtkFullOta | MtkDowngrade
+export type MtkUpdate = MtkPatch | MtkFullOta
 
 
 export interface BesFirmware {
@@ -52,7 +51,7 @@ export interface VersionJson {
   mtk_patches?: MtkPatch[]
   mtk_full_ota?: MtkFullOta
   /** Added by this app on a downgrade: the older release's manifest predates the newer MTK. */
-  mtk_downgrade_patches?: MtkDowngrade[]
+  mtk_downgrade_patches?: MtkPatch[]
   bes_firmware?: BesFirmware
   versionCode?: number
   versionName?: string
@@ -291,50 +290,6 @@ export function getLatestVersionInfo(versionJson: VersionJson | null): VersionIn
   return null
 }
 
-export function findMatchingMtkPatch(
-  patches: MtkPatch[] | undefined,
-  currentVersion: string | undefined,
-): MtkPatch | null {
-  if (!patches || !currentVersion) {
-    return null
-  }
-
-  // An upgrade only: a reverse patch listed here could be a userdata-wiping one.
-  return (
-    patches.find((patch) => {
-      return (
-        normalizeMtkVersion(patch.start_firmware) === normalizeMtkVersion(currentVersion) &&
-        isNewerMtk(patch.end_firmware, currentVersion)
-      )
-    }) || null
-  )
-}
-
-
-/** Full OTAs are not rollback packages. Unknown versions must not grant eligibility. */
-export function selectMtkUpdate(
-  manifest: VersionJson | undefined,
-  currentVersion: string | undefined,
-): MtkUpdate | null {
-  const patch = findMatchingMtkPatch(manifest?.mtk_patches, currentVersion)
-  if (patch) return patch
-  const full = manifest?.mtk_full_ota
-  if (!full || !currentVersion || typeof full.end_firmware !== "string") return null
-  if (!isNewerMtk(full.end_firmware, currentVersion)) return null
-  if (
-    full.start_firmware !== undefined ||
-    typeof full.url !== "string" ||
-    !/^https?:\/\/[^/\s]+\//.test(full.url) ||
-    typeof full.sha256 !== "string" ||
-    !/^[a-fA-F0-9]{64}$/.test(full.sha256) ||
-    !Number.isSafeInteger(full.size) ||
-    full.size <= 0 ||
-    full.size > 1024 * 1024 * 1024
-  )
-    return null
-  return full
-}
-
 /**
  * Whether the manifest's BES firmware applies: its version differs from the installed one, in
  * either direction, or the installed one is unknown, mirroring the glasses-side `BesUpdateGate`.
@@ -418,8 +373,7 @@ export async function checkForOtaUpdate(
       })`,
     )
 
-    const mtkPatch =
-      selectMtkUpdate(versionJson, currentMtkVersion) ?? (await resolveMtkDowngrade(versionJson, currentMtkVersion))
+    const mtkPatch = await selectMtkUpdate(versionJson, currentMtkVersion)
     const mtkUpdateAvailable = mtkPatch !== null
     if (!currentMtkVersion && versionJson?.mtk_patches?.length) {
       console.log(`OTA: MTK current version unknown - skipping MTK patch check`)
