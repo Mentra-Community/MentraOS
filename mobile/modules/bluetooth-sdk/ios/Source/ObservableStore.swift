@@ -19,8 +19,8 @@ class ObservableStore {
     // resulting data race corrupts the backing dictionary and crashes with
     // "-[__NSTaggedDate countByEnumeratingWithState:objects:count:]: unrecognized
     // selector" inside getCategory's enumeration. A recursive lock makes the
-    // dictionary access safe regardless of the calling thread (recursive so a
-    // listener firing on the same thread can safely re-enter).
+    // dictionary access safe regardless of the calling thread. Recursion is
+    // needed because remove() calls getCategory() while holding the lock.
     private let lock = NSRecursiveLock()
 
     nonisolated static let bluetoothCategory = "bluetooth"
