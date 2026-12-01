@@ -305,6 +305,29 @@ a:hover,
   margin-top: 4px;
 }
 
+.miniapp-choices {
+  margin: 0 0 16px;
+  padding: 6px 18px;
+  border-radius: 12px;
+  background: var(--surface);
+  list-style: none;
+}
+
+.miniapp-choices label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.miniapp-choices input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+}
+
 .connections {
   margin: 0 0 16px;
   padding: 0;

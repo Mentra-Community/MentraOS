@@ -7,7 +7,11 @@
 export interface Connection {
   clientId: string;
   name: string;
+  /** `mcp` for an AI client of the Mentra MCP, `website` for a miniapp website. */
+  kind: "website" | "mcp";
   scopes: string[];
+  /** For an AI client: the names of the miniapps it may read. */
+  miniapps: string[];
   /** When the person allowed the website (ISO 8601); null when Core does not know. */
   grantedAt: string | null;
 }
@@ -28,16 +32,18 @@ const CONNECTIONS_PATH = "/oidc/connections";
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-function isConnection(value: unknown): value is Connection {
-  if (!value || typeof value !== "object") return false;
+function connectionOf(value: unknown): Connection | null {
+  if (!value || typeof value !== "object") return null;
   const entry = value as Record<string, unknown>;
-  return (
+  const valid =
     typeof entry.clientId === "string" &&
     typeof entry.name === "string" &&
     Array.isArray(entry.scopes) &&
     entry.scopes.every((scope) => typeof scope === "string") &&
-    (entry.grantedAt === null || typeof entry.grantedAt === "string")
-  );
+    (entry.grantedAt === null || typeof entry.grantedAt === "string");
+  if (!valid) return null;
+  const miniapps = Array.isArray(entry.miniapps) ? entry.miniapps.filter((name): name is string => typeof name === "string") : [];
+  return { ...(entry as unknown as Connection), kind: entry.kind === "mcp" ? "mcp" : "website", miniapps };
 }
 
 export function createConnectionsApi(fetchImpl: Fetch = (input, init) => fetch(input, init)): ConnectionsApi {
@@ -53,7 +59,7 @@ export function createConnectionsApi(fetchImpl: Fetch = (input, init) => fetch(i
       if (!response.ok) return { kind: "error" };
       const body = (await response.json().catch(() => null)) as { connections?: unknown } | null;
       if (!body || !Array.isArray(body.connections)) return { kind: "error" };
-      return { kind: "ok", connections: body.connections.filter(isConnection) };
+      return { kind: "ok", connections: body.connections.map(connectionOf).filter((entry): entry is Connection => entry !== null) };
     },
     async revoke(clientId) {
       let response: Response;

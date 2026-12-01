@@ -75,14 +75,17 @@ export interface InstalledMiniapp {
   manifest: Record<string, unknown>
 }
 
-/** The tools of these miniapps for this caller (pure: every lookup is done by {@link catalogFor}). */
-export function catalogFrom(caller: McpCaller, miniapps: InstalledMiniapp[], assigned: ReadonlySet<string>): CatalogTool[] {
+/**
+ * The tools of these miniapps (pure: every lookup is done by {@link installedTools}), among `onlyPackages` when it is
+ * given: a caller's grant.
+ */
+export function catalogFrom(miniapps: InstalledMiniapp[], assigned: ReadonlySet<string>, onlyPackages?: ReadonlySet<string>): CatalogTool[] {
   const tools: CatalogTool[] = []
   const seenPackages = new Set<string>()
   for (const {packageName, manifest} of miniapps) {
     if (seenPackages.has(packageName)) continue
     seenPackages.add(packageName)
-    if (!isMentraPackage(packageName) || assigned.has(packageName) || !caller.grantedPackages.has(packageName)) continue
+    if (!isMentraPackage(packageName) || assigned.has(packageName) || (onlyPackages && !onlyPackages.has(packageName))) continue
     const backendUrl = backendUrlOf(manifest, readConfigurationDeclaration(manifest)?.declaration ?? [])
     const actions = routedActionsOf(manifest).filter((action) => action.access === "read" && action.role === null)
     if (actions.length === 0) continue
@@ -103,7 +106,19 @@ export function catalogFrom(caller: McpCaller, miniapps: InstalledMiniapp[], ass
 /** The tools this caller is listed now. */
 export async function catalogFor(caller: McpCaller): Promise<CatalogTool[]> {
   if (caller.grantedPackages.size === 0) return []
-  const urls = await installedUrls(caller.mentraUserId)
+  return installedTools(caller.mentraUserId, caller.grantedPackages)
+}
+
+/** The miniapps a person may grant an AI client: those whose tools the Mentra MCP would list them, once each. */
+export async function grantableMiniapps(mentraUserId: string): Promise<Array<{packageName: string; name: string}>> {
+  const byPackage = new Map<string, string>()
+  for (const tool of await installedTools(mentraUserId)) if (!byPackage.has(tool.packageName)) byPackage.set(tool.packageName, tool.miniappName)
+  return [...byPackage].map(([packageName, name]) => ({packageName, name}))
+}
+
+/** The tools of the miniapps this person has installed, among `onlyPackages` when it is given. */
+async function installedTools(mentraUserId: string, onlyPackages?: ReadonlySet<string>): Promise<CatalogTool[]> {
+  const urls = await installedUrls(mentraUserId)
   if (urls.length === 0) return []
   const rows = await MiniappRegistryEntryModel.find({url: {$in: urls}, verification: "verified"}).lean<RegistryEntryRow[]>()
   const archived = await archivedUrls(rows)
@@ -111,7 +126,7 @@ export async function catalogFor(caller: McpCaller): Promise<CatalogTool[]> {
   const miniapps: InstalledMiniapp[] = []
   for (const url of urls) {
     const row = byUrl.get(url)
-    if (!row?.manifest || !caller.grantedPackages.has(row.packageName) || !isMentraPackage(row.packageName)) continue
+    if (!row?.manifest || (onlyPackages && !onlyPackages.has(row.packageName)) || !isMentraPackage(row.packageName)) continue
     try {
       const manifest = JSON.parse(row.manifest) as unknown
       if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
@@ -123,7 +138,7 @@ export async function catalogFor(caller: McpCaller): Promise<CatalogTool[]> {
   }
   const packages = [...new Set(miniapps.map((miniapp) => miniapp.packageName))]
   const assignedList = await Promise.all(
-    packages.map(async (packageName) => ((await assigningWorkspace(caller.mentraUserId, packageName)) ? packageName : null)),
+    packages.map(async (packageName) => ((await assigningWorkspace(mentraUserId, packageName)) ? packageName : null)),
   )
-  return catalogFrom(caller, miniapps, new Set(assignedList.filter((name): name is string => name !== null)))
+  return catalogFrom(miniapps, new Set(assignedList.filter((name): name is string => name !== null)), onlyPackages)
 }

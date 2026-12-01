@@ -43,7 +43,11 @@ export interface CallDependencies {
   now: () => number
 }
 
-const defaults: CallDependencies = {mint: mintMiniappTokenFor, post: postToMiniappBackend, now: () => Date.now()}
+const defaults: CallDependencies = {
+  mint: (args) => mintMiniappTokenFor(args),
+  post: (url, options, config) => postToMiniappBackend(url, options, config),
+  now: () => Date.now(),
+}
 
 const TOO_LARGE = (tool: CatalogTool) => `${tool.miniappName}'s answer is larger than 1 MB. Ask for less, for example a smaller limit.`
 

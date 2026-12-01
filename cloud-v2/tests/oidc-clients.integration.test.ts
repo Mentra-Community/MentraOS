@@ -1,7 +1,7 @@
 /**
  * @fileoverview The clients of Core's sign-in server (L02, L14): the
  * configured first-party clients (`CLOUD_CORE_OIDC_CLIENTS`), exact redirect
- * URIs, client authentication, and no dynamic registration.
+ * URIs, client authentication, and dynamic registration for AI clients only.
  *
  * Runs Core's real app in-process; the issuer's origin is routed to it, as the
  * sign-in site's relay does. openid-client 6.8.8 is the relying party.
@@ -20,6 +20,7 @@ import {connectMongo, disconnectMongo, mongoReadinessCheck} from "../packages/co
 import {SigninIdentityModel} from "../packages/core/src/models/signin-identity.model"
 import {UserModel} from "../packages/core/src/models/user.model"
 import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
+import {findClient} from "../packages/core/src/services/oidc/clients"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
 import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
@@ -258,10 +259,20 @@ describe("client authentication at the token endpoint", () => {
 })
 
 describe("dynamic client registration (L14)", () => {
-  test("is not offered and is refused", async () => {
+  test("the provider's own is refused; Core's registers AI clients of the Mentra MCP, which are never first-party", async () => {
     const metadata = (await (await fetch(`${OIDC_ISSUER}/.well-known/openid-configuration`)).json()) as Record<string, unknown>
-    expect(metadata.registration_endpoint).toBeUndefined()
-    for (const path of ["/oidc/reg", "/reg", "/oidc/register"]) {
+    expect(metadata.registration_endpoint).toBe(`${OIDC_ISSUER}/oidc/register`)
+    const registered = await fetch(`${OIDC_ISSUER}/oidc/register`, {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({redirect_uris: ["https://evil.test/cb"], token_endpoint_auth_method: "client_secret_post"}),
+    })
+    expect(registered.status).toBe(201)
+    const answer = (await registered.json()) as {client_id: string; token_endpoint_auth_method: string}
+    expect(answer.client_id).toMatch(/^mcp_/)
+    expect(answer.token_endpoint_auth_method).toBe("none")
+    expect(await findClient(answer.client_id)).toMatchObject({kind: "mcp", firstParty: false, confidential: false})
+    for (const path of ["/oidc/reg", "/reg"]) {
       const response = await fetch(`${OIDC_ISSUER}${path}`, {
         method: "POST",
         headers: {"content-type": "application/json"},

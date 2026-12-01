@@ -90,6 +90,7 @@ import { WorkspaceError } from "../services/workspaces/workspace-error";
 import wellKnown from "./well-known.api";
 import { createAdminStaticApp } from "./admin-static";
 import { createOidcApi } from "./oidc/oidc.api";
+import { createMcpApi } from "./mcp/mcp.api";
 
 const logger = createLogger("core").child({ service: "app" });
 
@@ -121,6 +122,9 @@ export function createApp(opts: CreateAppOptions): Hono<AppEnv> {
   // Core's sign-in server (OpenID Connect provider): discovery, /oidc/* and
   // /interaction/*. Answers 404 unless CLOUD_CORE_OIDC_ISSUER is set.
   app.route("/", createOidcApi());
+
+  // The Mentra MCP: /mcp and its protected resource metadata, on the issuer's origin. 404 unless the sign-in server is on.
+  app.route("/", createMcpApi());
 
   // Per-request context (reqId, logger) for everything under /api/*.
   app.use("/api/*", requestContext);

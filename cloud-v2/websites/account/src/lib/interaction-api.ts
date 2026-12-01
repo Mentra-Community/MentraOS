@@ -16,9 +16,18 @@ export type DetailsResult =
       redirectUri: string;
       /** The miniapp whose data a miniapp website reaches; null for any other client. */
       packageName: string | null;
+      /** `mcp` for an AI client of the Mentra MCP, which asks for miniapps to read. */
+      clientKind: "mcp" | "website" | "first_party";
+      /** For an AI client: the person's miniapps it may be allowed to read. */
+      miniapps: Miniapp[];
     }
   | { kind: "expired" }
   | { kind: "error" };
+
+export interface Miniapp {
+  packageName: string;
+  name: string;
+}
 
 export type ContinueResult =
   | { kind: "continue"; url: string }
@@ -31,10 +40,16 @@ export interface InteractionApi {
   details(interactionId: string): Promise<DetailsResult>;
   /** Hand the person's Supabase access token to the provider's sign-in step. */
   handOff(interactionId: string, accessToken: string): Promise<ContinueResult>;
-  decide(interactionId: string, decision: "allow" | "deny"): Promise<ContinueResult>;
+  /** The person's decision; for an AI client, `packages` are the miniapps they ticked. */
+  decide(interactionId: string, decision: "allow" | "deny", packages?: string[]): Promise<ContinueResult>;
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+function isMiniapp(value: unknown): value is Miniapp {
+  const entry = value as { packageName?: unknown; name?: unknown } | null;
+  return typeof entry?.packageName === "string" && typeof entry.name === "string";
+}
 
 export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, init) => fetch(input, init)): InteractionApi {
   const path = (interactionId: string, suffix: string) => `/interaction/${encodeURIComponent(interactionId)}/${suffix}`;
@@ -75,9 +90,10 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
       if (!response.ok) return { kind: "error" };
       const body = (await response.json().catch(() => null)) as {
         prompt?: unknown;
-        client?: { name?: unknown; packageName?: unknown };
+        client?: { name?: unknown; packageName?: unknown; kind?: unknown };
         redirectUri?: unknown;
         scopes?: unknown;
+        miniapps?: unknown;
       } | null;
       if (!body || typeof body.prompt !== "string") return { kind: "error" };
       return {
@@ -87,13 +103,15 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         scopes: Array.isArray(body.scopes) ? body.scopes.filter((scope): scope is string => typeof scope === "string") : [],
         redirectUri: typeof body.redirectUri === "string" ? body.redirectUri : "",
         packageName: typeof body.client?.packageName === "string" && body.client.packageName ? body.client.packageName : null,
+        clientKind: body.client?.kind === "mcp" || body.client?.kind === "website" ? body.client.kind : "first_party",
+        miniapps: Array.isArray(body.miniapps) ? body.miniapps.filter(isMiniapp) : [],
       };
     },
     handOff(interactionId, accessToken) {
       return post(path(interactionId, "supabase"), { access_token: accessToken });
     },
-    decide(interactionId, decision) {
-      return post(path(interactionId, "consent"), { decision });
+    decide(interactionId, decision, packages) {
+      return post(path(interactionId, "consent"), packages ? { decision, packages } : { decision });
     },
   };
 }

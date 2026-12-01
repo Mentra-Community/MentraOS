@@ -118,25 +118,22 @@ describe("arguments", () => {
 
 describe("catalog", () => {
   test("lists a granted Mentra miniapp's read tools without a role, named after the miniapp", () => {
-    const tools = catalogFrom(caller, [{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())
+    const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())
     expect(tools.map((tool) => [tool.name, tool.backendUrl])).toEqual([["notes__get_notes", "https://notes.mentra.example"]])
   })
 
   test("leaves out ungranted, third-party, workspace-assigned and backendless miniapps", () => {
     const thirdParty = {...notesManifest, packageName: "com.example.notes"}
     const noBackend = {...notesManifest, configuration: []}
-    const everyone = {...caller, grantedPackages: new Set(["com.mentra.notes", "com.example.notes", "com.mentra.docs"])}
-    expect(catalogFrom({...caller, grantedPackages: new Set()}, [{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())).toEqual([])
-    expect(catalogFrom(everyone, [{packageName: "com.example.notes", manifest: thirdParty}], new Set())).toEqual([])
-    expect(catalogFrom(everyone, [{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(["com.mentra.notes"]))).toEqual([])
-    expect(catalogFrom(everyone, [{packageName: "com.mentra.docs", manifest: noBackend}], new Set())).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(), new Set())).toEqual([])
+    expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}], new Set())).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(["com.mentra.notes"]))).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}], new Set())).toEqual([])
   })
 
   test("one package is read once, from its most recently reported URL", () => {
     const older = {...notesManifest, configuration: [{key: "backendUrl", type: "url", default: "https://old.mentra.example"}]}
-    const tools = catalogFrom(
-      caller,
-      [
+    const tools = catalogFrom([
         {packageName: "com.mentra.notes", manifest: notesManifest},
         {packageName: "com.mentra.notes", manifest: older},
       ],
@@ -151,7 +148,7 @@ describe("catalog", () => {
   })
 })
 
-const tool: CatalogTool = catalogFrom(caller, [{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())[0]!
+const tool: CatalogTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())[0]!
 const answered = (status: number, body: unknown, retryAfter: number | null = null): MiniappPostResult => ({
   kind: "answered",
   status,

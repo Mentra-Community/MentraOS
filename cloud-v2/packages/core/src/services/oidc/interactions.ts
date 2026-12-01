@@ -22,7 +22,9 @@ import type Provider from "oidc-provider"
 
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import type {SessionIdentity} from "../signin/browser-session.service"
-import {CORE_API_RESOURCE} from "./config"
+import {mcpGrantScopes} from "../mcp/grants"
+import {CORE_API_RESOURCE, mcpResource} from "./config"
+import {keepMcpClient} from "./mcp-clients.service"
 
 const logger = createLogger("core").child({service: "oidc-interactions"})
 
@@ -85,6 +87,21 @@ export function grantableScopes(requested: unknown): string {
     .split(" ")
     .filter(scope => GRANTABLE_SCOPES.has(scope))
     .join(" ")
+}
+
+/**
+ * Create an AI client's grant for the Mentra MCP: the miniapps the person ticked, read only, plus the sign-in scopes it
+ * asked for. Keeps the client registered while the grant can live. Returns the grant's ID.
+ */
+export async function saveMcpGrant(provider: Provider, accountId: string, clientId: string, scope: string, packageNames: string[]): Promise<string> {
+  const resource = mcpResource()
+  if (!resource) throw new Error("the sign-in server is off")
+  const grant = new provider.Grant({accountId, clientId})
+  if (scope) grant.addOIDCScope(scope)
+  grant.addResourceScope(resource, mcpGrantScopes(packageNames))
+  const grantId = await grant.save()
+  await keepMcpClient(clientId)
+  return grantId
 }
 
 /** Create a grant for `scope` and return its ID. */
