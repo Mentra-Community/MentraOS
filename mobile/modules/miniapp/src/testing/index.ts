@@ -37,6 +37,7 @@ import type {CameraSession, PhotoCapture, PhotoTaken, TakePhotoOptions} from "..
 import type {ButtonPressData, LocationData, TranscriptionData} from "../modules/events"
 import type {BlobMeta, BlobReader, BlobWriter} from "../modules/blob"
 import {base64ToBytes} from "../modules/base64"
+import {needsNewerMentraApp} from "../needsNewerApp"
 import type {ActionHandler} from "../modules/actions"
 import type {SpeakerStreamWriter} from "../modules/speaker"
 import {rpcErrorFromUnknown, type IsRpc, type RpcReq, type UIInboundEnvelope, type UISendEnvelope} from "../modules/ui"
@@ -59,6 +60,11 @@ export interface FakeSessionOptions {
   storage?: Record<string, string>
   /** `session.configuration`: the values a workspace or a deployment sets. */
   configuration?: Record<string, unknown>
+  /**
+   * Configuration keys a workspace sets with a value this Mentra App can't read: `configuration.get` throws
+   * `NeedsNewerMentraAppError` for them, as an older Mentra App does.
+   */
+  unsupported?: string[]
   /** Permissions denied from the start (every other one is granted). */
   denied?: PermissionType[]
   packageName?: string
@@ -311,7 +317,10 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       onUpdate: listener,
     },
     configuration: {
-      get: (async (key: string) => configuration[key]) as Surface<MiniappSession>["configuration"]["get"],
+      get: (async (key: string) => {
+        if (options.unsupported?.includes(key)) throw needsNewerMentraApp(`setting "${key}"`)
+        return configuration[key]
+      }) as Surface<MiniappSession>["configuration"]["get"],
       require: (async (key: string) => {
         if (configuration[key] === undefined) throw new Error(`Configuration ${key} isn't set.`)
         return configuration[key]

@@ -64,6 +64,8 @@ export interface Scenario {
   storage?: Record<string, string>
   /** `session.configuration`: what a workspace or the deployment sets. */
   configuration?: Record<string, unknown>
+  /** Configuration keys set with a value this Mentra App is too old to read (`configuration.get` throws). */
+  unsupported?: string[]
   /** Glasses connected from the start (default true). */
   connected?: boolean
   /** Permissions denied from the start. */
@@ -234,6 +236,7 @@ async function play<S extends Scenario>(
     photos: miniapp.photos,
     storage: scenario.storage,
     configuration: scenario.configuration,
+    unsupported: scenario.unsupported,
     connected: false,
     denied: scenario.denied,
     ...miniapp.session?.(scenario),
