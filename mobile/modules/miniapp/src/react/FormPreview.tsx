@@ -239,7 +239,7 @@ function TableSection({
           <span className="mentra-form-table-label">{table.label}</span>
         )}
         {editable ? (
-          <button type="button" className="mentra-form-button" onClick={() => onChange(null)}>
+          <button type="button" className="mentra-form-button" aria-label={`${copy.remove} ${table.label}`} onClick={() => onChange(null)}>
             {copy.remove}
           </button>
         ) : null}
@@ -307,7 +307,7 @@ function FieldRow({
           {copy.perSession}
         </label>
       ) : null}
-      <button type="button" className="mentra-form-button" onClick={() => onChange(null)}>
+      <button type="button" className="mentra-form-button" aria-label={`${copy.remove} ${field.label}`} onClick={() => onChange(null)}>
         {copy.remove}
       </button>
       {field.type === "choice" ? (

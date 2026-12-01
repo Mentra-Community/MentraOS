@@ -86,6 +86,12 @@ test("a rename keeps the id; an added field gets a fresh one", async () => {
   expect(template.fields[1]).toEqual({id: "new_field", label: "New field", type: "text"})
 })
 
+test("each Remove is named after what it removes", async () => {
+  await render(<FormPreview template={DVI} onChange={() => {}} />)
+  const names = Array.from(body().querySelectorAll("button"), (node) => node.getAttribute("aria-label")).filter((name) => name?.startsWith("Remove"))
+  expect(names).toEqual(["Remove VIN", "Remove Damages", "Remove VIN", "Remove Damage Area"])
+})
+
 test("the flags toggle on and off, and a choice keeps its options one per line", async () => {
   let template = DVI
   const onChange = (next: FormTemplate) => (template = next)
