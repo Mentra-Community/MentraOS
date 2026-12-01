@@ -1972,11 +1972,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         sgc?.stopStream()
     }
 
-    fun keepStreamAlive(message: MutableMap<String, Any>) {
-        Bridge.log("MAN: keepStreamAlive: (message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     fun requestWifiScan(scanId: String? = null) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.apply("bluetooth", "wifiScanResults", emptyList<Any>())

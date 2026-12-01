@@ -1094,8 +1094,6 @@ class Nimo: NSObject, SGCManager {
         Bridge.log("NIMO: stopStream - not supported")
     }
 
-    func sendStreamKeepAlive(_: [String: Any]) {}
-
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {
         Bridge.log("NIMO: startVideoRecording - not supported")
     }

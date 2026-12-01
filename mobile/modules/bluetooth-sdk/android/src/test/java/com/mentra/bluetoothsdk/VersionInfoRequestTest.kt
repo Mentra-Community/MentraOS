@@ -111,7 +111,6 @@ class VersionInfoRequestTest {
         override fun uploadPhoto(request: PhotoRequest) {}
         override fun startStream(message: MutableMap<String, Any>) {}
         override fun stopStream() {}
-        override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {}
         override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {}
         override fun stopVideoRecording(requestId: String) {}
         override fun sendButtonPhotoSettings() {}

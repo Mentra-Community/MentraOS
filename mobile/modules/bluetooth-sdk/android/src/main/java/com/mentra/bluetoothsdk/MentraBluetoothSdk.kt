@@ -146,7 +146,6 @@ class MentraBluetoothSdk private constructor(
         private const val OTA_BES_VERSION_WAIT_MS = 5_000L
         private const val OTA_MTK_VERSION_WAIT_MS = 2_000L
         private const val OTA_VERSION_POLL_MS = 100L
-        private const val MAX_MISSED_STREAM_KEEP_ALIVE_ACKS = 3
 
         // Stream states the glasses only reach after start_stream has run past
         // stopAllServices() — the point where every older start is actually
@@ -2148,10 +2147,6 @@ class MentraBluetoothSdk private constructor(
                 handleStreamStatusForRequests(event)
                 recordStreamStatus(event)
                 dispatchToListeners { it.onStreamStatus(event) }
-            }
-            "keep_alive_ack" -> {
-                val event = KeepAliveAckEvent(data)
-                dispatchToListeners { it.onKeepAliveAck(event) }
             }
             "ota_start_ack" -> {
                 val event = OtaStartAckEvent.fromMap(data + mapOf("type" to "ota_start_ack"))

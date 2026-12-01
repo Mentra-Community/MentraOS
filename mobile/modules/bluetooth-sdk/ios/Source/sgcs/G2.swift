@@ -4218,7 +4218,6 @@ class G2: NSObject, SGCManager {
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
     func startStream(_: [String: Any]) {}
     func stopStream() {}
-    func sendStreamKeepAlive(_: [String: Any]) {}
     func stopVideoRecording(requestId _: String) {}
     func sendButtonPhotoSettings() {}
     func sendButtonVideoRecordingSettings() {}

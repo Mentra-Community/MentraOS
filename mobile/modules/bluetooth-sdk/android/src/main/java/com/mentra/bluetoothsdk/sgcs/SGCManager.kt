@@ -60,7 +60,6 @@ abstract class SGCManager {
      * Mentra Live overrides this; other devices stay on the no-op.
      */
     open fun replayStreamControlReady() {}
-    abstract fun sendStreamKeepAlive(message: MutableMap<String, Any>)
     abstract fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean)
     open fun queryVideoRecordingStatus(requestId: String) {
         Bridge.log("SGC: queryVideoRecordingStatus operation not supported")

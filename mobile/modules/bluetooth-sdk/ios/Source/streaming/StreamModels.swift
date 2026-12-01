@@ -426,31 +426,6 @@ public struct StreamRequest {
     }
 }
 
-struct StreamKeepAliveRequest {
-    let streamId: String
-    let ackId: String
-
-    init(streamId: String, ackId: String) {
-        self.streamId = streamId
-        self.ackId = ackId
-    }
-
-    init(values: [String: Any]) {
-        self.init(
-            streamId: values["streamId"] as? String ?? "",
-            ackId: values["ackId"] as? String ?? ""
-        )
-    }
-
-    var values: [String: Any] {
-        var values: [String: Any] = [:]
-        values["type"] = "keep_stream_alive"
-        values["streamId"] = streamId
-        values["ackId"] = ackId
-        return values
-    }
-}
-
 public enum StreamState: String, Equatable {
     case initializing
     case streaming
@@ -767,39 +742,5 @@ public struct StreamStatusEvent: CustomStringConvertible {
 
     public var description: String {
         "StreamStatusEvent(kind: \(status.kind.rawValue), status: \(state.rawValue), streamId: \(streamId ?? "none"))"
-    }
-}
-
-public struct KeepAliveAckEvent: CustomStringConvertible, Equatable {
-    public let streamId: String
-    public let ackId: String
-    public let timestamp: Int?
-
-    public init(streamId: String, ackId: String, timestamp: Int? = nil) {
-        self.streamId = streamId
-        self.ackId = ackId
-        self.timestamp = timestamp
-    }
-
-    public init(values: [String: Any]) {
-        streamId = stringValue(values, "streamId") ?? ""
-        ackId = stringValue(values, "ackId") ?? ""
-        timestamp = intValue(values["timestamp"])
-    }
-
-    public var values: [String: Any] {
-        var values: [String: Any] = [
-            "type": "keep_alive_ack",
-            "streamId": streamId,
-            "ackId": ackId,
-        ]
-        if let timestamp {
-            values["timestamp"] = timestamp
-        }
-        return values
-    }
-
-    public var description: String {
-        "KeepAliveAckEvent(streamId: \(streamId), ackId: \(ackId))"
     }
 }

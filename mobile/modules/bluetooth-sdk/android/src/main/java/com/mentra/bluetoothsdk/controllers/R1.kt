@@ -867,7 +867,6 @@ class R1 : ControllerManager() {
     override fun stopVideoRecording(requestId: String) {}
     override fun startStream(message: Map<String, Any>) {}
     override fun stopStream() {}
-    override fun sendStreamKeepAlive(message: Map<String, Any>) {}
     override fun sendButtonPhotoSettings() {}
     override fun sendButtonVideoRecordingSettings() {}
     override fun sendButtonMaxRecordingTime() {}

@@ -2890,9 +2890,6 @@ public final class MentraBluetoothSDK {
             handleStreamStatusForRequests(event)
             recordStreamStatus(event)
             delegate?.mentraBluetoothSDK(self, didReceive: .streamStatus(event))
-        case "keep_alive_ack":
-            let event = KeepAliveAckEvent(values: data)
-            delegate?.mentraBluetoothSDK(self, didReceive: .keepAliveAck(event))
         case "ota_start_ack":
             var values = data
             values["type"] = "ota_start_ack"

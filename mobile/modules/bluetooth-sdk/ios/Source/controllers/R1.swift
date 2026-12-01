@@ -509,7 +509,6 @@ class R1: NSObject, ControllerManager {
     func stopVideoRecording(requestId _: String) {}
     func startStream(_: [String: Any]) {}
     func stopStream() {}
-    func sendStreamKeepAlive(_: [String: Any]) {}
     func sendButtonPhotoSettings() {}
     func sendButtonVideoRecordingSettings() {}
     func sendButtonMaxRecordingTime() {}

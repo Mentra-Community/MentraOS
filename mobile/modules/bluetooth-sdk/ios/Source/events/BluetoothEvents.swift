@@ -308,7 +308,6 @@ public enum BluetoothEvent: CustomStringConvertible {
     case mediaUpload(MediaUploadEvent)
     case rgbLedControlResponse(RgbLedControlResponseEvent)
     case streamStatus(StreamStatusEvent)
-    case keepAliveAck(KeepAliveAckEvent)
     case otaStartAck(OtaStartAckEvent)
     case otaStatus(OtaStatusEvent)
     case besCrashDetected(BesCrashDetectedEvent)
@@ -348,8 +347,6 @@ public enum BluetoothEvent: CustomStringConvertible {
         case let .rgbLedControlResponse(event):
             event.description
         case let .streamStatus(event):
-            event.description
-        case let .keepAliveAck(event):
             event.description
         case let .otaStartAck(event):
             event.description

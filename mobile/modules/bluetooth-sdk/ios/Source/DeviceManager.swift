@@ -1574,11 +1574,6 @@ struct ViewState {
         sgc?.stopStream()
     }
 
-    func keepStreamAlive(_ message: [String: Any]) {
-        Bridge.log("MAN: sendStreamKeepAlive: \(message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     func requestWifiScan(scanId: String? = nil) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.shared.apply("bluetooth", "wifiScanResults", [])

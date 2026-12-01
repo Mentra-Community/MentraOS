@@ -445,9 +445,6 @@ public class Ar99 extends SGCManager {
   public void stopStream() {}
 
   @Override
-  public void sendStreamKeepAlive(java.util.Map<String, Object> message) {}
-
-  @Override
   public void startVideoRecording(String requestId, boolean save, boolean sound) {}
 
   @Override

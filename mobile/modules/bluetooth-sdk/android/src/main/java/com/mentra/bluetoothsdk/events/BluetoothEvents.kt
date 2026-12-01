@@ -182,7 +182,6 @@ interface MentraBluetoothSdkListener {
     fun onMediaUpload(event: MediaUploadEvent) {}
     fun onRgbLedControlResponse(event: RgbLedControlResponseEvent) {}
     fun onStreamStatus(event: StreamStatusEvent) {}
-    fun onKeepAliveAck(event: KeepAliveAckEvent) {}
     fun onOtaStartAck(event: OtaStartAckEvent) {}
     fun onOtaStatus(event: OtaStatusEvent) {}
     fun onBesCrashDetected(event: BesCrashDetectedEvent) {}

@@ -999,7 +999,6 @@ const mockIslandEntries = () => {
     phoneStreamCoordinator: {
       owns: jest.fn(() => false),
       handleGlassesStatus: jest.fn(),
-      handleKeepAliveAck: jest.fn(),
       startUnmanaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       startManaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       stop: jest.fn(() => Promise.resolve()),

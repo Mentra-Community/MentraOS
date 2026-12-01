@@ -983,12 +983,6 @@ export type StreamStartRequest = {
   telemetry?: boolean
 }
 
-export type StreamKeepAliveRequest = {
-  type?: "keep_stream_alive"
-  streamId: string
-  ackId: string
-}
-
 /**
  * Stable machine-readable `pair_failure` causes. Unknown native codes still typecheck.
  * `ios_forget_pairing`: iOS holds a stale Bluetooth pairing for these glasses during an
@@ -1249,13 +1243,6 @@ export type StreamStatusEvent =
       attempt?: number
     })
 
-export type KeepAliveAckEvent = {
-  type: "keep_alive_ack"
-  streamId: string
-  ackId: string
-  timestamp?: number
-}
-
 export type MtkUpdateCompleteEvent = {
   type: "mtk_update_complete"
   message: string
@@ -1434,7 +1421,6 @@ export type BluetoothSdkModuleEvents = {
   mic_lc3: (event: MicLc3Event) => void
   mic_health: (event: MicHealthEvent) => void
   stream_status: (event: StreamStatusEvent) => void
-  keep_alive_ack: (event: KeepAliveAckEvent) => void
   mtk_update_complete: (event: MtkUpdateCompleteEvent) => void
   glasses_session_changed: (event: GlassesSessionChangedEvent) => void
   ota_start_ack: (event: OtaStartAckEvent) => void

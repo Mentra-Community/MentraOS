@@ -3815,10 +3815,11 @@ class MentraLive : SGCManager() {
     }
 
     private fun sendJson(
-            json: JSONObject?, wakeup: Boolean, bridgeLogging: Boolean,
+            json: JSONObject?, wakeRequested: Boolean, bridgeLogging: Boolean,
             sessionGeneration: Long = bleSessionGeneration.get(),
     ): Boolean {
         if (json != null) {
+            val wakeup = wakeRequested && GlassesWakeRule.wakes(json)
             try {
                 if (buildNumberInt < 5) {
                     val jsonStr = json.toString()
@@ -3916,10 +3917,7 @@ class MentraLive : SGCManager() {
         return false
     }
 
-    /**
-     * Sends with wakeup: the glasses can drop a frame sent without it, even while awake. Pass
-     * wakeup = false only for a message that may be lost, like a periodic keep-alive.
-     */
+    /** Sends with wakeup as GlassesWakeRule decides for the message. */
     private fun sendJson(json: JSONObject?) {
         sendJson(json, true)
     }
@@ -5401,17 +5399,6 @@ class MentraLive : SGCManager() {
                             "waiting_ctkd_bond",
                             "queueSize=${sendQueue.size}"
                     )
-                }
-            }
-            "keep_alive_ack" -> {
-                // Process keep-alive ACK from ASG client
-                Bridge.log("LIVE: Received keep-alive ACK from glasses: " + json.toString())
-
-                // Forward to websocket system via Bridge (matches iOS emitKeepAliveAck)
-                try {
-                    Bridge.sendKeepAliveAck(jsonObjectToMap(json))
-                } catch (e: JSONException) {
-                    Log.e(TAG, "Error converting keep_alive_ack to Map", e)
                 }
             }
 
@@ -7813,18 +7800,6 @@ class MentraLive : SGCManager() {
         }
     }
 
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("LIVE: Sending RTMP stream keep alive")
-
-        try {
-            val json = JSONObject(message as Map<*, *>)
-            // Repeated every few seconds while streaming: one that is lost is covered by the next.
-            sendJson(json, false)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error sending RTMP stream keep alive", e)
-        }
-    }
-
     /** Track a BLE photo transfer request */
     private fun trackBlePhotoTransfer(bleImgId: String, requestId: String, webhookUrl: String?) {
         val transfer = BlePhotoTransfer(bleImgId, requestId, webhookUrl)
@@ -9483,38 +9458,6 @@ class MentraLive : SGCManager() {
             queueData(packedData)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating enable_custom_audio_tx command", e)
-        }
-    }
-
-    /**
-     * Enable or disable sending custom GATT audio to the glasses speaker.
-     * @param enable True to enable, false to disable.
-     */
-    fun enableCustomAudioRx(enable: Boolean) {
-        try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_custom_audio_rx")
-            cmd.put("B", enable)
-            sendJson(cmd)
-            Bridge.log("LIVE: Setting custom audio RX (speaker) to: " + enable)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error creating enable_custom_audio_rx command", e)
-        }
-    }
-
-    /**
-     * Enable or disable the standard HFP audio service on the glasses.
-     * @param enable True to enable, false to disable.
-     */
-    fun enableHfpAudioServer(enable: Boolean) {
-        try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_hfp_audio_server")
-            cmd.put("B", enable)
-            sendJson(cmd)
-            Bridge.log("LIVE: Setting HFP audio server to: " + enable)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error creating enable_hfp_audio_server command", e)
         }
     }
 
@@ -11252,11 +11195,11 @@ class MentraLive : SGCManager() {
     }
 
     /** Send a JSON object to the glasses without ACK tracking (for non-critical messages) */
-    private fun sendJsonWithoutAck(json: JSONObject?, wakeup: Boolean) {
+    private fun sendJsonWithoutAck(json: JSONObject?, wakeRequested: Boolean) {
         if (json != null) {
             val jsonStr = json.toString()
             Bridge.log("LIVE: 📤 Sending JSON without ACK tracking: " + jsonStr)
-            sendDataToGlasses(jsonStr, wakeup)
+            sendDataToGlasses(jsonStr, wakeRequested && GlassesWakeRule.wakes(json))
         } else {
             Bridge.log("LIVE: Cannot send JSON to ASG, JSON is null")
         }
@@ -11266,11 +11209,12 @@ class MentraLive : SGCManager() {
         val ack = JSONObject()
         ack.put("type", "msg_ack")
         ack.put("mId", messageId)
-        sendJsonWithoutAck(ack, false)
+        sendJsonWithoutAck(ack)
     }
 
+    /** Sends with wakeup as GlassesWakeRule decides for the message. */
     private fun sendJsonWithoutAck(json: JSONObject?) {
-        sendJsonWithoutAck(json, false)
+        sendJsonWithoutAck(json, true)
     }
 
     /**

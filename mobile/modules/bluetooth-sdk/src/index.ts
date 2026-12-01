@@ -300,7 +300,6 @@ export type {
   GlassesNotReadyEvent,
   HeadUpEvent,
   GlassesSessionChangedEvent,
-  KeepAliveAckEvent,
   LocalTranscriptionEvent,
   WakeWordEvent,
   SpeechActivityEvent,

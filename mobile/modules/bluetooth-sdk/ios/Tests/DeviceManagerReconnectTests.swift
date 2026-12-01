@@ -308,7 +308,6 @@ private final class ReconnectRecordingDevice: SGCManager {
     func uploadPhoto(_: PhotoRequest) {}
     func startStream(_: [String: Any]) {}
     func stopStream() {}
-    func sendStreamKeepAlive(_: [String: Any]) {}
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
     func stopVideoRecording(requestId _: String) {}
     func sendButtonPhotoSettings() {}

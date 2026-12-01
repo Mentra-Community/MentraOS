@@ -1278,7 +1278,7 @@ class MantleManager {
         }),
       )
 
-      // stream_status / keep_alive_ack: phone-owned streams are handled by the island
+      // stream_status: phone-owned streams are handled by the island
       // stream coordinator (DeviceEventRouter). The Cloud V1 relay for non-phone-owned
       // (cloud-SDK app) streams was removed with Cloud V1 app end-of-life.
 

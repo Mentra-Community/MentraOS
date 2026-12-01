@@ -45,10 +45,6 @@ class Simulated : SGCManager() {
         Bridge.log("stopStream")
     }
 
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("sendStreamKeepAlive")
-    }
-
     override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {
         Bridge.log("startVideoRecording sound=$sound")
     }
