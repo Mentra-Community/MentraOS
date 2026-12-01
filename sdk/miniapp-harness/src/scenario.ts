@@ -87,6 +87,11 @@ export interface Miniapp<S extends Scenario = Scenario> {
   fetch?: (scenario: S) => FakeSessionOptions["fetch"]
   /** Session options of its own for a scenario. */
   session?: (scenario: S) => Partial<FakeSessionOptions>
+  /**
+   * Its backend's URL as the miniapp knows it, when its screen loads from it itself (a photo's `<img>`): the page's
+   * requests there are answered by the session's backend (`fetch`, after the scenario's `routes`).
+   */
+  backendUrl?: string
   /** Starts its background on the session, as its `registerMiniapp` entry does. */
   start(fake: FakeSession, scenario: S): void | Promise<void>
   /** The time the phone and the page show (default 2026-06-01 10:30 Pacific). */
@@ -181,7 +186,8 @@ function withRoutes(
 ): FakeSessionOptions["fetch"] {
   return async (url, init) => {
     const answer = routed(routes, url, init)
-    if (answer === "offline") throw new TypeError(`fetch failed: ${url} can't be reached (scenario)`)
+    // As the phone's fetch fails without a network: the message a screen may show is the platform's own.
+    if (answer === "offline") throw new TypeError("Network request failed")
     if (answer)
       return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
         status: answer.status ?? 200,
@@ -223,6 +229,7 @@ async function play<S extends Scenario>(
   setClock(miniapp.now ?? DEFAULT_NOW)
   const host = new ScreenHost(miniapp.packageName)
   const blobs = server.session()
+  const backendFetch = withRoutes(scenario.routes, miniapp.fetch?.(scenario))
   const fake = fakeSession({
     photos: miniapp.photos,
     storage: scenario.storage,
@@ -230,7 +237,7 @@ async function play<S extends Scenario>(
     connected: false,
     denied: scenario.denied,
     ...miniapp.session?.(scenario),
-    fetch: withRoutes(scenario.routes, miniapp.fetch?.(scenario)),
+    fetch: backendFetch,
     screen: host.send,
     blobUrl: blobs.url,
   })
@@ -268,6 +275,7 @@ async function play<S extends Scenario>(
                 // The page's clock where the background's is now.
                 now: new Date(),
                 hash: step.open,
+                ...(miniapp.backendUrl ? {backend: {url: miniapp.backendUrl, fetch: backendFetch!}} : {}),
               },
               host,
             )

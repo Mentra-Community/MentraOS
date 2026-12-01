@@ -123,6 +123,11 @@ export interface OpenScreenOptions {
   timezoneId?: string
   /** The route to open, after `#` (a hash router's path), or nothing. */
   hash?: string
+  /**
+   * The miniapp's backend as its screen loads it itself (an `<img>` of a photo URL the backend signed): the page's
+   * requests under `url` are answered by `fetch`, the session's backend, as the background's are.
+   */
+  backend?: {url: string; fetch: (url: string, init?: RequestInit) => Promise<Response>}
 }
 
 /** A screen open on the fake host. */
@@ -153,9 +158,21 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
   })
   const problems: string[] = []
   // The page loads its own files and blobs, nothing else: a request elsewhere is a finding, not a dependency.
-  await context.route("**/*", (route) => {
-    const url = route.request().url()
+  const {backend} = options
+  await context.route("**/*", async (route) => {
+    const request = route.request(), url = request.url()
     if (url.startsWith(server.origin) || url.startsWith("data:") || url.startsWith("blob:")) return route.continue()
+    if (backend && url.startsWith(backend.url)) {
+      const body = request.postDataBuffer()
+      const response = await backend
+        .fetch(url, {method: request.method(), headers: request.headers(), ...(body ? {body: new Uint8Array(body)} : {})})
+        .catch((error: Error) => new Response(error.message, {status: 502}))
+      return route.fulfill({
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        body: Buffer.from(await response.arrayBuffer()),
+      })
+    }
     problems.push(`the page tried to load ${url}`)
     return route.abort()
   })
