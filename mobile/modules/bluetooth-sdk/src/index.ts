@@ -372,6 +372,7 @@ export type {
   StreamResolvedConfig,
   StreamStartRequest,
   StreamStatusEvent,
+  MessageDeliveryFailedEvent,
   StreamStatusLifecycleState,
   StreamStatusReconnectState,
   StreamStatusState,

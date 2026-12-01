@@ -91,6 +91,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "mic_lc3",
             "mic_health",
             "stream_status",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",
@@ -1088,6 +1089,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             sendEvent("rgb_led_control_response", response.values)
         case let .streamStatus(status):
             sendEvent("stream_status", status.values)
+        case let .messageDeliveryFailed(event):
+            sendEvent("message_delivery_failed", event.values)
         case let .otaStartAck(event):
             sendEvent("ota_start_ack", event.values)
         case let .otaStatus(event):

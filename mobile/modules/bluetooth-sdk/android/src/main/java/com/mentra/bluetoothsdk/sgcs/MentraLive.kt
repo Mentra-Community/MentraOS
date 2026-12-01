@@ -559,6 +559,8 @@ class MentraLive : SGCManager() {
         // Message tracking for reliable delivery
         private const val ACK_TIMEOUT_MS = 2000L // 2 seconds
         private const val MAX_RETRY_ATTEMPTS = 3
+        // The service app answers request_version within a second.
+        private const val VERSION_INFO_ANSWER_MS = 3000L
         private const val RETRY_DELAY_MS = 1000L // 1 second base delay
 
         // Periodic test message for ACK testing
@@ -1165,7 +1167,9 @@ class MentraLive : SGCManager() {
             val timestamp: Long,
             val retryCount: Int,
             val retryRunnable: Runnable,
-            val sessionGeneration: Long
+            val sessionGeneration: Long,
+            /** A retry is the same message: it wakes the glasses as the first send did. */
+            val wakeup: Boolean,
     )
 
     private var lc3AudioFileStream: FileOutputStream? = null
@@ -3716,6 +3720,7 @@ class MentraLive : SGCManager() {
         val gatt = bluetoothGatt
         val characteristic = txCharacteristic
         if (gatt == null || characteristic == null) {
+            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
             return
         }
 
@@ -3742,6 +3747,7 @@ class MentraLive : SGCManager() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error sending data via BLE", e)
+            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
             logBleWriteTrace(
                     "write_exception",
                     write.trace,
@@ -3884,6 +3890,7 @@ class MentraLive : SGCManager() {
                             jsonStr,
                             ackTimeout,
                             sessionGeneration,
+                            wakeup,
                             bridgeLogging,
                     )
 
@@ -3934,6 +3941,7 @@ class MentraLive : SGCManager() {
             messageData: String,
             timeoutMs: Long,
             sessionGeneration: Long,
+            wakeup: Boolean,
             bridgeLogging: Boolean = true,
     ) {
         if (!isConnected || sessionGeneration != bleSessionGeneration.get()) {
@@ -3966,7 +3974,8 @@ class MentraLive : SGCManager() {
                         System.currentTimeMillis(),
                         0,
                         retryRunnable,
-                        sessionGeneration
+                        sessionGeneration,
+                        wakeup,
                 )
         pendingMessages[messageId] = pendingMessage
 
@@ -4032,16 +4041,8 @@ class MentraLive : SGCManager() {
                 )
                 retryMessage(messageId, sessionGeneration)
             } else {
-                // Max retries reached
-                Log.e(
-                        TAG,
-                        "❌ Message " +
-                                messageId +
-                                " failed after " +
-                                MAX_RETRY_ATTEMPTS +
-                                " attempts"
-                )
                 pendingMessages.remove(messageId, pendingMessage)
+                reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             }
         } else if (pendingMessage != null && pendingMessage.sessionGeneration == sessionGeneration) {
             pendingMessages.remove(messageId, pendingMessage)
@@ -4064,8 +4065,8 @@ class MentraLive : SGCManager() {
         }
 
         if (pendingMessage.retryCount >= MAX_RETRY_ATTEMPTS) {
-            Log.e(TAG, "Max retries reached for message " + messageId)
             pendingMessages.remove(messageId, pendingMessage)
+            reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             return
         }
 
@@ -4076,7 +4077,8 @@ class MentraLive : SGCManager() {
                         System.currentTimeMillis(),
                         pendingMessage.retryCount + 1,
                         pendingMessage.retryRunnable,
-                        sessionGeneration
+                        sessionGeneration,
+                        pendingMessage.wakeup,
                 )
 
         // Replace only the entry inspected above. An ACK or disconnect may have removed it.
@@ -4096,10 +4098,52 @@ class MentraLive : SGCManager() {
                         retryMessage.retryCount +
                         ")"
         )
-        sendDataToGlasses(pendingMessage.messageData, false, sessionGeneration)
+        sendDataToGlasses(pendingMessage.messageData, pendingMessage.wakeup, sessionGeneration)
 
         // Schedule next ACK check
         handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, ACK_TIMEOUT_MS)
+    }
+
+    /** The BLE session whose version_info has arrived; stops [requestVersionInfoUntilAnswered]. */
+    @Volatile private var versionInfoAnsweredSession = -1L
+
+    /**
+     * Asks for version_info until it arrives. Until then the phone can't know whether the service
+     * app ACKs messages, so this request has no ACK to retry on: its answer is the ACK.
+     */
+    private fun requestVersionInfoUntilAnswered(sessionGeneration: Long, attempt: Int) {
+        if (attempt > 0) {
+            // Only this session's answer stops it: a build cached from the previous connection
+            // says nothing about whether this request arrived.
+            if (sessionGeneration != bleSessionGeneration.get() || !isConnected) return
+            if (versionInfoAnsweredSession == sessionGeneration) return
+        }
+        if (attempt > MAX_RETRY_ATTEMPTS) {
+            reportDeliveryFailed("request_version", null, "no_version_info")
+            return
+        }
+        requestVersionInfo()
+        handler.postDelayed(
+                { requestVersionInfoUntilAnswered(sessionGeneration, attempt + 1) },
+                VERSION_INFO_ANSWER_MS,
+        )
+    }
+
+    private fun commandTypeOf(messageData: String): String =
+            try {
+                JSONObject(messageData).optString("type", "unknown")
+            } catch (e: JSONException) {
+                "unknown"
+            }
+
+    /** A message that never reached the glasses: the SDK's listeners hear it, not only the log. */
+    private fun reportDeliveryFailed(commandType: String, messageId: Long?, reason: String) {
+        Bridge.log("LIVE: ❌ $commandType" + (messageId?.let { " (mId $it)" } ?: "") + " not delivered: $reason")
+        val body = HashMap<String, Any>()
+        body["commandType"] = commandType
+        body["reason"] = reason
+        messageId?.let { body["mId"] = it }
+        Bridge.sendTypedMessage("message_delivery_failed", body)
     }
 
     /** Process ACK response from glasses */
@@ -5270,7 +5314,7 @@ class MentraLive : SGCManager() {
                 try {
                     // Wi-Fi Direct is unknown, not unsupported, until the answer says.
                     GlassesWifiDirect.version = null
-                    requestVersionInfo()
+                    requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
                 } catch (t: Throwable) {
                     Bridge.log("LIVE: ⚠️ glasses_ready: request_version threw: " + t)
                 }
@@ -5408,6 +5452,7 @@ class MentraLive : SGCManager() {
             "version_info" -> {
                 // Process version information from ASG client (legacy single-message format)
                 Bridge.log("LIVE: Received version info from ASG client")
+                versionInfoAnsweredSession = bleSessionGeneration.get()
 
                 // Extract version information
                 val appVersionLegacy = json.optString("app_version", "")
@@ -5622,6 +5667,7 @@ class MentraLive : SGCManager() {
                 // Flexible version_info parsing - handle any version_info* message
                 if (type.startsWith("version_info")) {
                     Bridge.log("LIVE: Received " + type)
+                    versionInfoAnsweredSession = bleSessionGeneration.get()
 
                     // Extract all fields from JSON (except "type")
                     val fields = HashMap<String, Any>()

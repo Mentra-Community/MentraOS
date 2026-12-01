@@ -23,6 +23,30 @@ data class SwipeEvent(
     val timestamp: Long? get() = longValue(values, "timestamp")
 }
 
+/**
+ * A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+ * version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+ * (`not_written`). `mId` is absent when the message carried none.
+ */
+data class MessageDeliveryFailedEvent(
+    val commandType: String,
+    val reason: String,
+    val messageId: Long?,
+) {
+    constructor(values: Map<String, Any>) : this(
+        commandType = values["commandType"] as? String ?: "unknown",
+        reason = values["reason"] as? String ?: "unknown",
+        messageId = (values["mId"] as? Number)?.toLong(),
+    )
+
+    val values: Map<String, Any>
+        get() = buildMap {
+            put("commandType", commandType)
+            put("reason", reason)
+            messageId?.let { put("mId", it) }
+        }
+}
+
 data class BatteryStatusEvent(
     val level: Int?,
     val charging: Boolean?,
@@ -182,6 +206,7 @@ interface MentraBluetoothSdkListener {
     fun onMediaUpload(event: MediaUploadEvent) {}
     fun onRgbLedControlResponse(event: RgbLedControlResponseEvent) {}
     fun onStreamStatus(event: StreamStatusEvent) {}
+    fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {}
     fun onOtaStartAck(event: OtaStartAckEvent) {}
     fun onOtaStatus(event: OtaStatusEvent) {}
     fun onBesCrashDetected(event: BesCrashDetectedEvent) {}

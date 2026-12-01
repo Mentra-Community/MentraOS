@@ -1243,6 +1243,17 @@ export type StreamStatusEvent =
       attempt?: number
     })
 
+/**
+ * A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+ * version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+ * (`not_written`). `mId` is absent when the message carried none.
+ */
+export type MessageDeliveryFailedEvent = {
+  commandType: string
+  reason: "no_ack" | "no_version_info" | "not_written" | string
+  mId?: number
+}
+
 export type MtkUpdateCompleteEvent = {
   type: "mtk_update_complete"
   message: string
@@ -1421,6 +1432,7 @@ export type BluetoothSdkModuleEvents = {
   mic_lc3: (event: MicLc3Event) => void
   mic_health: (event: MicHealthEvent) => void
   stream_status: (event: StreamStatusEvent) => void
+  message_delivery_failed: (event: MessageDeliveryFailedEvent) => void
   mtk_update_complete: (event: MtkUpdateCompleteEvent) => void
   glasses_session_changed: (event: GlassesSessionChangedEvent) => void
   ota_start_ack: (event: OtaStartAckEvent) => void

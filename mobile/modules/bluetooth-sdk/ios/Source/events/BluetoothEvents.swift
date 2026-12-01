@@ -308,6 +308,7 @@ public enum BluetoothEvent: CustomStringConvertible {
     case mediaUpload(MediaUploadEvent)
     case rgbLedControlResponse(RgbLedControlResponseEvent)
     case streamStatus(StreamStatusEvent)
+    case messageDeliveryFailed(MessageDeliveryFailedEvent)
     case otaStartAck(OtaStartAckEvent)
     case otaStatus(OtaStatusEvent)
     case besCrashDetected(BesCrashDetectedEvent)
@@ -347,6 +348,8 @@ public enum BluetoothEvent: CustomStringConvertible {
         case let .rgbLedControlResponse(event):
             event.description
         case let .streamStatus(event):
+            event.description
+        case let .messageDeliveryFailed(event):
             event.description
         case let .otaStartAck(event):
             event.description
@@ -396,4 +399,29 @@ public extension MentraBluetoothSDKDelegate {
     func mentraBluetoothSDK(_: MentraBluetoothSDK, didChangeDefaultDevice _: Device?) {}
     func mentraBluetoothSDK(_: MentraBluetoothSDK, didLog _: String) {}
     func mentraBluetoothSDK(_: MentraBluetoothSDK, didFail _: BluetoothSdkError) {}
+}
+
+/// A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+/// version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+/// (`not_written`). `messageId` is nil when the message carried none.
+public struct MessageDeliveryFailedEvent: CustomStringConvertible, Equatable {
+    public let commandType: String
+    public let reason: String
+    public let messageId: Int64?
+
+    public init(values: [String: Any]) {
+        commandType = values["commandType"] as? String ?? "unknown"
+        reason = values["reason"] as? String ?? "unknown"
+        messageId = (values["mId"] as? NSNumber)?.int64Value
+    }
+
+    public var values: [String: Any] {
+        var values: [String: Any] = ["commandType": commandType, "reason": reason]
+        if let messageId { values["mId"] = messageId }
+        return values
+    }
+
+    public var description: String {
+        "MessageDeliveryFailedEvent(commandType: \(commandType), reason: \(reason))"
+    }
 }

@@ -261,6 +261,10 @@ class BluetoothSdkModule : Module() {
                     sendEvent("stream_status", event.values)
                 }
 
+                override fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {
+                    sendEvent("message_delivery_failed", event.values)
+                }
+
                 override fun onOtaStartAck(event: OtaStartAckEvent) {
                     sendEvent("ota_start_ack", event.values)
                 }
@@ -403,6 +407,7 @@ class BluetoothSdkModule : Module() {
             "mic_lc3",
             "mic_health",
             "stream_status",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",

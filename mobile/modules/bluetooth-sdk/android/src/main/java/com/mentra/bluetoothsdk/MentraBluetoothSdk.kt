@@ -2128,6 +2128,10 @@ class MentraBluetoothSdk private constructor(
                 analytics.recordUsage { videoStatus(event.requestId, event.status, event.success, now) }
                 dispatchToListeners { it.onVideoRecordingStatus(event) }
             }
+            "message_delivery_failed" -> {
+                val event = MessageDeliveryFailedEvent(data)
+                dispatchToListeners { it.onMessageDeliveryFailed(event) }
+            }
             "media_success", "media_error" -> {
                 val event = MediaUploadEvent(data)
                 handleMediaUploadForRequests(event)

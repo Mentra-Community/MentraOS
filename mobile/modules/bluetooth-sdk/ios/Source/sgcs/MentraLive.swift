@@ -1514,6 +1514,7 @@ class MentraLive: NSObject, SGCManager {
     /// Mirrors Android `updateConnectionState` — RN home reads `glasses.connectionState` for reconnecting UI.
     private func updateConnectionState(_ state: String) {
         if state == ConnTypes.DISCONNECTED {
+            versionInfoRequestSession = nil
             endBleNotificationSession()
             // Device identity is session-bound. Clear it on disconnect so a previous pair's
             // identifiers cannot be associated with the next connection. Connect must NOT clear
@@ -2965,6 +2966,11 @@ class MentraLive: NSObject, SGCManager {
             logBleWriteTrace("write_dropped", message.trace, extra: [
                 "errorMessage": "missing peripheral or TX characteristic",
             ])
+            reportDeliveryFailed(
+                commandType: message.trace?.commandType ?? "unknown",
+                messageId: message.trace?.messageId,
+                reason: "not_written"
+            )
             return
         }
 
@@ -3041,8 +3047,11 @@ class MentraLive: NSObject, SGCManager {
                 "🔄 Retrying message mId: \(pendingMessage.id) (attempt \(retryMessage.retries)/3)"
             )
         } else {
-            Bridge.log("❌ Message failed after 3 retries - mId: \(pendingMessage.id)")
-            // Optionally emit an event or callback for failed message
+            reportDeliveryFailed(
+                commandType: pendingMessage.trace?.commandType ?? "unknown",
+                messageId: Int64(pendingMessage.id),
+                reason: "no_ack"
+            )
         }
     }
 
@@ -4030,6 +4039,7 @@ class MentraLive: NSObject, SGCManager {
             // Flexible version_info parsing - handle any version_info* message
             if type.hasPrefix("version_info") {
                 Bridge.log("LIVE: Received \(type)")
+                versionInfoRequestSession = nil
 
                 // A new process can report its build before glasses_ready resets the
                 // wire epoch. Publish its pending readiness before those version fields
@@ -4978,7 +4988,8 @@ class MentraLive: NSObject, SGCManager {
         // Perform SOC-dependent initialization
         requestBatteryStatus()
         requestWifiStatus()
-        requestVersionInfo()
+        versionInfoRequestSession = UUID()
+        requestVersionInfoUntilAnswered(session: versionInfoRequestSession!, attempt: 0)
         sendCoreTokenToAsgClient()
         sendStoredUserEmailToAsgClient()
 
@@ -6746,6 +6757,35 @@ class MentraLive: NSObject, SGCManager {
 
     func requestVersionInfo() {
         requestVersionInfo(requestId: nil)
+    }
+
+    /// The glasses_ready that asked for version_info; nil once it is answered or the link drops.
+    private var versionInfoRequestSession: UUID?
+
+    /// Asks for version_info until it arrives. Until then the phone can't know whether the service
+    /// app ACKs messages, so this request has no ACK to retry on: its answer is the ACK.
+    private func requestVersionInfoUntilAnswered(session: UUID, attempt: Int) {
+        // The first request goes out as glasses_ready asks for it, before readiness is published;
+        // follow-ups stop once this session's version_info arrives (which clears the session).
+        if attempt > 0 {
+            guard versionInfoRequestSession == session, connectionState == ConnTypes.CONNECTED else { return }
+        }
+        if attempt > 3 {
+            reportDeliveryFailed(commandType: "request_version", messageId: nil, reason: "no_version_info")
+            return
+        }
+        requestVersionInfo()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.requestVersionInfoUntilAnswered(session: session, attempt: attempt + 1)
+        }
+    }
+
+    /// A message that never reached the glasses: the SDK's delegate hears it, not only the log.
+    private func reportDeliveryFailed(commandType: String, messageId: Int64?, reason: String) {
+        Bridge.log("LIVE: ❌ \(commandType)\(messageId.map { " (mId \($0))" } ?? "") not delivered: \(reason)")
+        var body: [String: Any] = ["commandType": commandType, "reason": reason]
+        if let messageId { body["mId"] = messageId }
+        Bridge.sendTypedMessage("message_delivery_failed", body: body)
     }
 
     func requestVersionInfo(requestId: String?) {
