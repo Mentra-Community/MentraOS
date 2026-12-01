@@ -79,6 +79,7 @@ const TYPES: {type: FormFieldType; label: string}[] = [
   {type: "photo", label: "Photos"},
   {type: "location", label: "Location"},
   {type: "sessionDate", label: "Session date"},
+  {type: "sessionPerson", label: "Session person"},
   {type: "vin", label: "VIN"},
 ]
 const TYPE_OPTIONS = TYPES.map((item) => ({value: item.type, label: item.label}))
@@ -154,8 +155,8 @@ const PLAIN: FormControls = {
 }
 
 /**
- * The field with a new type: a choice starts with one option, any other type has none. A location or session date
- * column is once per session: a session has one of each.
+ * The field with a new type: a choice starts with one option, any other type has none. A session field's column
+ * (`isSessionField`) is once per session: a session has one of each.
  */
 function retyped(field: FormField, type: FormFieldType, column: boolean): FormField {
   const {options: _options, ...rest} = field

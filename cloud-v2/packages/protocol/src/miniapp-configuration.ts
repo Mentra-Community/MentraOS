@@ -62,7 +62,7 @@ const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
     label: z.string().min(1).max(200),
-    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "vin"]),
+    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "sessionPerson", "vin"]),
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
@@ -92,7 +92,7 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
               .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table")
               .refine(
                 (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
-                "a location or session date column is once per session (perSession)",
+                "a location, session date or session person column is once per session (perSession)",
               ),
           })
           .strict(),

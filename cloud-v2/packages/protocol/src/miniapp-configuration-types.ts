@@ -18,18 +18,30 @@ export interface ConfigurationFile {
  * session's answers, which stay the miniapp's. Values are kept by `id`, which a rename never changes.
  */
 /**
- * `photo`: the photos that show it, none or several, attached by the miniapp that fills it. `location` and
- * `sessionDate`: where and when the session took place, which the miniapp fills itself (`isSessionField`). A plain
+ * `photo`: the photos that show it, none or several, attached by the miniapp that fills it. `location`, `sessionDate`
+ * and `sessionPerson`: where and when the session took place and who did it, which the miniapp fills itself
+ * (`isSessionField`): the person by their account's full name, else their verified email. A plain
  * `date` is any other date, said like any value. `vin`: a vehicle identification number, kept only when it checks
  * out (17 characters, no I, O or Q, the check digit), and the vehicle it names confirmed by the worker.
  */
-export type FormFieldType = "text" | "number" | "date" | "checkbox" | "choice" | "photo" | "location" | "sessionDate" | "vin"
+export type FormFieldType =
+  | "text"
+  | "number"
+  | "date"
+  | "checkbox"
+  | "choice"
+  | "photo"
+  | "location"
+  | "sessionDate"
+  | "sessionPerson"
+  | "vin"
 
 /**
- * A place a session has one value of, its own place or date, which the miniapp fills rather than the worker: a table
- * column of it is always `perSession`.
+ * A place a session has one value of, its own place, date or person, which the miniapp fills rather than the worker: a
+ * table column of it is always `perSession`.
  */
-export const isSessionField = (type: FormFieldType): boolean => type === "location" || type === "sessionDate"
+export const isSessionField = (type: FormFieldType): boolean =>
+  type === "location" || type === "sessionDate" || type === "sessionPerson"
 export interface FormField {
   /** Stable: given when processed or added, never changed by a rename. Unique among its table's columns. */
   id: string
@@ -40,7 +52,7 @@ export interface FormField {
   options?: string[]
   /** A report without it is incomplete. */
   required?: true
-  /** Table columns only: one value for the whole session, written on every row (the VIN on each damage row). Always on a location or session date column. */
+  /** Table columns only: one value for the whole session, written on every row (the VIN on each damage row). Always on a session field's column (`isSessionField`). */
   perSession?: true
 }
 /** Rows of the same columns, one per item: one damage per row. */
@@ -89,9 +101,9 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       id: {type: "string", pattern: "^[a-z0-9_]{1,40}$", description: "Stable: values are kept by it; a rename keeps it."},
       label: {type: "string", minLength: 1, maxLength: 200, description: "As printed"},
       type: {
-        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "vin"],
+        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "sessionPerson", "vin"],
         description:
-          "photo: the photos that show it; location and sessionDate: where and when the session took place, filled by the miniapp (a column of either is perSession); date: any other date; vin: a vehicle identification number, checked and decoded",
+          "photo: the photos that show it; location, sessionDate and sessionPerson: where and when the session took place and who did it, filled by the miniapp (a column of any is perSession); date: any other date; vin: a vehicle identification number, checked and decoded",
       },
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},
