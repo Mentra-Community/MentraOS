@@ -11,6 +11,6 @@ data class SimulatedDisplay(
         require(width > 0) { "Simulated display width must be positive" }
         require(height > 0) { "Simulated display height must be positive" }
         require(lineHeight in 1..height) { "Simulated line height must fit the display height" }
-        require(charWidth > 0) { "Simulated character width must be positive" }
+        require(charWidth in 1..width) { "Simulated character width must fit the display width" }
     }
 }

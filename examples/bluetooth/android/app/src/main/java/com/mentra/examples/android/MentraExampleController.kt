@@ -489,8 +489,8 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
     fun startScan() {
         val model = state.selectedScanModel
         runAction("Scan ${deviceModelLabel(model)}") {
-            if (model == DeviceModel.NIMO) {
-                mentraBluetoothSdk.connectSimulated(DeviceModel.NIMO)
+            if (model == DeviceModel.NIMO || model == DeviceModel.SIMULATED) {
+                mentraBluetoothSdk.connectSimulated(model)
             }
             scanSession?.stop()
             state = state.copy(discoveredDevices = emptyList(), selectedDiscoveredDevice = null, scanHint = null)

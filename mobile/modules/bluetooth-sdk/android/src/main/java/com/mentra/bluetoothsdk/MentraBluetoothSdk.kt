@@ -376,9 +376,10 @@ class MentraBluetoothSdk private constructor(
     }
 
     fun startScan(model: DeviceModel) {
-        if (model != DeviceModel.SIMULATED) {
+        if (model != DeviceModel.SIMULATED && !deviceManager.isSimulatedTarget(model.deviceType)) {
             requireBluetoothReady("scan for glasses")
         }
+        if (deviceManager.allowsUpdateCheck(model.deviceType)) updateCheck.start()
         discoveredDeviceNames.clear()
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "searching", true)
         deviceManager.findCompatibleDevices(model.deviceType)
@@ -482,9 +483,10 @@ class MentraBluetoothSdk private constructor(
 
     @JvmOverloads
     fun connect(device: Device, options: ConnectOptions = ConnectOptions()) {
-        if (device.model != DeviceModel.SIMULATED) {
+        if (device.model != DeviceModel.SIMULATED && !deviceManager.isSimulatedTarget(device.model.deviceType, device.name)) {
             requireBluetoothReady("connect to glasses")
         }
+        if (deviceManager.allowsUpdateCheck(device.model.deviceType, device.name)) updateCheck.start()
         val isController = ControllerTypes.ALL.contains(device.model.deviceType)
         if (options.cancelExistingConnectionAttempt) {
             if (isController) {
@@ -529,9 +531,10 @@ class MentraBluetoothSdk private constructor(
                     "default_device_missing",
                     "Set a default glasses device before calling connectDefault.",
                 )
-        if (defaultDevice.model != DeviceModel.SIMULATED) {
+        if (defaultDevice.model != DeviceModel.SIMULATED && !deviceManager.hasSimulatedDefault()) {
             requireBluetoothReady("connect to glasses")
         }
+        if (deviceManager.allowsUpdateCheck(defaultDevice.model.deviceType, defaultDevice.name)) updateCheck.start()
         if (options.cancelExistingConnectionAttempt) {
             cancelConnectionAttempt()
         }
@@ -565,6 +568,8 @@ class MentraBluetoothSdk private constructor(
     fun connectSimulated(profile: SimulatedDeviceProfile): SimulatedGlasses {
         if (profile.behavior.offline || !profile.behavior.updateCheckEnabled) {
             updateCheck.stop()
+        } else {
+            updateCheck.start()
         }
         deviceManager.connectSimulated(profile)
         val simulated = deviceManager.sgc as? Simulated
@@ -2001,6 +2006,10 @@ class MentraBluetoothSdk private constructor(
                 }
             }
             "head_up" -> dispatchToListeners { it.onHeadUpChanged(data["up"] as? Boolean ?: false) }
+            "simulated_disconnect" -> {
+                (data["reason"] as? String)?.let(analytics::noteSimulatedDisconnect)
+                dispatchToListeners { it.onRawEvent(eventName, data) }
+            }
             "voice_activity_detection_status" ->
                 dispatchToListeners {
                     it.onVoiceActivityDetectionStatus(

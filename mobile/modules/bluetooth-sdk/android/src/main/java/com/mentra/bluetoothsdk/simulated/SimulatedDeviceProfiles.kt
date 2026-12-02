@@ -13,7 +13,7 @@ object SimulatedDeviceProfiles {
             audio = SimulatedAudio(hasMic = false),
             connection = SimulatedConnection(),
             behavior = SimulatedBehavior(),
-            scan = SimulatedScan(),
+            scan = SimulatedScan(outcome = SimulatedScanOutcome.FOUND),
         )
 
     @JvmStatic

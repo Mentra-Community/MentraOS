@@ -1377,10 +1377,20 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             return
         }
 
-        if (wearable == DeviceTypes.NIMO && simulatedProfile?.deviceType == DeviceTypes.NIMO) {
-            sgc = Simulated(simulatedProfile!!)
+        val matchingSimulatedProfile = simulatedProfile?.takeIf { profile ->
+            profile.deviceType == wearable &&
+                (pendingDeviceName.isEmpty() || pendingDeviceName == profile.name)
+        }
+        if (simulatedProfile != null && matchingSimulatedProfile == null) {
+            simulatedProfile = null
+        }
+
+        if (matchingSimulatedProfile != null) {
+            sgc = Simulated(matchingSimulatedProfile)
         } else if (wearable.contains(DeviceTypes.SIMULATED)) {
-            sgc = Simulated()
+            val profile = SimulatedDeviceProfiles.default()
+            simulatedProfile = profile
+            sgc = Simulated(profile)
         } else if (wearable.contains(DeviceTypes.G1)) {
             sgc = G1()
         } else if (wearable.contains(DeviceTypes.G2)) {
@@ -1402,6 +1412,18 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
         // update device model:
         DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
+    }
+
+    internal fun isSimulatedTarget(deviceType: String, name: String? = null): Boolean {
+        val profile = simulatedProfile ?: return false
+        return profile.deviceType == deviceType && (name == null || profile.name == name)
+    }
+
+    internal fun hasSimulatedDefault(): Boolean = isSimulatedTarget(defaultWearable, deviceName)
+
+    internal fun allowsUpdateCheck(deviceType: String, name: String? = null): Boolean {
+        val profile = simulatedProfile?.takeIf { isSimulatedTarget(deviceType, name) } ?: return true
+        return !profile.behavior.offline && profile.behavior.updateCheckEnabled
     }
 
     private fun createOptionalMach1Sgc(deviceType: String): SGCManager? {
@@ -2427,7 +2449,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             Bridge.log("MAN: No reconnect target, returning")
             return
         }
-        if (!hasBluetoothPermissions()) {
+        if (!isSimulatedTarget(defaultWearable, deviceName) && !hasBluetoothPermissions()) {
             // Auto-reconnect paths (boot, BT toggle, app launch before perm flow)
             // may fire before user has granted runtime Bluetooth permissions on Android 12+.
             // Bail out instead of crashing with SecurityException on startScan / getRemoteName.
@@ -2525,9 +2547,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun connectSimulated(profile: SimulatedDeviceProfile = SimulatedDeviceProfiles.default()) {
-        if (sgc != null) {
-            disconnect(clearPendingIdentity = false)
-        }
+        disconnect()
         simulatedProfile = profile
         defaultWearable = profile.deviceType
         deviceName = profile.name
@@ -2545,9 +2565,15 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         // NIMO owns a background canvas encoder and this path discards its instance.
         // A link-level reconnect keeps the instance (and encoder) through disconnect().
         val device = sgc
-        if (device is Nimo) device.cleanup() else device?.disconnect()
+        when (device) {
+            is Nimo -> device.cleanup()
+            is Simulated -> {
+                device.disconnect()
+                device.cleanup()
+            }
+            else -> device?.disconnect()
+        }
         sgc = null // Clear the SGC reference after disconnect
-        simulatedProfile = null
         // This cache belongs to the discarded connection. Keep consumer demand,
         // but require a new mic-enable command when replacement glasses are ready.
         DeviceStore.apply("glasses", "micEnabled", false)
@@ -2635,6 +2661,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             connectionRecovery.clear()
         }
         Bridge.log("MAN: Forgetting smart glasses")
+        simulatedProfile = null
         // Read before it is cleared: glasses that keep former owners' keys (pairing-spec V9)
         // take this phone back later with the bond it has, so Unpair keeps it.
         val keepLiveBonds =

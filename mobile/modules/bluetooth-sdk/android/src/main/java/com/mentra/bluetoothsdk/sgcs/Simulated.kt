@@ -1,5 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
+import android.os.Handler
+import android.os.Looper
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceManager
@@ -23,11 +25,14 @@ class Simulated(
 ) : SGCManager() {
 
     private val displayEvents = CopyOnWriteArrayList<SimulatedDisplayEvent>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingConnection: Runnable? = null
     @Volatile private var scanOutcome = profile.scan.outcome
     @Volatile private var connectionTiming = profile.connection.timing
     @Volatile private var audioStreamMode = profile.audio.streamMode
 
     init {
+        activeInstance = this
         type = profile.deviceType
         hasMic = profile.audio.hasMic
         DeviceStore.apply("glasses", "fullyBooted", profile.connection.initialConnected)
@@ -48,6 +53,15 @@ class Simulated(
 
     private fun record(event: SimulatedDisplayEvent) {
         displayEvents.add(event)
+    }
+
+    private fun renderText(text: String): String {
+        val columns = profile.display.width / profile.display.charWidth
+        val rows = profile.display.height / profile.display.lineHeight
+        return text.split('\n')
+            .flatMap { line -> line.chunked(columns).ifEmpty { listOf("") } }
+            .take(rows)
+            .joinToString("\n")
     }
 
     // Audio Control
@@ -114,17 +128,23 @@ class Simulated(
 
     override fun sendText(text: String) {
         Bridge.log("sendText")
-        record(SimulatedDisplayEvent(SimulatedDisplayEventKind.TEXT, text = text))
+        record(SimulatedDisplayEvent(SimulatedDisplayEventKind.TEXT, text = renderText(text)))
     }
 
     override fun sendTextWall(text: String) {
         Bridge.log("sendTextWall")
-        record(SimulatedDisplayEvent(SimulatedDisplayEventKind.TEXT_WALL, text = text))
+        record(SimulatedDisplayEvent(SimulatedDisplayEventKind.TEXT_WALL, text = renderText(text)))
     }
 
     override fun sendDoubleTextWall(top: String, bottom: String) {
         Bridge.log("sendDoubleTextWall")
-        record(SimulatedDisplayEvent(SimulatedDisplayEventKind.DOUBLE_TEXT_WALL, top = top, bottom = bottom))
+        record(
+            SimulatedDisplayEvent(
+                SimulatedDisplayEventKind.DOUBLE_TEXT_WALL,
+                top = renderText(top),
+                bottom = renderText(bottom),
+            )
+        )
     }
 
     override fun displayBitmap(
@@ -189,7 +209,7 @@ class Simulated(
     // Connection Management
     override fun disconnect() {
         Bridge.log("disconnect")
-        applyConnectionState(connected = false)
+        applyConnectionState(connected = false, reason = profile.connection.disconnectReason)
     }
 
     override fun forget() {
@@ -221,12 +241,23 @@ class Simulated(
     }
 
     override fun connectById(id: String) {
-        Bridge.log("connectById id=$id")
-        if (connectionTiming == SimulatedConnectionTiming.STALLED) {
-            Bridge.log("connectById stalled by script")
-            return
+        Bridge.log("connectById id=$id timing=$connectionTiming")
+        cancelPendingConnection()
+        when (connectionTiming) {
+            SimulatedConnectionTiming.STALLED -> Bridge.log("connectById stalled by script")
+            SimulatedConnectionTiming.SLOW -> {
+                DeviceStore.apply("glasses", "connected", false)
+                DeviceStore.apply("glasses", "fullyBooted", false)
+                DeviceStore.apply("glasses", "connectionState", ConnTypes.CONNECTING)
+                val pending = Runnable {
+                    pendingConnection = null
+                    if (activeInstance === this) applyConnectionState(connected = true)
+                }
+                pendingConnection = pending
+                mainHandler.postDelayed(pending, SLOW_CONNECTION_DELAY_MS)
+            }
+            SimulatedConnectionTiming.INSTANT -> applyConnectionState(connected = true)
         }
-        applyConnectionState(connected = true)
     }
 
     override fun getConnectedBluetoothName(): String {
@@ -235,7 +266,9 @@ class Simulated(
 
     override fun cleanup() {
         Bridge.log("cleanup")
+        cancelPendingConnection()
         displayEvents.clear()
+        if (activeInstance === this) activeInstance = null
     }
 
     override fun ping() {
@@ -285,88 +318,132 @@ class Simulated(
     }
 
     /** Returns a public scriptable handle bound to this simulated manager. */
-    fun snapshot(): SimulatedGlasses = SimulatedGlassesSnapshot(this)
+    fun snapshot(): SimulatedGlasses {
+        requireActive()
+        return SimulatedGlassesSnapshot(this)
+    }
 
-    private fun applyConnectionState(connected: Boolean) {
+    private fun requireActive() {
+        check(activeInstance === this) { "Simulated glasses handle is no longer active" }
+    }
+
+    private fun cancelPendingConnection() {
+        pendingConnection?.let(mainHandler::removeCallbacks)
+        pendingConnection = null
+    }
+
+    private fun applyConnectionState(
+        connected: Boolean,
+        reason: String = profile.connection.disconnectReason,
+    ) {
+        cancelPendingConnection()
+        if (!connected) Bridge.sendSimulatedDisconnect(reason)
+        DeviceStore.apply("glasses", "fullyBooted", connected)
         DeviceStore.apply("glasses", "connected", connected)
         DeviceStore.apply(
             "glasses",
             "connectionState",
             if (connected) ConnTypes.CONNECTED else ConnTypes.DISCONNECTED,
         )
-        if (connected) {
-            DeviceStore.apply("glasses", "fullyBooted", true)
-        }
     }
 
     private inner class SimulatedGlassesSnapshot(
         private val simulated: Simulated,
     ) : SimulatedGlasses {
-        override fun displayTranscript(): List<SimulatedDisplayEvent> =
-            simulated.displayEvents.toList()
+        private val active: Simulated
+            get() = simulated.also { it.requireActive() }
+
+        override fun displayTranscript(): List<SimulatedDisplayEvent> = active.displayEvents.toList()
 
         override fun clearDisplayTranscript() {
-            simulated.displayEvents.clear()
+            active.displayEvents.clear()
         }
 
         override fun injectMicPcm(pcm: ByteArray) {
-            injectMicPcm(simulated.profile.audio.source, pcm)
+            injectMicPcm(active.profile.audio.source, pcm)
         }
 
         override fun injectMicPcm(source: String, pcm: ByteArray) {
-            if (simulated.audioStreamMode != SimulatedAudioStreamMode.STEADY) {
-                Bridge.log("injectMicPcm suppressed by audio stream mode ${simulated.audioStreamMode}")
-                return
+            val device = active
+            when (device.audioStreamMode) {
+                SimulatedAudioStreamMode.STALL ->
+                    Bridge.log("injectMicPcm suppressed by audio stream mode STALL")
+                SimulatedAudioStreamMode.SILENCE ->
+                    Bridge.sendMicPcm(ByteArray(pcm.size), source, device.profile.audio.sampleRate)
+                SimulatedAudioStreamMode.STEADY ->
+                    Bridge.sendMicPcm(pcm, source, device.profile.audio.sampleRate)
             }
-            Bridge.sendMicPcm(pcm, source)
         }
 
         override fun injectMicLc3(frames: ByteArray) {
-            if (simulated.audioStreamMode != SimulatedAudioStreamMode.STEADY) {
-                Bridge.log("injectMicLc3 suppressed by audio stream mode ${simulated.audioStreamMode}")
-                return
+            val device = active
+            when (device.audioStreamMode) {
+                SimulatedAudioStreamMode.STALL ->
+                    Bridge.log("injectMicLc3 suppressed by audio stream mode STALL")
+                SimulatedAudioStreamMode.SILENCE ->
+                    Bridge.sendMicLc3(
+                        ByteArray(frames.size),
+                        device.profile.audio.sampleRate,
+                        device.profile.audio.frameDurationMs,
+                    )
+                SimulatedAudioStreamMode.STEADY ->
+                    Bridge.sendMicLc3(
+                        frames,
+                        device.profile.audio.sampleRate,
+                        device.profile.audio.frameDurationMs,
+                    )
             }
-            Bridge.sendMicLc3(frames)
         }
 
         override fun injectTouch(gesture: TouchGesture) {
+            val device = active
             Bridge.sendTouchEvent(
-                deviceModel = simulated.type,
+                deviceModel = device.type,
                 gestureName = gesture.wireName,
                 timestamp = System.currentTimeMillis(),
             )
         }
 
         override fun injectHeadUp(headUp: Boolean) {
+            simulated.requireActive()
             Bridge.sendHeadUp(headUp)
         }
 
         override fun injectError(error: String, code: String?) {
+            simulated.requireActive()
             Bridge.sendSimulatedError(error, code)
         }
 
         override fun setScanOutcome(outcome: SimulatedScanOutcome) {
-            simulated.scanOutcome = outcome
+            active.scanOutcome = outcome
         }
 
         override fun setBluetoothReady(ready: Boolean) {
-            simulated.applyConnectionState(ready)
+            active.applyConnectionState(ready)
         }
 
         override fun setConnectionTiming(timing: SimulatedConnectionTiming) {
-            simulated.connectionTiming = timing
+            active.connectionTiming = timing
         }
 
         override fun setAudioStreamMode(mode: SimulatedAudioStreamMode) {
-            simulated.audioStreamMode = mode
+            active.audioStreamMode = mode
         }
 
-        override fun simulateDisconnect(reason: String) {
-            simulated.applyConnectionState(connected = false)
+        override fun simulateDisconnect(reason: String?) {
+            val device = active
+            val effectiveReason = reason ?: device.profile.connection.disconnectReason
+            require(effectiveReason.isNotBlank()) { "Simulated disconnect reason must not be blank" }
+            device.applyConnectionState(connected = false, reason = effectiveReason)
         }
 
         override fun simulateReconnect() {
-            simulated.connectById("simulated_reconnect")
+            active.connectById("simulated_reconnect")
         }
+    }
+
+    companion object {
+        internal const val SLOW_CONNECTION_DELAY_MS = 250L
+        @Volatile private var activeInstance: Simulated? = null
     }
 }

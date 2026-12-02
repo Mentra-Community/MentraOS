@@ -64,8 +64,11 @@ interface SimulatedGlasses {
 
     fun setAudioStreamMode(mode: SimulatedAudioStreamMode)
 
-    /** Flip the observable connection state to disconnected without tearing down this handle. */
-    fun simulateDisconnect(reason: String = "simulated")
+    /**
+     * Flip the observable connection state to disconnected without tearing down this handle.
+     * A null reason uses the profile's configured disconnect reason.
+     */
+    fun simulateDisconnect(reason: String? = null)
 
     fun simulateReconnect()
 }

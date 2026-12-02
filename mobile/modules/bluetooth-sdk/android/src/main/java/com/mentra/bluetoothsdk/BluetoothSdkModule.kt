@@ -353,6 +353,8 @@ class BluetoothSdkModule : Module() {
             "CompassHeadingEvent",
             "CompassCalibrationEvent",
             "head_up",
+            "simulated_error",
+            "simulated_disconnect",
             "voice_activity_detection_status",
             "speaking_status",
             "battery_status",

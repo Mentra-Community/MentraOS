@@ -133,6 +133,15 @@ public class Bridge private constructor() {
             sendTypedMessage("simulated_error", data as Map<String, Any>)
         }
 
+        /** Report a scripted simulated-device disconnect before its store transition. */
+        @JvmStatic
+        fun sendSimulatedDisconnect(reason: String) {
+            val data = HashMap<String, Any>()
+            data["reason"] = reason
+            data["timestamp"] = System.currentTimeMillis()
+            sendTypedMessage("simulated_disconnect", data as Map<String, Any>)
+        }
+
         /** Send pair failure event */
         @JvmStatic
         fun sendPairFailureEvent(error: String, code: String? = null) {
@@ -189,14 +198,23 @@ public class Bridge private constructor() {
         }
 
         @JvmStatic
-        fun sendMicPcm(data: ByteArray, source: String) {
-            val body = micPcmEventBody(data, source)
+        @JvmOverloads
+        fun sendMicPcm(data: ByteArray, source: String, sampleRate: Int = MIC_SAMPLE_RATE) {
+            require(sampleRate > 0) { "Microphone sample rate must be positive" }
+            val body = micPcmEventBody(data, source, sampleRate)
             sendTypedMessage("mic_pcm", body as Map<String, Any>)
         }
-        
+
         @JvmStatic
-        fun sendMicLc3(data: ByteArray) {
-            val body = micLc3EventBody(data)
+        @JvmOverloads
+        fun sendMicLc3(
+            data: ByteArray,
+            sampleRate: Int = MIC_SAMPLE_RATE,
+            frameDurationMs: Int = LC3_FRAME_DURATION_MS,
+        ) {
+            require(sampleRate > 0) { "LC3 sample rate must be positive" }
+            require(frameDurationMs > 0) { "LC3 frame duration must be positive" }
+            val body = micLc3EventBody(data, sampleRate, frameDurationMs)
             sendTypedMessage("mic_lc3", body as Map<String, Any>)
         }
 
@@ -208,13 +226,13 @@ public class Bridge private constructor() {
             sendTypedMessage("mic_health", body)
         }
 
-        private fun micPcmEventBody(data: ByteArray, source: String): HashMap<String, Any> {
+        private fun micPcmEventBody(data: ByteArray, source: String, sampleRate: Int): HashMap<String, Any> {
             val voiceActivityDetectionEnabled =
                     DeviceStore.get("glasses", "voiceActivityDetectionEnabled") as? Boolean
                             ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED
             val body = HashMap<String, Any>()
             body["pcm"] = data
-            body["sampleRate"] = MIC_SAMPLE_RATE
+            body["sampleRate"] = sampleRate
             body["bitsPerSample"] = PCM_BITS_PER_SAMPLE
             body["channels"] = MIC_CHANNELS
             body["encoding"] = "pcm_s16le"
@@ -226,7 +244,11 @@ public class Bridge private constructor() {
             return body
         }
 
-        private fun micLc3EventBody(data: ByteArray): HashMap<String, Any> {
+        private fun micLc3EventBody(
+            data: ByteArray,
+            sampleRate: Int,
+            frameDurationMs: Int,
+        ): HashMap<String, Any> {
             val voiceActivityDetectionEnabled =
                     DeviceStore.get("glasses", "voiceActivityDetectionEnabled") as? Boolean
                             ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED
@@ -235,12 +257,12 @@ public class Bridge private constructor() {
                             ?: DEFAULT_LC3_FRAME_SIZE_BYTES
             val body = HashMap<String, Any>()
             body["lc3"] = data
-            body["sampleRate"] = MIC_SAMPLE_RATE
+            body["sampleRate"] = sampleRate
             body["channels"] = MIC_CHANNELS
             body["encoding"] = "lc3"
-            body["frameDurationMs"] = LC3_FRAME_DURATION_MS
+            body["frameDurationMs"] = frameDurationMs
             body["frameSizeBytes"] = frameSizeBytes
-            body["bitrate"] = frameSizeBytes * 8 * (1000 / LC3_FRAME_DURATION_MS)
+            body["bitrate"] = frameSizeBytes * 8 * 1000 / frameDurationMs
             body["packetizedFromGlasses"] = false
             body["voiceActivityDetectionEnabled"] = voiceActivityDetectionEnabled
             return body
