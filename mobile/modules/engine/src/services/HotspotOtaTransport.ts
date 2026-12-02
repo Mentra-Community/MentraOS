@@ -1,8 +1,6 @@
 import NetInfo from "@react-native-community/netinfo"
 import {otaServer} from "@mentra/bluetooth-sdk/ota-transport"
-// One coordinator selects the native Android or iOS staging implementation at runtime.
-// eslint-disable-next-line react-native/split-platform-components
-import {PermissionsAndroid, Platform} from "react-native"
+import {Platform} from "react-native"
 import WifiManager from "react-native-wifi-reborn"
 import {getUiSeams} from "../runtime/bootstrap"
 import {BgTimer} from "../utils/timers"
@@ -19,7 +17,12 @@ import {
 } from "./OtaArtifactDownloader"
 import {useGlassesStore} from "../stores/glasses"
 import {usableSerial} from "./fleet/glassesIdentity"
-import {GlassesWifiError, holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {
+  ensureGlassesWifiPermission,
+  GlassesWifiError,
+  holdGlassesWifi,
+  type GlassesWifiHold,
+} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {joinedGlassesIdentity} from "./HotspotGlassesIdentity"
 import {hotspotStartErrorCode} from "./OtaErrorMapping"
 import {localNetworkErrorDetails, type LocalNetworkErrorDetails} from "./asg/localNetworkTransport"
@@ -232,19 +235,13 @@ class HotspotOtaTransport {
     return published.manifestUrl
   }
 
-  /** Android 13+ requires the nearby-WiFi runtime grant before WifiNetworkSpecifier is usable. */
+  /** Ask for the glasses Wi-Fi link's permission before downloading, not after, when the join would need it. */
   private async ensureAndroidWifiPermission(): Promise<void> {
-    if (Platform.OS !== "android") return
-
-    const permission = PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES
-    if (await PermissionsAndroid.check(permission)) return
-    const result = await PermissionsAndroid.request(permission)
-    if (result !== PermissionsAndroid.RESULTS.GRANTED) {
-      throw new HotspotOtaTransportError(
-        "hotspot_wifi_permission_denied",
-        "Nearby devices permission is required to connect to the glasses hotspot",
-      )
-    }
+    if (await ensureGlassesWifiPermission()) return
+    throw new HotspotOtaTransportError(
+      "hotspot_wifi_permission_denied",
+      "Wi-Fi permission is required to connect to the glasses hotspot",
+    )
   }
 
   /**

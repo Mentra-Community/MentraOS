@@ -167,6 +167,14 @@ function setHotspot(enabled: boolean): Promise<HotspotStatus> {
   return run
 }
 
+/**
+ * Android: ask for the permission every join needs, the one [holdGlassesWifi] asks for itself, so a
+ * consumer can ask before slow work it would otherwise waste. Resolves to whether it's granted; true on iOS.
+ */
+export function ensureGlassesWifiPermission(): Promise<boolean> {
+  return native.ensureWifiPermission()
+}
+
 /** Hold the glasses Wi-Fi link, bringing it up if nobody holds it yet. */
 export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold> {
   const holder: Holder = {options, listeners: new Set()}
