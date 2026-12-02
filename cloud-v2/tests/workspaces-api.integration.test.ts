@@ -580,6 +580,7 @@ describe("Core keys", () => {
     const administration: Array<[method: string, path: string, body?: unknown]> = [
       ["GET", `/api/workspaces/${id}`],
       ["PATCH", `/api/workspaces/${id}`, {name: "Sneaky", expectedRevision: revision}],
+      ["PATCH", `/api/workspaces/${id}/member-policy`, {membersMayLeave: false, expectedRevision: revision}],
       ["DELETE", `/api/workspaces/${id}`, {confirmName: "Acme"}],
       ["GET", `/api/workspaces/${id}/members`],
       ["PATCH", `/api/workspaces/${id}/members/${ws.memberMembershipId}`, {role: "admin", expectedRevision: revision}],
@@ -994,6 +995,129 @@ describe("workspaces", () => {
       expect((await call("PATCH", url, {as: ws.admin, body: {name: 5, expectedRevision: 0}})).status).toBe(400)
       expect((await call("PATCH", url, {as: ws.admin, raw: "[]"})).status).toBe(400)
       expect((await call("PATCH", url, {as: ws.admin, raw: ""})).status).toBe(400)
+    })
+  })
+
+  describe("the member policy", () => {
+    const ALLOWED = {membersMayLeave: true, membersMayJoinOthers: true, managedMembersMayOptOut: true}
+    const policyUrl = (workspaceId: string) => `/api/workspaces/${workspaceId}/member-policy`
+
+    test("everything is allowed until an Owner changes it; a change names only what it sets", async () => {
+      const ws = await newWorkspace()
+      const revision = await revisionOf(ws.workspaceId, ws.owner)
+      expect((await call("GET", `/api/workspaces/${ws.workspaceId}`, {as: ws.member})).json.memberPolicy).toEqual(ALLOWED)
+
+      const changed = await call("PATCH", policyUrl(ws.workspaceId), {
+        as: ws.owner,
+        body: {membersMayLeave: false, managedMembersMayOptOut: false, expectedRevision: revision},
+      })
+      expect(changed.status).toBe(200)
+      expect(changed.json).toMatchObject({
+        workspaceId: ws.workspaceId,
+        authorizationRevision: revision + 1,
+        memberPolicy: {membersMayLeave: false, membersMayJoinOthers: true, managedMembersMayOptOut: false},
+      })
+
+      const again = await call("PATCH", policyUrl(ws.workspaceId), {
+        as: ws.owner,
+        body: {membersMayLeave: true, expectedRevision: revision + 1},
+      })
+      expect(again.json.memberPolicy).toEqual({...ALLOWED, managedMembersMayOptOut: false})
+      expect((await call("GET", `/api/workspaces/${ws.workspaceId}`, {as: ws.member})).json.memberPolicy).toEqual({
+        ...ALLOWED,
+        managedMembersMayOptOut: false,
+      })
+
+      const audit = await call("GET", `/api/workspaces/${ws.workspaceId}/audit`, {as: ws.owner})
+      const events = audit.json.items.filter((item: any) => item.action === "workspace.member_policy_changed")
+      const pairs = events.map((item: any) => [item.before, item.after])
+      expect(pairs).toHaveLength(2)
+      expect(pairs).toContainEqual([
+        {membersMayLeave: true, managedMembersMayOptOut: true},
+        {membersMayLeave: false, managedMembersMayOptOut: false},
+      ])
+      expect(pairs).toContainEqual([{membersMayLeave: false}, {membersMayLeave: true}])
+    })
+
+    test("setting what is already so changes nothing: no new revision, no event", async () => {
+      const ws = await newWorkspace()
+      const revision = await revisionOf(ws.workspaceId, ws.owner)
+      const same = await call("PATCH", policyUrl(ws.workspaceId), {
+        as: ws.owner,
+        body: {membersMayJoinOthers: true, expectedRevision: revision},
+      })
+      expect(same.status).toBe(200)
+      expect(same.json).toMatchObject({authorizationRevision: revision, memberPolicy: ALLOWED})
+      expect(await WorkspaceAuditEventModel.countDocuments({action: "workspace.member_policy_changed"})).toBe(0)
+    })
+
+    test("only an Owner changes it: an Admin is 403", async () => {
+      const ws = await newWorkspace()
+      const revision = await revisionOf(ws.workspaceId, ws.admin)
+      const reply = await call("PATCH", policyUrl(ws.workspaceId), {
+        as: ws.admin,
+        body: {membersMayLeave: false, expectedRevision: revision},
+      })
+      expect(reply.status).toBe(403)
+      expect((await call("GET", `/api/workspaces/${ws.workspaceId}`, {as: ws.admin})).json.memberPolicy).toEqual(ALLOWED)
+    })
+
+    test("the body is validated, and a stale revision is 409 membership_changed", async () => {
+      const ws = await newWorkspace()
+      const revision = await revisionOf(ws.workspaceId, ws.owner)
+      const url = policyUrl(ws.workspaceId)
+      for (const body of [{expectedRevision: revision}, {membersMayLeave: "no", expectedRevision: revision}, {membersMayLeave: false}]) {
+        const reply = await call("PATCH", url, {as: ws.owner, body})
+        expect({body, status: reply.status}).toEqual({body, status: 400})
+        expect(reply.json.error).toBe("invalid_request")
+      }
+      const stale = await call("PATCH", url, {as: ws.owner, body: {membersMayLeave: false, expectedRevision: revision - 1}})
+      expect(stale.status).toBe(409)
+      expect(stale.json.error).toBe("membership_changed")
+    })
+
+    test("while members may not leave, a member and an Admin are refused (403 leave_not_allowed) and an Owner is not", async () => {
+      const ws = await newWorkspace()
+      const coOwner = await person("co-owner")
+      await join(ws.workspaceId, ws.owner, coOwner, "owner")
+      const revision = await revisionOf(ws.workspaceId, ws.owner)
+      await call("PATCH", policyUrl(ws.workspaceId), {as: ws.owner, body: {membersMayLeave: false, expectedRevision: revision}})
+
+      for (const as of [ws.member, ws.admin]) {
+        const refused = await call("POST", `/api/workspaces/${ws.workspaceId}/leave`, {as})
+        expect(refused.status).toBe(403)
+        expect(refused.json.error).toBe("leave_not_allowed")
+      }
+      expect((await call("POST", `/api/workspaces/${ws.workspaceId}/leave`, {as: coOwner})).status).toBe(204)
+      // An Admin still removes a member: the policy is about what members do themselves.
+      const removed = await call("DELETE", `/api/workspaces/${ws.workspaceId}/members/${ws.memberMembershipId}`, {
+        as: ws.admin,
+        body: {expectedRevision: await revisionOf(ws.workspaceId, ws.admin)},
+      })
+      expect(removed.status).toBe(204)
+    })
+
+    test("while members may not join others, a member cannot accept another workspace's invitation (403 join_not_allowed)", async () => {
+      const ws = await newWorkspace()
+      const elsewhere = await createWorkspace(ws.stranger, "Elsewhere")
+      const revision = await revisionOf(ws.workspaceId, ws.owner)
+      await call("PATCH", policyUrl(ws.workspaceId), {as: ws.owner, body: {membersMayJoinOthers: false, expectedRevision: revision}})
+      const invitation = await call("POST", `/api/workspaces/${elsewhere.workspaceId}/invitations`, {
+        as: ws.stranger,
+        body: {email: ws.member.email, role: "member"},
+      })
+      expect(invitation.status).toBe(201)
+
+      expect((await call("GET", "/api/workspaces/invitations/mine", {as: ws.member})).json.items).toEqual([])
+      const refused = await call("POST", "/api/workspaces/invitations/accept", {
+        as: ws.member,
+        body: {invitationId: invitation.json.invitationId},
+      })
+      expect(refused.status).toBe(403)
+      expect(refused.json.error).toBe("join_not_allowed")
+      expect((await call("GET", "/api/workspaces", {as: ws.member})).json.items.map((item: any) => item.workspaceId)).toEqual([
+        ws.workspaceId,
+      ])
     })
   })
 
@@ -2009,6 +2133,7 @@ describe("the automatic workspace", () => {
       capabilities: expect.arrayContaining(["workspace.delete", "workspace.billing.manage"]),
       organizationAdmin: false,
       deletionHolds: [],
+      memberPolicy: {membersMayLeave: true, membersMayJoinOthers: true, managedMembersMayOptOut: true},
     })
     const workspaceId: string = created.json.workspaceId
     expect(await WorkspaceModel.findOne({workspaceId}).lean()).toMatchObject({automatic: true})

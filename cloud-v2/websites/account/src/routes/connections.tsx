@@ -49,11 +49,12 @@ export function ConnectionsRoute({ api, navigate, returnedFromSignIn }: Connecti
       return (
         <ConnectionsView
           connections={state.connections}
+          mcpUrl={state.mcpUrl}
           notice={state.notice}
           busy={busy}
           onRevoke={(clientId) => {
             setBusy(clientId);
-            void revokeConnection(deps.current, state.connections, clientId).then((next) => {
+            void revokeConnection(deps.current, state, clientId).then((next) => {
               setState(next);
               setBusy(null);
             });
@@ -74,11 +75,14 @@ export function grantedText(grantedAt: string | null): string {
 
 export function ConnectionsView({
   connections,
+  mcpUrl = null,
   notice,
   busy,
   onRevoke,
 }: {
   connections: Connection[];
+  /** The Mentra MCP's URL: with it, the page says how to connect an AI client. */
+  mcpUrl?: string | null;
   notice: "none" | "revoke-failed" | "rate-limited";
   /** The client being revoked, if any: every button waits for it. */
   busy: string | null;
@@ -86,7 +90,7 @@ export function ConnectionsView({
 }) {
   return (
     <Page title="Connected apps">
-      <p className="muted">Sites you have allowed to sign you in with your Mentra account.</p>
+      <p className="muted">Sites you have allowed to sign you in with your Mentra account, and AI clients you have allowed to use your miniapps.</p>
       {notice === "revoke-failed" ? <Notice tone="error">{MESSAGES.revokeFailed}</Notice> : null}
       {notice === "rate-limited" ? <Notice tone="error">{MESSAGES.rateLimited}</Notice> : null}
       {connections.length === 0 ? (
@@ -97,7 +101,11 @@ export function ConnectionsView({
             <li key={connection.clientId}>
               <div>
                 <strong>{connection.name}</strong>
-                <span className="muted">{describeScopes(connection.scopes).join(" · ")}</span>
+                <span className="muted">
+                  {connection.kind === "mcp"
+                    ? `AI client · Uses ${connection.miniapps.join(", ") || "no miniapps"}`
+                    : describeScopes(connection.scopes).join(" · ")}
+                </span>
                 <span className="muted">{grantedText(connection.grantedAt)}</span>
               </div>
               <button
@@ -114,12 +122,27 @@ export function ConnectionsView({
         </ul>
       )}
       <p className="muted">
-        Revoking signs the site out of your account within five minutes. It will ask again the next time you sign in there.
+        Revoking signs a site out of your account within five minutes, and stops an AI client at once. Each will ask again the next time you connect it.
       </p>
+      {mcpUrl ? <ConnectAiClient mcpUrl={mcpUrl} /> : null}
       <nav className="links" aria-label="Account">
         <a href="/">Mentra account</a>
         <a href="/signout">Sign out</a>
       </nav>
     </Page>
+  );
+}
+
+/** How to use Mentra in an AI client: add the Mentra MCP's URL as a custom connector. */
+export function ConnectAiClient({ mcpUrl }: { mcpUrl: string }) {
+  return (
+    <section aria-labelledby="connect-ai-client">
+      <h2 id="connect-ai-client">Use Mentra in Claude or ChatGPT</h2>
+      <p>
+        Add <code>{mcpUrl}</code> to your AI client as a custom connector (an MCP server): in Claude, Settings, Connectors, Add custom
+        connector; in ChatGPT, Settings, Apps &amp; Connectors, Advanced settings, Developer mode, then Create. It sends you here to sign in
+        and asks which of your miniapps it may read, such as your notes. It then appears in this list.
+      </p>
+    </section>
   );
 }

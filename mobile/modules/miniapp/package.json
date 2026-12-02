@@ -1,8 +1,6 @@
 {
   "name": "@mentra/miniapp",
   "version": "3.5.0",
-  "apiLevel": 4,
-  "oldestApiLevel": 1,
   "description": "SDK for building MentraOS local miniapps (browser/WebView)",
   "author": "Mentra Labs",
   "license": "Apache-2.0",
@@ -34,6 +32,10 @@
     "./hardware": {
       "types": "./dist/hardware.d.ts",
       "default": "./dist/hardware.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     },
     "./package.json": "./package.json"
   },

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "contractVersion": "2026-10-29.1",
+  "contractVersion": "2026-12-01.1",
   "required": {
     "AUDIO_PROVIDER": {"kind": "enum", "values": ["soniox"], "acceptanceTest": "runtime-transcription"},
     "AUDIO_UDP_ADVERTISED_HOST": {"kind": "host", "acceptanceTest": "runtime-audio-transport"},
@@ -49,6 +49,7 @@
       "separator": ",",
       "acceptanceTest": "portal-login"
     },
+    "CLOUD_CORE_MCP_URL": {"kind": "https-origin", "acceptanceTest": "mentra-mcp"},
     "CLOUD_CORE_OIDC_ISSUER": {"kind": "https-origin", "acceptanceTest": "portal-login"},
     "CLOUD_CORE_OIDC_WORKSPACE_PORTAL_CLIENT_SECRET": {
       "kind": "secret",

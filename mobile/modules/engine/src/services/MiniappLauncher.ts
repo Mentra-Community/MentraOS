@@ -491,7 +491,6 @@ class MiniappLauncher {
       name?: string
       version?: string
       minHostVersion?: string
-      minApiLevel?: number
       type?: string
       ageRating?: unknown
       entry?: {background?: string; ui?: string}
@@ -520,7 +519,6 @@ class MiniappLauncher {
           name: manifest.name,
           version: manifest.version ?? version,
           minHostVersion: manifest.minHostVersion,
-          minApiLevel: manifest.minApiLevel,
           type: manifest.type,
           entry: manifest.entry,
           permissions: manifest.permissions,

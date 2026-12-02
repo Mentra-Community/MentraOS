@@ -43,12 +43,8 @@ describe("miniapp install compatibility", () => {
     ).toBe(true)
   })
 
-  test("reports host and SDK blockers separately", () => {
+  test("reports a Mentra App that is too old", () => {
     expect(checkMiniappInstallCompatibility({minHostVersion: "3.0.0"}, policy)).toMatchObject({
-      compatible: false,
-      blocker: "host",
-    })
-    expect(checkMiniappInstallCompatibility({minApiLevel: 1_000}, policy)).toMatchObject({
       compatible: false,
       blocker: "host",
     })
@@ -64,12 +60,11 @@ describe("what the phone can run", () => {
     ).toEqual({compatible: true})
   })
 
-  test("a Mentra App or SDK that is too old still refuses", () => {
+  test("a Mentra App that is too old still refuses", () => {
     expect(checkMiniappRunsOnPhone({minHostVersion: "3.0.0"}, phone)).toMatchObject({
       compatible: false,
       blocker: "host",
     })
-    expect(checkMiniappRunsOnPhone({minApiLevel: 1_000}, phone)).toMatchObject({compatible: false, blocker: "host"})
   })
 })
 

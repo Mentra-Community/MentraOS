@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ConfirmDialog, licenseStrings, useAsking } from "@mentra/workspace-ui";
+import { ConfirmDialog, licenseStrings, SecretDialog, useAsking } from "@mentra/workspace-ui";
 import { Loader2, RefreshCcw } from "lucide-react";
 import { useId, useReducer, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -126,8 +126,9 @@ interface Issued {
 
 /**
  * The page. A server-type site's secret exists in the `secret` state only, from the answer that created it
- * until Done: not in the query or mutation cache, not in a URL. Its notice is rendered outside the list's
- * loading and error states, so a refetch that fails cannot take it off the screen.
+ * until Done: not in the query or mutation cache, not in a URL. It is shown in a modal over wherever the person
+ * is on the page, rendered outside the list's loading and error states, so a refetch that fails cannot take it
+ * off the screen.
  */
 export function WebsitesPage() {
   const client = useQueryClient();
@@ -170,7 +171,7 @@ export function WebsitesPage() {
 
   return (
     <div className="space-y-6">
-      <SecretNotice secret={secret} onDone={() => dispatch({ type: "dismissed" })} />
+      <WebsiteSecretDialog secret={secret} onDone={() => dispatch({ type: "dismissed" })} />
 
       <section className={PANEL}>
         <div className="border-b border-[#eceeeb] p-5">
@@ -199,11 +200,6 @@ export function WebsitesPage() {
             <RefreshCcw className={`size-4 ${sites.isFetching ? "animate-spin" : ""}`} />
           </Button>
         </div>
-        {change.error || regenerate.error ? (
-          <div className="px-5 pt-5">
-            <ErrorNotice error={change.error ?? regenerate.error} />
-          </div>
-        ) : null}
         {items === undefined && sites.isError ? (
           <div className="p-5">
             <ErrorNotice error={sites.error} />
@@ -218,6 +214,7 @@ export function WebsitesPage() {
           <WebsiteTable
             sites={items}
             busy={busy}
+            statusError={change.error && change.variables ? { clientId: change.variables.clientId, error: change.error } : null}
             onStatus={(clientId, status) => change.mutate({ clientId, status })}
             onRegenerate={clientId => regenerate.mutateAsync(clientId)}
             onRemove={clientId => remove.mutateAsync(clientId)}
@@ -228,52 +225,19 @@ export function WebsitesPage() {
   );
 }
 
-/** The one-time notice while a secret is held, and nothing otherwise. Only Done dismisses it. */
-export function SecretNotice({ secret, onDone }: { secret: SecretState; onDone(): void }) {
-  const [copied, setCopied] = useState(false);
+/** The one-time dialog while a secret is held, and nothing otherwise. Only Done closes it. */
+export function WebsiteSecretDialog({ secret, onDone }: { secret: SecretState; onDone(): void }) {
   if (secret.status !== "shown") return null;
   return (
-    <section role="alert" className="rounded-[24px] border border-[#087d50] bg-[#f1faf5] p-5">
-      <h2 className="text-lg font-bold">Copy the client secret for {secret.name}</h2>
-      <p className="mt-1 text-sm text-[#4f5d54]">
-        This is the only time it is shown. Keep it on the site's server, never in a browser or a repository. If it is
-        lost, regenerate it.
-      </p>
-      <dl className="mt-4 grid gap-3 text-sm">
-        <div>
-          <dt className="font-medium">Client ID</dt>
-          <dd>
-            <code className="break-all">{secret.clientId}</code>
-          </dd>
-        </div>
-        <div>
-          <dt className="font-medium">Client secret</dt>
-          <dd>
-            <code className="break-all">{secret.secret}</code>
-          </dd>
-        </div>
-      </dl>
-      <div className="mt-4 flex gap-3">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            void navigator.clipboard?.writeText(secret.secret).then(() => setCopied(true));
-          }}
-        >
-          {copied ? "Copied" : "Copy secret"}
-        </Button>
-        <Button
-          type="button"
-          onClick={() => {
-            setCopied(false);
-            onDone();
-          }}
-        >
-          Done
-        </Button>
-      </div>
-    </section>
+    <SecretDialog
+      title={`Copy the client secret for ${secret.name}`}
+      description="This is the only time it is shown. Keep it on the site's server, never in a browser or a repository. If it is lost, make a new one."
+      details={[{ label: "Client ID", value: secret.clientId }]}
+      secretLabel="Client secret"
+      secret={secret.secret}
+      copyLabel="Copy secret"
+      onDone={onDone}
+    />
   );
 }
 
@@ -363,12 +327,15 @@ type Asked = { site: WebsiteClient; act: "regenerate" | "remove" };
 export function WebsiteTable({
   sites,
   busy,
+  statusError = null,
   onStatus,
   onRegenerate,
   onRemove,
 }: {
   sites: WebsiteClient[];
   busy: boolean;
+  /** Why the last Disable or Enable failed, shown in that site's row. */
+  statusError?: { clientId: string; error: unknown } | null;
   onStatus(clientId: string, status: WebsiteClient["status"]): void;
   onRegenerate(clientId: string): Promise<void>;
   onRemove(clientId: string): Promise<void>;
@@ -458,6 +425,11 @@ export function WebsiteTable({
                       Remove
                     </Button>
                   </div>
+                  {statusError?.clientId === site.clientId ? (
+                    <div className="mt-2">
+                      <ErrorNotice error={statusError.error} />
+                    </div>
+                  ) : null}
                 </td>
               </tr>
             );

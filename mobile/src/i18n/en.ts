@@ -646,12 +646,6 @@ const en = {
     miniappUpdatingLabel: "{{app}} is updating",
     miniappUpdatingTitle: "Miniapp updating",
     miniappUpdatingMessage: "This miniapp is updating. Please try again shortly.",
-    miniappUpdatePromptTitle: "Update {{name}}?",
-    miniappUpdatePromptMessage: "Version {{version}} is ready. {{name}} will close and reopen to update.",
-    miniappUpdatePromptUpdate: "Update",
-    miniappUpdatePromptNotNow: "Not now",
-    miniappUpdateFailedTitle: "Couldn't update {{name}}",
-    miniappUpdateFailedMessage: "You're still on version {{version}}.",
     pairGlasses: "Pair glasses",
     pairController: "Pair ring",
     setupWithoutGlasses: "Set up without glasses",
@@ -739,6 +733,7 @@ const en = {
   },
   glasses: {
     title: "Glasses",
+    tooHot: "Glasses are too hot. Camera paused until they cool down.",
     gallery: "Gallery",
     galleryDescription: "View your recorded videos and photos.",
     capturing: "Capturing…",
@@ -1481,6 +1476,11 @@ const en = {
     cantSeeSpeech: "What you say and hear",
     cantSeePasswords: "Your passwords",
     leaveConfirmTitle: "Leave {{workspace}}?",
+    // The leave confirm names the miniapps the workspace installed here (not drawn on the board, which says only
+    // "Its miniapps come off this phone."): the list follows the first, the second stands alone, and the third is
+    // for when the phone could not read what is installed.
+    leaveConfirmMiniapps: "These miniapps come off this phone:",
+    leaveConfirmNoMiniapps: "No miniapps come off this phone.",
     leaveConfirmMessage: "Its miniapps come off this phone.",
     leaveConfirmLeave: "Leave",
     leaveConfirmCancel: "Cancel",
@@ -1497,11 +1497,13 @@ const en = {
     lastOwner:
       "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
     somethingWentWrong: "Something went wrong. Try again.",
-    // The update prompt for a running miniapp (UPDATE-2026-10-20.md); the Fleet Phase 11 plan fixes the wording.
-    updatePromptTitle: "Update {{name}}?",
-    updatePromptMessage: "{{name}} will restart.",
-    updatePromptNotNow: "Not now",
-    updatePromptUpdate: "Update",
+    // Not drawn on the board: what a member sees when their workspace's Owners turned off leaving, or joining
+    // other workspaces (the workspace's member settings in Mentra Portal).
+    leaveNotAllowed: "This workspace's Owners don't let members leave. Ask an Owner.",
+    joinNotAllowed: "A workspace you're in doesn't let its members join other workspaces.",
+    // The update offered to a running miniapp, beside its close button: tapping it restarts the miniapp on the update.
+    updateOffer: "Update",
+    updateOfferLabel: "Update {{name}}. It will restart.",
     // The toast after an accepted update fails (provisioning spec, "Running miniapps and update UI").
     updateFailed: "Couldn't update {{name}}. You're still on version {{version}}.",
     // Not worded by the spec or the board. The phone shows the roles with the words of Mentra Portal

@@ -669,7 +669,9 @@ const mockIslandEntries = () => {
         saveScreenshot: jest.fn((...a) => appStatusState.saveScreenshot(...a) ?? Promise.resolve()),
         setHiddenStatus: jest.fn((...a) => appStatusState.setHiddenStatus(...a)),
         invokeAction: jest.fn(() => Promise.resolve(null)),
-        onUpdatePrompt: jest.fn(() => () => {}),
+        updateOffer: jest.fn(() => null),
+        onUpdateOffersChanged: jest.fn(() => () => {}),
+        acceptUpdate: jest.fn(),
         onUpdateFailed: jest.fn(() => () => {}),
         onDeferredUpdateReady: jest.fn(() => () => {}),
         checkForUpdates: jest.fn(() => Promise.resolve()),
@@ -859,6 +861,8 @@ const mockIslandEntries = () => {
     installMiniappFromJsonUrl: jest.fn(() => Promise.resolve({is_ok: () => true, is_error: () => false})),
     // Fleet's managed/unmanaged answer: a pure module, so tests drive the real one (`setFleetManagementState`).
     ...jest.requireActual("./modules/engine/src/services/fleet/fleetManagementState"),
+    // The miniapps a leave takes off the phone: none, unless a test says which.
+    fleetMiniappsLeavingWith: jest.fn(() => []),
     // Credential vaults (real), over the in-memory expo-secure-store and MMKV mocks above.
     ...jest.requireActual("./modules/engine/src/utils/credentials/platform"),
     // The host's copy of miniapp screens' localStorage (real, over the MMKV mock); one data partition.
@@ -999,7 +1003,6 @@ const mockIslandEntries = () => {
     phoneStreamCoordinator: {
       owns: jest.fn(() => false),
       handleGlassesStatus: jest.fn(),
-      handleKeepAliveAck: jest.fn(),
       startUnmanaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       startManaged: jest.fn(() => Promise.resolve({streamId: "x", status: "streaming"})),
       stop: jest.fn(() => Promise.resolve()),

@@ -19,7 +19,6 @@ abstract class ControllerManager {
     abstract fun uploadPhoto(request: PhotoRequest)
     abstract fun startStream(message: Map<String, Any>)
     abstract fun stopStream()
-    abstract fun sendStreamKeepAlive(message: Map<String, Any>)
     abstract fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean)
     abstract fun stopVideoRecording(requestId: String)
 

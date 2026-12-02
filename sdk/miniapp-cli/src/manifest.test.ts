@@ -1,5 +1,8 @@
 import {describe, expect, test} from 'bun:test';
-import {validateManifest} from './manifest';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {validateManifest, withEnvironmentDefaults, withHostVersion} from './manifest';
 
 const minimalValid = {
   packageName: 'com.example.app',
@@ -256,6 +259,43 @@ describe('validateManifest', () => {
       expect(errors.some((e) => e.includes('audience'))).toBe(true);
     });
 
+    test('accepts a routed action with access and role', () => {
+      const {valid, errors} = validateManifest({
+        ...minimalValid,
+        actions: [{id: 'list_reports', description: 'List reports.', route: '/mcp/list_reports', access: 'read', role: 'admin'}],
+      });
+      expect(errors).toEqual([]);
+      expect(valid).toBe(true);
+    });
+
+    test.each(['mcp/list', '/mcp//list', '/mcp/../admin', '/mcp/list?x=1', '/mcp/list#a', `/${'a'.repeat(200)}`, 42])(
+      'rejects the route %p',
+      (route) => {
+        const {valid, errors} = validateManifest({...minimalValid, actions: [{id: 'go', description: 'x', route}]});
+        expect(valid).toBe(false);
+        expect(errors.some((e) => e.includes('actions[0].route'))).toBe(true);
+      },
+    );
+
+    test('rejects unknown access and role values', () => {
+      const {valid, errors} = validateManifest({
+        ...minimalValid,
+        actions: [{id: 'go', description: 'x', route: '/go', access: 'admin', role: 'manager'}],
+      });
+      expect(valid).toBe(false);
+      expect(errors.some((e) => e.includes('access'))).toBe(true);
+      expect(errors.some((e) => e.includes('role'))).toBe(true);
+    });
+
+    test('rejects access or role on an action without a route', () => {
+      const {valid, errors} = validateManifest({
+        ...minimalValid,
+        actions: [{id: 'go', description: 'x', access: 'read'}],
+      });
+      expect(valid).toBe(false);
+      expect(errors.some((e) => e.includes('only to an action with a route'))).toBe(true);
+    });
+
     test('rejects a non-object output schema', () => {
       const {valid, errors} = validateManifest({
         ...minimalValid,
@@ -326,6 +366,13 @@ describe('validateManifest', () => {
     });
   });
 
+  test('a form setting takes a process path on the backend', () => {
+    const form = (process: unknown) =>
+      validateManifest({...minimalValid, configuration: [{key: 'form', type: 'form', setBy: ['workspace'], process}]}).errors;
+    expect(form('/api/forms/process')).toEqual([]);
+    expect(form('api/forms/process').some((e) => e.includes('.process is a form'))).toBe(true);
+  });
+
   describe('configuration', () => {
     test('accepts a list of records with a file field', () => {
       const {valid} = validateManifest({
@@ -349,5 +396,63 @@ describe('validateManifest', () => {
       expect(errors.some((e) => e.includes('declared twice'))).toBe(true);
       expect(errors.some((e) => e.includes('setBy'))).toBe(true);
     });
+  });
+});
+
+describe('withHostVersion', () => {
+  const projectWithSdk = (version: string) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'mentra-host-version-'));
+    mkdirSync(join(cwd, 'node_modules', '@mentra', 'miniapp'), {recursive: true});
+    writeFileSync(join(cwd, 'node_modules', '@mentra', 'miniapp', 'package.json'), JSON.stringify({version}));
+    return cwd;
+  };
+
+  test("writes the SDK's release line, raising a lower minHostVersion", () => {
+    const cwd = projectWithSdk('3.5.4-dev.2');
+    try {
+      expect(withHostVersion({...minimalValid}, cwd).minHostVersion).toBe('3.5.0');
+      expect(withHostVersion({...minimalValid, minHostVersion: '1.42.0'}, cwd).minHostVersion).toBe('3.5.0');
+      expect(withHostVersion({...minimalValid, minHostVersion: '3.5'}, cwd).minHostVersion).toBe('3.5.0');
+    } finally {
+      rmSync(cwd, {recursive: true, force: true});
+    }
+  });
+
+  test('keeps a higher minHostVersion set by hand', () => {
+    const cwd = projectWithSdk('3.5.0');
+    try {
+      expect(withHostVersion({...minimalValid, minHostVersion: '3.5.2'}, cwd).minHostVersion).toBe('3.5.2');
+      expect(withHostVersion({...minimalValid, minHostVersion: '3.6.0'}, cwd).minHostVersion).toBe('3.6.0');
+      expect(withHostVersion({...minimalValid, minHostVersion: '4.0.0'}, cwd).minHostVersion).toBe('4.0.0');
+    } finally {
+      rmSync(cwd, {recursive: true, force: true});
+    }
+  });
+});
+
+describe('withEnvironmentDefaults', () => {
+  const manifest = {
+    packageName: 'com.example.app',
+    configuration: [
+      {key: 'backendUrl', type: 'url', default: '${EXAMPLE_BACKEND_URL}'},
+      {key: 'mode', type: 'string', default: 'auto'},
+    ],
+  };
+
+  test('fills a default written as ${NAME} from the environment, and leaves the rest', () => {
+    const shipped = withEnvironmentDefaults(manifest, {EXAMPLE_BACKEND_URL: ' https://api.example.com '});
+    expect(shipped.configuration).toEqual([
+      {key: 'backendUrl', type: 'url', default: 'https://api.example.com'},
+      {key: 'mode', type: 'string', default: 'auto'},
+    ]);
+  });
+
+  test('names the variable a build left unset', () => {
+    expect(() => withEnvironmentDefaults(manifest, {})).toThrow("names EXAMPLE_BACKEND_URL, which isn't set");
+  });
+
+  test('a manifest without one is the same object', () => {
+    const plain = {packageName: 'com.example.app', configuration: [{key: 'mode', type: 'string', default: 'auto'}]};
+    expect(withEnvironmentDefaults(plain, {})).toBe(plain);
   });
 });

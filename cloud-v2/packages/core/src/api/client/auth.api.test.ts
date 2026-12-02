@@ -53,7 +53,7 @@ afterEach(() => {
 
 describe("POST /miniapp-token email claims", () => {
   test("stamps the verified account email on every miniapp audience", async () => {
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockResolvedValue("wearer@example.com"))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: "wearer@example.com", name: null}))
 
     for (const packageName of ["com.mentra.call", "com.example.notes"]) {
       const claims = await verifiedClaims(await mint(packageName), packageName)
@@ -68,8 +68,20 @@ describe("POST /miniapp-token email claims", () => {
     }
   })
 
+  test("names the person by the account's full name when it has one", async () => {
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: "wearer@example.com", name: "Ada Lovelace"}))
+    expect(await verifiedClaims(await mint("com.mentra.call"), "com.mentra.call")).toMatchObject({name: "Ada Lovelace"})
+  })
+
+  test("has no name claim when the account has no name, never the email in its place", async () => {
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: "wearer@example.com", name: null}))
+    const unnamed = await verifiedClaims(await mint("com.mentra.call"), "com.mentra.call")
+    expect("name" in unnamed).toBe(false)
+    expect(unnamed.email).toBe("wearer@example.com")
+  })
+
   test("omits both claims when there is no verified email", async () => {
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockResolvedValue(null))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: null, name: null}))
 
     const claims = await verifiedClaims(await mint("com.mentra.call"), "com.mentra.call")
     expect(claims.sub).toBe("mu_01TEST")
@@ -78,7 +90,7 @@ describe("POST /miniapp-token email claims", () => {
   })
 
   test("still issues the token when the account lookup fails", async () => {
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockRejectedValue(new Error("GoTrue timed out")))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockRejectedValue(new Error("GoTrue timed out")))
 
     const claims = await verifiedClaims(await mint("com.mentra.call"), "com.mentra.call")
     expect(claims.sub).toBe("mu_01TEST")
@@ -88,7 +100,7 @@ describe("POST /miniapp-token email claims", () => {
   test("does not wait past the deadline for a stalled account lookup", async () => {
     let signal: AbortSignal | undefined
     mocks.push(
-      spyOn(trustedEmail, "trustedAccountEmail").mockImplementation((_id, options) => {
+      spyOn(trustedEmail, "trustedAccount").mockImplementation((_id, options) => {
         signal = options?.signal
         return new Promise(() => {})
       }),
@@ -106,7 +118,7 @@ describe("POST /miniapp-token for development builds", () => {
   test("mints from the access token and package name alone, without verifying or calling anything else", async () => {
     // A dev build of a package is that package: the phone applies the signer
     // rule and Core mints exactly what it mints for the installed miniapp.
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockResolvedValue(null))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: null, name: null}))
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
       throw new Error("the miniapp-token route must not call another service")
     }) as never)
@@ -130,7 +142,7 @@ describe("POST /miniapp-token for development builds", () => {
 
 describe("POST /miniapp-token features", () => {
   beforeEach(() => {
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockResolvedValue(null))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: null, name: null}))
   })
 
   test("puts the person's licensed features for the package in the token, as sorted by the lookup", async () => {
@@ -171,7 +183,7 @@ describe("POST /miniapp-token features", () => {
 
   test("keeps the other claims beside features", async () => {
     featuresFor.mockResolvedValue(["call.unlimited"])
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockResolvedValue("wearer@example.com"))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: "wearer@example.com", name: null}))
 
     expect(await verifiedClaims(await mint("com.mentra.call"), "com.mentra.call")).toMatchObject({
       sub: "mu_01TEST",
@@ -257,7 +269,7 @@ describe("POST /miniapp-token features", () => {
 
 describe("POST /miniapp-token workspace and local-build claims", () => {
   beforeEach(() => {
-    mocks.push(spyOn(trustedEmail, "trustedAccountEmail").mockResolvedValue(null))
+    mocks.push(spyOn(trustedEmail, "trustedAccount").mockResolvedValue({email: null, name: null}))
   })
 
   test("names the workspace that assigned the package, as the lookup answers it for this person and package", async () => {

@@ -179,10 +179,6 @@ class Mach1 : SGCManager() {
 
     }
 
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-
-    }
-
     override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {
 
     }

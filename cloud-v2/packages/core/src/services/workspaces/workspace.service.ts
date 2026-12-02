@@ -36,12 +36,16 @@ import {
   canChangeRole,
   capabilitiesForRole,
   describeDeletionHolds,
+  MEMBER_POLICY_CHANGED_ACTION,
+  MEMBER_POLICY_KEYS,
+  memberPolicyOf,
   roleAtLeast,
   WORKSPACE_ROLES,
   type OrganizationCapability,
   type OrganizationWorkspaceCreated,
   type OrganizationWorkspaceListItem,
   type PrincipalResponse,
+  type WorkspaceMemberPolicy,
   type WorkspaceRole,
   type WorkspaceSummary,
 } from "@mentra/workspace-contract"
@@ -507,6 +511,84 @@ export async function renameWorkspace(
   })
 }
 
+/** The workspace's member policy: everything is allowed until an Owner turns it off. */
+export async function getMemberPolicy(workspaceId: string): Promise<WorkspaceMemberPolicy> {
+  const row = await WorkspaceModel.findOne({workspaceId})
+    .select({_id: 0, memberPolicy: 1})
+    .lean<Pick<WorkspaceRow, "memberPolicy">>()
+  return memberPolicyOf(row?.memberPolicy)
+}
+
+/**
+ * Change the workspace's member policy: `changes` names the settings to set, and the rest stay. Only who holds
+ * `workspace.memberPolicy.manage` may (an Owner, an Organization Admin, the system). It bumps the authorization
+ * revision, since it changes what a member may do, and records `workspace.member_policy_changed` with the
+ * settings that changed. Setting what is already so changes nothing.
+ */
+export async function setMemberPolicy(
+  actor: Actor,
+  workspaceId: string,
+  changes: Partial<WorkspaceMemberPolicy>,
+  expectedRevision: number,
+): Promise<{summary: WorkspaceSummary; memberPolicy: WorkspaceMemberPolicy}> {
+  return withTransaction(async session => {
+    const workspace = await loadActiveWorkspace(session, workspaceId)
+    assertRevision(workspace, expectedRevision)
+    const role = await actingRole(session, actor, workspaceId)
+    if (!role || !capabilitiesForRole(role).has("workspace.memberPolicy.manage")) {
+      fail("forbidden", "changing what members may do requires the owner role")
+    }
+    const current = memberPolicyOf(workspace.memberPolicy)
+    const changed = MEMBER_POLICY_KEYS.filter(key => changes[key] !== undefined && changes[key] !== current[key])
+    if (changed.length === 0) return {summary: toSummary(workspace), memberPolicy: current}
+
+    const next = {...current, ...Object.fromEntries(changed.map(key => [key, changes[key]]))} as WorkspaceMemberPolicy
+    const updated = await bumpRevision(session, workspaceId, expectedRevision, {memberPolicy: next})
+    await recordWorkspaceEvent(session, {
+      workspaceId,
+      action: MEMBER_POLICY_CHANGED_ACTION,
+      actor: auditActor(actor),
+      target: {workspaceId},
+      before: Object.fromEntries(changed.map(key => [key, current[key]])),
+      after: Object.fromEntries(changed.map(key => [key, next[key]])),
+    })
+    return {summary: toSummary(updated), memberPolicy: next}
+  })
+}
+
+/** Whether a member holding `role` is held by the workspace's member policy: whoever can change it is not. */
+export function boundByMemberPolicy(role: WorkspaceRole): boolean {
+  return !capabilitiesForRole(role).has("workspace.memberPolicy.manage")
+}
+
+/**
+ * The workspace that keeps `actor` from joining another: one they are in, as a member its policy
+ * binds, whose Owners don't let members join other workspaces. Null when none does. An Organization Admin
+ * is never held.
+ */
+export async function workspaceRefusingOtherJoins(
+  session: ClientSession | null,
+  actor: Actor & {kind: "user"},
+): Promise<string | null> {
+  if (actor.isOrganizationAdmin || !isId(actor.mentraUserId)) return null
+  const memberships = await WorkspaceMembershipModel.find({mentraUserId: actor.mentraUserId, status: "active"})
+    .select({_id: 0, workspaceId: 1, role: 1})
+    .session(session)
+    .lean<Array<{workspaceId: string; role: string}>>()
+  const bound = memberships.filter(row => boundByMemberPolicy(row.role as WorkspaceRole)).map(row => row.workspaceId)
+  if (bound.length === 0) return null
+  const refusing = await WorkspaceModel.findOne({
+    workspaceId: {$in: bound},
+    status: "active",
+    "memberPolicy.membersMayJoinOthers": false,
+  })
+    .select({_id: 0, workspaceId: 1})
+    .sort({_id: 1})
+    .session(session)
+    .lean<{workspaceId: string}>()
+  return refusing?.workspaceId ?? null
+}
+
 /**
  * Delete a workspace after confirming its name. Deleting ends every membership,
  * revokes every credential and pending invitation, ends the workspace's licenses
@@ -654,7 +736,11 @@ export async function removeMember(
   })
 }
 
-/** The actor leaves a workspace they belong to. The last owner cannot, unless it is their own automatic workspace holding nothing, which is deleted. */
+/**
+ * The actor leaves a workspace they belong to. The last owner cannot, unless it is their own automatic workspace
+ * holding nothing, which is deleted. A member the workspace's policy binds cannot while its Owners don't let
+ * members leave (`leave_not_allowed`).
+ */
 export async function leaveWorkspace(actor: Actor & {kind: "user"}, workspaceId: string): Promise<void> {
   await withTransaction(async session => {
     const workspace = await loadActiveWorkspace(session, workspaceId)
@@ -664,6 +750,13 @@ export async function leaveWorkspace(actor: Actor & {kind: "user"}, workspaceId:
           .lean<MembershipRow>()
       : null
     if (!membership) fail("not_found", "not a member of this workspace")
+    if (
+      !memberPolicyOf(workspace.memberPolicy).membersMayLeave &&
+      !actor.isOrganizationAdmin &&
+      boundByMemberPolicy(membership.role as WorkspaceRole)
+    ) {
+      fail("leave_not_allowed", "this workspace's owners don't let members leave. Ask an owner.")
+    }
     if (membership.role === "owner") {
       // The person's own automatic workspace that holds nothing goes, as when they join another: the Mentra App
       // asks them to leave it before joining, and the last owner could otherwise never leave.

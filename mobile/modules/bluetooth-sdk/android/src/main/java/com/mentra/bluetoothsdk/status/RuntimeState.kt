@@ -23,6 +23,18 @@ data class GlassesBatteryState(
     val level: Int?,
 )
 
+/** Whether the glasses are too hot for camera work, as Mentra Live reports it (`glasses_heat`). */
+enum class GlassesHeat(val value: String) {
+    /** Cool enough: camera work runs. */
+    OK("ok"),
+    /** Too hot: the glasses stopped photos, video and streams, and refuse them (`too_hot`) until they cool. */
+    HOT("hot");
+
+    internal companion object {
+        fun fromValue(value: String?): GlassesHeat = values().firstOrNull { it.value == value } ?: OK
+    }
+}
+
 data class ConnectedGlassesInfo(
     val appVersion: String?,
     val bluetoothName: String?,
@@ -76,6 +88,7 @@ sealed interface GlassesRuntimeState {
         val signal: SignalState,
         val voiceActivityDetectionEnabled: Boolean,
         val wifi: WifiStatus,
+        val heat: GlassesHeat = GlassesHeat.OK,
     ) : GlassesRuntimeState {
         override val connected: Boolean = true
     }
@@ -98,6 +111,7 @@ sealed interface GlassesRuntimeState {
                 ),
                 voiceActivityDetectionEnabled = status.voiceActivityDetectionEnabled,
                 wifi = status.wifi,
+                heat = status.heat,
             )
         }
 

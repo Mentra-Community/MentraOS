@@ -4,10 +4,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   EMPTY_FORM,
   parseWebsiteForm,
-  SecretNotice,
   secretReducer,
   WEBSITES_QUERY_KEY,
   WebsitesPage,
+  WebsiteSecretDialog,
   type SecretState,
   type WebsiteClient,
   type WebsiteForm,
@@ -103,12 +103,13 @@ describe("the Miniapp websites page", () => {
   });
 });
 
-describe("the one-time secret notice", () => {
-  const notice = (secret: SecretState) => renderToStaticMarkup(<SecretNotice secret={secret} onDone={() => {}} />);
+describe("the one-time secret dialog", () => {
+  const notice = (secret: SecretState) => renderToStaticMarkup(<WebsiteSecretDialog secret={secret} onDone={() => {}} />);
 
-  test("shows the client ID and secret once issued, and nothing once dismissed", () => {
+  test("shows the client ID and secret in a modal once issued, and nothing once dismissed", () => {
     const shown = secretReducer({ status: "hidden" }, { type: "issued", name: "Paperwork", clientId: paperwork.clientId, secret: SECRET });
     const html = notice(shown);
+    expect(html).toContain("<dialog");
     expect(html).toContain("Copy the client secret for Paperwork");
     expect(html).toContain(paperwork.clientId);
     expect(html).toContain(SECRET);

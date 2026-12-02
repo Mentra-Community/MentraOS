@@ -75,7 +75,7 @@ export async function websiteTokenResponse(
       mentraUserId: identity.mentraUserId,
       tenantId: identity.tenantId,
       packageName: client.website.packageName,
-      website: {clientId: client.clientId, ttlSec: WEBSITE_TOKEN_TTL_SEC},
+      client: {clientId: client.clientId, ttlSec: WEBSITE_TOKEN_TTL_SEC},
     })
     return {
       ok: true,

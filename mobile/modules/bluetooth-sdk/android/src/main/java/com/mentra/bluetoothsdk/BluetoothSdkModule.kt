@@ -261,8 +261,8 @@ class BluetoothSdkModule : Module() {
                     sendEvent("stream_status", event.values)
                 }
 
-                override fun onKeepAliveAck(event: KeepAliveAckEvent) {
-                    sendEvent("keep_alive_ack", event.values)
+                override fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {
+                    sendEvent("message_delivery_failed", event.values)
                 }
 
                 override fun onOtaStartAck(event: OtaStartAckEvent) {
@@ -409,7 +409,7 @@ class BluetoothSdkModule : Module() {
             "mic_lc3",
             "mic_health",
             "stream_status",
-            "keep_alive_ack",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",
@@ -797,7 +797,7 @@ class BluetoothSdkModule : Module() {
         }
 
         // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
-        SdkAsyncFunction("capturePhoto") { params: Map<String, Any?> ->
+        SdkCoroutineFunction("capturePhoto") { params: Map<String, Any?> ->
             val capture = requireSdk().capturePhoto(PhotoRequest.fromMap(params))
             val cutoff = System.currentTimeMillis() - 30 * 60_000L
             photoCaptures.values.removeIf { it.createdAtMs < cutoff }

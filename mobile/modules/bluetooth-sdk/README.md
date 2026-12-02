@@ -94,6 +94,16 @@ For Expo apps, add the plugin to `app.json` or `app.config.ts`:
 }
 ```
 
+On iOS the SDK's speech models link against onnxruntime's C library, the
+`onnxruntime-c` pod. Its usual download host, `download.onnxruntime.ai`, can be
+unreachable, so the plugin adds Mentra's copy of the pod to your `Podfile`. An
+app without the plugin (React Native without Expo) adds the same line to its
+app target:
+
+```ruby
+pod 'onnxruntime-c', :podspec => 'https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/onnxruntime-c-1.18.0/onnxruntime-c.podspec.json'
+```
+
 Then regenerate native projects and run a development build:
 
 ```sh
@@ -737,16 +747,16 @@ await capture.release() // the full photo isn't needed (any more): the glasses d
 
 `takePhoto(options)` is `capturePhoto(options).photo()` followed by `release()`: the whole photo, with no preview, and the glasses' copy deleted.
 
-`size` defaults to `"auto"`: the largest photo that arrives in about 2 seconds on the link it is sent over, which the glasses decide when they send it. Over Bluetooth that is 1280x960 at JPEG quality 60, whatever `compress` says; over the glasses Wi-Fi link, the full sensor as captured. `"low"` is 640x480, `"medium"` 1280x960, `"high"` 2560x1920 and `"max"` the full sensor, 4032x3024, except that over Bluetooth `"high"` arrives at 1600x1200 and `"max"` at 1920x1440. Glasses from before `auto` take it as `"medium"`.
+`size` defaults to `"auto"`: a size for the link the photo is sent over, which the glasses decide when they send it. Over Bluetooth that is 1280x960 at JPEG quality 60, whatever `compress` says, the largest that arrives in about 2 seconds; over the glasses Wi-Fi link, 2560x1920 (5 MP) as captured. For the full sensor, ask for `"max"`. `"low"` is 640x480, `"medium"` 1280x960, `"high"` 2560x1920 and `"max"` the full sensor, 4032x3024, except that over Bluetooth `"high"` arrives at 1600x1200 and `"max"` at 1920x1440. Glasses from before `auto` take it as `"medium"`.
 
-`preview: true` asks the glasses for a small preview (at most 500 px), sent over Bluetooth right after the capture and before any full photo; the capture then has `preview`. Without it the glasses send none and the capture has no `preview` (Kotlin's `preview()` and Swift's `preview()` fail with `preview_not_requested`), which leaves Bluetooth to the full photos: ask for a preview only when you show it before the full photo. For a preview only, await it and `release()` without calling `photo()`. The full photo waits on the glasses (deferred delivery) until the first `photo()` call asks for it, for 30 minutes at most; later calls return the same photo, and not calling `photo()` is how a photo is skipped. The file is in the app's cache folder and is yours to move or delete. It needs no internet connection. Any number of captures can be in flight: the glasses refuse one (`CAMERA_BUSY`) only while another is being taken, never because photos are being sent. With `queue: true`, a capture waits in the camera's queue instead, up to 10: for photos back to back, as a camera session's continuous trigger takes them, not for presses. After the glasses restart or reconnect, the SDK asks again for the previews and photos it still waits for. A preview that didn't arrive rejects `preview` with `PREVIEW_FAILED`; the full photo can still be asked for. Glasses without deferred photos (`deferredPhotosVersion` below 2 in the glasses status) send the whole photo at once: `photo()` resolves with it, and it is also the preview when one was asked for.
+`preview: true` asks the glasses for a small preview (at most 500 px), sent over Bluetooth right after the capture and before any full photo; the capture then has `preview`. Without it the glasses send none and the capture has no `preview` (Kotlin's `preview()` and Swift's `preview()` fail with `preview_not_requested`), which leaves Bluetooth to the full photos: ask for a preview only when you show it before the full photo. For a preview only, await it and `release()` without calling `photo()`. The full photo waits on the glasses (deferred delivery) until the first `photo()` call asks for it, for 30 minutes at most; later calls return the same photo, and not calling `photo()` is how a photo is skipped. The file is in the app's cache folder and is yours to move or delete. It needs no internet connection. Any number of captures can be in flight: the glasses refuse one (`CAMERA_BUSY`) only while another is being taken, never because photos are being sent. With `queue: true`, a capture waits in the camera's queue instead, up to 10: for photos back to back, as a camera session takes them with `ready()`, not for presses. After the glasses restart or reconnect, the SDK asks again for the previews and photos it still waits for. A preview that didn't arrive rejects `preview` with `PREVIEW_FAILED`; the full photo can still be asked for. Glasses without deferred photos (`deferredPhotosVersion` below 2 in the glasses status) send the whole photo at once: `photo()` resolves with it, and it is also the preview when one was asked for.
 
 ### Photos over Wi-Fi
 
 Full photos travel over the fast link (the glasses Wi-Fi) while it is up,
 whoever holds it, and over Bluetooth otherwise: `capture.photo()` and
 `takePhoto` pick the way by themselves. `BluetoothSdk.link` shows both links,
-and an app that takes many photos can run a continuous capture (below), or hold
+and an app that takes many photos can open a camera session (below), or hold
 the fast link itself for as long as it needs it:
 
 ```ts
@@ -776,27 +786,30 @@ password or address. On an iPhone, joining the glasses' hotspot takes the
 phone's Wi-Fi while it is held, so hold it only while you take photos.
 
 `openCamera(options)` opens the camera for a stretch of work (documenting a
-site, a walk-through), built on `link`: from open to `close()` the SDK holds the
-fast link, so full photos come over Wi-Fi, and keeps the camera warm with the
-session's settings, so each photo is taken at once. Every photo goes through the
-session the same way, one at a time; only what asks for it differs.
-`session.capture(options)` takes one photo (a tap), in the session's turn, even
-while only Bluetooth is left. `session.continuous(options)` takes photos back to
-back on their own, as fast as the camera takes them, each handed to `onPhoto`,
-until `stop()`, which keeps the session. It waits by itself while the fast link
-is down, so photos never pile up on the glasses behind Bluetooth. Each photo is
-a capture like `capturePhoto`'s; release each when done. `close()` stops taking
-photos at once, and resolves and gives the link and camera back once the photos
-the session handed out are released:
+site, a walk-through). While it is open the camera stays warm, so each photo is
+taken at once, and the SDK holds the fast link for you: you don't call
+`link.openFast()` yourself.
+
+- `await session.capture(options)` takes one photo now (a tap), with these
+  options over the session's. It works over Bluetooth too.
+- To take photos back to back, ask for each once the session has room for it: `await session.ready()`, then `session.capture({...options, queue: true})`. A queued capture waits in the glasses camera's own queue behind the photo being taken, so the camera goes as fast as it can with no round trip between photos; a capture without `queue` (a tap) waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while the glasses are connected and fewer than 12 of the session's photos are unreleased with the fast link up, or none over Bluetooth only. So with the fast link up you get about one photo a second; without it (the glasses out of Wi-Fi range, or the link couldn't come up), about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size (1280x960 for `size: "auto"`). Once the link is back it speeds up again by itself. `link.state.fast` and `link.onChange` tell you which.
+  - `ready()` waits while the glasses are disconnected, and rejects once the session closes.
+- Each photo is a capture like `capturePhoto`'s. Release each one once you have it (`photo()`, then `release()`): `ready()` counts the unreleased ones. Release a queued capture you no longer want before the camera takes it, and the glasses drop it.
+- `close()` stops taking photos, and resolves once every photo the session handed out is released.
 
 ```ts
 const camera = BluetoothSdk.openCamera({size: "medium"})
 const one = await camera.capture({sound: true}) // a tap
-const auto = camera.continuous({sound: false}) // silent
-auto.onPhoto((capture) => {
-  // a normal capture: captured, photo(), release()
-})
-auto.stop()
+let running = true
+while (running) {
+  await camera.ready() // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({sound: false, queue: true}) // silent, queued on the glasses camera
+  capture.captured.then(async () => {
+    const photo = await capture.photo() // {fileUri, thumbnail, ...}
+    await capture.release() // over Bluetooth, the next photo waits for this
+  })
+}
 await camera.close()
 ```
 
@@ -827,7 +840,7 @@ await BluetoothSdk.startStream({
 await BluetoothSdk.stopStream()
 ```
 
-Use `rtmp://` or `rtmps://` for RTMP, `srt://` for SRT, and `http://` or `https://` for WHIP/WebRTC ingest. `startStream()` resolves with the correlated `stream_status` event once the glasses report `status: "streaming"`; `stopStream()` resolves when the glasses report `status: "stopped"` or confirms the stream was already stopped / not streaming. `stopStream()` returns a normalized stopped event for that already-stopped case. Stream starts reject if the glasses report an error before streaming; stream stops reject for real stop errors, send failure, another stop in flight, or timeout. Stream video input fields are `width`, `height`, `bitrate`, and `fps`. The SDK sends stream keep-alives automatically while streaming and reports keep-alive failures through `stream_status`. The camera light is always enabled while streaming.
+Use `rtmp://` or `rtmps://` for RTMP, `srt://` for SRT, and `http://` or `https://` for WHIP/WebRTC ingest. `startStream()` resolves with the correlated `stream_status` event once the glasses report `status: "streaming"`; `stopStream()` resolves when the glasses report `status: "stopped"` or confirms the stream was already stopped / not streaming. `stopStream()` returns a normalized stopped event for that already-stopped case. Stream starts reject if the glasses report an error before streaming; stream stops reject for real stop errors, send failure, another stop in flight, or timeout. Stream video input fields are `width`, `height`, `bitrate`, and `fps`. The camera light is always enabled while streaming.
 `stream_status` events may include `resolvedConfig`, which reports the effective transport, video, and audio settings after glasses defaults, clamps, and camera preflight. The resolved effective frame rate is reported as `resolvedConfig.video.fps`. While live, supported firmware emits periodic `streaming` events whose `stats` object contains `bitrate` (bits per second), `fps`, `droppedFrames`, `duration` (seconds), and `temperatureC` when the CPU sensor is available.
 
 ## Events

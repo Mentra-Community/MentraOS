@@ -24,7 +24,8 @@ describe("the consent route (third-party clients only)", () => {
   test("the sign-in scopes are one line; any other scope is shown by its name", () => {
     expect(describeScopes(["openid", "email", "profile"])).toEqual(["Read basic information"]);
     expect(describeScopes(["openid"])).toEqual(["Read basic information"]);
-    expect(describeScopes(["openid", "email", "offline_access"])).toEqual(["Read basic information", "offline_access"]);
+    // offline_access changes nothing the person would notice, so it isn't shown.
+    expect(describeScopes(["openid", "email", "offline_access"])).toEqual(["Read basic information"]);
     expect(describeScopes(["something_new"])).toEqual(["something_new"]);
     expect(describeScopes([])).toEqual([]);
   });
@@ -46,6 +47,8 @@ describe("the consent route (third-party clients only)", () => {
         scopes: ["openid"],
         redirectUri: "https://notes.example/auth/callback?x=1",
         packageName: "com.example.notes",
+        clientKind: "website",
+        miniapps: [],
       },
     });
     const navigate = mock((_url: string) => undefined);
@@ -58,6 +61,72 @@ describe("the consent route (third-party clients only)", () => {
     expect(await decideConsent({ api, navigate }, "uid-1234567890", "deny")).toEqual({ kind: "redirecting" });
     expect(api.decide.mock.calls).toEqual([["uid-1234567890", "deny"]]);
     expect(navigate.mock.calls).toEqual([[CONTINUATION]]);
+  });
+
+  test("an AI client: its name beside the host it returns to, the person's miniapps all ticked, Allow sends them", async () => {
+    const api = createFakeInteractions({
+      details: {
+        kind: "ok",
+        prompt: "consent",
+        clientName: "Claude",
+        scopes: [],
+        redirectUri: "https://claude.ai/api/mcp/auth_callback",
+        packageName: null,
+        clientKind: "mcp",
+        miniapps: [
+          { packageName: "com.mentra.notes", name: "Notes", iconUrl: "https://miniapps.mentraglass.com/com.mentra.notes/icon.png" },
+          { packageName: "com.mentra.captions", name: "Captions", iconUrl: null },
+        ],
+      },
+    });
+    const navigate = mock((_url: string) => undefined);
+    const state = await startConsent({ api, navigate }, "?interaction=uid-1234567890");
+    if (state.kind !== "consent") throw new Error(state.kind);
+    expect(state.consent.aiClient).toEqual({
+      host: "claude.ai",
+      miniapps: [
+        { packageName: "com.mentra.notes", name: "Notes", iconUrl: "https://miniapps.mentraglass.com/com.mentra.notes/icon.png" },
+        { packageName: "com.mentra.captions", name: "Captions", iconUrl: null },
+      ],
+    });
+    const html = renderToStaticMarkup(<ConsentView consent={state.consent} busy={false} onDecision={() => undefined} />);
+    expect(html).toContain("Allow Claude (claude.ai) to use your Mentra miniapps?");
+    expect(html).toContain("Claude will be able to use the miniapps you tick, as you.");
+    expect(html).not.toContain("It will also be able to:");
+    // Each miniapp with its icon; one without an icon keeps its place.
+    expect(html).toContain('src="https://miniapps.mentraglass.com/com.mentra.notes/icon.png"');
+    expect(html.match(/class="miniapp-icon"/g)).toHaveLength(2);
+    expect(html).toContain("Notes");
+    expect(html).toContain("Captions");
+    expect(html.match(/checked=""/g)).toHaveLength(2);
+    expect(await decideConsent({ api, navigate }, "uid-1234567890", "allow", ["com.mentra.notes"])).toEqual({ kind: "redirecting" });
+    expect(api.decide.mock.calls).toEqual([["uid-1234567890", "allow", ["com.mentra.notes"]]]);
+  });
+
+  test("an AI client's screen lists only the miniapps, not the sign-in scopes it also asks for", () => {
+    const html = renderToStaticMarkup(
+      <ConsentView
+        consent={{
+          clientName: "Claude",
+          scopes: ["openid", "email", "profile", "offline_access"],
+          aiClient: { host: "claude.ai", miniapps: [{ packageName: "com.mentra.notes", name: "Notes", iconUrl: null }] },
+        }}
+        busy={false}
+        onDecision={() => undefined}
+      />,
+    );
+    expect(html).not.toContain("It will also be able to:");
+    expect(html).not.toContain("Read basic information");
+    expect(html).not.toContain("offline_access");
+    expect(html).toContain("Notes");
+  });
+
+  test("an AI client with no miniapp to use can only be denied", () => {
+    const html = renderToStaticMarkup(
+      <ConsentView consent={{ clientName: "Claude", scopes: [], aiClient: { host: "claude.ai", miniapps: [] } }} busy={false} onDecision={() => undefined} />,
+    );
+    expect(html).toContain("None of your miniapps can be used by AI clients yet.");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Allow<\/button>/);
   });
 
   test("an interaction that is not waiting for consent is an error", async () => {

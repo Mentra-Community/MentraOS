@@ -25,6 +25,10 @@ resolve one (from the token's `email` + `email_verified` claims). It is absent
 for OEM accounts and unverified addresses, and it can change, so key stored data
 on `mentraUserId`.
 
+`session.name` is the account's full name, when it has one (from the token's
+`name` claim; Google sign-in sets it, an email and password account has none):
+what to call the person. It is never empty and never the email in its place.
+
 `session.workspaceId` is the person's workspace, but only when that workspace
 assigned your miniapp through Fleet; for every other miniapp it is `null`, so a
 miniapp never learns which workspace someone belongs to unless the workspace
@@ -132,7 +136,11 @@ A miniapp installed from a local-network address (a developer's own machine)
 has no domain to vouch for its package name, so it could claim any name,
 yours included. Core marks the tokens it mints for such a build, and this
 package refuses them unless the backend allows local builds: a verification
-fails with a `MentraAuthError` whose `code` is `local_build_not_allowed`.
+fails with a `MentraAuthError` whose `code` is `local_build_not_allowed`, and
+whose message says how to allow them. The first refusal also logs that once,
+with the package name, so a development backend missing the setting says so
+instead of failing quietly. `miniappFiles` answers such a request `403` with
+`{error: "local_build_not_allowed", message}`.
 
 Allow them only on your development backend, by setting this in that
 deployment's environment and nowhere else:

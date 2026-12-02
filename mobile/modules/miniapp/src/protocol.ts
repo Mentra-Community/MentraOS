@@ -12,7 +12,11 @@
 // Miniapp → phone (request, via bridge envelope)
 // ============================================================================
 
-/** A change to the contract with the Mentra App raises `apiLevel` in package.json (sdk/README.md, "API level"). */
+/**
+ * The Mentra App names the request types it implements in CONNECT_ACK, and the SDK refuses any other before sending it
+ * (sdk/README.md, "Compatibility"). A request whose arguments or answer change takes a new name (`..._v2`), so a host
+ * that lists a name supports exactly that shape.
+ */
 export enum MiniappRequestType {
   /** Handshake: miniapp announces itself and asks phone to bind the session. */
   CONNECT = "miniapp_connect",
@@ -245,10 +249,8 @@ export enum MiniappRequestType {
   CAMERA_OPEN = "miniapp_camera_open",
   /** One photo in a camera session's turn (`camera.capture`): `{cameraId, photoId, ...photo options}`; answers once it started. */
   CAMERA_SESSION_CAPTURE = "miniapp_camera_session_capture",
-  /** Start a camera session's continuous trigger (`camera.continuous`): `{cameraId, runId, ...photo options}`. */
-  CAMERA_CONTINUOUS_START = "miniapp_camera_continuous_start",
-  /** Stop a continuous trigger (`run.stop`), keeping its session: `{cameraId, runId}`. */
-  CAMERA_CONTINUOUS_STOP = "miniapp_camera_continuous_stop",
+  /** Wait until a camera session has room for another photo (`camera.ready`): `{cameraId}`; fails once it closes. */
+  CAMERA_SESSION_READY = "miniapp_camera_session_ready",
   /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released and the link given back. */
   CAMERA_CLOSE = "miniapp_camera_close",
   VIDEO_RECORDING_START = "miniapp_video_recording_start",
@@ -411,9 +413,6 @@ export enum MiniappResponseType {
    */
   STREAM_PREVIEW_STATUS = "miniapp_stream_preview_status",
 
-  /** Push: a photo a continuous trigger took on its own, `{runId, photoId}`; its stages are a capture's. */
-  CAMERA_CONTINUOUS_PHOTO = "miniapp_camera_continuous_photo",
-
   /**
    * Push: phone is about to tear down the miniapp's session. Gives the SDK
    * a brief window (~50ms grace on the phone side) to fire one last
@@ -497,6 +496,9 @@ export enum MiniappErrorCode {
 
   /** Request routed to a method that isn't supported yet. */
   NOT_IMPLEMENTED = "NOT_IMPLEMENTED",
+
+  /** This Mentra App doesn't support the request or setting: the person has to update it (`NeedsNewerMentraAppError`). */
+  NEEDS_NEWER_APP = "NEEDS_NEWER_APP",
 
   /** Request timed out or the session was torn down before it could complete. */
   REQUEST_ABORTED = "REQUEST_ABORTED",

@@ -351,10 +351,9 @@ const {status} = await engine.miniapps.install(miniappUrl, {source: "link", conf
 await engine.miniapps.installFromLink(link, {source: "link", confirm, schemes, directoryUrl}) // an open link, a package link or a miniapp URL
 await engine.miniapps.uninstall(packageName, version?)
 await engine.miniapps.invokeAction(packageName, actionId, params?, timeoutMs?) // host-only actions included
-const offPrompt = engine.miniapps.onUpdatePrompt((prompt) => {
-  // Show "Update {prompt.displayName}?" and answer it.
-  prompt.answer(userChoseUpdate ? "update" : "not_now")
-})
+engine.miniapps.updateOffer(packageName)        // {packageName, version} | null: an update offered to a running miniapp
+const offOffers = engine.miniapps.onUpdateOffersChanged(() => { … })
+engine.miniapps.acceptUpdate(packageName)       // the person chose Update: close, install, reopen
 const offFailure = engine.miniapps.onUpdateFailed(({displayName, installedVersion}) => { … })
 const offDeferred = engine.miniapps.onDeferredUpdateReady((packageName) => { … }) // check for updates again
 engine.miniapps.startWait(packageName)          // "check" | "update" | null: what its start waits for
@@ -365,8 +364,7 @@ const offWait = engine.miniapps.onStartWaitChanged(() => { … })
 `miniapp.json`, answering the miniapp server's sign-in challenge with that package's
 token, checks that the URL's domain owns the package name, registers the URL in Core's
 registry, then calls your `confirm(preview)` to show an install sheet (omit it for a
-headless install), checks the phone can run the miniapp (its `minHostVersion` and
-`minApiLevel`), and downloads, verifies and installs its ZIP. A miniapp's
+headless install), checks the phone can run the miniapp (its `minHostVersion`), and downloads, verifies and installs its ZIP. A miniapp's
 `hardwareRequirements` describe the glasses and never stop an install or an update:
 the preview's `missingHardware` lists the required hardware the paired glasses (or
 none) lack, for the sheet to show, as "Needs glasses with a camera." `opened` means it was already installed from that URL. A failure
@@ -557,11 +555,12 @@ the miniapp's splash as soon as it is opened, and say it is updating while
 `startWait(packageName)` is `"update"`. `stop` cancels a start that still waits:
 nothing starts.
 
-`onUpdatePrompt` is how the host renders the question before an update closes a
-running miniapp. The engine decides when a prompt may appear:
-only while the app is in the foreground, one at a time, and at most once a day
-per miniapp. If the update fails after the user accepts, the engine starts the
-installed version again and calls `onUpdateFailed`.
+A running miniapp is never stopped for an automatic update. The engine offers the
+update instead (`updateOffer`), without downloading it, and the host shows the
+offer discreetly, without covering the miniapp. Ignored, the update installs once
+the miniapp stops, or before its next start. `acceptUpdate` installs it now: the
+engine closes the miniapp, installs the update and opens it again. If that fails,
+the engine starts the installed version again and calls `onUpdateFailed`.
 
 ## `engine.stores.*` — escape hatch (not the OEM contract)
 

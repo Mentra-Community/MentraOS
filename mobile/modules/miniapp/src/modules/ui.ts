@@ -176,23 +176,30 @@ export interface UIModule<TChannels extends object = Record<string, unknown>> {
 }
 
 /**
- * Wire-level envelope types. Internal — not exported.
+ * Wire-level envelope types: not part of the SDK surface. `@mentra/miniapp/testing`
+ * exports them for a fake host (the miniapp harness), so a change here fails to
+ * compile there.
  *
  * `requestId` is set on RPC frames (call, result, cancel). Broadcast
  * `UI_MESSAGE` / `UI_SEND` frames carry no `requestId`. `UI_CANCEL`
- * frames carry only `requestId` (no channel, no payload).
+ * frames carry only `requestId` (no channel, no payload). An RPC reply's
+ * `payload` is an `RpcReplyEnvelope`.
  */
-type UISendEnvelope =
+export type UISendEnvelope =
   | {type: "UI_SEND"; channel: string; payload: unknown; seq: number; requestId?: string}
   | {type: "UI_CANCEL"; requestId: string}
 
-type UIInboundEnvelope =
+export type UIInboundEnvelope =
   | {type: "UI_MESSAGE"; channel: string; payload: unknown; seq: number; requestId?: string}
   | {type: "UI_OPEN"}
   | {type: "UI_CLOSE"}
   | {type: "UI_CANCEL"; requestId: string}
 
-function rpcErrorFromUnknown(e: unknown): RpcErrorEnvelope {
+/** The `payload` of a `UI_SEND` that answers an RPC call. */
+export type RpcReplyEnvelope = {ok: true; result: unknown} | {ok: false; error: RpcErrorEnvelope}
+
+/** @internal — how a handler's error reaches the screen; `@mentra/miniapp/testing` replies the same way. */
+export function rpcErrorFromUnknown(e: unknown): RpcErrorEnvelope {
   if (e instanceof Error) {
     // `cause` is ES2022; this package's lib targets ES2020 where Error
     // has no `cause` field. Read it via a structural cast. Diagnostic fields
@@ -453,11 +460,7 @@ export class UIModuleImpl<TChannels extends object = Record<string, unknown>>
     this.inflightRpc.set(requestId, ctrl)
     const ctx: RpcHandlerContext = {signal: ctrl.signal}
 
-    const finish = (
-      envelope:
-        | {ok: true; result: unknown}
-        | {ok: false; error: RpcErrorEnvelope},
-    ): void => {
+    const finish = (envelope: RpcReplyEnvelope): void => {
       this.inflightRpc.delete(requestId)
       // If the controller already aborted (UI cancelled), drop the
       // reply — the UI side has already removed its listener.
@@ -486,9 +489,7 @@ export class UIModuleImpl<TChannels extends object = Record<string, unknown>>
   private sendRpcReply(
     channel: string,
     requestId: string,
-    payload:
-      | {ok: true; result: unknown}
-      | {ok: false; error: RpcErrorEnvelope},
+    payload: RpcReplyEnvelope,
   ): void {
     if (!this.bound) return
     const seq = this.nextSeq++

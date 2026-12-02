@@ -9,6 +9,9 @@
  *   provider's cookies. The first signs; every key verifies, so a new key is
  *   added in front and an old one removed later.
  * - `CLOUD_CORE_OIDC_CLIENTS`: the registered clients (`clients.ts`).
+ * - `CLOUD_CORE_MCP_URL`: the Mentra MCP's public origin (`https://mcp.mentraglass.com`
+ *   for hosted prod). Unset, the MCP is on the issuer's origin, as on a Private
+ *   Cloud whose issuer is Core's own host.
  *
  * Everything is read from the environment at use time. The provider's routes
  * are fixed paths under the issuer; nothing is built from `Host` or forwarding
@@ -33,8 +36,40 @@ export const OIDC_DISCOVERY_PATH = "/.well-known/openid-configuration"
 /** The audience of the access tokens Core's provider issues: Core's API. */
 export const CORE_API_RESOURCE = "urn:mentra:core"
 
+/** The Mentra MCP's path, on the issuer's origin (`api/mcp/mcp.api.ts`). */
+export const MCP_PATH = "/mcp"
+/** Where an AI client registers itself (`services/oidc/mcp-clients.service.ts`). */
+export const MCP_REGISTRATION_PATH = "/oidc/register"
+/** The resource scope every grant to an AI client carries for the Mentra MCP. */
+export const MCP_SCOPE = "mcp"
+
+/**
+ * The Mentra MCP's public origin: `CLOUD_CORE_MCP_URL`, else the issuer's. Null when the sign-in server is off, since
+ * the MCP's sign-in is the sign-in server's.
+ */
+export function mcpOrigin(): string | null {
+  if (!oidcIssuer()) return null
+  return clean(process.env.CLOUD_CORE_MCP_URL).replace(/\/+$/, "") || oidcIssuer()
+}
+
+/**
+ * The Mentra MCP as a resource, and the audience of the access tokens AI clients get: `<MCP origin>/mcp`, the URL a
+ * person adds to their AI client (`https://mcp.mentraglass.com/mcp`). Null when the sign-in server is off.
+ */
+export function mcpResource(): string | null {
+  const origin = mcpOrigin()
+  return origin ? `${origin}${MCP_PATH}` : null
+}
+
 /** The scopes Core's provider knows. `offline_access` is accepted and has no effect: refresh tokens follow the client. */
 export const OIDC_SCOPES = ["openid", "email", "profile", "offline_access"] as const
+
+/**
+ * The scopes a grant carries when a client asks for them: every scope the provider knows. A requested scope the
+ * grant leaves out is one the provider sees as never consented, so it asks again, and a client that sends
+ * `prompt=consent` with `offline_access` (as Claude does) would loop back to the consent screen forever.
+ */
+export const GRANTABLE_SCOPES: ReadonlySet<string> = new Set(OIDC_SCOPES)
 
 const MIN_COOKIE_KEY_LENGTH = 32
 
@@ -91,6 +126,17 @@ export function assertOidcIssuerConfiguration(): void {
   if (keys.length === 0) throw new ConfigurationError("CLOUD_CORE_OIDC_COOKIE_KEYS must be set when CLOUD_CORE_OIDC_ISSUER is set")
   if (keys.some(key => key.length < MIN_COOKIE_KEY_LENGTH)) {
     throw new ConfigurationError(`CLOUD_CORE_OIDC_COOKIE_KEYS entries must be at least ${MIN_COOKIE_KEY_LENGTH} characters`)
+  }
+  const mcp = clean(process.env.CLOUD_CORE_MCP_URL)
+  if (mcp) {
+    let mcpUrl: URL
+    try {
+      mcpUrl = new URL(mcp)
+    } catch {
+      throw new ConfigurationError("CLOUD_CORE_MCP_URL must be a URL")
+    }
+    if (mcpUrl.origin !== mcp.replace(/\/+$/, "")) throw new ConfigurationError("CLOUD_CORE_MCP_URL must be an origin, with no path, query or fragment")
+    if (mcpUrl.protocol !== "https:" && !allowsInsecureIssuer(mcp)) throw new ConfigurationError("CLOUD_CORE_MCP_URL must be an HTTPS URL")
   }
   if (!clean(process.env.MENTRA_JWT_PRIVATE_KEY) || !clean(process.env.MENTRA_JWT_PUBLIC_KEY)) {
     throw new ConfigurationError("CLOUD_CORE_OIDC_ISSUER needs Core's signing key (MENTRA_JWT_PRIVATE_KEY and MENTRA_JWT_PUBLIC_KEY)")

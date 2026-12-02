@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient, type UseMutationOptions } from "@tanstack/react-query";
 import { OPERATOR_KEY_SCOPES, type CredentialView, type OrganizationCapability } from "@mentra/workspace-contract";
-import { Button as MentraButton, ConfirmDialog, expiryFromDateInput, licenseStrings, SecretDialog, useAsking } from "@mentra/workspace-ui";
+import { Button as MentraButton, ConfirmDialog, expiryFromDateInput, KeySecretDialog, licenseStrings, useAsking } from "@mentra/workspace-ui";
 import { Loader2, RefreshCcw } from "lucide-react";
 import { useId, useReducer, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -111,7 +111,7 @@ export function secretReducer(_state: SecretState, action: SecretAction): Secret
 
 /** The one-time dialog while a token is held, and nothing otherwise. Only Done dismisses it. */
 export function SecretGate({ secret, onDone }: { secret: SecretState; onDone(): void }) {
-  return secret.status === "shown" ? <SecretDialog name={secret.name} token={secret.token} onDone={onDone} /> : null;
+  return secret.status === "shown" ? <KeySecretDialog name={secret.name} token={secret.token} onDone={onDone} /> : null;
 }
 
 /**

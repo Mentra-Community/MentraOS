@@ -175,7 +175,7 @@ async function person(overrides: {email?: string} = {}) {
 }
 
 describe("discovery and keys", () => {
-  test("discovery lists the endpoints on the issuer and Core's key set, and no registration", async () => {
+  test("discovery lists the endpoints on the issuer and Core's key set, and registration for AI clients", async () => {
     const response = await fetch(`${OIDC_ISSUER}/.well-known/openid-configuration`)
     expect(response.status).toBe(200)
     expect(response.headers.get("cache-control")).toBe("no-store")
@@ -192,7 +192,8 @@ describe("discovery and keys", () => {
       code_challenge_methods_supported: ["S256"],
       id_token_signing_alg_values_supported: ["EdDSA"],
     })
-    expect(metadata.registration_endpoint).toBeUndefined()
+    // Registration is for AI clients of the Mentra MCP only (`mcp-clients.service.ts`).
+    expect(metadata.registration_endpoint).toBe(`${OIDC_ISSUER}/oidc/register`)
     expect(metadata.device_authorization_endpoint).toBeUndefined()
     expect(metadata.grant_types_supported).toEqual(["authorization_code", "refresh_token"])
     expect(metadata.token_endpoint_auth_methods_supported).toEqual(["client_secret_post", "none"])
@@ -268,7 +269,7 @@ describe("the authorization code flow (L04)", () => {
     }
   })
 
-  test("dynamic client registration is refused (L14)", async () => {
+  test("the provider's own dynamic client registration is refused (L14)", async () => {
     const response = await fetch(`${OIDC_ISSUER}/oidc/reg`, {
       method: "POST",
       headers: {"content-type": "application/json"},

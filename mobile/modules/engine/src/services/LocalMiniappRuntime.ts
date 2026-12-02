@@ -10,12 +10,7 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {
-  holdGlassesWifi,
-  openCameraSession,
-  type CameraSession,
-  type ContinuousCapture,
-} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {holdGlassesWifi, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {AppState, Platform} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
@@ -145,7 +140,7 @@ import {
 import {sameCoreUrl} from "./fleet/coreUrl"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {installMiniapp, InstallMiniappError, type InstallMiniappErrorCode} from "./installMiniapp"
-import {dismissRunningUpdatePrompts} from "./runningUpdatePrompt"
+import {clearRunningUpdateOffers} from "./runningUpdateOffer"
 import {
   checkMiniappInstallCompatibility,
   type MiniappCompatibilityPolicy,
@@ -198,7 +193,6 @@ export interface InstalledMiniappManifest {
   name?: string
   version?: string
   minHostVersion?: string
-  minApiLevel?: number
   type?: string
   entry?: {background?: string; ui?: string}
   permissions?: Array<{type: string; required?: boolean; description?: string}>
@@ -210,6 +204,7 @@ export interface InstalledMiniappManifest {
     outputSchema?: unknown
     lifecycle?: unknown
     audience?: unknown
+    route?: unknown
   }>
   /** The bundle's variant stamp, set only for a release the current deployment manages. */
   variant?: MiniappVariant
@@ -643,16 +638,15 @@ const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
 // LocalMiniappRuntime
 // =============================================================================
 
-/** A miniapp's camera session (`camera.open`), with the continuous trigger running on it, if any. */
+/** A miniapp's camera session (`camera.open`). */
 interface MiniappCameraSession {
   camera: CameraSession<PhoneCapture>
-  run?: {runId: string; trigger: ContinuousCapture<PhoneCapture>}
 }
 
 class LocalMiniappRuntime {
   private static instance: LocalMiniappRuntime | null = null
 
-  /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID, with its continuous trigger. */
+  /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID. */
   private cameraSessions = new Map<string, Map<string, MiniappCameraSession>>()
 
   /**
@@ -1182,7 +1176,14 @@ class LocalMiniappRuntime {
     if (merged.rejected.deployment || merged.rejected.workspace) {
       console.warn(`[LocalMiniappRuntime] ${packageName}: configuration left out`, merged.rejected)
     }
-    return {configuration: merged.values, configurationSources: merged.sources}
+    if (merged.unsupported.length > 0) {
+      console.warn(`[LocalMiniappRuntime] ${packageName}: settings that need a newer Mentra App`, merged.unsupported)
+    }
+    return {
+      configuration: merged.values,
+      configurationSources: merged.sources,
+      configurationUnsupported: merged.unsupported,
+    }
   }
 
   /** Send a connected miniapp its configuration as it is now, naming the files fetched again with no value changed. */
@@ -1661,8 +1662,7 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.CAMERA_OPEN:
       case MiniappRequestType.CAMERA_SESSION_CAPTURE:
-      case MiniappRequestType.CAMERA_CONTINUOUS_START:
-      case MiniappRequestType.CAMERA_CONTINUOUS_STOP:
+      case MiniappRequestType.CAMERA_SESSION_READY:
       case MiniappRequestType.CAMERA_CLOSE:
         void this.handleCameraSession(packageName, requestType, payload, requestId)
         break
@@ -1918,6 +1918,8 @@ class LocalMiniappRuntime {
         // the Mentra Apps before it answer NOT_PERMITTED.
         // telemetry: `session.telemetry.capture` reaches the workspace's Fleet Management (Phase 12).
         // videoPassthrough: the relay's native passthrough codecs exist on Android only.
+        // Every request type this runtime implements; the SDK refuses any other with "needs a newer Mentra App".
+        requestTypes: Object.values(MiniappRequestType),
         hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true, videoPassthrough: Platform.OS === "android"},
       },
       requestId,
@@ -4167,8 +4169,8 @@ class LocalMiniappRuntime {
 
   /**
    * `camera.open()`: the Bluetooth SDK's camera session over this miniapp's captures. From open to
-   * close the session holds the glasses fast link and the warm camera; a tap (`capture`) and the
-   * continuous trigger take their photos through it the same way, as ordinary captures by photo ID.
+   * close the session holds the glasses fast link and the warm camera; every photo (`capture`, queued
+   * or not) goes through it as an ordinary capture by photo ID, and `ready` paces photos taken back to back.
    * The miniapp closing closes its sessions and gives the link back.
    */
   private async handleCameraSession(
@@ -4216,29 +4218,18 @@ class LocalMiniappRuntime {
         this.sendResult(packageName, requestId, true)
         return
       }
-      if (type === MiniappRequestType.CAMERA_CONTINUOUS_STOP) {
-        if (entry?.run && entry.run.runId === payload.runId) {
-          entry.run.trigger.stop()
-          entry.run = undefined
-        }
-        this.sendResult(packageName, requestId, true)
-        return
-      }
       if (!entry) throw new Error(`No camera session ${cameraId}`)
-      if (type === MiniappRequestType.CAMERA_CONTINUOUS_START) {
-        const runId = typeof payload.runId === "string" ? payload.runId : ""
-        if (!runId) throw new Error("A continuous capture needs a runId")
-        // Starting a trigger stops the session's previous one.
-        const trigger = entry.camera.continuous(this.photoOverrides(payload))
-        trigger.onPhoto((capture) =>
-          this.sendToMiniapp(packageName, {type: MiniappResponseType.CAMERA_CONTINUOUS_PHOTO, runId, photoId: capture.photoId}),
-        )
-        entry.run = {runId, trigger}
+      if (type === MiniappRequestType.CAMERA_SESSION_READY) {
+        await entry.camera.ready()
         this.sendResult(packageName, requestId, true)
         return
       }
       const photoId = typeof payload.photoId === "string" ? payload.photoId : undefined
-      await entry.camera.capture({...this.photoOverrides(payload), photoId})
+      await entry.camera.capture({
+        ...this.photoOverrides(payload),
+        ...(payload.queue === true ? {queue: true} : {}),
+        photoId,
+      })
       this.sendResult(packageName, requestId, true)
     } catch (err) {
       this.sendPhotoError(packageName, requestId, err, "Camera session failed")
@@ -7314,7 +7305,6 @@ class LocalMiniappRuntime {
     return checkMiniappInstallCompatibility(
       {
         minHostVersion: typeof payload.minHostVersion === "string" ? payload.minHostVersion.trim() : undefined,
-        minApiLevel: payload.minApiLevel as number | undefined,
         hardwareRequirements: payload.hardwareRequirements,
       },
       this.currentInstallCompatibilityPolicy(),
@@ -7507,6 +7497,9 @@ class LocalMiniappRuntime {
       throw this.actionError(MiniappErrorCode.ACTION_NOT_FOUND, `${target} does not declare action "${actionId}"`)
     }
 
+    // A routed action runs on the miniapp's backend: nothing on the phone needs to wake.
+    if (action.route) return this.invokeRoutedAction(target, actionId, action.route, params, timeoutMs)
+
     let releaseWake: (() => Promise<void>) | undefined
     try {
       if (action.lifecycle === "transient") {
@@ -7555,6 +7548,67 @@ class LocalMiniappRuntime {
         callerPackageName,
       })
     })
+  }
+
+  /**
+   * Run a routed action at its route on the miniapp's backend (its `backendUrl` setting), with the person's miniapp
+   * token for that package, as Mentra's Core does for the Mentra MCP. The backend answers `{result}` or
+   * `{error: {code, message}}`; its message comes back to the caller.
+   */
+  private async invokeRoutedAction(
+    target: string,
+    actionId: string,
+    route: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const version = await appRegistry.getActiveVersion(target)
+    if (!version) throw this.actionError(MiniappErrorCode.APP_NOT_FOUND, `Miniapp not found: ${target}`)
+    const manifest = appRegistry.getMiniappManifest(target, version) as InstalledMiniappManifest | null
+    const backendUrl = this.configurationOf(target, manifest ?? undefined).configuration.backendUrl
+    if (typeof backendUrl !== "string" || !backendUrl.trim()) {
+      throw this.actionError(MiniappErrorCode.INTERNAL, `${target} names no backend for action "${actionId}"`)
+    }
+    // The build the call runs decides the token, as at launch (`MiniappLauncher`): a development build may claim any
+    // package name, so its backend gets a local build's token, whether or not a context of it ever ran.
+    if (!cloudClientService.hasCore()) {
+      throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
+    }
+    const auth = await cloudClientService.getMiniappAuthToken(target, {localBuild: version.startsWith("dev-")})
+    const controller = new AbortController()
+    const timer = BgTimer.setTimeout(() => controller.abort(), timeoutMs)
+    let response: Response
+    try {
+      response = await fetch(`${backendUrl.trim().replace(/\/+$/, "")}${route}`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "Authorization": `Bearer ${auth.token}`},
+        body: JSON.stringify(params ?? {}),
+        signal: controller.signal,
+      })
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`)
+      }
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        `${target}'s backend could not be reached: ${(error as Error)?.message}`,
+      )
+    } finally {
+      BgTimer.clearTimeout(timer)
+    }
+    const body = (await response.json().catch(() => null)) as {result?: unknown; error?: unknown} | null
+    const error = body?.error
+    if (!response.ok || error !== undefined || !body || !("result" in body)) {
+      const message = typeof error === "string" ? error : (error as {message?: unknown} | undefined)?.message
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        typeof message === "string" && message ? message : `${target}'s backend answered ${response.status}`,
+      )
+    }
+    if (this.actionPayloadTooLarge(body.result)) {
+      throw this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action result exceeded the 256 KB cap")
+    }
+    return body.result
   }
 
   /** The host invokes a miniapp's action, host-only actions included. The host is not represented as a miniapp. */
@@ -7838,9 +7892,9 @@ class LocalMiniappRuntime {
   public cleanup(): void {
     console.log(`${LOG_TAG}: cleanup()`)
     // Installs already in flight belong to the ending session: they must
-    // not activate afterwards, and their open update prompts close unanswered.
+    // not activate afterwards, and the updates they offered go.
     this.installSessionEpoch += 1
-    dismissRunningUpdatePrompts()
+    clearRunningUpdateOffers()
     this.visibilityUnsubscribe?.()
     this.visibilityUnsubscribe = null
     this.appStateSubscription?.remove()

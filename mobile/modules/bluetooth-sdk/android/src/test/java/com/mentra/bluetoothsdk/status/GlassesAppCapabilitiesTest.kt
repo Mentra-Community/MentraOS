@@ -24,6 +24,12 @@ class GlassesAppCapabilitiesTest {
     }
 
     @Test
+    fun anAppFromBeforeThePackageNameSpeaksThroughItsBuild() {
+        // 3.4 service apps send version_info_1 with build_number and no package_name.
+        assertEquals(GlassesAppCapabilities(deferredPhotos = 0, wifiDirect = 0, hotspotOta = 0), GlassesAppCapabilities.from(mapOf("build_number" to "3402")))
+    }
+
+    @Test
     fun aFirmwareChunkDoesNotSpeakForTheApp() {
         assertNull(GlassesAppCapabilities.from(mapOf("bes_fw_version" to "3.5.0.169", "mtk_fw_version" to "MentraLive_20260923.0")))
     }

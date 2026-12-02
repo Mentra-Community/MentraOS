@@ -293,6 +293,7 @@ describe("createWorkspaceCredential", () => {
       packageNames: [],
       label: "CI key",
       createdByEmail: "mu_developer@example.test",
+      createdByMentraUserId: "mu_developer",
     })
     // Keys do not change who holds which role, so they leave the revision alone.
     expect(await revisionOf(workspaceId)).toBe(before)
@@ -825,6 +826,7 @@ describe("validateCredentialToken", () => {
       packageNames: ["com.acme.app"],
       label: "Publish com.acme.app",
       createdByEmail: "staff@example.test",
+      createdByMentraUserId: null,
     })
 
     // The key does not depend on anyone's membership.
@@ -1051,6 +1053,7 @@ describe("createOperatorKey", () => {
       packageNames: [],
       label: "Incident reader",
       createdByEmail: ADMIN_EMAIL,
+      createdByMentraUserId: null,
     })
   })
 

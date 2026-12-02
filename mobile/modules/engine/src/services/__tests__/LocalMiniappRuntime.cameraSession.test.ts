@@ -17,15 +17,8 @@ const compiled = new Bun.Transpiler({loader: "ts"}).transformSync(`class Host { 
 const types = {
   CAMERA_OPEN: "open",
   CAMERA_SESSION_CAPTURE: "capture",
-  CAMERA_CONTINUOUS_START: "start",
-  CAMERA_CONTINUOUS_STOP: "stop",
+  CAMERA_SESSION_READY: "ready",
   CAMERA_CLOSE: "close",
-}
-
-type Trigger = {
-  options: Record<string, unknown>
-  stopped: boolean
-  emitPhoto: (photoId: string) => void
 }
 
 function fixture() {
@@ -34,7 +27,7 @@ function fixture() {
     defaults: Record<string, unknown>
     closed: boolean
     asked: Array<Record<string, unknown>>
-    triggers: Trigger[]
+    readies: number
     take: (options: Record<string, unknown>) => unknown
     warm: () => Promise<{release(): Promise<void>}>
   }> = []
@@ -49,7 +42,7 @@ function fixture() {
       defaults,
       closed: false,
       asked: [] as Array<Record<string, unknown>>,
-      triggers: [] as Trigger[],
+      readies: 0,
       take: (o: Record<string, unknown>) => take(o, () => {}),
       warm,
     }
@@ -59,20 +52,8 @@ function fixture() {
         session.asked.push(o)
         return take({...defaults, ...o}, () => {})
       },
-      continuous: (options: Record<string, unknown>) => {
-        let onPhoto: ((capture: {photoId: string}) => void) | undefined
-        const trigger: Trigger = {
-          options,
-          stopped: false,
-          emitPhoto: (photoId) => onPhoto?.({photoId}),
-        }
-        session.triggers.push(trigger)
-        return {
-          onPhoto: (handler: typeof onPhoto) => (onPhoto = handler),
-          stop: () => {
-            trigger.stopped = true
-          },
-        }
+      ready: async () => {
+        session.readies++
       },
       close: async () => {
         session.closed = true
@@ -97,14 +78,10 @@ function fixture() {
     "openCameraSession",
     "phonePhotoCoordinator",
     "MiniappRequestType",
-    "MiniappResponseType",
     `${compiled}; return Host`,
-  )(openCameraSession, phonePhotoCoordinator, types, {
-    CAMERA_CONTINUOUS_PHOTO: "photo",
-  })
+  )(openCameraSession, phonePhotoCoordinator, types)
   const host = new Host()
   const results: unknown[] = []
-  const pushes: unknown[] = []
   host.cameraSessions = new Map()
   host.cameraPermitted = () => true
   host.photoOpts = (payload: Record<string, unknown>) => ({
@@ -114,8 +91,7 @@ function fixture() {
   })
   host.sendResult = (_app: string, requestId: string, success: boolean) => results.push({requestId, success})
   host.sendPhotoError = (_app: string, requestId: string, err: Error) => results.push({requestId, error: err.message})
-  host.sendToMiniapp = (_app: string, payload: unknown) => pushes.push(payload)
-  return {host, sessions, captured, warmUps, results, pushes}
+  return {host, sessions, captured, warmUps, results}
 }
 
 const APP = "com.mentra.documentation"
@@ -150,16 +126,13 @@ test("a tap is taken through the session with the miniapp's photo ID and only it
   expect(results[2]).toEqual({requestId: "q3", error: "No camera session other"})
 })
 
-test("the continuous trigger reports its photos, and stops while the session stays", async () => {
-  const {host, sessions, pushes, results} = fixture()
+test("ready answers once the session has room; a queued capture keeps its queue", async () => {
+  const {host, sessions, results} = fixture()
   await host.handleCameraSession(APP, "open", {cameraId: "c", size: "medium"}, "q1")
-  await host.handleCameraSession(APP, "start", {cameraId: "c", runId: "r", sound: false}, "q2")
-  expect(sessions[0].triggers[0].options).toEqual({sound: false})
-  sessions[0].triggers[0].emitPhoto("p1")
-  expect(pushes).toEqual([{type: "photo", runId: "r", photoId: "p1"}])
-  await host.handleCameraSession(APP, "stop", {cameraId: "c", runId: "r"}, "q3")
-  expect(sessions[0].triggers[0].stopped).toBe(true)
-  expect(sessions[0].closed).toBe(false)
+  await host.handleCameraSession(APP, "ready", {cameraId: "c"}, "q2")
+  expect(sessions[0].readies).toBe(1)
+  await host.handleCameraSession(APP, "capture", {cameraId: "c", photoId: "p1", queue: true}, "q3")
+  expect(sessions[0].asked).toEqual([{queue: true, photoId: "p1"}])
   expect(results.slice(1)).toEqual([
     {requestId: "q2", success: true},
     {requestId: "q3", success: true},

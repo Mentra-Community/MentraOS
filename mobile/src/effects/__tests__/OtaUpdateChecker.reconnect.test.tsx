@@ -88,6 +88,7 @@ describe("OtaUpdateChecker on reconnect", () => {
     mockPendingChecks.length = 0
     jest.mocked(hasAlertHost).mockReturnValue(true)
     mockSnapshot.connected = true
+    mockSnapshot.mtkFirmwareVersion = "MentraLive_20260923.0"
   })
 
   it("asks the glasses for their complete versions as soon as they connect", async () => {
@@ -153,6 +154,16 @@ describe("OtaUpdateChecker on reconnect", () => {
 
     expect(dismissAlert).toHaveBeenCalledWith(title, message)
     expect(showAlert).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers MTK again once the glasses run the MTK its update installed", async () => {
+    // As in ota-mtk-full-down-android on air-1: the app never saw the glasses disconnect while
+    // the MTK restarted, so a second MTK update in the session stayed filtered out.
+    const {engine} = jest.requireMock("@mentra/engine")
+    const view = render(<OtaUpdateChecker />)
+    mockSnapshot.mtkFirmwareVersion = "MentraLive_20260921.0"
+    view.rerender(<OtaUpdateChecker />)
+    expect(engine.ota.markMtkUpdatedThisSession).toHaveBeenCalledWith(false)
   })
 
   it("closes nothing when a check finds no update and it offered none", async () => {

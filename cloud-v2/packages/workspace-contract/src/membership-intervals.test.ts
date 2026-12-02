@@ -212,6 +212,8 @@ describe("client workspace contract constants", () => {
       invitationNotFound: "invitation_not_found",
       emailUnverified: "email_unverified",
       membershipChanged: "membership_changed",
+      leaveNotAllowed: "leave_not_allowed",
+      joinNotAllowed: "join_not_allowed",
     })
   })
 })

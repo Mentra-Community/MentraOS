@@ -60,9 +60,9 @@ export function ConsentRoute({ api, navigate, search }: ConsentRouteProps) {
         <ConsentView
           consent={state.consent}
           busy={busy}
-          onDecision={(decision) => {
+          onDecision={(decision, packages) => {
             setBusy(true);
-            void decideConsent(deps.current, state.interactionId, decision).then((next) => {
+            void decideConsent(deps.current, state.interactionId, decision, packages).then((next) => {
               setState(next);
               setBusy(false);
             });
@@ -79,8 +79,9 @@ export function ConsentView({
 }: {
   consent: ConsentDetails;
   busy: boolean;
-  onDecision: (decision: ConsentDecision) => void;
+  onDecision: (decision: ConsentDecision, packages?: string[]) => void;
 }) {
+  if (consent.aiClient) return <AiClientConsentView consent={consent} aiClient={consent.aiClient} busy={busy} onDecision={onDecision} />;
   return (
     <Page title={`Allow ${consent.clientName} to use your Mentra account?`}>
       {consent.scopes.length > 0 ? (
@@ -101,6 +102,82 @@ export function ConsentView({
           Allow
         </button>
       </div>
+    </Page>
+  );
+}
+
+/**
+ * An AI client asks to use the person's miniapps through the Mentra MCP: the tools each miniapp offers AI clients,
+ * as the person. Its name is its own, so the host it sends the person back to stands beside it. Every miniapp starts
+ * ticked, with its icon; Allow needs at least one. The sign-in scopes it may also ask for (its name and email) aren't
+ * listed: the miniapps are what the person is deciding on.
+ */
+export function AiClientConsentView({
+  consent,
+  aiClient,
+  busy,
+  onDecision,
+}: {
+  consent: ConsentDetails;
+  aiClient: NonNullable<ConsentDetails["aiClient"]>;
+  busy: boolean;
+  onDecision: (decision: ConsentDecision, packages?: string[]) => void;
+}) {
+  const [chosen, setChosen] = useState<Set<string>>(() => new Set(aiClient.miniapps.map((miniapp) => miniapp.packageName)));
+  const toggle = (packageName: string) =>
+    setChosen((current) => {
+      const next = new Set(current);
+      if (next.has(packageName)) next.delete(packageName);
+      else next.add(packageName);
+      return next;
+    });
+  const named = aiClient.host ? `${consent.clientName} (${aiClient.host})` : consent.clientName;
+  return (
+    <Page title={`Allow ${named} to use your Mentra miniapps?`}>
+      {aiClient.miniapps.length === 0 ? (
+        <Notice>None of your miniapps can be used by AI clients yet. Install one in the Mentra App, then connect again.</Notice>
+      ) : (
+        <>
+          <p>
+            {consent.clientName} will be able to use the miniapps you tick, as you. It can&apos;t reach miniapps you install
+            later until you connect it again.
+          </p>
+          <ul className="miniapp-choices">
+            {aiClient.miniapps.map((miniapp) => (
+              <li key={miniapp.packageName}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={chosen.has(miniapp.packageName)}
+                    disabled={busy}
+                    onChange={() => toggle(miniapp.packageName)}
+                  />
+                  {miniapp.iconUrl ? (
+                    <img className="miniapp-icon" src={miniapp.iconUrl} alt="" width={28} height={28} />
+                  ) : (
+                    <span className="miniapp-icon" aria-hidden="true" />
+                  )}
+                  <span>{miniapp.name}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <div className="actions">
+        <button className="button button-secondary" type="button" disabled={busy} onClick={() => onDecision("deny")}>
+          Deny
+        </button>
+        <button
+          className="button button-primary"
+          type="button"
+          disabled={busy || chosen.size === 0}
+          onClick={() => onDecision("allow", aiClient.miniapps.map((miniapp) => miniapp.packageName).filter((name) => chosen.has(name)))}
+        >
+          Allow
+        </button>
+      </div>
+      <p className="muted">You can revoke it at any time under Connected apps.</p>
     </Page>
   );
 }

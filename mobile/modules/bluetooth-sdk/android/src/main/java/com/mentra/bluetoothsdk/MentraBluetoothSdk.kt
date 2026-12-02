@@ -128,6 +128,8 @@ class MentraBluetoothSdk private constructor(
         private val SCAN_STATE_KEYS = setOf("searching", "searchingController", "searchResults")
         private const val DEFAULT_SCAN_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+        // The service app answers glasses_ready's request_version within a second or two.
+        private const val CAPABILITIES_WAIT_MS = 10_000L
         private const val UPDATE_LOG_TAG = "MentraBluetoothSDK"
         private val MIC_STATE_KEYS = setOf("currentMic", "should_send_transcript", "local_stt_fallback_active")
         // Mirrors AsgConstants: one active + one coalesced pending FOV update, plus BLE margin.
@@ -147,7 +149,6 @@ class MentraBluetoothSdk private constructor(
         private const val OTA_BES_VERSION_WAIT_MS = 5_000L
         private const val OTA_MTK_VERSION_WAIT_MS = 2_000L
         private const val OTA_VERSION_POLL_MS = 100L
-        private const val MAX_MISSED_STREAM_KEEP_ALIVE_ACKS = 3
 
         // Stream states the glasses only reach after start_stream has run past
         // stopAllServices() — the point where every older start is actually
@@ -1271,7 +1272,7 @@ class MentraBluetoothSdk private constructor(
      * flight: the glasses refuse a capture only while another one is being taken (`CAMERA_BUSY`),
      * unless it asks to wait ([PhotoRequest.queue]).
      */
-    fun capturePhoto(request: PhotoRequest): PhotoCapture {
+    suspend fun capturePhoto(request: PhotoRequest): PhotoCapture {
         val routed =
             nonBlankRequestId(request.requestId)
                 ?.let { if (it == request.requestId) request else request.copy(requestId = it) }
@@ -1279,7 +1280,7 @@ class MentraBluetoothSdk private constructor(
         // The glasses keep a photo 30 minutes; nothing arrives for an older capture.
         val cutoff = System.currentTimeMillis() - 30 * 60_000L
         photoCaptures.values.removeIf { it.done || it.createdAtMs < cutoff }
-        val deferred = getRawGlassesStatus().deferredPhotosVersion >= PhotoCapture.DEFERRED_PHOTOS_VERSION
+        val deferred = deferredPhotosVersion() >= PhotoCapture.DEFERRED_PHOTOS_VERSION
         val capture = PhotoCapture(routed, deferred, captureGlasses)
         photoCaptures[routed.requestId] = capture
         try {
@@ -1289,6 +1290,26 @@ class MentraBluetoothSdk private constructor(
             throw e
         }
         return capture
+    }
+
+    /**
+     * The glasses' deferred-photos version, which decides how a photo comes back. It is unknown from
+     * connection until the service app's version_info arrives: wait for it, since reading "unknown"
+     * as "none" sends the photo the wrong way.
+     */
+    private suspend fun deferredPhotosVersion(): Int {
+        getRawGlassesStatus().deferredPhotosVersion?.let { return it }
+        val known = CompletableDeferred<Unit>()
+        val listener = DeviceStore.store.addListener { category, changes ->
+            if (category == "glasses" && changes.containsKey("deferredPhotosVersion")) known.complete(Unit)
+        }
+        try {
+            if (getRawGlassesStatus().deferredPhotosVersion == null) withTimeoutOrNull(CAPABILITIES_WAIT_MS) { known.await() }
+        } finally {
+            DeviceStore.store.removeListener(listener)
+        }
+        return getRawGlassesStatus().deferredPhotosVersion
+            ?: throw BluetoothSdkException("glasses_not_ready", "The glasses haven't said what they support yet: check they're connected and try again.")
     }
 
     fun stopCameraWarmUp(requestId: String) {
@@ -1582,7 +1603,7 @@ class MentraBluetoothSdk private constructor(
             otaStatus.mtkFirmwareVersion,
             otaStatus.besFirmwareVersion,
             manifest,
-        ) || OtaManifestChecker.hasMtkDowngrade(manifest, otaStatus.mtkFirmwareVersion)
+        )
     }
 
     /** Return bundled release changelogs crossed between two coordinated product versions, newest first. */
@@ -2144,6 +2165,10 @@ class MentraBluetoothSdk private constructor(
                 analytics.recordUsage { videoStatus(event.requestId, event.status, event.success, now) }
                 dispatchToListeners { it.onVideoRecordingStatus(event) }
             }
+            "message_delivery_failed" -> {
+                val event = MessageDeliveryFailedEvent(data)
+                dispatchToListeners { it.onMessageDeliveryFailed(event) }
+            }
             "media_success", "media_error" -> {
                 val event = MediaUploadEvent(data)
                 handleMediaUploadForRequests(event)
@@ -2163,10 +2188,6 @@ class MentraBluetoothSdk private constructor(
                 handleStreamStatusForRequests(event)
                 recordStreamStatus(event)
                 dispatchToListeners { it.onStreamStatus(event) }
-            }
-            "keep_alive_ack" -> {
-                val event = KeepAliveAckEvent(data)
-                dispatchToListeners { it.onKeepAliveAck(event) }
             }
             "ota_start_ack" -> {
                 val event = OtaStartAckEvent.fromMap(data + mapOf("type" to "ota_start_ack"))

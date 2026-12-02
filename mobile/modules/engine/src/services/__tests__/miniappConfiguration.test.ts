@@ -45,6 +45,19 @@ beforeEach(() => {
 })
 
 describe("managed miniapp settings on the phone", () => {
+  test("a setting type this app doesn't know is reported as needing a newer app, and every other setting still reads", () => {
+    const newer = {
+      configuration: [
+        {key: "backendUrl", type: "url"},
+        ...manifest.configuration,
+        {key: "inspection", type: "checklist", setBy: ["workspace"]},
+      ],
+    }
+    const merged = make().merged(PKG, newer, {backendUrl: "https://acme.example"})
+    expect(merged.values).toEqual({backendUrl: "https://acme.example", defaultMode: "Manual"})
+    expect(merged.unsupported).toEqual(["inspection"])
+  })
+
   test("a workspace's values apply once their file is in the blob store, and the miniapp is told", async () => {
     const configuration = make()
     await configuration.setWorkspace(PKG, {defaultMode: "DVI", modes: [{name: "DVI", form}]}, ana)

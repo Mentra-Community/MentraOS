@@ -19,7 +19,6 @@ const setCameraFovOverride = mock(async (request: {fov: number}) => ({
   timestamp: 1,
 }))
 const releaseCameraFovOverride = mock(async () => {})
-const sendExternallyManagedStreamKeepAlive = mock(async (_req: unknown) => {})
 
 import {bluetoothSdk} from "./bluetoothSdkTestMock"
 
@@ -28,7 +27,6 @@ Object.assign(bluetoothSdk, {
   stopStream,
   setCameraFovOverride,
   releaseCameraFovOverride,
-  sendExternallyManagedStreamKeepAlive,
 })
 
 const provisionManagedStream = mock(async (_destinations?: unknown) => ({
@@ -92,13 +90,11 @@ beforeEach(() => {
     stopStream,
     setCameraFovOverride,
     releaseCameraFovOverride,
-    sendExternallyManagedStreamKeepAlive,
-  })
+    })
   startStream.mockClear()
   stopStream.mockClear()
   setCameraFovOverride.mockClear()
   releaseCameraFovOverride.mockClear()
-  sendExternallyManagedStreamKeepAlive.mockClear()
   provisionManagedStream.mockClear()
   getManagedStreamStatus.mockClear()
   getManagedStreamStatus.mockImplementation(async (_id: string) => ({
@@ -261,15 +257,12 @@ describe("PhoneStreamCoordinator", () => {
       coord.setStatusSubscriber((_pkg, u) => updates.push({status: u.status, data: u.data}))
       const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
       await settle(35)
-      expect(sendExternallyManagedStreamKeepAlive).not.toHaveBeenCalled()
 
       link.set(false)
-      const sentAtSuspend = sendExternallyManagedStreamKeepAlive.mock.calls.length
       await settle(35)
 
       expect(coord.isSuspended()).toBe(true)
       expect(coord.owns(streamId)).toBe(true)
-      expect(sendExternallyManagedStreamKeepAlive.mock.calls.length).toBe(sentAtSuspend)
       const suspended = updates.find((u) => u.status === LINK_STATUS.suspended)
       expect(suspended?.data).toMatchObject({reason: "glasses_disconnected", graceMs: 60})
       expect(coord.getDiagnosticSnapshot()).toMatchObject({active: true, suspended: true})
@@ -283,7 +276,6 @@ describe("PhoneStreamCoordinator", () => {
       const updates: string[] = []
       coord.setStatusSubscriber((_pkg, u) => updates.push(u.status))
       const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
-      expect(sendExternallyManagedStreamKeepAlive).not.toHaveBeenCalled()
 
       link.set(false)
       await settle()
@@ -293,8 +285,6 @@ describe("PhoneStreamCoordinator", () => {
       expect(coord.isSuspended()).toBe(false)
       expect(coord.owns(streamId)).toBe(true)
       expect(updates).toEqual([LINK_STATUS.suspended, LINK_STATUS.resumed])
-      // Native receive callbacks own controller liveness; JS sends no heartbeat.
-      expect(sendExternallyManagedStreamKeepAlive).not.toHaveBeenCalled()
       expect(stopStream).not.toHaveBeenCalled()
       expect(startStream).toHaveBeenCalledTimes(1)
       await coord.stop("com.a")

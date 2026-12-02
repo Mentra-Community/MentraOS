@@ -375,7 +375,61 @@ export interface WorkspaceDetail extends WorkspaceSummary {
    * servers that predate holds.
    */
   deletionHolds?: WorkspaceDeletionHold[]
+  /**
+   * What the workspace's Owners let its members do about their own membership. Optional for servers that
+   * predate it, where everything is allowed ({@link DEFAULT_MEMBER_POLICY}).
+   */
+  memberPolicy?: WorkspaceMemberPolicy
 }
+
+/**
+ * What a workspace's Owners let its members do about their own membership. Each is allowed until an Owner
+ * turns it off (`PATCH /:workspaceId/member-policy`, with `workspace.memberPolicy.manage`). It binds every
+ * member who cannot change it: whoever holds `workspace.memberPolicy.manage` there (an Owner, an
+ * Organization Admin) is never held by it. It never stops an Admin removing a member, or a person deleting
+ * their account.
+ */
+export interface WorkspaceMemberPolicy {
+  /** Members may leave the workspace. Off: leaving is refused with `leave_not_allowed`. */
+  membersMayLeave: boolean
+  /**
+   * Members may join other workspaces. Off: a member accepting another workspace's invitation is refused
+   * with `join_not_allowed`, and is not offered such invitations.
+   */
+  membersMayJoinOthers: boolean
+  /**
+   * Members whose device this workspace manages may opt out of being managed by it while staying members:
+   * have another of their workspaces, or none, manage the device instead. Core stores no such choice yet (the managing workspace follows from join order), so nothing reads this
+   * today: it is recorded so that the choice honors it from the day it exists.
+   */
+  managedMembersMayOptOut: boolean
+}
+
+/** A workspace whose Owners set nothing: everything is allowed. */
+export const DEFAULT_MEMBER_POLICY: WorkspaceMemberPolicy = {
+  membersMayLeave: true,
+  membersMayJoinOthers: true,
+  managedMembersMayOptOut: true,
+}
+
+/** The settings of a {@link WorkspaceMemberPolicy}, in the order a screen lists them. */
+export const MEMBER_POLICY_KEYS = [
+  "membersMayLeave",
+  "membersMayJoinOthers",
+  "managedMembersMayOptOut",
+] as const satisfies ReadonlyArray<keyof WorkspaceMemberPolicy>
+
+/** The policy a stored (possibly partial or absent) value means: anything not set to `false` is allowed. */
+export function memberPolicyOf(stored: Partial<Record<keyof WorkspaceMemberPolicy, unknown>> | null | undefined): WorkspaceMemberPolicy {
+  return {
+    membersMayLeave: stored?.membersMayLeave !== false,
+    membersMayJoinOthers: stored?.membersMayJoinOthers !== false,
+    managedMembersMayOptOut: stored?.managedMembersMayOptOut !== false,
+  }
+}
+
+/** `action` of the audit event recorded when the member policy changes. */
+export const MEMBER_POLICY_CHANGED_ACTION = "workspace.member_policy_changed"
 
 /**
  * One row of a workspace's member list. `email` is display-only and never an authorization. `pending`
@@ -455,6 +509,12 @@ export interface MyWorkspace {
    * older Core leaves it out.
    */
   automatic?: boolean
+  /**
+   * Whether the person may leave it: false when its Owners don't let members leave
+   * ({@link WorkspaceMemberPolicy.membersMayLeave}) and the person cannot change that. An older Core leaves it out,
+   * which means they may.
+   */
+  mayLeave?: boolean
 }
 
 /** `GET /api/client/workspaces/mine`. */
@@ -500,6 +560,10 @@ export const CLIENT_WORKSPACE_ERRORS = {
   emailUnverified: "email_unverified",
   /** The membership changed under the call: its role, or the workspace a leave named is no longer the person's. */
   membershipChanged: "membership_changed",
+  /** The workspace's Owners don't let members leave it. */
+  leaveNotAllowed: "leave_not_allowed",
+  /** A workspace the person is in doesn't let its members join other workspaces. */
+  joinNotAllowed: "join_not_allowed",
 } as const
 export type ClientWorkspaceErrorCode = (typeof CLIENT_WORKSPACE_ERRORS)[keyof typeof CLIENT_WORKSPACE_ERRORS]
 
@@ -867,3 +931,42 @@ export interface RegistryArchiveResponse {
   /** How many entries this call moved to archived. */
   entriesArchived: number
 }
+
+/**
+ * What registering a miniapp URL came to (`POST /api/internal/registry/register`, the directory): `accepted` (Core
+ * read and verified it), `accepted_unverified` (Core couldn't read it, and only a phone has reported it), `archived`,
+ * or why it isn't a miniapp Core can register: `invalid_manifest`, `domain_mismatch` (its package name isn't on its
+ * domain), `not_https`, `local_network_url`, or `unreachable` (Core couldn't read it and no phone has reported it).
+ */
+export type RegistryRegisterOutcome =
+  | "accepted"
+  | "accepted_unverified"
+  | "archived"
+  | "invalid_manifest"
+  | "domain_mismatch"
+  | "not_https"
+  | "local_network_url"
+  | "unreachable"
+
+export const REGISTRY_REGISTER_OUTCOMES: readonly RegistryRegisterOutcome[] = [
+  "accepted",
+  "accepted_unverified",
+  "archived",
+  "invalid_manifest",
+  "domain_mismatch",
+  "not_https",
+  "local_network_url",
+  "unreachable",
+]
+
+/**
+ * Why Core registered nothing for the person: their token isn't one Core accepts (`invalid_token`), it is a key and
+ * not a person (`not_a_person`), their email isn't verified (`email_unverified`), or they registered the hour's
+ * allowance of URLs already (`rate_limited`, with the seconds until they may again).
+ */
+export type RegistryRegisterRefusal = "invalid_token" | "not_a_person" | "email_unverified" | "rate_limited"
+
+/** The directory's registration, as the client answers it: Core's outcome, or why it registered nothing. */
+export type RegistryRegisterAnswer =
+  | {outcome: RegistryRegisterOutcome}
+  | {refused: RegistryRegisterRefusal; retryAfterSeconds?: number}

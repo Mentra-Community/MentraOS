@@ -65,12 +65,7 @@ export function generateSchema(): Record<string, unknown> {
       },
       minHostVersion: {
         type: 'string',
-        description: 'Semver of the lowest MentraOS Manager host version that can run this bundle. The host re-validates this on every install and after host upgrades; bundles that no longer meet the bar are disabled (not deleted) with a clear UI.',
-      },
-      minApiLevel: {
-        type: 'integer',
-        minimum: 1,
-        description: 'API level of the @mentra/miniapp SDK this bundle was built with. Written by `pack` and `dev`; the Mentra App refuses a bundle above its own level and asks to be updated.',
+        description: 'The lowest Mentra App release that runs this bundle. `pack` and `dev` write the release line of the @mentra/miniapp it builds with (3.5.0 for SDK 3.5.x) unless this names a higher one. The Mentra App refuses a bundle that needs a newer release, before downloading it.',
       },
       entry: {
         type: 'object',
@@ -151,7 +146,7 @@ export function generateSchema(): Record<string, unknown> {
           required: ['key', 'type'],
           properties: {
             key: { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9._-]{0,63}$' },
-            type: { type: 'string', enum: ['string', 'url', 'number', 'boolean', 'choice', 'file', 'list'] },
+            type: { type: 'string', enum: ['string', 'url', 'number', 'boolean', 'choice', 'file', 'form', 'list'] },
             label: { type: 'string' },
             description: { type: 'string' },
             setBy: {
@@ -160,10 +155,34 @@ export function generateSchema(): Record<string, unknown> {
               items: { type: 'string', enum: ['deployment', 'workspace', 'person'] },
             },
             merge: { type: 'string', enum: ['replace', 'append'], description: 'For a list: append keeps every layer\'s items.' },
-            default: { description: 'The shipped value, used when no deployment or workspace sets one.' },
-            options: { type: 'array', items: { type: 'string' } },
+            default: {
+              description:
+                'The shipped value, used when no deployment or workspace sets one. "${NAME}" is filled from the build\'s environment variable NAME by pack and the dev server.',
+            },
+            options: { type: 'array', items: { type: 'string' }, description: "A choice's fixed options." },
+            optionLabels: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+              description: 'For a choice: what the editor shows for a fixed option, by option ({"ask": "Ask each time"}).',
+            },
+            optionsFrom: {
+              type: 'object',
+              required: ['key', 'field'],
+              properties: { key: { type: 'string' }, field: { type: 'string' } },
+              description: "For a choice: options from a list setting too, each item's string field (a report type's name). They come before the fixed options.",
+            },
+            perSessionLabel: {
+              type: 'string',
+              description: "For a form: what the editor calls a column that is said once per session, in the miniapp's words (\"Once per report\").",
+            },
             accept: { type: 'array', items: { type: 'string' } },
             maxBytes: { type: 'integer' },
+            process: {
+              type: 'string',
+              pattern: '^/',
+              description:
+                "For a form: the path on the miniapp's backendUrl that reads a source document into a form template when a workspace admin presses Process.",
+            },
             maxLength: { type: 'integer' },
             maxItems: { type: 'integer' },
             fields: { type: 'array', description: 'For a list: the fields of each item.', items: { type: 'object' } },
@@ -227,6 +246,24 @@ export function generateSchema(): Record<string, unknown> {
               type: 'string',
               enum: ['system', 'host'],
               description: 'Who may invoke the action. Host actions are omitted from miniapp action discovery.',
+            },
+            route: {
+              type: 'string',
+              pattern: '^(/[A-Za-z0-9._~-]+)+/?$',
+              maxLength: 200,
+              description:
+                "A path on the miniapp's backendUrl that serves the action. Core posts the arguments as JSON, as the person, and expects {result} or {error: {code, message}}. Only actions with a route are reachable through the Mentra MCP.",
+            },
+            access: {
+              type: 'string',
+              enum: ['read', 'write'],
+              description:
+                "What a routed action needs: 'read', or 'write' for anything that creates, changes, deletes or sends. Defaults to 'write'.",
+            },
+            role: {
+              type: 'string',
+              enum: ['member', 'developer', 'admin', 'owner'],
+              description: 'The least workspace role shown a routed action. Without it, everyone who has the miniapp is.',
             },
           },
         },

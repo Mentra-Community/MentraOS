@@ -38,6 +38,7 @@ import androidx.core.app.ActivityCompat
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
 import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.GlassesHeat
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.PhotoPreview
 import com.mentra.bluetoothsdk.PhotoRequest
@@ -559,6 +560,8 @@ class MentraLive : SGCManager() {
         // Message tracking for reliable delivery
         private const val ACK_TIMEOUT_MS = 2000L // 2 seconds
         private const val MAX_RETRY_ATTEMPTS = 3
+        // The service app answers request_version within a second.
+        private const val VERSION_INFO_ANSWER_MS = 3000L
         private const val RETRY_DELAY_MS = 1000L // 1 second base delay
 
         // Periodic test message for ACK testing
@@ -1165,7 +1168,9 @@ class MentraLive : SGCManager() {
             val timestamp: Long,
             val retryCount: Int,
             val retryRunnable: Runnable,
-            val sessionGeneration: Long
+            val sessionGeneration: Long,
+            /** A retry is the same message: it wakes the glasses as the first send did. */
+            val wakeup: Boolean,
     )
 
     private var lc3AudioFileStream: FileOutputStream? = null
@@ -1347,7 +1352,7 @@ class MentraLive : SGCManager() {
         if (state == ConnTypes.DISCONNECTED) {
             wifiAdbPeerIdentity = null
             DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
-            DeviceStore.apply("glasses", "deferredPhotosVersion", 0)
+            DeviceStore.remove("glasses", "deferredPhotosVersion")
             GlassesWifiDirect.onGlassesDisconnected()
         }
         val isEqual = state == connectionState
@@ -3716,6 +3721,7 @@ class MentraLive : SGCManager() {
         val gatt = bluetoothGatt
         val characteristic = txCharacteristic
         if (gatt == null || characteristic == null) {
+            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
             return
         }
 
@@ -3742,6 +3748,7 @@ class MentraLive : SGCManager() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error sending data via BLE", e)
+            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
             logBleWriteTrace(
                     "write_exception",
                     write.trace,
@@ -3815,10 +3822,11 @@ class MentraLive : SGCManager() {
     }
 
     private fun sendJson(
-            json: JSONObject?, wakeup: Boolean, bridgeLogging: Boolean,
+            json: JSONObject?, wakeRequested: Boolean, bridgeLogging: Boolean,
             sessionGeneration: Long = bleSessionGeneration.get(),
     ): Boolean {
         if (json != null) {
+            val wakeup = wakeRequested && GlassesWakeRule.wakes(json)
             try {
                 if (buildNumberInt < 5) {
                     val jsonStr = json.toString()
@@ -3883,6 +3891,7 @@ class MentraLive : SGCManager() {
                             jsonStr,
                             ackTimeout,
                             sessionGeneration,
+                            wakeup,
                             bridgeLogging,
                     )
 
@@ -3916,8 +3925,9 @@ class MentraLive : SGCManager() {
         return false
     }
 
+    /** Sends with wakeup as GlassesWakeRule decides for the message. */
     private fun sendJson(json: JSONObject?) {
-        sendJson(json, false)
+        sendJson(json, true)
     }
 
     fun sendJson(jsonOriginal: Map<String, Any>, wakeUp: Boolean) {}
@@ -3932,6 +3942,7 @@ class MentraLive : SGCManager() {
             messageData: String,
             timeoutMs: Long,
             sessionGeneration: Long,
+            wakeup: Boolean,
             bridgeLogging: Boolean = true,
     ) {
         if (!isConnected || sessionGeneration != bleSessionGeneration.get()) {
@@ -3964,7 +3975,8 @@ class MentraLive : SGCManager() {
                         System.currentTimeMillis(),
                         0,
                         retryRunnable,
-                        sessionGeneration
+                        sessionGeneration,
+                        wakeup,
                 )
         pendingMessages[messageId] = pendingMessage
 
@@ -4030,16 +4042,8 @@ class MentraLive : SGCManager() {
                 )
                 retryMessage(messageId, sessionGeneration)
             } else {
-                // Max retries reached
-                Log.e(
-                        TAG,
-                        "❌ Message " +
-                                messageId +
-                                " failed after " +
-                                MAX_RETRY_ATTEMPTS +
-                                " attempts"
-                )
                 pendingMessages.remove(messageId, pendingMessage)
+                reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             }
         } else if (pendingMessage != null && pendingMessage.sessionGeneration == sessionGeneration) {
             pendingMessages.remove(messageId, pendingMessage)
@@ -4062,8 +4066,8 @@ class MentraLive : SGCManager() {
         }
 
         if (pendingMessage.retryCount >= MAX_RETRY_ATTEMPTS) {
-            Log.e(TAG, "Max retries reached for message " + messageId)
             pendingMessages.remove(messageId, pendingMessage)
+            reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             return
         }
 
@@ -4074,7 +4078,8 @@ class MentraLive : SGCManager() {
                         System.currentTimeMillis(),
                         pendingMessage.retryCount + 1,
                         pendingMessage.retryRunnable,
-                        sessionGeneration
+                        sessionGeneration,
+                        pendingMessage.wakeup,
                 )
 
         // Replace only the entry inspected above. An ACK or disconnect may have removed it.
@@ -4094,10 +4099,52 @@ class MentraLive : SGCManager() {
                         retryMessage.retryCount +
                         ")"
         )
-        sendDataToGlasses(pendingMessage.messageData, false, sessionGeneration)
+        sendDataToGlasses(pendingMessage.messageData, pendingMessage.wakeup, sessionGeneration)
 
         // Schedule next ACK check
         handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, ACK_TIMEOUT_MS)
+    }
+
+    /** The BLE session whose version_info has arrived; stops [requestVersionInfoUntilAnswered]. */
+    @Volatile private var versionInfoAnsweredSession = -1L
+
+    /**
+     * Asks for version_info until it arrives. Until then the phone can't know whether the service
+     * app ACKs messages, so this request has no ACK to retry on: its answer is the ACK.
+     */
+    private fun requestVersionInfoUntilAnswered(sessionGeneration: Long, attempt: Int) {
+        if (attempt > 0) {
+            // Only this session's answer stops it: a build cached from the previous connection
+            // says nothing about whether this request arrived.
+            if (sessionGeneration != bleSessionGeneration.get() || !isConnected) return
+            if (versionInfoAnsweredSession == sessionGeneration) return
+        }
+        if (attempt > MAX_RETRY_ATTEMPTS) {
+            reportDeliveryFailed("request_version", null, "no_version_info")
+            return
+        }
+        requestVersionInfo()
+        handler.postDelayed(
+                { requestVersionInfoUntilAnswered(sessionGeneration, attempt + 1) },
+                VERSION_INFO_ANSWER_MS,
+        )
+    }
+
+    private fun commandTypeOf(messageData: String): String =
+            try {
+                JSONObject(messageData).optString("type", "unknown")
+            } catch (e: JSONException) {
+                "unknown"
+            }
+
+    /** A message that never reached the glasses: the SDK's listeners hear it, not only the log. */
+    private fun reportDeliveryFailed(commandType: String, messageId: Long?, reason: String) {
+        Bridge.log("LIVE: ❌ $commandType" + (messageId?.let { " (mId $it)" } ?: "") + " not delivered: $reason")
+        val body = HashMap<String, Any>()
+        body["commandType"] = commandType
+        body["reason"] = reason
+        messageId?.let { body["mId"] = it }
+        Bridge.sendTypedMessage("message_delivery_failed", body)
     }
 
     /** Process ACK response from glasses */
@@ -4585,6 +4632,12 @@ class MentraLive : SGCManager() {
                 // state comes exclusively from the PMU charg bit in the sr_hrt heartbeat.
                 val percent = json.optInt("percent", batteryLevel)
                 updateBatteryStatus(percent, isCharging)
+            }
+            "glasses_heat" -> {
+                // Sent on every change: "hot" stops and refuses camera work until the glasses cool.
+                val heat = GlassesHeat.fromValue(json.optString("state", "ok"))
+                Bridge.log("LIVE: Glasses heat ${heat.value} (SoC ${json.optDouble("cpuC")} °C)")
+                DeviceStore.apply("glasses", "heat", heat.value)
             }
             "stream_controller_probe" -> {
                 val values = mapOf("protocolVersion" to json.opt("protocolVersion"),
@@ -5266,11 +5319,9 @@ class MentraLive : SGCManager() {
                 // Request version info from ASG client
                 Bridge.log("LIVE: 🔄 Requesting version info from ASG client")
                 try {
-                    val versionRequest = JSONObject()
-                    versionRequest.put("type", "request_version")
                     // Wi-Fi Direct is unknown, not unsupported, until the answer says.
                     GlassesWifiDirect.version = null
-                    sendJson(versionRequest)
+                    requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
                 } catch (t: Throwable) {
                     Bridge.log("LIVE: ⚠️ glasses_ready: request_version threw: " + t)
                 }
@@ -5401,17 +5452,6 @@ class MentraLive : SGCManager() {
                     )
                 }
             }
-            "keep_alive_ack" -> {
-                // Process keep-alive ACK from ASG client
-                Bridge.log("LIVE: Received keep-alive ACK from glasses: " + json.toString())
-
-                // Forward to websocket system via Bridge (matches iOS emitKeepAliveAck)
-                try {
-                    Bridge.sendKeepAliveAck(jsonObjectToMap(json))
-                } catch (e: JSONException) {
-                    Log.e(TAG, "Error converting keep_alive_ack to Map", e)
-                }
-            }
 
             // Removed: version_info_1 and version_info_2 cases
             // Now handled by flexible parsing in default case below
@@ -5419,6 +5459,7 @@ class MentraLive : SGCManager() {
             "version_info" -> {
                 // Process version information from ASG client (legacy single-message format)
                 Bridge.log("LIVE: Received version info from ASG client")
+                versionInfoAnsweredSession = bleSessionGeneration.get()
 
                 // Extract version information
                 val appVersionLegacy = json.optString("app_version", "")
@@ -5441,6 +5482,8 @@ class MentraLive : SGCManager() {
                         if (otaVersionUrlLegacy != null) otaVersionUrlLegacy else ""
                 )
                 DeviceStore.apply("glasses", "firmwareVersion", firmwareVersionLegacy)
+                // A service app this old keeps no photos for the phone to fetch.
+                DeviceStore.apply("glasses", "deferredPhotosVersion", 0)
                 btMacAddressLegacy.trim().takeIf { it.isNotEmpty() }?.let {
                     wifiAdbPeerIdentity = bleSessionGeneration.get() to it
                     DeviceStore.apply("glasses", "bluetoothMacAddress", it)
@@ -5631,6 +5674,7 @@ class MentraLive : SGCManager() {
                 // Flexible version_info parsing - handle any version_info* message
                 if (type.startsWith("version_info")) {
                     Bridge.log("LIVE: Received " + type)
+                    versionInfoAnsweredSession = bleSessionGeneration.get()
 
                     // Extract all fields from JSON (except "type")
                     val fields = HashMap<String, Any>()
@@ -7809,17 +7853,6 @@ class MentraLive : SGCManager() {
         }
     }
 
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("LIVE: Sending RTMP stream keep alive")
-
-        try {
-            val json = JSONObject(message as Map<*, *>)
-            sendJson(json)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error sending RTMP stream keep alive", e)
-        }
-    }
-
     /** Track a BLE photo transfer request */
     private fun trackBlePhotoTransfer(bleImgId: String, requestId: String, webhookUrl: String?) {
         val transfer = BlePhotoTransfer(bleImgId, requestId, webhookUrl)
@@ -9482,38 +9515,6 @@ class MentraLive : SGCManager() {
     }
 
     /**
-     * Enable or disable sending custom GATT audio to the glasses speaker.
-     * @param enable True to enable, false to disable.
-     */
-    fun enableCustomAudioRx(enable: Boolean) {
-        try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_custom_audio_rx")
-            cmd.put("B", enable)
-            sendJson(cmd)
-            Bridge.log("LIVE: Setting custom audio RX (speaker) to: " + enable)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error creating enable_custom_audio_rx command", e)
-        }
-    }
-
-    /**
-     * Enable or disable the standard HFP audio service on the glasses.
-     * @param enable True to enable, false to disable.
-     */
-    fun enableHfpAudioServer(enable: Boolean) {
-        try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_hfp_audio_server")
-            cmd.put("B", enable)
-            sendJson(cmd)
-            Bridge.log("LIVE: Setting HFP audio server to: " + enable)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error creating enable_hfp_audio_server command", e)
-        }
-    }
-
-    /**
      * Enable or disable audio playback through phone speakers when receiving LC3 audio from
      * glasses. This allows you to hear what the glasses microphone is picking up in real-time.
      * @param enable True to enable audio playback, false to disable.
@@ -9930,7 +9931,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "shutdown")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating shutdown command", e)
         }
@@ -9942,7 +9943,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "reboot")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating reboot command", e)
         }
@@ -9961,7 +9962,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_single")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU single request", e)
         }
@@ -9979,7 +9980,7 @@ class MentraLive : SGCManager() {
             json.put("type", "imu_stream_start")
             json.put("rate_hz", rateHz)
             json.put("batch_ms", batchMs)
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU stream start request", e)
         }
@@ -9991,7 +9992,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_stream_stop")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU stream stop request", e)
         }
@@ -10008,7 +10009,7 @@ class MentraLive : SGCManager() {
             val json = JSONObject()
             json.put("type", "imu_subscribe_gesture")
             json.put("gestures", JSONArray(gestures))
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU gesture subscription", e)
         }
@@ -10020,7 +10021,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_unsubscribe_gesture")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU gesture unsubscription", e)
         }
@@ -11247,11 +11248,11 @@ class MentraLive : SGCManager() {
     }
 
     /** Send a JSON object to the glasses without ACK tracking (for non-critical messages) */
-    private fun sendJsonWithoutAck(json: JSONObject?, wakeup: Boolean) {
+    private fun sendJsonWithoutAck(json: JSONObject?, wakeRequested: Boolean) {
         if (json != null) {
             val jsonStr = json.toString()
             Bridge.log("LIVE: 📤 Sending JSON without ACK tracking: " + jsonStr)
-            sendDataToGlasses(jsonStr, wakeup)
+            sendDataToGlasses(jsonStr, wakeRequested && GlassesWakeRule.wakes(json))
         } else {
             Bridge.log("LIVE: Cannot send JSON to ASG, JSON is null")
         }
@@ -11261,11 +11262,12 @@ class MentraLive : SGCManager() {
         val ack = JSONObject()
         ack.put("type", "msg_ack")
         ack.put("mId", messageId)
-        sendJsonWithoutAck(ack, false)
+        sendJsonWithoutAck(ack)
     }
 
+    /** Sends with wakeup as GlassesWakeRule decides for the message. */
     private fun sendJsonWithoutAck(json: JSONObject?) {
-        sendJsonWithoutAck(json, false)
+        sendJsonWithoutAck(json, true)
     }
 
     /**
@@ -12357,7 +12359,7 @@ class MentraLive : SGCManager() {
             json.put("type", "set_ble_mtu")
             json.put("mtu", mtu)
 
-            sendJson(json, false)
+            sendJson(json)
             Bridge.log("LIVE: 📦 Sent BLE MTU config to glasses: " + mtu)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating BLE MTU config message", e)

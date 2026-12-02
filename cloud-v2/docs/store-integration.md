@@ -225,14 +225,28 @@ else await core.clearDeletionHold(workspaceId, {asOf})
 
 The directory reads [Core's registry](registry.md) and archives through it, at
 `/api/internal/registry/*`, signed the same way. It never reads a developer's
-URL itself. Both routes are the Store's only: Fleet is `403 forbidden`. The
-types and the client methods (`getRegistryEntry`, `archiveRegistry`) are in
-`@mentra/workspace-contract`.
+URL itself. These routes are the Store's only: Fleet is `403 forbidden`. The
+types and the client methods (`getRegistryEntry`, `archiveRegistry`,
+`registerRegistryUrl`) are in `@mentra/workspace-contract`.
 
 | Route | Answers |
 | --- | --- |
 | `GET /entries?url=` | `{entry}`: the registry's entry for a miniapp URL (in any spelling `normalizeMiniappUrl` accepts) and Core's verified `miniapp.json` as `manifest`, or `404 not_found`. |
 | `POST /archive` | `{rule, created, entriesArchived}`: archives `{rule: {kind, value}, reason, actorEmail}` for a staff member. |
+| `POST /register` | `{outcome}`: registers `{token, url}` for the person whose Core access token `token` is, as their own install would. |
+
+- **Registering.** A person's submission to the directory. Core verifies the
+  token itself, so the Store's signature alone registers nothing, then
+  registers the URL through the same gates as the phone's install
+  (`registerForPerson`): an archived URL or one that can't be a miniapp is
+  answered at once; reading it needs a verified account and counts against the
+  account's hourly allowance. `outcome` is `accepted`, `accepted_unverified`,
+  `archived`, `invalid_manifest`, `domain_mismatch`, `not_https`,
+  `local_network_url` or `unreachable` (Core couldn't read it and no phone has
+  reported it). A token Core doesn't accept is `401 invalid_token`; a key is
+  `403 forbidden` with `reason: "not_a_person"`, an unverified account `403`
+  with `reason: "email_unverified"`; the allowance used up is `429
+  rate_limited` with `retryAfterSeconds` and `Retry-After`.
 
 - **What an entry shows.** `entry` is a `RegistryEntryView` with `manifest`.
   `status` is `archived` when an archive rule covers the entry, whatever the

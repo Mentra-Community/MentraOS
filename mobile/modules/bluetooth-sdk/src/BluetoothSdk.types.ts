@@ -56,6 +56,13 @@ export type BatteryStatusEvent = {
   timestamp: number
 }
 
+/**
+ * Whether the glasses are too hot for camera work (Mentra Live's `glasses_heat`). `hot`: the
+ * glasses stopped photos, video and streams and refuse them (`too_hot`, photos `GLASSES_TOO_HOT`)
+ * until they cool. `ok` otherwise, and while disconnected.
+ */
+export type GlassesHeat = "ok" | "hot"
+
 export type GlassesConnectionStatus =
   | {state: "disconnected"}
   | {state: "scanning"}
@@ -83,6 +90,7 @@ export function createDisconnectedGlassesStatus(): Partial<GlassesStatus> {
   return {
     connection: {state: "disconnected"},
     g2MissingArm: null,
+    heat: "ok",
     hotspot: {state: "disabled"},
     voiceActivityDetectionEnabled: DEFAULT_VOICE_ACTIVITY_DETECTION_ENABLED,
     wifi: {state: "disconnected"},
@@ -434,6 +442,7 @@ export type VideoRecordingStatusState =
   | "service_unavailable"
   | "json_error"
   | "battery_low"
+  | "too_hot"
   | "camera_busy"
   | "storage_unavailable"
   | "integrity_failed"
@@ -677,9 +686,9 @@ export type SettingsAckSuccessEvent = Omit<SettingsAckEvent, "status"> & {
 export type RgbLedAction = "on" | "off"
 export type RgbLedColor = "red" | "green" | "blue" | "orange" | "white"
 /**
- * A photo's size. `auto` is the largest photo that arrives in about 2 seconds on the link it is
- * sent over, which the glasses decide when they send it: 1280x960 over Bluetooth, the full sensor
- * over the glasses Wi-Fi link. `low` is 640x480, `medium` 1280x960, `high` 2560x1920 and `max`
+ * A photo's size. `auto` is a size for the link the photo is sent over, which the glasses decide
+ * when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+ * 2560x1920 (5 MP) over the glasses Wi-Fi link. `low` is 640x480, `medium` 1280x960, `high` 2560x1920 and `max`
  * the full sensor, 4032x3024, except that over Bluetooth `high` arrives at 1600x1200 and `max` at
  * 1920x1440.
  * Glasses from before `auto` take it as `medium`.
@@ -840,7 +849,7 @@ export type CapturePhotoParams = PhotoCaptureParams & {
   /**
    * Wait in the glasses camera's queue while another photo is being taken, instead of being refused
    * (`CAMERA_BUSY`). Up to 10 wait; an 11th is refused. For back-to-back photos, such
-   * as a camera session's continuous trigger: a press should be refused, not taken late.
+   * as a camera session's photos paced by `ready()`: a press should be refused, not taken late.
    */
   queue?: boolean
 }
@@ -981,12 +990,6 @@ export type StreamStartRequest = {
   traceId?: string
   authToken?: string
   telemetry?: boolean
-}
-
-export type StreamKeepAliveRequest = {
-  type?: "keep_stream_alive"
-  streamId: string
-  ackId: string
 }
 
 /**
@@ -1249,11 +1252,15 @@ export type StreamStatusEvent =
       attempt?: number
     })
 
-export type KeepAliveAckEvent = {
-  type: "keep_alive_ack"
-  streamId: string
-  ackId: string
-  timestamp?: number
+/**
+ * A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+ * version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+ * (`not_written`). `mId` is absent when the message carried none.
+ */
+export type MessageDeliveryFailedEvent = {
+  commandType: string
+  reason: "no_ack" | "no_version_info" | "not_written" | string
+  mId?: number
 }
 
 export type MtkUpdateCompleteEvent = {
@@ -1434,7 +1441,7 @@ export type BluetoothSdkModuleEvents = {
   mic_lc3: (event: MicLc3Event) => void
   mic_health: (event: MicHealthEvent) => void
   stream_status: (event: StreamStatusEvent) => void
-  keep_alive_ack: (event: KeepAliveAckEvent) => void
+  message_delivery_failed: (event: MessageDeliveryFailedEvent) => void
   mtk_update_complete: (event: MtkUpdateCompleteEvent) => void
   glasses_session_changed: (event: GlassesSessionChangedEvent) => void
   ota_start_ack: (event: OtaStartAckEvent) => void
@@ -1754,10 +1761,10 @@ export interface BluetoothSdkPublicModule {
   /**
    * Open the camera for a stretch of work (documenting a site, a walk-through): see
    * {@link import("./glasses-wifi/camera-session").CameraSession}. From open to `close()` the SDK
-   * holds the fast link, so full photos come over Wi-Fi, and keeps the camera warm with these
-   * settings, so each photo is taken at once. `session.capture(options)` takes one photo (a tap),
-   * `session.continuous()` takes them back to back; both are captures like
-   * `capturePhoto`'s, through the same session. `preview: true` gives every photo a preview.
+   * holds the fast link, so full photos come over Wi-Fi while it is up (over Bluetooth otherwise),
+   * and keeps the camera warm with these settings, so each photo is taken at once.
+   * `session.capture(options)` takes one photo (a tap), a capture like `capturePhoto`'s; `ready()`
+   * and `capture({queue: true})` take them back to back. `preview: true` gives every photo a preview.
    */
   openCamera(
     options: CapturePhotoParams & {preview: true},
@@ -2009,6 +2016,8 @@ export interface GlassesStatus {
   caseCharging: boolean
   caseOpen: boolean
   caseRemoved: boolean
+  /** Whether the glasses are too hot for camera work. */
+  heat: GlassesHeat
   // hotspot info
   hotspot: HotspotStatus
   // OTA update info

@@ -143,7 +143,7 @@ describe("operator keys page", () => {
   });
 
   test("a fresh page holds no dialog", () => {
-    expect(render()).not.toContain('role="dialog"');
+    expect(render()).not.toContain("<dialog");
   });
 });
 
@@ -160,7 +160,7 @@ describe("the one-time token", () => {
       });
       expect(held.secret).toEqual({ status: "shown", name: "Routine harness", token: TOKEN });
       const shown = gate(held.secret);
-      expect(shown).toContain('role="dialog"');
+      expect(shown).toContain("<dialog");
       expect(shown).toContain("shown only once");
       expect(shown.split(TOKEN)).toHaveLength(2);
       expect(shown).toContain("Copy key");
@@ -171,7 +171,7 @@ describe("the one-time token", () => {
       expect(held.secret).toEqual({ status: "hidden" });
       const gone = gate(held.secret);
       expect(gone).not.toContain(TOKEN);
-      expect(gone).not.toContain('role="dialog"');
+      expect(gone).not.toContain("<dialog");
       // And nothing about the token remains in the state itself.
       expect(JSON.stringify(held.secret)).not.toContain(TOKEN);
     } finally {

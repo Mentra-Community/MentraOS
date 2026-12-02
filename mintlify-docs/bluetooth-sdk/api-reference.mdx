@@ -471,9 +471,11 @@ Public status is grouped the same way across platforms:
 
 | Field | Meaning |
 | --- | --- |
-| `glasses` | Connected-glasses runtime state. Includes connection/readiness, connected device identity, battery, firmware, Wi-Fi, hotspot (Android and iOS), and signal metadata when connected. |
+| `glasses` | Connected-glasses runtime state. Includes connection/readiness, connected device identity, battery, firmware, Wi-Fi, hotspot (Android and iOS), signal metadata, and `heat` when connected. |
 | `sdk` | Phone-side SDK runtime state. Includes default device, gallery mode, microphone route, mic ranking, Wi-Fi scan results, scan activity, system mic availability, other Bluetooth audio status, and recent SDK log lines. |
 | `scan` | User-facing scan state. Includes whether a scan is active, whether controller scanning is active, and the stable-order discovered `Device[]` list. |
+
+`heat` (`GlassesHeat`: `ok` or `hot`) says whether Mentra Live is too hot for camera work. At `hot` the glasses stop photos, video and streams and refuse new ones until they cool: photos fail with `GLASSES_TOO_HOT`, video with `too_hot`, and a stream start with a "too hot" error. A stream or video already running stops with no reason of its own; `heat` turning `hot` is the reason. It is `ok` while disconnected.
 
 Use `glasses.connected` / `mentra.glasses.connected` before reading connected-only fields. Native Android uses `GlassesRuntimeState.Connected`; native iOS uses `GlassesRuntimeState.connected(...)`; React Native exposes `mentra.glasses` with the same grouped concepts in React-friendly objects.
 
@@ -601,16 +603,27 @@ stop()
 
 `state.glasses` says whether the glasses are connected over Bluetooth; `state.fast` whether the fast link is up. The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it, the glasses' hotspot otherwise) and shares the one link with its other users: `closeFast()` gives your hold back, and the link goes down once nobody else holds it. Both calls are idempotent. `openFast()` rejects if the link can't come up; photos keep going over Bluetooth. While it is held, the SDK brings the link back after the glasses restart. On an iPhone, joining the glasses' hotspot takes the phone's Wi-Fi while it is held, so hold it only while you take photos.
 
-`openCamera(options)` opens the camera for a stretch of work, built on `link`: from open to `close()` the SDK holds the fast link, so full photos come over Wi-Fi, and keeps the camera warm with the session's settings, so each photo is taken at once. Every photo goes through the session the same way, one at a time; only what asks for it differs. `session.capture(options)` takes one photo (a tap) in the session's turn. `session.continuous(options)` takes photos back to back on their own, as fast as the camera takes them, each handed to `onPhoto`, until `stop()`, which keeps the session; it waits by itself while the fast link is down, so photos never pile up on the glasses behind Bluetooth. Each photo is a capture like `capturePhoto`'s; release each when done. `close()` stops taking photos at once, and resolves and gives the link and camera back once the photos the session handed out are released:
+`openCamera(options)` opens the camera for a stretch of work (documenting a site, a walk-through). While it is open the camera stays warm, so each photo is taken at once, and the SDK holds the fast link for you: you don't call `link.openFast()` yourself.
+
+- `await session.capture(options)` takes one photo now (a tap), with these options over the session's.
+- To take photos back to back, ask for each once the session has room for it: `await session.ready()`, then `session.capture({...options, queue: true})`. A queued capture waits in the glasses camera's own queue behind the photo being taken, so the camera goes as fast as it can with no round trip between photos; a capture without `queue` (a tap) waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while the glasses are connected and fewer than 12 of the session's photos are unreleased with the fast link up, or none over Bluetooth only. So with the fast link up you get about one photo a second; without it (the glasses out of Wi-Fi range, or the link couldn't come up), about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size (1280x960 for `size: "auto"`). Once the link is back it speeds up again by itself. `link.state.fast` and `link.onChange` tell you which.
+  - `ready()` waits while the glasses are disconnected, and rejects once the session closes.
+- Each photo is a capture like `capturePhoto`'s. Release each one once you have it (`photo()`, then `release()`): `ready()` counts the unreleased ones. Release a queued capture you no longer want before the camera takes it, and the glasses drop it.
+- `close()` stops taking photos, and resolves once every photo the session handed out is released.
 
 ```ts
 const camera = BluetoothSdk.openCamera({size: "medium"})
 const one = await camera.capture({sound: true}) // a tap
-const auto = camera.continuous({sound: false}) // silent
-auto.onPhoto((capture) => {
-  // a normal capture: captured, photo(), release()
-})
-auto.stop()
+let running = true
+while (running) {
+  await camera.ready() // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({sound: false, queue: true}) // silent, queued on the glasses camera
+  capture.captured.then(async () => {
+    const photo = await capture.photo() // {fileUri, thumbnail, ...}
+    await capture.release() // over Bluetooth, the next photo waits for this
+  })
+}
 await camera.close()
 ```
 
@@ -678,7 +691,7 @@ React Native exposes the narrowest return types for clear branching after `await
 | `queryGalleryStatus()` | `GalleryStatusEvent`, including `cameraBusy` and optional `cameraBusyReason`. | Timeout, send failure, or another gallery status query in flight. |
 | `uploadPhoto(...)` | Terminal response after capture and delivery finish: React Native `PhotoSuccessResponseEvent`; Android/iOS successful `PhotoResponseEvent`. The success includes `uploadUrl`, and may include webhook-returned `photoUrl`, `statusUrl`, `contentType`, or `fileSizeBytes`. Progress follows through `photo_status`. | Raw `photo_response.state === "error"` from glasses/phone, fallback upload failure, terminal response timeout, or send failure. |
 | `warmUpCamera(...)` | `CameraStatusEvent` whose `state` is `ready`, meaning the camera is open/configured and held warm for the requested TTL. Progress follows through `camera_status`; `stopped` is a listener-only lifecycle event after `ready`. | `camera_status.state === "error"` such as `camera_busy`, `camera_restart_cooldown`, `photo_capture_in_progress`, `media_capture_service_unavailable`, or `camera_warm_up_failed`; timeout; or send failure. |
-| `startVideoRecording(...)` | React Native `VideoRecordingStartedStatusEvent` with `status: "recording_started"`; Android/iOS successful `VideoRecordingStatusEvent` with `status: "recording_started"`. | `success: false` statuses such as `already_recording`, timeout, send failure, or duplicate request ID. |
+| `startVideoRecording(...)` | React Native `VideoRecordingStartedStatusEvent` with `status: "recording_started"`; Android/iOS successful `VideoRecordingStatusEvent` with `status: "recording_started"`. | `success: false` statuses such as `already_recording`, `battery_low` or `too_hot` (the glasses are too hot for camera work), timeout, send failure, or duplicate request ID. |
 | `stopVideoRecording(requestId, webhookUrl?, authToken?)` | React Native `VideoRecordingStoppedStatusEvent` with `status: "recording_stopped"`; Android/iOS successful `VideoRecordingStatusEvent` with `status: "recording_stopped"`. When `webhookUrl` is supplied, the promise waits for the video upload to finish successfully. | `success: false` statuses such as `not_recording`, video upload failure, timeout, send failure, or duplicate request ID. |
 | `queryVideoRecordingStatus(requestId)` | `VideoRecordingStatusEvent` with `status: "recording_status"`, the current `data.recording` value, and elapsed `data.duration_ms` when available. | Disconnected glasses, timeout, send failure, or a duplicate video request ID. |
 | `startStream(...)` | `StreamStatusEvent` for the requested stream once `status` is `streaming`. | `stream_status` error/reconnect failure, timeout, or send failure. |

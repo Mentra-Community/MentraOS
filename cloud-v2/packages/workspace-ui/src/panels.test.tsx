@@ -561,7 +561,8 @@ describe("settings panel", () => {
   test("every field has an accessible name", () => {
     const markup = render(detailFor("owner"));
     const inputs = markup.match(/<input[^>]*>/g) ?? [];
-    expect(inputs).toHaveLength(1);
+    // The name, and the three member-policy switches.
+    expect(inputs).toHaveLength(4);
     for (const input of inputs) {
       const id = /id="([^"]+)"/.exec(input)?.[1];
       expect(id).toBeTruthy();
@@ -810,21 +811,6 @@ describe("pending invitations panel", () => {
   test("renders nothing for a viewer who cannot manage members, or when nothing is pending", () => {
     expect(render("developer")).toBe("");
     expect(render("owner", [])).toBe("");
-  });
-
-  test("a resent invitation shows its new link and says the earlier one stopped working", () => {
-    const { api } = offlineApi();
-    const markup = renderSeeded(
-      api,
-      { detail: detailFor("admin"), invitations: INVITATIONS },
-      <PendingInvitationsScreen
-        api={api}
-        workspaceId={WORKSPACE_ID}
-        initialLink={{ email: "newbie@acme.test", role: "member", inviteUrl: "https://example.test/join#new", resent: true }}
-      />,
-    );
-    expect(markup).toContain("https://example.test/join#new");
-    expect(markup).toContain("The earlier link no longer works.");
   });
 });
 

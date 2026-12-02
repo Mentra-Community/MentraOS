@@ -16,6 +16,8 @@
  *    serves (`createWorkspaceAdminToolsApi`), and none of its others: this session never creates or lists operator
  *    keys, makes workspaces or lists every workspace; `/workspace-license-resets/*`: the dev and staging license
  *    reset (`workspace-license-resets.api.ts`), for an Organization Admin who is a person;
+ *  - `/fleet/*`: Fleet Management (`fleet-forwarding.ts`), mounted ahead of the person gate because a workspace key
+ *    may also read and change its own workspace's managed miniapps there;
  *  - `/billing/*`: the billing portal module, forwarded to the Mentra Miniapp Store (`portal-modules.api.ts`).
  *    Its public reads (`/billing/public/*`, a product's name) are mounted ahead of the person gate, for anyone;
  *  - `/org`, `/trusted-issuers`: enterprise orgs and their trusted issuers, owned
@@ -33,6 +35,7 @@ import type { AppContext, AppEnv } from "../../types/hono.types";
 import { InvalidRequest } from "../../types/oauth.types";
 import { portalModuleAvailability } from "../../services/portal-modules/portal-modules";
 import { fleetInstalled } from "../../services/fleet/fleet-config";
+import { mcpOrigin, mcpResource } from "../../services/oidc/config";
 import { SigninIdentityModel } from "../../models/signin-identity.model";
 import { authorize, organizationView } from "../../services/workspaces/authorization.service";
 import { listWorkspacesForUser } from "../../services/workspaces/workspace.service";
@@ -74,14 +77,15 @@ app.get("/health", c => c.json({ status: "ok", service: "cloud-core-portal" }));
 app.route("/auth", createPortalAuthApi("portal"));
 // What anyone may read of billing, signed in or not (a product's name for the sign-in page), ahead of the gate too.
 app.route("/billing/public", portalModulePublicApi("billing"));
+// Fleet Management for a workspace's Admins and Owners, and for a workspace key of that workspace: not a portal
+// module, so it has its own mount, ahead of the person gate; its router has its own gates (`fleet-forwarding.ts`).
+app.route("/fleet", portalFleetApi);
 app.use("*", requireUserPrincipal("portal"));
 app.route("/workspaces", createWorkspacesApi());
 // An Organization Admin's tools on a workspace, in Mentra Portal: each route checks its own organization capability.
 app.route("/organization", createWorkspaceAdminToolsApi());
 app.route("/workspace-license-resets", workspaceLicenseResets);
 app.route("/billing", portalModuleApi("billing"));
-// Fleet Management for a workspace's Admins and Owners: not a portal module, so it has its own mount.
-app.route("/fleet", portalFleetApi);
 app.get("/me", getMe);
 app.get("/org", getOrg);
 app.put("/org", putOrg);
@@ -120,7 +124,17 @@ async function getMe(c: AppContext) {
     },
     workspaces: await fleetWorkspacesOf(principal, c.req.query("workspaceId")),
     fleet: { installed: fleetInstalled() },
+    // Where AI clients and IT systems reach this Core's miniapp tools (Integrations): the Mentra MCP, and its REST face
+    // on the same origin. Null when the sign-in server, which the MCP needs, is off.
+    integrations: mcpIntegrations(),
   });
+}
+
+/** The Mentra MCP's URL and the REST face's base, or null when there is no MCP here. */
+function mcpIntegrations(): { mcpUrl: string; toolsUrl: string } | null {
+  const origin = mcpOrigin();
+  const resource = mcpResource();
+  return origin && resource ? { mcpUrl: resource, toolsUrl: `${origin}/api/tools` } : null;
 }
 
 /** The last name a sign-in carried for this person, trimmed; null when there is none. One indexed read. */

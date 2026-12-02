@@ -93,10 +93,6 @@ class Simulated: SGCManager {
         Bridge.log("stopStream")
     }
 
-    func sendStreamKeepAlive(_: [String: Any]) {
-        Bridge.log("sendStreamKeepAlive")
-    }
-
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {
         Bridge.log("startVideoRecording")
     }

@@ -1,0 +1,59 @@
+import {expect, test} from "bun:test"
+import {mkdtempSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+
+import type {Browser} from "playwright-core"
+
+import {launchChrome, runScenarios, VARIANTS, type Miniapp} from "./scenario"
+
+// Real headless Chrome: the installed one, or CHROME_PATH.
+const page = (name: string): Miniapp => ({
+  packageName: "com.example.harness",
+  ui: join(import.meta.dir, "fixtures", name),
+  start: (fake) => void fake.session.ui.handle("greeting" as never, (() => "Hello from the background") as never),
+})
+const run = (name: string, see = "Hello") =>
+  runScenarios(page(name), [{name, about: name, steps: [{open: ""}, {see}, {wait: 100}]}], {
+    out: mkdtempSync(join(tmpdir(), "harness-")),
+    variants: VARIANTS.slice(0, 1),
+  })
+
+test("a page answered through the app's bridge passes", async () => {
+  const [result] = await run("clean", "Hello from the background")
+  expect(result!.checks).toEqual([{step: 'see "Hello from the background"', ok: true}])
+  expect(result!.ok).toBe(true)
+}, 30_000)
+
+test("an error on the page, or a request off its origin, fails the scenario though its steps passed", async () => {
+  const [result] = await run("broken")
+  expect(result!.ok).toBe(false)
+  const details = result!.checks.filter((check) => !check.ok).map((check) => check.detail)
+  expect(details).toContainEqual(expect.stringContaining("page error: boom"))
+  expect(details).toContainEqual(expect.stringContaining("the page tried to load https://example.com/tracker"))
+}, 30_000)
+
+test("without Google Chrome, Playwright's own Chromium; with neither, an error that says how to get one", async () => {
+  const tried: unknown[] = []
+  const browser = {} as Browser
+  const noChrome = async (options: {channel?: string}) => {
+    tried.push(options)
+    if (options.channel) throw new Error("Chromium distribution 'chrome' is not found")
+    return browser
+  }
+  expect(await launchChrome(undefined, noChrome)).toBe(browser)
+  expect(tried).toEqual([{channel: "chrome"}, {}])
+  const nothing = async () => {
+    throw new Error("not found")
+  }
+  await expect(launchChrome(undefined, nothing)).rejects.toThrow("playwright-core install --only-shell chromium")
+})
+
+test("a long press holds a pointer on the control, then lifts it there", async () => {
+  const [result] = await runScenarios(
+    page("hold"),
+    [{name: "hold", about: "hold", steps: [{open: ""}, {longPress: "Hold me"}, {see: "Held, then let go"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks).toEqual([{step: 'see "Held, then let go"', ok: true}])
+}, 30_000)

@@ -33,7 +33,7 @@ export type {
 export type {IslandNotification, IslandNotificationKind} from "./facades/notifications"
 export type {WifiSearchResult} from "./facades/glassesWifi"
 export type {IdentitySnapshot} from "./services/PairingIdentity"
-export type {PendingRunningUpdatePrompt, RunningUpdateFailure} from "./services/runningUpdatePrompt"
+export type {RunningUpdateFailure, RunningUpdateOffer} from "./services/runningUpdateOffer"
 export type {MiniappStartWait} from "./services/MiniappLauncher"
 // engine.miniapps.install: its options, its result and its error codes.
 export {

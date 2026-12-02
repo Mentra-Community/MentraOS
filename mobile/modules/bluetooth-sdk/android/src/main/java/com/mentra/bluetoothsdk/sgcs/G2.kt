@@ -3635,10 +3635,6 @@ class G2 : SGCManager() {
         Bridge.log("G2: stopStream - not supported")
     }
 
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("G2: sendStreamKeepAlive - not supported")
-    }
-
     override fun startVideoRecording(
         requestId: String,
         save: Boolean,

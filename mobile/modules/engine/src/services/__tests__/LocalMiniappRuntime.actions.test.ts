@@ -14,6 +14,7 @@ const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url
 const methods = [
   "actionError",
   "invokeDeclaredAction",
+  "invokeRoutedAction",
   "invokeActionFromHost",
   "clearActionState",
   "finalizeActionCall",
@@ -64,10 +65,31 @@ const maintenance: Action = {
   lifecycle: "transient",
 }
 
+/** The Core client the routed actions mint through: which tokens were asked for. */
+const minted: Array<{packageName: string; opts: unknown}> = []
+let activeVersion = "1.0.0"
+const cloudClient = {
+  hasCore: () => true,
+  getMiniappAuthToken: async (packageName: string, opts: unknown) => {
+    minted.push({packageName, opts})
+    return {token: "miniapp-token", mentraUserId: "mu_1", expiresAt: 0}
+  },
+}
+
 function harness(action = maintenance, deploymentAllows = true, available = false) {
   const app = {packageName, local: true, actions: [action]} as ClientApp
   const installed = mock(async () => (deploymentAllows ? [app] : []))
-  const errors = Object.fromEntries(["APP_NOT_FOUND", "ACTION_NOT_FOUND", "WAKE_FAILED"].map((code) => [code, code]))
+  const errors = Object.fromEntries(
+    [
+      "APP_NOT_FOUND",
+      "ACTION_NOT_FOUND",
+      "WAKE_FAILED",
+      "INTERNAL",
+      "NOT_CONNECTED",
+      "ACTION_TIMEOUT",
+      "PAYLOAD_TOO_LARGE",
+    ].map((code) => [code, code]),
+  )
   const HostClass = new Function(
     "appRegistry",
     "isMiniappAvailable",
@@ -81,9 +103,10 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     "PING_TIMEOUT_THRESHOLD",
     "MiniappRequestType",
     "LOG_TAG",
+    "cloudClientService",
     `${compiled}; return Host`,
   )(
-    {getInstalledMiniapps: installed},
+    {getInstalledMiniapps: installed, getActiveVersion: async () => activeVersion, getMiniappManifest: () => ({})},
     () => available,
     {emit: () => {}},
     errors,
@@ -95,6 +118,7 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     6,
     {PING: "ping"},
     "TEST",
+    cloudClient,
   ) as new () => Host
   const host = new HostClass()
   host.actionPayloadTooLarge = () => false
@@ -257,4 +281,105 @@ describe("background-only miniapp actions", () => {
       }
     },
   )
+})
+
+describe("routed actions", () => {
+  const routed: Action = {
+    id: "get_notes",
+    description: "Read notes",
+    audience: "system",
+    lifecycle: "persistent",
+    route: "/mcp/get_notes",
+  }
+
+  function routedHarness(answer: Response | Error, backendUrl: unknown = "https://notes.example/") {
+    const h = harness(routed, true, true)
+    const host = h.host as unknown as {
+      configurationOf: () => {configuration: Record<string, unknown>}
+    }
+    host.configurationOf = () => ({configuration: {backendUrl}})
+    minted.length = 0
+    const fetch = mock(async (_url: string, _init: RequestInit) => {
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+    const original = globalThis.fetch
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch
+    const restore = () => {
+      globalThis.fetch = original
+    }
+    return {...h, fetch, restore}
+  }
+
+  test("runs at its route on the miniapp's backend, as the person, without waking the miniapp", async () => {
+    const h = routedHarness(Response.json({result: {notes: [], returned: 0}}))
+    try {
+      expect(
+        await h.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {limit: 2}, 6000, false),
+      ).toEqual({
+        notes: [],
+        returned: 0,
+      })
+      expect(h.fetch).toHaveBeenCalledTimes(1)
+      const [url, init] = h.fetch.mock.calls[0]!
+      expect(url).toBe("https://notes.example/mcp/get_notes")
+      expect(init.method).toBe("POST")
+      expect((init.headers as Record<string, string>).Authorization).toBe("Bearer miniapp-token")
+      expect(init.body).toBe('{"limit":2}')
+      expect(h.wake).not.toHaveBeenCalled()
+      expect(h.delivered).not.toHaveBeenCalled()
+      expect(minted).toEqual([{packageName, opts: {localBuild: false}}])
+    } finally {
+      h.restore()
+    }
+  })
+
+  test("a development build's backend gets a local build's token, though no context of it ever ran", async () => {
+    activeVersion = "dev-20261201"
+    const h = routedHarness(Response.json({result: 1}))
+    try {
+      await h.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {}, 6000, false)
+      expect(minted).toEqual([{packageName, opts: {localBuild: true}}])
+    } finally {
+      activeVersion = "1.0.0"
+      h.restore()
+    }
+  })
+
+  test("the backend's error message comes back to the caller", async () => {
+    const h = routedHarness(
+      Response.json({error: {code: "invalid_arguments", message: "'query' is required"}}, {status: 400}),
+    )
+    try {
+      await expect(
+        h.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {}, 6000, false),
+      ).rejects.toMatchObject({code: "INTERNAL", message: "'query' is required"})
+    } finally {
+      h.restore()
+    }
+  })
+
+  test("a miniapp that names no backend, or a backend that can't be reached, fails the call", async () => {
+    const none = routedHarness(Response.json({result: 1}), "")
+    try {
+      await expect(
+        none.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {}, 6000, false),
+      ).rejects.toMatchObject({
+        code: "INTERNAL",
+      })
+      expect(none.fetch).not.toHaveBeenCalled()
+    } finally {
+      none.restore()
+    }
+    const down = routedHarness(new Error("connection refused"))
+    try {
+      await expect(
+        down.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {}, 6000, false),
+      ).rejects.toMatchObject({
+        code: "INTERNAL",
+      })
+    } finally {
+      down.restore()
+    }
+  })
 })

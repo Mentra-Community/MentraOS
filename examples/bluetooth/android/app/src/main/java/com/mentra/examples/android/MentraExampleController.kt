@@ -4470,6 +4470,7 @@ private fun videoStatusIsFailure(status: String): Boolean =
         "service_unavailable",
         "json_error",
         "battery_low",
+        "too_hot",
         "camera_busy",
         "storage_unavailable",
         "integrity_failed",

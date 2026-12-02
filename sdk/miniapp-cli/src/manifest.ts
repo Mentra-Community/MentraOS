@@ -109,7 +109,21 @@ export interface ManifestAction {
   lifecycle?: 'persistent' | 'transient';
   /** Restrict an internal action to direct host invocation. Defaults to `system`. */
   audience?: 'system' | 'host';
+  /**
+   * A path on the miniapp's `backendUrl` that serves the action. Core posts the arguments to it as JSON, as the
+   * person, and expects `{result}` or `{error: {code, message}}`. Only an action with a route is reachable
+   * through the Mentra MCP; an action without one runs on the phone only.
+   */
+  route?: string;
+  /** What the call needs: `read`, or `write` for anything that creates, changes, deletes or sends. Defaults to `write`. */
+  access?: 'read' | 'write';
+  /** The least workspace role that is shown the tool. Without it, everyone who has the miniapp is. */
+  role?: ManifestActionRole;
 }
+
+/** Workspace roles, least first. */
+export const ACTION_ROLES = ['member', 'developer', 'admin', 'owner'] as const;
+export type ManifestActionRole = (typeof ACTION_ROLES)[number];
 
 export interface MiniappManifestV1 {
   packageName: string;
@@ -120,10 +134,11 @@ export interface MiniappManifestV1 {
   port?: number;
   permissions?: ManifestPermission[];
   hardwareRequirements: ManifestHardwareRequirement[];
-  /** Lowest MentraOS Manager host version that can run this bundle. */
+  /**
+   * The lowest Mentra App release that runs this bundle. `pack` and `dev` write the release line of the
+   * @mentra/miniapp it builds with (`3.5.0` for SDK 3.5.x), unless this names a higher one.
+   */
   minHostVersion?: string;
-  /** The @mentra/miniapp API level the bundle was built with. Written by `pack` and `dev`. */
-  minApiLevel?: number;
   /** Two-layer bundle entry points. */
   entry?: ManifestEntry;
   /** Miniapp shape — defaults to "standard" (background + on-demand UI). */
@@ -132,14 +147,14 @@ export interface MiniappManifestV1 {
   actions?: ManifestAction[];
   /**
    * Managed settings: what a deployment or a workspace admin may set, read with session.configuration. Each entry has
-   * a key, a type (string, url, number, boolean, choice, file, or list of records of those), who may set it (`setBy`,
+   * a key, a type (string, url, number, boolean, choice, file, form, or list of records of those), who may set it (`setBy`,
    * deployment only by default), and an optional shipped `default`. The Mentra App checks values against it.
    */
   configuration?: unknown[];
 }
 
 const CONFIGURATION_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
-const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'choice', 'file'];
+const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'choice', 'file', 'form'];
 const CONFIGURATION_SETTERS = ['deployment', 'workspace', 'person'];
 
 /** The shape of `configuration`; the Mentra App checks values and defaults in full (@mentra/cloud-protocol). */
@@ -155,7 +170,12 @@ function validateConfiguration(configuration: unknown, errors: string[]): void {
     if (typeof f.key !== 'string' || !CONFIGURATION_KEY_RE.test(f.key)) errors.push(`${at}.key must match ${CONFIGURATION_KEY_RE}`);
     const types = list ? [...CONFIGURATION_FIELD_TYPES, 'list'] : CONFIGURATION_FIELD_TYPES;
     if (typeof f.type !== 'string' || !types.includes(f.type)) errors.push(`${at}.type must be one of ${types.join(', ')}`);
-    if (f.type === 'choice' && (!Array.isArray(f.options) || f.options.length === 0)) errors.push(`${at}.options must list the choices`);
+    if (f.type === 'choice' && (!Array.isArray(f.options) || (f.options.length === 0 && f.optionsFrom === undefined))) {
+      errors.push(`${at}.options must list the choices (none when optionsFrom gives them)`);
+    }
+    if (f.process !== undefined && (f.type !== 'form' || typeof f.process !== 'string' || !f.process.startsWith('/'))) {
+      errors.push(`${at}.process is a form's path on the miniapp's backendUrl, starting with /`);
+    }
     if (f.type === 'list') {
       if (!Array.isArray(f.fields) || f.fields.length === 0) errors.push(`${at}.fields must list the fields of an item`);
       else f.fields.forEach((inner, j) => checkField(inner, `${at}.fields[${j}]`, false));
@@ -176,6 +196,19 @@ function validateConfiguration(configuration: unknown, errors: string[]): void {
 }
 
 const ACTION_ID_RE = /^[a-z][a-z0-9_]*$/;
+/** An action's backend route: an absolute path of plain segments, no query, fragment, `..` or `//`. */
+const ACTION_ROUTE_RE = /^(\/[A-Za-z0-9._~-]+)+\/?$/;
+const ACTION_ROUTE_MAX_LENGTH = 200;
+
+/** Whether `route` is a path an action may name on its backend. */
+export function isActionRoute(route: unknown): route is string {
+  return (
+    typeof route === 'string' &&
+    route.length <= ACTION_ROUTE_MAX_LENGTH &&
+    ACTION_ROUTE_RE.test(route) &&
+    !route.split('/').some((segment) => segment === '.' || segment === '..')
+  );
+}
 
 function validateActionParameters(parameters: unknown, actionIndex: number, errors: string[]): void {
   if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters)) {
@@ -320,10 +353,6 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
     errors.push('minHostVersion must be a non-empty string when set');
   }
 
-  if (m.minApiLevel !== undefined && (!Number.isInteger(m.minApiLevel) || (m.minApiLevel as number) < 1)) {
-    errors.push('minApiLevel must be a positive integer when set');
-  }
-
   // Optional entry object. When set, entry.background is required.
   if (m.entry !== undefined) {
     if (typeof m.entry !== 'object' || m.entry === null || Array.isArray(m.entry)) {
@@ -389,6 +418,20 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
         if (a.audience !== undefined && a.audience !== 'system' && a.audience !== 'host') {
           errors.push(`actions[${i}].audience must be "system" or "host" when set`);
         }
+        if (a.route !== undefined && !isActionRoute(a.route)) {
+          errors.push(
+            `actions[${i}].route must be a path on the miniapp's backendUrl, such as "/mcp/get_notes": starting with /, at most ${ACTION_ROUTE_MAX_LENGTH} characters, with no query, "..", or "//"`,
+          );
+        }
+        if (a.access !== undefined && a.access !== 'read' && a.access !== 'write') {
+          errors.push(`actions[${i}].access must be "read" or "write" when set`);
+        }
+        if (a.role !== undefined && !(ACTION_ROLES as readonly unknown[]).includes(a.role)) {
+          errors.push(`actions[${i}].role must be one of ${ACTION_ROLES.join(', ')} when set`);
+        }
+        if (a.route === undefined && (a.access !== undefined || a.role !== undefined)) {
+          errors.push(`actions[${i}].access and role apply only to an action with a route`);
+        }
       });
     }
   }
@@ -398,18 +441,58 @@ export function validateManifest(manifest: unknown): { valid: boolean; errors: s
   return { valid: errors.length === 0, errors };
 }
 
+/** `major.minor.patch` of a version such as "3.5", "3.5.0" or "3.5.0-dev.12", or null when it has none. */
+function versionParts(version: unknown): [number, number, number] | null {
+  const match = typeof version === 'string' ? /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(version.trim()) : null;
+  return match ? [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)] : null;
+}
+
 /**
- * The manifest a build ships: `minApiLevel` set to the API level of the @mentra/miniapp the project at `cwd` builds
- * with, so a Mentra App that doesn't implement that level refuses it instead of failing its requests. Unchanged when
- * the project has no @mentra/miniapp with a level.
+ * The manifest a build ships: `minHostVersion` at least the Mentra App release the project's @mentra/miniapp belongs
+ * to. The SDK's version follows the app's release line, so SDK 3.5.x writes `3.5.0`: every build of a release line
+ * says the same, and a rebuild never asks for a newer app. A higher `minHostVersion` set by hand is kept. Unchanged
+ * when the project has no @mentra/miniapp.
  */
-export function withApiLevel(manifest: Record<string, unknown>, cwd: string): Record<string, unknown> {
-  let apiLevel: unknown;
+export function withHostVersion(manifest: Record<string, unknown>, cwd: string): Record<string, unknown> {
+  let sdkVersion: unknown;
   try {
-    apiLevel = (createRequire(join(cwd, 'package.json'))('@mentra/miniapp/package.json') as { apiLevel?: unknown })
-      .apiLevel;
+    sdkVersion = (createRequire(join(cwd, 'package.json'))('@mentra/miniapp/package.json') as { version?: unknown })
+      .version;
   } catch {
     return manifest;
   }
-  return Number.isInteger(apiLevel) ? { ...manifest, minApiLevel: apiLevel } : manifest;
+  const sdk = versionParts(sdkVersion);
+  if (!sdk) return manifest;
+  const release = `${sdk[0]}.${sdk[1]}.0`;
+  const declared = versionParts(manifest.minHostVersion);
+  const higher =
+    declared !== null &&
+    (declared[0] !== sdk[0] ? declared[0] > sdk[0] : declared[1] !== sdk[1] ? declared[1] > sdk[1] : declared[2] > 0);
+  if (higher || manifest.minHostVersion === release) return manifest;
+  return { ...manifest, minHostVersion: release };
+}
+
+/** A configuration default the build fills from its environment: `"${NAME}"`, the whole string. */
+const ENV_DEFAULT_RE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
+
+/**
+ * The manifest a build ships with each configuration `default` written as `"${NAME}"` filled from the build's
+ * environment: a value only the build knows, like the backend a deployment's build talks to, shipped as the setting's
+ * default so the miniapp and Mentra's servers read it as any value. Throws, naming the variable, when it isn't set.
+ */
+export function withEnvironmentDefaults(
+  manifest: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+  if (!Array.isArray(manifest.configuration)) return manifest;
+  let filled = false;
+  const configuration = manifest.configuration.map((entry) => {
+    const name = typeof entry?.default === 'string' ? ENV_DEFAULT_RE.exec(entry.default)?.[1] : undefined;
+    if (!name) return entry;
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`configuration ${entry.key}'s default names ${name}, which isn't set`);
+    filled = true;
+    return { ...entry, default: value };
+  });
+  return filled ? { ...manifest, configuration } : manifest;
 }

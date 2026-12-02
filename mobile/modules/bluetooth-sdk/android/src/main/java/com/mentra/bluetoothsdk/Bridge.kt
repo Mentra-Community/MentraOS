@@ -934,12 +934,6 @@ public class Bridge private constructor() {
             sendTypedMessage("stream_status", statusJson)
         }
 
-        /** Send keep alive ACK - forwards to websocket system (matches iOS) */
-        @JvmStatic
-        fun sendKeepAliveAck(ackJson: Map<String, Any>) {
-            sendTypedMessage("keep_alive_ack", ackJson)
-        }
-
         /** Send IMU data event - matches iOS MentraLive.swift emitImuDataEvent */
         @JvmStatic
         fun sendImuDataEvent(

@@ -1,0 +1,398 @@
+/**
+ * @fileoverview FormPreview: the form template editor, the same wherever a `form` setting is edited. Mentra Portal
+ * draws every miniapp's `form` setting with it, and a miniapp can show it on the phone (Docs, for a worker's own modes).
+ *
+ * It shows a template's single fields, then each table with its columns: each one's label, type and options, and
+ * Required and, on a column, Once per session. Without `onChange` it is read-only. With `onChange` every label, type,
+ * option and flag can be changed, and fields, tables and columns added or removed; an added one gets a fresh id from
+ * its label, and a rename never changes an id, since values are kept by id. With `source`, it also shows the source
+ * document, the instructions for the AI and Process, which replaces the template below, edits included.
+ *
+ * One editor, each host's look: `controls` draws its inputs, menus, checkboxes, text boxes and buttons with the host's
+ * own components (Mentra Portal's), and without it they are plain elements with a `mentra-form-*` class to style
+ * them by (a miniapp on the phone). `layout="table"` lays each field out as a row under column headings, with a
+ * choice's options folded away, for a wide screen; the default stacks them, for a phone.
+ *
+ * It holds no state and uses no hooks: the caller keeps the template, the document's bytes and whether Process is
+ * running, and a host's React may differ from the one it was built with.
+ */
+
+import type {ReactNode} from "react"
+
+import {freshFormId, isSessionField, type FormField, type FormFieldType, type FormTable, type FormTemplate} from "../modules/configuration"
+
+export {freshFormId}
+
+export interface FormSource {
+  /** What the document picker offers (`<input accept>`). */
+  accept?: string
+  /** A document was picked in the page's file input: the caller keeps its bytes and sets `template.file`. */
+  onPick?(file: File): void
+  /**
+   * Instead of the page's file input, a button that asks the caller to pick a document its own way (a miniapp's
+   * `session.blob.importFile`), then set `template.file`.
+   */
+  onChoose?(): void
+  /** Opens or downloads the current document. */
+  onOpen?(): void
+  /** Process was pressed: the caller sends the document and instructions, then replaces the template. */
+  onProcess(): void
+  processing: boolean
+  /** Why processing failed, shown in place of the template. */
+  error?: string | null
+}
+
+/** The host's controls. Each takes what it shows and reports changes as values; it draws its own markup. */
+export interface FormControls {
+  Input(props: {value: string; label: string; disabled?: boolean; onChange(value: string): void}): ReactNode
+  Select(props: {value: string; label: string; options: {value: string; label: string}[]; disabled?: boolean; onChange(value: string): void}): ReactNode
+  /** `label` names the box; under column headings the heading says it, so a host may show it to assistive technology only. */
+  Checkbox(props: {checked: boolean; label: string; disabled?: boolean; onChange(checked: boolean): void}): ReactNode
+  /** Grows with its text where the host can. `purpose`: the instructions for the AI, or a choice's options. */
+  Textarea(props: {value: string; label: string; purpose: "instructions" | "options"; placeholder?: string; readOnly?: boolean; disabled?: boolean; onChange(value: string): void; onBlur?(): void}): ReactNode
+  /** `primary` is the one main action (Process); `remove` takes something away. */
+  Button(props: {children: ReactNode; label?: string; kind?: "primary" | "remove"; disabled?: boolean; onClick(): void}): ReactNode
+}
+
+export interface FormPreviewProps {
+  template: FormTemplate
+  /** Every change, as the whole template. Without it the editor is read-only. */
+  onChange?(template: FormTemplate): void
+  /** The source document, instructions and Process, for a setting that declares a process route. */
+  source?: FormSource
+  disabled?: boolean
+  className?: string
+  /** Words to say instead of the editor's own (`FORM_PREVIEW_COPY`): a miniapp's names for them. */
+  copy?: Partial<FormPreviewCopy>
+  /** The host's controls; plain elements without them. */
+  controls?: Partial<FormControls>
+  /** `table`: rows under column headings, for a wide screen. The default stacks each field's controls. */
+  layout?: "stacked" | "table"
+}
+
+const TYPES: {type: FormFieldType; label: string}[] = [
+  {type: "text", label: "Text"},
+  {type: "number", label: "Number"},
+  {type: "date", label: "Date"},
+  {type: "checkbox", label: "Checkbox"},
+  {type: "choice", label: "Choice"},
+  {type: "photo", label: "Photos"},
+  {type: "location", label: "Location"},
+  {type: "sessionDate", label: "Session date"},
+  {type: "sessionPerson", label: "Session person"},
+  {type: "vin", label: "VIN"},
+]
+const TYPE_OPTIONS = TYPES.map((item) => ({value: item.type, label: item.label}))
+
+export const FORM_PREVIEW_COPY = {
+  title: "Form template",
+  document: "Source document",
+  instructions: "Instructions for the AI",
+  process: "Process",
+  processNote: "Processing replaces the form template below, including your edits.",
+  processing: "Processing the document…",
+  fields: "Fields",
+  required: "Required",
+  perSession: "Once per session",
+  options: "Options, one per line",
+  remove: "Remove",
+  choose: "Choose a file",
+  addField: "Add a field",
+  addTable: "Add a table",
+  addColumn: "Add a column",
+  empty: "No fields yet.",
+  name: "Name",
+  type: "Type",
+  optionsHeading: "Options",
+  /** A choice's folded options: `{count}` is how many, two or more. */
+  optionCount: "{count} options",
+  oneOption: "1 option",
+} as const
+
+/** The editor's words, by what each names. */
+export type FormPreviewCopy = Record<keyof typeof FORM_PREVIEW_COPY, string>
+
+/** An empty template: nothing to fill yet. */
+export const emptyFormTemplate = (): FormTemplate => ({fields: [], tables: []})
+
+/** The plain controls: elements with `mentra-form-*` classes, for a host that styles those. */
+const PLAIN: FormControls = {
+  Input: ({value, label, disabled, onChange}) => (
+    <input className="mentra-form-input" aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
+  ),
+  Select: ({value, label, options, disabled, onChange}) => (
+    <select className="mentra-form-select" aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
+  Checkbox: ({checked, label, disabled, onChange}) => (
+    <label className="mentra-form-flag">
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      {label}
+    </label>
+  ),
+  Textarea: ({value, label, purpose, placeholder, readOnly, disabled, onChange, onBlur}) => (
+    <textarea
+      className={`mentra-form-${purpose}`}
+      aria-label={label}
+      placeholder={placeholder}
+      value={value}
+      readOnly={readOnly}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+      onBlur={onBlur}
+    />
+  ),
+  Button: ({children, label, disabled, onClick}) => (
+    <button type="button" className="mentra-form-button" aria-label={label} disabled={disabled} onClick={onClick}>
+      {children}
+    </button>
+  ),
+}
+
+/**
+ * The field with a new type: a choice starts with one option, any other type has none. A session field's column
+ * (`isSessionField`) is once per session: a session has one of each.
+ */
+function retyped(field: FormField, type: FormFieldType, column: boolean): FormField {
+  const {options: _options, ...rest} = field
+  if (type === "choice") return {...rest, type, options: field.options?.length ? field.options : ["Option 1"]}
+  return isSessionField(type) && column ? {...rest, type, perSession: true} : {...rest, type}
+}
+
+/** The field with a flag on or off: a flag is `true` or absent. */
+function flagged(field: FormField, flag: "required" | "perSession", on: boolean): FormField {
+  const {[flag]: _flag, ...rest} = field
+  return on ? {...rest, [flag]: true} : rest
+}
+
+const templateIds = (template: FormTemplate) => [...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]
+
+/** What one editor draws with: its words, its controls and its layout. */
+interface Kit {
+  copy: FormPreviewCopy
+  ui: FormControls
+  table: boolean
+}
+
+export function FormPreview({template, onChange, source, disabled = false, className, copy: words, controls, layout = "stacked"}: FormPreviewProps): ReactNode {
+  const kit: Kit = {copy: {...FORM_PREVIEW_COPY, ...words}, ui: {...PLAIN, ...controls}, table: layout === "table"}
+  const {copy, ui} = kit
+  const editable = onChange !== undefined && !disabled
+  const set = (next: Partial<FormTemplate>) => onChange?.({...template, ...next})
+  const setField = (index: number, field: FormField | null) =>
+    set({fields: field === null ? template.fields.filter((_, at) => at !== index) : template.fields.map((old, at) => (at === index ? field : old))})
+  const setTable = (index: number, table: FormTable | null) =>
+    set({tables: table === null ? template.tables.filter((_, at) => at !== index) : template.tables.map((old, at) => (at === index ? table : old))})
+
+  return (
+    <div className={["mentra-form", kit.table ? "mentra-form-table-layout" : null, className].filter(Boolean).join(" ")}>
+      {source ? (
+        <div className="mentra-form-source">
+          <div className="mentra-form-row">
+            <span className="mentra-form-label">{copy.document}</span>
+            {template.file ? (
+              source.onOpen ? (
+                <button type="button" className="mentra-form-link" onClick={source.onOpen}>
+                  {template.file.name}
+                </button>
+              ) : (
+                <span className="mentra-form-file">{template.file.name}</span>
+              )
+            ) : null}
+            {editable && source.onChoose ? (
+              <ui.Button disabled={source.processing} onClick={source.onChoose}>
+                {copy.choose}
+              </ui.Button>
+            ) : editable ? (
+              <input
+                type="file"
+                aria-label={copy.document}
+                accept={source.accept}
+                disabled={source.processing}
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (file) source.onPick?.(file)
+                  event.target.value = ""
+                }}
+              />
+            ) : null}
+          </div>
+          <div className="mentra-form-row">
+            <span className="mentra-form-label">{copy.instructions}</span>
+            <ui.Textarea
+              label={copy.instructions}
+              purpose="instructions"
+              value={template.instructions ?? ""}
+              readOnly={!editable}
+              disabled={source.processing}
+              onChange={(value) => {
+                const {instructions: _old, ...rest} = template
+                onChange?.(value ? {...rest, instructions: value} : rest)
+              }}
+            />
+          </div>
+          {editable ? (
+            <div className="mentra-form-process">
+              <ui.Button kind="primary" disabled={source.processing || !template.file} onClick={source.onProcess}>
+                {copy.process}
+              </ui.Button>
+              <span className="mentra-form-note">{copy.processNote}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {source?.processing ? (
+        <p className="mentra-form-status" role="status">
+          {copy.processing}
+        </p>
+      ) : source?.error ? (
+        <p className="mentra-form-error" role="alert">
+          {source.error}
+        </p>
+      ) : (
+        <>
+          <section className="mentra-form-fields" aria-label={copy.fields}>
+            {template.fields.length === 0 && template.tables.length === 0 ? <p className="mentra-form-empty">{copy.empty}</p> : null}
+            {editable && kit.table && template.fields.length > 0 ? <Headings kit={kit} column={false} /> : null}
+            {template.fields.map((field, index) => (
+              <FieldRow key={field.id} field={field} editable={editable} kit={kit} onChange={(next) => setField(index, next)} />
+            ))}
+            {editable ? (
+              <ui.Button onClick={() => set({fields: [...template.fields, {id: freshFormId("New field", templateIds(template)), label: "New field", type: "text"}]})}>
+                {copy.addField}
+              </ui.Button>
+            ) : null}
+          </section>
+          {template.tables.map((table, index) => (
+            <TableSection key={table.id} table={table} editable={editable} kit={kit} onChange={(next) => setTable(index, next)} />
+          ))}
+          {editable ? (
+            <ui.Button
+              onClick={() =>
+                set({
+                  tables: [
+                    ...template.tables,
+                    {id: freshFormId("New table", templateIds(template)), label: "New table", columns: [{id: "new_column", label: "New column", type: "text"}]},
+                  ],
+                })
+              }
+            >
+              {copy.addTable}
+            </ui.Button>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The table layout's column headings, over a list of fields or a table's columns. */
+function Headings({kit, column}: {kit: Kit; column: boolean}): ReactNode {
+  const {copy} = kit
+  return (
+    <div className="mentra-form-head" aria-hidden="true">
+      <span>{copy.name}</span>
+      <span>{copy.type}</span>
+      <span>{copy.optionsHeading}</span>
+      <span>{copy.required}</span>
+      {/* A single field has no Once per session: its cell stays, so the rows line up under a table's. */}
+      <span>{column ? copy.perSession : null}</span>
+      <span />
+    </div>
+  )
+}
+
+function TableSection({table, editable, kit, onChange}: {table: FormTable; editable: boolean; kit: Kit; onChange(table: FormTable | null): void}): ReactNode {
+  const {copy, ui} = kit
+  const setColumn = (index: number, column: FormField | null) => {
+    const columns = column === null ? table.columns.filter((_, at) => at !== index) : table.columns.map((old, at) => (at === index ? column : old))
+    // A table keeps at least one column: removing the last removes the table.
+    onChange(columns.length === 0 ? null : {...table, columns})
+  }
+  return (
+    <section className="mentra-form-table" aria-label={table.label}>
+      <div className="mentra-form-row">
+        {editable ? <ui.Input label="Table name" value={table.label} onChange={(label) => onChange({...table, label})} /> : <span className="mentra-form-table-label">{table.label}</span>}
+        {editable ? (
+          <ui.Button kind="remove" label={`${copy.remove} ${table.label}`} onClick={() => onChange(null)}>
+            {copy.remove}
+          </ui.Button>
+        ) : null}
+      </div>
+      {editable && kit.table ? <Headings kit={kit} column /> : null}
+      {table.columns.map((column, index) => (
+        <FieldRow key={column.id} field={column} column editable={editable} kit={kit} onChange={(next) => setColumn(index, next)} />
+      ))}
+      {editable ? (
+        <ui.Button onClick={() => onChange({...table, columns: [...table.columns, {id: freshFormId("New column", table.columns.map((item) => item.id)), label: "New column", type: "text"}]})}>
+          {copy.addColumn}
+        </ui.Button>
+      ) : null}
+    </section>
+  )
+}
+
+function FieldRow({field, column = false, editable, kit, onChange}: {field: FormField; column?: boolean; editable: boolean; kit: Kit; onChange(field: FormField | null): void}): ReactNode {
+  const {copy, ui} = kit
+  const type = TYPES.find((item) => item.type === field.type)?.label ?? field.type
+  if (!editable) {
+    const flags = [field.required ? copy.required : null, field.perSession ? copy.perSession : null].filter(Boolean)
+    return (
+      <div className="mentra-form-field">
+        <span className="mentra-form-field-label">{field.label}</span>
+        <span className="mentra-form-type">{type}</span>
+        {flags.length ? <span className="mentra-form-flags">{flags.join(" · ")}</span> : null}
+        {field.options ? <span className="mentra-form-options">{field.options.join(", ")}</span> : null}
+      </div>
+    )
+  }
+  const options =
+    field.type === "choice" ? (
+      <ui.Textarea
+        label={`${field.label} ${copy.options}`}
+        purpose="options"
+        placeholder={copy.options}
+        value={(field.options ?? []).join("\n")}
+        onChange={(value) => onChange({...field, options: value.split("\n")})}
+        // Blank lines are left while typing, so a new line can be started, and dropped once the box is left.
+        onBlur={() => onChange({...field, options: (field.options ?? []).map((option) => option.trim()).filter(Boolean)})}
+      />
+    ) : null
+  const once = column ? (
+    <ui.Checkbox
+      label={copy.perSession}
+      checked={field.perSession === true}
+      disabled={isSessionField(field.type)}
+      onChange={(on) => onChange(flagged(field, "perSession", on))}
+    />
+  ) : null
+  return (
+    <div className="mentra-form-field">
+      <ui.Input label="Name" value={field.label} onChange={(label) => onChange({...field, label})} />
+      <ui.Select label={`${field.label} type`} value={field.type} options={TYPE_OPTIONS} onChange={(next) => onChange(retyped(field, next as FormFieldType, column))} />
+      {kit.table ? (
+        options ? (
+          <details className="mentra-form-options-box">
+            <summary>{field.options?.length === 1 ? copy.oneOption : copy.optionCount.replace("{count}", String(field.options?.length ?? 0))}</summary>
+            {options}
+          </details>
+        ) : (
+          <span className="mentra-form-options-none" />
+        )
+      ) : null}
+      <ui.Checkbox label={copy.required} checked={field.required === true} onChange={(on) => onChange(flagged(field, "required", on))} />
+      {once}
+      {kit.table && !column ? <span /> : null}
+      <ui.Button kind="remove" label={`${copy.remove} ${field.label}`} onClick={() => onChange(null)}>
+        {copy.remove}
+      </ui.Button>
+      {kit.table ? null : options}
+    </div>
+  )
+}

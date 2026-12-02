@@ -12,6 +12,11 @@
  */
 import {z} from "zod"
 
+import {FORM_ID, isSessionField, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
+import {isLocalCanonicalHost} from "./miniapp-url"
+
+export * from "./miniapp-configuration-types"
+
 export type ConfigurationLayer = "shipped" | "deployment" | "workspace"
 /** The layers above `shipped` a key may name in `setBy`; `person` lets the miniapp offer the person their own. */
 export type ConfigurationSetter = "deployment" | "workspace" | "person"
@@ -24,15 +29,13 @@ export const CONFIGURATION_LIMITS = {
   /** A file as MFM stores it: Core forwards requests of at most 1 MiB, and a file travels as base64 in JSON. */
   maxFileBytes: 700 * 1024,
   maxFilesPerAssignment: 20,
+  /** A form template's single fields, tables, a table's columns and a choice's options, each at most. */
+  maxFormFields: 200,
+  maxFormTables: 20,
+  maxFormColumns: 50,
+  maxFormOptions: 200,
+  maxFormInstructionsBytes: 8_192,
 } as const
-
-/** A file value: the engine stores its bytes in the miniapp's blob store as `configurationFileKey(sha256)`. */
-export interface ConfigurationFile {
-  name: string
-  type: string
-  size: number
-  sha256: string
-}
 
 export const ConfigurationFileSchema: z.ZodType<ConfigurationFile> = z
   .object({
@@ -48,6 +51,65 @@ export function configurationFileKey(sha256: string): string {
   return `configuration/${sha256}`
 }
 
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).byteLength
+}
+
+// -- Form templates -------------------------------------------------------------------------------------------
+
+
+const FormFieldSchema = z
+  .object({
+    id: z.string().regex(FORM_ID),
+    label: z.string().min(1).max(200),
+    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "sessionPerson", "vin"]),
+    options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
+    required: z.literal(true).optional(),
+    perSession: z.literal(true).optional(),
+  })
+  .strict()
+  .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+
+const unique = (ids: string[]) => new Set(ids).size === ids.length
+
+/** The template format, with its rules: unique ids, `perSession` on table columns only, options on choices only. */
+export const FormTemplateSchema: z.ZodType<FormTemplate> = z
+  .object({
+    fields: z
+      .array(FormFieldSchema)
+      .max(CONFIGURATION_LIMITS.maxFormFields)
+      .refine((fields) => fields.every((field) => !field.perSession), "perSession is for table columns only"),
+    tables: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(FORM_ID),
+            label: z.string().min(1).max(200),
+            columns: z
+              .array(FormFieldSchema)
+              .min(1)
+              .max(CONFIGURATION_LIMITS.maxFormColumns)
+              .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table")
+              .refine(
+                (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
+                "a location, session date or session person column is once per session (perSession)",
+              ),
+          })
+          .strict(),
+      )
+      .max(CONFIGURATION_LIMITS.maxFormTables),
+    file: ConfigurationFileSchema.optional(),
+    instructions: z
+      .string()
+      .refine((text) => utf8Bytes(text) <= CONFIGURATION_LIMITS.maxFormInstructionsBytes, "instructions are too long")
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (template) => unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
+    "field and table ids are unique in the template",
+  ) as z.ZodType<FormTemplate>
+
 const KEY = z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,63}$/)
 const LABEL = z.string().min(1).max(100)
 
@@ -62,7 +124,21 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
   z.object({...fieldBase, type: z.literal("url")}).strict(),
   z.object({...fieldBase, type: z.literal("number")}).strict(),
   z.object({...fieldBase, type: z.literal("boolean")}).strict(),
-  z.object({...fieldBase, type: z.literal("choice"), options: z.array(z.string().min(1).max(200)).min(1).max(100)}).strict(),
+  z
+    .object({
+      ...fieldBase,
+      type: z.literal("choice"),
+      /** The fixed options, saved as they are. */
+      options: z.array(z.string().min(1).max(200)).max(100),
+      /** What the editor shows for a fixed option, by option: `{"ask": "Ask each time"}`. An option without one shows as it is. */
+      optionLabels: z.record(z.string(), z.string().min(1).max(100)).optional(),
+      /**
+       * Options taken from a list setting too: each item's `field` of the list at `key` (a report type's name). They
+       * come first, then the fixed ones. A value naming an item since removed is the miniapp's to treat as not set.
+       */
+      optionsFrom: z.object({key: KEY, field: KEY}).strict().optional(),
+    })
+    .strict(),
   z
     .object({
       ...fieldBase,
@@ -70,6 +146,22 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
       /** MIME types or extensions (`.xlsx`), as an `<input accept>` takes them. */
       accept: z.array(z.string().min(1).max(200)).max(20).optional(),
       maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...fieldBase,
+      type: z.literal("form"),
+      /**
+       * The path on the miniapp's `backendUrl` that processes a source document into a template. Without it, the
+       * setting takes a template only, with no source document.
+       */
+      process: z.string().regex(/^\/[A-Za-z0-9._~\/-]{0,199}$/).optional(),
+      /** The source document's types, as a `file` setting's. */
+      accept: z.array(z.string().min(1).max(200)).max(20).optional(),
+      maxBytes: z.number().int().min(1).max(CONFIGURATION_LIMITS.maxFileBytes).optional(),
+      /** What the editor calls a column's `perSession` flag in this miniapp's words: "Once per report". */
+      perSessionLabel: LABEL.optional(),
     })
     .strict(),
 ])
@@ -120,27 +212,59 @@ export const ConfigurationDeclarationSchema: z.ZodType<ConfigurationEntry[]> = z
       if (entry.default !== undefined && checkValue(entry, entry.default, "shipped") === undefined) {
         ctx.addIssue({code: "custom", path: [index, "default"], message: "default does not match its type"})
       }
+      const fields = entry.type === "list" ? entry.fields : [entry]
+      for (const field of fields) {
+        if (field.type !== "choice") continue
+        if (field.options.length === 0 && !field.optionsFrom) {
+          ctx.addIssue({code: "custom", path: [index], message: "a choice has options, from its own list or from optionsFrom"})
+        }
+        if (Object.keys(field.optionLabels ?? {}).some((option) => !field.options.includes(option))) {
+          ctx.addIssue({code: "custom", path: [index, "optionLabels"], message: "optionLabels names an option the choice doesn't have"})
+        }
+        if (!field.optionsFrom) continue
+        const from = field.optionsFrom
+        const list = (entries as ConfigurationEntry[]).find((item) => item.key === from.key)
+        const named = list?.type === "list" ? list.fields.find((item) => item.key === from.field) : undefined
+        if (entry.type === "list" || named?.type !== "string") {
+          ctx.addIssue({code: "custom", path: [index, "optionsFrom"], message: "optionsFrom names a string field of a list setting, from a setting outside it"})
+        }
+      }
     }
   }) as z.ZodType<ConfigurationEntry[]>
 
 export type ConfigurationDeclaration = ConfigurationEntry[]
 
-/** The declaration a `miniapp.json` holds, or null when it has none or it is invalid. */
-export function readConfigurationDeclaration(manifest: unknown): ConfigurationDeclaration | null {
+/**
+ * The declaration a `miniapp.json` holds, or null when it has none. An entry these rules can't read (a type or a
+ * default written for newer rules) is left out and its key listed in `unsupported`: it affects only itself.
+ */
+export function readConfigurationDeclaration(
+  manifest: unknown,
+): {declaration: ConfigurationDeclaration; unsupported: string[]} | null {
   const raw = (manifest as {configuration?: unknown} | null)?.configuration
   if (raw === undefined) return null
-  const parsed = ConfigurationDeclarationSchema.safeParse(raw)
-  return parsed.success ? parsed.data : null
+  const keyOf = (entry: unknown) => (entry as {key?: unknown} | null)?.key
+  let readable: unknown[] = Array.isArray(raw) ? raw : []
+  const unsupported: string[] = []
+  for (;;) {
+    const parsed = ConfigurationDeclarationSchema.safeParse(readable)
+    if (parsed.success) return {declaration: parsed.data, unsupported}
+    const failing = new Set(parsed.error.issues.map((issue) => issue.path[0]))
+    // An issue with the whole list, not one entry: none of it can be read.
+    const whole = [...failing].some((index) => typeof index !== "number")
+    readable = readable.filter((entry, index) => {
+      if (!whole && !failing.has(index)) return true
+      const key = keyOf(entry)
+      if (typeof key === "string") unsupported.push(key)
+      return false
+    })
+  }
 }
 
 /** The layers a key may come from above `shipped`. `backendUrl` comes from a deployment only, whatever it says. */
 export function setByOf(entry: ConfigurationEntry): ConfigurationSetter[] {
   if (entry.key === "backendUrl") return ["deployment"]
   return entry.setBy ?? ["deployment"]
-}
-
-function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength
 }
 
 function checkScalar(field: ConfigurationField, value: unknown, layer: ConfigurationLayer): unknown {
@@ -155,7 +279,9 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
       if (typeof value !== "string" || utf8Bytes(value) > CONFIGURATION_LIMITS.maxStringBytes) return undefined
       try {
         const url = new URL(value)
-        return url.protocol === "https:" && !url.username && !url.password && !url.hash ? value : undefined
+        // http only on the local network, as a miniapp served from the computer it's developed on is.
+        const secure = url.protocol === "https:" || (url.protocol === "http:" && isLocalCanonicalHost(url.hostname))
+        return secure && !url.username && !url.password && !url.hash ? value : undefined
       } catch {
         return undefined
       }
@@ -165,13 +291,27 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
     case "boolean":
       return typeof value === "boolean" ? value : undefined
     case "choice":
-      return typeof value === "string" && field.options.includes(value) ? value : undefined
+      if (typeof value !== "string") return undefined
+      if (field.options.includes(value)) return value
+      // A list item's value: the editor offers the list's items; which ones exist depends on every layer's list.
+      return field.optionsFrom && value.length > 0 && utf8Bytes(value) <= CONFIGURATION_LIMITS.maxStringBytes ? value : undefined
     case "file": {
       // A shipped file is a path inside the bundle; the engine does not deliver those yet.
       if (layer === "shipped") return undefined
       const parsed = ConfigurationFileSchema.safeParse(value)
       if (!parsed.success) return undefined
       if (field.maxBytes !== undefined && parsed.data.size > field.maxBytes) return undefined
+      return parsed.data
+    }
+    case "form": {
+      const parsed = FormTemplateSchema.safeParse(value)
+      if (!parsed.success) return undefined
+      const file = parsed.data.file
+      if (file) {
+        // A source document is processed by the declared route, and a shipped one would be a bundle path.
+        if (layer === "shipped" || field.process === undefined) return undefined
+        if (field.maxBytes !== undefined && file.size > field.maxBytes) return undefined
+      }
       return parsed.data
     }
   }
@@ -224,6 +364,11 @@ export interface MergedConfiguration {
   sources: Record<string, ConfigurationLayer>
   /** By layer, the keys that layer set and the declaration refused. */
   rejected: Partial<Record<ConfigurationLayer, string[]>>
+  /**
+   * Declared keys a layer allowed to set them gave a value these rules don't accept. The server checked it with its
+   * own rules before it was saved, so these rules are older: the Mentra App reading it needs updating.
+   */
+  unsupported: string[]
 }
 
 /**
@@ -237,13 +382,14 @@ export function mergeConfiguration(
   const values: Record<string, unknown> = {}
   const sources: Record<string, ConfigurationLayer> = {}
   const rejected: MergedConfiguration["rejected"] = {}
+  const unsupported = new Set<string>()
   if (!declaration) {
     for (const [key, value] of Object.entries(layers.deployment ?? {})) {
       if (typeof value !== "string") continue
       values[key] = value
       sources[key] = "deployment"
     }
-    return {values, sources, rejected}
+    return {values, sources, rejected, unsupported: []}
   }
   const checked: Partial<Record<ConfigurationLayer, Record<string, unknown>>> = {}
   for (const layer of ["deployment", "workspace"] as const) {
@@ -260,6 +406,15 @@ export function mergeConfiguration(
       ["deployment", checked.deployment?.[entry.key]],
       ["workspace", checked.workspace?.[entry.key]],
     ]
+    // A permitted layer's value these rules refused, unless a higher layer's own value replaces it: what the
+    // miniapp would read is a value it can't be given.
+    const appends = entry.type === "list" && entry.merge === "append"
+    for (const layer of ["workspace", "deployment"] as const) {
+      const given = layers[layer]?.[entry.key]
+      if (given === undefined || !setByOf(entry).includes(layer)) continue
+      if (checked[layer]?.[entry.key] === undefined) unsupported.add(entry.key)
+      if (!appends) break
+    }
     const present = byLayer.filter(([, value]) => value !== undefined)
     if (present.length === 0) continue
     if (entry.type === "list" && entry.merge === "append") {
@@ -273,27 +428,33 @@ export function mergeConfiguration(
     values[entry.key] = value
     sources[entry.key] = layer
   }
-  return {values, sources, rejected}
+  return {values, sources, rejected, unsupported: [...unsupported]}
 }
 
-/** Every file a set of values names, by SHA-256. */
+/** The file a checked value of this field names: a `file` value, or a `form` template's source document. */
+function fileOf(field: ConfigurationField, value: unknown): ConfigurationFile | undefined {
+  if (!value) return undefined
+  if (field.type === "file") return value as ConfigurationFile
+  if (field.type === "form") return (value as FormTemplate).file
+  return undefined
+}
+
+/** Every file a set of checked values names, by SHA-256: `file` values and `form` templates' source documents. */
 export function configurationFiles(
   declaration: ConfigurationDeclaration,
   values: Readonly<Record<string, unknown>>,
 ): ConfigurationFile[] {
   const files = new Map<string, ConfigurationFile>()
+  const add = (file: ConfigurationFile | undefined) => file && files.set(file.sha256, file)
   for (const entry of declaration) {
     const value = values[entry.key]
     if (value === undefined) continue
-    if (entry.type === "file") files.set((value as ConfigurationFile).sha256, value as ConfigurationFile)
-    if (entry.type !== "list") continue
+    if (entry.type !== "list") {
+      add(fileOf(entry, value))
+      continue
+    }
     for (const item of value as Record<string, unknown>[]) {
-      for (const field of entry.fields) {
-        if (field.type === "file" && item[field.key]) {
-          const file = item[field.key] as ConfigurationFile
-          files.set(file.sha256, file)
-        }
-      }
+      for (const field of entry.fields) add(fileOf(field, item[field.key]))
     }
   }
   return [...files.values()]

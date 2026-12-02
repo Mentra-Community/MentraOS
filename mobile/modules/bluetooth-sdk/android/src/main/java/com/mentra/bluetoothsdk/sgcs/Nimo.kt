@@ -1505,10 +1505,6 @@ class Nimo : SGCManager() {
         Bridge.log("NIMO: stopStream - not supported")
     }
 
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("NIMO: sendStreamKeepAlive - not supported")
-    }
-
     override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {
         Bridge.log("NIMO: startVideoRecording - not supported")
     }

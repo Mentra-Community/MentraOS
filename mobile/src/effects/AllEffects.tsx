@@ -1,4 +1,5 @@
 import {GalleryModeSync} from "@/effects/GalleryModeSync"
+import {GlassesHeatNotice} from "@/effects/GlassesHeatNotice"
 import {MemoryWarningMonitor} from "@/effects/MemoryWarningMonitor"
 import {MtkUpdateAlert} from "@/effects/MtkUpdateAlert"
 import {Reconnect} from "@/effects/Reconnect"
@@ -16,7 +17,7 @@ import {MiniappLinkOpen} from "@/effects/MiniappLinkOpen"
 import {QrScanOverlay} from "@/effects/QrScanOverlay"
 import {PhoneWifiOverlay} from "@/effects/PhoneWifiOverlay"
 import {FleetSheets} from "@/effects/FleetSheets"
-import {RunningUpdatePrompt} from "@/effects/RunningUpdatePrompt"
+import {RunningUpdateFailure} from "@/effects/RunningUpdateFailure"
 import {useDeployment} from "@/services/deployment"
 // import TranscriptionsListener from "@/effects/TranscriptionsListener"
 // import SherpaTest from "@/effects/SherpaTest"
@@ -35,6 +36,7 @@ export const AllEffects = () => {
           <Reconnect />
           <BtClassicPairing />
           <PairingModePopup />
+          <GlassesHeatNotice />
           {/* <WhisperTest /> */}
           {/* <SherpaTest /> */}
           {/* <TranscriptionsListener /> */}
@@ -51,7 +53,7 @@ export const AllEffects = () => {
           <MiniappLinkOpen />
           <QrScanOverlay />
           <PhoneWifiOverlay />
-          <RunningUpdatePrompt />
+          <RunningUpdateFailure />
           <FleetSheets />
           <MemoryWarningMonitor />
         </>

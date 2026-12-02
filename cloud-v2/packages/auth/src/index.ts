@@ -54,6 +54,12 @@ export interface VerifiedMentraAuth {
    * `mentraUserId`: the email can change, the subject cannot.
    */
   email?: string;
+  /**
+   * The account's full name, when it has one (Google sign-in sets it; an
+   * email and password account has none): what to call the person. Never
+   * the email copied in, never empty.
+   */
+  name?: string;
   packageName: string;
   tokenId?: string;
   expiresAt?: number;
@@ -281,6 +287,8 @@ export class MentraAuth {
   /** The issuers accepted from each key set: the configured ones, and the key set's own Core. */
   private readonly jwksIssuers: string[][];
   private readonly allowLocalBuilds: boolean;
+  /** Whether this verifier has already logged how to allow local builds. */
+  private warnedLocalBuildRefused = false;
 
   constructor(options: MentraAuthOptions = {}) {
     this.packageName = resolvePackageName(options.packageName);
@@ -318,8 +326,13 @@ export class MentraAuth {
 
     const localBuild = localBuildClaim(payload.localBuild);
     if (localBuild && !this.allowLocalBuilds) {
+      // A refused local build otherwise fails quietly in the miniapp, so say once what to change.
+      if (!this.warnedLocalBuildRefused) {
+        this.warnedLocalBuildRefused = true;
+        console.warn(`[@mentra/auth] Refused a local build of ${this.packageName}. ${LOCAL_BUILD_HINT}`);
+      }
       throw new MentraAuthError(
-        "miniapp token rejected: this backend does not allow local builds",
+        `miniapp token rejected: this backend does not allow local builds. ${LOCAL_BUILD_HINT}`,
         "local_build_not_allowed",
       );
     }
@@ -334,6 +347,7 @@ export class MentraAuth {
       mentraUserId: subject,
       tenantId: stringClaim(payload.tenantId),
       ...(payload.email_verified === true && stringClaim(payload.email) ? { email: stringClaim(payload.email) } : {}),
+      ...(stringClaim(payload.name)?.trim() ? { name: stringClaim(payload.name)!.trim() } : {}),
       packageName: this.packageName,
       tokenId: stringClaim(payload.jti),
       expiresAt: typeof payload.exp === "number" ? payload.exp : undefined,
@@ -397,8 +411,8 @@ export class MentraAuth {
         auth = await this.verifyAuthHeader(c.req.header("Authorization"));
       } catch (error) {
         if (!(error instanceof MentraAuthError)) throw error;
-        if (error.code === "local_build_not_allowed") return refusal(c, 403, error.code);
-        return refusal(c, 401, "sign_in_required", challenge);
+        if (error.code === "local_build_not_allowed") return refusal(c, 403, error.code, { message: error.message });
+        return refusal(c, 401, "sign_in_required", { challenge });
       }
       if ((await options.authorize(auth, c)) !== true) {
         return refusal(c, 403, "access_denied");
@@ -687,6 +701,10 @@ function resolveIssuer(issuer?: string | string[]): string | string[] {
   return env("MENTRA_AUTH_ISSUER") ?? DEFAULT_ISSUER;
 }
 
+/** How a development backend admits local builds, in every refusal of one. */
+const LOCAL_BUILD_HINT =
+  "On a development backend, set MENTRA_AUTH_ALLOW_LOCAL_BUILDS=true (or allowLocalBuilds: true); never on production.";
+
 function env(name: string): string | undefined {
   const value = process.env[name]?.trim();
   return value ? value : undefined;
@@ -730,8 +748,13 @@ function localBuildClaim(value: unknown): boolean {
  * one is due. It starts from `c.json`, so headers earlier middleware set (CORS,
  * for one) are kept, and is copied so its headers can be set.
  */
-function refusal(c: HonoLikeContext, status: 401 | 403, error: string, challenge?: string): Response {
-  const base = c.json({ error }, status);
+function refusal(
+  c: HonoLikeContext,
+  status: 401 | 403,
+  error: string,
+  { challenge, message }: { challenge?: string; message?: string } = {},
+): Response {
+  const base = c.json(message ? { error, message } : { error }, status);
   const response = new Response(base.body, base);
   response.headers.set("Cache-Control", "no-store");
   if (challenge) response.headers.set("WWW-Authenticate", challenge);

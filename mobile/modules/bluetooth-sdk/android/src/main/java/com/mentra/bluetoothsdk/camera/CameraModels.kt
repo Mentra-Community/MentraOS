@@ -10,9 +10,9 @@ internal fun nonBlankRequestId(requestId: String?): String? =
     requestId?.trim()?.takeIf { it.isNotEmpty() }
 
 /**
- * A photo's size. [AUTO] is the largest photo that arrives in about 2 seconds on the link it is
- * sent over, which the glasses decide when they send it: 1280x960 over Bluetooth, the full sensor
- * over the glasses Wi-Fi link. [LOW] is 640x480, [MEDIUM] 1280x960, [HIGH] 2560x1920 and [MAX]
+ * A photo's size. [AUTO] is a size for the link the photo is sent over, which the glasses decide
+ * when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+ * 2560x1920 (5 MP) over the glasses Wi-Fi link. [LOW] is 640x480, [MEDIUM] 1280x960, [HIGH] 2560x1920 and [MAX]
  * the full sensor, 4032x3024, except that over Bluetooth [HIGH] arrives at 1600x1200 and [MAX] at
  * 1920x1440. Glasses from before [AUTO]
  * take it as [MEDIUM].

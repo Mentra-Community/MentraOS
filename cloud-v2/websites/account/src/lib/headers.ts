@@ -22,7 +22,8 @@ export function contentSecurityPolicy(supabaseUrl: string | undefined): string {
     "script-src 'self'",
     "style-src 'self'",
     `connect-src 'self' ${supabaseOrigin(supabaseUrl)}`,
-    "img-src 'self' data:",
+    // Miniapp icons on the AI client consent screen come from each miniapp's own HTTPS host.
+    "img-src 'self' data: https:",
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "form-action 'self'",

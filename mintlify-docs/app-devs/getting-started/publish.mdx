@@ -182,11 +182,12 @@ Two optional fields in `miniapp.json` describe your miniapp to people.
 Every miniapp is **unlisted** by default: installable by anyone with its URL, and
 out of browse and search. To be **listed**:
 
-1. Install your miniapp once in the Mentra App from its URL. That registers the
-   URL with Mentra.
-2. Sign in to the [Mentra Developer Console](https://console.mentraglass.com/miniapps)
-   with your Mentra account and submit the URL under **My miniapps**.
-3. Mentra staff review the submission and approve or reject it. **My miniapps**
+1. Sign in to the [Mentra Developer Console](https://console.mentraglass.com/miniapps)
+   with your Mentra account (its email must be verified) and submit the URL
+   under **My miniapps**. Mentra reads your `miniapp.json` from that URL, so it
+   must be on the public internet, and its package name must be on the URL's
+   domain.
+2. Mentra staff review the submission and approve or reject it. **My miniapps**
    shows where each of your submissions stands: pending review, listed, changes
    waiting for review, rejected (with the reason) or delisted.
 
@@ -247,6 +248,21 @@ it like any miniapp URL, shows it as "From your local network", and when you
 save, installs the new build and restarts the miniapp. `mentra-miniapp dev
 --production` serves the production build the same way, without watching for
 saves: the phone takes a new build the next time the miniapp opens. See the [CLI reference](/app-devs/reference/cli#dev).
+
+**Not through a public tunnel.** A tunnel such as `cloudflared` or `ngrok`
+gives your computer a public HTTPS address, and a miniapp at a public address
+installs as an ordinary miniapp, not a local build: its package name must
+[match the domain](#3-match-the-package-name-to-your-domain). Tunnel hosts are
+on the Public Suffix List, so each tunnel address is a domain of its own
+(`abc.trycloudflare.com` may only use `com.trycloudflare.abc.*`), and a new
+tunnel address would need a new package name. When the phone can't share your
+Wi-Fi, use one of these instead:
+
+- An Android phone: plug it in and run `mentra-miniapp dev --usb`.
+- A VPN that gives both devices addresses in `100.64.0.0/10`, such as
+  Tailscale: open the miniapp URL `dev` prints with your computer's VPN
+  address in place of its LAN address. That range counts as your local
+  network.
 
 A local-network URL has no domain to vouch for its package name, so a local build
 could claim any name. Two rules make that useless:

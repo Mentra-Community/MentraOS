@@ -161,7 +161,8 @@ function canonicalHostname(hostname: string): string | null {
   return valid ? host : null
 }
 
-function isLocalCanonicalHost(host: string): boolean {
+/** Whether a URL's host (as `URL.hostname` gives it) is on the local network: loopback, private, link-local, `.local`. */
+export function isLocalCanonicalHost(host: string): boolean {
   if (host.startsWith("[")) {
     const words = parseIpv6(host.slice(1, -1))
     return words !== null && isLocalIpv6(words)
@@ -277,8 +278,6 @@ export interface ServedMiniappManifest {
   /** Absent: the Mentra App's own rating, so the miniapp is never age-gated. */
   ageRating?: MiniappAgeRating
   minHostVersion?: string
-  /** The Miniapp SDK API level the bundle was built with; the phone refuses it below that level. */
-  minApiLevel?: number
   hardwareRequirements?: Array<{type: string; level: string; description?: string}>
   /** The directory's listing; the phone ignores it, so it isn't checked here. */
   listing?: unknown
@@ -332,7 +331,6 @@ export const ServedMiniappManifestSchema: z.ZodType<ServedMiniappManifest> = z
     icon: NonBlankString.optional(),
     ageRating: z.enum(MINIAPP_AGE_RATINGS).optional(),
     minHostVersion: NonBlankString.optional(),
-    minApiLevel: z.number().int().positive().optional(),
     hardwareRequirements: z
       .array(z.object({type: z.string(), level: z.string(), description: z.string().optional()}).passthrough())
       .optional(),

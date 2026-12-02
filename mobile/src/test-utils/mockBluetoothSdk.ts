@@ -83,7 +83,7 @@ export const glassesWifiMock = {
     capture: jest.fn(async () => {
       throw new Error("openCameraSession is not stubbed in this test")
     }),
-    continuous: jest.fn(() => ({state: "paused", onPhoto: () => () => {}, onState: () => () => {}, stop: () => {}})),
+    ready: jest.fn(async () => {}),
     close: jest.fn(async () => {}),
   })),
 }
@@ -137,6 +137,7 @@ export const bluetoothSdkMock = {
       caseCharging: false,
       caseOpen: false,
       caseRemoved: true,
+      heat: "ok",
       hotspot: {state: "disabled"},
       controllerConnected: false,
       controllerFullyBooted: false,
@@ -257,7 +258,6 @@ export const bluetoothSdkMock = {
   startStream: jest.fn(() => Promise.resolve()),
   startExternallyManagedStream: jest.fn(() => Promise.resolve()),
   stopStream: jest.fn(() => Promise.resolve()),
-  sendExternallyManagedStreamKeepAlive: jest.fn(() => Promise.resolve()),
   setMicState: jest.fn(() => Promise.resolve()),
   restartTranscriber: jest.fn(() => Promise.resolve()),
   setOwnAppAudioPlaying: jest.fn(() => Promise.resolve()),

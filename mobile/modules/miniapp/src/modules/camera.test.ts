@@ -264,29 +264,22 @@ describe("CameraModule.capture", () => {
 })
 
 describe("CameraModule camera session", () => {
-  function eventSession() {
+  function hostSession() {
     const requests: Array<Record<string, unknown>> = []
-    const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>()
+    const timeouts: unknown[] = []
     const session = {
       _hasManifestPermission: () => true,
-      sendRequest: (payload: Record<string, unknown>) => {
+      sendRequest: (payload: Record<string, unknown>, opts?: {timeoutMs?: number}) => {
         requests.push(payload)
+        timeouts.push(opts?.timeoutMs)
         return Promise.resolve(undefined)
       },
-      on: (event: string, handler: (event: Record<string, unknown>) => void) => {
-        const set = listeners.get(event) ?? new Set()
-        set.add(handler)
-        listeners.set(event, set)
-        return () => set.delete(handler)
-      },
     } as unknown as MiniappSession
-    const emit = (event: string, payload: Record<string, unknown>) => listeners.get(event)?.forEach((handler) => handler(payload))
-    const heard = () => [...listeners.values()].reduce((count, set) => count + set.size, 0)
-    return {session, requests, emit, heard}
+    return {session, requests, timeouts}
   }
 
   test("opens a session with its settings; a tap is taken in its turn with only its own options", async () => {
-    const {session, requests} = eventSession()
+    const {session, requests} = hostSession()
     const camera = new CameraModule(session).open({size: "medium", sound: false, preview: true})
     const open = requests[0]
     expect(open).toMatchObject({type: MiniappRequestType.CAMERA_OPEN, size: "medium", sound: false, preview: true})
@@ -300,39 +293,20 @@ describe("CameraModule camera session", () => {
     expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_CLOSE, cameraId})
   })
 
-  test("continuous: hands out its photos as captures with its own options, and stops while the session stays", async () => {
-    const {session, requests, emit, heard} = eventSession()
-    const camera = new CameraModule(session).open({size: "medium", sound: true})
+  test("ready() waits on the host with no timeout; a queued capture asks the camera's queue", async () => {
+    const {session, requests, timeouts} = hostSession()
+    const camera = new CameraModule(session).open({sound: false})
     const cameraId = requests[0].cameraId as string
-    const run = camera.continuous({sound: false})
-    await Promise.resolve()
-    await Promise.resolve()
-    const start = requests.at(-1)!
-    expect(start).toEqual({type: MiniappRequestType.CAMERA_CONTINUOUS_START, cameraId, runId: start.runId, sound: false})
-    const runId = start.runId as string
-    const photos: Array<{photoId: string}> = []
-    run.onPhoto((capture) => photos.push(capture))
-    emit("continuousPhoto", {runId, photoId: "p1"})
-    emit("continuousPhoto", {runId: "another run", photoId: "p2"})
-    expect(photos.map((photo) => photo.photoId)).toEqual(["p1"])
-    expect("preview" in photos[0]).toBe(false)
-    await run.stop()
-    expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_CONTINUOUS_STOP, cameraId, runId})
-    expect(heard()).toBe(0)
-    // The session goes on: a tap still goes through it.
-    await camera.capture()
-    expect(requests.at(-1)).toMatchObject({type: MiniappRequestType.CAMERA_SESSION_CAPTURE, cameraId})
+    await camera.ready()
+    expect(requests.at(-1)).toEqual({type: MiniappRequestType.CAMERA_SESSION_READY, cameraId})
+    expect(timeouts.at(-1)).toBe(0)
+    const photo = await camera.capture({queue: true})
+    expect(requests.at(-1)).toEqual({
+      type: MiniappRequestType.CAMERA_SESSION_CAPTURE,
+      cameraId,
+      photoId: photo.photoId,
+      queue: true,
+    })
     await camera.close()
-  })
-
-  test("a new trigger or closing stops hearing the previous trigger", async () => {
-    const {session, heard} = eventSession()
-    const camera = new CameraModule(session).open()
-    camera.continuous()
-    expect(heard()).toBe(1)
-    camera.continuous()
-    expect(heard()).toBe(1)
-    await camera.close()
-    expect(heard()).toBe(0)
   })
 })

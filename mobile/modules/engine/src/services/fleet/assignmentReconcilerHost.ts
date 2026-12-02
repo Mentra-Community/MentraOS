@@ -27,7 +27,7 @@ import {miniappPins} from "../miniappPins"
 import {resolveMiniappUrl} from "../miniappUrlResolution"
 import {miniappUpdateUrl} from "../miniappUrlUpdates"
 import {miniappContextRegistry, miniappRunningRegistry} from "../MiniappRunningRegistry"
-import {dismissRunningUpdatePrompt, onRunningUpdatePromptDue} from "../runningUpdatePrompt"
+import {clearRunningUpdateOffer, onRunningUpdateAccepted} from "../runningUpdateOffer"
 import {isSystemMiniappPackage} from "../SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "../systemMiniappTrust"
 import {
@@ -39,6 +39,7 @@ import {
   type ReconcilerSession,
 } from "./assignmentReconciler"
 import {emitAssignmentOutcome, onFleetRevision} from "./fleetRevisionSignal"
+import {miniappsLeavingWith, type LeavingMiniapp} from "./leavingMiniapps"
 import {setFleetManagementState} from "./fleetManagementState"
 import {getFleetStore} from "./fleetStorage"
 
@@ -86,21 +87,19 @@ function allowsRelease(packageName: string, version: string, bundleSha256: strin
 }
 
 /**
- * Install an assignment headlessly through `installMiniapp`: no install sheet, and a running miniapp's update waits
- * for it to stop or for the person's answer to its prompt. Rejects when nothing committed.
+ * Install an assignment headlessly through `installMiniapp`: no install sheet, and a running miniapp's update is
+ * offered and waits for it to stop or for the person to choose Update. Rejects when nothing committed.
  */
 export async function installAssignment({
   resolution,
   assignment,
   isCancelled,
-  onAsking,
 }: Parameters<ManagedMiniappPort["install"]>[0]): Promise<{version: string}> {
   const result = await installMiniapp(assignment.url, {
     source: "assignment",
     assignment,
     expectedPackageName: resolution.packageName,
     isCancelled,
-    ...(onAsking ? {onAsking} : {}),
   })
   if (result.status === "deferred") throw new MiniappRunningError(result.packageName)
   // An assignment install never answers `opened`: what the URL serves replaces what is installed.
@@ -169,15 +168,40 @@ const miniapps: ManagedMiniappPort = {
   uninstall: uninstallManagedMiniapp,
   isRunning: (packageName) => miniappRunningRegistry.has(packageName) || miniappLauncher.isRunning(packageName),
   onStopped: (listener) => miniappContextRegistry.onRemoved(listener),
-  onUpdateDue: onRunningUpdatePromptDue,
+  onUpdateAccepted: onRunningUpdateAccepted,
   revokeAccess: stopMiniappForRevocation,
   restoreAccess: (packageName) => appRegistry.restoreMiniappAccess(packageName),
   isAccessRevoked: (packageName) => appRegistry.isMiniappAccessRevoked(packageName),
-  dismissUpdatePrompt: dismissRunningUpdatePrompt,
+  withdrawUpdateOffer: clearRunningUpdateOffer,
   setWorkspaceContext: (session, workspaceId) => setFleetWorkspace(session, workspaceId),
   setWorkspaceConfiguration: (packageName, values, session) =>
     void miniappConfiguration().setWorkspace(packageName, values, session),
   configuredPackages: () => miniappConfiguration().workspacePackages(),
+}
+
+/** The installed miniapp's name, from the manifest of the release (or build) it runs. */
+function installedName(packageName: string): string | null {
+  const version = appRegistry.getActiveReleaseVersion(packageName) ?? appRegistry.getInstalledVersions(packageName)[0]
+  if (!version) return null
+  try {
+    const name: unknown = appRegistry.getMiniappManifest(packageName, version)?.name
+    return typeof name === "string" ? name : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The miniapps that come off this phone if its person leaves `workspaceId`, the workspace managing it
+ * (`leavingMiniapps.ts`): what the leave confirm lists. Reads the registry only.
+ */
+export function fleetMiniappsLeavingWith(workspaceId: string): LeavingMiniapp[] {
+  return miniappsLeavingWith(workspaceId, {
+    assignedPackages: miniapps.assignedPackages,
+    assignmentWorkspace: (packageName) => miniapps.assignment(packageName)?.workspaceId ?? null,
+    hasOtherReason: miniapps.hasOtherReason,
+    displayName: installedName,
+  })
 }
 
 let reconciler: AssignmentReconciler | null = null

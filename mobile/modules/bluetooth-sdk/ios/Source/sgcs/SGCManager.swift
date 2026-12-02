@@ -71,7 +71,6 @@ protocol SGCManager {
     func stopStream()
     /// Re-advertise glasses-owned stream control after the phone SDK remounts.
     func replayStreamControlReady()
-    func sendStreamKeepAlive(_ message: [String: Any])
     func startVideoRecording(requestId: String, save: Bool, sound: Bool)
     func queryVideoRecordingStatus(requestId: String)
     /// Start video recording with optional per-recording resolution/fps. A width,

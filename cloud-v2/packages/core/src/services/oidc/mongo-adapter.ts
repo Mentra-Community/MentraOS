@@ -107,7 +107,32 @@ export interface StoredGrant {
   grantId: string
   clientId: string
   scopes: string[]
+  /** The scopes granted for each resource (for an AI client, the Mentra MCP's: its miniapps). */
+  resources: Record<string, string[]>
   grantedAt: Date | null
+}
+
+function storedGrant(document: StoredDocument): StoredGrant {
+  const payload = document.payload as {clientId?: unknown; iat?: unknown; openid?: {scope?: unknown}; resources?: unknown}
+  const resources: Record<string, string[]> = {}
+  if (payload.resources && typeof payload.resources === "object") {
+    for (const [resource, scope] of Object.entries(payload.resources as Record<string, unknown>)) {
+      if (typeof scope === "string") resources[resource] = scope.split(" ").filter(Boolean)
+    }
+  }
+  return {
+    grantId: document._id,
+    clientId: typeof payload.clientId === "string" ? payload.clientId : "",
+    scopes: typeof payload.openid?.scope === "string" ? payload.openid.scope.split(" ").filter(Boolean) : [],
+    resources,
+    grantedAt: typeof payload.iat === "number" ? new Date(payload.iat * 1000) : null,
+  }
+}
+
+/** One unexpired grant of a person, or null: what the Mentra MCP reads at every call. */
+export async function findGrant(grantId: string, accountId: string): Promise<StoredGrant | null> {
+  const document = await collection("Grant").findOne({_id: grantId, accountId, expiresAt: {$gt: new Date()}})
+  return document ? storedGrant(document) : null
 }
 
 /** A person's unexpired grants, oldest first; with `clientId`, only that client's. */
@@ -116,15 +141,7 @@ export async function listGrants(accountId: string, clientId?: string): Promise<
   if (clientId !== undefined) filter["payload.clientId"] = clientId
   const documents = await collection("Grant").find(filter).toArray()
   return documents
-    .map(document => {
-      const payload = document.payload as {clientId?: unknown; iat?: unknown; openid?: {scope?: unknown}}
-      return {
-        grantId: document._id,
-        clientId: typeof payload.clientId === "string" ? payload.clientId : "",
-        scopes: typeof payload.openid?.scope === "string" ? payload.openid.scope.split(" ").filter(Boolean) : [],
-        grantedAt: typeof payload.iat === "number" ? new Date(payload.iat * 1000) : null,
-      }
-    })
+    .map(storedGrant)
     .sort((a, b) => (a.grantedAt?.getTime() ?? 0) - (b.grantedAt?.getTime() ?? 0))
 }
 

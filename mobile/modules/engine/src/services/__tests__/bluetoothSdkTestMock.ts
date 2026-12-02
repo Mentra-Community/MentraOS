@@ -41,7 +41,7 @@ const glassesWifi = {
     capture: async () => {
       throw new Error("openCameraSession is not stubbed in this suite")
     },
-    continuous: () => ({state: "paused", onPhoto: () => () => {}, onState: () => () => {}, stop: () => {}}),
+    ready: async () => {},
     close: async () => {},
   }),
 }

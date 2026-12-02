@@ -65,6 +65,31 @@ describe("calls to Core's sign-in server", () => {
       scopes: ["openid"],
       redirectUri: "https://notes.example/callback",
       packageName: "com.mentra.notes",
+      clientKind: "first_party",
+      miniapps: [],
+    });
+    // An AI client: its kind, and the miniapps it may be allowed to read.
+    const ai = createInteractionApi(
+      ORIGIN,
+      respond(200, {
+        prompt: "consent",
+        client: { name: "Claude", packageName: null, kind: "mcp" },
+        redirectUri: "https://claude.ai/api/mcp/auth_callback",
+        scopes: [],
+        miniapps: [
+          { packageName: "com.mentra.notes", name: "Notes", iconUrl: "https://miniapps.mentraglass.com/com.mentra.notes/icon.png" },
+          { packageName: "com.mentra.captions", name: "Captions", iconUrl: "javascript:alert(1)" },
+          { packageName: 3 },
+        ],
+      }),
+    );
+    // Only an HTTPS icon is kept.
+    expect(await ai.details("uid-1234567890")).toMatchObject({
+      clientKind: "mcp",
+      miniapps: [
+        { packageName: "com.mentra.notes", name: "Notes", iconUrl: "https://miniapps.mentraglass.com/com.mentra.notes/icon.png" },
+        { packageName: "com.mentra.captions", name: "Captions", iconUrl: null },
+      ],
     });
     // A Core that sends neither, or sends something else in their place, names no address and no miniapp.
     const bare = createInteractionApi(ORIGIN, respond(200, { prompt: "consent", client: { name: "Notes", packageName: 7 }, redirectUri: ["x"], scopes: [] }));

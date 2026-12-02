@@ -210,7 +210,7 @@ describe("hosted Core: the sign-in page's hand-off", () => {
     expect(await details.json()).toEqual({
       prompt: "login",
       // A first-party client reaches no miniapp's data.
-      client: {name: "Mentra admin portal", packageName: null},
+      client: {name: "Mentra admin portal", packageName: null, kind: "first_party"},
       redirectUri: ADMIN_CALLBACK,
       scopes: ["openid", "email", "profile"],
     })

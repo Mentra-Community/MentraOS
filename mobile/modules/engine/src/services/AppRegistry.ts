@@ -1908,6 +1908,7 @@ class AppRegistry {
             outputSchema?: unknown
             lifecycle?: unknown
             audience?: unknown
+            route?: unknown
           }>
         } | null
 

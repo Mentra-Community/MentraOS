@@ -54,10 +54,14 @@ export type UserPrincipal = Extract<ContractPrincipal, {kind: "user"}> & {
 /**
  * A Core credential: a workspace key or an organization operator key. `createdByEmail` is the address of the
  * person who created it (or asked a service for it), which Core records beside the key wherever the key acts;
- * validation sets it, and it is never sent to another service (`wirePrincipal`).
+ * validation sets it, and it is never sent to another service (`wirePrincipal`). `createdByMentraUserId` is the
+ * account of the member who created a workspace key, read from that membership on every validation; null for an
+ * operator key or a key a service minted. A workspace key acts as that person where a route forwards it as them
+ * (the workspace portal's Fleet routes).
  */
 export type CredentialPrincipal = Extract<ContractPrincipal, {kind: "credential"}> & {
   createdByEmail?: string | null
+  createdByMentraUserId?: string | null
 }
 
 /** The caller of a Core API. `wirePrincipal` gives its contract shape for another service. */

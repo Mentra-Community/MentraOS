@@ -5,54 +5,63 @@ import {delay} from "./native"
  * A camera session: the glasses camera opened for a stretch of work (documenting a job, a
  * walk-through), the same in the Bluetooth SDK (`BluetoothSdk.openCamera`) and the Mentra Miniapp
  * SDK (`camera.open`), which the Mentra App runs with this. From open to close the session holds
- * the glasses fast link, so full photos come over Wi-Fi, and keeps the camera warm, so each photo
- * is taken at once. Every photo goes through the session the same way, one at a time; the only
- * thing that differs is what asks for it:
+ * the glasses fast link, so full photos come over Wi-Fi while it is up (over Bluetooth otherwise),
+ * and keeps the camera warm, so each photo is taken at once. Every photo goes through the session,
+ * in order, with `capture(options)`:
  *
- * - `capture(options)`: one photo, for a person's tap or voice, taken in the session's turn.
- * - `continuous(options)`: photos back to back on their own, as fast as the camera takes them,
- *   until the trigger stops. Each is handed out once the camera took it; stopping releases the
- *   ones it hasn't, so none is taken after. An internal guard, which callers neither set nor see, holds it while
- *   the fast link is down or while {@link PENDING_GUARD} of the session's photos are still on the
- *   glasses (handed out and not released), so photos never pile up there behind Bluetooth.
+ * - A plain capture (a person's tap or voice) waits until the camera is free, so it is taken now or
+ *   refused, never late.
+ * - A queued capture (`queue: true`) waits in the glasses camera's own queue, up to
+ *   {@link CAMERA_DEPTH} at once, so photos asked for back to back are taken as fast as the camera
+ *   goes, with no round trip between them.
+ *
+ * `ready()` paces photos taken back to back: it resolves once the session has room for another,
+ * which is while the glasses are connected, the camera's queue has a place, and fewer than
+ * {@link PENDING_GUARD} of its photos are unreleased (handed out and not released) with the fast
+ * link up, or fewer than {@link BLUETOOTH_PENDING} over Bluetooth only. A queued capture asked for
+ * once `ready()` resolves therefore goes to the camera at once: none waits in the session, so a
+ * caller that stops and releases its photos leaves nothing behind to be taken. A loop of
+ * `await ready()` then `capture({queue: true})` takes photos as fast as the link brings them, never
+ * piling them up on the glasses, and goes on over Bluetooth when the fast link drops.
  *
  * `close()` stops taking photos and gives the link and the camera back once every photo the
  * session handed out is released, so photos still on their way keep coming over Wi-Fi.
  */
 
-/** How many of a session's photos may stay on the glasses before its continuous trigger waits. */
+/** How many of a session's photos may stay on the glasses, while the fast link is up, before `ready()` waits. */
 export const PENDING_GUARD = 12
 /**
- * How many of the continuous trigger's captures the glasses camera has at once: the one being taken
- * and the next ones, asked with `queue: true` so they wait in the camera's queue. The camera starts
- * each the moment it is free and sets the pace itself. The phone refills when a `captured` status
- * arrives, which took up to about 2.3 s over Bluetooth on the lab (air-2, Nov 2026) while photos came
- * every 0.35 s at the fastest: 7 waiting cover that. The glasses let 10 wait. A photo asked for
- * (`capture`) is not queued: it goes once the camera is free.
+ * The same while only Bluetooth is left: one. Each photo then crosses Bluetooth (about 2 s for
+ * `size: "auto"`, which the glasses shrink for it), so `ready()` resolves once the last is
+ * released, and photos go at Bluetooth's pace.
+ */
+export const BLUETOOTH_PENDING = 1
+/**
+ * How many queued captures the glasses camera has at once: the one being taken and the next ones,
+ * asked with `queue: true` so they wait in the camera's queue. The camera starts each the moment
+ * it is free and sets the pace itself. A `captured` status, which frees a place, took up to about
+ * 2.3 s over Bluetooth on the lab (air-2, Nov 2026) while photos came every 0.35 s at the fastest:
+ * 7 waiting cover that. The glasses let 10 wait. A plain capture is not queued: it goes once the
+ * camera is free.
  */
 export const CAMERA_DEPTH = 8
 /** How long a session waits before asking again for a fast link that could not come up. */
 const LINK_RETRY_MS = 30_000
 
-/** A session's continuous trigger: photos back to back until `stop()` or the session closes. */
-export interface ContinuousCapture<C> {
-  /** Each photo it took, once the camera took it: a capture like the session's `capture`; release it when done. */
-  onPhoto(handler: (capture: C) => void): () => void
-  /**
-   * Stop taking photos on their own: the ones the camera hasn't taken yet are released, so the
-   * glasses drop them. The session stays open: its link, camera and photos stay. Idempotent.
-   */
-  stop(): void
-}
-
 export interface CameraSession<C> {
-  /** One photo with these options (over the session's), taken in the session's turn; resolves once it is started. */
+  /**
+   * One photo with these options (over the session's), in the session's turn; resolves once it is
+   * started. With `queue: true` it waits in the glasses camera's queue instead of for the camera
+   * to be free: for photos taken back to back, paced by `ready()`.
+   */
   capture(options?: object): Promise<C>
   /**
-   * Take photos back to back on their own, with these options (over the session's), until the
-   * trigger is stopped or the session closes. One at a time: starting another stops this one.
+   * Resolves once the session has room for another photo: the glasses are connected, the camera's
+   * queue has a place, and fewer than 12 of its photos are unreleased while the fast link is up,
+   * or none over Bluetooth only.
+   * Release each photo once you have it. Rejects once the session closes.
    */
-  continuous(options?: object): ContinuousCapture<C>
+  ready(): Promise<void>
   /**
    * Stop taking photos. The fast link and the warm camera are given back once every photo the
    * session handed out is released; resolves then. Idempotent.
@@ -63,51 +72,47 @@ export interface CameraSession<C> {
 /** A warm camera the session holds while open, released at close. */
 export type HoldWarm = () => Promise<{release(): Promise<void>}>
 
-interface Trigger<O, C> {
-  options: O
-  stopped: boolean
-  photoHandlers: Set<(capture: C) => void>
-  /** Its captures the camera hasn't taken yet. */
-  waiting: Set<C>
-}
-
 /**
  * A session over `take`, which starts one capture with the given options and calls `released`
  * once that capture is released (the caller's `release()`, or the miniapp closing). `defaults` are
  * every photo's options; `warm`, when given, holds the camera warm while the session is open.
  */
-export function openCameraSession<O extends object, C extends {readonly captured: Promise<void>; release(): unknown}>(
-  take: (options: O, released: () => void) => C,
-  defaults: O,
-  consumer: string,
-  warm?: HoldWarm,
-): CameraSession<C> {
+export function openCameraSession<
+  O extends {queue?: boolean},
+  C extends {readonly captured: Promise<void>; release(): unknown},
+>(take: (options: O, released: () => void) => C, defaults: O, consumer: string, warm?: HoldWarm): CameraSession<C> {
   const link = createLink(consumer)
   const asked: Array<{options: O; resolve: (capture: C) => void; reject: (error: Error) => void}> = []
-  let trigger: Trigger<O, C> | null = null
+  const readyWaiters: Array<{resolve: () => void; reject: (error: Error) => void}> = []
   let pending = 0
   let closed = false
   let wake = () => {}
   const drained: Array<() => void> = []
   /** The captures on the camera, oldest first: each settles once the camera is done with it. */
   const onCamera: Array<Promise<unknown>> = []
+  /** Captures given to the camera that it hasn't taken, refused or dropped yet. */
+  let taking = 0
 
-  const notify = <T>(handlers: Set<(value: T) => void>, value: T) => {
-    for (const handler of handlers) {
-      try {
-        handler(value)
-      } catch (error) {
-        console.warn(`[CameraSession] ${consumer} failed handling an event`, error)
-      }
-    }
-  }
   /** Whether the fast link is up, as last heard. */
   let linkUp = false
-  /** The guard: the trigger takes photos while the fast link is up and the glasses have room. */
-  const triggerTakes = () => !!trigger && linkUp && pending < PENDING_GUARD
+  /** Whether the glasses are connected over Bluetooth, as last heard: with neither link, no photo can be taken. */
+  let glassesConnected = link.state.glasses === "connected"
+  /**
+   * Whether the session has room for another photo: what `ready()` waits for. Photos asked for and
+   * not started count, and the camera's queue must have a place, so the next one starts at once.
+   */
+  const hasRoom = () =>
+    (linkUp || glassesConnected) &&
+    taking + asked.length < CAMERA_DEPTH &&
+    pending + asked.length < (linkUp ? PENDING_GUARD : BLUETOOTH_PENDING)
+  /** Something the loop or `ready()` waits on changed. */
+  const changed = () => {
+    wake()
+    if (readyWaiters.length > 0 && hasRoom()) for (const waiter of readyWaiters.splice(0)) waiter.resolve()
+  }
   const setLink = (up: boolean) => {
     linkUp = up
-    wake()
+    changed()
   }
 
   // The fast link, held from open to close.
@@ -147,6 +152,7 @@ export function openCameraSession<O extends object, C extends {readonly captured
 
   // Glasses that come back after the link ended get asked again; while it is held, opening waits on it.
   const stopWatching = link.onChange((links) => {
+    glassesConnected = links.glasses === "connected"
     setLink(links.fast === "up")
     if (links.glasses === "connected" && links.fast === "down") void hold()
     if (links.glasses === "connected") holdWarm()
@@ -154,43 +160,36 @@ export function openCameraSession<O extends object, C extends {readonly captured
 
   const loop = async () => {
     while (!closed) {
-      // A photo asked for waits until the camera is free; the trigger's next waits in its queue.
-      if (onCamera.length >= (asked.length > 0 ? 1 : CAMERA_DEPTH)) {
-        await onCamera.shift()
-        continue
-      }
-      const next = asked.shift()
-      if (!next && !triggerTakes()) {
+      const next = asked[0]
+      if (!next) {
         await new Promise<void>((resolve) => (wake = resolve))
         continue
       }
-      const auto = next ? null : trigger
+      // A plain capture waits until the camera is free; a queued one waits in the camera's queue.
+      if (onCamera.length >= (next.options.queue ? CAMERA_DEPTH : 1)) {
+        await onCamera.shift()
+        continue
+      }
+      asked.shift()
       let settled = false
-      const capture = take(next ? next.options : ({...auto!.options, queue: true} as O), () => {
+      const capture = take(next.options, () => {
         if (settled) return
         settled = true
         pending--
-        wake()
+        changed()
         if (pending === 0) drained.splice(0).forEach((resolve) => resolve())
       })
       pending++
-      if (next) next.resolve(capture)
-      else {
-        const current = auto!
-        current.waiting.add(capture)
-        capture.captured.then(
-          () => {
-            if (current.waiting.delete(capture)) notify(current.photoHandlers, capture)
-          },
-          (error) => {
-            if (!current.waiting.delete(capture)) return
-            console.warn(`[CameraSession] ${consumer}: a photo failed`, error)
-            void capture.release()
-          },
-        )
-      }
+      next.resolve(capture)
       // A capture the glasses refused leaves the camera free at once: wait a little before the next.
-      onCamera.push(capture.captured.catch(() => delay(500)))
+      const onCameraDone = capture.captured.catch(() => delay(500))
+      onCamera.push(onCameraDone)
+      // Its place in the camera's queue is free once it is done there: `ready()` may let the next in.
+      taking++
+      void onCameraDone.then(() => {
+        taking--
+        changed()
+      })
     }
   }
 
@@ -198,51 +197,25 @@ export function openCameraSession<O extends object, C extends {readonly captured
   void hold()
   void loop()
 
-  const stopTrigger = (current: Trigger<O, C>) => {
-    current.stopped = true
-    current.photoHandlers.clear()
-    for (const capture of current.waiting) void capture.release()
-    current.waiting.clear()
-    if (trigger === current) trigger = null
-  }
-
   return {
     capture(extra = {}) {
       if (closed) return Promise.reject(new Error("The camera session was closed"))
       return new Promise<C>((resolve, reject) => {
         asked.push({options: {...defaults, ...extra} as O, resolve, reject})
-        wake()
+        changed()
       })
     },
-    continuous(options = {}) {
-      if (closed) throw new Error("The camera session was closed")
-      if (trigger) stopTrigger(trigger)
-      const current: Trigger<O, C> = {
-        options: {...defaults, ...options} as O,
-        stopped: false,
-        photoHandlers: new Set(),
-        waiting: new Set(),
-      }
-      trigger = current
-      wake()
-      return {
-        onPhoto(handler) {
-          current.photoHandlers.add(handler)
-          return () => {
-            current.photoHandlers.delete(handler)
-          }
-        },
-        stop() {
-          if (!current.stopped) stopTrigger(current)
-        },
-      }
+    ready() {
+      if (closed) return Promise.reject(new Error("The camera session was closed"))
+      if (hasRoom()) return Promise.resolve()
+      return new Promise<void>((resolve, reject) => readyWaiters.push({resolve, reject}))
     },
     async close() {
       if (!closed) {
         closed = true
         stopWatching()
-        if (trigger) stopTrigger(trigger)
         for (const waiting of asked.splice(0)) waiting.reject(new Error("The camera session was closed"))
+        for (const waiter of readyWaiters.splice(0)) waiter.reject(new Error("The camera session was closed"))
         wake()
       }
       if (pending > 0) await new Promise<void>((resolve) => drained.push(resolve))

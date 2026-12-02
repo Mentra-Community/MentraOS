@@ -13,8 +13,9 @@
  * when unverified) and its body bytes and request id round-trip; an Organization Admin session reaches
  * `/v1/admin` with the organization scope whatever the request asks for; so does an operator key created
  * with `organization.fleet.administer`, as the key itself (its ID, name and creator), never as a person, and
- * only on the admin routes; workspace keys, operator keys without that scope and people without the Fleet
- * capability never reach Fleet; a phone token is no admin credential and an
+ * only on the admin routes; a workspace key created with `fleet.read` (and `miniapps.assign` to write) reaches its own
+ * workspace's portal routes as the member who created it, never as an Organization Admin; other workspace keys,
+ * operator keys without that scope and people without the Fleet capability never reach Fleet; a phone token is no admin credential and an
  * admin cookie is no phone token; Fleet's UI module (`/api/admin/fleet/ui/*`) is relayed whole through the
  * same session, behind the same gates, and keeps the session cookie Core rotated; and Core signs the exact
  * bytes it sends, which the fake Fleet shows by refusing a request changed after Core signed it.
@@ -45,6 +46,7 @@ import {WorkspaceAuditEventModel} from "../packages/core/src/models/workspace-au
 import {WorkspaceInvitationModel} from "../packages/core/src/models/workspace-invitation.model"
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
 import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
+import * as formProcess from "../packages/core/src/services/registry/form-process.service"
 import * as authorization from "../packages/core/src/services/workspaces/authorization.service"
 import {createWorkspace, deleteWorkspace, type Actor} from "../packages/core/src/services/workspaces/workspace.service"
 import {membershipRow} from "./support/membership-row"
@@ -1410,6 +1412,99 @@ describe("the workspace portal", () => {
   })
 })
 
+/** A workspace key `who` creates in `workspaceId` through Core's API, with these scopes (and packages). */
+async function keyOf(who: Person, workspaceId: string, body: {scopes?: string[]; packageNames?: string[]}) {
+  return fromOwner(who, `/api/workspaces/${workspaceId}/credentials`, {name: "agent", ...body})
+}
+
+/** A request to `/api/portal/fleet<rest>` with a workspace key as the bearer. */
+const fromKey = (token: string, method: string, rest: string, body?: string) =>
+  send(method, `/api/portal/fleet${rest}`, {
+    headers: {authorization: `Bearer ${token}`, ...(body === undefined ? {} : {"content-type": "application/json"})},
+    body,
+  })
+
+describe("a workspace key on the workspace portal", () => {
+  const SCOPES = ["fleet.read", "miniapps.assign"]
+
+  test("it reads and writes its own workspace's configuration, reaching Fleet as its creator, never an Organization Admin", async () => {
+    const owner = await portalPerson("k-owner")
+    const ws = await workspaceWith(owner)
+    const created = await keyOf(owner, ws, {scopes: SCOPES})
+    expect(created.status).toBe(201)
+    expect(created.json.credential.scopes).toEqual(SCOPES)
+    const token = created.json.token as string
+
+    const read = await fromKey(token, "GET", `/workspaces/${ws}/assignments/a1/configuration`)
+    const body = JSON.stringify({values: {mode: "dvi"}, files: {}})
+    const write = await fromKey(token, "PUT", `/workspaces/${ws}/assignments/a1/configuration`, body)
+
+    expect([read.status, write.status]).toEqual([200, 200])
+    expect((write.json as Echo).principal).toEqual({
+      kind: "user",
+      mentraUserId: owner.mentraUserId,
+      email: owner.email,
+      emailVerified: false,
+      isOrganizationAdmin: false,
+      organizationCapabilities: [],
+      scope: {kind: "workspace", workspaceId: ws},
+    })
+    expect(received[1]!.body).toBe(body)
+    // The key itself never reaches Fleet.
+    expect(received.map(call => call.headers.get("authorization"))).toEqual([null, null])
+  })
+
+  test("another workspace is 403, whatever the method, and Fleet is never called", async () => {
+    const owner = await portalPerson("k-owner")
+    const other = await portalPerson("k-other")
+    const ws = await workspaceWith(owner)
+    const theirs = await workspaceWith(other)
+    const token = (await keyOf(owner, ws, {scopes: SCOPES})).json.token as string
+
+    expect((await fromKey(token, "GET", `/workspaces/${theirs}/assignments`)).status).toBe(403)
+    expect((await fromKey(token, "PUT", `/workspaces/${theirs}/assignments/a1/configuration`, "{}")).status).toBe(403)
+    expect(received).toEqual([])
+  })
+
+  test("without miniapps.assign it is read-only; a publish-only key and the organization view are 403", async () => {
+    const owner = await portalPerson("k-owner")
+    const ws = await workspaceWith(owner)
+    const reader = (await keyOf(owner, ws, {scopes: ["fleet.read"]})).json.token as string
+    expect((await fromKey(reader, "GET", `/workspaces/${ws}/assignments`)).status).toBe(200)
+    expect((await fromKey(reader, "PUT", `/workspaces/${ws}/assignments/a1/configuration`, "{}")).status).toBe(403)
+    expect((await fromKey(reader, "GET", "/organization/overview")).status).toBe(403)
+
+    const publisher = (await keyOf(owner, ws, {})).json.token as string
+    expect((await fromKey(publisher, "GET", `/workspaces/${ws}/assignments`)).status).toBe(403)
+    // A key that reaches Fleet acts on every miniapp, so it cannot be restricted to packages.
+    expect((await keyOf(owner, ws, {scopes: SCOPES, packageNames: ["com.acme.app"]})).status).toBe(400)
+    expect(received.map(call => call.method)).toEqual(["GET"])
+  })
+
+  test("a key holds no more than its creator's role: a Developer cannot create one, and demoting the creator ends its reach", async () => {
+    const owner = await portalPerson("k-owner")
+    const admin = await portalPerson("k-admin")
+    const developer = await portalPerson("k-dev")
+    const ws = await workspaceWith(owner, {admin, developer})
+
+    const refused = await keyOf(developer, ws, {scopes: ["fleet.read"]})
+    expect(refused.status).toBe(403)
+    expect((await keyOf(owner, ws, {scopes: ["workspace.delete"]})).status).toBe(400)
+
+    const token = (await keyOf(admin, ws, {scopes: SCOPES})).json.token as string
+    expect((await fromKey(token, "GET", `/workspaces/${ws}/assignments`)).status).toBe(200)
+    // A creator with no Mentra account yet (an imported, unclaimed membership) has nobody to act as.
+    const membership = {workspaceId: ws, mentraUserId: admin.mentraUserId}
+    await WorkspaceMembershipModel.updateOne(membership, {$set: {mentraUserId: null}})
+    const unclaimed = await fromKey(token, "GET", `/workspaces/${ws}/assignments`)
+    expect([unclaimed.status, unclaimed.json.error]).toEqual([403, "forbidden"])
+    await WorkspaceMembershipModel.updateOne({workspaceId: ws, role: "admin", mentraUserId: null}, {$set: {mentraUserId: admin.mentraUserId}})
+    await WorkspaceMembershipModel.updateOne(membership, {$set: {role: "developer"}})
+    expect((await fromKey(token, "GET", `/workspaces/${ws}/assignments`)).status).toBe(401)
+    expect(received).toHaveLength(1)
+  })
+})
+
 describe("the workspace portal's organization view", () => {
   test("an Organization Admin reads the admin surface with the organization scope, query and all", async () => {
     const admin = await portalPerson("p-org-admin", {email: ADMIN_EMAIL})
@@ -1579,5 +1674,51 @@ describe("an Organization Admin's tools in the workspace portal", () => {
     restoreEnv()
     restoreEnv = applyEnv({...TEST_ENV, CLOUD_CORE_FLEET_URL: `http://127.0.0.1:${fleet.port}`, CLOUD_CORE_FLEET_SECRET: SECRET, CLOUD_CORE_ENVIRONMENT: "prod"})
     expect(await reset(admin)).toBe(false)
+  })
+})
+
+describe("a form setting's Process", () => {
+  const body = JSON.stringify({
+    url: "https://miniapps.example.com/documentation/",
+    key: "modes",
+    field: "form",
+    document: {name: "DVI.xlsx", type: "", data: "YQ=="},
+    instructions: "VIN is required",
+  })
+  const TEMPLATE = {fields: [{id: "vin", label: "VIN", type: "text" as const}], tables: []}
+
+  test("Core answers it itself as the admin, ahead of the forwarder; a Member is 403", async () => {
+    const owner = await portalPerson("p-owner")
+    const member = await portalPerson("p-member")
+    const ws = await workspaceWith(owner, {member})
+    const spy = spyOn(formProcess, "processMiniappForm").mockResolvedValue(TEMPLATE)
+    try {
+      const path = `/workspaces/${ws}/miniapp-forms/process`
+      const reply = await fromPortal(owner, "POST", path, {headers: {"content-type": "application/json"}, body})
+      expect(reply.status).toBe(200)
+      expect(reply.json).toEqual(TEMPLATE)
+      expect(spy.mock.calls[0]![0]).toEqual({
+        workspaceId: ws,
+        mentraUserId: owner.mentraUserId,
+        url: "https://miniapps.example.com/documentation/",
+        key: "modes",
+        field: "form",
+        document: {name: "DVI.xlsx", type: "", data: "YQ=="},
+        instructions: "VIN is required",
+      })
+      expect((await fromPortal(member, "POST", path, {headers: {"content-type": "application/json"}, body})).status).toBe(403)
+      expect(spy.mock.calls).toHaveLength(1)
+
+      // A workspace key presses it as the member who created it; a read-only key can't.
+      const token = (await keyOf(owner, ws, {scopes: ["fleet.read", "miniapps.assign"]})).json.token as string
+      expect((await fromKey(token, "POST", path, body)).status).toBe(200)
+      expect(spy.mock.calls[1]![0].mentraUserId).toBe(owner.mentraUserId)
+      const reader = (await keyOf(owner, ws, {scopes: ["fleet.read"]})).json.token as string
+      expect((await fromKey(reader, "POST", path, body)).status).toBe(403)
+      expect(spy.mock.calls).toHaveLength(2)
+      expect(received).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

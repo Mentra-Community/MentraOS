@@ -66,6 +66,8 @@ export type AppShellProps = {
    * page while it shows (the portal's Organization Admin ribbon). The host draws it; the shell gives it the width.
    */
   banner?: ReactNode;
+  /** The page uses the window's whole width rather than the reading column (a wide editor). */
+  wide?: boolean;
   /** The page header. Without a title there is no header (a full-page message), only the mobile menu bar. */
   title?: ReactNode;
   description?: ReactNode;
@@ -97,6 +99,7 @@ export function AppShell({
   links = [],
   accountItems = [],
   banner,
+  wide = false,
   title,
   description,
   headerAction,
@@ -228,7 +231,7 @@ export function AppShell({
       <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain md:pl-[264px]">
         {title ? (
           <header className="bg-background/90 sticky top-0 z-10 border-b backdrop-blur">
-            <div className="mx-auto flex min-h-[68px] max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4">
+            <div className={cn("mx-auto flex min-h-[68px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4", wide ? "max-w-none" : "max-w-5xl")}>
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 {menuButton}
                 <div className="min-w-0">
@@ -243,7 +246,7 @@ export function AppShell({
           <div className="px-4 pt-3 md:hidden">{menuButton}</div>
         )}
 
-        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-5 md:px-8 md:py-8">{children}</main>
+        <main className={cn("mx-auto px-4 py-6 sm:px-5 md:px-8 md:py-8", wide ? "max-w-none" : "max-w-5xl")}>{children}</main>
       </div>
       </div>
     </div>

@@ -10,7 +10,7 @@ import type {MiniappReleaseIdentity} from "../AppRegistry"
 const values = new Map<string, unknown>()
 const installationValues = new Map<string, string>()
 let candidateFingerprint: string | undefined
-let candidateApiLevel: number | undefined
+let candidateMinHostVersion: string | undefined
 /** The version directories on disk, by package. */
 const onDisk = new Map<string, string[]>()
 /** Directories the registry deleted. */
@@ -40,7 +40,7 @@ mock.module("react-native-mmkv", () => ({
   }),
 }))
 mock.module("../../runtime/bootstrap", () => ({
-  getConfigValues: () => ({}),
+  getConfigValues: () => ({hostVersion: "3.5.0-dev.1580"}),
   isDevMiniappAllowed: () => developmentAllowed,
   isLocalMiniappPackageAllowed: () => true,
   isInstalledMiniappAllowed: (_pkg: string, _version: string, identity: MiniappReleaseIdentity | null) =>
@@ -130,7 +130,7 @@ mock.module("../validateInstallBundle", () => ({
     packageName,
     version: "1.0.0",
     ...(candidateFingerprint ? {publisherKeyFingerprint: candidateFingerprint} : {}),
-    ...(candidateApiLevel ? {minApiLevel: candidateApiLevel} : {}),
+    ...(candidateMinHostVersion ? {minHostVersion: candidateMinHostVersion} : {}),
   }),
 }))
 
@@ -183,16 +183,16 @@ beforeEach(() => {
   onDisk.clear()
   deleted.length = 0
   candidateFingerprint = undefined
-  candidateApiLevel = undefined
+  candidateMinHostVersion = undefined
   developmentAllowed = true
   installedAllowed = () => true
   extractions = 0
 })
 
-test("a snapshot built with a newer Miniapp SDK API level is refused, though its caller names no policy", async () => {
-  candidateApiLevel = 1_000
+test("a snapshot built for a newer Mentra App release is refused, though its caller names no policy", async () => {
+  candidateMinHostVersion = "99.0.0"
   const installed = await installDevSnapshot()
-  expect(installed.is_error() && installed.error.message).toContain("API level")
+  expect(installed.is_error() && installed.error.message).toContain("Requires Mentra App 99.0.0+")
   expect(extractions).toBe(0)
 })
 

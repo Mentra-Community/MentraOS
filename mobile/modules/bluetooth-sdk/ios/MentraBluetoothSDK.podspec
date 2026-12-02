@@ -26,7 +26,10 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore' if include_expo_adapter
   s.ios.dependency 'SWCompression', '~> 4.8.0'
   s.ios.dependency 'SwiftProtobuf', '~> 1.0'
-  s.ios.dependency 'onnxruntime-objc', '1.18.0'
+  # onnxruntime's C library, which the vendored sherpa-onnx speech models link against. Its CocoaPods source,
+  # download.onnxruntime.ai, can be unreachable: the config plugin points Expo apps at Mentra's copy
+  # (plugin/src/withIos.ts, ONNXRUNTIME_C_PODSPEC), and the README says how for other apps.
+  s.ios.dependency 'onnxruntime-c', '1.18.0'
   s.ios.dependency 'UltraliteSDK'
 
   # Swift/Objective-C compatibility

@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.NetworkInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Looper
@@ -16,6 +18,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 /**
@@ -82,12 +85,22 @@ internal class WifiDirectJoin(context: Context) {
             throw ScopedNetworkError.RequestFailed("wifi_direct_glasses_sent_no_credentials")
         }
 
-        // 2. Join it.
-        var refused: Int? = null
-        val formed = latch()
-        val (m, c) = ensureChannel { info ->
-            if (info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress?.hostAddress == gateway) formed.countDown()
-        }
+        // 2. Join it. The OS can end an attempt before the group forms, with no answer to the
+        // connect: right after the phone leaves the glasses' hotspot, its station reconnects to its
+        // own Wi-Fi on the same channel, and the first association can find no group
+        // (P2P-GROUP-FORMATION-FAILURE). The OS reports that attempt disconnected; connect again
+        // while the join's time lasts.
+        val current = AtomicReference<Attempt?>(null)
+        val groupGone = AtomicReference<CountDownLatch?>(null)
+        val (m, c) = ensureChannel(
+            onInfo = { info ->
+                if (!info.groupFormed) groupGone.get()?.countDown()
+                if (info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress?.hostAddress == gateway) {
+                    current.get()?.done?.countDown()
+                }
+            },
+            onState = { state -> current.get()?.let { if (it.progress.ended(state)) it.end() } },
+        )
         val config =
             WifiP2pConfig.Builder()
                 .setNetworkName(ssid)
@@ -95,25 +108,48 @@ internal class WifiDirectJoin(context: Context) {
                 .enablePersistentMode(false)
                 .apply { group.optInt("frequency", 0).takeIf { it > 0 }?.let(::setGroupOperatingFrequency) }
                 .build()
-        SoftApTrace.stage("wifi_direct_join_requested", "ssid" to ssid)
-        try {
-            m.connect(
-                c,
-                config,
-                object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() = Unit
-
-                    override fun onFailure(reason: Int) {
-                        refused = reason
-                        formed.countDown()
-                    }
-                },
-            )
-        } catch (error: SecurityException) {
-            throw ScopedNetworkError.PermissionDenied(nearbyPermission())
+        // A group the phone is still in refuses every connect ("Dropping connect request"): Android
+        // keeps it when the app process that joined it ends without leaving, as on an update or a
+        // crash. The glasses then answer the start with that same group, which the phone joins as it
+        // is; any other group is left first.
+        val existing = groupNow(m, c)
+        val action = existingGroup(existing?.networkName, existing?.isGroupOwner == true, ssid)
+        when (action) {
+            ExistingGroup.ADOPT -> SoftApTrace.stage("wifi_direct_group_adopted", "ssid" to ssid)
+            ExistingGroup.REMOVE -> {
+                SoftApTrace.stage("wifi_direct_other_group_removed", "ssid" to existing?.networkName.orEmpty())
+                removeGroupNow(m, c, groupGone)
+            }
+            ExistingGroup.NONE -> Unit
         }
-        await(formed, JOIN_TIMEOUT_MS, cancelled, "wifi_direct_join_timeout")
-        refused?.let { throw ScopedNetworkError.RequestFailed("wifi_direct_connect_refused_$it") }
+        var tries = 0
+        if (action != ExistingGroup.ADOPT) joinWithin(JOIN_TIMEOUT_MS, SystemClock::elapsedRealtime) { remainingMs ->
+            tries++
+            val attempt = Attempt(latch())
+            current.set(attempt)
+            SoftApTrace.stage("wifi_direct_join_requested", "ssid" to ssid, "attempt" to tries)
+            try {
+                m.connect(
+                    c,
+                    config,
+                    object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() = Unit
+
+                        override fun onFailure(reason: Int) {
+                            attempt.refused = reason
+                            attempt.done.countDown()
+                        }
+                    },
+                )
+            } catch (error: SecurityException) {
+                throw ScopedNetworkError.PermissionDenied(nearbyPermission())
+            }
+            await(attempt.done, remainingMs, cancelled, "wifi_direct_join_timeout")
+            attempt.refused?.let { throw ScopedNetworkError.RequestFailed("wifi_direct_connect_refused_$it") }
+            if (attempt.ended) SoftApTrace.stage("wifi_direct_join_attempt_ended", "ssid" to ssid, "attempt" to tries)
+            !attempt.ended
+        }
+        current.set(null)
 
         // 3. The phone's address on the group's interface.
         val deadline = SystemClock.elapsedRealtime() + ADDRESS_WAIT_MS
@@ -207,7 +243,10 @@ internal class WifiDirectJoin(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun ensureChannel(onInfo: (android.net.wifi.p2p.WifiP2pInfo) -> Unit): Pair<WifiP2pManager, WifiP2pManager.Channel> {
+    private fun ensureChannel(
+        onInfo: (android.net.wifi.p2p.WifiP2pInfo) -> Unit,
+        onState: (String) -> Unit,
+    ): Pair<WifiP2pManager, WifiP2pManager.Channel> {
         val m = manager ?: (context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager)
             ?: throw ScopedNetworkError.RequestFailed("wifi_direct_unsupported")
         val c = channel ?: m.initialize(context, Looper.getMainLooper()) {
@@ -221,6 +260,15 @@ internal class WifiDirectJoin(context: Context) {
             object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: Intent) {
                     // The broadcast's extras vary by Android version and vendor: ask for the connection.
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            m.requestNetworkInfo(c) { info -> info?.detailedState?.let { onState(it.name) } }
+                        } else {
+                            intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
+                                ?.detailedState
+                                ?.let { onState(it.name) }
+                        }
+                    }
                     runCatching {
                         m.requestConnectionInfo(c) { info ->
                             if (info == null) return@requestConnectionInfo
@@ -238,6 +286,54 @@ internal class WifiDirectJoin(context: Context) {
         }
         receiver = r
         return m to c
+    }
+
+    /** The P2P group this phone is in now, or null. */
+    private fun groupNow(m: WifiP2pManager, c: WifiP2pManager.Channel): WifiP2pGroup? {
+        val answer = arrayOfNulls<WifiP2pGroup>(1)
+        val answered = CountDownLatch(1)
+        try {
+            m.requestGroupInfo(c) { group ->
+                answer[0] = group
+                answered.countDown()
+            }
+        } catch (error: SecurityException) {
+            throw ScopedNetworkError.PermissionDenied(nearbyPermission())
+        }
+        answered.await(OS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        return answer[0]
+    }
+
+    /**
+     * Leave the phone's P2P group, and return once the OS reports it gone: `removeGroup` succeeding
+     * only means the OS took the request, and the group goes a moment later.
+     */
+    private fun removeGroupNow(m: WifiP2pManager, c: WifiP2pManager.Channel, groupGone: AtomicReference<CountDownLatch?>) {
+        val gone = CountDownLatch(1).also(groupGone::set)
+        try {
+            removeThenConfirm(
+                remove = {
+                    val accepted = arrayOf(false)
+                    val answered = CountDownLatch(1)
+                    m.removeGroup(
+                        c,
+                        object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() {
+                                accepted[0] = true
+                                answered.countDown()
+                            }
+
+                            override fun onFailure(reason: Int) = answered.countDown()
+                        },
+                    )
+                    answered.await(OS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS) && accepted[0]
+                },
+                awaitGone = { gone.await(OS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS) },
+                groupLeft = { groupNow(m, c) != null },
+            )
+        } finally {
+            groupGone.set(null)
+        }
     }
 
     private fun leaveGroup() {
@@ -272,10 +368,85 @@ internal class WifiDirectJoin(context: Context) {
             }
     }
 
-    private companion object {
+    /** One `connect` of the join: it ends with the group formed, a refusal, or the OS ending it. */
+    private class Attempt(val done: CountDownLatch) {
+        val progress = ConnectProgress()
+        @Volatile var refused: Int? = null
+        @Volatile var ended = false
+
+        fun end() {
+            ended = true
+            done.countDown()
+        }
+    }
+
+    /**
+     * Whether the OS ended a `connect` without a group, from the P2P connection's states
+     * (`NetworkInfo.DetailedState` names). An attempt is over once it was `CONNECTING` and is back
+     * to `DISCONNECTED` or `FAILED`. A `DISCONNECTED` before that is the state from before this
+     * connect, such as the group a release just removed.
+     */
+    internal class ConnectProgress {
+        private var connecting = false
+
+        @Synchronized
+        fun ended(state: String): Boolean =
+            when (state) {
+                "DISCONNECTED", "FAILED" -> connecting
+                "IDLE" -> false
+                else -> {
+                    connecting = true
+                    false
+                }
+            }
+    }
+
+    /** What to do with the group the phone is in when a join starts. */
+    internal enum class ExistingGroup { NONE, ADOPT, REMOVE }
+
+    internal companion object {
+        /**
+         * The group named [ssid] joined as a client is the glasses' group being joined: keep it. Any
+         * other group, or one this phone owns, has to go before the phone can connect.
+         */
+        /**
+         * Removes the phone's group: [remove] asks the OS and says whether it took the request,
+         * [awaitGone] waits for the OS to report no group, and [groupLeft] asks whether one is still
+         * there. The join goes on only once none is; otherwise its connect would be refused.
+         */
+        fun removeThenConfirm(remove: () -> Boolean, awaitGone: () -> Unit, groupLeft: () -> Boolean) {
+            if (!remove()) throw ScopedNetworkError.RequestFailed("wifi_direct_other_group_not_removed")
+            awaitGone()
+            if (groupLeft()) throw ScopedNetworkError.RequestFailed("wifi_direct_other_group_not_removed")
+        }
+
+        fun existingGroup(name: String?, isOwner: Boolean, ssid: String): ExistingGroup =
+            when {
+                name == null -> ExistingGroup.NONE
+                !isOwner && name == ssid -> ExistingGroup.ADOPT
+                else -> ExistingGroup.REMOVE
+            }
+
+        /**
+         * Runs [attempt] with the time left of [budgetMs] until it returns true, the group formed. An
+         * attempt that returns false, ended by the OS, is tried again while time is left; then the
+         * join times out.
+         */
+        fun joinWithin(budgetMs: Long, now: () -> Long, attempt: (remainingMs: Long) -> Boolean) {
+            val end = now() + budgetMs
+            while (true) {
+                val remaining = end - now()
+                if (remaining <= 0) throw ScopedNetworkError.RequestFailed("wifi_direct_join_timeout")
+                if (attempt(remaining)) return
+            }
+        }
+
         const val GLASSES_ANSWER_TIMEOUT_MS = 20_000L
+        /** The whole join, every attempt included. The OS gives up on an attempt after about 10 s. */
         const val JOIN_TIMEOUT_MS = 20_000L
         const val ADDRESS_WAIT_MS = 5_000L
+        /** How long the OS gets to answer a group query or removal; it answers within milliseconds. */
+        const val OS_ANSWER_TIMEOUT_MS = 5_000L
         /** The glasses answer `request_version` within a few seconds of connecting. */
         const val CAPABILITY_WAIT_MS = 10_000L
     }

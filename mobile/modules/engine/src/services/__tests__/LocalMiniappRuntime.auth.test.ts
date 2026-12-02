@@ -131,6 +131,7 @@ function fixture() {
     "getMiniappConfiguration",
     "variantConfiguration",
     "MiniappResponseType",
+    "MiniappRequestType",
     "MiniappErrorCode",
     "Platform",
     "LOG_TAG",
@@ -149,6 +150,7 @@ function fixture() {
     () => ({}),
     variantConfiguration,
     {CONNECT_ACK: "connect_ack", AUTH_UPDATE: "auth_update"},
+    {CONNECT: "connect", AUTH_REFRESH: "auth_refresh"},
     {NOT_CONNECTED: "not_connected", INTERNAL: "internal"},
     // The handshake advertises Android-only host features.
     {OS: "android"},
@@ -159,7 +161,7 @@ function fixture() {
 
   let visible: string | null = null
   const host = new Host()
-  const sent: Array<{type: string; auth?: Token; configuration?: Record<string, string>}> = []
+  const sent: Array<{type: string; auth?: Token; configuration?: Record<string, string>; requestTypes?: string[]}> = []
   const visibility: Array<[string, string]> = []
   host.connectedApps = new Map()
   host.handshookApps = new Set()
@@ -179,7 +181,7 @@ function fixture() {
   host.sendCloudStatusToMiniapp = () => {}
   // A bundle without a declaration reads the deployment's strings as they are (miniappConfiguration.ts).
   host.configuration = {
-    merged: (_packageName: string, _manifest: unknown, deployment: Record<string, unknown>) => ({values: deployment, sources: {}, rejected: {}}),
+    merged: (_packageName: string, _manifest: unknown, deployment: Record<string, unknown>) => ({values: deployment, sources: {}, rejected: {}, unsupported: []}),
     ensureFiles: () => {},
   }
   host.flushConnectWaiters = () => {}
@@ -227,6 +229,8 @@ function fixture() {
     results,
     /** The configuration each CONNECT_ACK handed the miniapp. */
     acknowledged: () => sent.filter((message) => message.type === "connect_ack").map((message) => message.configuration),
+    /** The request types each CONNECT_ACK said this runtime implements. */
+    requestTypes: () => sent.filter((message) => message.type === "connect_ack").map((message) => message.requestTypes),
     delivered: () => sent.filter((message) => message.type === "auth_update").map((message) => message.auth?.token),
     now: () => now,
     /** Timers still armed, with the delay each was armed for. */
@@ -286,6 +290,12 @@ function pending() {
 }
 
 describe("a miniapp that connects", () => {
+  test("is told every request type this runtime implements, so its SDK refuses any other", async () => {
+    const f = fixture()
+    await f.connect()
+    expect(f.requestTypes()).toEqual([["connect", "auth_refresh"]])
+  })
+
   test("is handed a token minted now, not a cached one", async () => {
     const f = fixture()
     await f.connect()

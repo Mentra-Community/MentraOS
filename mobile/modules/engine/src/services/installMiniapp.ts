@@ -8,7 +8,7 @@
  *    be reached, or Core refuses the call, the install goes on, as for an entry only the phone can reach.
  * 4. Ask the person, unless the install is headless. First the age gate: a miniapp rated above the host app's own
  *    rating needs the person's declared age to be old enough. A headless install meets the gate when it first opens.
- * 5. Check the phone can run it: `minHostVersion` and `minApiLevel`. `hardwareRequirements` describe the glasses, which
+ * 5. Check the phone can run it: `minHostVersion`. `hardwareRequirements` describe the glasses, which
  *    may not be paired yet, so they never refuse an install: the sheet says what the paired glasses lack.
  * 6. Download the ZIP (answering its server's challenge), check its SHA-256, and install it through the shared
  *    installer, which checks the ZIP's own package name and version and applies the signing rule. What the URL
@@ -97,18 +97,13 @@ export interface InstallMiniappOptions {
    * (`installMiniapp`).
    */
   onResolved?: (packageName: string, previousVersion: string | null, version: string) => void
-  /**
-   * Headless only: called when the update of a running miniapp is staged and waits for the person's answer to its
-   * update prompt. The call resolves once they answer: `installed`, or `deferred` for Not now.
-   */
-  onAsking?: () => void
 }
 
 export interface InstallMiniappResult {
   /**
    * `installed`: this release installed. `opened`: nothing installed, because the package is installed from this URL
-   * already; the caller opens it, if it opens anything. `deferred`: a headless update of a running miniapp waits for
-   * it to stop, or for the person's answer to the update prompt.
+   * already; the caller opens it, if it opens anything. `deferred`: a headless update of a running miniapp is offered
+   * and waits for it to stop, or for the person to choose Update.
    */
   status: "installed" | "opened" | "deferred"
   packageName: string
@@ -334,9 +329,8 @@ export function createMiniappInstaller(
         installReason: options.assignment ? "assignment" : "explicit",
         ...(options.assignment ? {assignment: options.assignment} : {}),
         isCancelled: cancelled,
-        // A headless install never closes a running miniapp: its update waits, or asks.
-        ...(headless ? {onlyIfStopped: true, askIfRunning: true, firstInstall: true} : {}),
-        ...(headless && options.onAsking ? {onAsking: options.onAsking} : {}),
+        // A headless install never closes a running miniapp unasked: its update is offered and waits.
+        ...(headless ? {onlyIfStopped: true, offerIfRunning: true, firstInstall: true} : {}),
       })
     } catch (error) {
       if (error instanceof MiniappRunningError) {

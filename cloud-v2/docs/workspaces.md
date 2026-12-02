@@ -20,7 +20,7 @@ Roles are cumulative: each holds everything the one before it holds.
 | `workspace.read`, `miniapps.access` | Yes | Yes | Yes | Yes |
 | `miniapps.publish`, `miniapps.credentials.create` | | Yes | Yes | Yes |
 | `workspace.members.read`, `workspace.members.manage`, `workspace.settings.manage`, `workspace.audit.read`, `workspace.credentials.revoke`, `fleet.read`, `fleet.devices.manage`, `miniapps.assign`, `workspace.licenses.read`, `workspace.licenses.assign`, `workspace.billing.manage` | | | Yes | Yes |
-| `workspace.roles.managePrivileged`, `workspace.delete` | | | | Yes |
+| `workspace.roles.managePrivileged`, `workspace.memberPolicy.manage`, `workspace.delete` | | | | Yes |
 
 - Admins invite, remove and change Members and Developers. Only Owners grant,
   demote or remove Admins and Owners, on either side of the change.
@@ -32,7 +32,21 @@ Roles are cumulative: each holds everything the one before it holds.
   Owner deleted their account. Organization Admins act as an Owner there, and
   `/api/organization/workspaces/:workspaceId/owners` or an Owner invitation
   gives it one.
-- Renaming, changing a role and removing a member carry the workspace revision
+- Owners decide what members may do on their own (the **member policy**): leave
+  this workspace, join other workspaces, and, for those it manages, opt out
+  of being managed by it. All three are allowed until an Owner turns one off
+  (`PATCH /:workspaceId/member-policy`, with `workspace.memberPolicy.manage`),
+  and each change is in the audit log (`workspace.member_policy_changed`). The
+  policy holds everyone who cannot change it: Members, Developers and Admins,
+  never an Owner or an Organization Admin. With leaving off, a leave is refused
+  (`403 leave_not_allowed`); an Admin still removes a member, and a person still
+  deletes their account. With joining off, accepting another workspace's
+  invitation is refused (`403 join_not_allowed`) and none is listed to the
+  person. The third is recorded for when a person can choose their managing
+  workspace; nothing reads it yet. A workspace's detail carries the policy
+  (`memberPolicy`), and the phone's `GET /api/client/workspaces/mine` says
+  whether the person may leave (`mayLeave`).
+- Renaming, changing the member policy, changing a role and removing a member carry the workspace revision
   the caller last saw (`expectedRevision`); a stale one answers
   `409 membership_changed`.
 - Membership rows are never deleted. Leaving or removal ends the membership and
@@ -321,7 +335,7 @@ session authenticates only its own routes:
 | `/api/workspaces/*`, `/api/organization/*` | Servers and tools | Identity-provider access tokens and Core keys |
 
 Workspace routes (`GET`/`POST /`, `POST /ensure`, `GET`/`PATCH`/`DELETE /:workspaceId`,
-`/members`, `/invitations`, `/invitations/mine`, `/invitations/peek`, `/invitations/accept`
+`/member-policy`, `/members`, `/invitations`, `/invitations/mine`, `/invitations/peek`, `/invitations/accept`
 (by `token` or `invitationId`), `/credentials`, `/leave`, `/audit`, and `/licenses` with
 its seats and `/seat-assignments`, [Licenses](licenses.md#assigning-licenses)) are for people
 and operator keys; a workspace key gets 403. What is about the caller's own standing is a

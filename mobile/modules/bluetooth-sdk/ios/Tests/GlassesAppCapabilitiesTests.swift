@@ -12,6 +12,11 @@ final class GlassesAppCapabilitiesTests: XCTestCase {
         XCTAssertEqual(GlassesAppCapabilities(fields: fields), GlassesAppCapabilities(deferredPhotos: 0, hotspotOta: 0))
     }
 
+    func testAnAppFromBeforeThePackageNameSpeaksThroughItsBuild() {
+        // 3.4 service apps send version_info_1 with build_number and no package_name.
+        XCTAssertEqual(GlassesAppCapabilities(fields: ["build_number": "3402"]), GlassesAppCapabilities(deferredPhotos: 0, hotspotOta: 0))
+    }
+
     func testAFirmwareChunkDoesNotSpeakForTheApp() {
         XCTAssertNil(GlassesAppCapabilities(fields: ["bes_fw_version": "3.5.0.169"]))
     }

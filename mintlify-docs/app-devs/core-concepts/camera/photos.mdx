@@ -52,10 +52,10 @@ const photo = await session.camera.takePhoto({ size: "high", sound: false });
 // photo.thumbnail  – a small copy: { key, url, width, height, mimeType }
 ```
 
-The default `size`, `"auto"`, is the largest photo that arrives in about 2 seconds on the link it
-comes over, which the glasses decide when they send it: 1280×960 at JPEG quality 60 over Bluetooth,
-the full sensor (4032×3024) over the glasses Wi-Fi link. A fixed `size` is `low` 640×480, `medium`
-1280×960, `high` 2560×1920 and `max` 4032×3024, except that over Bluetooth `high` arrives at
+The default `size`, `"auto"`, is a size for the link the photo comes over, which the glasses decide
+when they send it: 1280×960 at JPEG quality 60 over Bluetooth (the largest that arrives in about 2
+seconds), 2560×1920 (5 MP) over the glasses Wi-Fi link. For the full sensor, ask for `max`.
+A fixed `size` is `low` 640×480, `medium` 1280×960, `high` 2560×1920 and `max` 4032×3024, except that over Bluetooth `high` arrives at
 1600×1200 and `max` at 1920×1440; a larger one takes longer over Bluetooth. Glasses from before `auto` take it as `"medium"`.
 
 All options are optional. The defaults are listed below.
@@ -135,27 +135,44 @@ const camera = session.camera.open({ size: "medium" });
 // A tap: one photo, in the session's turn, with its shutter sound.
 const tap = await camera.capture({ sound: true });
 
-// Or photos back to back on their own, silently.
-const run = camera.continuous({ sound: false });
-run.onPhoto((capture) => {        // a normal capture: captured, photo(), release()
-  void capture.photo().then((photo) => show(photo.url)).finally(() => capture.release());
-});
-await run.stop();                 // the session stays open
+// Or photos back to back, silently, as fast as the link brings them.
+while (running) {
+  await camera.ready();           // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({ sound: false, queue: true });
+  void capture.captured.then(() =>
+    capture.photo().then((photo) => show(photo.url)).finally(() => capture.release()), // release it, or no more come
+  );
+}
 
 await camera.close();             // or close the miniapp
 ```
 
-From `open()` to `close()` the Mentra App holds the glasses Wi-Fi link, so full
-photos come over it, and keeps the camera warm with the session's settings, so
-each photo is taken at once. Every photo goes through the session the same way,
-one at a time: the next starts once the camera took the previous one. Only what
-asks for a photo differs: `capture(options)` for a tap, with its options over
-the session's, or `continuous(options)`, which takes photos on its own as fast
-as the camera takes them. It waits by itself while the link is down, so photos
-never pile up on the glasses behind Bluetooth. `close()` stops taking photos at
-once and resolves once the photos the session handed out are released; closing
-the miniapp closes it. A miniapp has one camera open at a time: open it again
-only after `close()`. It requires CAMERA permission.
+While the camera is open it stays warm, so each photo is taken at once, and the
+Mentra App holds the glasses Wi-Fi for it.
+
+- `await camera.capture(options)` takes one photo now (a tap), with its options
+  over the session's. It works over Bluetooth too.
+- To take photos back to back, ask for each once the camera has room for it:
+  `await camera.ready()`, then `camera.capture({...options, queue: true})`. A
+  queued capture waits in the glasses camera's own queue behind the photo being
+  taken, so the camera goes as fast as it can; a capture without `queue` (a tap)
+  waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while fewer than 12 of the session's photos are
+    unreleased with the glasses Wi-Fi up, so you get about one a second.
+  - Without Wi-Fi (the glasses out of range, or it couldn't connect), it resolves
+    once none is: about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's
+    size (1280x960 for `size: "auto"`). Once Wi-Fi is back it speeds up again by
+    itself.
+  - It waits while the glasses are disconnected, and rejects once the camera
+    closes.
+- Release each photo once you have it, as the example does: `ready()` counts the
+  unreleased ones, so a loop whose photos you never release stops. Release a
+  queued capture you no longer want before the camera takes it, and the glasses
+  drop it.
+- `camera.close()` stops taking photos and resolves once every photo the session
+  handed out is released; closing the miniapp closes it. A miniapp has one
+  camera open at a time: open it again only after `close()`. It requires CAMERA
+  permission.
 
 ### Keep the camera warm
 
@@ -261,6 +278,7 @@ Wrap calls in `try`/`catch` and read `code`.
 | `PERMISSION_NOT_DECLARED` | The miniapp didn't declare the `CAMERA` permission. |
 | `REQUEST_ABORTED` | The request timed out, or the session was torn down before it completed. |
 | `CAMERA_BUSY` | The glasses are streaming in a way the phone can't take a frame from, or another photo is in progress. See [Photos during a stream](#photos-during-a-stream). |
+| `GLASSES_TOO_HOT` | The glasses are too hot for camera work. They refuse photos until they cool down; try again later. |
 | `INTERNAL` | The phone-side handler threw. The glasses have no camera, capture or transfer failed, or another device error occurred. Read `message`. |
 
 ```typescript

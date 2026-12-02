@@ -107,6 +107,11 @@ export interface DeclaredAction {
   lifecycle: "persistent" | "transient"
   /** `host` actions are invoked only by the Mentra App and never listed to miniapps. */
   audience: "system" | "host"
+  /**
+   * A path on the miniapp's `backendUrl` that serves the action. The Mentra App calls it there, as the person, instead
+   * of waking the miniapp: the one implementation Mentra AI and the Mentra MCP share.
+   */
+  route?: string
 }
 
 export interface ClientApp extends AppletInterface {

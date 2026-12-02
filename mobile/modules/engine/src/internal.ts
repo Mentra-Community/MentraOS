@@ -61,10 +61,11 @@ export {
   installMiniappRelease,
   MiniappInstallCancelledError,
   type MiniappReleaseArchive,
+  reportChosenRunningUpdateFailed,
   type ReleaseInstallOptions,
 } from "./services/miniappReleaseInstall"
 export {markMiniappUpdateDeferred} from "./services/deferredMiniappUpdates"
-export {canShowRunningUpdatePrompt} from "./services/runningUpdatePrompt"
+export {offerRunningUpdate} from "./services/runningUpdateOffer"
 export {MiniappRunningError} from "./utils/storeInstallRuntime"
 export {sha256Hex} from "./utils/sha256"
 export {
@@ -161,7 +162,6 @@ export {
   fetchVersionInfo,
   checkVersionUpdateAvailable,
   getLatestVersionInfo,
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkForOtaUpdate,
   checkCurrentGlassesForUpdate,
@@ -207,7 +207,12 @@ export type {CredentialLocation, CredentialVault} from "./utils/credentials/cred
 export {cloudClientService} from "./services/CloudClientService"
 export {createCloudUdpSocket} from "./utils/cloudClient/RnUdpAdapter"
 // Fleet: the workspace screens ask the assignment reconciler to read desired state now.
-export {notifyFleetWorkspaceLeft, triggerAssignmentReconcile} from "./services/fleet/assignmentReconcilerHost"
+export {
+  fleetMiniappsLeavingWith,
+  notifyFleetWorkspaceLeft,
+  triggerAssignmentReconcile,
+} from "./services/fleet/assignmentReconcilerHost"
+export type {LeavingMiniapp} from "./services/fleet/leavingMiniapps"
 export {fleetEvents} from "./services/fleet/fleetEvents"
 export {
   getFleetManagementState,

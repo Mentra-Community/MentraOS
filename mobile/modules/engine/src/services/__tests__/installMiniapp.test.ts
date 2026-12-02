@@ -501,12 +501,6 @@ describe("what stops an install", () => {
     expect(installs).toEqual([])
   })
 
-  test("a release built at a Miniapp SDK API level this app doesn't run needs a newer Mentra App, and isn't downloaded", async () => {
-    served = manifest({minApiLevel: 1_000})
-    expect(await failure(install(url, {confirm: async () => true}))).toBe("needs_newer_app")
-    expect(installs).toEqual([])
-  })
-
   test("a miniapp that needs hardware installs on a phone with no glasses, and the sheet says what it needs", async () => {
     served = manifest({
       hardwareRequirements: [
@@ -933,7 +927,7 @@ describe("headless installs", () => {
       installReason: "assignment",
       assignment,
       onlyIfStopped: true,
-      askIfRunning: true,
+      offerIfRunning: true,
       firstInstall: true,
     })
   })
@@ -945,21 +939,6 @@ describe("headless installs", () => {
 
   test("an assignment must name its assignment", async () => {
     await expect(install(url, {source: "assignment", confirm: undefined})).rejects.toThrow("must name its assignment")
-  })
-
-  test("a headless install tells its caller when the update prompt waits for the person", async () => {
-    let asked = 0
-    const onAsking = () => {
-      asked += 1
-    }
-    await install(url, {source: "assignment", assignment, confirm: undefined, onAsking})
-    expect(installs[0]!.options.onAsking).toBe(onAsking)
-    installs[0]!.options.onAsking!()
-    expect(asked).toBe(1)
-    // An install from the sheet stops and restarts a running copy: it never waits for the prompt.
-    installed = null
-    await install(url, {source: "link", onAsking})
-    expect(installs[1]!.options.onAsking).toBeUndefined()
   })
 
   test("an assignment installs only the package its reconciler resolved", async () => {
@@ -996,7 +975,7 @@ describe("headless installs", () => {
     installFailure = new MiniappRunningError(pkg)
     const result = await install(url, {source: "system", confirm: undefined})
     expect(result).toEqual({status: "deferred", packageName: pkg, version: "1.0.0"})
-    expect(installs[0]!.options).toMatchObject({installReason: "explicit", onlyIfStopped: true, askIfRunning: true})
+    expect(installs[0]!.options).toMatchObject({installReason: "explicit", onlyIfStopped: true, offerIfRunning: true})
     expect(kept).toEqual([])
   })
 })

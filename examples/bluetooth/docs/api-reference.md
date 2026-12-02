@@ -543,7 +543,7 @@ For local development, run `python3 local-demo-cloud/server.py` from the Starter
 
 ### Photos over Wi-Fi (React Native)
 
-To keep the photo on the phone and upload nothing, use `capturePhoto`: with `preview: true` its preview comes first, and the full photo stays on the glasses until `photo()` asks for it. `photo()` and `takePhoto(options)` bring the full photo over the fast link (the glasses Wi-Fi) while it is up, whoever holds it, and over Bluetooth otherwise. `BluetoothSdk.link.state` says whether the glasses are connected (`glasses`) and the fast link is up (`fast`); an app that takes many photos can run a continuous capture (below), or hold the fast link itself for as long as it needs it:
+To keep the photo on the phone and upload nothing, use `capturePhoto`: with `preview: true` its preview comes first, and the full photo stays on the glasses until `photo()` asks for it. `photo()` and `takePhoto(options)` bring the full photo over the fast link (the glasses Wi-Fi) while it is up, whoever holds it, and over Bluetooth otherwise. `BluetoothSdk.link.state` says whether the glasses are connected (`glasses`) and the fast link is up (`fast`); an app that takes many photos can open a camera session (below), or hold the fast link itself for as long as it needs it:
 
 ```ts
 import BluetoothSdk, {type LinkState} from '@mentra/bluetooth-sdk';
@@ -560,16 +560,27 @@ stop();
 
 The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it, the glasses' hotspot otherwise) and shares the one link with its other users; it goes down once nobody holds it. Both calls are idempotent. `openFast()` rejects if the link can't come up; photos keep going over Bluetooth. While it is held, the SDK brings the link back after the glasses restart. On an iPhone, joining the glasses' hotspot takes the phone's Wi-Fi while it is held, so hold it only while you take photos. The React Native example's Camera tab shows it in its Deferred photos card.
 
-`openCamera(options)` opens the camera for a stretch of work, built on `link`: from open to `close()` the SDK holds the fast link, so full photos come over Wi-Fi, and keeps the camera warm with the session's settings, so each photo is taken at once. Every photo goes through the session the same way, one at a time; only what asks for it differs. `session.capture(options)` takes one photo (a tap) in the session's turn. `session.continuous(options)` takes photos back to back on their own, as fast as the camera takes them, each handed to `onPhoto`, until `stop()`, which keeps the session; it waits by itself while the fast link is down, so photos never pile up on the glasses behind Bluetooth. Each photo is a capture like `capturePhoto`'s; release each when done. `close()` stops taking photos at once, and resolves and gives the link and camera back once the photos the session handed out are released:
+`openCamera(options)` opens the camera for a stretch of work (documenting a site, a walk-through). While it is open the camera stays warm, so each photo is taken at once, and the SDK holds the fast link for you: you don't call `link.openFast()` yourself.
+
+- `await session.capture(options)` takes one photo now (a tap), with these options over the session's.
+- To take photos back to back, ask for each once the session has room for it: `await session.ready()`, then `session.capture({...options, queue: true})`. A queued capture waits in the glasses camera's own queue behind the photo being taken, so the camera goes as fast as it can with no round trip between photos; a capture without `queue` (a tap) waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while the glasses are connected and fewer than 12 of the session's photos are unreleased with the fast link up, or none over Bluetooth only. So with the fast link up you get about one photo a second; without it (the glasses out of Wi-Fi range, or the link couldn't come up), about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size (1280x960 for `size: "auto"`). Once the link is back it speeds up again by itself. `link.state.fast` and `link.onChange` tell you which.
+  - `ready()` waits while the glasses are disconnected, and rejects once the session closes.
+- Each photo is a capture like `capturePhoto`'s. Release each one once you have it (`photo()`, then `release()`): `ready()` counts the unreleased ones. Release a queued capture you no longer want before the camera takes it, and the glasses drop it.
+- `close()` stops taking photos, and resolves once every photo the session handed out is released.
 
 ```ts
-const camera = BluetoothSdk.openCamera({size: 'medium'});
+const camera = BluetoothSdk.openCamera({size: "medium"});
 const one = await camera.capture({sound: true}); // a tap
-const auto = camera.continuous({sound: false}); // silent
-auto.onPhoto((capture) => {
-  // a normal capture: captured, photo(), release()
-});
-auto.stop();
+let running = true;
+while (running) {
+  await camera.ready(); // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({sound: false, queue: true}); // silent, queued on the glasses camera
+  capture.captured.then(async () => {
+    const photo = await capture.photo(); // {fileUri, thumbnail, ...}
+    await capture.release(); // over Bluetooth, the next photo waits for this
+  });
+}
 await camera.close();
 ```
 
@@ -775,7 +786,6 @@ interface MentraBluetoothSdkListener {
     fun onGalleryStatus(event: GalleryStatusEvent) {}
     fun onPhotoResponse(event: PhotoResponseEvent) {}
     fun onStreamStatus(event: StreamStatusEvent) {}
-    fun onKeepAliveAck(event: KeepAliveAckEvent) {}
     fun onMicPcm(event: MicPcmEvent) {}
     fun onMicLc3(event: MicLc3Event) {}
     fun onLocalTranscription(event: LocalTranscriptionEvent) {}
@@ -864,7 +874,6 @@ The React Native event surface is typed through `BluetoothSdkEventMap`. These ar
 | `mic_pcm` | `MicPcmEvent` | PCM microphone frame arrives. |
 | `mic_lc3` | `MicLc3Event` | LC3 microphone frame arrives. |
 | `stream_status` | `StreamStatusEvent` | Camera stream lifecycle, reconnect, or error state changes. |
-| `keep_alive_ack` | `KeepAliveAckEvent` | Glasses acknowledge a stream keep-alive request. |
 
 For request/response commands, prefer the value returned by the method. Use listeners for ongoing hardware streams and status updates. React Native event payload fields use camelCase: `touch_event` includes `deviceModel` and `gestureName`, successful `photo_response` events include `uploadUrl` and may include webhook-returned `photoUrl`, `statusUrl`, `contentType`, or `fileSizeBytes`, successful `media_success` events include `requestId`, `mediaUrl`, and `mediaType`, hotspot errors include `errorMessage`, and `gallery_status` includes `hasContent` and `cameraBusy`. `mic_pcm` includes `sampleRate`, `bitsPerSample`, `channels`, and `encoding`; `mic_lc3` includes `sampleRate`, `channels`, `encoding`, `frameDurationMs`, `frameSizeBytes`, `bitrate`, and `packetizedFromGlasses`.
 

@@ -248,7 +248,7 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
 export default BluetoothSdk
 
 export type {GlassesLink, LinkState} from "./glasses-wifi/link"
-export type {CameraSession, ContinuousCapture} from "./glasses-wifi/camera-session"
+export type {CameraSession} from "./glasses-wifi/camera-session"
 
 export {
   CAMERA_FOV_DEFAULT,
@@ -295,12 +295,12 @@ export type {
   DeviceModel,
   GalleryStatusEvent,
   GlassesConnectionStatus,
+  GlassesHeat,
   GlassesMediaVolumeGetResult,
   GlassesMediaVolumeSetResult,
   GlassesNotReadyEvent,
   HeadUpEvent,
   GlassesSessionChangedEvent,
-  KeepAliveAckEvent,
   LocalTranscriptionEvent,
   WakeWordEvent,
   SpeechActivityEvent,
@@ -373,6 +373,7 @@ export type {
   StreamResolvedConfig,
   StreamStartRequest,
   StreamStatusEvent,
+  MessageDeliveryFailedEvent,
   StreamStatusLifecycleState,
   StreamStatusReconnectState,
   StreamStatusState,

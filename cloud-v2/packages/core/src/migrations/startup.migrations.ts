@@ -20,6 +20,8 @@ import { AccessCredentialModel } from "../models/access-credential.model";
 import { LicenseSeatModel } from "../models/license-seat.model";
 import { LicenseModel } from "../models/license.model";
 import { WebsiteClientModel } from "../models/website-client.model";
+import { MiniappInstallModel } from "../models/miniapp-install.model";
+import { McpClientModel } from "../models/mcp-client.model";
 import { WorkspaceAssignedPackagesModel } from "../models/workspace-assigned-packages.model";
 import { MiniappRegistryArchiveRuleModel, MiniappRegistryEntryModel } from "../models/miniapp-registry.model";
 import { WorkspaceAuditCounterModel } from "../models/workspace-audit-counter.model";
@@ -96,6 +98,10 @@ export async function runStartupMigrations(): Promise<void> {
     WorkspaceAssignedPackagesModel,
     // Miniapp websites: one row per client ID (unique), looked up at every sign-in and refresh.
     WebsiteClientModel,
+    // Each person's installed miniapp URLs, one row per person and URL (unique), for the Mentra MCP.
+    MiniappInstallModel,
+    // AI clients of the Mentra MCP: one row per client ID (unique), read at every sign-in, refresh and call.
+    McpClientModel,
   ] as Model<any>[]) {
     try {
       await model.createCollection();

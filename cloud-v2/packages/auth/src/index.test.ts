@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import * as jose from "jose";
 
 import {
@@ -189,6 +189,19 @@ describe("@mentra/auth miniapp auth", () => {
     const absent = await auth.verifyToken(await mintMiniappToken(TEST_PACKAGE));
     expect(absent.email).toBeUndefined();
     expect("email" in absent).toBe(false);
+  });
+
+  test("exposes the account's full name when the token has one, and none for an empty claim", async () => {
+    const auth = createMentraAuth({
+      packageName: TEST_PACKAGE,
+      jwksUrl: `${server.url.origin}/.well-known/jwks.json`,
+    });
+    const named = await auth.verifyToken(await mintMiniappToken(TEST_PACKAGE, { claims: { name: "Ada Lovelace" } }));
+    expect(named.name).toBe("Ada Lovelace");
+    for (const claims of [{}, { name: "" }, { name: "  " }]) {
+      const unnamed = await auth.verifyToken(await mintMiniappToken(TEST_PACKAGE, { claims }));
+      expect("name" in unnamed).toBe(false);
+    }
   });
 
   test("extractBearerToken accepts Bearer auth and rejects missing auth", () => {
@@ -706,9 +719,33 @@ describe("workspace and local-build claims", () => {
 
       expect(error).toBeInstanceOf(MentraAuthError);
       expect((error as MentraAuthError).code).toBe("local_build_not_allowed");
+      expect((error as MentraAuthError).message).toContain("MENTRA_AUTH_ALLOW_LOCAL_BUILDS=true");
       await expect(verifyMentraToken(token, { packageName: TEST_PACKAGE, jwksUrl })).rejects.toThrow(
         "local build",
       );
+    });
+  });
+
+  test("a verifier logs once, naming the package and the setting, when it refuses a local build", async () => {
+    await withEnv({}, async () => {
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const auth = createMentraAuth({ packageName: TEST_PACKAGE, jwksUrl });
+        const token = await mintMiniappToken(TEST_PACKAGE, { claims: { localBuild: true } });
+
+        await expect(auth.verifyToken(token)).rejects.toThrow("local build");
+        await expect(auth.verifyToken(token)).rejects.toThrow("local build");
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logged = String(warn.mock.calls[0]?.[0]);
+        expect(logged).toContain(TEST_PACKAGE);
+        expect(logged).toContain("MENTRA_AUTH_ALLOW_LOCAL_BUILDS=true");
+
+        await auth.verifyToken(await mintMiniappToken(TEST_PACKAGE));
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -984,6 +1021,9 @@ describe("miniappFiles: the sign-in challenge", () => {
 
       const refused = await runFiles(files(), { authorize: allowAll }, token);
       expect(refused.status).toBe(403);
+      const body = (await refused.response.json()) as { error: string; message: string };
+      expect(body.error).toBe("local_build_not_allowed");
+      expect(body.message).toContain("MENTRA_AUTH_ALLOW_LOCAL_BUILDS=true");
       expect(refused.response.headers.get("WWW-Authenticate")).toBeNull();
       expect(refused.authorizeCalls).toBe(0);
       expect(refused.nextCalled).toBe(false);

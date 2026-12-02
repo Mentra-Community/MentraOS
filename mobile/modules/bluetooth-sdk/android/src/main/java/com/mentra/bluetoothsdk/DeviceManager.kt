@@ -1999,11 +1999,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         sgc?.stopStream()
     }
 
-    fun keepStreamAlive(message: MutableMap<String, Any>) {
-        Bridge.log("MAN: keepStreamAlive: (message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     fun requestWifiScan(scanId: String? = null) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.apply("bluetooth", "wifiScanResults", emptyList<Any>())
@@ -2595,6 +2590,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         DeviceStore.apply("glasses", "macAddress", "")
         DeviceStore.apply("glasses", "fullyBooted", false)
         DeviceStore.apply("glasses", "connected", false)
+        DeviceStore.apply("glasses", "heat", GlassesHeat.OK.value)
         DeviceStore.apply(
             "glasses",
             "voiceActivityDetectionEnabled",

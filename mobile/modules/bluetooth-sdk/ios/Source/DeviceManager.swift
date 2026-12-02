@@ -1574,11 +1574,6 @@ struct ViewState {
         sgc?.stopStream()
     }
 
-    func keepStreamAlive(_ message: [String: Any]) {
-        Bridge.log("MAN: sendStreamKeepAlive: \(message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     func requestWifiScan(scanId: String? = nil) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.shared.apply("bluetooth", "wifiScanResults", [])
@@ -2084,6 +2079,7 @@ struct ViewState {
         DeviceStore.shared.apply("glasses", "fullyBooted", false)
         DeviceStore.shared.apply("glasses", "connected", false)
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
+        DeviceStore.shared.apply("glasses", "heat", GlassesHeat.ok.rawValue)
         DeviceStore.shared.apply("glasses", "voiceActivityDetectionEnabled", BluetoothSdkDefaults.voiceActivityDetectionEnabled)
         // disconnect the controller as well:
         searchingController = false

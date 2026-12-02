@@ -364,6 +364,26 @@ describe("the invitation sheet", () => {
     }
   })
 
+  it("says so, and stops asking, when a workspace the person is in doesn't let its members join others", async () => {
+    const core = fakeCore({mine: NORTHWIND, invitations: [invitation(RIDGELINE)]})
+    ;(core.api.accept as jest.Mock).mockRejectedValue(failWith("join_not_allowed"))
+    setWorkspaceApi(core.api)
+    screen = render(<ModalProvider>{null}</ModalProvider>)
+    const run = start()
+
+    await screen.findByText("Ridgeline Field Services invited you to join their workspace")
+    await press(screen, "Join")
+    await finish(run)
+    expect(Toast.show).toHaveBeenCalledWith({
+      type: "error",
+      text1: "A workspace you're in doesn't let its members join other workspaces.",
+    })
+    expect(JSON.stringify((Toast.show as jest.Mock).mock.calls)).not.toContain("raw server text")
+    expect(screen.queryByText("Ridgeline Field Services invited you to join their workspace")).toBeNull()
+    expect(core.api.accept).toHaveBeenCalledTimes(1)
+    expect(useMyWorkspaceStore.getState().workspace?.workspaceId).toBe(NORTHWIND.workspaceId)
+  })
+
   it("tells a failed join in its own words, keeps the sheet, and lets the person try again", async () => {
     const core = fakeCore({invitations: [invitation(RIDGELINE)]})
     ;(core.api.accept as jest.Mock).mockRejectedValueOnce(new Error("socket hang up"))
