@@ -4,7 +4,9 @@
  *
  * GET and HEAD requests outside `/api` and `/.well-known` serve files from that
  * directory, with a single-page-app fallback to `index.html`. Unknown `/api`
- * paths are never answered with the app. `index.html` is `no-cache`; hashed
+ * paths are never answered with the app, nor is a missing file under `/assets/`
+ * (the build's scripts and stylesheets): one from another build is a 404, as
+ * Cloudflare Pages answers it, never the app's page run as a script. `index.html` is `no-cache`; hashed
  * build assets are `immutable`. Every response carries the admin portal's CSP.
  */
 
@@ -18,7 +20,7 @@ import type {AppEnv} from "../types/hono.types"
 export const ADMIN_CONTENT_SECURITY_POLICY =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
 
-// Bun's bundler names hashed outputs like `chunk-1a2b3c4d.js` or `logo-1a2b3c4d.svg`.
+// Bun's bundler names hashed outputs like `assets/index-1a2b3c4d.js` or `assets/logo-1a2b3c4d.svg`.
 const HASHED_ASSET = /-[a-z0-9]{8,}\.[a-z0-9]+$/
 
 function isApiPath(path: string): boolean {
@@ -67,6 +69,7 @@ export function createAdminStaticApp(directory: string): Hono<AppEnv> {
         return fileResponse(candidate, cache, c.req.method)
       }
     }
+    if (path.startsWith("/assets/")) return c.notFound()
     if (!(await isFile(index))) return c.notFound()
     return fileResponse(index, "no-cache", c.req.method)
   })
