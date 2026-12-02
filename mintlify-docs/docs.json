@@ -3,8 +3,8 @@
   "theme": "aspen",
   "name": "MentraOS",
   "variables": {
-    "release-version": "3.5.0",
-    "release-artifacts-url": "https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v3.5.0",
+    "release-version": "3.6.0",
+    "release-artifacts-url": "https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v3.6.0",
     "example-app-download-label": "Browse React Native example APK releases",
     "example-app-url": "https://github.com/Mentra-Community/MentraOS/releases",
     "example-app-ios-url": "https://testflight.apple.com/join/NpSqBZnA"

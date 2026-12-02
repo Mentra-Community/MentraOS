@@ -155,9 +155,9 @@
     },
     "../cloud-v2/packages/cloud-client": {
       "name": "@mentra/cloud-client",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.5.0",
+        "@mentra/cloud-protocol": "3.6.0",
         "tweetnacl": "^1.0.3",
       },
       "devDependencies": {
@@ -174,7 +174,7 @@
     },
     "../cloud-v2/packages/protocol": {
       "name": "@mentra/cloud-protocol",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
         "tldts": "7.4.19",
         "zod": "^3.24.1",
@@ -189,11 +189,11 @@
     },
     "modules/acs-meeting": {
       "name": "@mentra/acs-meeting",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
         "@expo/config-plugins": "~55.0.10",
-        "@mentra/bluetooth-sdk": "3.5.0",
-        "@mentra/glasses-media": "3.5.0",
+        "@mentra/bluetooth-sdk": "3.6.0",
+        "@mentra/glasses-media": "3.6.0",
       },
       "devDependencies": {
         "expo-module-scripts": "^55.0.2",
@@ -207,9 +207,9 @@
     },
     "modules/bluetooth-sdk": {
       "name": "@mentra/bluetooth-sdk",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.5.0",
+        "@mentra/cloud-protocol": "3.6.0",
       },
       "devDependencies": {
         "@types/node": "^25.9.3",
@@ -226,9 +226,9 @@
     },
     "modules/crust": {
       "name": "@mentra/crust",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
-        "@mentra/jspolyfill": "3.5.0",
+        "@mentra/jspolyfill": "3.6.0",
       },
       "devDependencies": {
         "@expo/config-plugins": ">=8.0.0",
@@ -245,15 +245,15 @@
     },
     "modules/engine": {
       "name": "@mentra/engine",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
-        "@mentra/acs-meeting": "3.5.0",
-        "@mentra/bluetooth-sdk": "3.5.0",
-        "@mentra/cloud-client": "3.5.0",
-        "@mentra/cloud-protocol": "3.5.0",
-        "@mentra/crust": "3.5.0",
-        "@mentra/glasses-media": "3.5.0",
-        "@mentra/miniapp": "3.5.0",
+        "@mentra/acs-meeting": "3.6.0",
+        "@mentra/bluetooth-sdk": "3.6.0",
+        "@mentra/cloud-client": "3.6.0",
+        "@mentra/cloud-protocol": "3.6.0",
+        "@mentra/crust": "3.6.0",
+        "@mentra/glasses-media": "3.6.0",
+        "@mentra/miniapp": "3.6.0",
         "buffer": "^6.0.3",
         "events": "^3.3.0",
         "jszip": "^3.10.1",
@@ -332,7 +332,7 @@
       "name": "@mentra/frame-preview",
       "version": "3.3.0",
       "dependencies": {
-        "@mentra/glasses-media": "3.5.0",
+        "@mentra/glasses-media": "3.6.0",
       },
       "peerDependencies": {
         "expo": "*",
@@ -342,9 +342,9 @@
     },
     "modules/glasses-media": {
       "name": "@mentra/glasses-media",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
-        "@mentra/bluetooth-sdk": "3.5.0",
+        "@mentra/bluetooth-sdk": "3.6.0",
       },
       "peerDependencies": {
         "expo-modules-core": "~55.0.25",
@@ -352,16 +352,16 @@
     },
     "modules/jspolyfill": {
       "name": "@mentra/jspolyfill",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "devDependencies": {
         "esbuild": "^0.23.0",
       },
     },
     "modules/miniapp": {
       "name": "@mentra/miniapp",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "dependencies": {
-        "@mentra/cloud-protocol": "3.5.0",
+        "@mentra/cloud-protocol": "3.6.0",
         "eventemitter3": "^5.0.1",
       },
       "devDependencies": {
