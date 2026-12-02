@@ -278,6 +278,7 @@ Wrap calls in `try`/`catch` and read `code`.
 | `PERMISSION_NOT_DECLARED` | The miniapp didn't declare the `CAMERA` permission. |
 | `REQUEST_ABORTED` | The request timed out, or the session was torn down before it completed. |
 | `CAMERA_BUSY` | The glasses are streaming in a way the phone can't take a frame from, or another photo is in progress. See [Photos during a stream](#photos-during-a-stream). |
+| `GLASSES_TOO_HOT` | The glasses are too hot for camera work. They refuse photos until they cool down; try again later. |
 | `INTERNAL` | The phone-side handler threw. The glasses have no camera, capture or transfer failed, or another device error occurred. Read `message`. |
 
 ```typescript

@@ -2553,6 +2553,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         DeviceStore.apply("glasses", "macAddress", "")
         DeviceStore.apply("glasses", "fullyBooted", false)
         DeviceStore.apply("glasses", "connected", false)
+        DeviceStore.apply("glasses", "heat", GlassesHeat.OK.value)
         DeviceStore.apply(
             "glasses",
             "voiceActivityDetectionEnabled",

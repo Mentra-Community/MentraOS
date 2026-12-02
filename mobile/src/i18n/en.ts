@@ -733,6 +733,7 @@ const en = {
   },
   glasses: {
     title: "Glasses",
+    tooHot: "Glasses are too hot. Camera paused until they cool down.",
     gallery: "Gallery",
     galleryDescription: "View your recorded videos and photos.",
     capturing: "Capturing…",

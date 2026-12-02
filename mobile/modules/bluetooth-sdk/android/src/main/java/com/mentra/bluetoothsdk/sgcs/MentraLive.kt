@@ -38,6 +38,7 @@ import androidx.core.app.ActivityCompat
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
 import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.GlassesHeat
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.PhotoPreview
 import com.mentra.bluetoothsdk.PhotoRequest
@@ -4631,6 +4632,12 @@ class MentraLive : SGCManager() {
                 // state comes exclusively from the PMU charg bit in the sr_hrt heartbeat.
                 val percent = json.optInt("percent", batteryLevel)
                 updateBatteryStatus(percent, isCharging)
+            }
+            "glasses_heat" -> {
+                // Sent on every change: "hot" stops and refuses camera work until the glasses cool.
+                val heat = GlassesHeat.fromValue(json.optString("state", "ok"))
+                Bridge.log("LIVE: Glasses heat ${heat.value} (SoC ${json.optDouble("cpuC")} °C)")
+                DeviceStore.apply("glasses", "heat", heat.value)
             }
             "stream_controller_probe" -> {
                 val values = mapOf("protocolVersion" to json.opt("protocolVersion"),

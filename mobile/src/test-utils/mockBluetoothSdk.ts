@@ -137,6 +137,7 @@ export const bluetoothSdkMock = {
       caseCharging: false,
       caseOpen: false,
       caseRemoved: true,
+      heat: "ok",
       hotspot: {state: "disabled"},
       controllerConnected: false,
       controllerFullyBooted: false,

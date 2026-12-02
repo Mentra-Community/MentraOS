@@ -3614,6 +3614,12 @@ class MentraLive: NSObject, SGCManager {
             let level = json["percent"] as? Int ?? json["level"] as? Int ?? batteryLevel
             updateBatteryStatus(level: level, isCharging: charging)
 
+        case "glasses_heat":
+            // Sent on every change: "hot" stops and refuses camera work until the glasses cool.
+            let heat = (json["state"] as? String).flatMap(GlassesHeat.init(rawValue:)) ?? .ok
+            Bridge.log("LIVE: Glasses heat \(heat.rawValue) (SoC \(json["cpuC"] as? Double ?? -1) °C)")
+            DeviceStore.shared.apply("glasses", "heat", heat.rawValue)
+
         case "voice_activity_detection_status":
             let enabled = json["voiceActivityDetectionEnabled"] as? Bool
                 ?? BluetoothSdkDefaults.voiceActivityDetectionEnabled

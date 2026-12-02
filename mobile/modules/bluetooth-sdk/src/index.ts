@@ -295,6 +295,7 @@ export type {
   DeviceModel,
   GalleryStatusEvent,
   GlassesConnectionStatus,
+  GlassesHeat,
   GlassesMediaVolumeGetResult,
   GlassesMediaVolumeSetResult,
   GlassesNotReadyEvent,

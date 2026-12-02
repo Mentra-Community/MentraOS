@@ -289,6 +289,10 @@ struct GlassesStatus: CustomStringConvertible {
         boolValue(values, "caseRemoved") ?? true
     }
 
+    var heat: GlassesHeat {
+        (values["heat"] as? String).flatMap(GlassesHeat.init(rawValue:)) ?? .ok
+    }
+
     var headUp: Bool {
         boolValue(values, "headUp") ?? false
     }
