@@ -175,6 +175,11 @@ export function ensureGlassesWifiPermission(): Promise<boolean> {
   return native.ensureWifiPermission()
 }
 
+/** Which permission [ensureGlassesWifiPermission] asks for, so a refusal can name it: none on iOS. */
+export function glassesWifiPermissionKind(): "nearby_devices" | "location" | null {
+  return native.wifiPermissionKind()
+}
+
 /** Hold the glasses Wi-Fi link, bringing it up if nobody holds it yet. */
 export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold> {
   const holder: Holder = {options, listeners: new Set()}

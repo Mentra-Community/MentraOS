@@ -107,6 +107,13 @@ describe("phone download failure diagnosis", () => {
     expect(phoneOtaErrorCopyKey({code: "hotspot_join_failed"}, "android")).toBe("ota:errorPhoneHotspotJoin")
     expect(phoneOtaErrorCopyKey({code: "hotspot_other_glasses"}, "ios")).toBe("ota:errorPhoneOtherGlasses")
     expect(OTA_ERROR_ENGLISH_COPY["ota:errorPhoneWifiOff"]).toContain("Wi-Fi")
+    expect(phoneOtaErrorCopyKey({code: "hotspot_wifi_permission_denied"}, "android")).toBe(
+      "ota:errorPhoneNearbyPermission",
+    )
+    expect(phoneOtaErrorCopyKey({code: "hotspot_location_permission_denied"}, "android")).toBe(
+      "ota:errorPhoneLocationPermission",
+    )
+    expect(OTA_ERROR_ENGLISH_COPY["ota:errorPhoneLocationPermission"]).toContain("location")
     expect(OTA_ERROR_ENGLISH_COPY["ota:errorPhoneHotspotJoinIos"]).toContain("Wi-Fi is on")
   })
 
