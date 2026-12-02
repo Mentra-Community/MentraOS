@@ -27,6 +27,7 @@ class Simulated(
     private val displayEvents = CopyOnWriteArrayList<SimulatedDisplayEvent>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingConnection: Runnable? = null
+    private var connectionGeneration = 0L
     @Volatile private var scanOutcome = profile.scan.outcome
     @Volatile private var connectionTiming = profile.connection.timing
     @Volatile private var audioStreamMode = profile.audio.streamMode
@@ -236,19 +237,17 @@ class Simulated(
         Bridge.removeDiscoveredDevice(type, profile.name)
     }
 
+    @Synchronized
     override fun connectById(id: String) {
         Bridge.log("connectById id=$id timing=$connectionTiming")
-        cancelPendingConnection()
+        val attempt = cancelPendingConnection()
         when (connectionTiming) {
             SimulatedConnectionTiming.STALLED -> Bridge.log("connectById stalled by script")
             SimulatedConnectionTiming.SLOW -> {
                 DeviceStore.apply("glasses", "connected", false)
                 DeviceStore.apply("glasses", "fullyBooted", false)
                 DeviceStore.apply("glasses", "connectionState", ConnTypes.CONNECTING)
-                val pending = Runnable {
-                    pendingConnection = null
-                    if (activeInstance === this) applyConnectionState(connected = true)
-                }
+                val pending = Runnable { completePendingConnection(attempt) }
                 pendingConnection = pending
                 mainHandler.postDelayed(pending, SLOW_CONNECTION_DELAY_MS)
             }
@@ -260,6 +259,7 @@ class Simulated(
         return if (DeviceStore.get("glasses", "connected") == true) profile.name else ""
     }
 
+    @Synchronized
     override fun cleanup() {
         Bridge.log("cleanup")
         cancelPendingConnection()
@@ -323,11 +323,22 @@ class Simulated(
         check(activeInstance === this) { "Simulated glasses handle is no longer active" }
     }
 
-    private fun cancelPendingConnection() {
+    @Synchronized
+    private fun cancelPendingConnection(): Long {
+        connectionGeneration += 1
         pendingConnection?.let(mainHandler::removeCallbacks)
         pendingConnection = null
+        return connectionGeneration
     }
 
+    @Synchronized
+    private fun completePendingConnection(attempt: Long) {
+        if (attempt != connectionGeneration) return
+        pendingConnection = null
+        if (activeInstance === this) applyConnectionState(connected = true)
+    }
+
+    @Synchronized
     private fun applyConnectionState(
         connected: Boolean,
         reason: String = profile.connection.disconnectReason,

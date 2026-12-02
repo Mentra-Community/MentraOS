@@ -315,6 +315,32 @@ class SimulatedGlassesScriptingTest {
     }
 
     @Test
+    fun `an obsolete slow callback cannot complete a newer reconnect`() {
+        withSimulated { simulated ->
+            val handle = simulated.snapshot()
+            val pendingField =
+                Simulated::class.java.getDeclaredField("pendingConnection").apply { isAccessible = true }
+            handle.setConnectionTiming(SimulatedConnectionTiming.SLOW)
+            handle.simulateDisconnect()
+            handle.simulateReconnect()
+            val obsolete = pendingField.get(simulated) as Runnable
+
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            handle.simulateReconnect()
+            shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
+            obsolete.run()
+
+            assertEquals(false, DeviceStore.get("glasses", "connected"))
+            assertEquals(false, DeviceStore.get("glasses", "fullyBooted"))
+            assertEquals(ConnTypes.CONNECTING, DeviceStore.get("glasses", "connectionState"))
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            assertEquals(true, DeviceStore.get("glasses", "connected"))
+            assertEquals(true, DeviceStore.get("glasses", "fullyBooted"))
+            assertEquals(ConnTypes.CONNECTED, DeviceStore.get("glasses", "connectionState"))
+        }
+    }
+
+    @Test
     fun `disconnect events expose profile and explicit reasons`() {
         val profile = SimulatedDeviceProfile(
             connection = SimulatedConnection(disconnectReason = "profile_link_loss"),
