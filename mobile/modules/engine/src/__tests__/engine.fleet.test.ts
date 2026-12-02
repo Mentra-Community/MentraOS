@@ -81,6 +81,10 @@ mock.module("../services/BesCrashReportService", () => ({
   startBesCrashReportService: step("besCrash.start"),
   stopBesCrashReportService: step("besCrash.stop"),
 }))
+mock.module("../services/WifiDirectJoinReportService", () => ({
+  startWifiDirectJoinReportService: step("wifiDirectJoinReport.start"),
+  stopWifiDirectJoinReportService: step("wifiDirectJoinReport.stop"),
+}))
 mock.module("../services/MiniappEngine", () => ({
   ensureMiniappEngine: step("miniappEngine.ensure"),
   stopMiniappEngine: step("miniappEngine.stop"),

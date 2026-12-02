@@ -22,10 +22,7 @@ import {usableSerial} from "./fleet/glassesIdentity"
 import {GlassesWifiError, holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {joinedGlassesIdentity} from "./HotspotGlassesIdentity"
 import {hotspotStartErrorCode} from "./OtaErrorMapping"
-import {
-  localNetworkErrorDetails,
-  type LocalNetworkErrorDetails,
-} from "./asg/localNetworkTransport"
+import {localNetworkErrorDetails, type LocalNetworkErrorDetails} from "./asg/localNetworkTransport"
 
 export type HotspotOtaPhase = "idle" | "downloading" | "starting_hotspot" | "joining_hotspot" | "serving"
 
@@ -56,9 +53,12 @@ export class HotspotOtaTransportError extends Error {
     public readonly code: HotspotOtaErrorCode,
     message: string,
     public readonly nativeError?: LocalNetworkErrorDetails,
+    cause?: unknown,
   ) {
     super(message)
     this.name = "HotspotOtaTransportError"
+    // The link's own error, so a failure the link already reported is not reported again.
+    if (cause !== undefined) Object.assign(this, {cause})
   }
 }
 
@@ -205,9 +205,9 @@ class HotspotOtaTransport {
         }
         const nativeError = localNetworkErrorDetails(error.cause)
         if (MAC_LOCATION_CAUSE.test(nativeError.message ?? "")) {
-          throw new HotspotOtaTransportError("hotspot_location_denied", message, nativeError)
+          throw new HotspotOtaTransportError("hotspot_location_denied", message, nativeError, error)
         }
-        throw new HotspotOtaTransportError("hotspot_join_failed", message, nativeError)
+        throw new HotspotOtaTransportError("hotspot_join_failed", message, nativeError, error)
       }
       throw new HotspotOtaTransportError("hotspot_server_failed", message)
     }
