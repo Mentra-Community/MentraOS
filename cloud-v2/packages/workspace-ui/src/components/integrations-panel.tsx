@@ -5,7 +5,7 @@
  *  - Everyone: connecting their own AI client to the MCP's URL, one tab per client. The client signs them in to
  *    Mentra and asks which of their miniapps it may use; Connected apps on their Mentra account lists and revokes it.
  *  - Whoever may create keys: workspace keys, for a system or a script. A key uses the workspace's miniapps as the
- *    member who created it, over REST or the MCP: their read tools always (`tools.read`), and their write tools when
+ *    member who created it, over REST (or the MCP, sent as a bearer): their read tools always (`tools.read`), and their write tools when
  *    it may make changes (`tools.write`). This panel lists only keys that can call tools; publishing keys stay in Keys.
  *
  * The token is shown once, as in Keys (`credentials-panel`): only the one-time dialog ever holds it.
@@ -106,7 +106,6 @@ export function IntegrationsScreen({
                     keys={integrationKeys(credentials)}
                     canCreate={mayCreate}
                     toolsUrl={urls.toolsUrl}
-                    mcpUrl={urls.mcpUrl}
                     busy={create.isPending || revoke.isPending}
                     createError={create.error}
                     onCreate={(input, onCreated) => create.mutate(input, { onSuccess: onCreated })}
@@ -217,14 +216,13 @@ interface KeysContentProps {
   keys: CredentialView[];
   canCreate: boolean;
   toolsUrl: string;
-  mcpUrl: string;
   busy: boolean;
   createError?: unknown;
   onCreate(input: KeyInput, onCreated: () => void): void;
   onRevoke(credentialId: string): Promise<void>;
 }
 
-function KeysContent({ keys, canCreate, toolsUrl, mcpUrl, busy, createError, onCreate, onRevoke }: KeysContentProps) {
+function KeysContent({ keys, canCreate, toolsUrl, busy, createError, onCreate, onRevoke }: KeysContentProps) {
   const [name, setName] = useState("");
   const [expires, setExpires] = useState("");
   const [write, setWrite] = useState(false);
@@ -297,8 +295,7 @@ curl -X POST ${toolsUrl}/<miniapp>/<tool> \\
   -H "Content-Type: application/json" \\
   -d '{ ... }'`}</CodeBlock>
         <p>
-          A call answers <Code>{"{result}"}</Code> or <Code>{"{error: {code, message}}"}</Code>. MCP clients can use the key
-          with <Code>{mcpUrl}</Code> instead of signing in.
+          A call answers <Code>{"{result}"}</Code> or <Code>{"{error: {code, message}}"}</Code>.
         </p>
       </div>
 

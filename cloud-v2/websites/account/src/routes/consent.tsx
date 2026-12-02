@@ -109,7 +109,8 @@ export function ConsentView({
 /**
  * An AI client asks to use the person's miniapps through the Mentra MCP: the tools each miniapp offers AI clients,
  * as the person. Its name is its own, so the host it sends the person back to stands beside it. Every miniapp starts
- * ticked, with its icon; Allow needs at least one.
+ * ticked, with its icon; Allow needs at least one. The sign-in scopes it may also ask for (its name and email) aren't
+ * listed: the miniapps are what the person is deciding on.
  */
 export function AiClientConsentView({
   consent,
@@ -141,16 +142,6 @@ export function AiClientConsentView({
             {consent.clientName} will be able to use the miniapps you tick, as you. It can&apos;t reach miniapps you install
             later until you connect it again.
           </p>
-          {consent.scopes.length > 0 ? (
-            <>
-              <p>It will also be able to:</p>
-              <ul className="scopes">
-                {describeScopes(consent.scopes).map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
           <ul className="miniapp-choices">
             {aiClient.miniapps.map((miniapp) => (
               <li key={miniapp.packageName}>

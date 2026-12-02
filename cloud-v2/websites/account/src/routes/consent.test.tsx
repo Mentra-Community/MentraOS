@@ -103,7 +103,7 @@ describe("the consent route (third-party clients only)", () => {
     expect(api.decide.mock.calls).toEqual([["uid-1234567890", "allow", ["com.mentra.notes"]]]);
   });
 
-  test("an AI client that also asks for the sign-in scopes says so, as a website's screen does", () => {
+  test("an AI client's screen lists only the miniapps, not the sign-in scopes it also asks for", () => {
     const html = renderToStaticMarkup(
       <ConsentView
         consent={{
@@ -115,10 +115,10 @@ describe("the consent route (third-party clients only)", () => {
         onDecision={() => undefined}
       />,
     );
-    expect(html).toContain("It will also be able to:");
-    expect(html).toContain("<li>Read basic information</li>");
-    // offline_access changes nothing for the person, so it isn't a line.
+    expect(html).not.toContain("It will also be able to:");
+    expect(html).not.toContain("Read basic information");
     expect(html).not.toContain("offline_access");
+    expect(html).toContain("Notes");
   });
 
   test("an AI client with no miniapp to use can only be denied", () => {

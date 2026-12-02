@@ -64,6 +64,7 @@ describe("integrations panel", () => {
     expect(markup).toContain("Create key");
     expect(markup).toContain("curl https://mcp.mentra.test/api/tools");
     expect(markup).toContain("https://mcp.mentra.test/api/tools/&lt;miniapp&gt;/&lt;tool&gt;");
+    expect(markup).not.toContain("instead of signing in");
   });
 
   test("a new key's token is shown once, in the dialog", () => {
