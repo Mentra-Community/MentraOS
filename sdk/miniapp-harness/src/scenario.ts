@@ -37,6 +37,8 @@ export type Step =
   | {open: string}
   /** Tap the button, link or text with this name. */
   | {tap: Text}
+  /** Hold a finger on it (`LONG_PRESS_MS`), then lift it: a long press, which selects or opens a menu. */
+  | {longPress: Text}
   /** Type into the field with this label or placeholder. */
   | {fill: Text; text: string}
   /** Scroll until this text is in view (in whatever scrolls it). */
@@ -161,6 +163,8 @@ function setClock(now: Date): void {
   globalThis.Date = ScenarioDate as DateConstructor
 }
 const SEE_TIMEOUT_MS = 5000
+/** How long a `longPress` step holds: past the half second iOS and Android take for a long press. */
+export const LONG_PRESS_MS = 800
 
 export const variantName = ({phone, colorScheme}: Variant): string => `${phone.name}-${colorScheme}`
 
@@ -293,6 +297,18 @@ async function play<S extends Scenario>(
           if (!screen) throw new Error("the screen isn't open: add an {open} step first")
           const {page} = screen
           if ("tap" in step) await (await control(page, step.tap)).click({timeout: SEE_TIMEOUT_MS})
+          else if ("longPress" in step) {
+            // A pointer held still on the control's middle, then lifted there: the page sees pointerdown, a pause,
+            // pointerup and the click a release makes.
+            const target = await control(page, step.longPress)
+            await target.scrollIntoViewIfNeeded({timeout: SEE_TIMEOUT_MS})
+            const box = await target.boundingBox()
+            if (!box) throw new Error("it isn't on the screen")
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+            await page.mouse.down()
+            await page.waitForTimeout(LONG_PRESS_MS)
+            await page.mouse.up()
+          }
           else if ("fill" in step) {
             const byLabel = page.getByLabel(step.fill)
             const field = (await byLabel.count()) > 0 ? byLabel.first() : page.getByPlaceholder(step.fill).first()
