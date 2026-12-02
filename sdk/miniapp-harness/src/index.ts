@@ -4,7 +4,7 @@
  * glasses, no lab. See README.md.
  */
 export {openScreen, PHONES, ScreenHost, ScreenServer} from "./host"
-export type {ColorScheme, OpenScreenOptions, Phone, Screen} from "./host"
+export type {ColorScheme, OpenScreenOptions, Phone, Screen, SocketConnection} from "./host"
 export {launchChrome, runScenarios, summary, VARIANTS, variantName} from "./scenario"
 export type {Check, Miniapp, RouteAnswer, RunOptions, Scenario, ScenarioResult, Step, Text, Variant} from "./scenario"
 export {main} from "./cli"

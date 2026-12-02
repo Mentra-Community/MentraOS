@@ -10,7 +10,16 @@ import {join} from "node:path"
 import {fakeSession, type FakeSession, type FakeSessionOptions} from "@mentra/miniapp/testing"
 import {chromium, type Browser, type Locator, type Page} from "playwright-core"
 
-import {openScreen, PHONES, ScreenHost, ScreenServer, type ColorScheme, type Phone, type Screen} from "./host"
+import {
+  openScreen,
+  PHONES,
+  ScreenHost,
+  ScreenServer,
+  type ColorScheme,
+  type Phone,
+  type Screen,
+  type SocketConnection,
+} from "./host"
 
 /** Text on the screen: a substring, or a pattern. */
 export type Text = string | RegExp
@@ -96,6 +105,11 @@ export interface Miniapp<S extends Scenario = Scenario> {
    * requests there are answered by the session's backend (`fetch`, after the scenario's `routes`).
    */
   backendUrl?: string
+  /**
+   * Its backend's side of the WebSockets its screen opens to `backendUrl` (`ws:` or `wss:`), for a screen that syncs
+   * over one. Called once per variant, so each variant's screen talks to a server of its own, as each phone would.
+   */
+  socket?: (scenario: S) => (connection: SocketConnection) => void
   /** Starts its background on the session, as its `registerMiniapp` entry does. */
   start(fake: FakeSession, scenario: S): void | Promise<void>
   /** The time the phone and the page show (default 2026-06-01 10:30 Pacific). */
@@ -236,6 +250,7 @@ async function play<S extends Scenario>(
   const host = new ScreenHost(miniapp.packageName)
   const blobs = server.session()
   const backendFetch = withRoutes(scenario.routes, miniapp.fetch?.(scenario))
+  const socket = miniapp.socket?.(scenario)
   const fake = fakeSession({
     photos: miniapp.photos,
     storage: scenario.storage,
@@ -282,7 +297,9 @@ async function play<S extends Scenario>(
                 // The page's clock where the background's is now.
                 now: new Date(),
                 hash: step.open,
-                ...(miniapp.backendUrl ? {backend: {url: miniapp.backendUrl, fetch: backendFetch!}} : {}),
+                ...(miniapp.backendUrl
+                  ? {backend: {url: miniapp.backendUrl, fetch: backendFetch!, ...(socket ? {socket} : {})}}
+                  : {}),
               },
               host,
             )
