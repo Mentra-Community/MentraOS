@@ -48,3 +48,12 @@ test("without Google Chrome, Playwright's own Chromium; with neither, an error t
   }
   await expect(launchChrome(undefined, nothing)).rejects.toThrow("playwright-core install --only-shell chromium")
 })
+
+test("a long press holds a pointer on the control, then lifts it there", async () => {
+  const [result] = await runScenarios(
+    page("hold"),
+    [{name: "hold", about: "hold", steps: [{open: ""}, {longPress: "Hold me"}, {see: "Held, then let go"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks).toEqual([{step: 'see "Held, then let go"', ok: true}])
+}, 30_000)

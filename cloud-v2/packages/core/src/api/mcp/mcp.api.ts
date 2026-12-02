@@ -6,7 +6,7 @@
  * `/.well-known/oauth-authorization-server` on every host it answers (`api/oidc/oidc.api.ts`).
  *
  *   POST /mcp   one JSON-RPC message (`services/mcp/server.ts`), with an AI client's access token as the bearer
- *               (`services/mcp/access-token.ts`). The answer is one JSON response; a notification is 202.
+ *               (`services/mcp/access-token.ts`), or a workspace key with `tools.read` (`services/mcp/workspace-key.ts`). The answer is one JSON response; a notification is 202.
  *   GET|DELETE /mcp   405: Core opens no event stream and keeps no session.
  *   GET  /.well-known/oauth-protected-resource/mcp (and without `/mcp`)
  *               the protected resource metadata (RFC 9728): the resource, and Core's sign-in server as the
@@ -22,6 +22,8 @@ import {bodyLimit} from "hono/body-limit"
 
 import {mcpCaller} from "../../services/mcp/access-token"
 import {handleMcpMessage} from "../../services/mcp/server"
+import {workspaceKeyCaller} from "../../services/mcp/workspace-key"
+import {isCredentialToken} from "../../services/workspaces/credential.service"
 import {MCP_PATH, MCP_SCOPE, mcpOrigin, mcpResource, oidcIssuer} from "../../services/oidc/config"
 import {bearerToken} from "../../services/signin/principal.service"
 import type {AppEnv} from "../../types/hono.types"
@@ -63,7 +65,7 @@ async function message(c: Context<AppEnv>) {
   const origin = mcpOrigin()
   if (!origin) return notFound(c)
   const token = bearerToken(c.req.header("authorization"))
-  const caller = token ? await mcpCaller(token) : null
+  const caller = !token ? null : isCredentialToken(token) ? await workspaceKeyCaller(token) : await mcpCaller(token)
   if (!caller) return unauthorized(c, origin, !!token)
   c.header("cache-control", "no-store")
   let body: unknown

@@ -1,7 +1,8 @@
 /**
  * @fileoverview A Mentra MCP tool call (design: design_docs/platform/mentra-mcp/spec.md, "Auth end to end" and
  * "Rate limits and failure"): Core checks the arguments and the limits, mints the person's miniapp token for the
- * package with the AI client as its `client_id` (`mcp:<client ID>`) and the grant's `scope`, posts the arguments to
+ * package with the AI client as its `client_id` (`mcp:<client ID>`, or `key:<credentialId>` for a workspace key, whose
+ * token names the key's workspace and its creator's role there) and the grant's `scope`, posts the arguments to
  * the action's route on the miniapp's backend through the registry's guarded fetcher, and answers the backend's
  * `{result}` or `{error: {code, message}}` as an MCP tool result.
  *
@@ -26,8 +27,8 @@ const logger = createLogger("core").child({service: "mcp-call"})
 export const MCP_CALL_TIMEOUT_MS = 30_000
 /** The largest answer a backend may give, in bytes. */
 export const MCP_RESULT_MAX_BYTES = 1024 * 1024
-/** What a grant allows: Phase 1 grants are read only. */
-const GRANT_SCOPE = "read"
+/** The `scope` a call's token carries: what its tool needs, so a backend serving it to the phone too can check it. */
+const scopeFor = (tool: CatalogTool) => (tool.action.access === "write" ? "read write" : "read")
 /** The miniapp token a call carries lives just past the call. */
 const CALL_TOKEN_TTL_SEC = 120
 
@@ -36,6 +37,12 @@ export interface McpToolResult {
   structuredContent?: Record<string, unknown>
   isError?: true
 }
+
+/**
+ * A call's result, whoever asked: the backend's `result`, or a failure with a code a caller can act on. The MCP
+ * answers it as a tool result ({@link toMcpResult}); the REST face as JSON (`api/tools/tools.api.ts`).
+ */
+export type ToolOutcome = {ok: true; value: unknown} | {ok: false; code: string; message: string}
 
 export interface CallDependencies {
   mint: typeof mintMiniappTokenFor
@@ -51,8 +58,19 @@ const defaults: CallDependencies = {
 
 const TOO_LARGE = (tool: CatalogTool) => `${tool.miniappName}'s answer is larger than 1 MB. Ask for less, for example a smaller limit.`
 
-function failure(code: string, message: string): McpToolResult {
-  return {content: [{type: "text", text: `${code}: ${message}`}], isError: true}
+function failure(code: string, message: string): ToolOutcome {
+  return {ok: false, code, message}
+}
+
+/** A call's result as an MCP tool result: failures are tool errors whose text starts with their code. */
+export function toMcpResult(outcome: ToolOutcome): McpToolResult {
+  if (!outcome.ok) return {content: [{type: "text", text: `${outcome.code}: ${outcome.message}`}], isError: true}
+  const value = outcome.value
+  return {
+    content: [{type: "text", text: JSON.stringify(value) ?? "null"}],
+    // Structured content is an object; an action whose result is one also offers it in that form.
+    ...(isRecord(value) ? {structuredContent: value} : {}),
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -69,8 +87,8 @@ function backendError(body: unknown): {code: string; message: string} | null {
   return {code, message}
 }
 
-/** The tool result for a backend's answer. */
-export function resultOf(tool: CatalogTool, answer: MiniappPostResult): {result: McpToolResult; outcome: string} {
+/** The call's result for a backend's answer, and the outcome logged. */
+export function resultOf(tool: CatalogTool, answer: MiniappPostResult): {result: ToolOutcome; outcome: string} {
   if (answer.kind === "unreachable" && answer.reason === "too_large") {
     return {result: failure("result_too_large", TOO_LARGE(tool)), outcome: "too_large"}
   }
@@ -101,25 +119,21 @@ export function resultOf(tool: CatalogTool, answer: MiniappPostResult): {result:
   if (answer.status !== 200 || !isRecord(body) || !("result" in body)) {
     return {result: failure("backend_unavailable", `${tool.miniappName} answered something Mentra couldn't read.`), outcome: `bad_answer_${answer.status}`}
   }
-  const value = body.result
-  const text = JSON.stringify(value) ?? "null"
-  return {
-    result: {
-      content: [{type: "text", text}],
-      // Structured content is an object; an action whose result is one also offers it in that form.
-      ...(isRecord(value) ? {structuredContent: value} : {}),
-    },
-    outcome: "ok",
-  }
+  return {result: {ok: true, value: body.result}, outcome: "ok"}
+}
+
+/** Call a tool for an MCP caller: {@link runTool}, answered as an MCP tool result. */
+export async function callTool(caller: McpCaller, tool: CatalogTool, args: unknown, deps: CallDependencies = defaults): Promise<McpToolResult> {
+  return toMcpResult(await runTool(caller, tool, args, deps))
 }
 
 /** Call a tool for a caller. Never throws for anything the backend does. */
-export async function callTool(
+export async function runTool(
   caller: McpCaller,
   tool: CatalogTool,
   args: unknown,
   deps: CallDependencies = defaults,
-): Promise<McpToolResult> {
+): Promise<ToolOutcome> {
   const started = deps.now()
   const log = (outcome: string) =>
     logger.info(
@@ -155,7 +169,12 @@ export async function callTool(
         mentraUserId: caller.mentraUserId,
         tenantId: caller.tenantId,
         packageName: tool.packageName,
-        client: {clientId: `mcp:${caller.clientId}`, ttlSec: CALL_TOKEN_TTL_SEC, scope: GRANT_SCOPE},
+        // A workspace key's token names the key's own workspace and its creator's role there now, never the
+        // workspace the assigned sets would pick for the creator; its client is `key:<credentialId>`.
+        ...(caller.workspace
+          ? {assigningWorkspaceId: caller.workspace.workspaceId, assigningWorkspaceRole: caller.workspace.role}
+          : {}),
+        client: {clientId: caller.workspace ? caller.clientId : `mcp:${caller.clientId}`, ttlSec: CALL_TOKEN_TTL_SEC, scope: scopeFor(tool)},
       }))
     } catch (error) {
       if (!(error instanceof MiniappTokenUnavailableError)) throw error

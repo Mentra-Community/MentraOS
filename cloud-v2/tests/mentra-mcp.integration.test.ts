@@ -8,7 +8,9 @@
  *  - M03: tools/list lists the granted miniapps' read tools, and tools/call reaches the miniapp's backend with the
  *    person's miniapp token naming the AI client;
  *  - M04: revoking the client under Connected apps stops the next call;
- *  - M05: tokens don't cross: a Core API token is refused at /mcp, and an MCP token at Core's API.
+ *  - M05: tokens don't cross: a Core API token is refused at /mcp, and an MCP token at Core's API;
+ *  - M06: a workspace key with `tools.read` lists and calls its workspace's assigned miniapps' read tools, over
+ *    `/mcp` and over REST (`/api/tools`), as its creator in the key's own workspace with their role there now.
  *
  * Core's app runs in-process; the test's `fetch` sends the issuer's origin to it, and the miniapp backend is a fake
  * of Core's guarded fetcher. Safety: `localTestMongoUrl` (loopback only, random database), dropped afterwards.
@@ -27,7 +29,9 @@ import {McpClientModel} from "../packages/core/src/models/mcp-client.model"
 import {MiniappInstallModel} from "../packages/core/src/models/miniapp-install.model"
 import {MiniappRegistryArchiveRuleModel, MiniappRegistryEntryModel} from "../packages/core/src/models/miniapp-registry.model"
 import {SigninIdentityModel} from "../packages/core/src/models/signin-identity.model"
+import {AccessCredentialModel} from "../packages/core/src/models/access-credential.model"
 import {UserModel} from "../packages/core/src/models/user.model"
+import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
 import {WorkspaceAssignedPackagesModel} from "../packages/core/src/models/workspace-assigned-packages.model"
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
 import {oidcBridge, stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
@@ -36,6 +40,8 @@ import {oidcSigningJwk} from "../packages/core/src/services/oidc/keys"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
 import * as fetcher from "../packages/core/src/services/registry/miniapp-fetcher"
 import {recordInstalls} from "../packages/core/src/services/registry/installs.service"
+import {createWorkspaceCredential, revokeCredential} from "../packages/core/src/services/workspaces/credential.service"
+import {createWorkspace} from "../packages/core/src/services/workspaces/workspace.service"
 import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 import {Browser, coreKeyEnv, OIDC_ISSUER, providerEnv, routeOriginsToApp, signedInPerson} from "./support/oidc-harness"
@@ -52,6 +58,9 @@ const NOTES_URL = "https://miniapps.mentraglass.com/com.mentra.notes/"
 const CAPTIONS = "com.mentra.captions"
 const CAPTIONS_URL = "https://miniapps.mentraglass.com/com.mentra.captions/"
 const NOTES_BACKEND = "https://notes.mentraglass.com"
+const DOCS = "com.mentra.documentation"
+const DOCS_URL = "https://miniapps.mentraglass.com/com.mentra.documentation/"
+const DOCS_BACKEND = "https://documentation.mentraglass.com"
 
 const databaseUrl = localTestMongoUrl("mentra-mcp")
 let verified = false
@@ -82,6 +91,7 @@ async function registryEntry(url: string, packageName: string, manifestText: str
     status: "active",
     firstRegisteredAt: new Date(),
     firstRegisteredBy: "mu_seed",
+    iconUrl: `${url}icon.png`,
     lastVerifiedAt: new Date(),
   })
 }
@@ -110,6 +120,8 @@ beforeAll(async () => {
     MiniappRegistryArchiveRuleModel.syncIndexes(),
     WorkspaceMembershipModel.syncIndexes(),
     WorkspaceAssignedPackagesModel.syncIndexes(),
+    WorkspaceModel.syncIndexes(),
+    AccessCredentialModel.syncIndexes(),
     ensureOidcCollections(),
   ])
   await registryEntry(
@@ -127,6 +139,7 @@ beforeAll(async () => {
           access: "read",
         },
         {id: "set_transcription_enabled", description: "Switch transcription.", parameters: {type: "object", properties: {enabled: {type: "boolean"}}}},
+        {id: "create_note", description: "Write a note.", parameters: {type: "object", properties: {text: {type: "string"}}}, route: "/mcp/create_note", access: "write"},
       ],
       NOTES_BACKEND,
     ),
@@ -135,6 +148,27 @@ beforeAll(async () => {
     CAPTIONS_URL,
     CAPTIONS,
     manifest(CAPTIONS, "Captions", [{id: "get_captions", description: "Read captions.", route: "/mcp/get_captions", access: "read"}], "https://captions.mentraglass.com"),
+  )
+  await registryEntry(
+    DOCS_URL,
+    DOCS,
+    manifest(
+      DOCS,
+      "Docs",
+      [
+        {
+          id: "export_reports",
+          description: "Export the workspace's reports.",
+          parameters: {type: "object", properties: {since: {type: "string"}, format: {type: "string", enum: ["csv", "json"]}}},
+          route: "/mcp/export_reports",
+          access: "read",
+          role: "admin",
+        },
+        {id: "get_report", description: "One report.", parameters: {type: "object", properties: {id: {type: "string"}}, required: ["id"]}, route: "/mcp/get_report", access: "read"},
+        {id: "delete_report", description: "Delete a report.", route: "/mcp/delete_report"},
+      ],
+      DOCS_BACKEND,
+    ),
   )
   app = createApp({readinessChecks: [mongoReadinessCheck]})
   restoreFetch = routeOriginsToApp(app, [OIDC_ISSUER, MCP_ORIGIN])
@@ -187,18 +221,28 @@ async function finishLogin(uid: string, accountId: string): Promise<URL> {
 
 interface Shown {
   client: {name: string; kind: string}
-  miniapps: Array<{packageName: string; name: string}>
+  miniapps: Array<{packageName: string; name: string; iconUrl: string | null}>
 }
 
-/** The client's authorization for the Mentra MCP: the person signs in and ticks `packages`. */
-async function connect(clientId: string, mentraUserId: string, packages: string[], browser = new Browser(app)) {
+/**
+ * The client's authorization for the Mentra MCP: the person signs in and ticks `packages`. `request` is what else the
+ * client asks for; Claude asks `prompt=consent` with `offline_access` among its scopes.
+ */
+async function connect(
+  clientId: string,
+  mentraUserId: string,
+  packages: string[],
+  browser = new Browser(app),
+  request: {scope?: string; prompt?: string} = {},
+) {
   const config = await client.discovery(new URL(OIDC_ISSUER), clientId, {id_token_signed_response_alg: "EdDSA"}, client.None())
   const verifier = client.randomPKCECodeVerifier()
   const state = client.randomState()
   const url = client.buildAuthorizationUrl(config, {
     redirect_uri: CALLBACK,
-    scope: "mcp",
+    scope: request.scope ?? "mcp",
     resource: MCP,
+    ...(request.prompt ? {prompt: request.prompt} : {}),
     code_challenge: await client.calculatePKCECodeChallenge(verifier),
     code_challenge_method: "S256",
     state,
@@ -278,14 +322,18 @@ describe("M02-M05: a person connects an AI client", () => {
     // M02: the screen named the client and offered the person's miniapps with read tools; the token is for /mcp.
     expect(shown.client).toMatchObject({name: "Claude", kind: "mcp"})
     expect(shown.miniapps.map((miniapp) => miniapp.packageName).sort()).toEqual([CAPTIONS, NOTES])
+    expect(shown.miniapps.find((miniapp) => miniapp.packageName === NOTES)?.iconUrl).toBe(`${NOTES_URL}icon.png`)
     const claims = jose.decodeJwt(tokens.access_token)
     expect(claims).toMatchObject({aud: MCP, sub: who, client_id: clientId, mentra_grant: expect.any(String)})
     expect(tokens.refresh_token).toBeString()
 
-    // M03: only the granted miniapp's routed read tools.
+    // M03: the granted miniapp's routed tools, read and write; its phone-only action isn't one.
     expect((await rpc(tokens.access_token, "initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test", version: "1"}})).body.result.protocolVersion).toBe("2025-06-18")
     const listed = await rpc(tokens.access_token, "tools/list")
-    expect(listed.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual(["notes__get_notes"])
+    expect(listed.body.result.tools.map((tool: {name: string; annotations: {readOnlyHint: boolean}}) => [tool.name, tool.annotations.readOnlyHint])).toEqual([
+      ["notes__get_notes", true],
+      ["notes__create_note", false],
+    ])
 
     const posted: Array<{url: string; claims: jose.JWTPayload; json: string}> = []
     const post = spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (url, options) => {
@@ -324,6 +372,16 @@ describe("M02-M05: a person connects an AI client", () => {
     expect(after.headers.get("www-authenticate")).toContain('error="invalid_token"')
   })
 
+  test("Allow finishes for a client that asks prompt=consent with offline_access, as Claude does", async () => {
+    // Every scope it asks for is in the grant Allow saves: one left out sends the provider back to the consent screen.
+    const {tokens} = await connect(await registerClient(), await person(), [NOTES], new Browser(app), {
+      scope: "openid profile email offline_access mcp",
+      prompt: "consent",
+    })
+    expect(jose.decodeJwt(tokens.access_token)).toMatchObject({aud: MCP})
+    expect(tokens.refresh_token).toBeString()
+  })
+
   test("M05: a token for Core's API, signed with the same key, is refused at /mcp", async () => {
     const key = (await jose.importJWK(await oidcSigningJwk(), "EdDSA")) as jose.KeyLike
     const coreApiToken = await new jose.SignJWT({client_id: "mentra-cli", mentra_grant: "g"})
@@ -335,5 +393,122 @@ describe("M02-M05: a person connects an AI client", () => {
       .setExpirationTime("10m")
       .sign(key)
     expect((await rpc(coreApiToken, "tools/list")).status).toBe(401)
+  })
+})
+
+describe("M06: a workspace key", () => {
+  async function member(label: string) {
+    const {mentraUserId} = await signedInPerson({subject: `supa-mcp-key-${label}`, email: `key-${label}@example.com`, emailVerified: true})
+    return {kind: "user" as const, mentraUserId, email: `key-${label}@example.com`, emailVerified: true, isOrganizationAdmin: false}
+  }
+
+  async function assign(workspaceId: string, packageNames: string[]) {
+    await WorkspaceAssignedPackagesModel.create({workspaceId, packageNames, revision: 1})
+  }
+
+  function rest(path: string, token: string, body?: unknown) {
+    return fetch(`${OIDC_ISSUER}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {authorization: `Bearer ${token}`, "content-type": "application/json"},
+      ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+    })
+  }
+
+  test("lists and calls the workspace's read tools over REST and /mcp, as its creator in its own workspace", async () => {
+    const owner = await member("owner")
+    const workspace = await createWorkspace(owner, {name: "Key workspace"})
+    // The creator's other workspace assigns Docs too: the key's token must still name the key's own.
+    const other = await createWorkspace(owner, {name: "Other workspace"})
+    await assign(workspace.workspaceId, [DOCS])
+    await assign(other.workspaceId, [DOCS])
+    const {token, credential} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT export", scopes: ["tools.read"]})
+    const publishOnly = (await createWorkspaceCredential(owner, workspace.workspaceId, {name: "CI"})).token
+
+    // A key without tools.read, or none, can't call tools.
+    expect((await rest("/api/tools", publishOnly)).status).toBe(401)
+    expect((await fetch(`${OIDC_ISSUER}/api/tools`)).status).toBe(401)
+    expect((await rpc(publishOnly, "tools/list")).status).toBe(401)
+
+    // The assigned miniapp's read tools, the admin one included for an owner; never the write one.
+    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string; path: string}>}
+    expect(listed.tools.map((tool) => [tool.name, tool.path])).toEqual([
+      ["documentation__export_reports", "/api/tools/documentation/export_reports"],
+      ["documentation__get_report", "/api/tools/documentation/get_report"],
+    ])
+    const overMcp = await rpc(token, "tools/list")
+    expect(overMcp.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual(["documentation__export_reports", "documentation__get_report"])
+
+    const posted: Array<{url: string; claims: jose.JWTPayload; json: string}> = []
+    const post = spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (url, options) => {
+      posted.push({url, claims: jose.decodeJwt(options.bearer), json: options.json})
+      return {kind: "answered", status: 200, body: JSON.stringify({result: {url: "https://bucket.test/export.csv", reports: 3}}), retryAfter: null}
+    })
+    const called = await rest("/api/tools/documentation/export_reports", token, {format: "csv"})
+    expect(called.status).toBe(200)
+    expect(await called.json()).toEqual({result: {url: "https://bucket.test/export.csv", reports: 3}})
+    expect(posted[0]!.url).toBe(`${DOCS_BACKEND}/mcp/export_reports`)
+    expect(posted[0]!.json).toBe('{"format":"csv"}')
+    expect(posted[0]!.claims).toMatchObject({
+      sub: owner.mentraUserId,
+      aud: DOCS,
+      client_id: `key:${credential.credentialId}`,
+      scope: "read",
+      workspaceId: workspace.workspaceId,
+      workspaceRole: "owner",
+    })
+
+    // The same tool over /mcp.
+    const viaMcp = await rpc(token, "tools/call", {name: "documentation__get_report", arguments: {id: "r1"}})
+    expect(viaMcp.body.result.structuredContent).toEqual({url: "https://bucket.test/export.csv", reports: 3})
+
+    // Checked arguments, unknown tools and the backend's own errors answer with a status.
+    const bad = await rest("/api/tools/documentation/get_report", token, {})
+    expect(bad.status).toBe(400)
+    expect(((await bad.json()) as {error: {code: string}}).error.code).toBe("invalid_arguments")
+    expect((await rest("/api/tools/documentation/delete_report", token, {})).status).toBe(404)
+    post.mockImplementation(async () => ({kind: "answered", status: 404, body: JSON.stringify({error: {code: "report_not_found", message: "No such report."}}), retryAfter: null}))
+    const missing = await rest("/api/tools/documentation/get_report", token, {id: "nope"})
+    expect(missing.status).toBe(422)
+    expect(await missing.json()).toEqual({error: {code: "report_not_found", message: "No such report."}})
+    post.mockRestore()
+
+    // Revoked, the next call fails.
+    await revokeCredential(owner, credential.credentialId)
+    expect((await rest("/api/tools", token)).status).toBe(401)
+  })
+
+  test("a key with tools.write also lists and calls the write tools, with the write scope", async () => {
+    const owner = await member("writer")
+    const workspace = await createWorkspace(owner, {name: "Writers"})
+    await assign(workspace.workspaceId, [DOCS])
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read", "tools.write"]})
+    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string}>}
+    expect(listed.tools.map((tool) => tool.name)).toEqual([
+      "documentation__export_reports",
+      "documentation__get_report",
+      "documentation__delete_report",
+    ])
+    const scopes: unknown[] = []
+    const post = spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (_url, options) => {
+      scopes.push(jose.decodeJwt(options.bearer).scope)
+      return {kind: "answered", status: 200, body: JSON.stringify({result: {deleted: true}}), retryAfter: null}
+    })
+    expect((await rest("/api/tools/documentation/delete_report", token, {})).status).toBe(200)
+    expect((await rest("/api/tools/documentation/get_report", token, {id: "r1"})).status).toBe(200)
+    post.mockRestore()
+    expect(scopes).toEqual(["read write", "read"])
+  })
+
+  test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {
+    const owner = await member("owner2")
+    const workspace = await createWorkspace(owner, {name: "Unassigned"})
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read"]})
+    expect(((await (await rest("/api/tools", token)).json()) as {tools: unknown[]}).tools).toEqual([])
+
+    await assign(workspace.workspaceId, [DOCS])
+    // Demote the owner's membership to developer: the key narrows at once.
+    await WorkspaceMembershipModel.updateOne({workspaceId: workspace.workspaceId, mentraUserId: owner.mentraUserId}, {$set: {role: "developer"}})
+    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string}>}
+    expect(listed.tools.map((tool) => tool.name)).toEqual(["documentation__get_report"])
   })
 })

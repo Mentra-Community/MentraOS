@@ -91,6 +91,7 @@ import wellKnown from "./well-known.api";
 import { createAdminStaticApp } from "./admin-static";
 import { createOidcApi } from "./oidc/oidc.api";
 import { createMcpApi } from "./mcp/mcp.api";
+import { createToolsApi } from "./tools/tools.api";
 
 const logger = createLogger("core").child({ service: "app" });
 
@@ -205,6 +206,8 @@ export function createApp(opts: CreateAppOptions): Hono<AppEnv> {
   app.route("/api/admin", adminApi);
   app.route("/api/workspaces", createWorkspacesApi());
   app.route("/api/organization", createOrganizationApi());
+  // The Mentra MCP's tools over REST, for a workspace key with `tools.read` (api/tools/tools.api.ts).
+  app.route("/api/tools", createToolsApi());
 
   // A Private Cloud serves the admin portal from Core itself, on Core's host.
   // Mounted last: it answers only GET/HEAD outside /api and /.well-known.

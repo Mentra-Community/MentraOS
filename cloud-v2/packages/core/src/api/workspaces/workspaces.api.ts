@@ -50,12 +50,18 @@
  * oldest membership or 201 with a new automatic one (`automatic-workspace.service`), as a `WorkspaceDetail`.
  * `GET /` marks each workspace `replaceable` while it is the caller's own automatic workspace holding nothing.
  *
+ * The member policy: `PATCH /:workspaceId/member-policy` sets what the workspace's Owners let its members do
+ * about their own membership (leave, join other workspaces, opt out of being managed by it), with
+ * `workspace.memberPolicy.manage` (Owners). A `WorkspaceDetail` carries it as `memberPolicy`.
+ *
  * Route order matters: `/ensure` and `/invitations/...` are registered before `/:workspaceId`
  * so a literal segment is never read as a workspace id.
  */
 
 import {
   capabilitiesForRole,
+  DEFAULT_MEMBER_POLICY,
+  MEMBER_POLICY_KEYS,
   WORKSPACE_ROLES,
   type AuditEventView,
   type InvitationPreview,
@@ -63,6 +69,7 @@ import {
   type LicenseView,
   type SeatAssignmentsResponse,
   type WorkspaceDetail,
+  type WorkspaceMemberPolicy,
   type WorkspaceRole,
   type WorkspaceSummary,
 } from "@mentra/workspace-contract"
@@ -103,12 +110,14 @@ import {
   createWorkspace,
   deleteWorkspace,
   getActiveMembership,
+  getMemberPolicy,
   isWorkspaceRole,
   leaveWorkspace,
   listMembers,
   listWorkspacesForUser,
   removeMember,
   renameWorkspace,
+  setMemberPolicy,
 } from "../../services/workspaces/workspace.service"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 import {
@@ -156,6 +165,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
       organizationAdmin: actor.isOrganizationAdmin,
       // Nothing can hold a workspace that did not exist a moment ago.
       deletionHolds: [],
+      memberPolicy: DEFAULT_MEMBER_POLICY,
     }
     return c.json(detail, 201)
   })
@@ -172,6 +182,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
       capabilities: [...capabilitiesForRole(actor.isOrganizationAdmin ? "owner" : membership.role)],
       organizationAdmin: actor.isOrganizationAdmin,
       deletionHolds: created ? [] : await listDeletionHolds(workspace.workspaceId),
+      memberPolicy: created ? DEFAULT_MEMBER_POLICY : await getMemberPolicy(workspace.workspaceId),
     }
     return c.json(detail, created ? 201 : 200)
   })
@@ -230,6 +241,18 @@ export function createWorkspacesApi(): Hono<AppEnv> {
       expectedRevision(body),
     )
     return c.json(await workspaceDetail(c, summary))
+  })
+
+  // What members may do about their own membership: the body names the settings to change, each a boolean.
+  app.patch("/:workspaceId/member-policy", requireWorkspaceCapability("workspace.memberPolicy.manage"), async (c) => {
+    const body = await readJsonObject(c)
+    const {summary, memberPolicy} = await setMemberPolicy(
+      requestActor(c),
+      c.req.param("workspaceId"),
+      memberPolicyChanges(body),
+      expectedRevision(body),
+    )
+    return c.json(await workspaceDetail(c, summary, memberPolicy))
   })
 
   // Refused with 409 `workspace_has_holds` (and the holds) while any service holds the workspace.
@@ -412,7 +435,11 @@ export function createWorkspacesApi(): Hono<AppEnv> {
  * mutation) with the caller's membership and capabilities from the gate's decision, and what holds it
  * from deletion, so a screen can say why it cannot be deleted before anyone tries.
  */
-async function workspaceDetail(c: AppContext, summary?: WorkspaceSummary): Promise<WorkspaceDetail> {
+async function workspaceDetail(
+  c: AppContext,
+  summary?: WorkspaceSummary,
+  memberPolicy?: WorkspaceMemberPolicy,
+): Promise<WorkspaceDetail> {
   const decision = c.get("workspaceAuthorization")
   const workspace = summary ?? decision?.workspace
   if (!decision?.allowed || !workspace) throw new Error("a workspace route ran without its authorization decision")
@@ -426,7 +453,23 @@ async function workspaceDetail(c: AppContext, summary?: WorkspaceSummary): Promi
     organizationAdmin:
       !!principal && organizationCapabilities(principal).has("organization.workspaces.administer"),
     deletionHolds: await listDeletionHolds(workspace.workspaceId),
+    memberPolicy: memberPolicy ?? (await getMemberPolicy(workspace.workspaceId)),
   }
+}
+
+/** The settings a `PATCH /:workspaceId/member-policy` body names: at least one, each a boolean. */
+function memberPolicyChanges(body: JsonObject): Partial<WorkspaceMemberPolicy> {
+  const changes: Partial<WorkspaceMemberPolicy> = {}
+  for (const key of MEMBER_POLICY_KEYS) {
+    const value = body[key]
+    if (value === undefined) continue
+    if (typeof value !== "boolean") fail("invalid_request", `${key} must be a boolean`)
+    changes[key] = value
+  }
+  if (Object.keys(changes).length === 0) {
+    fail("invalid_request", `send at least one of ${MEMBER_POLICY_KEYS.join(", ")}`)
+  }
+  return changes
 }
 
 async function ownerMembership(workspaceId: string, mentraUserId: string): Promise<WorkspaceDetail["membership"]> {

@@ -20,6 +20,7 @@ import type {
   SeatAssignmentsRequest,
   SeatAssignmentsResponse,
   WorkspaceDetail,
+  WorkspaceMemberPolicy,
   WorkspaceRole,
   WorkspaceSummary,
 } from "@mentra/workspace-contract";
@@ -46,7 +47,7 @@ export interface AcceptedInvitation {
 
 export interface CreateCredentialInput {
   name: string;
-  /** `miniapps.publish` (the default), `fleet.read` and `miniapps.assign`, each held by the creator's role. */
+  /** `miniapps.publish` (the default), `fleet.read`, `miniapps.assign`, `tools.read` and `tools.write`, each held by the creator's role. */
   scopes?: string[];
   /** Restricts the credential to these packages. Omit for every package of the workspace. */
   packageNames?: string[];
@@ -79,6 +80,12 @@ export interface WorkspaceApi {
   ensureWorkspace(): Promise<WorkspaceDetail>;
   getWorkspace(workspaceId: string): Promise<WorkspaceDetail>;
   renameWorkspace(workspaceId: string, name: string, expectedRevision: number): Promise<WorkspaceDetail>;
+  /** Change what the workspace's members may do about their own membership: `changes` names the settings to set. */
+  setMemberPolicy(
+    workspaceId: string,
+    changes: Partial<WorkspaceMemberPolicy>,
+    expectedRevision: number,
+  ): Promise<WorkspaceDetail>;
   deleteWorkspace(workspaceId: string, confirmName: string): Promise<void>;
   leaveWorkspace(workspaceId: string): Promise<void>;
 
@@ -185,6 +192,8 @@ export function createWorkspaceApi(opts: {
     getWorkspace: (workspaceId) => json("GET", workspace(workspaceId)),
     renameWorkspace: (workspaceId, name, expectedRevision) =>
       json("PATCH", workspace(workspaceId), { name, expectedRevision }),
+    setMemberPolicy: (workspaceId, changes, expectedRevision) =>
+      json("PATCH", `${workspace(workspaceId)}/member-policy`, { ...changes, expectedRevision }),
     deleteWorkspace: (workspaceId, confirmName) => empty("DELETE", workspace(workspaceId), { confirmName }),
     leaveWorkspace: (workspaceId) => empty("POST", `${workspace(workspaceId)}/leave`),
 

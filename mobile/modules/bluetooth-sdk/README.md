@@ -94,6 +94,16 @@ For Expo apps, add the plugin to `app.json` or `app.config.ts`:
 }
 ```
 
+On iOS the SDK's speech models link against onnxruntime's C library, the
+`onnxruntime-c` pod. Its usual download host, `download.onnxruntime.ai`, can be
+unreachable, so the plugin adds Mentra's copy of the pod to your `Podfile`. An
+app without the plugin (React Native without Expo) adds the same line to its
+app target:
+
+```ruby
+pod 'onnxruntime-c', :podspec => 'https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/onnxruntime-c-1.18.0/onnxruntime-c.podspec.json'
+```
+
 Then regenerate native projects and run a development build:
 
 ```sh

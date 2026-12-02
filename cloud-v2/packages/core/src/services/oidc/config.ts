@@ -64,6 +64,13 @@ export function mcpResource(): string | null {
 /** The scopes Core's provider knows. `offline_access` is accepted and has no effect: refresh tokens follow the client. */
 export const OIDC_SCOPES = ["openid", "email", "profile", "offline_access"] as const
 
+/**
+ * The scopes a grant carries when a client asks for them: every scope the provider knows. A requested scope the
+ * grant leaves out is one the provider sees as never consented, so it asks again, and a client that sends
+ * `prompt=consent` with `offline_access` (as Claude does) would loop back to the consent screen forever.
+ */
+export const GRANTABLE_SCOPES: ReadonlySet<string> = new Set(OIDC_SCOPES)
+
 const MIN_COOKIE_KEY_LENGTH = 32
 
 function clean(value: string | undefined): string {

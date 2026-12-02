@@ -20,7 +20,7 @@ import {mcpResource, oidcIssuer} from "../oidc/config"
 import {OIDC_TOKEN_ALG, OIDC_TOKEN_KID, oidcVerificationKey} from "../oidc/keys"
 import {findGrant} from "../oidc/mongo-adapter"
 import type {McpCaller} from "./catalog"
-import {grantedReadPackages} from "./grants"
+import {grantedPackagesOf} from "./grants"
 
 const ACCESS_TOKEN_TYP = "at+jwt"
 const CLOCK_TOLERANCE_SEC = 30
@@ -71,6 +71,6 @@ export async function mcpCaller(token: string, now = new Date()): Promise<McpCal
     tenantId: identity.tenantId,
     clientId,
     grantId,
-    grantedPackages: grantedReadPackages(grant.resources[audience] ?? []),
+    granted: grantedPackagesOf(grant.resources[audience] ?? []),
   }
 }

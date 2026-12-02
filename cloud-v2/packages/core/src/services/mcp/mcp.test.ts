@@ -2,7 +2,7 @@ import {describe, expect, spyOn, test} from "bun:test"
 import {MiniappTokenUnavailableError} from "../miniapp-token.service"
 import type {MiniappPostResult} from "../registry/miniapp-fetcher"
 import {argumentProblem} from "./arguments"
-import {callTool, resultOf, type CallDependencies} from "./call"
+import {callTool, resultOf, toMcpResult, type CallDependencies} from "./call"
 import {catalogFrom, toolPrefix, type CatalogTool, type McpCaller} from "./catalog"
 import {routedActionsOf, roleAtLeast} from "./declarations"
 import * as limits from "./limits"
@@ -32,7 +32,7 @@ const caller: McpCaller = {
   tenantId: "mentra",
   clientId: "mcp_claude",
   grantId: "grant_1",
-  grantedPackages: new Set(["com.mentra.notes"]),
+  granted: {read: new Set(["com.mentra.notes"]), write: new Set(["com.mentra.notes"])},
 }
 
 describe("declarations", () => {
@@ -117,15 +117,27 @@ describe("arguments", () => {
 })
 
 describe("catalog", () => {
-  test("lists a granted Mentra miniapp's read tools without a role, named after the miniapp", () => {
+  test("lists a granted Mentra miniapp's read and write tools without a role, named after the miniapp", () => {
     const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())
-    expect(tools.map((tool) => [tool.name, tool.backendUrl])).toEqual([["notes__get_notes", "https://notes.mentra.example"]])
+    expect(tools.map((tool) => [tool.name, tool.backendUrl])).toEqual([
+      ["notes__get_notes", "https://notes.mentra.example"],
+      ["notes__delete_note", "https://notes.mentra.example"],
+    ])
+  })
+
+  test("a grant lists the tools its access allows: a grant made before write tools lists only the read ones", () => {
+    const of = (read: string[], write: string[]) =>
+      catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(), {read: new Set(read), write: new Set(write)}).map(
+        (tool) => tool.name,
+      )
+    expect(of(["com.mentra.notes"], ["com.mentra.notes"])).toEqual(["notes__get_notes", "notes__delete_note"])
+    expect(of(["com.mentra.notes"], [])).toEqual(["notes__get_notes"])
   })
 
   test("leaves out ungranted, third-party, workspace-assigned and backendless miniapps", () => {
     const thirdParty = {...notesManifest, packageName: "com.example.notes"}
     const noBackend = {...notesManifest, configuration: []}
-    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(), new Set())).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(), {read: new Set(), write: new Set()})).toEqual([])
     expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}], new Set())).toEqual([])
     expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(["com.mentra.notes"]))).toEqual([])
     expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}], new Set())).toEqual([])
@@ -139,7 +151,7 @@ describe("catalog", () => {
       ],
       new Set(),
     )
-    expect(tools.map((tool) => tool.backendUrl)).toEqual(["https://notes.mentra.example"])
+    expect([...new Set(tools.map((tool) => tool.backendUrl))]).toEqual(["https://notes.mentra.example"])
   })
 
   test("tool prefixes", () => {
@@ -158,7 +170,7 @@ const answered = (status: number, body: unknown, retryAfter: number | null = nul
 
 describe("results", () => {
   test("a result object is text and structured content", () => {
-    expect(resultOf(tool, answered(200, {result: {notes: []}})).result).toEqual({
+    expect(toMcpResult(resultOf(tool, answered(200, {result: {notes: []}})).result)).toEqual({
       content: [{type: "text", text: '{"notes":[]}'}],
       structuredContent: {notes: []},
     })
@@ -175,7 +187,7 @@ describe("results", () => {
     [{kind: "unreachable", reason: "too_large"} as MiniappPostResult, "result_too_large: Notes's answer is larger than 1 MB. Ask for less, for example a smaller limit."],
     [answered(200, {result: "x".repeat(1024 * 1024)}), "result_too_large: Notes's answer is larger than 1 MB. Ask for less, for example a smaller limit."],
   ])("%#: %s", (answer, text) => {
-    expect(resultOf(tool, answer).result).toEqual({content: [{type: "text", text}], isError: true})
+    expect(toMcpResult(resultOf(tool, answer).result)).toEqual({content: [{type: "text", text}], isError: true})
   })
 })
 
@@ -186,7 +198,7 @@ describe("calls", () => {
     now: () => 1_000,
   })
 
-  test("posts the arguments to the route with a token naming the AI client and a read scope", async () => {
+  test("posts the arguments to the route with a token naming the AI client and the tool's scope", async () => {
     const rate = spyOn(limits, "withinCallRate").mockResolvedValue(true)
     const minted: unknown[] = []
     const posted: unknown[] = []
@@ -211,6 +223,28 @@ describe("calls", () => {
       {mentraUserId: "mu_1", tenantId: "mentra", packageName: "com.mentra.notes", client: {clientId: "mcp:mcp_claude", ttlSec: 120, scope: "read"}},
     ])
     expect(posted).toEqual([{url: "https://notes.mentra.example/mcp/get_notes", bearer: "a.b.c", json: '{"limit":2}', timeoutMs: 30_000}])
+  })
+
+  test("a write tool's token carries the write scope too", async () => {
+    const rate = spyOn(limits, "withinCallRate").mockResolvedValue(true)
+    const writeTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set()).find(
+      (entry) => entry.action.id === "delete_note",
+    )!
+    const minted: Array<{client?: {scope?: string}}> = []
+    await callTool(
+      caller,
+      writeTool,
+      {},
+      deps(
+        async () => answered(200, {result: {deleted: true}}),
+        async (args) => {
+          minted.push(args)
+          return {token: "a.b.c", expiresAt: 0}
+        },
+      ),
+    )
+    rate.mockRestore()
+    expect(minted[0]!.client!.scope).toBe("read write")
   })
 
   test("bad arguments never reach the backend", async () => {

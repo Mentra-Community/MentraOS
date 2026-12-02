@@ -35,6 +35,7 @@ import type { AppContext, AppEnv } from "../../types/hono.types";
 import { InvalidRequest } from "../../types/oauth.types";
 import { portalModuleAvailability } from "../../services/portal-modules/portal-modules";
 import { fleetInstalled } from "../../services/fleet/fleet-config";
+import { mcpOrigin, mcpResource } from "../../services/oidc/config";
 import { SigninIdentityModel } from "../../models/signin-identity.model";
 import { authorize, organizationView } from "../../services/workspaces/authorization.service";
 import { listWorkspacesForUser } from "../../services/workspaces/workspace.service";
@@ -123,7 +124,17 @@ async function getMe(c: AppContext) {
     },
     workspaces: await fleetWorkspacesOf(principal, c.req.query("workspaceId")),
     fleet: { installed: fleetInstalled() },
+    // Where AI clients and IT systems reach this Core's miniapp tools (Integrations): the Mentra MCP, and its REST face
+    // on the same origin. Null when the sign-in server, which the MCP needs, is off.
+    integrations: mcpIntegrations(),
   });
+}
+
+/** The Mentra MCP's URL and the REST face's base, or null when there is no MCP here. */
+function mcpIntegrations(): { mcpUrl: string; toolsUrl: string } | null {
+  const origin = mcpOrigin();
+  const resource = mcpResource();
+  return origin && resource ? { mcpUrl: resource, toolsUrl: `${origin}/api/tools` } : null;
 }
 
 /** The last name a sign-in carried for this person, trimmed; null when there is none. One indexed read. */

@@ -13,7 +13,7 @@ describe("_headers", () => {
     const all = section(file, "/*");
 
     expect(all).toContain(
-      "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' http://127.0.0.1:54321; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' http://127.0.0.1:54321; img-src 'self' data: https:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     );
     expect(all).toContain("  Referrer-Policy: no-referrer");
     expect(all).toContain("  X-Content-Type-Options: nosniff");

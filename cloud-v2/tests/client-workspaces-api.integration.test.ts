@@ -32,6 +32,7 @@ import {ensureWorkspace} from "../packages/core/src/services/workspaces/automati
 import {
   createWorkspace,
   getActiveMembership,
+  setMemberPolicy,
   type Actor,
 } from "../packages/core/src/services/workspaces/workspace.service"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
@@ -101,6 +102,10 @@ function call(path: string, init: {method?: string; token?: string | null; body?
 async function workspaceWithOwner(name = "Acme") {
   await person(owner.mentraUserId, owner.email)
   return (await createWorkspace(owner, {name})).workspaceId
+}
+
+async function revisionOf(workspaceId: string): Promise<number> {
+  return (await WorkspaceModel.findOne({workspaceId}).lean())?.authorizationRevision ?? 0
 }
 
 async function inviteTo(workspaceId: string, email: string, role: "member" | "developer" | "admin" = "member") {
@@ -202,8 +207,26 @@ describe("GET /mine", () => {
     await addMember(ws, "mu_dev", "developer")
     signedInAs("mu_dev")
     expect(await (await call("/mine")).json()).toEqual({
-      workspace: {workspaceId: ws, name: "Acme Corp", role: "developer", membershipId: "wm_mu_dev", automatic: false},
+      workspace: {
+        workspaceId: ws,
+        name: "Acme Corp",
+        role: "developer",
+        membershipId: "wm_mu_dev",
+        automatic: false,
+        mayLeave: true,
+      },
     })
+  })
+
+  test("says a member may not leave while the workspace's Owners don't let members leave; an Owner still may", async () => {
+    const ws = await workspaceWithOwner()
+    await person("mu_dev", "dev@example.test")
+    await addMember(ws, "mu_dev", "developer")
+    await setMemberPolicy(owner, ws, {membersMayLeave: false}, await revisionOf(ws))
+    signedInAs("mu_dev")
+    expect(await (await call("/mine")).json()).toMatchObject({workspace: {workspaceId: ws, mayLeave: false}})
+    signedInAs(owner.mentraUserId)
+    expect(await (await call("/mine")).json()).toMatchObject({workspace: {workspaceId: ws, mayLeave: true}})
   })
 
   test("a deleted workspace is not offered", async () => {
@@ -289,6 +312,41 @@ describe("invitations", () => {
     expect(await (await call("/mine")).json()).toMatchObject({workspace: {workspaceId: first}})
     expect(await getActiveMembership(second, "mu_dev")).toMatchObject({role: "member"})
     expect(await getActiveMembership(first, "mu_dev")).toMatchObject({role: "member"})
+  })
+
+  test("a member of a workspace that doesn't let members join others is offered no invitation and cannot accept one (403 join_not_allowed)", async () => {
+    const first = await workspaceWithOwner("First")
+    await person("mu_dev", "dev@example.test")
+    await addMember(first, "mu_dev", "member")
+    const secondOwner: UserActor = {...owner, mentraUserId: "mu_owner2", email: "owner2@example.test"}
+    await person(secondOwner.mentraUserId, secondOwner.email)
+    const second = (await createWorkspace(secondOwner, {name: "Second"})).workspaceId
+    const created = await createInvitation(secondOwner, second, {email: "dev@example.test", role: "member"})
+    await setMemberPolicy(owner, first, {membersMayJoinOthers: false}, await revisionOf(first))
+    signedInAs("mu_dev")
+
+    expect(await (await call("/invitations/mine")).json()).toEqual({invitations: []})
+    const refused = await call(`/invitations/${created.invitationId}/accept`, {method: "POST"})
+    expect(refused.status).toBe(403)
+    expect(((await refused.json()) as {error: string}).error).toBe("join_not_allowed")
+    expect(await getActiveMembership(second, "mu_dev")).toBeNull()
+    // The invitation stays pending: it works again once the Owners allow it.
+    await setMemberPolicy(owner, first, {membersMayJoinOthers: true}, await revisionOf(first))
+    expect(((await (await call("/invitations/mine")).json()) as {invitations: unknown[]}).invitations).toHaveLength(1)
+    expect((await call(`/invitations/${created.invitationId}/accept`, {method: "POST"})).status).toBe(200)
+  })
+
+  test("an Owner of a workspace that doesn't let members join others still joins another", async () => {
+    const first = await workspaceWithOwner("First")
+    await person("mu_co", "mu_co@example.test")
+    await addMember(first, "mu_co", "owner")
+    await setMemberPolicy(owner, first, {membersMayJoinOthers: false}, await revisionOf(first))
+    const secondOwner: UserActor = {...owner, mentraUserId: "mu_owner2", email: "owner2@example.test"}
+    await person(secondOwner.mentraUserId, secondOwner.email)
+    const second = (await createWorkspace(secondOwner, {name: "Second"})).workspaceId
+    const created = await createInvitation(secondOwner, second, {email: "mu_co@example.test", role: "member"})
+    signedInAs("mu_co")
+    expect((await call(`/invitations/${created.invitationId}/accept`, {method: "POST"})).status).toBe(200)
   })
 
   test("accepting someone else's invitation is 403 email_mismatch", async () => {
@@ -421,6 +479,30 @@ describe("POST /leave", () => {
 
     await person("mu_co", "co@example.test")
     await addMember(ws, "mu_co", "owner")
+    expect((await call("/leave", {method: "POST"})).status).toBe(204)
+  })
+
+  test("a member cannot leave while the workspace's Owners don't let members leave (403 leave_not_allowed); an Owner can", async () => {
+    const ws = await workspaceWithOwner()
+    await person("mu_dev", "dev@example.test")
+    await addMember(ws, "mu_dev", "admin")
+    await person("mu_co", "co@example.test")
+    await addMember(ws, "mu_co", "owner")
+    await setMemberPolicy(owner, ws, {membersMayLeave: false}, await revisionOf(ws))
+
+    signedInAs("mu_dev")
+    for (const body of [undefined, JSON.stringify({workspaceId: ws})]) {
+      const refused = await call("/leave", {method: "POST", body})
+      expect(refused.status).toBe(403)
+      expect(((await refused.json()) as {error: string}).error).toBe("leave_not_allowed")
+    }
+    expect(await getActiveMembership(ws, "mu_dev")).not.toBeNull()
+
+    signedInAs("mu_co")
+    expect((await call("/leave", {method: "POST"})).status).toBe(204)
+
+    await setMemberPolicy(owner, ws, {membersMayLeave: true}, await revisionOf(ws))
+    signedInAs("mu_dev")
     expect((await call("/leave", {method: "POST"})).status).toBe(204)
   })
 

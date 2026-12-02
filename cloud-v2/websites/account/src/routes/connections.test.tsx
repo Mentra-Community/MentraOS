@@ -7,10 +7,15 @@ import { ConnectionsView, grantedText } from "./connections";
 const NOTES: Connection = { clientId: "mwc_notes", name: "Notes", kind: "website", scopes: ["openid", "email"], miniapps: [], grantedAt: "2026-11-11T19:00:00.000Z" };
 const PAPERWORK: Connection = { clientId: "mwc_paperwork", name: "Paperwork", kind: "website", scopes: ["openid"], miniapps: [], grantedAt: null };
 const CLAUDE: Connection = { clientId: "mcp_01KA", name: "Claude", kind: "mcp", scopes: [], miniapps: ["Notes", "Captions"], grantedAt: null };
+const MCP_URL = "https://mcp.mentra.test/mcp";
+
+function listOf(connections: Connection[]) {
+  return { kind: "list" as const, connections, mcpUrl: MCP_URL, notice: "none" as const };
+}
 
 function fakeApi(overrides: { list?: ConnectionsResult; revoke?: RevokeResult } = {}) {
   const api = {
-    list: mock(async (): Promise<ConnectionsResult> => overrides.list ?? { kind: "ok", connections: [NOTES, PAPERWORK] }),
+    list: mock(async (): Promise<ConnectionsResult> => overrides.list ?? { kind: "ok", connections: [NOTES, PAPERWORK], mcpUrl: MCP_URL }),
     revoke: mock(async (_clientId: string): Promise<RevokeResult> => overrides.revoke ?? { kind: "ok" }),
   };
   const typed: ConnectionsApi = api;
@@ -36,7 +41,7 @@ describe("Connected apps", () => {
 
   test("an AI client shows the miniapps it reads", () => {
     const html = renderToStaticMarkup(<ConnectionsView connections={[CLAUDE]} notice="none" busy={null} onRevoke={() => undefined} />);
-    expect(html).toContain("AI client · Reads Notes, Captions");
+    expect(html).toContain("AI client · Uses Notes, Captions");
     expect(html).toContain('aria-label="Revoke Claude"');
   });
 
@@ -70,7 +75,7 @@ describe("Connected apps", () => {
 describe("the Connected apps flow", () => {
   test("a signed-in person sees their list", async () => {
     const navigate = mock((_url: string) => undefined);
-    expect(await loadConnections({ api: fakeApi(), navigate }, false)).toEqual({ kind: "list", connections: [NOTES, PAPERWORK], notice: "none" });
+    expect(await loadConnections({ api: fakeApi(), navigate }, false)).toEqual({ kind: "list", connections: [NOTES, PAPERWORK], mcpUrl: MCP_URL, notice: "none" });
     expect(navigate).not.toHaveBeenCalled();
   });
 
@@ -94,19 +99,31 @@ describe("the Connected apps flow", () => {
   test("revoking removes the site from the list; a failure keeps it and says so", async () => {
     const navigate = mock((_url: string) => undefined);
     const api = fakeApi();
-    expect(await revokeConnection({ api, navigate }, [NOTES, PAPERWORK], "mwc_notes")).toEqual({ kind: "list", connections: [PAPERWORK], notice: "none" });
+    expect(await revokeConnection({ api, navigate }, listOf([NOTES, PAPERWORK]), "mwc_notes")).toEqual({ kind: "list", connections: [PAPERWORK], mcpUrl: MCP_URL, notice: "none" });
     expect(api.revoke.mock.calls).toEqual([["mwc_notes"]]);
-    expect(await revokeConnection({ api: fakeApi({ revoke: { kind: "error" } }), navigate }, [NOTES], "mwc_notes")).toEqual({ kind: "list", connections: [NOTES], notice: "revoke-failed" });
-    expect(await revokeConnection({ api: fakeApi({ revoke: { kind: "rate-limited" } }), navigate }, [NOTES], "mwc_notes")).toEqual({ kind: "list", connections: [NOTES], notice: "rate-limited" });
-    expect(await revokeConnection({ api: fakeApi({ revoke: { kind: "signed-out" } }), navigate }, [NOTES], "mwc_notes")).toEqual({ kind: "redirecting" });
+    expect(await revokeConnection({ api: fakeApi({ revoke: { kind: "error" } }), navigate }, listOf([NOTES]), "mwc_notes")).toEqual({ kind: "list", connections: [NOTES], mcpUrl: MCP_URL, notice: "revoke-failed" });
+    expect(await revokeConnection({ api: fakeApi({ revoke: { kind: "rate-limited" } }), navigate }, listOf([NOTES]), "mwc_notes")).toEqual({ kind: "list", connections: [NOTES], mcpUrl: MCP_URL, notice: "rate-limited" });
+    expect(await revokeConnection({ api: fakeApi({ revoke: { kind: "signed-out" } }), navigate }, listOf([NOTES]), "mwc_notes")).toEqual({ kind: "redirecting" });
     expect(navigate.mock.calls).toEqual([[CONNECTIONS_SIGN_IN_PATH]]);
+  });
+});
+
+describe("connecting an AI client", () => {
+  test("the page says how to add the Mentra MCP, with its URL, when Core has one", () => {
+    const html = renderToStaticMarkup(<ConnectionsView connections={[]} mcpUrl={MCP_URL} notice="none" busy={null} onRevoke={() => undefined} />);
+    expect(html).toContain("Use Mentra in Claude or ChatGPT");
+    expect(html).toContain(MCP_URL);
+    expect(renderToStaticMarkup(<ConnectionsView connections={[]} notice="none" busy={null} onRevoke={() => undefined} />)).not.toContain("Use Mentra in Claude");
   });
 });
 
 describe("the Connected apps calls", () => {
   test("list: same-origin, uncached, and only well-formed entries", async () => {
     const fetchImpl = respond(200, { connections: [NOTES, { clientId: 7 }, PAPERWORK, null] });
-    expect(await createConnectionsApi(fetchImpl).list()).toEqual({ kind: "ok", connections: [NOTES, PAPERWORK] });
+    expect(await createConnectionsApi(fetchImpl).list()).toEqual({ kind: "ok", connections: [NOTES, PAPERWORK], mcpUrl: null });
+    // The MCP's URL when Core sends an HTTPS one.
+    expect(await createConnectionsApi(respond(200, { connections: [], mcpUrl: MCP_URL })).list()).toEqual({ kind: "ok", connections: [], mcpUrl: MCP_URL });
+    expect(await createConnectionsApi(respond(200, { connections: [], mcpUrl: "javascript:alert(1)" })).list()).toEqual({ kind: "ok", connections: [], mcpUrl: null });
     expect(fetchImpl.mock.calls[0]).toEqual(["/oidc/connections", { credentials: "same-origin", cache: "no-store" }]);
     expect(await createConnectionsApi(respond(401, { error: "sign_in_required" })).list()).toEqual({ kind: "signed-out" });
     expect(await createConnectionsApi(respond(503, {})).list()).toEqual({ kind: "error" });

@@ -39,3 +39,14 @@ export async function installedUrls(mentraUserId: string): Promise<string[]> {
   // Sorted here: Azure Cosmos DB for MongoDB refuses a sort no index serves.
   return rows.sort((a, b) => b.lastReportedAt.getTime() - a.lastReportedAt.getTime()).map((row) => row.url)
 }
+
+/** Of `urls`, the one these people's phones reported most recently, or null when none did. */
+export async function newestInstalledUrl(mentraUserIds: string[], urls: string[]): Promise<string | null> {
+  if (mentraUserIds.length === 0 || urls.length === 0) return null
+  const rows = await MiniappInstallModel.find({mentraUserId: {$in: mentraUserIds}, url: {$in: urls}})
+    .select({_id: 0, url: 1, lastReportedAt: 1})
+    .lean<Array<{url: string; lastReportedAt: Date}>>()
+  // Sorted here, as above: no index serves this sort.
+  rows.sort((a, b) => b.lastReportedAt.getTime() - a.lastReportedAt.getTime())
+  return rows[0]?.url ?? null
+}

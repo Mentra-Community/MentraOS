@@ -23,13 +23,11 @@ import type Provider from "oidc-provider"
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import type {SessionIdentity} from "../signin/browser-session.service"
 import {mcpGrantScopes} from "../mcp/grants"
-import {CORE_API_RESOURCE, mcpResource} from "./config"
+import {CORE_API_RESOURCE, GRANTABLE_SCOPES, mcpResource} from "./config"
 import {keepMcpClient} from "./mcp-clients.service"
 
 const logger = createLogger("core").child({service: "oidc-interactions"})
 
-/** The scopes a grant can carry. */
-const GRANTABLE_SCOPES = new Set(["openid", "email", "profile"])
 
 export interface SignedInPerson extends SessionIdentity {
   name: string | null

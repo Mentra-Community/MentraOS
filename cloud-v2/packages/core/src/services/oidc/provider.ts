@@ -44,7 +44,7 @@ import Provider, {errors, interactionPolicy} from "oidc-provider"
 import {loadAccount} from "./account"
 import {findClient} from "./clients"
 import {isMcpClientId} from "./mcp-clients.service"
-import {CORE_API_RESOURCE, MCP_REGISTRATION_PATH, MCP_SCOPE, mcpResource, OIDC_ROUTES, OIDC_SCOPES} from "./config"
+import {CORE_API_RESOURCE, GRANTABLE_SCOPES, MCP_REGISTRATION_PATH, MCP_SCOPE, mcpResource, OIDC_ROUTES, OIDC_SCOPES} from "./config"
 import {OIDC_TOKEN_ALG, oidcSigningJwk} from "./keys"
 import {listGrants, MongoAdapter} from "./mongo-adapter"
 import {cspOrigin, renderPage} from "./pages"
@@ -107,8 +107,6 @@ export function logoutPage(ctx: KoaContextWithOIDC, form: string) {
   })
 }
 
-/** The scopes Core grants a first-party client: what it asked for, among the scopes Core knows. */
-const GRANTABLE_SCOPES = new Set(["openid", "email", "profile"])
 
 /**
  * The grant for this authorization.

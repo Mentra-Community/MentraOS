@@ -8,8 +8,16 @@
  * does not know shows its readable changes instead.
  */
 
-import { OWNS_MINIAPPS_HOLD_REASON, WORKSPACE_ROLES, type AuditEventView, type WorkspaceRole } from "@mentra/workspace-contract";
+import {
+  MEMBER_POLICY_CHANGED_ACTION,
+  MEMBER_POLICY_KEYS,
+  OWNS_MINIAPPS_HOLD_REASON,
+  WORKSPACE_ROLES,
+  type AuditEventView,
+  type WorkspaceRole,
+} from "@mentra/workspace-contract";
 import { ROLE_LABELS } from "../roles";
+import { MEMBER_POLICY_COPY } from "../strings/member-policy";
 import { formatDate, formatDateTime } from "./format";
 
 /** A sentence in runs; `strong` marks the names in it (people, workspaces, keys, roles). */
@@ -26,6 +34,7 @@ type Snapshot = Record<string, unknown>;
 const ACTION_LABELS: Record<string, string> = {
   "workspace.created": "Workspace created",
   "workspace.renamed": "Workspace renamed",
+  [MEMBER_POLICY_CHANGED_ACTION]: "Member settings changed",
   "workspace.deleted": "Workspace deleted",
   "workspace.deletion_hold_set": "Deletion hold set",
   "workspace.deletion_hold_cleared": "Deletion hold cleared",
@@ -131,6 +140,13 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
       const to = text(after.name);
       if (from && to) return done(["Renamed the workspace from ", strong(from), " to ", strong(to)]);
       return done(to ? ["Renamed the workspace to ", strong(to)] : ["Renamed the workspace"]);
+    }
+    case MEMBER_POLICY_CHANGED_ACTION: {
+      // One note per setting that changed, in the words of its switch.
+      const notes = MEMBER_POLICY_KEYS.filter((key) => typeof after[key] === "boolean").map(
+        (key) => `${MEMBER_POLICY_COPY[key].label}: turned ${after[key] ? "on" : "off"}.`,
+      );
+      return done(["Changed what members can do"], notes);
     }
     case "workspace.deleted": {
       const name = text(before.name);

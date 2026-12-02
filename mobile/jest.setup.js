@@ -861,6 +861,8 @@ const mockIslandEntries = () => {
     installMiniappFromJsonUrl: jest.fn(() => Promise.resolve({is_ok: () => true, is_error: () => false})),
     // Fleet's managed/unmanaged answer: a pure module, so tests drive the real one (`setFleetManagementState`).
     ...jest.requireActual("./modules/engine/src/services/fleet/fleetManagementState"),
+    // The miniapps a leave takes off the phone: none, unless a test says which.
+    fleetMiniappsLeavingWith: jest.fn(() => []),
     // Credential vaults (real), over the in-memory expo-secure-store and MMKV mocks above.
     ...jest.requireActual("./modules/engine/src/utils/credentials/platform"),
     // The host's copy of miniapp screens' localStorage (real, over the MMKV mock); one data partition.

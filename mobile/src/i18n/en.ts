@@ -1476,6 +1476,11 @@ const en = {
     cantSeeSpeech: "What you say and hear",
     cantSeePasswords: "Your passwords",
     leaveConfirmTitle: "Leave {{workspace}}?",
+    // The leave confirm names the miniapps the workspace installed here (not drawn on the board, which says only
+    // "Its miniapps come off this phone."): the list follows the first, the second stands alone, and the third is
+    // for when the phone could not read what is installed.
+    leaveConfirmMiniapps: "These miniapps come off this phone:",
+    leaveConfirmNoMiniapps: "No miniapps come off this phone.",
     leaveConfirmMessage: "Its miniapps come off this phone.",
     leaveConfirmLeave: "Leave",
     leaveConfirmCancel: "Cancel",
@@ -1492,6 +1497,10 @@ const en = {
     lastOwner:
       "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
     somethingWentWrong: "Something went wrong. Try again.",
+    // Not drawn on the board: what a member sees when their workspace's Owners turned off leaving, or joining
+    // other workspaces (the workspace's member settings in Mentra Portal).
+    leaveNotAllowed: "This workspace's Owners don't let members leave. Ask an Owner.",
+    joinNotAllowed: "A workspace you're in doesn't let its members join other workspaces.",
     // The update offered to a running miniapp, beside its close button: tapping it restarts the miniapp on the update.
     updateOffer: "Update",
     updateOfferLabel: "Update {{name}}. It will restart.",

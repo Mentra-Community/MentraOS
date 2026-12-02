@@ -153,6 +153,16 @@ describe("audit events as sentences", () => {
       "Created the workspace Northwind with alex@acme.test as Owner",
     );
     expect(say(event("workspace.renamed", { before: { name: "A" }, after: { name: "B" } }))).toBe("Renamed the workspace from A to B");
+    const policyChange = event("workspace.member_policy_changed", {
+      before: { membersMayLeave: true, membersMayJoinOthers: false },
+      after: { membersMayLeave: false, membersMayJoinOthers: true },
+    });
+    expect(say(policyChange)).toBe("Changed what members can do");
+    expect(notes(policyChange)).toEqual([
+      "Members can leave this workspace: turned off.",
+      "Members can join other workspaces: turned on.",
+    ]);
+    expect(actionLabel("workspace.member_policy_changed")).toBe("Member settings changed");
     expect(say(event("workspace.deleted", { before: { name: "Acme", status: "active" }, after: { status: "deleted" } }))).toBe(
       "Deleted the workspace Acme",
     );

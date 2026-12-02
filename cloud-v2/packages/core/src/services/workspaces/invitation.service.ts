@@ -81,6 +81,7 @@ import {
   requireMembershipManager,
   roleEntry,
   touchWorkspace,
+  workspaceRefusingOtherJoins,
   type Actor,
 } from "./workspace.service"
 import {fail} from "./workspace-error"
@@ -317,7 +318,8 @@ export async function peekInvitation(token: string): Promise<InvitationPreview |
  * The invitations addressed to the signed-in person that they can accept now, newest first: pending,
  * not expired, to an active workspace they are not already in, from an inviter whose authority still
  * grants the role. Matched on the person's verified email, case aside; never carries a token. At most
- * 100, found among the newest 1,000 pending rows for the address.
+ * 100, found among the newest 1,000 pending rows for the address. None while a workspace they are in
+ * doesn't let its members join other workspaces (`workspaceRefusingOtherJoins`): they could accept none.
  *
  * Refused like accepting: a key or an actor with no id (`forbidden`), an unverified or missing email
  * (`email_unverified`), a deleted account (`account_deleted`).
@@ -329,6 +331,7 @@ export async function listInvitationsForPerson(actor: Actor & {kind: "user"}): P
     fail("email_unverified", "verify your email address to see the invitations sent to it")
   }
   if (await isDeletedAccountId(actor.mentraUserId)) fail("account_deleted", "this account is deleted")
+  if (await workspaceRefusingOtherJoins(null, actor)) return []
 
   // Read newest first in batches and keep what can be accepted: the cap applies to those, so unusable
   // rows (a deleted workspace, one they are in, a lapsed inviter) never crowd out older usable ones.
@@ -391,7 +394,9 @@ async function acceptableFor(
  * (`invitation_expired`), an inviter whose authority no longer grants the role
  * (`invitation_not_found`), wrong or unverified email (`email_mismatch`), a
  * deleted account (`account_deleted`; deleted accounts are no principals), already
- * an active member (`already_member`; the invitation stays pending). One
+ * an active member (`already_member`; the invitation stays pending), a member of a
+ * workspace whose Owners don't let members join other workspaces (`join_not_allowed`;
+ * the invitation stays pending). One
  * transaction claims the invitation, inserts the membership under a new
  * `membershipId`, bumps `authorizationRevision` and records the audit events,
  * so a second accept of the same token finds nothing to claim.
@@ -451,6 +456,9 @@ async function acceptPendingInvitation(
       .session(session)
       .lean()
     if (existing) fail("already_member", "already a member of this workspace")
+    if (await workspaceRefusingOtherJoins(session, actor)) {
+      fail("join_not_allowed", "a workspace you are in doesn't let its members join other workspaces. Ask one of its owners.")
+    }
     // The person is about to hold a workspace of this invitation: an empty automatic one of their own gives way.
     await yieldAutomaticWorkspace(session, actor, actor.mentraUserId, {except: invitation.workspaceId})
 

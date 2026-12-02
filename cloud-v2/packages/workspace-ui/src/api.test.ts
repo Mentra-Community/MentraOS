@@ -85,14 +85,16 @@ describe("createWorkspaceApi: routes", () => {
   });
 
   test("reads, renames and deletes a workspace", async () => {
-    const rec = recordingFetch(Response.json({}), Response.json({}), noContent());
+    const rec = recordingFetch(Response.json({}), Response.json({}), Response.json({}), noContent());
     const api = createWorkspaceApi({ basePath: "/api/workspaces", fetch: rec.fetch });
     await api.getWorkspace("ws_1");
     await api.renameWorkspace("ws_1", "Renamed", 4);
+    await api.setMemberPolicy("ws_1", { membersMayLeave: false }, 5);
     expect(await api.deleteWorkspace("ws_1", "Renamed")).toBeUndefined();
     expect(rec.calls).toMatchObject([
       { url: "/api/workspaces/ws_1", method: "GET" },
       { url: "/api/workspaces/ws_1", method: "PATCH", body: { name: "Renamed", expectedRevision: 4 } },
+      { url: "/api/workspaces/ws_1/member-policy", method: "PATCH", body: { membersMayLeave: false, expectedRevision: 5 } },
       { url: "/api/workspaces/ws_1", method: "DELETE", body: { confirmName: "Renamed" } },
     ]);
   });

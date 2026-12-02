@@ -12,7 +12,9 @@ import {useNavigationStore} from "@/stores/navigation"
 
 /**
  * The workspace the person is in: its name and their role, who manages them (only while Fleet manages them), what
- * the workspace can and can't see, and Leave. Hidden when they are in no workspace. The role is read again each time the page gains focus.
+ * the workspace can and can't see, and Leave. In place of Leave, the only Owner reads why they cannot leave from the
+ * phone, and a member whose workspace's Owners don't let members leave (`mayLeave: false`) reads that. Hidden when
+ * they are in no workspace. The workspace is read again each time the page gains focus.
  */
 export default function WorkspaceScreen() {
   const {goBack} = useNavigationStore.getState()
@@ -21,10 +23,12 @@ export default function WorkspaceScreen() {
   const loaded = useMyWorkspaceStore((state) => state.loaded)
   const managed = useIsManagedByFleet()
   const [lastOwner, setLastOwner] = useState(false)
+  const [leaveRefused, setLeaveRefused] = useState(false)
   const [leaving, setLeaving] = useState(false)
 
   useFocusEffect(
     useCallback(() => {
+      setLeaveRefused(false)
       void refreshMyWorkspace()
     }, []),
   )
@@ -36,11 +40,17 @@ export default function WorkspaceScreen() {
 
   if (!workspace) return null
 
+  // What Core last said, or a refusal heard since: that one stands until the page reads the workspace again.
+  const notAllowed = workspace.mayLeave === false || leaveRefused
+
   const leave = async () => {
     if (leaving) return
     setLeaving(true)
     try {
-      if ((await leaveWithConfirm(workspace)) === "last_owner") setLastOwner(true)
+      const outcome = await leaveWithConfirm(workspace)
+      if (outcome === "last_owner") setLastOwner(true)
+      // The Owners turned leaving off since the page read the workspace.
+      if (outcome === "not_allowed") setLeaveRefused(true)
     } finally {
       setLeaving(false)
     }
@@ -64,6 +74,12 @@ export default function WorkspaceScreen() {
             text={translate("fleet:lastOwner")}
             className="text-center text-[15px] leading-[21px] text-muted-foreground"
             testID="workspace.lastOwner"
+          />
+        ) : notAllowed ? (
+          <Text
+            text={translate("fleet:leaveNotAllowed")}
+            className="text-center text-[15px] leading-[21px] text-muted-foreground"
+            testID="workspace.leaveNotAllowed"
           />
         ) : (
           <Button

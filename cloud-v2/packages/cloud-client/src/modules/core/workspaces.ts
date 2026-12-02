@@ -11,7 +11,7 @@
  * Each call is made as the account whose Core token it carries (see `account-call.ts`): an answer that comes back after
  * the account changed is discarded as `SessionChangedError`, and a 401 refreshes the token once. A failure keeps
  * Core's status and error code on a `CoreRequestError` (`already_in_workspace`, `last_owner`, `invitation_expired`,
- * `invitation_not_found`, `email_unverified`, `membership_changed`, ...) and never carries Core's wording.
+ * `invitation_not_found`, `email_unverified`, `membership_changed`, `leave_not_allowed`, `join_not_allowed`, ...) and never carries Core's wording.
  */
 import type {
   AcceptInvitationResult,
@@ -52,6 +52,7 @@ function readWorkspace(value: unknown): MyWorkspace {
     membershipId: value.membershipId,
     // An older Core sends none.
     ...(typeof value.automatic === "boolean" ? {automatic: value.automatic} : {}),
+    ...(typeof value.mayLeave === "boolean" ? {mayLeave: value.mayLeave} : {}),
   }
 }
 
