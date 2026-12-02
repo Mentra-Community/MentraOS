@@ -139,6 +139,7 @@ beforeAll(async () => {
           access: "read",
         },
         {id: "set_transcription_enabled", description: "Switch transcription.", parameters: {type: "object", properties: {enabled: {type: "boolean"}}}},
+        {id: "create_note", description: "Write a note.", parameters: {type: "object", properties: {text: {type: "string"}}}, route: "/mcp/create_note", access: "write"},
       ],
       NOTES_BACKEND,
     ),
@@ -326,10 +327,13 @@ describe("M02-M05: a person connects an AI client", () => {
     expect(claims).toMatchObject({aud: MCP, sub: who, client_id: clientId, mentra_grant: expect.any(String)})
     expect(tokens.refresh_token).toBeString()
 
-    // M03: only the granted miniapp's routed read tools.
+    // M03: the granted miniapp's routed tools, read and write; its phone-only action isn't one.
     expect((await rpc(tokens.access_token, "initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test", version: "1"}})).body.result.protocolVersion).toBe("2025-06-18")
     const listed = await rpc(tokens.access_token, "tools/list")
-    expect(listed.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual(["notes__get_notes"])
+    expect(listed.body.result.tools.map((tool: {name: string; annotations: {readOnlyHint: boolean}}) => [tool.name, tool.annotations.readOnlyHint])).toEqual([
+      ["notes__get_notes", true],
+      ["notes__create_note", false],
+    ])
 
     const posted: Array<{url: string; claims: jose.JWTPayload; json: string}> = []
     const post = spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (url, options) => {
@@ -471,6 +475,28 @@ describe("M06: a workspace key", () => {
     // Revoked, the next call fails.
     await revokeCredential(owner, credential.credentialId)
     expect((await rest("/api/tools", token)).status).toBe(401)
+  })
+
+  test("a key with tools.write also lists and calls the write tools, with the write scope", async () => {
+    const owner = await member("writer")
+    const workspace = await createWorkspace(owner, {name: "Writers"})
+    await assign(workspace.workspaceId, [DOCS])
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read", "tools.write"]})
+    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string}>}
+    expect(listed.tools.map((tool) => tool.name)).toEqual([
+      "documentation__export_reports",
+      "documentation__get_report",
+      "documentation__delete_report",
+    ])
+    const scopes: unknown[] = []
+    const post = spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (_url, options) => {
+      scopes.push(jose.decodeJwt(options.bearer).scope)
+      return {kind: "answered", status: 200, body: JSON.stringify({result: {deleted: true}}), retryAfter: null}
+    })
+    expect((await rest("/api/tools/documentation/delete_report", token, {})).status).toBe(200)
+    expect((await rest("/api/tools/documentation/get_report", token, {id: "r1"})).status).toBe(200)
+    post.mockRestore()
+    expect(scopes).toEqual(["read write", "read"])
   })
 
   test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {

@@ -27,8 +27,8 @@ const logger = createLogger("core").child({service: "mcp-call"})
 export const MCP_CALL_TIMEOUT_MS = 30_000
 /** The largest answer a backend may give, in bytes. */
 export const MCP_RESULT_MAX_BYTES = 1024 * 1024
-/** What a grant allows: Phase 1 grants are read only. */
-const GRANT_SCOPE = "read"
+/** The `scope` a call's token carries: what its tool needs, so a backend serving it to the phone too can check it. */
+const scopeFor = (tool: CatalogTool) => (tool.action.access === "write" ? "read write" : "read")
 /** The miniapp token a call carries lives just past the call. */
 const CALL_TOKEN_TTL_SEC = 120
 
@@ -174,7 +174,7 @@ export async function runTool(
         ...(caller.workspace
           ? {assigningWorkspaceId: caller.workspace.workspaceId, assigningWorkspaceRole: caller.workspace.role}
           : {}),
-        client: {clientId: caller.workspace ? caller.clientId : `mcp:${caller.clientId}`, ttlSec: CALL_TOKEN_TTL_SEC, scope: GRANT_SCOPE},
+        client: {clientId: caller.workspace ? caller.clientId : `mcp:${caller.clientId}`, ttlSec: CALL_TOKEN_TTL_SEC, scope: scopeFor(tool)},
       }))
     } catch (error) {
       if (!(error instanceof MiniappTokenUnavailableError)) throw error

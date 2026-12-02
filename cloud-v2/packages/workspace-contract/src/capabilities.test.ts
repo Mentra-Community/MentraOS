@@ -31,7 +31,7 @@ describe("capabilitiesForRole", () => {
   })
 
   test("each role holds exactly the documented capability set", () => {
-    const member: WorkspaceCapability[] = ["workspace.read", "miniapps.access", "tools.read"]
+    const member: WorkspaceCapability[] = ["workspace.read", "miniapps.access", "tools.read", "tools.write"]
     const developer: WorkspaceCapability[] = [...member, "miniapps.publish", "miniapps.credentials.create"]
     const admin: WorkspaceCapability[] = [
       ...developer,

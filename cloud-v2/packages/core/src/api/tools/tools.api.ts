@@ -1,7 +1,7 @@
 /**
  * @fileoverview The Mentra MCP's REST face (design: design_docs/platform/mentra-mcp/spec.md, open question 1): the
  * same tools, for a company's IT system or a script that speaks HTTP rather than MCP. A workspace key with
- * `tools.read` is the bearer (`services/mcp/workspace-key.ts`). The tools, the checks, the token the backend gets and
+ * `tools.read` or `tools.write` is the bearer (`services/mcp/workspace-key.ts`). The tools, the checks, the token the backend gets and
  * the limits are the MCP's: a call goes through the same `runTool`.
  *
  *   GET  /api/tools                     {tools: [{miniapp, tool, name, description, inputSchema, outputSchema, path}]}
@@ -45,7 +45,7 @@ function withKey(handler: Handler) {
     const caller = token && isCredentialToken(token) ? await workspaceKeyCaller(token) : null
     if (!caller) {
       c.header("www-authenticate", 'Bearer error="invalid_token"')
-      return c.json({error: {code: "unauthorized", message: "Send a workspace key with the tools.read scope as the bearer token."}}, 401)
+      return c.json({error: {code: "unauthorized", message: "Send a workspace key with tools.read or tools.write as the bearer token."}}, 401)
     }
     return handler(c, caller)
   }

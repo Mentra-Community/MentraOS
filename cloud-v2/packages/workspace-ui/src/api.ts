@@ -47,7 +47,7 @@ export interface AcceptedInvitation {
 
 export interface CreateCredentialInput {
   name: string;
-  /** `miniapps.publish` (the default), `fleet.read`, `miniapps.assign` and `tools.read`, each held by the creator's role. */
+  /** `miniapps.publish` (the default), `fleet.read`, `miniapps.assign`, `tools.read` and `tools.write`, each held by the creator's role. */
   scopes?: string[];
   /** Restricts the credential to these packages. Omit for every package of the workspace. */
   packageNames?: string[];

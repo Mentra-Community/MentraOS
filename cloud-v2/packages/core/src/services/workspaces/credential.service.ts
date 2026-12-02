@@ -21,7 +21,7 @@
  *    membership.
  *  - a workspace credential created by a member: its scopes (`miniapps.publish` by default; also
  *    `fleet.read` and `miniapps.assign`, to read and change the workspace's managed miniapps and their
- *    settings, and `tools.read`, to read its miniapps' data through their tools, each only if the creator's role holds it when the key is made) intersected with what the creator's
+ *    settings, and `tools.read` and `tools.write`, to use its miniapps' read and write tools, each only if the creator's role holds it when the key is made) intersected with what the creator's
  *    membership role grants now. Demoting the creator narrows the key, removing
  *    them ends it (the membership row ends, and removal also revokes the key),
  *    and rejoining is a new membership row, so it never revives the old key.
@@ -100,9 +100,10 @@ const LAST_USED_THROTTLE_MS = 60_000
 const PUBLISH_SCOPE = "miniapps.publish"
 /**
  * What a member's workspace key may be created with: publishing, reading and changing Fleet's managed miniapps, and
- * reading the workspace's miniapps' data through their tools (`tools.read`: the Mentra MCP and `/api/tools`).
+ * using the workspace's miniapps' tools (`tools.read` for their read tools, `tools.write` for their write tools: the
+ * Mentra MCP and `/api/tools`).
  */
-export const WORKSPACE_KEY_SCOPES = [PUBLISH_SCOPE, "fleet.read", "miniapps.assign", "tools.read"] as const
+export const WORKSPACE_KEY_SCOPES = [PUBLISH_SCOPE, "fleet.read", "miniapps.assign", "tools.read", "tools.write"] as const
 
 /** A key as validation resolves it: the contract's principal, and the address of the person who created it. */
 export type ValidatedCredential = Extract<CorePrincipal, {kind: "credential"}> & {

@@ -22,8 +22,9 @@ export const WORKSPACE_CAPABILITIES = [
   "workspace.licenses.read",
   "workspace.licenses.assign",
   "workspace.billing.manage",
-  // Read the workspace's miniapps' data through their tools (the Mentra MCP and its REST face), as the role allows.
+  // Use the workspace's miniapps' read and write tools (the Mentra MCP and its REST face), as the role allows.
   "tools.read",
+  "tools.write",
 ] as const
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number]
 
@@ -50,7 +51,7 @@ export const OPERATOR_KEY_SCOPES: readonly OrganizationCapability[] = ORGANIZATI
 
 /** Capabilities each role adds on top of the role below it. */
 const ROLE_ADDITIONS: Record<WorkspaceRole, readonly WorkspaceCapability[]> = {
-  member: ["workspace.read", "miniapps.access", "tools.read"],
+  member: ["workspace.read", "miniapps.access", "tools.read", "tools.write"],
   developer: ["miniapps.publish", "miniapps.credentials.create"],
   admin: [
     "workspace.members.read",

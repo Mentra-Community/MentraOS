@@ -28,7 +28,7 @@ import {loadAccount} from "../../services/oidc/account"
 import {extendProvider} from "../../services/oidc/bridge"
 import {ACCOUNT_CLIENT_ID, CONNECTIONS_PATH} from "../../services/oidc/clients"
 import {mcpResource, OIDC_ROUTES, oidcIssuer} from "../../services/oidc/config"
-import {grantedReadPackages} from "../../services/mcp/grants"
+import {anyGrantedPackage, grantedPackagesOf} from "../../services/mcp/grants"
 import {mcpClientNames, isMcpClientId} from "../../services/oidc/mcp-clients.service"
 import {listGrants, revokeGrantsOfClient} from "../../services/oidc/mongo-adapter"
 import {MiniappRegistryEntryModel} from "../../models/miniapp-registry.model"
@@ -79,7 +79,7 @@ export async function connectionsOf(mentraUserId: string): Promise<Connection[]>
     mcpClientNames(clientIds.filter(isMcpClientId)),
   ])
   const resource = mcpResource()
-  const packagesOf = (grant: (typeof grants)[number]) => (resource ? [...grantedReadPackages(grant.resources[resource] ?? [])] : [])
+  const packagesOf = (grant: (typeof grants)[number]) => (resource ? [...anyGrantedPackage(grantedPackagesOf(grant.resources[resource] ?? []))] : [])
   const packageNames = await miniappNames([...new Set(grants.flatMap(packagesOf))])
   const byClient = new Map<string, Connection & {packages: Set<string>}>()
   for (const grant of grants) {
