@@ -37,6 +37,29 @@ const ensureBluetoothSdkExpoAdapterPodEnv = (podfile: string): string => {
   return podfile.replace(/(target\s+['"][^'"]+['"]\s+do\n)/, `$1${insertion}`)
 }
 
+/**
+ * onnxruntime's C library (the `onnxruntime-c` pod the SDK depends on), from Mentra's copy of the pod: the copy
+ * CocoaPods downloaded from download.onnxruntime.ai, the pod's own source, which can be unreachable. The podspec is
+ * Microsoft's, with its source pointing at the copy and its sha256.
+ */
+export const ONNXRUNTIME_C_PODSPEC =
+  "https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/onnxruntime-c-1.18.0/onnxruntime-c.podspec.json"
+
+/** The app's Podfile takes onnxruntime-c from Mentra's copy, unless it already names a source for it. */
+export const ensureOnnxRuntimePod = (podfile: string): string => {
+  if (/^\s*pod\s+['"]onnxruntime-c['"]/m.test(podfile)) {
+    return podfile
+  }
+
+  const insertion = [
+    "  # The Bluetooth SDK's speech models run on onnxruntime's C library, from Mentra's copy of its pod.",
+    `  pod 'onnxruntime-c', :podspec => '${ONNXRUNTIME_C_PODSPEC}'`,
+    "",
+  ].join("\n")
+
+  return podfile.replace(/(target\s+['"][^'"]+['"]\s+do\n)/, `$1${insertion}`)
+}
+
 const withXcodeEnvLocal: ConfigPlugin = (config) => {
   return withDangerousMod(config, [
     "ios",
@@ -125,7 +148,7 @@ export function applyBluetoothSdkEntitlements<T extends Record<string, unknown>>
 
 export const withIosConfiguration: ConfigPlugin<BluetoothSdkPluginProps> = (config, props) => {
   config = withPodfile(config, (config) => {
-    config.modResults.contents = ensureBluetoothSdkExpoAdapterPodEnv(config.modResults.contents)
+    config.modResults.contents = ensureOnnxRuntimePod(ensureBluetoothSdkExpoAdapterPodEnv(config.modResults.contents))
     return config
   })
   config = withBluetoothSdkInfoPlist(config, props)
