@@ -1,4 +1,4 @@
-import {PermissionsAndroid, Platform} from "react-native"
+import {Platform} from "react-native"
 
 import {bluetoothSdkMock, resetBluetoothSdkMock} from "@/test-utils/mockBluetoothSdk"
 
@@ -60,7 +60,7 @@ beforeEach(async () => {
     name: "A",
   })
   await startOtaDeviceSession()
-  jest.spyOn(PermissionsAndroid, "check").mockResolvedValue(true)
+  service.ensureGlassesWifiPermission.mockReset().mockResolvedValue(true)
   wifi.isEnabled.mockReset().mockResolvedValue(true)
   netInfo.fetch.mockReset().mockResolvedValue(wifiInternet)
   delete mockSeams.requestPhoneWifiEnable
@@ -94,6 +94,14 @@ it("asks for Wi-Fi before downloading and continues once Wi-Fi carries the inter
   expect(netInfo.fetch).toHaveBeenCalledTimes(2)
   expect(downloader.prepareArtifacts).toHaveBeenCalledTimes(1)
   expect(service.holdGlassesWifi).toHaveBeenCalledTimes(1)
+})
+
+it("asks the glasses Wi-Fi link's permission, and fails before the download when it is refused", async () => {
+  service.ensureGlassesWifiPermission.mockResolvedValue(false)
+  await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_wifi_permission_denied"})
+  expect(service.ensureGlassesWifiPermission).toHaveBeenCalledTimes(1)
+  expect(downloader.prepareArtifacts).not.toHaveBeenCalled()
+  expect(service.holdGlassesWifi).not.toHaveBeenCalled()
 })
 
 it("fails as Wi-Fi off, before the download or glasses hotspot, when the prompt is declined", async () => {

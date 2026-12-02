@@ -27,6 +27,7 @@ import {OTA_ERROR_ENGLISH_COPY, phoneOtaErrorCopyKey} from "./OtaErrorMapping"
 import type {OtaArtifactFailure} from "./OtaArtifactFailure"
 import {waitForOtaInternet} from "./OtaInternetRecovery"
 import {submitOtaFailureReport, type OtaFailureReason} from "./OtaFailureReportService"
+import {isReportedWifiDirectJoinFailure} from "./WifiDirectJoinReportService"
 import {OtaArtifactError, type OtaArtifactDownloadProgress} from "./OtaArtifactDownloader"
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "./OtaDeviceSession"
 import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpdateCheckService"
@@ -1795,7 +1796,10 @@ class OtaInstallCoordinator {
       if (this.selectedTransport === "hotspot" && !nativeStartAttempted) {
         ownership.outcome = "rejected"
         this.clearStuckTimeout()
-        this.reportFailure("hotspot_preflight_failed", err instanceof OtaArtifactError ? err.failure : undefined)
+        // A Wi-Fi Direct join failure was reported by the link itself, as for every feature.
+        if (!isReportedWifiDirectJoinFailure(err)) {
+          this.reportFailure("hotspot_preflight_failed", err instanceof OtaArtifactError ? err.failure : undefined)
+        }
         // Unconfirmed cleanup stays with the transport, which retries it on the next attempt;
         // it must not leave the screen on "starting" without the error.
         try {

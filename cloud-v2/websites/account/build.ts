@@ -14,6 +14,7 @@
  */
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ASSETS_DIR, ASSETS_PUBLIC_PATH, finishSiteBuild, placeSitePage } from "../../scripts/site-assets";
 import { buildHeadersFile, supabaseOrigin } from "./src/lib/headers";
 
 export { buildHeadersFile } from "./src/lib/headers";
@@ -40,8 +41,9 @@ async function build() {
 
   const result = await Bun.build({
     entrypoints: [path.join(root, "src/index.html")],
-    outdir,
-    publicPath: "/",
+    // Everything Bun writes is under /assets/ (scripts/site-assets.ts); the page moves up after.
+    outdir: path.join(outdir, ASSETS_DIR),
+    publicPath: ASSETS_PUBLIC_PATH,
     minify: true,
     target: "browser",
     sourcemap: "linked",
@@ -59,6 +61,7 @@ async function build() {
     console.log(` ${path.relative(root, output.path)}  ${(output.size / 1024).toFixed(1)} KB`);
   }
 
+  await placeSitePage(outdir);
   await cp(path.join(root, "public"), outdir, { recursive: true, force: true });
   const htmlPath = path.join(outdir, "index.html");
   const html = await readFile(htmlPath, "utf8");
@@ -67,6 +70,7 @@ async function build() {
   await writeFile(htmlPath, html.replace("</head>", `${preloads.join("")}</head>`));
   await writeFile(path.join(outdir, "_headers"), buildHeadersFile(config.SUPABASE_URL));
   console.log(` dist/_headers  connect-src 'self' ${origin}`);
+  await finishSiteBuild(outdir);
 }
 
 if (import.meta.main) {

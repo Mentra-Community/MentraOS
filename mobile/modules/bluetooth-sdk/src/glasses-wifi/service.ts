@@ -81,6 +81,9 @@ export class GlassesWifiError extends Error {
   }
 }
 
+/** A Wi-Fi Direct join that failed while someone held the link, whichever feature it was for. */
+export type WifiDirectJoinFailure = {error: GlassesWifiError; consumers: string[]}
+
 /** How often an enable is re-sent while a join waits: the glasses stop an AP unused for 120 s. */
 export const JOIN_KEEPALIVE_MS = 30_000
 /** The glasses report the AP enabled before its SSID is in the phone's scan. */
@@ -114,6 +117,7 @@ let watching: (() => void) | null = null
 let cancelRestore: (() => void) | null = null
 let cancelDeadline: (() => void) | null = null
 const upListeners = new Set<(up: boolean) => void>()
+const failureListeners = new Set<(failure: WifiDirectJoinFailure) => void>()
 let reclaiming: {remove(): void} | null = null
 
 /** The link's binding; whoever listens hears it go up and down. */
@@ -161,6 +165,14 @@ function setHotspot(enabled: boolean): Promise<HotspotStatus> {
   const run = commands.then(send, send)
   commands = run.catch(() => undefined)
   return run
+}
+
+/**
+ * Android: ask for the permission every join needs, the one [holdGlassesWifi] asks for itself, so a
+ * consumer can ask before slow work it would otherwise waste. Resolves to whether it's granted; true on iOS.
+ */
+export function ensureGlassesWifiPermission(): Promise<boolean> {
+  return native.ensureWifiPermission()
 }
 
 /** Hold the glasses Wi-Fi link, bringing it up if nobody holds it yet. */
@@ -285,10 +297,16 @@ async function joinHotspot(first: Holder | null, report: (line: string) => void)
 /** The native join asks the glasses for their group over Bluetooth and joins it, with no prompt. */
 async function joinWifiDirect(report: (line: string) => void): Promise<GlassesWifiBinding> {
   assertWanted()
+  const fail = (cause: unknown) => {
+    const error = new GlassesWifiError("join", cause)
+    // A join given up because nobody wants the link any more is no failure.
+    if (holders.size > 0) failed(error)
+    return error
+  }
   const joined = await native.joinWifiDirect(purpose()).catch((error) => {
-    throw new GlassesWifiError("join", error)
+    throw fail(error)
   })
-  if (!joined.gateway) throw new GlassesWifiError("join", new Error("The glasses reported no group address"))
+  if (!joined.gateway) throw fail(new Error("The glasses reported no group address"))
   report(`Joined the glasses' Wi-Fi Direct group ${joined.ssid}`)
   // A group has no password the consumers need: the phone joined it with the one the glasses sent.
   return {ssid: joined.ssid, password: "", gateway: joined.gateway, phoneIpv4: joined.localAddress}
@@ -592,5 +610,28 @@ export function onGlassesWifiUp(listener: (up: boolean) => void): () => void {
   upListeners.add(listener)
   return () => {
     upListeners.delete(listener)
+  }
+}
+
+/**
+ * Hear every Wi-Fi Direct join that fails while the link is held, once per failed join, before the
+ * holders' `ready()` rejects with the same error. The Mentra engine files one incident report each,
+ * so no feature reports a link failure itself.
+ */
+export function onWifiDirectJoinFailure(listener: (failure: WifiDirectJoinFailure) => void): () => void {
+  failureListeners.add(listener)
+  return () => {
+    failureListeners.delete(listener)
+  }
+}
+
+function failed(error: GlassesWifiError): void {
+  const failure = {error, consumers: [...holders].map((holder) => holder.options.consumer)}
+  for (const listener of failureListeners) {
+    try {
+      listener(failure)
+    } catch (cause) {
+      console.warn("[GlassesWifi] A join failure listener failed", cause)
+    }
   }
 }

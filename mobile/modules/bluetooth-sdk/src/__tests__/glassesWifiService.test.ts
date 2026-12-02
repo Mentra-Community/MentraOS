@@ -20,6 +20,7 @@ const mockState = {
   permission: true,
   permissionAsks: 0,
   directJoins: 0,
+  directJoinError: null as Error | null,
   joins: 0,
   joinAnswers: [] as Array<string | Error | Promise<string>>,
   disconnects: 0,
@@ -65,6 +66,7 @@ jest.mock("../glasses-wifi/native", () => ({
   },
   joinWifiDirect: async () => {
     mockState.directJoins++
+    if (mockState.directJoinError) throw mockState.directJoinError
     return {ssid: "DIRECT-ML-abcd", localAddress: "192.168.43.50", gateway: "192.168.43.1"}
   },
   leave: async () => {
@@ -96,6 +98,7 @@ const {
   holdGlassesWifi,
   holdGlassesWifiIfUp,
   onGlassesWifiUp,
+  onWifiDirectJoinFailure,
   LATE_ENABLE_WINDOW_MS,
   RELEASE_LINGER_MS,
   RESTORE_DEADLINE_MS,
@@ -116,6 +119,7 @@ beforeEach(() => {
     script: [],
     joins: 0,
     directJoins: 0,
+    directJoinError: null,
     wifiDirect: false,
     permission: true,
     permissionAsks: 0,
@@ -448,6 +452,17 @@ describe("the Wi-Fi Direct link", () => {
     await lingerOut()
     expect(mockState.commands).toEqual([])
     expect(mockState.disconnects).toBe(1)
+  })
+
+  test("a failed join is heard once, with who held the link, before the holder's hold rejects with it", async () => {
+    mockState.wifiDirect = true
+    mockState.directJoinError = Object.assign(new Error("wifi_direct_join_timeout"), {code: "wifi_direct_join_timeout"})
+    const heard: Array<{code?: string; consumers: string[]}> = []
+    const stop = onWifiDirectJoinFailure(({error, consumers}) => heard.push({code: error.code, consumers}))
+    const failure = holdGlassesWifi({consumer: "hotspot-ota"}).catch((error) => error)
+    expect(await failure).toBeInstanceOf(GlassesWifiError)
+    expect(heard).toEqual([{code: "wifi_direct_join_timeout", consumers: ["hotspot-ota"]}])
+    stop()
   })
 
   test("the link asks for the Nearby devices permission itself; refused, it joins nothing", async () => {

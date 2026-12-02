@@ -1,4 +1,4 @@
-import {PermissionsAndroid, Platform} from "react-native"
+import {PermissionsAndroid, Platform, type Permission} from "react-native"
 
 // The service is this module's only caller; it reaches the native joins through it.
 // eslint-disable-next-line no-restricted-imports
@@ -26,6 +26,13 @@ const native = () => {
 
 const requestId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2)}`
 
+/** Android: Nearby devices exists from API 33; before it, Wi-Fi scans and Wi-Fi Direct need fine location. */
+export function wifiPermissionForAndroid(apiLevel: number): Permission {
+  return apiLevel >= 33
+    ? PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES
+    : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+}
+
 /**
  * Android: the permission any join to the glasses' Wi-Fi needs (Nearby devices from Android 13, location before),
  * asked for once when it isn't granted. Without it Wi-Fi Direct can't run, and the phone would fall back to the
@@ -33,10 +40,7 @@ const requestId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().t
  */
 export async function ensureWifiPermission(): Promise<boolean> {
   if (Platform.OS !== "android") return true
-  const permission =
-    Number(Platform.Version) >= 33
-      ? PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES
-      : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+  const permission = wifiPermissionForAndroid(Number(Platform.Version))
   if (await PermissionsAndroid.check(permission)) return true
   return (await PermissionsAndroid.request(permission)) === PermissionsAndroid.RESULTS.GRANTED
 }

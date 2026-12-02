@@ -9,12 +9,15 @@
 import {cancel, download, isScoped, onDownloadProgress, request} from "./native"
 
 export {
+  ensureGlassesWifiPermission,
   GlassesWifiError,
   holdGlassesWifi,
+  onWifiDirectJoinFailure,
   type GlassesWifiBinding,
   type GlassesWifiEvent,
   type GlassesWifiHold,
   type GlassesWifiHoldOptions,
+  type WifiDirectJoinFailure,
 } from "./service"
 export {createLink, linkState, onLinkChange, type GlassesLink, type LinkState} from "./link"
 export {openCameraSession, type CameraSession, type HoldWarm} from "./camera-session"
