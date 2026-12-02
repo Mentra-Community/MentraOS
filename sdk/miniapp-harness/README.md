@@ -29,7 +29,10 @@ the screen showed, `failed-<variant>.png`.
   SDK session, typed against it): speech, photos, the glasses' connection and battery, configuration, permissions and
   storage are the scenario's.
 - **The backend** is whatever the miniapp gives: Docs runs its real backend in this process and answers the model and
-  vPIC from each scenario. A scenario's `routes` answer or fail any route first (`"*": "offline"`).
+  vPIC from each scenario. A scenario's `routes` answer or fail any route first (`"*": "offline"`). A screen that syncs
+  over a WebSocket to its backend gets the miniapp's `socket` on the other end, a server of its own for each variant:
+  Notes plays its backend's sync protocol there from the scenario's notes. Any other socket the page opens is refused
+  and fails the scenario.
 - **Time** starts at the same moment every run (2026-06-01 10:30 Pacific) in both the page and the background, and
   runs, so a scenario's screenshots are the same from one run to the next.
 
@@ -44,12 +47,13 @@ Those need the lab's routines (`testing/`, the `verify-on-hardware` skill).
 1. `@mentra/miniapp-harness` in its devDependencies, and `../../public/mentraos/sdk/miniapp-harness` in its
    `workspaces`.
 2. `scenarios/<name>.ts`: a `Miniapp` — its package name, its built screen folder, the photos its scenarios show the
-   camera, its backend (`fetch`) and `start(fake)`, which starts its background as its `registerMiniapp` entry does.
+   camera, its backend (`fetch`, and `socket` for a screen that syncs over a WebSocket) and `start(fake)`, which starts
+   its background as its `registerMiniapp` entry does.
 3. `scenarios/scenarios.ts`: the scenarios. `scenarios/run.ts`: `await main(miniapp, SCENARIOS, outFolder)`.
 4. A `scenarios` script that builds the screen and runs `scenarios/run.ts`: CI runs it for every PR that changes the
    miniapp (`.github/ci/run-miniapp.sh`). Add `scenarios/out/` to its `.gitignore`.
 
-See `miniapps/documentation/scenarios/` for one.
+See `miniapps/documentation/scenarios/` for one, and `miniapps/notes/scenarios/` for one that syncs over a socket.
 
 ## A scenario
 

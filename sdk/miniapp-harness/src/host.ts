@@ -127,7 +127,23 @@ export interface OpenScreenOptions {
    * The miniapp's backend as its screen loads it itself (an `<img>` of a photo URL the backend signed): the page's
    * requests under `url` are answered by `fetch`, the session's backend, as the background's are.
    */
-  backend?: {url: string; fetch: (url: string, init?: RequestInit) => Promise<Response>}
+  backend?: {
+    url: string
+    fetch: (url: string, init?: RequestInit) => Promise<Response>
+    /** Serves the WebSockets the page opens to the backend (`ws:` or `wss:` of `url`), when it opens any. */
+    socket?: (connection: SocketConnection) => void
+  }
+}
+
+/** A WebSocket the page opened to the backend, from the backend's side. */
+export interface SocketConnection {
+  /** The URL the page opened, with its query. */
+  url: string
+  /** Sends the page a text frame. */
+  send(data: string): void
+  /** Each text frame the page sends. */
+  onMessage(handler: (data: string) => void): void
+  close(): void
 }
 
 /** A screen open on the fake host. */
@@ -176,6 +192,24 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     problems.push(`the page tried to load ${url}`)
     return route.abort()
   })
+  // Its WebSockets likewise: the backend's are served by its `socket`, any other is a finding.
+  await context.routeWebSocket(
+    () => true,
+    (ws) => {
+      const url = ws.url()
+      if (backend?.socket && url.startsWith(backend.url.replace(/^http/i, "ws"))) {
+        backend.socket({
+          url,
+          send: (data) => ws.send(data),
+          onMessage: (handler) => ws.onMessage((message) => handler(message.toString())),
+          close: () => void ws.close(),
+        })
+        return
+      }
+      problems.push(`the page tried to open a socket to ${url}`)
+      void ws.close()
+    },
+  )
   const page = await context.newPage()
   // The page's clock from `now` on, running: Playwright's own clock fakes the page's timers and frames.
   if (options.now)
