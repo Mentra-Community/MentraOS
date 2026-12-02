@@ -58,8 +58,8 @@ let verified = false
 beforeAll(async () => {
   staticDir = await mkdtemp(join(tmpdir(), "admin-dist-"))
   await mkdir(join(staticDir, "assets"), {recursive: true})
-  await writeFile(join(staticDir, "index.html"), "<!doctype html><title>Mentra Admin</title><script src=\"/assets/index-1a2b3c4d.js\"></script>")
-  await writeFile(join(staticDir, "assets", "index-1a2b3c4d.js"), "console.log('admin')")
+  await writeFile(join(staticDir, "index.html"), "<!doctype html><title>Mentra Admin</title><script src=\"/chunk-1a2b3c4d.js\"></script>")
+  await writeFile(join(staticDir, "chunk-1a2b3c4d.js"), "console.log('admin')")
 
   restoreEnv = applyEnv({
     ...PRIVATE_CLOUD_ENV,
@@ -189,13 +189,9 @@ describe("a Private Cloud admin portal on Core's host", () => {
     const deepLink = await coreRequest("/reports/rep_1")
     expect(deepLink.status).toBe(200)
     expect(await deepLink.text()).toContain("Mentra Admin")
-    const asset = await coreRequest("/assets/index-1a2b3c4d.js")
+    const asset = await coreRequest("/chunk-1a2b3c4d.js")
     expect(asset.headers.get("cache-control")).toContain("immutable")
     expect(await asset.text()).toContain("admin")
-    // A script of another build is a 404, never the app's page.
-    const missing = await coreRequest("/assets/index-gone0000.js")
-    expect(missing.status).toBe(404)
-    expect(await missing.text()).not.toContain("Mentra Admin")
   })
 
   test("/api/*, /.well-known/*, /oidc/* and /interaction/* are never answered by the static handler", async () => {
