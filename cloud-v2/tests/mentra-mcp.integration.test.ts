@@ -91,6 +91,7 @@ async function registryEntry(url: string, packageName: string, manifestText: str
     status: "active",
     firstRegisteredAt: new Date(),
     firstRegisteredBy: "mu_seed",
+    iconUrl: `${url}icon.png`,
     lastVerifiedAt: new Date(),
   })
 }
@@ -219,18 +220,28 @@ async function finishLogin(uid: string, accountId: string): Promise<URL> {
 
 interface Shown {
   client: {name: string; kind: string}
-  miniapps: Array<{packageName: string; name: string}>
+  miniapps: Array<{packageName: string; name: string; iconUrl: string | null}>
 }
 
-/** The client's authorization for the Mentra MCP: the person signs in and ticks `packages`. */
-async function connect(clientId: string, mentraUserId: string, packages: string[], browser = new Browser(app)) {
+/**
+ * The client's authorization for the Mentra MCP: the person signs in and ticks `packages`. `request` is what else the
+ * client asks for; Claude asks `prompt=consent` with `offline_access` among its scopes.
+ */
+async function connect(
+  clientId: string,
+  mentraUserId: string,
+  packages: string[],
+  browser = new Browser(app),
+  request: {scope?: string; prompt?: string} = {},
+) {
   const config = await client.discovery(new URL(OIDC_ISSUER), clientId, {id_token_signed_response_alg: "EdDSA"}, client.None())
   const verifier = client.randomPKCECodeVerifier()
   const state = client.randomState()
   const url = client.buildAuthorizationUrl(config, {
     redirect_uri: CALLBACK,
-    scope: "mcp",
+    scope: request.scope ?? "mcp",
     resource: MCP,
+    ...(request.prompt ? {prompt: request.prompt} : {}),
     code_challenge: await client.calculatePKCECodeChallenge(verifier),
     code_challenge_method: "S256",
     state,
@@ -310,6 +321,7 @@ describe("M02-M05: a person connects an AI client", () => {
     // M02: the screen named the client and offered the person's miniapps with read tools; the token is for /mcp.
     expect(shown.client).toMatchObject({name: "Claude", kind: "mcp"})
     expect(shown.miniapps.map((miniapp) => miniapp.packageName).sort()).toEqual([CAPTIONS, NOTES])
+    expect(shown.miniapps.find((miniapp) => miniapp.packageName === NOTES)?.iconUrl).toBe(`${NOTES_URL}icon.png`)
     const claims = jose.decodeJwt(tokens.access_token)
     expect(claims).toMatchObject({aud: MCP, sub: who, client_id: clientId, mentra_grant: expect.any(String)})
     expect(tokens.refresh_token).toBeString()
@@ -354,6 +366,16 @@ describe("M02-M05: a person connects an AI client", () => {
     const after = await rpc(tokens.access_token, "tools/list")
     expect(after.status).toBe(401)
     expect(after.headers.get("www-authenticate")).toContain('error="invalid_token"')
+  })
+
+  test("Allow finishes for a client that asks prompt=consent with offline_access, as Claude does", async () => {
+    // Every scope it asks for is in the grant Allow saves: one left out sends the provider back to the consent screen.
+    const {tokens} = await connect(await registerClient(), await person(), [NOTES], new Browser(app), {
+      scope: "openid profile email offline_access mcp",
+      prompt: "consent",
+    })
+    expect(jose.decodeJwt(tokens.access_token)).toMatchObject({aud: MCP})
+    expect(tokens.refresh_token).toBeString()
   })
 
   test("M05: a token for Core's API, signed with the same key, is refused at /mcp", async () => {

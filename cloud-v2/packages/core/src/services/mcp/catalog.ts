@@ -55,6 +55,8 @@ export interface CatalogTool {
   packageName: string
   /** The miniapp's name, from its manifest. */
   miniappName: string
+  /** The miniapp's icon, as the registry resolved it; null when it has none. */
+  miniappIconUrl: string | null
   action: RoutedAction
   /** The backend's origin and path, without a trailing slash. */
   backendUrl: string
@@ -82,6 +84,8 @@ export function toolPrefix(packageName: string): string {
 export interface InstalledMiniapp {
   packageName: string
   manifest: Record<string, unknown>
+  /** Its icon's URL, from its registry entry. */
+  iconUrl?: string | null
 }
 
 /**
@@ -109,7 +113,7 @@ export function workspaceCatalogFrom(miniapps: InstalledMiniapp[], role: Workspa
 function toolsOf(miniapps: InstalledMiniapp[], keep: (action: RoutedAction) => boolean): CatalogTool[] {
   const tools: CatalogTool[] = []
   const seenPackages = new Set<string>()
-  for (const {packageName, manifest} of miniapps) {
+  for (const {packageName, manifest, iconUrl} of miniapps) {
     if (seenPackages.has(packageName)) continue
     seenPackages.add(packageName)
     const backendUrl = backendUrlOf(manifest, readConfigurationDeclaration(manifest)?.declaration ?? [])
@@ -123,7 +127,7 @@ function toolsOf(miniapps: InstalledMiniapp[], keep: (action: RoutedAction) => b
     for (const action of actions) {
       const name = `${toolPrefix(packageName)}__${action.id}`
       if (name.length > MAX_TOOL_NAME_LENGTH) continue
-      tools.push({name, packageName, miniappName, action, backendUrl})
+      tools.push({name, packageName, miniappName, miniappIconUrl: iconUrl ?? null, action, backendUrl})
     }
   }
   return tools
@@ -137,10 +141,16 @@ export async function catalogFor(caller: McpCaller): Promise<CatalogTool[]> {
 }
 
 /** The miniapps a person may grant an AI client: those whose tools the Mentra MCP would list them, once each. */
-export async function grantableMiniapps(mentraUserId: string): Promise<Array<{packageName: string; name: string}>> {
-  const byPackage = new Map<string, string>()
-  for (const tool of await installedTools(mentraUserId)) if (!byPackage.has(tool.packageName)) byPackage.set(tool.packageName, tool.miniappName)
-  return [...byPackage].map(([packageName, name]) => ({packageName, name}))
+export async function grantableMiniapps(
+  mentraUserId: string,
+): Promise<Array<{packageName: string; name: string; iconUrl: string | null}>> {
+  const byPackage = new Map<string, {packageName: string; name: string; iconUrl: string | null}>()
+  for (const tool of await installedTools(mentraUserId)) {
+    if (!byPackage.has(tool.packageName)) {
+      byPackage.set(tool.packageName, {packageName: tool.packageName, name: tool.miniappName, iconUrl: tool.miniappIconUrl})
+    }
+  }
+  return [...byPackage.values()]
 }
 
 /** The tools of the miniapps this person has installed, among `onlyPackages` when it is given. */
@@ -157,7 +167,7 @@ async function installedTools(mentraUserId: string, onlyPackages?: ReadonlySet<s
     try {
       const manifest = JSON.parse(row.manifest) as unknown
       if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
-        miniapps.push({packageName: row.packageName, manifest: manifest as Record<string, unknown>})
+        miniapps.push({packageName: row.packageName, manifest: manifest as Record<string, unknown>, iconUrl: row.iconUrl})
       }
     } catch {
       logger.warn({url}, "a verified registry entry holds a manifest that isn't JSON")
@@ -200,7 +210,7 @@ async function workspaceTools(workspaceId: string, role: WorkspaceRole): Promise
     try {
       const manifest = JSON.parse(row.manifest!) as unknown
       if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
-        miniapps.push({packageName, manifest: manifest as Record<string, unknown>})
+        miniapps.push({packageName, manifest: manifest as Record<string, unknown>, iconUrl: row.iconUrl})
       }
     } catch {
       logger.warn({url: row.url}, "a verified registry entry holds a manifest that isn't JSON")

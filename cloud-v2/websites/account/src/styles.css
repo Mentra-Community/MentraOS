@@ -328,6 +328,15 @@ a:hover,
   flex: none;
 }
 
+.miniapp-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 7px;
+  background: var(--border);
+  object-fit: cover;
+}
+
 .connections {
   margin: 0 0 16px;
   padding: 0;

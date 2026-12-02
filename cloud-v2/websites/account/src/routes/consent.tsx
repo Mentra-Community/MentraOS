@@ -107,8 +107,9 @@ export function ConsentView({
 }
 
 /**
- * An AI client asks to read the person's miniapps through the Mentra MCP. Its name is its own, so the host it sends
- * the person back to stands beside it. Every miniapp starts ticked; Allow needs at least one.
+ * An AI client asks to use the person's miniapps through the Mentra MCP: the tools each miniapp offers AI clients,
+ * as the person. Its name is its own, so the host it sends the person back to stands beside it. Every miniapp starts
+ * ticked, with its icon; Allow needs at least one.
  */
 export function AiClientConsentView({
   consent,
@@ -131,14 +132,14 @@ export function AiClientConsentView({
     });
   const named = aiClient.host ? `${consent.clientName} (${aiClient.host})` : consent.clientName;
   return (
-    <Page title={`Allow ${named} to read your Mentra miniapps?`}>
+    <Page title={`Allow ${named} to use your Mentra miniapps?`}>
       {aiClient.miniapps.length === 0 ? (
-        <Notice>None of your miniapps can be read by AI clients yet. Install one in the Mentra App, then connect again.</Notice>
+        <Notice>None of your miniapps can be used by AI clients yet. Install one in the Mentra App, then connect again.</Notice>
       ) : (
         <>
           <p>
-            {consent.clientName} will be able to read, but not change, what you keep in the miniapps you tick. It can&apos;t
-            reach miniapps you install later until you connect it again.
+            {consent.clientName} will be able to use the miniapps you tick, as you. It can&apos;t reach miniapps you install
+            later until you connect it again.
           </p>
           {consent.scopes.length > 0 ? (
             <>
@@ -160,6 +161,11 @@ export function AiClientConsentView({
                     disabled={busy}
                     onChange={() => toggle(miniapp.packageName)}
                   />
+                  {miniapp.iconUrl ? (
+                    <img className="miniapp-icon" src={miniapp.iconUrl} alt="" width={28} height={28} />
+                  ) : (
+                    <span className="miniapp-icon" aria-hidden="true" />
+                  )}
                   <span>{miniapp.name}</span>
                 </label>
               </li>

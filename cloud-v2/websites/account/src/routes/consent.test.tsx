@@ -24,7 +24,8 @@ describe("the consent route (third-party clients only)", () => {
   test("the sign-in scopes are one line; any other scope is shown by its name", () => {
     expect(describeScopes(["openid", "email", "profile"])).toEqual(["Read basic information"]);
     expect(describeScopes(["openid"])).toEqual(["Read basic information"]);
-    expect(describeScopes(["openid", "email", "offline_access"])).toEqual(["Read basic information", "offline_access"]);
+    // offline_access changes nothing the person would notice, so it isn't shown.
+    expect(describeScopes(["openid", "email", "offline_access"])).toEqual(["Read basic information"]);
     expect(describeScopes(["something_new"])).toEqual(["something_new"]);
     expect(describeScopes([])).toEqual([]);
   });
@@ -73,8 +74,8 @@ describe("the consent route (third-party clients only)", () => {
         packageName: null,
         clientKind: "mcp",
         miniapps: [
-          { packageName: "com.mentra.notes", name: "Notes" },
-          { packageName: "com.mentra.captions", name: "Captions" },
+          { packageName: "com.mentra.notes", name: "Notes", iconUrl: "https://miniapps.mentraglass.com/com.mentra.notes/icon.png" },
+          { packageName: "com.mentra.captions", name: "Captions", iconUrl: null },
         ],
       },
     });
@@ -84,13 +85,17 @@ describe("the consent route (third-party clients only)", () => {
     expect(state.consent.aiClient).toEqual({
       host: "claude.ai",
       miniapps: [
-        { packageName: "com.mentra.notes", name: "Notes" },
-        { packageName: "com.mentra.captions", name: "Captions" },
+        { packageName: "com.mentra.notes", name: "Notes", iconUrl: "https://miniapps.mentraglass.com/com.mentra.notes/icon.png" },
+        { packageName: "com.mentra.captions", name: "Captions", iconUrl: null },
       ],
     });
     const html = renderToStaticMarkup(<ConsentView consent={state.consent} busy={false} onDecision={() => undefined} />);
-    expect(html).toContain("Allow Claude (claude.ai) to read your Mentra miniapps?");
+    expect(html).toContain("Allow Claude (claude.ai) to use your Mentra miniapps?");
+    expect(html).toContain("Claude will be able to use the miniapps you tick, as you.");
     expect(html).not.toContain("It will also be able to:");
+    // Each miniapp with its icon; one without an icon keeps its place.
+    expect(html).toContain('src="https://miniapps.mentraglass.com/com.mentra.notes/icon.png"');
+    expect(html.match(/class="miniapp-icon"/g)).toHaveLength(2);
     expect(html).toContain("Notes");
     expect(html).toContain("Captions");
     expect(html.match(/checked=""/g)).toHaveLength(2);
@@ -103,8 +108,8 @@ describe("the consent route (third-party clients only)", () => {
       <ConsentView
         consent={{
           clientName: "Claude",
-          scopes: ["openid", "email", "profile"],
-          aiClient: { host: "claude.ai", miniapps: [{ packageName: "com.mentra.notes", name: "Notes" }] },
+          scopes: ["openid", "email", "profile", "offline_access"],
+          aiClient: { host: "claude.ai", miniapps: [{ packageName: "com.mentra.notes", name: "Notes", iconUrl: null }] },
         }}
         busy={false}
         onDecision={() => undefined}
@@ -112,13 +117,15 @@ describe("the consent route (third-party clients only)", () => {
     );
     expect(html).toContain("It will also be able to:");
     expect(html).toContain("<li>Read basic information</li>");
+    // offline_access changes nothing for the person, so it isn't a line.
+    expect(html).not.toContain("offline_access");
   });
 
-  test("an AI client with no miniapp to read can only be denied", () => {
+  test("an AI client with no miniapp to use can only be denied", () => {
     const html = renderToStaticMarkup(
       <ConsentView consent={{ clientName: "Claude", scopes: [], aiClient: { host: "claude.ai", miniapps: [] } }} busy={false} onDecision={() => undefined} />,
     );
-    expect(html).toContain("None of your miniapps can be read by AI clients yet.");
+    expect(html).toContain("None of your miniapps can be used by AI clients yet.");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Allow<\/button>/);
   });
 

@@ -90,7 +90,7 @@ export function ConnectionsView({
 }) {
   return (
     <Page title="Connected apps">
-      <p className="muted">Sites you have allowed to sign you in with your Mentra account, and AI clients you have allowed to read your miniapps.</p>
+      <p className="muted">Sites you have allowed to sign you in with your Mentra account, and AI clients you have allowed to use your miniapps.</p>
       {notice === "revoke-failed" ? <Notice tone="error">{MESSAGES.revokeFailed}</Notice> : null}
       {notice === "rate-limited" ? <Notice tone="error">{MESSAGES.rateLimited}</Notice> : null}
       {connections.length === 0 ? (
@@ -103,7 +103,7 @@ export function ConnectionsView({
                 <strong>{connection.name}</strong>
                 <span className="muted">
                   {connection.kind === "mcp"
-                    ? `AI client · Reads ${connection.miniapps.join(", ") || "no miniapps"}`
+                    ? `AI client · Uses ${connection.miniapps.join(", ") || "no miniapps"}`
                     : describeScopes(connection.scopes).join(" · ")}
                 </span>
                 <span className="muted">{grantedText(connection.grantedAt)}</span>

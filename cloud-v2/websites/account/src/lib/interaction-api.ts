@@ -16,9 +16,9 @@ export type DetailsResult =
       redirectUri: string;
       /** The miniapp whose data a miniapp website reaches; null for any other client. */
       packageName: string | null;
-      /** `mcp` for an AI client of the Mentra MCP, which asks for miniapps to read. */
+      /** `mcp` for an AI client of the Mentra MCP, which asks for miniapps to use. */
       clientKind: "mcp" | "website" | "first_party";
-      /** For an AI client: the person's miniapps it may be allowed to read. */
+      /** For an AI client: the person's miniapps it may be allowed to use. */
       miniapps: Miniapp[];
     }
   | { kind: "expired" }
@@ -27,6 +27,8 @@ export type DetailsResult =
 export interface Miniapp {
   packageName: string;
   name: string;
+  /** Its icon, an HTTPS URL; null when it has none. */
+  iconUrl: string | null;
 }
 
 export type ContinueResult =
@@ -46,9 +48,11 @@ export interface InteractionApi {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-function isMiniapp(value: unknown): value is Miniapp {
-  const entry = value as { packageName?: unknown; name?: unknown } | null;
-  return typeof entry?.packageName === "string" && typeof entry.name === "string";
+function miniappOf(value: unknown): Miniapp | null {
+  const entry = value as { packageName?: unknown; name?: unknown; iconUrl?: unknown } | null;
+  if (typeof entry?.packageName !== "string" || typeof entry.name !== "string") return null;
+  const iconUrl = typeof entry.iconUrl === "string" && entry.iconUrl.startsWith("https://") ? entry.iconUrl : null;
+  return { packageName: entry.packageName, name: entry.name, iconUrl };
 }
 
 export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, init) => fetch(input, init)): InteractionApi {
@@ -104,7 +108,7 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         redirectUri: typeof body.redirectUri === "string" ? body.redirectUri : "",
         packageName: typeof body.client?.packageName === "string" && body.client.packageName ? body.client.packageName : null,
         clientKind: body.client?.kind === "mcp" || body.client?.kind === "website" ? body.client.kind : "first_party",
-        miniapps: Array.isArray(body.miniapps) ? body.miniapps.filter(isMiniapp) : [],
+        miniapps: Array.isArray(body.miniapps) ? body.miniapps.map(miniappOf).filter((miniapp): miniapp is Miniapp => miniapp !== null) : [],
       };
     },
     handOff(interactionId, accessToken) {

@@ -41,7 +41,7 @@ describe("Connected apps", () => {
 
   test("an AI client shows the miniapps it reads", () => {
     const html = renderToStaticMarkup(<ConnectionsView connections={[CLAUDE]} notice="none" busy={null} onRevoke={() => undefined} />);
-    expect(html).toContain("AI client · Reads Notes, Captions");
+    expect(html).toContain("AI client · Uses Notes, Captions");
     expect(html).toContain('aria-label="Revoke Claude"');
   });
 
