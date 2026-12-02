@@ -13,6 +13,7 @@ import type {
   Device,
   DeviceModel,
   GlassesConnectionStatus,
+  GlassesHeat,
   PublicBluetoothStatus,
   PublicGlassesStatus,
   MicMode,
@@ -75,6 +76,8 @@ export type GlassesRuntimeState =
       connection: Extract<GlassesConnectionStatus, {state: "connected"}>
       device: ConnectedGlassesInfo
       firmware: FirmwareInfo
+      /** Whether the glasses are too hot for camera work. */
+      heat: GlassesHeat
       ready: boolean
       signal: SignalState
       voiceActivityDetectionEnabled: boolean
@@ -221,6 +224,7 @@ function runtimeGlassesState(status: Partial<PublicGlassesStatus>): GlassesRunti
     connection,
     device: connectedGlassesInfo(status),
     firmware: firmwareInfo(status),
+    heat: status.heat ?? "ok",
     ready: isReadyGlassesConnectionStatus(connection),
     signal: {
       strengthDbm: numberValue((status as Record<string, unknown>).signalStrength),

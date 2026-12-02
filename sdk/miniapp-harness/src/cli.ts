@@ -12,10 +12,8 @@
  */
 import {resolve} from "node:path"
 
-import {chromium} from "playwright-core"
-
 import {compare} from "./compare"
-import {launchOptions, runScenarios, VARIANTS, type Miniapp, type Scenario} from "./scenario"
+import {launchChrome, runScenarios, VARIANTS, type Miniapp, type Scenario} from "./scenario"
 
 export async function main<S extends Scenario>(
   miniapp: Miniapp<S>,
@@ -41,7 +39,7 @@ export async function main<S extends Scenario>(
   const failed = results.filter((result) => !result.ok)
   const base = option("--compare")
   if (base) {
-    const browser = await chromium.launch(launchOptions())
+    const browser = await launchChrome()
     const changed = await compare(browser, resolve(base), out).finally(() => browser.close())
     console.log(`\n${changed.length} screenshots differ from ${base}: ${resolve(out, "compare.md")}`)
   }

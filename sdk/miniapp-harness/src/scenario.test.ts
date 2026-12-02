@@ -3,7 +3,9 @@ import {mkdtempSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 
-import {runScenarios, VARIANTS, type Miniapp} from "./scenario"
+import type {Browser} from "playwright-core"
+
+import {launchChrome, runScenarios, VARIANTS, type Miniapp} from "./scenario"
 
 // Real headless Chrome: the installed one, or CHROME_PATH.
 const page = (name: string): Miniapp => ({
@@ -30,3 +32,19 @@ test("an error on the page, or a request off its origin, fails the scenario thou
   expect(details).toContainEqual(expect.stringContaining("page error: boom"))
   expect(details).toContainEqual(expect.stringContaining("the page tried to load https://example.com/tracker"))
 }, 30_000)
+
+test("without Google Chrome, Playwright's own Chromium; with neither, an error that says how to get one", async () => {
+  const tried: unknown[] = []
+  const browser = {} as Browser
+  const noChrome = async (options: {channel?: string}) => {
+    tried.push(options)
+    if (options.channel) throw new Error("Chromium distribution 'chrome' is not found")
+    return browser
+  }
+  expect(await launchChrome(undefined, noChrome)).toBe(browser)
+  expect(tried).toEqual([{channel: "chrome"}, {}])
+  const nothing = async () => {
+    throw new Error("not found")
+  }
+  await expect(launchChrome(undefined, nothing)).rejects.toThrow("playwright-core install --only-shell chromium")
+})

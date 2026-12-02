@@ -335,6 +335,8 @@ export class MiniappUrlUpdater {
   private statusRefresh: {core: string; done: Promise<void>} | null = null
   /** After a failed refresh, when that Core may be asked again. */
   private statusRetry: {core: string; at: number} | null = null
+  /** The Cores the first pass since the app started has reported to ({@link reportInstalledOnce}). */
+  private readonly reportedTo = new Set<string>()
 
   constructor(private readonly deps: MiniappUrlUpdaterDependencies) {}
 
@@ -349,6 +351,7 @@ export class MiniappUrlUpdater {
    * person choosing Update on its offer, is what asks for a pass between the timed ones.
    */
   async checkAll(): Promise<void> {
+    await this.reportInstalledOnce()
     const session = this.deps.installSession()
     const installed = await this.deps.installedPackages()
     const packages = [
@@ -863,6 +866,30 @@ export class MiniappUrlUpdater {
     if (this.status === undefined) this.status = readStoredStatus(this.deps.statusStore)
     const core = this.deps.registryCore()
     return this.status && core && this.status.core === core ? this.status : null
+  }
+
+  /**
+   * The status call is also the phone's report of what it has installed, which Core keeps per person (for the Mentra
+   * MCP). So the first pass after the app starts on a Core makes it even while the kept answer is still valid: a miniapp
+   * installed before Core kept reports, or one changed while the app was closed, is known as soon as the app runs,
+   * not hours later. Once per Core and app start, whatever its outcome; the timed refresh does the rest. Never throws.
+   */
+  private async reportInstalledOnce(): Promise<void> {
+    try {
+      if (!this.deps.requireRegistry()) return
+      const core = this.deps.registryCore()
+      if (!core || this.reportedTo.has(core)) return
+      this.reportedTo.add(core)
+      if (this.statusRefresh?.core === core) return this.statusRefresh.done
+      if (this.statusRetry?.core === core && this.deps.now() < this.statusRetry.at) return
+      const done = this.fetchRegistryStatus(core).finally(() => {
+        if (this.statusRefresh?.done === done) this.statusRefresh = null
+      })
+      this.statusRefresh = {core, done}
+      return done
+    } catch (error) {
+      this.deps.warn("Could not report the installed miniapps", error)
+    }
   }
 
   /** Step 1: refresh the status of every installed URL once the kept answer has expired. Never throws. */

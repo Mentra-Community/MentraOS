@@ -42,6 +42,8 @@ async function build() {
     entrypoints: [path.join(root, "src/index.html")],
     outdir,
     publicPath: "/",
+    // The build's scripts and stylesheets live under /assets/, whose 404.html (below) makes one that isn't there a 404.
+    naming: { chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
     minify: true,
     target: "browser",
     sourcemap: "linked",
@@ -67,6 +69,10 @@ async function build() {
   await writeFile(htmlPath, html.replace("</head>", `${preloads.join("")}</head>`));
   await writeFile(path.join(outdir, "_headers"), buildHeadersFile(config.SUPABASE_URL));
   console.log(` dist/_headers  connect-src 'self' ${origin}`);
+  // Cloudflare Pages answers an unknown address with index.html (the app routes in the browser), except under a folder
+  // with its own 404.html. A script from an earlier or later deploy must get a 404, never the app's page as a 200: a
+  // browser keeps that page as the script (Cloudflare gives a .js four hours) and the app stays blank until it expires.
+  await writeFile(path.join(outdir, "assets", "404.html"), "Not found\n");
 }
 
 if (import.meta.main) {

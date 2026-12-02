@@ -56,6 +56,13 @@ export type BatteryStatusEvent = {
   timestamp: number
 }
 
+/**
+ * Whether the glasses are too hot for camera work (Mentra Live's `glasses_heat`). `hot`: the
+ * glasses stopped photos, video and streams and refuse them (`too_hot`, photos `GLASSES_TOO_HOT`)
+ * until they cool. `ok` otherwise, and while disconnected.
+ */
+export type GlassesHeat = "ok" | "hot"
+
 export type GlassesConnectionStatus =
   | {state: "disconnected"}
   | {state: "scanning"}
@@ -83,6 +90,7 @@ export function createDisconnectedGlassesStatus(): Partial<GlassesStatus> {
   return {
     connection: {state: "disconnected"},
     g2MissingArm: null,
+    heat: "ok",
     hotspot: {state: "disabled"},
     voiceActivityDetectionEnabled: DEFAULT_VOICE_ACTIVITY_DETECTION_ENABLED,
     wifi: {state: "disconnected"},
@@ -434,6 +442,7 @@ export type VideoRecordingStatusState =
   | "service_unavailable"
   | "json_error"
   | "battery_low"
+  | "too_hot"
   | "camera_busy"
   | "storage_unavailable"
   | "integrity_failed"
@@ -2007,6 +2016,8 @@ export interface GlassesStatus {
   caseCharging: boolean
   caseOpen: boolean
   caseRemoved: boolean
+  /** Whether the glasses are too hot for camera work. */
+  heat: GlassesHeat
   // hotspot info
   hotspot: HotspotStatus
   // OTA update info

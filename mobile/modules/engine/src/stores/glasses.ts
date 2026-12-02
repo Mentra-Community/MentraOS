@@ -174,6 +174,7 @@ const initialState: GlassesStore = {
   caseCharging: false,
   caseOpen: false,
   caseRemoved: true,
+  heat: "ok",
   // hotspot info
   hotspot: {state: "disabled"},
   // OTA update info

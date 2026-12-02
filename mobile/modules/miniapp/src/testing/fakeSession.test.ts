@@ -121,6 +121,12 @@ describe("fakeSession", () => {
     ])
   })
 
+  test("a setting this Mentra App can't read throws as an older app's does", async () => {
+    const fake = fakeSession({configuration: {modes: [], defaultMode: "auto"}, unsupported: ["modes"]})
+    await expect(fake.session.configuration.get("modes")).rejects.toMatchObject({code: "NEEDS_NEWER_APP"})
+    expect(await fake.session.configuration.get("defaultMode")).toBe("auto")
+  })
+
   test("configuration, permissions, actions and the screen are scriptable", async () => {
     const fake = fakeSession({configuration: {mode: "auto"}, denied: ["camera"]})
     const changes: string[][] = []

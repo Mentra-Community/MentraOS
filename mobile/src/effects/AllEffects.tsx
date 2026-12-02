@@ -1,4 +1,5 @@
 import {GalleryModeSync} from "@/effects/GalleryModeSync"
+import {GlassesHeatNotice} from "@/effects/GlassesHeatNotice"
 import {MemoryWarningMonitor} from "@/effects/MemoryWarningMonitor"
 import {MtkUpdateAlert} from "@/effects/MtkUpdateAlert"
 import {Reconnect} from "@/effects/Reconnect"
@@ -35,6 +36,7 @@ export const AllEffects = () => {
           <Reconnect />
           <BtClassicPairing />
           <PairingModePopup />
+          <GlassesHeatNotice />
           {/* <WhisperTest /> */}
           {/* <SherpaTest /> */}
           {/* <TranscriptionsListener /> */}

@@ -3714,7 +3714,7 @@ func wifiScanResults(_ status: PhoneSdkRuntimeState?) -> [WifiScanResult] {
 
 extension GlassesRuntimeState {
     func withBattery(level: Int, charging: Bool) -> GlassesRuntimeState {
-        guard case let .connected(_, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, wifi) = self else {
+        guard case let .connected(_, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, wifi, heat) = self else {
             return self
         }
         return .connected(
@@ -3726,12 +3726,13 @@ extension GlassesRuntimeState {
             ready: ready,
             signal: signal,
             voiceActivityDetectionEnabled: voiceActivityDetectionEnabled,
-            wifi: wifi
+            wifi: wifi,
+            heat: heat
         )
     }
 
     func withWifi(_ wifi: WifiStatus) -> GlassesRuntimeState {
-        guard case let .connected(battery, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, _) = self else {
+        guard case let .connected(battery, connection, device, firmware, hotspot, ready, signal, voiceActivityDetectionEnabled, _, heat) = self else {
             return self
         }
         return .connected(
@@ -3743,12 +3744,13 @@ extension GlassesRuntimeState {
             ready: ready,
             signal: signal,
             voiceActivityDetectionEnabled: voiceActivityDetectionEnabled,
-            wifi: wifi
+            wifi: wifi,
+            heat: heat
         )
     }
 
     func withHotspot(_ hotspot: HotspotStatus) -> GlassesRuntimeState {
-        guard case let .connected(battery, connection, device, firmware, _, ready, signal, voiceActivityDetectionEnabled, wifi) = self else {
+        guard case let .connected(battery, connection, device, firmware, _, ready, signal, voiceActivityDetectionEnabled, wifi, heat) = self else {
             return self
         }
         return .connected(
@@ -3760,7 +3762,8 @@ extension GlassesRuntimeState {
             ready: ready,
             signal: signal,
             voiceActivityDetectionEnabled: voiceActivityDetectionEnabled,
-            wifi: wifi
+            wifi: wifi,
+            heat: heat
         )
     }
 }
@@ -3854,6 +3857,7 @@ func videoStatusIsFailure(_ status: String) -> Bool {
         "service_unavailable",
         "json_error",
         "battery_low",
+        "too_hot",
         "camera_busy",
         "storage_unavailable",
         "integrity_failed",

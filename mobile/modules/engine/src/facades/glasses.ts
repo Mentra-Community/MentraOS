@@ -34,6 +34,7 @@ function projectStatus() {
     charging: s.charging,
     case: {battery: s.caseBatteryLevel, charging: s.caseCharging, open: s.caseOpen, removed: s.caseRemoved},
     signal: s.signalStrength,
+    heat: s.heat,
     micEnabled: s.micEnabled,
     vadEnabled: s.voiceActivityDetectionEnabled,
     btClassic: s.bluetoothClassicConnected,

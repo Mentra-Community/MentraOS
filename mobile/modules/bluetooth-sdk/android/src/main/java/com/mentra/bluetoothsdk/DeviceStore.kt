@@ -86,6 +86,7 @@ object DeviceStore {
         store.set("glasses", "caseOpen", true)
         store.set("glasses", "caseCharging", false)
         store.set("glasses", "caseBatteryLevel", -1)
+        store.set("glasses", "heat", GlassesHeat.OK.value)
         store.set("glasses", "headUp", false)
         store.set("glasses", "bluetoothMacAddress", "")
         store.set("glasses", "wifiMacAddress", "")
