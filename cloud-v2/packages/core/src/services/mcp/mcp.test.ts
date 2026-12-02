@@ -2,7 +2,7 @@ import {describe, expect, spyOn, test} from "bun:test"
 import {MiniappTokenUnavailableError} from "../miniapp-token.service"
 import type {MiniappPostResult} from "../registry/miniapp-fetcher"
 import {argumentProblem} from "./arguments"
-import {callTool, resultOf, type CallDependencies} from "./call"
+import {callTool, resultOf, toMcpResult, type CallDependencies} from "./call"
 import {catalogFrom, toolPrefix, type CatalogTool, type McpCaller} from "./catalog"
 import {routedActionsOf, roleAtLeast} from "./declarations"
 import * as limits from "./limits"
@@ -158,7 +158,7 @@ const answered = (status: number, body: unknown, retryAfter: number | null = nul
 
 describe("results", () => {
   test("a result object is text and structured content", () => {
-    expect(resultOf(tool, answered(200, {result: {notes: []}})).result).toEqual({
+    expect(toMcpResult(resultOf(tool, answered(200, {result: {notes: []}})).result)).toEqual({
       content: [{type: "text", text: '{"notes":[]}'}],
       structuredContent: {notes: []},
     })
@@ -175,7 +175,7 @@ describe("results", () => {
     [{kind: "unreachable", reason: "too_large"} as MiniappPostResult, "result_too_large: Notes's answer is larger than 1 MB. Ask for less, for example a smaller limit."],
     [answered(200, {result: "x".repeat(1024 * 1024)}), "result_too_large: Notes's answer is larger than 1 MB. Ask for less, for example a smaller limit."],
   ])("%#: %s", (answer, text) => {
-    expect(resultOf(tool, answer).result).toEqual({content: [{type: "text", text}], isError: true})
+    expect(toMcpResult(resultOf(tool, answer).result)).toEqual({content: [{type: "text", text}], isError: true})
   })
 })
 

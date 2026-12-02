@@ -18,7 +18,8 @@
  *    is looked up.
  *  - `workspaceRole`: the person's role in that workspace (member, developer, admin or owner), from the same
  *    lookup, so a company's miniapp can show an admin what a member doesn't see. Only beside `workspaceId`,
- *    and absent while a workspace is assigning the package: that check needs no role.
+ *    and absent while a workspace is assigning the package: that check needs no role. A caller that names the
+ *    workspace may name the role it read too (`assigningWorkspaceRole`).
  *  - `workspaceName`: that workspace's name, for the miniapp to show. Only beside `workspaceId`, and best
  *    effort, like the email: a slow or failing lookup mints the token without it.
  *  - `localBuild: true`: the token is for a local or development build. Such a token never names a
@@ -33,6 +34,7 @@ import {trustedAccount} from "./account/trusted-email.service"
 import {featuresFor} from "./licenses/features.service"
 import {issueMiniappToken} from "./session.service"
 import {assigningMembership, workspaceNameOf, type AssigningMembership} from "./workspaces/assigned-packages.service"
+import type {WorkspaceRole} from "@mentra/workspace-contract"
 
 /** How long each lookup a miniapp token waits for may take. */
 export const MINIAPP_LOOKUP_DEADLINE_MS = 1_500
@@ -54,7 +56,9 @@ const logger = createLogger("core").child({service: "miniapp-token.service"})
  * Mint the miniapp token for this person and package. `localBuild` marks a token for a local or development
  * build, which never names a workspace. `assigningWorkspaceId` is the workspace assigning the package right
  * now, which the caller has checked the person is an active member of: the token names it in place of the
- * one the assigned sets would. Throws `MiniappTokenUnavailableError` when the licensed features or the
+ * one the assigned sets would. `assigningWorkspaceRole`, beside it, is the person's role there now, which the
+ * caller read with that check: a workspace key's tool call names its creator's role (`services/mcp/workspace-key.ts`).
+ * Throws `MiniappTokenUnavailableError` when the licensed features or the
  * assigning workspace cannot be read in time.
  */
 export async function mintMiniappTokenFor(args: {
@@ -63,6 +67,7 @@ export async function mintMiniappTokenFor(args: {
   packageName: string
   localBuild?: boolean
   assigningWorkspaceId?: string
+  assigningWorkspaceRole?: WorkspaceRole
   /**
    * A token for someone other than the phone: it names them (`client_id`). A miniapp website's lives `ttlSec`; an AI
    * client's call through the Mentra MCP (`mcp:<client ID>`) carries the `scope` its grant allows.
@@ -73,9 +78,9 @@ export async function mintMiniappTokenFor(args: {
   const localBuild = args.localBuild === true
   // The account lookup never rejects, so abandoning it when a required lookup fails is safe.
   const accountLookup = miniappTokenAccount(mentraUserId)
-  const workspaceLookup = (): Promise<AssigningMembership | null> | {workspaceId: string; role?: undefined} | null => {
+  const workspaceLookup = (): Promise<AssigningMembership | null> | {workspaceId: string; role?: WorkspaceRole} | null => {
     if (localBuild) return null
-    if (args.assigningWorkspaceId) return {workspaceId: args.assigningWorkspaceId}
+    if (args.assigningWorkspaceId) return {workspaceId: args.assigningWorkspaceId, role: args.assigningWorkspaceRole}
     return required("workspace_unavailable", "assigned workspace lookup", {mentraUserId, packageName}, () =>
       assigningMembership(mentraUserId, packageName),
     )

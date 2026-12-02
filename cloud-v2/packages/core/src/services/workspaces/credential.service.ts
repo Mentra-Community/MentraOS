@@ -21,7 +21,7 @@
  *    membership.
  *  - a workspace credential created by a member: its scopes (`miniapps.publish` by default; also
  *    `fleet.read` and `miniapps.assign`, to read and change the workspace's managed miniapps and their
- *    settings, each only if the creator's role holds it when the key is made) intersected with what the creator's
+ *    settings, and `tools.read`, to read its miniapps' data through their tools, each only if the creator's role holds it when the key is made) intersected with what the creator's
  *    membership role grants now. Demoting the creator narrows the key, removing
  *    them ends it (the membership row ends, and removal also revokes the key),
  *    and rejoining is a new membership row, so it never revives the old key.
@@ -98,8 +98,11 @@ const PACKAGE_NAMES_MAX = 50
 /** `lastUsedAt` is refreshed at most this often per credential. */
 const LAST_USED_THROTTLE_MS = 60_000
 const PUBLISH_SCOPE = "miniapps.publish"
-/** What a member's workspace key may be created with: publishing, and reading and changing Fleet's managed miniapps. */
-export const WORKSPACE_KEY_SCOPES = [PUBLISH_SCOPE, "fleet.read", "miniapps.assign"] as const
+/**
+ * What a member's workspace key may be created with: publishing, reading and changing Fleet's managed miniapps, and
+ * reading the workspace's miniapps' data through their tools (`tools.read`: the Mentra MCP and `/api/tools`).
+ */
+export const WORKSPACE_KEY_SCOPES = [PUBLISH_SCOPE, "fleet.read", "miniapps.assign", "tools.read"] as const
 
 /** A key as validation resolves it: the contract's principal, and the address of the person who created it. */
 export type ValidatedCredential = Extract<CorePrincipal, {kind: "credential"}> & {
@@ -129,9 +132,10 @@ export async function createWorkspaceCredential(
   const name = validateName(input?.name)
   const scopes = validateWorkspaceKeyScopes(input?.scopes ?? [PUBLISH_SCOPE])
   const packageNames = validatePackageNames(input?.packageNames ?? [])
-  // Fleet's routes act on every miniapp of the workspace, so a key that reaches them is never restricted to packages.
+  // Fleet's routes and the tools act on every miniapp of the workspace, so a key that reaches them is never restricted
+  // to packages.
   if (packageNames.length > 0 && scopes.some(scope => scope !== PUBLISH_SCOPE)) {
-    fail("invalid_request", "a key that reads or changes miniapp settings cannot be restricted to packages")
+    fail("invalid_request", "a key that reads miniapp settings or data cannot be restricted to packages")
   }
   const expiresAt = validateExpiry(input?.expiresAt)
   if (!isId(workspaceId)) fail("not_found", "workspace not found")

@@ -4,7 +4,7 @@
  * the person by the provider's own session cookie: no token is involved.
  *
  *   GET  /oidc/connections
- *        `{connections: [{clientId, name, kind, scopes, miniapps, grantedAt}]}`, one per website or AI client, oldest
+ *        `{connections: [{clientId, name, kind, scopes, miniapps, grantedAt}], mcpUrl}`, one per website or AI client, oldest
  *        grant first; `kind` is `website` or `mcp`, and `miniapps` names the miniapps an AI client may read. 401
  *        `{error: "sign_in_required"}` without a session Core still accepts. First-party clients are not
  *        listed: the person never granted them anything.
@@ -112,7 +112,8 @@ export async function connectionsOf(mentraUserId: string): Promise<Connection[]>
 async function list(provider: Provider, ctx: KoaContext): Promise<void> {
   const mentraUserId = await signedInPerson(provider, ctx)
   if (!mentraUserId) return json(ctx, 401, {error: "sign_in_required"})
-  return json(ctx, 200, {connections: await connectionsOf(mentraUserId)})
+  // `mcpUrl`: what the person adds to an AI client to connect it, shown on the page with the steps.
+  return json(ctx, 200, {connections: await connectionsOf(mentraUserId), mcpUrl: mcpResource()})
 }
 
 async function revoke(provider: Provider, ctx: KoaContext, issuer: string): Promise<void> {

@@ -16,7 +16,8 @@ export interface Connection {
   grantedAt: string | null;
 }
 
-export type ConnectionsResult = { kind: "ok"; connections: Connection[] } | { kind: "signed-out" } | { kind: "error" };
+/** `mcpUrl`: the Mentra MCP's URL, which a person adds to an AI client; null where Core has none. */
+export type ConnectionsResult = { kind: "ok"; connections: Connection[]; mcpUrl: string | null } | { kind: "signed-out" } | { kind: "error" };
 
 export type RevokeResult = { kind: "ok" } | { kind: "signed-out" } | { kind: "rate-limited" } | { kind: "error" };
 
@@ -57,9 +58,13 @@ export function createConnectionsApi(fetchImpl: Fetch = (input, init) => fetch(i
       }
       if (response.status === 401) return { kind: "signed-out" };
       if (!response.ok) return { kind: "error" };
-      const body = (await response.json().catch(() => null)) as { connections?: unknown } | null;
+      const body = (await response.json().catch(() => null)) as { connections?: unknown; mcpUrl?: unknown } | null;
       if (!body || !Array.isArray(body.connections)) return { kind: "error" };
-      return { kind: "ok", connections: body.connections.map(connectionOf).filter((entry): entry is Connection => entry !== null) };
+      return {
+        kind: "ok",
+        connections: body.connections.map(connectionOf).filter((entry): entry is Connection => entry !== null),
+        mcpUrl: typeof body.mcpUrl === "string" && body.mcpUrl.startsWith("https://") ? body.mcpUrl : null,
+      };
     },
     async revoke(clientId) {
       let response: Response;
