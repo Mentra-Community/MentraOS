@@ -333,7 +333,8 @@ async function play<S extends Scenario>(
             await page.waitForTimeout(LONG_PRESS_MS)
             await page.mouse.up()
           } else if ("fill" in step) {
-            const byLabel = page.getByLabel(step.fill)
+            // Only what can be typed in: a dialog may carry the same label as its field.
+            const byLabel = page.getByLabel(step.fill).and(page.locator("input, textarea, select, [contenteditable]"))
             const field = (await byLabel.count()) > 0 ? byLabel.first() : page.getByPlaceholder(step.fill).first()
             await field.fill(step.text, {timeout: SEE_TIMEOUT_MS})
           } else if ("scrollTo" in step) {
