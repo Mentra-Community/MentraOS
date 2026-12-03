@@ -54,6 +54,24 @@ export interface FormField {
   required?: true
   /** Table columns only: one value for the whole session, written on every row (the VIN on each damage row). Always on a session field's column (`isSessionField`). */
   perSession?: true
+  /** Not asked, not shown and not written, unless a variant shows it: the grid digit only for the makes that use it. */
+  hidden?: true
+  /**
+   * What changes while another field, its controller, has one of some values: a variant's `options`, `required` and
+   * `hidden` replace the field's own, which hold for any other value (design:
+   * design_docs/platform/enterprise/form-conditional-questions/spec.md). Damage codes by make.
+   */
+  variants?: FormVariant[]
+}
+/**
+ * One case of a field's variants: while its controller (`when.place`) holds one of `when.is`, the field takes these.
+ * `place` is a single field's id, or `table.column` for a once-per-session column: one value for the session.
+ */
+export interface FormVariant {
+  when: {place: string; is: string[]}
+  options?: string[]
+  required?: boolean
+  hidden?: boolean
 }
 /** Rows of the same columns, one per item: one damage per row. */
 export interface FormTable {
@@ -68,6 +86,41 @@ export interface FormTemplate {
   file?: ConfigurationFile
   /** For the AI that processes the document: "codes are 'NN - Description'", "VIN is required". */
   instructions?: string
+}
+
+/** A controller's types: ones with one plain value to match. */
+export const CONTROLLER_TYPES: readonly FormFieldType[] = ["text", "number", "choice", "checkbox", "date"]
+
+/** A value as variants match it: case and the spaces at its ends don't count ("KIA" is "Kia"). */
+export const matchKey = (value: string): string => value.trim().toLowerCase()
+
+/** Where a controller is: a single field's id, or a table's column as `table.column`. */
+export function parsePlace(place: string): {field: string} | {table: string; column: string} {
+  const dot = place.indexOf(".")
+  return dot < 0 ? {field: place} : {table: place.slice(0, dot), column: place.slice(dot + 1)}
+}
+
+/**
+ * The field as it stands for its controller's value: its own options, required and hidden with the variant that
+ * value picks applied, and no variants. `null` while it has variants and its controller is empty: no list is right
+ * before that answer, so it takes no value. A field with no variants stands as it is.
+ */
+export function fieldAsItStands(field: FormField, controller: string | undefined): FormField | null {
+  const {variants, ...own} = field
+  if (!variants?.length) return own
+  if (!controller?.trim()) return null
+  const key = matchKey(controller)
+  const variant = variants.find((one) => one.when.is.some((value) => matchKey(value) === key))
+  if (!variant) return own
+  const {required: _required, hidden: _hidden, ...rest} = own
+  const required = variant.required ?? own.required === true
+  const hidden = variant.hidden ?? own.hidden === true
+  return {
+    ...rest,
+    ...(variant.options ? {options: variant.options} : {}),
+    ...(required ? {required: true} : {}),
+    ...(hidden ? {hidden: true} : {}),
+  }
 }
 
 /** A field, table or column id: what values are kept under. */
@@ -108,6 +161,32 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},
       ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),
+      hidden: {const: true, description: "Not asked, shown or written unless a variant shows it"},
+      variants: {
+        type: "array",
+        maxItems: 20,
+        description:
+          "Cases by another field's value (its controller, which has no variants itself): the first whose 'is' holds the controller's value (case aside) replaces options, required and hidden. While the controller is empty the field takes no value; any other value keeps the field's own. A controller of a required field is required.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["when"],
+          properties: {
+            when: {
+              type: "object",
+              additionalProperties: false,
+              required: ["place", "is"],
+              properties: {
+                place: {type: "string", description: "The controller: a single field's id, or table.column for a once-per-session column"},
+                is: {type: "array", minItems: 1, maxItems: 50, items: {type: "string", minLength: 1, maxLength: 200}},
+              },
+            },
+            options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}},
+            required: {type: "boolean"},
+            hidden: {type: "boolean"},
+          },
+        },
+      },
     },
   })
   return {

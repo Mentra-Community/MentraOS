@@ -19,7 +19,16 @@
 
 import type {ReactNode} from "react"
 
-import {freshFormId, isSessionField, type FormField, type FormFieldType, type FormTable, type FormTemplate} from "../modules/configuration"
+import {
+  CONTROLLER_TYPES,
+  freshFormId,
+  isSessionField,
+  type FormField,
+  type FormFieldType,
+  type FormTable,
+  type FormTemplate,
+  type FormVariant,
+} from "../modules/configuration"
 
 export {freshFormId}
 
@@ -107,6 +116,18 @@ export const FORM_PREVIEW_COPY = {
   /** A choice's folded options: `{count}` is how many, two or more. */
   optionCount: "{count} options",
   oneOption: "1 option",
+  hidden: "Hidden",
+  dependsOn: "Depends on",
+  nothing: "Nothing",
+  /** A case's values: `{label}` is the answer it depends on. */
+  when: "When {label} is (comma-separated)",
+  /** The cases' heading over their values. */
+  whenHeading: "When {label} is",
+  /** The field's own options, required and hidden: for any value no case names. */
+  anyOther: "Any other {label}: the row's own options, Required and Hidden",
+  addCase: "Add a case",
+  /** Read-only: `{label}` is what it depends on, `{count}` its cases. */
+  byCount: "By {label}: {count} cases",
 } as const
 
 /** The editor's words, by what each names. */
@@ -165,9 +186,28 @@ function retyped(field: FormField, type: FormFieldType, column: boolean): FormFi
 }
 
 /** The field with a flag on or off: a flag is `true` or absent. */
-function flagged(field: FormField, flag: "required" | "perSession", on: boolean): FormField {
+function flagged(field: FormField, flag: "required" | "perSession" | "hidden", on: boolean): FormField {
   const {[flag]: _flag, ...rest} = field
   return on ? {...rest, [flag]: true} : rest
+}
+
+/** The answers a field can depend on: single values for the session, of a plain type, with no cases of their own. */
+function controllersOf(template: FormTemplate): {place: string; label: string}[] {
+  const plain = (field: FormField) => CONTROLLER_TYPES.includes(field.type) && !field.variants
+  return [
+    ...template.fields.filter(plain).map((field) => ({place: field.id, label: field.label})),
+    ...template.tables.flatMap((table) =>
+      table.columns.filter((column) => column.perSession && plain(column)).map((column) => ({place: `${table.id}.${column.id}`, label: column.label})),
+    ),
+  ]
+}
+
+/** The field depending on another answer, or on nothing: a new dependency starts with one case to fill in. */
+function dependent(field: FormField, place: string): FormField {
+  const {variants: _variants, ...rest} = field
+  if (!place) return rest
+  const keep = field.variants?.map((variant) => ({...variant, when: {...variant.when, place}}))
+  return {...rest, variants: keep?.length ? keep : [{when: {place, is: []}}]}
 }
 
 const templateIds = (template: FormTemplate) => [...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]
@@ -177,10 +217,12 @@ interface Kit {
   copy: FormPreviewCopy
   ui: FormControls
   table: boolean
+  /** The answers a field can depend on. */
+  controllers: {place: string; label: string}[]
 }
 
 export function FormPreview({template, onChange, source, disabled = false, className, copy: words, controls, layout = "stacked"}: FormPreviewProps): ReactNode {
-  const kit: Kit = {copy: {...FORM_PREVIEW_COPY, ...words}, ui: {...PLAIN, ...controls}, table: layout === "table"}
+  const kit: Kit = {copy: {...FORM_PREVIEW_COPY, ...words}, ui: {...PLAIN, ...controls}, table: layout === "table", controllers: controllersOf(template)}
   const {copy, ui} = kit
   const editable = onChange !== undefined && !disabled
   const set = (next: Partial<FormTemplate>) => onChange?.({...template, ...next})
@@ -299,8 +341,10 @@ function Headings({kit, column}: {kit: Kit; column: boolean}): ReactNode {
     <div className="mentra-form-head" aria-hidden="true">
       <span>{copy.name}</span>
       <span>{copy.type}</span>
+      <span>{copy.dependsOn}</span>
       <span>{copy.optionsHeading}</span>
       <span>{copy.required}</span>
+      <span>{copy.hidden}</span>
       {/* A single field has no Once per session: its cell stays, so the rows line up under a table's. */}
       <span>{column ? copy.perSession : null}</span>
       <span />
@@ -342,7 +386,13 @@ function FieldRow({field, column = false, editable, kit, onChange}: {field: Form
   const {copy, ui} = kit
   const type = TYPES.find((item) => item.type === field.type)?.label ?? field.type
   if (!editable) {
-    const flags = [field.required ? copy.required : null, field.perSession ? copy.perSession : null].filter(Boolean)
+    const by = kit.controllers.find((item) => item.place === field.variants?.[0]?.when.place)?.label
+    const flags = [
+      field.required ? copy.required : null,
+      field.perSession ? copy.perSession : null,
+      field.hidden ? copy.hidden : null,
+      field.variants ? copy.byCount.replace("{label}", by ?? "").replace("{count}", String(field.variants.length)) : null,
+    ].filter(Boolean)
     return (
       <div className="mentra-form-field">
         <span className="mentra-form-field-label">{field.label}</span>
@@ -372,10 +422,22 @@ function FieldRow({field, column = false, editable, kit, onChange}: {field: Form
       onChange={(on) => onChange(flagged(field, "perSession", on))}
     />
   ) : null
+  const place = field.variants?.[0]?.when.place ?? ""
+  const depends = (
+    <ui.Select
+      label={`${field.label} ${copy.dependsOn}`}
+      value={place}
+      options={[{value: "", label: copy.nothing}, ...kit.controllers.filter((item) => !item.place.endsWith(`.${field.id}`) && item.place !== field.id).map((item) => ({value: item.place, label: item.label}))]}
+      onChange={(next) => onChange(dependent(field, next))}
+    />
+  )
+  const hidden = <ui.Checkbox label={copy.hidden} checked={field.hidden === true} onChange={(on) => onChange(flagged(field, "hidden", on))} />
   return (
+    <>
     <div className="mentra-form-field">
       <ui.Input label="Name" value={field.label} onChange={(label) => onChange({...field, label})} />
       <ui.Select label={`${field.label} type`} value={field.type} options={TYPE_OPTIONS} onChange={(next) => onChange(retyped(field, next as FormFieldType, column))} />
+      {kit.table ? depends : null}
       {kit.table ? (
         options ? (
           <details className="mentra-form-options-box">
@@ -387,12 +449,79 @@ function FieldRow({field, column = false, editable, kit, onChange}: {field: Form
         )
       ) : null}
       <ui.Checkbox label={copy.required} checked={field.required === true} onChange={(on) => onChange(flagged(field, "required", on))} />
+      {hidden}
       {once}
       {kit.table && !column ? <span /> : null}
       <ui.Button kind="remove" label={`${copy.remove} ${field.label}`} onClick={() => onChange(null)}>
         {copy.remove}
       </ui.Button>
       {kit.table ? null : options}
+      {kit.table ? null : depends}
+    </div>
+    {field.variants ? <Cases field={field} kit={kit} onChange={onChange} /> : null}
+    </>
+  )
+}
+
+/**
+ * A field's cases, under its row: for each, the values of the answer it depends on that pick it, and what it changes
+ * (the options, Required, Hidden). The row's own hold for any other value.
+ */
+function Cases({field, kit, onChange}: {field: FormField; kit: Kit; onChange(field: FormField | null): void}): ReactNode {
+  const {copy, ui} = kit
+  const variants = field.variants ?? []
+  const label = kit.controllers.find((item) => item.place === variants[0]?.when.place)?.label ?? ""
+  const setCase = (index: number, variant: FormVariant | null) => {
+    const next = variant === null ? variants.filter((_, at) => at !== index) : variants.map((old, at) => (at === index ? variant : old))
+    const {variants: _variants, ...rest} = field
+    onChange(next.length ? {...field, variants: next} : rest)
+  }
+  /** A case's flag, said explicitly: a case that shows a hidden field must say whether it's required. */
+  const flag = (variant: FormVariant, name: "required" | "hidden", on: boolean): FormVariant => ({...variant, [name]: on})
+  return (
+    <div className="mentra-form-cases">
+      {kit.table ? (
+        <div className="mentra-form-case-head" aria-hidden="true">
+          <span>{copy.whenHeading.replace("{label}", label)}</span>
+          <span>{field.type === "choice" ? copy.optionsHeading : null}</span>
+          <span>{copy.required}</span>
+          <span>{copy.hidden}</span>
+          <span />
+        </div>
+      ) : null}
+      {variants.map((variant, index) => (
+        <div key={index} className="mentra-form-case">
+          <ui.Input
+            label={copy.when.replace("{label}", label)}
+            value={variant.when.is.join(", ")}
+            onChange={(value) => setCase(index, {...variant, when: {...variant.when, is: value.split(",").map((item) => item.trimStart())}})}
+          />
+          {field.type === "choice" ? (
+            <ui.Textarea
+              label={`${field.label} ${copy.options}: ${variant.when.is.join(", ")}`}
+              purpose="options"
+              placeholder={copy.options}
+              value={(variant.options ?? []).join("\n")}
+              onChange={(value) => {
+                const {options: _options, ...rest} = variant
+                setCase(index, value ? {...rest, options: value.split("\n")} : rest)
+              }}
+              onBlur={() => {
+                const options = (variant.options ?? []).map((option) => option.trim()).filter(Boolean)
+                const {options: _options, ...rest} = variant
+                setCase(index, {...(options.length ? {...rest, options} : rest), when: {...variant.when, is: variant.when.is.map((item) => item.trim()).filter(Boolean)}})
+              }}
+            />
+          ) : null}
+          <ui.Checkbox label={copy.required} checked={variant.required ?? field.required === true} onChange={(on) => setCase(index, flag(variant, "required", on))} />
+          <ui.Checkbox label={copy.hidden} checked={variant.hidden ?? field.hidden === true} onChange={(on) => setCase(index, flag(variant, "hidden", on))} />
+          <ui.Button kind="remove" label={`${copy.remove} ${variant.when.is.join(", ")}`} onClick={() => setCase(index, null)}>
+            {copy.remove}
+          </ui.Button>
+        </div>
+      ))}
+      <p className="mentra-form-note">{copy.anyOther.replace("{label}", label)}</p>
+      <ui.Button onClick={() => onChange({...field, variants: [...variants, {when: {place: variants[0]!.when.place, is: []}}]})}>{copy.addCase}</ui.Button>
     </div>
   )
 }

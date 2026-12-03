@@ -2,6 +2,9 @@ import {describe, expect, test} from "bun:test"
 import {
   checkLayer,
   ConfigurationDeclarationSchema,
+  fieldAsItStands,
+  FormTemplateSchema,
+  type FormField,
   configurationFiles,
   mergeConfiguration,
   readConfigurationDeclaration,
@@ -162,5 +165,79 @@ describe("form templates", () => {
 
   test("a source document over the setting's size is refused", () => {
     expect(check("modes", [{form: {...template, file: {...FORM, size: 101}}}])).toBe(false)
+  })
+})
+
+describe("form template variants", () => {
+  const codes = (prefix: string) => [`01 - ${prefix} Antenna`, `02 - ${prefix} Battery`]
+  const dvi = (changes: {make?: object; area?: object; grid?: object} = {}) => ({
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true, ...changes.make},
+          {
+            id: "area",
+            label: "Area",
+            type: "choice",
+            required: true,
+            options: codes("M22"),
+            variants: [{when: {place: "damages.make", is: ["Hyundai", "Kia"]}, options: codes("GLOVIS")}],
+            ...changes.area,
+          },
+          {
+            id: "grid",
+            label: "Grid",
+            type: "choice",
+            hidden: true,
+            options: ["1", "2"],
+            variants: [{when: {place: "damages.make", is: ["Hyundai", "Kia"]}, hidden: false, required: true}],
+            ...changes.grid,
+          },
+        ],
+      },
+    ],
+  })
+  const problem = (template: object) => {
+    const parsed = FormTemplateSchema.safeParse(template)
+    return parsed.success ? null : parsed.error.issues[0]!.message
+  }
+
+  test("options and visibility by make stand", () => {
+    expect(problem(dvi())).toBeNull()
+  })
+
+  test("the field as it stands: the make's list, the default for any other make, nothing while it's empty", () => {
+    const area = (dvi().tables[0]!.columns[1] as FormField)
+    expect(fieldAsItStands(area, " KIA ")?.options).toEqual(codes("GLOVIS"))
+    expect(fieldAsItStands(area, "Ford")?.options).toEqual(codes("M22"))
+    expect(fieldAsItStands(area, "")).toBeNull()
+    const grid = dvi().tables[0]!.columns[2] as FormField
+    expect(fieldAsItStands(grid, "Kia")).toMatchObject({required: true})
+    expect(fieldAsItStands(grid, "Kia")?.hidden).toBeUndefined()
+    expect(fieldAsItStands(grid, "Ford")).toMatchObject({hidden: true})
+    expect(fieldAsItStands(grid, "Ford")?.variants).toBeUndefined()
+  })
+
+  test("a template that breaks a rule is refused, with why", () => {
+    expect(problem(dvi({area: {variants: [{when: {place: "damages.model", is: ["Kia"]}, options: ["x"]}]}}))).toContain("isn't in the form")
+    expect(problem(dvi({make: {required: undefined}}))).toContain("must be required")
+    expect(problem(dvi({make: {type: "photo"}}))).toContain("can't depend on Make")
+    expect(problem(dvi({area: {variants: [{when: {place: "damages.make", is: ["Kia"]}}]}}))).toContain("changes nothing")
+    expect(
+      problem(dvi({area: {variants: [{when: {place: "damages.make", is: ["Kia"]}, options: ["a"]}, {when: {place: "damages.make", is: ["kia"]}, options: ["b"]}]}})),
+    ).toContain("picks two variants")
+    expect(problem(dvi({grid: {variants: [{when: {place: "damages.area", is: ["01 - M22 Antenna"]}, hidden: false, required: false}]}}))).toContain("has variants")
+    expect(problem(dvi({grid: {required: true}}))).toContain("both hidden and required")
+    expect(problem(dvi({grid: {variants: [{when: {place: "damages.make", is: ["Kia"]}, hidden: false}]}}))).toContain("says whether it's required")
+    expect(problem(dvi({make: {type: "choice", options: ["Ford", "Hyundai"]}}))).toContain("isn't one of Make's options")
+  })
+
+  test("a controller holds one value for the session, never one per row", () => {
+    const grid = {hidden: undefined, variants: undefined}
+    const area = {variants: [{when: {place: "damages.grid", is: ["1"]}, options: ["b"]}]}
+    expect(problem(dvi({grid, area}))).toContain("has a value per row")
   })
 })
