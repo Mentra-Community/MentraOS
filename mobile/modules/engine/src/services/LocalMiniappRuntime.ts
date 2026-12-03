@@ -140,7 +140,7 @@ import {
 import {sameCoreUrl} from "./fleet/coreUrl"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {installMiniapp, InstallMiniappError, type InstallMiniappErrorCode} from "./installMiniapp"
-import {clearRunningUpdateOffers} from "./runningUpdateOffer"
+import {dismissRunningUpdatePrompts} from "./runningUpdatePrompt"
 import {
   checkMiniappInstallCompatibility,
   type MiniappCompatibilityPolicy,
@@ -7892,9 +7892,9 @@ class LocalMiniappRuntime {
   public cleanup(): void {
     console.log(`${LOG_TAG}: cleanup()`)
     // Installs already in flight belong to the ending session: they must
-    // not activate afterwards, and the updates they offered go.
+    // not activate afterwards, and their open update prompts close unanswered.
     this.installSessionEpoch += 1
-    clearRunningUpdateOffers()
+    dismissRunningUpdatePrompts()
     this.visibilityUnsubscribe?.()
     this.visibilityUnsubscribe = null
     this.appStateSubscription?.remove()

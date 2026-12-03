@@ -137,11 +137,11 @@ function start(): AssignmentReconciler {
         listeners.add(listener)
         return () => listeners.delete(listener)
       },
-      onUpdateAccepted: () => () => {},
+      onUpdateDue: () => () => {},
       revokeAccess: async () => {},
       restoreAccess: () => {},
       isAccessRevoked: () => false,
-      withdrawUpdateOffer: () => {},
+      dismissUpdatePrompt: () => {},
       setWorkspaceContext: (s, workspaceId) => partitions.setFleetWorkspace(s, workspaceId),
       setWorkspaceConfiguration: () => {},
       configuredPackages: () => [],

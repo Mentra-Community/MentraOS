@@ -61,11 +61,10 @@ export {
   installMiniappRelease,
   MiniappInstallCancelledError,
   type MiniappReleaseArchive,
-  reportChosenRunningUpdateFailed,
   type ReleaseInstallOptions,
 } from "./services/miniappReleaseInstall"
 export {markMiniappUpdateDeferred} from "./services/deferredMiniappUpdates"
-export {offerRunningUpdate} from "./services/runningUpdateOffer"
+export {canShowRunningUpdatePrompt} from "./services/runningUpdatePrompt"
 export {MiniappRunningError} from "./utils/storeInstallRuntime"
 export {sha256Hex} from "./utils/sha256"
 export {

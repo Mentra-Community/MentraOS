@@ -51,8 +51,10 @@ const BOARD = {
   "fleet:somethingWentWrong": ["Something went wrong. Try again."],
   "fleet:leaveNotAllowed": ["This workspace's Owners don't let members leave. Ask an Owner."],
   "fleet:joinNotAllowed": ["A workspace you're in doesn't let its members join other workspaces."],
-  "fleet:updateOffer": ["Update"],
-  "fleet:updateOfferLabel": ["Update Notes. It will restart.", {name: "Notes"}],
+  "fleet:updatePromptTitle": ["Update Notes?", {name: "Notes"}],
+  "fleet:updatePromptMessage": ["Notes will restart.", {name: "Notes"}],
+  "fleet:updatePromptNotNow": ["Not now"],
+  "fleet:updatePromptUpdate": ["Update"],
   "fleet:updateFailed": ["Couldn't update Notes. You're still on version 1.4.0.", {name: "Notes", version: "1.4.0"}],
   "fleet:accessRevoked": ["You no longer have access to Notes.", {name: "Notes"}],
 } as const

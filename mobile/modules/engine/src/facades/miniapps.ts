@@ -30,14 +30,12 @@ import {installMiniappRelease} from "../services/miniappReleaseInstall"
 import {miniappLauncher, type MiniappStartWait} from "../services/MiniappLauncher"
 import {LOCAL_CHECK_TIMEOUT_MS, MiniappUrlUpdater, START_UPDATE_LIMITS} from "../services/miniappUrlUpdates"
 import {
-  acceptRunningUpdate,
-  onRunningUpdateAccepted,
   onRunningUpdateFailed,
-  onRunningUpdateOffersChanged,
+  onRunningUpdatePrompt,
+  onRunningUpdatePromptDue,
+  type PendingRunningUpdatePrompt,
   type RunningUpdateFailure,
-  type RunningUpdateOffer,
-  runningUpdateOffer,
-} from "../services/runningUpdateOffer"
+} from "../services/runningUpdatePrompt"
 import {isSystemMiniappPackage} from "../services/SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "../services/systemMiniappTrust"
 import {launchesWithPairedGlasses, useAppStatusStore} from "../stores/apps"
@@ -155,7 +153,7 @@ export const miniapps = {
   /**
    * Check every installed miniapp's own URL and install what it serves when
    * that is another build than the one installed, silently. A running
-   * miniapp's update is offered (`updateOffer`) and waits until it stops.
+   * miniapp's update is asked about (`onUpdatePrompt`), or waits until it stops.
    */
   checkForUpdates: (): Promise<void> => urlUpdater.checkAll(),
   /**
@@ -169,26 +167,24 @@ export const miniapps = {
   /** Called whenever `startWait` changes for any miniapp. Returns an unsubscribe. */
   onStartWaitChanged: (listener: () => void): (() => void) => miniappLauncher.onStartWaitChanged(listener),
   /**
-   * The update offered for a running miniapp, or null. The host shows it discreetly, never over the miniapp: ignored,
-   * it installs once the miniapp stops or before its next start. `acceptUpdate` installs it now.
+   * Render "update now?" prompts for running miniapps and answer each one. The
+   * engine decides when one may appear (foreground, one at a time; after Not
+   * now, only once the person opens that miniapp again). Returns an unsubscribe.
    */
-  updateOffer: (packageName: string): RunningUpdateOffer | null => runningUpdateOffer(packageName),
-  /** Called whenever an update offer appears or goes. Returns an unsubscribe. */
-  onUpdateOffersChanged: (listener: () => void): (() => void) => onRunningUpdateOffersChanged(listener),
-  /** The person chose Update on an offer: the miniapp closes, its update installs, and it opens again on it. */
-  acceptUpdate: (packageName: string): void => acceptRunningUpdate(packageName),
+  onUpdatePrompt: (listener: (prompt: PendingRunningUpdatePrompt) => void): (() => void) =>
+    onRunningUpdatePrompt(listener),
   /** An accepted update failed; the installed version was started again. Returns an unsubscribe. */
   onUpdateFailed: (listener: (failure: RunningUpdateFailure) => void): (() => void) => onRunningUpdateFailed(listener),
   /**
-   * A miniapp whose automatic update waited for it has stopped, or the person chose Update on its offer: run the
-   * updater for it. Returns an unsubscribe.
+   * A miniapp whose automatic update waited for it has stopped, or was opened again after Not now so its update may
+   * ask again: run the updater for it. Returns an unsubscribe.
    */
   onDeferredUpdateReady: (listener: (packageName: string) => void): (() => void) => {
     const unsubscribeStopped = onDeferredMiniappUpdateReady(listener)
-    const unsubscribeAccepted = onRunningUpdateAccepted(listener)
+    const unsubscribeDue = onRunningUpdatePromptDue(listener)
     return () => {
       unsubscribeStopped()
-      unsubscribeAccepted()
+      unsubscribeDue()
     }
   },
   /** Stop all running miniapps. */

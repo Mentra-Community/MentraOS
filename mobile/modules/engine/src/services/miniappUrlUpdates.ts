@@ -24,9 +24,8 @@
  *    - a temporary one within the domain is followed for this check only;
  *    - one to another domain, or away from HTTPS, is a failure.
  * 3. Hands another build the phone can run to the shared installer, downloading the ZIP with the same challenge
- *    rule. An idle miniapp updates silently. A running one is offered the update when the release would start with
- *    the glasses paired now (the installer checks again once the person chose Update); either way it updates once it
- *    stops.
+ *    rule. An idle miniapp updates silently. A running one is asked about when the release would start with the
+ *    glasses paired now (the installer checks again right before asking); otherwise it updates once it stops.
  *
  * A miniapp that is about to start waits for its check first (`checkBeforeStart`), within {@link START_UPDATE_LIMITS},
  * so that another build installs while it is still stopped and nothing is asked once it runs.
@@ -140,10 +139,7 @@ export interface MiniappUrlUpdaterDependencies {
    * `MiniappFetchError` when nothing usable answered or the challenge can't be answered. With `local`, a challenge
    * comes back unanswered and the request has {@link LOCAL_CHECK_TIMEOUT_MS}.
    */
-  fetchManifest(
-    url: string,
-    options: {etag?: string; packageName: string; local?: boolean},
-  ): Promise<ManifestFetchResult>
+  fetchManifest(url: string, options: {etag?: string; packageName: string; local?: boolean}): Promise<ManifestFetchResult>
   /**
    * The ZIP, checked against its SHA-256, answering a sign-in challenge for `packageName` only; with `local`, never
    * answering one.
@@ -321,14 +317,18 @@ export class MiniappUrlUpdater {
   private readonly lastCheckedAt = new Map<string, number>()
   /** The miniapps a start is waiting on a check for ({@link checkBeforeStart}), with how many starts wait. */
   private readonly starting = new Map<string, number>()
-  /** The miniapps whose update waits for them to stop, or for the person to choose Update. */
+  /** The miniapps whose update waits for them to stop, or for the person's answer. */
   private readonly waitingToUpdate = new Set<string>()
   /** A check of a local build asked for while one ran ({@link checkNow}): it runs once that one is done. */
   private readonly checkAgain = new Map<string, Promise<void>>()
   /**
-   * Each check in flight, and `installing`: settled once it found another build and starts installing it.
+   * Each check in flight, `asking`: settled once it waits for the person's answer to its update prompt, and
+   * `installing`: settled once it found another build and starts installing it.
    */
-  private readonly inFlight = new Map<string, {session: number; check: Promise<void>; installing: Promise<void>}>()
+  private readonly inFlight = new Map<
+    string,
+    {session: number; check: Promise<void>; asking: Promise<void>; installing: Promise<void>}
+  >()
   /** The kept status answer: undefined until read. */
   private status: StoredRegistryStatus | null | undefined
   /** The refresh in flight, and the Core it asks. */
@@ -347,8 +347,9 @@ export class MiniappUrlUpdater {
 
   /**
    * Check every installed miniapp, one at a time, except local builds: a pass never asks a developer's address. A
-   * pass ends with its engine session. Miniapps whose update waited for them come first: one of them stopping, or the
-   * person choosing Update on its offer, is what asks for a pass between the timed ones.
+   * pass ends with its engine session, and moves on from a check that waits for the person's answer. Miniapps whose
+   * update waited for them come first: one of them stopping, or being opened again after Not now, is what asks for a
+   * pass between the timed ones.
    */
   async checkAll(): Promise<void> {
     await this.reportInstalledOnce()
@@ -361,13 +362,14 @@ export class MiniappUrlUpdater {
     for (const packageName of packages) {
       if (this.deps.installSession() !== session) return
       if (await this.updatesFromLocalAddress(packageName)) continue
-      await this.start(packageName, session).check
+      const entry = this.start(packageName, session)
+      await Promise.race([entry.check, entry.asking])
     }
   }
 
   /**
    * Check a miniapp that is about to start, so that another build installs while it is stopped, silently, rather
-   * than once it runs, behind an update offer. Resolves when the check is done; after `checkMs` when it hasn't found
+   * than once it runs, behind an update prompt. Resolves when the check is done; after `checkMs` when it hasn't found
    * one by then (offline, a slow host); or, once it found one (`onInstalling` is then called), after `installMs` more
    * at most. A check still going on then carries on, as any check does.
    *
@@ -481,22 +483,34 @@ export class MiniappUrlUpdater {
     this.backoff.delete(packageName)
   }
 
-  private start(packageName: string, session: number): {check: Promise<void>; installing: Promise<void>} {
+  private start(
+    packageName: string,
+    session: number,
+  ): {check: Promise<void>; asking: Promise<void>; installing: Promise<void>} {
     const running = this.inFlight.get(packageName)
     if (running?.session === session) return running
+    let onAsking = () => {}
+    const asking = new Promise<void>((resolve) => {
+      onAsking = resolve
+    })
     let onInstalling = () => {}
     const installing = new Promise<void>((resolve) => {
       onInstalling = resolve
     })
-    const entry = {session, installing, check: Promise.resolve()}
-    entry.check = this.run(packageName, session, onInstalling).finally(() => {
+    const entry = {session, asking, installing, check: Promise.resolve()}
+    entry.check = this.run(packageName, session, onAsking, onInstalling).finally(() => {
       if (this.inFlight.get(packageName) === entry) this.inFlight.delete(packageName)
     })
     this.inFlight.set(packageName, entry)
     return entry
   }
 
-  private async run(packageName: string, session: number, onInstalling: () => void = () => {}): Promise<void> {
+  private async run(
+    packageName: string,
+    session: number,
+    onAsking: () => void,
+    onInstalling: () => void = () => {},
+  ): Promise<void> {
     // An install started in an ended session must not activate.
     const isCancelled = () => this.deps.installSession() !== session
     if (isCancelled()) return
@@ -663,8 +677,9 @@ export class MiniappUrlUpdater {
         expectedVersion: build.version,
         expectedBundleSha256: build.sha256,
         onlyIfStopped: true,
-        // Not offered, a running miniapp's update waits without downloading.
-        offerIfRunning: launches(),
+        // Not asked, a running miniapp's update waits without downloading.
+        askIfRunning: launches(),
+        onAsking,
         isCancelled,
         downloadBundle: (url) =>
           this.deps.fetchBundle(url, {
@@ -679,8 +694,8 @@ export class MiniappUrlUpdater {
     } catch (error) {
       // The session ended: the next session checks again.
       if (isCancelled()) return
-      // A running miniapp's update waits for it to stop, or for the person to
-      // choose Update. Its next start checks again, however soon.
+      // A running miniapp's update waits for it to stop, or for the user's
+      // answer. Its next start checks again, however soon.
       if (this.deps.isRunningError(error)) {
         this.lastCheckedAt.delete(packageName)
         this.waitingToUpdate.add(packageName)
@@ -691,9 +706,7 @@ export class MiniappUrlUpdater {
     }
     this.backoff.delete(packageName)
     this.deps.log(
-      `Updated ${packageName} from ${version} to ${build.version} (${build.sha256.slice(0, 8)}${
-        pinned ? ", pinned" : ""
-      })`,
+      `Updated ${packageName} from ${version} to ${build.version} (${build.sha256.slice(0, 8)}${pinned ? ", pinned" : ""})`,
     )
     await this.deps.keepVersions(packageName, [build.version, version]).catch((error) => {
       this.deps.warn(`Could not remove other releases of ${packageName}`, error)

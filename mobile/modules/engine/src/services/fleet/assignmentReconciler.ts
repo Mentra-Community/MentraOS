@@ -120,6 +120,8 @@ export interface ManagedMiniappPort {
     resolution: Extract<ManagedResolution, {ok: true}>
     assignment: ManagedAssignment
     isCancelled: () => boolean
+    /** Called when the install stops to wait for the person's answer to its update prompt. */
+    onAsking?: () => void
   }): Promise<{version: string}>
   /** Map an install error to its failure. */
   classify(error: unknown): {kind: ManagedInstallFailure; retryable: boolean}
@@ -132,22 +134,18 @@ export interface ManagedMiniappPort {
   isRunning(packageName: string): boolean
   /** Calls `listener` with each package that stops. Returns the unsubscribe function. */
   onStopped(listener: (packageName: string) => void): () => void
-  /** Calls `listener` with each running package whose offered update the person chose. Returns the unsubscribe. */
-  onUpdateAccepted(listener: (packageName: string) => void): () => void
+  /** Calls `listener` with each running package opened again after its update prompt's Not now. */
+  onUpdateDue(listener: (packageName: string) => void): () => void
   /** Block launch and stop the package now. Uninstalls nothing. */
   revokeAccess(packageName: string): Promise<void>
   restoreAccess(packageName: string): void
   isAccessRevoked(packageName: string): boolean
-  /** Withdraw the update offered for a running package that no assignment wants any more. */
-  withdrawUpdateOffer(packageName: string): void
+  /** Answer the package's open update prompt as not shown, so its install stops waiting and defers. */
+  dismissUpdatePrompt(packageName: string): void
   /** The data and development context for this account: the workspace it belongs to, or none. */
   setWorkspaceContext(session: ReconcilerSession, workspaceId: string | null): void
   /** The workspace's managed settings for the package, or null for none (`miniappConfiguration.ts`). */
-  setWorkspaceConfiguration(
-    packageName: string,
-    values: Record<string, unknown> | null,
-    session: ReconcilerSession,
-  ): void
+  setWorkspaceConfiguration(packageName: string, values: Record<string, unknown> | null, session: ReconcilerSession): void
   /** Every package holding the workspace's managed settings, whichever account's. */
   configuredPackages(): string[]
 }
@@ -178,7 +176,7 @@ export type ReconcileTrigger =
   | "foreground"
   | "revision"
   | "stopped"
-  | "accepted"
+  | "opened"
   | "reconnect"
   | "leave"
   | "retry"
@@ -234,6 +232,19 @@ class Superseded extends Error {}
 /** How an install ended: the version it committed, or why it did not. */
 type InstallResult = {failed: false; version: string} | {failed: true; error: unknown}
 
+/** An install waiting for the person's answer to its update prompt. The cycle goes on without it. */
+interface AskingInstall {
+  assignmentId: string
+  assignmentRevision: number
+  selectedVersion: string
+  selectedSha256: string
+  gen: number
+  /** The ack revision whose desired state still wants this install; a newer one cancels it unless it still does. */
+  heard: {revision: number}
+  /** Resolves once the install committed or failed. Never rejects. */
+  settled: Promise<void>
+}
+
 function emptyState(): PersistedState {
   return {appliedRevision: 0, snapshot: null, snapshotWithPins: true, outcomes: {}, pendingUninstalls: [], revoked: []}
 }
@@ -270,9 +281,10 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
   let stopped = false
   /** The session's kept snapshot was asked for without pins: the next trigger fetches, even at its revision. */
   let refetchForPins = false
+  const asking = new Map<string, AskingInstall>()
   const stopListener = miniapps.onStopped((packageName) => onPackageStopped(packageName))
-  const acceptedListener = miniapps.onUpdateAccepted((packageName) => {
-    if (!stopped && session && isWaiting(packageName)) trigger("accepted")
+  const dueListener = miniapps.onUpdateDue((packageName) => {
+    if (!stopped && session && isWaiting(packageName)) trigger("opened")
   })
 
   function iso(at = now()): string {
@@ -327,8 +339,8 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
       snapshot?.status === "managed"
         ? {status: "managed", workspaceId: snapshot.workspace.workspaceId, workspaceName: snapshot.workspace.name}
         : snapshot?.status === "unmanaged"
-        ? {status: "unmanaged"}
-        : {status: "unknown"},
+          ? {status: "unmanaged"}
+          : {status: "unknown"},
     )
   }
 
@@ -360,9 +372,18 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
     if (stopped || gen !== generation) throw new Superseded()
   }
 
-  /** Start a new generation: nothing in flight commits. */
+  /** Start a new generation: nothing in flight commits, and no prompt of the old one waits for an answer. */
   function supersede(): void {
     generation += 1
+    for (const packageName of asking.keys()) miniapps.dismissUpdatePrompt(packageName)
+  }
+
+  /** Stop waiting for the package's prompt, if one is open, and let its install settle. */
+  async function dismissAsking(packageName: string): Promise<void> {
+    const pending = asking.get(packageName)
+    if (!pending) return
+    miniapps.dismissUpdatePrompt(packageName)
+    await pending.settled
   }
 
   // --- scheduling ----------------------------------------------------------------------------------------------
@@ -530,15 +551,11 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
   /** The phone left its workspace: the workspace's pins go with its grants, before the next answer arrives. */
   function clearPins(): void {
     for (const packageName of miniapps.fleetPinnedPackages()) miniapps.setFleetPin(packageName, null)
-    for (const packageName of miniapps.configuredPackages())
-      miniapps.setWorkspaceConfiguration(packageName, null, session!)
+    for (const packageName of miniapps.configuredPackages()) miniapps.setWorkspaceConfiguration(packageName, null, session!)
   }
 
   /** Make the phone's workspace settings this answer's: each entry's, and none for every other package. */
-  function writeConfiguration(
-    byPackage: Map<string, FleetDesiredStateEntryWithPins>,
-    current: ReconcilerSession,
-  ): void {
+  function writeConfiguration(byPackage: Map<string, FleetDesiredStateEntryWithPins>, current: ReconcilerSession): void {
     for (const packageName of miniapps.configuredPackages()) {
       if (!byPackage.get(packageName)?.configuration) miniapps.setWorkspaceConfiguration(packageName, null, current)
     }
@@ -553,12 +570,15 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
     gen: number,
   ): Promise<void> {
     const desiredIds = new Set([...byPackage.values()].map((entry) => entry.assignmentId))
+    for (const packageName of [...asking.keys()]) {
+      if (!byPackage.has(packageName)) await dismissAsking(packageName)
+    }
+    assertCurrent(gen)
     for (const [assignmentId, outcome] of Object.entries(state.outcomes)) {
       if (desiredIds.has(assignmentId)) continue
       assertCurrent(gen)
       const stillDesired = byPackage.has(outcome.packageName)
       if (!stillDesired) {
-        if (outcome.state === "deferred_running") miniapps.withdrawUpdateOffer(outcome.packageName)
         const recorded = miniapps.assignment(outcome.packageName)
         if (recorded && recorded.assignmentId === assignmentId) miniapps.clearAssignment(outcome.packageName)
         if (outcome.state === "installed" || outcome.state === "deferred_running" || recorded) {
@@ -691,6 +711,22 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
       url: entry.url,
     }
     const selectedVersion = resolution.version
+    const waiting = asking.get(entry.packageName)
+    if (waiting) {
+      if (
+        waiting.gen === gen &&
+        waiting.assignmentId === entry.assignmentId &&
+        waiting.assignmentRevision === entry.revision &&
+        waiting.selectedVersion === selectedVersion &&
+        waiting.selectedSha256 === resolution.bundleSha256
+      ) {
+        // Still the install this desired state wants: it keeps waiting for its answer.
+        waiting.heard.revision = wantedRevision
+        return
+      }
+      await dismissAsking(entry.packageName)
+      assertCurrent(gen)
+    }
     const installed = await miniapps.installedRelease(entry.packageName)
     assertCurrent(gen)
     // An install this build already refused is not downloaded again until the URL serves another build or the
@@ -759,18 +795,52 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
     })
     // A newer desired-state revision heard before the commit makes this decision stale; the next cycle reads it.
     const heard = {revision: wantedRevision}
-    const result = await miniapps
+    let markAsking!: () => void
+    const asked = new Promise<null>((resolve) => {
+      markAsking = () => resolve(null)
+    })
+    const finished = miniapps
       .install({
         resolution,
         assignment,
         isCancelled: () => stopped || gen !== generation || wantedRevision > heard.revision,
+        onAsking: () => markAsking(),
       })
       .then(
         ({version}): InstallResult => ({failed: false, version}),
         (error: unknown): InstallResult => ({failed: true, error}),
       )
     const selected = {version: selectedVersion, sha256: resolution.bundleSha256}
-    await settleInstall(entry, desired.revision, gen, selected, installed?.version, attempts, result)
+    const first = await Promise.race([finished, asked])
+    if (first) {
+      await settleInstall(entry, desired.revision, gen, selected, installed?.version, attempts, first)
+      return
+    }
+    // The person is asked whether to close the running miniapp. Other assignments and later triggers go on; a
+    // later cycle that wants something else dismisses the prompt.
+    const pending: AskingInstall = {
+      assignmentId: entry.assignmentId,
+      assignmentRevision: entry.revision,
+      selectedVersion,
+      selectedSha256: resolution.bundleSha256,
+      gen,
+      heard,
+      settled: finished.then(async (result) => {
+        if (asking.get(entry.packageName) === pending) asking.delete(entry.packageName)
+        try {
+          await settleInstall(entry, state.appliedRevision, gen, selected, installed?.version, attempts, result)
+        } catch (error) {
+          if (!(error instanceof Superseded)) console.warn(`Fleet install of ${entry.packageName} failed`, error)
+        }
+      }),
+    }
+    asking.set(entry.packageName, pending)
+    record(entry, desired.revision, {
+      state: "deferred_running",
+      selectedVersion,
+      installedVersion: installed?.version,
+      attempts,
+    })
   }
 
   async function settleInstall(
@@ -951,7 +1021,7 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
       if (timer !== null) deps.timers.clearTimeout(timer)
       timer = null
       stopListener()
-      acceptedListener()
+      dueListener()
     },
   }
 }

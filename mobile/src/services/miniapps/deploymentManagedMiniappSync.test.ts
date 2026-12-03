@@ -186,11 +186,11 @@ jest.mock("@mentra/crust", () => ({
     },
   },
 }))
-// The release installer's own suite covers its offer and deferral. Here it
-// installs like the real one: an open miniapp's only once the person chose Update.
+// The release installer's own suite covers its prompt and deferral. Here it
+// installs like the real one, after asking when the miniapp is open.
 const mockRunning = new Set<string>()
-let mockUpdateChosen = false
-const mockReportedFailures: string[] = []
+let mockPromptAnswer: "update" | "not_now" = "update"
+let mockCanPrompt = true
 const mockReleaseInstalls: Array<{archive: unknown; options: Record<string, unknown>}> = []
 const mockDeferred: string[] = []
 jest.mock("@mentra/engine-host-internal", () => {
@@ -208,18 +208,17 @@ jest.mock("@mentra/engine-host-internal", () => {
       isRunning: (packageName: string) => mockRunning.has(packageName),
       isProjectedRunning: (packageName: string) => mockRunning.has(packageName),
     },
-    offerRunningUpdate: () => mockUpdateChosen,
-    reportChosenRunningUpdateFailed: async (packageName: string) => mockReportedFailures.push(packageName),
+    canShowRunningUpdatePrompt: () => mockCanPrompt,
     installMiniappRelease: async (
       archive: {localZipPath: string; adoptIdenticalInstalledVersion?: boolean},
-      {onlyIfStopped, offerIfRunning, isCancelled, ...options}: Record<string, unknown>,
+      {onlyIfStopped, askIfRunning, isCancelled, ...options}: Record<string, unknown>,
     ) => {
       mockReleaseInstalls.push({
         archive,
-        options: {onlyIfStopped, offerIfRunning, cancellable: typeof isCancelled === "function"},
+        options: {onlyIfStopped, askIfRunning, cancellable: typeof isCancelled === "function"},
       })
       const packageName = options.expectedPackageName as string
-      if (mockRunning.has(packageName) && !mockUpdateChosen) {
+      if (mockRunning.has(packageName) && mockPromptAnswer !== "update") {
         mockDeferred.push(packageName)
         throw new MiniappRunningError(packageName)
       }
@@ -312,8 +311,8 @@ beforeEach(async () => {
   mockFailNextActiveWrite = false
   mockValidatedArchives.length = 0
   mockRunning.clear()
-  mockUpdateChosen = false
-  mockReportedFailures.length = 0
+  mockPromptAnswer = "update"
+  mockCanPrompt = true
   mockReleaseInstalls.length = 0
   mockDeferred.length = 0
   selectDeployment(workspace)
@@ -1000,7 +999,7 @@ describe("workspace updates while a managed miniapp may be open", () => {
     expect(mockReleaseInstalls).toEqual([
       {
         archive: expect.objectContaining({localZipPath: expect.any(String)}),
-        options: {onlyIfStopped: true, offerIfRunning: true, cancellable: true},
+        options: {onlyIfStopped: true, askIfRunning: true, cancellable: true},
       },
     ])
     expect(registry.getInstalledVersions(pkg)).toEqual([nextVersion])
@@ -1026,15 +1025,12 @@ describe("workspace updates while a managed miniapp may be open", () => {
     expect(registry.getReleaseIdentity(pkg, earlier)).toMatchObject({source: "deployment_manifest"})
   })
 
-  it("offers an open miniapp's update without downloading it, and updates it once it closes", async () => {
+  it("keeps an open miniapp on its version after Not now, and updates it once it closes", async () => {
     await ownCurrentRelease()
-    mockDownload.mockClear()
     mockRunning.add(pkg)
+    mockPromptAnswer = "not_now"
     await deploymentManagedMiniappSync.sync(updated)
-    await deploymentManagedMiniappSync.sync(updated)
-    expect(mockDownload).not.toHaveBeenCalled()
-    expect(mockReleaseInstalls).toEqual([])
-    expect(mockDeferred).toEqual([pkg, pkg])
+    expect(mockDeferred).toEqual([pkg])
     expect(registry.getInstalledVersions(pkg)).toEqual([version])
     expect(installedScript()).toBe("verified call")
 
@@ -1044,21 +1040,20 @@ describe("workspace updates while a managed miniapp may be open", () => {
     expect(registry.getInstalledVersions(pkg)).toEqual([nextVersion])
   })
 
-  it("reports a download that fails after the person chose Update", async () => {
-    await ownCurrentRelease()
-    mockRunning.add(pkg)
-    mockUpdateChosen = true
-    mockDownload.mockRejectedValueOnce(new Error("offline"))
-    await deploymentManagedMiniappSync.sync(updated)
-    expect(mockReportedFailures).toEqual([pkg])
-    expect(registry.getInstalledVersions(pkg)).toEqual([version])
-  })
-
-  it("updates an open miniapp once the person chose Update on its offer", async () => {
+  it("does not download an open miniapp's update while it may not ask about it", async () => {
     await ownCurrentRelease()
     mockDownload.mockClear()
     mockRunning.add(pkg)
-    mockUpdateChosen = true
+    // In the background, or after Not now and before the miniapp is opened again.
+    mockCanPrompt = false
+    await deploymentManagedMiniappSync.sync(updated)
+    await deploymentManagedMiniappSync.sync(updated)
+    expect(mockDownload).not.toHaveBeenCalled()
+    expect(mockReleaseInstalls).toEqual([])
+    expect(mockDeferred).toEqual([pkg, pkg])
+    expect(registry.getInstalledVersions(pkg)).toEqual([version])
+
+    mockCanPrompt = true
     await deploymentManagedMiniappSync.sync(updated)
     expect(mockDownload).toHaveBeenCalledTimes(1)
     expect(registry.getInstalledVersions(pkg)).toEqual([nextVersion])
