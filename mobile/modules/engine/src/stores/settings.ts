@@ -524,14 +524,14 @@ export const SETTINGS: Record<string, Setting> = {
   },
   /*
    * Mentra Live wear detection, audio/media policy, and ~20-minute unworn shutdown
-   * (cs_swit type 11). Off by default. Re-pushed on connect, so this default is
+   * (cs_swit type 11). On by default. Re-pushed on connect, so this default is
    * what a new install sends to the glasses, and it overwrites a value saved on
    * the glasses. A pair marked persist.mentra.wear_detection_off=1 over adb
    * keeps it off whatever this says (lab and desk pairs).
    */
   auto_power_off_enabled: {
     key: "auto_power_off_enabled",
-    defaultValue: () => false,
+    defaultValue: () => true,
     writable: true,
     saveOnServer: true,
     persist: true,
@@ -1293,9 +1293,9 @@ export const useSettingsStore = create<SettingsState>()(
           }
         }
 
-        // Wear detection is off by default for 3.5. Turn it off once for every install, including
-        // those migration:wear_detection_enabled_v4 turned on. A later explicit opt-in remains.
-        const WEAR_DEFAULT_OFF_KEY = "migration:wear_detection_disabled_v5"
+        // Turn wear behavior off once for every install, including those an earlier migration
+        // turned on. A later explicit opt-in remains.
+        const WEAR_DEFAULT_OFF_KEY = "migration:wear_detection_disabled_v3"
         const wearDefaultOffDone = storage.load<boolean>(WEAR_DEFAULT_OFF_KEY)
         if (wearDefaultOffDone.is_error() || !wearDefaultOffDone.value) {
           const result = await get().setSetting(SETTINGS.auto_power_off_enabled.key, false, true)
@@ -1303,6 +1303,19 @@ export const useSettingsStore = create<SettingsState>()(
             console.log("SETTINGS: wear detection default-off migration failed:", result.error)
           } else {
             storage.save(WEAR_DEFAULT_OFF_KEY, true)
+          }
+        }
+
+        // Wear detection is now on by default. Turn it on once for every install, since v3 above
+        // turned everyone off. Runs after v3 so a fresh install ends on. A later opt-out remains.
+        const WEAR_DEFAULT_ON_KEY = "migration:wear_detection_enabled_v4"
+        const wearDefaultOnDone = storage.load<boolean>(WEAR_DEFAULT_ON_KEY)
+        if (wearDefaultOnDone.is_error() || !wearDefaultOnDone.value) {
+          const result = await get().setSetting(SETTINGS.auto_power_off_enabled.key, true, true)
+          if (result.is_error()) {
+            console.log("SETTINGS: wear detection default-on migration failed:", result.error)
+          } else {
+            storage.save(WEAR_DEFAULT_ON_KEY, true)
           }
         }
 
