@@ -69,6 +69,7 @@ See `miniapps/documentation/scenarios/` for one, and `miniapps/notes/scenarios/`
     {open: ""},                       // the screen opens (a hash route)
     {tap: "New report"},              // a button, link or text by name
     {longPress: "Basement"},          // held 800 ms, then lifted: a long press (selects a row, opens a menu)
+    {hearing: "the VIN is"},           // words still being said: a partial, not final
     {say: "the VIN is 1HGCM82643A004352"},
     {photo: "dent"},                  // the glasses' button, with this photo in front of the camera
     {battery: 12}, {connect: false},  // the glasses
