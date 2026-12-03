@@ -57,3 +57,30 @@ test("a long press holds a pointer on the control, then lifts it there", async (
   )
   expect(result!.checks).toEqual([{step: 'see "Held, then let go"', ok: true}])
 }, 30_000)
+
+test("neverSee catches a screen shown only for a moment, which notSee after it misses", async () => {
+  const [result] = await runScenarios(
+    page("flash"),
+    [
+      {
+        name: "flash",
+        about: "flash",
+        steps: [
+          {open: ""},
+          {neverSee: "Loading"},
+          {neverSee: /Missing/},
+          {tap: "Go"},
+          {see: "Done"},
+          {notSee: "Loading"},
+        ],
+      },
+    ],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks).toEqual([
+    {step: 'see "Done"', ok: true},
+    {step: 'notSee "Loading"', ok: true},
+    {step: 'neverSee "Loading"', ok: false, detail: 'it was shown: "Loading"'},
+    {step: "neverSee /Missing/", ok: true},
+  ])
+}, 30_000)
