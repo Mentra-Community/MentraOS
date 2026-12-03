@@ -116,6 +116,8 @@ export const FORM_PREVIEW_COPY = {
   /** A choice's folded options: `{count}` is how many, two or more. */
   optionCount: "{count} options",
   oneOption: "1 option",
+  /** A case with no list of its own: it keeps the row's. */
+  sameOptions: "The row's options",
   hidden: "Hidden",
   dependsOn: "Depends on",
   nothing: "Nothing",
@@ -334,6 +336,46 @@ export function FormPreview({template, onChange, source, disabled = false, class
   )
 }
 
+/**
+ * A long list folded under its count ("98 options"), open while it's edited: an outside click or Escape closes it, like
+ * any dropdown. The page's listeners go once it's gone. No hooks: a host's React may differ from the one this was built
+ * with, and a ref callback is all React versions alike.
+ */
+function Folded({count, copy, children}: {count: number; copy: FormPreviewCopy; children: ReactNode}): ReactNode {
+  return (
+    <details className="mentra-form-options-box" ref={closesOutside}>
+      <summary>{count === 0 ? copy.sameOptions : count === 1 ? copy.oneOption : copy.optionCount.replace("{count}", String(count))}</summary>
+      {children}
+    </details>
+  )
+}
+
+const watched = new WeakSet<HTMLDetailsElement>()
+
+/** Closes a folded list on a press outside it or on Escape; inside a shadow root too, by the event's composed path. */
+function closesOutside(details: HTMLDetailsElement | null): void {
+  if (!details || watched.has(details)) return
+  watched.add(details)
+  const page = details.ownerDocument
+  const stop = () => {
+    page.removeEventListener("pointerdown", onPress, true)
+    page.removeEventListener("keydown", onKey, true)
+  }
+  const onPress = (event: Event) => {
+    if (!details.isConnected) return stop()
+    if (details.open && !event.composedPath().includes(details)) details.open = false
+  }
+  const onKey = (event: KeyboardEvent) => {
+    if (!details.isConnected) return stop()
+    if (details.open && event.key === "Escape") {
+      details.open = false
+      details.querySelector("summary")?.focus()
+    }
+  }
+  page.addEventListener("pointerdown", onPress, true)
+  page.addEventListener("keydown", onKey, true)
+}
+
 /** The table layout's column headings, over a list of fields or a table's columns. */
 function Headings({kit, column}: {kit: Kit; column: boolean}): ReactNode {
   const {copy} = kit
@@ -440,10 +482,9 @@ function FieldRow({field, column = false, editable, kit, onChange}: {field: Form
       {kit.table ? depends : null}
       {kit.table ? (
         options ? (
-          <details className="mentra-form-options-box">
-            <summary>{field.options?.length === 1 ? copy.oneOption : copy.optionCount.replace("{count}", String(field.options?.length ?? 0))}</summary>
+          <Folded count={field.options?.length ?? 0} copy={copy}>
             {options}
-          </details>
+          </Folded>
         ) : (
           <span className="mentra-form-options-none" />
         )
@@ -497,6 +538,26 @@ function Cases({field, kit, onChange}: {field: FormField; kit: Kit; onChange(fie
             onChange={(value) => setCase(index, {...variant, when: {...variant.when, is: value.split(",").map((item) => item.trimStart())}})}
           />
           {field.type === "choice" ? (
+            // Folded like the row's own list: a case's list can be as long (89 codes).
+            kit.table ? (
+              <Folded count={(variant.options ?? []).filter(Boolean).length} copy={copy}>
+              <ui.Textarea
+                label={`${field.label} ${copy.options}: ${variant.when.is.join(", ")}`}
+                purpose="options"
+                placeholder={copy.options}
+                value={(variant.options ?? []).join("\n")}
+                onChange={(value) => {
+                  const {options: _options, ...rest} = variant
+                  setCase(index, value ? {...rest, options: value.split("\n")} : rest)
+                }}
+                onBlur={() => {
+                  const options = (variant.options ?? []).map((option) => option.trim()).filter(Boolean)
+                  const {options: _options, ...rest} = variant
+                  setCase(index, {...(options.length ? {...rest, options} : rest), when: {...variant.when, is: variant.when.is.map((item) => item.trim()).filter(Boolean)}})
+                }}
+              />
+              </Folded>
+            ) : (
             <ui.Textarea
               label={`${field.label} ${copy.options}: ${variant.when.is.join(", ")}`}
               purpose="options"
@@ -512,6 +573,7 @@ function Cases({field, kit, onChange}: {field: FormField; kit: Kit; onChange(fie
                 setCase(index, {...(options.length ? {...rest, options} : rest), when: {...variant.when, is: variant.when.is.map((item) => item.trim()).filter(Boolean)}})
               }}
             />
+            )
           ) : null}
           <ui.Checkbox label={copy.required} checked={variant.required ?? field.required === true} onChange={(on) => setCase(index, flag(variant, "required", on))} />
           <ui.Checkbox label={copy.hidden} checked={variant.hidden ?? field.hidden === true} onChange={(on) => setCase(index, flag(variant, "hidden", on))} />

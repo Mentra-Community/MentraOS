@@ -210,3 +210,31 @@ test("a case's Required, turned off, stays said: a case that shows a hidden fiel
   await click(flags[0]!) // the case's Required off
   expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: ["Kia"]}, hidden: false, required: false}])
 })
+
+test("a folded list closes on a press outside it and on Escape, and a case's list folds like the row's", async () => {
+  const template: FormTemplate = {
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true},
+          {id: "area", label: "Area", type: "choice", required: true, options: ["01 - Hood", "02 - Roof"], variants: [{when: {place: "damages.make", is: ["Kia"]}, options: ["01 - HOOD", "02 - ROOF", "03 - TRUNK"]}]},
+        ],
+      },
+    ],
+  }
+  await render(<FormPreview template={template} onChange={() => {}} layout="table" />)
+  const boxes = Array.from(body().querySelectorAll("details.mentra-form-options-box")) as HTMLDetailsElement[]
+  expect(boxes.map((box) => box.querySelector("summary")!.textContent)).toEqual(["2 options", "3 options"])
+  boxes[0]!.open = true
+  await act(async () => void body().dispatchEvent(new Event("pointerdown", {bubbles: true, composed: true})))
+  expect(boxes[0]!.open).toBe(false)
+  boxes[1]!.open = true
+  // A press inside keeps it open; Escape closes it.
+  await act(async () => void boxes[1]!.querySelector("textarea")!.dispatchEvent(new Event("pointerdown", {bubbles: true, composed: true})))
+  expect(boxes[1]!.open).toBe(true)
+  await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"})))
+  expect(boxes[1]!.open).toBe(false)
+})
