@@ -87,6 +87,8 @@ export function phoneOtaErrorCopyKey(error: unknown, os?: string): string {
       return "ota:errorPhoneVerify"
     case "hotspot_wifi_permission_denied":
       return "ota:errorPhoneNearbyPermission"
+    case "hotspot_location_permission_denied":
+      return "ota:errorPhoneLocationPermission"
     case "hotspot_wifi_disabled":
       return "ota:errorPhoneWifiOff"
     case "hotspot_location_denied":
@@ -154,6 +156,7 @@ export const OTA_ERROR_ENGLISH_COPY: Readonly<Record<string, string>> = {
   "ota:errorPhoneDownload": "The update could not be downloaded to your phone. Please try again.",
   "ota:errorPhoneVerify": "The update file could not be verified. Please try again later.",
   "ota:errorPhoneNearbyPermission": "Allow nearby devices access so your phone can connect to your glasses.",
+  "ota:errorPhoneLocationPermission": "Allow location access so your phone can connect to your glasses.",
   "ota:errorPhoneWifiOff": "Turn on your phone’s Wi-Fi so it can connect to your glasses, then try again.",
   "ota:errorMacLocation":
     "This Mac needs Location access to find your glasses’ Wi-Fi. In System Settings, open Privacy & Security, turn on Location Services and allow Mentra, then try again.",

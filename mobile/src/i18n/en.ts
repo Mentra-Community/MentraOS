@@ -618,6 +618,7 @@ const en = {
     errorPhoneDownload: "The update could not be downloaded to your phone. Please try again.",
     errorPhoneVerify: "The update file could not be verified. Please try again later.",
     errorPhoneNearbyPermission: "Allow nearby devices access so your phone can connect to your glasses.",
+    errorPhoneLocationPermission: "Allow location access so your phone can connect to your glasses.",
     errorPhoneWifiOff: "Turn on your phone’s Wi-Fi so it can connect to your glasses, then try again.",
     errorMacLocation:
       "This Mac needs Location access to find your glasses’ Wi-Fi. In System Settings, open Privacy & Security, turn on Location Services and allow Mentra, then try again.",

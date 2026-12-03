@@ -10,6 +10,7 @@ import {cancel, download, isScoped, onDownloadProgress, request} from "./native"
 
 export {
   ensureGlassesWifiPermission,
+  glassesWifiPermissionKind,
   GlassesWifiError,
   holdGlassesWifi,
   onWifiDirectJoinFailure,

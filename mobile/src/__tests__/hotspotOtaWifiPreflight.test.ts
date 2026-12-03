@@ -61,6 +61,7 @@ beforeEach(async () => {
   })
   await startOtaDeviceSession()
   service.ensureGlassesWifiPermission.mockReset().mockResolvedValue(true)
+  service.glassesWifiPermissionKind.mockReset().mockReturnValue("nearby_devices")
   wifi.isEnabled.mockReset().mockResolvedValue(true)
   netInfo.fetch.mockReset().mockResolvedValue(wifiInternet)
   delete mockSeams.requestPhoneWifiEnable
@@ -102,6 +103,13 @@ it("asks the glasses Wi-Fi link's permission, and fails before the download when
   expect(service.ensureGlassesWifiPermission).toHaveBeenCalledTimes(1)
   expect(downloader.prepareArtifacts).not.toHaveBeenCalled()
   expect(service.holdGlassesWifi).not.toHaveBeenCalled()
+})
+
+it("names location as the refused permission where the phone asks for it (Android 12 and older)", async () => {
+  service.ensureGlassesWifiPermission.mockResolvedValue(false)
+  service.glassesWifiPermissionKind.mockReturnValue("location")
+  await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_location_permission_denied"})
+  expect(downloader.prepareArtifacts).not.toHaveBeenCalled()
 })
 
 it("fails as Wi-Fi off, before the download or glasses hotspot, when the prompt is declined", async () => {

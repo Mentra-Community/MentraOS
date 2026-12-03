@@ -33,6 +33,14 @@ export function wifiPermissionForAndroid(apiLevel: number): Permission {
     : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
 }
 
+/** Which runtime permission a join to the glasses' Wi-Fi needs on this phone: none on iOS. */
+export function wifiPermissionKind(): "nearby_devices" | "location" | null {
+  if (Platform.OS !== "android") return null
+  return wifiPermissionForAndroid(Number(Platform.Version)) === PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+    ? "location"
+    : "nearby_devices"
+}
+
 /**
  * Android: the permission any join to the glasses' Wi-Fi needs (Nearby devices from Android 13, location before),
  * asked for once when it isn't granted. Without it Wi-Fi Direct can't run, and the phone would fall back to the

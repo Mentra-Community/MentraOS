@@ -19,6 +19,7 @@ import {useGlassesStore} from "../stores/glasses"
 import {usableSerial} from "./fleet/glassesIdentity"
 import {
   ensureGlassesWifiPermission,
+  glassesWifiPermissionKind,
   GlassesWifiError,
   holdGlassesWifi,
   type GlassesWifiHold,
@@ -36,6 +37,7 @@ export type HotspotOtaProgress = {
 
 export type HotspotOtaErrorCode =
   | "hotspot_wifi_permission_denied"
+  | "hotspot_location_permission_denied"
   | "hotspot_wifi_disabled"
   | "hotspot_location_denied"
   | "hotspot_start_failed"
@@ -238,9 +240,16 @@ class HotspotOtaTransport {
   /** Ask for the glasses Wi-Fi link's permission before downloading, not after, when the join would need it. */
   private async ensureAndroidWifiPermission(): Promise<void> {
     if (await ensureGlassesWifiPermission()) return
+    // Android 12 and older ask for location, not Nearby devices: the message names the one refused.
+    if (glassesWifiPermissionKind() === "location") {
+      throw new HotspotOtaTransportError(
+        "hotspot_location_permission_denied",
+        "Location permission is required to connect to the glasses hotspot",
+      )
+    }
     throw new HotspotOtaTransportError(
       "hotspot_wifi_permission_denied",
-      "Wi-Fi permission is required to connect to the glasses hotspot",
+      "Nearby devices permission is required to connect to the glasses hotspot",
     )
   }
 

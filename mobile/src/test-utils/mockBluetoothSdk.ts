@@ -68,6 +68,7 @@ class GlassesWifiError extends Error {
 export const glassesWifiMock = {
   GlassesWifiError,
   ensureGlassesWifiPermission: jest.fn(async () => true),
+  glassesWifiPermissionKind: jest.fn(() => "nearby_devices"),
   holdGlassesWifi: jest.fn(),
   holdGlassesWifiIfUp: jest.fn(async () => null),
   glassesWifiLink: {
