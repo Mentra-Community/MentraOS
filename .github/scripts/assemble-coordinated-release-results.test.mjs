@@ -174,6 +174,18 @@ for (const channel of ["beta", "dev"]) {
     assert.equal(Object.keys(manifest.publications).length, 10)
     assert.equal(manifest.publications["@mentra/bluetooth-sdk"]["maven-central"].status, "submitted")
     assert.equal(manifest.publications.mentraos["app-store-connect"].status, "published")
+    // Google Play's outcome is recorded beside the release; only Play may be held or failed.
+    for (const status of ["held", "failed"]) {
+      const held = structuredClone(results)
+      held.publications.mentraos["google-play"].status = status
+      assert.equal(
+        finalizeReleaseManifest({plan, results: held, completedAt: "2026-08-25T02:00:00.000Z"}).publications.mentraos["google-play"].status,
+        status,
+      )
+      const ios = structuredClone(results)
+      ios.publications.mentraos["app-store-connect"].status = status
+      assert.throws(() => finalizeReleaseManifest({plan, results: ios, completedAt: "2026-08-25T02:00:00.000Z"}), /status must be/)
+    }
     assert.ok(manifest.artifacts.some((artifact) => artifact.coordinate === plan.artifactNames.asgSelection))
     // Beta releases publish the portable OTA bundle; dev releases do not name one.
     assert.equal(plan.artifactNames.otaBundle, channel === "beta" ? `mentra-live-ota-bundle-${plan.releaseIdentity}.zip` : undefined)

@@ -13,6 +13,10 @@ const CHANNELS = new Set(["dev", "beta", "production"])
 const KINDS = new Set(["package", "product"])
 const PUBLISH_TARGETS = new Set(["app-store-connect", "google-play", "maven-central", "npm", "swift-package-manager"])
 const PUBLICATION_STATUSES = new Set(["promoted", "published", "reused", "submitted"])
+// A release is published once its downloads are on the CDN: Google Play's
+// outcome is recorded beside them, and may be held (PLAY_HOLD_REVIEW) or
+// failed (release-android.yml).
+const GOOGLE_PLAY_STATUSES = new Set([...PUBLICATION_STATUSES, "held", "failed"])
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
 
 function fail(message) {
@@ -460,10 +464,10 @@ export function requirePublicHttpsUrl(value, label) {
   return parsed.toString()
 }
 
-function validatePublication(publication, label) {
+function validatePublication(publication, label, statuses = PUBLICATION_STATUSES) {
   if (!publication || typeof publication !== "object") throw new Error(`${label} is missing`)
-  if (!PUBLICATION_STATUSES.has(publication.status)) {
-    throw new Error(`${label}.status must be promoted, published, reused, or submitted`)
+  if (!statuses.has(publication.status)) {
+    throw new Error(`${label}.status must be ${[...statuses].join(", ")}`)
   }
   requireString(publication.coordinate, `${label}.coordinate`)
   requirePublicHttpsUrl(publication.url, `${label}.url`)
@@ -586,7 +590,11 @@ export function finalizeReleaseManifest({plan, results, completedAt}) {
     publications[memberName] = {}
     for (const target of member.publishTargets) {
       const label = `publications.${memberName}.${target}`
-      const publication = validatePublication(memberResults[target], label)
+      const publication = validatePublication(
+        memberResults[target],
+        label,
+        target === "google-play" ? GOOGLE_PLAY_STATUSES : PUBLICATION_STATUSES,
+      )
       const expected = expectedPublicationCoordinate(plan, memberName, target, results)
       if (publication.coordinate !== expected) {
         throw new Error(`${label}.coordinate must be ${expected}`)

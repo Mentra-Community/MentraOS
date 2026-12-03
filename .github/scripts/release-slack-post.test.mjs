@@ -199,3 +199,13 @@ test("production posts to #prod-builds", async () => {
   }})
   assert.deepEqual(posted, ["https://hooks.slack.test/prod"])
 })
+
+test("the post says when Google Play is held or failed, and the release still counts as released", async () => {
+  const held = await releasePost({...env, BRANCH: "staging", PLAY_STATUS: "held"}, {check: ok, fetchImpl: otaOnly})
+  assert.match(held.blocks[0].text.text, /released/)
+  assert.match(text(held), /Google Play held: not sent for review while PLAY_HOLD_REVIEW is set/)
+  const failed = await releasePost({...env, BRANCH: "staging", PLAY_STATUS: "failed", ANDROID_RESULT: "failure"}, {check: ok, fetchImpl: otaOnly})
+  assert.match(failed.blocks[0].text.text, /released/)
+  assert.match(text(failed), /Google Play did not take this build/)
+  assert.doesNotMatch(text(await releasePost(env, {check: ok, fetchImpl: otaOnly})), /Google Play/)
+})
