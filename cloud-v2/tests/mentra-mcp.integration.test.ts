@@ -505,11 +505,10 @@ describe("M06: a workspace key", () => {
     expect(scopes).toEqual(["read write", "read"])
   })
 
-  test("a person's AI client reaches the miniapps their workspace assigns, as them in that workspace", async () => {
+  test("a person's AI client reaches the miniapps their workspace assigns, as them in that workspace, reported installed or not", async () => {
     const owner = await member("assigned")
     const workspace = await createWorkspace(owner, {name: "Field team"})
     await assign(workspace.workspaceId, [DOCS])
-    await recordInstalls(owner.mentraUserId, [DOCS_URL])
     const clientId = await registerClient()
     const {tokens, shown} = await connect(clientId, owner.mentraUserId, [DOCS])
     expect(shown.miniapps.map((miniapp) => miniapp.packageName)).toEqual([DOCS])

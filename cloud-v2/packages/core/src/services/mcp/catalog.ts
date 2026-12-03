@@ -4,15 +4,16 @@
  *
  * For a person signed in through an AI client, the MCP lists the routed actions of each miniapp that is:
  *  - installed on one of their phones (`registry/installs.service.ts`), at a URL the registry verified and hasn't
- *    archived; when several URLs serve one package, the most recently reported one;
+ *    archived; when several URLs serve one package, the most recently reported one; or assigned by a workspace they
+ *    are an active member of, read from the build that workspace runs, as for its keys;
  *  - Mentra's own (`com.mentra.*`, which the registry's domain rule only accepts from Mentra's hosts). Third-party
  *    miniapps aren't listed yet (spec open question 4);
  *  - in the person's grant to that client: its `read` actions with `read:<package>`, its `write` ones with
  *    `write:<package>`;
  *  - served by a backend: the verified manifest names a `backendUrl`, read as form Process reads it.
- * A miniapp a workspace of theirs assigns counts like any other: people sign in to Mentra with their corporate account,
- * so their AI client reaches what their phone does, and each call's token names that workspace and their role there
- * (spec open question 3). An action with a `role` is listed only to workspace keys, which carry a role.
+ * A miniapp a workspace of theirs assigns counts whether or not a phone reported it: people sign in to Mentra with their
+ * corporate account, so their AI client reaches the miniapps their workspace gives them, and each call's token names
+ * that workspace and their role there (spec open question 3). An action with a `role` is listed only to workspace keys, which carry a role.
  *
  * The list is read again at every call, so an uninstall, an archive or a narrowed grant takes effect at once.
  */
@@ -91,7 +92,7 @@ export interface InstalledMiniapp {
 }
 
 /**
- * The tools of these miniapps (pure: every lookup is done by {@link installedTools}), among `onlyPackages` when it is
+ * The tools of these miniapps (pure: every lookup is done by {@link personTools}), among `onlyPackages` when it is
  * given: a caller's grant.
  */
 export function catalogFrom(miniapps: InstalledMiniapp[], granted?: GrantedPackages): CatalogTool[] {
@@ -147,7 +148,7 @@ export async function catalogFor(caller: McpCaller): Promise<CatalogTool[]> {
   if (caller.workspace) return workspaceTools(caller.workspace)
   const packages = anyGrantedPackage(caller.granted)
   if (packages.size === 0) return []
-  return installedTools(caller.mentraUserId, packages, caller.granted)
+  return personTools(caller.mentraUserId, packages, caller.granted)
 }
 
 /** The miniapps a person may grant an AI client: those whose tools the Mentra MCP would list them, once each. */
@@ -155,7 +156,7 @@ export async function grantableMiniapps(
   mentraUserId: string,
 ): Promise<Array<{packageName: string; name: string; iconUrl: string | null}>> {
   const byPackage = new Map<string, {packageName: string; name: string; iconUrl: string | null}>()
-  for (const tool of await installedTools(mentraUserId)) {
+  for (const tool of await personTools(mentraUserId)) {
     if (!byPackage.has(tool.packageName)) {
       byPackage.set(tool.packageName, {packageName: tool.packageName, name: tool.miniappName, iconUrl: tool.miniappIconUrl})
     }
@@ -163,8 +164,21 @@ export async function grantableMiniapps(
   return [...byPackage.values()]
 }
 
-/** The tools of the miniapps this person has installed, among `onlyPackages` and as `granted` allows when given. */
-async function installedTools(mentraUserId: string, onlyPackages?: ReadonlySet<string>, granted?: GrantedPackages): Promise<CatalogTool[]> {
+/**
+ * The tools of the miniapps this person has, installed or assigned by their workspaces, among `onlyPackages` and as
+ * `granted` allows when given. A package both installed and assigned is read from the phone's build.
+ */
+async function personTools(mentraUserId: string, onlyPackages?: ReadonlySet<string>, granted?: GrantedPackages): Promise<CatalogTool[]> {
+  const memberships = await WorkspaceMembershipModel.find({mentraUserId, status: "active"})
+    .select({_id: 0, workspaceId: 1})
+    .lean<Array<{workspaceId: string}>>()
+  const assigned = (await Promise.all(memberships.map(({workspaceId}) => assignedMiniapps(workspaceId)))).flat()
+  const miniapps = [...(await installedMiniapps(mentraUserId)), ...assigned]
+  return catalogFrom(onlyPackages ? miniapps.filter(({packageName}) => onlyPackages.has(packageName)) : miniapps, granted)
+}
+
+/** The miniapps this person's phones reported installed, at verified URLs that aren't archived. */
+async function installedMiniapps(mentraUserId: string): Promise<InstalledMiniapp[]> {
   const urls = await installedUrls(mentraUserId)
   if (urls.length === 0) return []
   const rows = await MiniappRegistryEntryModel.find({url: {$in: urls}, verification: "verified"}).lean<RegistryEntryRow[]>()
@@ -173,7 +187,7 @@ async function installedTools(mentraUserId: string, onlyPackages?: ReadonlySet<s
   const miniapps: InstalledMiniapp[] = []
   for (const url of urls) {
     const row = byUrl.get(url)
-    if (!row?.manifest || (onlyPackages && !onlyPackages.has(row.packageName)) || !isMentraPackage(row.packageName)) continue
+    if (!row?.manifest || !isMentraPackage(row.packageName)) continue
     try {
       const manifest = JSON.parse(row.manifest) as unknown
       if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
@@ -183,15 +197,20 @@ async function installedTools(mentraUserId: string, onlyPackages?: ReadonlySet<s
       logger.warn({url}, "a verified registry entry holds a manifest that isn't JSON")
     }
   }
-  return catalogFrom(miniapps, granted)
+  return miniapps
+}
+
+/** The tools of a workspace's assigned miniapps for a key whose creator holds `role` there. */
+async function workspaceTools({workspaceId, role, read, write}: NonNullable<McpCaller["workspace"]>): Promise<CatalogTool[]> {
+  return workspaceCatalogFrom(await assignedMiniapps(workspaceId), role, {read, write})
 }
 
 /**
- * The tools of a workspace's assigned miniapps for a key whose creator holds `role` there. Each package is read from
- * the build the workspace runs: the URL a member's phone reported most recently (a company's variant names its own
- * backend), else the package's most recently verified URL when no member's phone has reported one.
+ * A workspace's assigned miniapps, each read from the build the workspace runs: the URL a member's phone reported most
+ * recently (a company's variant names its own backend), else the package's most recently verified URL when no
+ * member's phone has reported one.
  */
-async function workspaceTools({workspaceId, role, read, write}: NonNullable<McpCaller["workspace"]>): Promise<CatalogTool[]> {
+async function assignedMiniapps(workspaceId: string): Promise<InstalledMiniapp[]> {
   const assigned = await WorkspaceAssignedPackagesModel.findOne({workspaceId})
     .select({_id: 0, packageNames: 1})
     .lean<{packageNames?: string[]} | null>()
@@ -222,5 +241,5 @@ async function workspaceTools({workspaceId, role, read, write}: NonNullable<McpC
       logger.warn({url: row.url}, "a verified registry entry holds a manifest that isn't JSON")
     }
   }
-  return workspaceCatalogFrom(miniapps, role, {read, write})
+  return miniapps
 }
