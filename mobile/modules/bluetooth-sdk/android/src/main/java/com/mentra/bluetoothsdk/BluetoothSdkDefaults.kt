@@ -6,9 +6,9 @@ object BluetoothSdkDefaults {
     const val LOUDNESS_GATE_ENABLED = true
 
     /**
-     * Must match the Mentra App default (on). Re-pushed on connect, so this
-     * turns on wear detection and the 20-minute unworn power-off on every pair
-     * the app touches, except one marked persist.mentra.wear_detection_off=1.
+     * Must match the Mentra App default (off). Re-pushed on connect, so this
+     * turns off wear detection and the 20-minute unworn power-off on every pair
+     * the app touches.
      */
-    const val AUTO_POWER_OFF_ENABLED = true
+    const val AUTO_POWER_OFF_ENABLED = false
 }

@@ -29,6 +29,8 @@ export type Step =
   // ── the glasses and the phone ──
   /** Something said, as speech recognition delivers it (`fakeSession.say`). */
   | {say: string}
+  /** Words still being said: a partial, not final (`fakeSession.hear`). */
+  | {hearing: string}
   /** The glasses' button takes a photo: this one, of the scenario's `photos`. */
   | {photo: string}
   /** The camera's next photo, for a photo the miniapp asks for itself. */
@@ -280,6 +282,7 @@ async function play<S extends Scenario>(
       const what = describe(step)
       try {
         if ("say" in step) await fake.say(step.say)
+        else if ("hearing" in step) fake.hear(step.hearing, false)
         else if ("photo" in step) {
           fake.show(step.photo)
           fake.press()
