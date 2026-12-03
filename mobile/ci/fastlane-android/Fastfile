@@ -97,8 +97,9 @@ platform :android do
       version_name: ENV["GOOGLE_PLAY_RELEASE_NAME"],
       release_status: ENV.fetch("GOOGLE_PLAY_RELEASE_STATUS", "completed"),
       changes_not_sent_for_review: ENV["GOOGLE_PLAY_HOLD_REVIEW"] == "true",
-      # Held, an upload Play refuses must fail, not be retried sent for review.
-      rescue_changes_not_sent_for_review: ENV["GOOGLE_PLAY_HOLD_REVIEW"] != "true",
+      # An upload Play refuses fails with its error: fastlane would retry it
+      # with the opposite review setting and report a success that isn't one.
+      rescue_changes_not_sent_for_review: false,
       skip_upload_apk: true,
       skip_upload_metadata: true,
       skip_upload_images: true,
