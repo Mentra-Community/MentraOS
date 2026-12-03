@@ -960,6 +960,9 @@ extension MentraLive: CBCentralManagerDelegate {
             Self.clearStaleIosBondPrompt()
 
             self.stopConnectionTimeout()
+            // A refusal retry from before this link must not re-arm over it.
+            self.reconnectionWorkItem?.cancel()
+            self.reconnectionWorkItem = nil
             self.clearPendingReconnectTracking()
             self.isConnecting = false
             self.connectingPeripheral = nil
@@ -983,9 +986,6 @@ extension MentraLive: CBCentralManagerDelegate {
 
             // Discover services
             peripheral.discoverServices([SERVICE_UUID])
-
-            // Reset reconnect attempts
-            self.reconnectAttempts = 0
         }
     }
 
@@ -1063,10 +1063,8 @@ extension MentraLive: CBCentralManagerDelegate {
                 return
             }
 
-            // Prefer a pending direct reconnect: it is the only path iOS completes while the
-            // app is suspended. Fall back to the scan backoff when it does not apply.
-            if !self.isKilled, !self.reconnectDirectly(to: peripheral) {
-                self.handleReconnection()
+            if !self.isKilled {
+                self.handleReconnection(peripheral)
             }
         }
     }
@@ -1100,7 +1098,7 @@ extension MentraLive: CBCentralManagerDelegate {
             }
 
             if !self.isKilled {
-                self.handleReconnection()
+                self.handleReconnection(peripheral)
             }
         }
     }
@@ -1740,9 +1738,10 @@ class MentraLive: NSObject, SGCManager {
     private var phoneAudioMonitor: PhoneAudioMonitor?
 
     // Timing Constants
-    private let BASE_RECONNECT_DELAY_MS: UInt64 = 1_000_000_000 // 1 second in nanoseconds
-    private let MAX_RECONNECT_DELAY_MS: UInt64 = 30_000_000_000 // 30 seconds
-    private let MAX_RECONNECT_ATTEMPTS = 10
+    /// The one wait in reconnecting, after the glasses refused this phone: the owner-rejection
+    /// streak counts refusals at most once per 2 s and needs them over 45 s, so refusals retried
+    /// at once would loop without ever standing down. Mirrors Android `RECONNECT_RETRY_MS`.
+    private let REFUSED_RETRY_SECONDS: TimeInterval = 5
     private let KEEP_ALIVE_INTERVAL_MS: UInt64 = 5_000_000_000 // 5 seconds
     private let CONNECTION_TIMEOUT_MS: UInt64 = 100_000_000_000 // 100 seconds
     private let HEARTBEAT_INTERVAL_MS: TimeInterval = 30.0 // 30 seconds
@@ -1830,7 +1829,6 @@ class MentraLive: NSObject, SGCManager {
     /// Hold GATT teardown until the unpair write can leave the phone.
     private var unpairFlushPending = false
     private var unpairFlushWorkItem: DispatchWorkItem?
-    private var reconnectAttempts = 0
     private var isNewVersion = false
     private var peerWireProtocolVersion = 0
     private var useBinaryWireProtocol = false
@@ -2078,7 +2076,6 @@ class MentraLive: NSObject, SGCManager {
         }
         guard !isKilled, connectedPeripheral == nil else { return }
         Bridge.log("LIVE: Pairing pause ended — resuming reconnect to saved glasses")
-        reconnectAttempts = 0
         handleReconnection()
     }
 
@@ -2280,7 +2277,7 @@ class MentraLive: NSObject, SGCManager {
     private enum ConnectFailureOutcome {
         /// Not a pairing failure: retry as usual.
         case retry
-        /// An auth failure that did not settle anything yet: retry through the scan backoff,
+        /// An auth failure that did not settle anything yet: retry after `REFUSED_RETRY_SECONDS`,
         /// because a pending direct connect would repeat the failure without delay.
         case backoff
         /// Stop: the user must act, or the glasses rejected this phone.
@@ -2316,7 +2313,7 @@ class MentraLive: NSObject, SGCManager {
         case .retry:
             return false
         case .backoff:
-            if !isKilled { handleReconnection() }
+            if !isKilled { retryAfterRefusal() }
             return true
         case .stop:
             return true
@@ -2427,6 +2424,8 @@ class MentraLive: NSObject, SGCManager {
         }
         pairFlow("connect_by_id", "name=\(deviceName)")
         cancelPendingReconnect(reason: "connect_by_id")
+        reconnectionWorkItem?.cancel()
+        reconnectionWorkItem = nil
         // Save the device name for future reconnection
         UserDefaults.standard.set(deviceName, forKey: PREFS_DEVICE_NAME)
 
@@ -3152,8 +3151,8 @@ class MentraLive: NSObject, SGCManager {
     /// it sets no timeout: CoreBluetooth keeps the request open until the glasses advertise
     /// again (for example after a BES firmware reset), completes it in the background and wakes
     /// the app. Discovery, connect-by-id, pairing yield and `destroy()` cancel it through
-    /// `cancelPendingReconnect`. Returns false when the policy does not apply, so the caller can
-    /// fall back to scanning.
+    /// `cancelPendingReconnect`. Returns false when the policy does not apply, and
+    /// `handleReconnection` scans instead.
     private func reconnectDirectly(to peripheral: CBPeripheral) -> Bool {
         guard let centralManager,
               MentraLiveConnectionAttemptPolicy.shouldReconnectDirectly(
@@ -3202,9 +3201,9 @@ class MentraLive: NSObject, SGCManager {
     }
 
     /// A pending connect never times out, so the glasses may simply never return (battery
-    /// dead, left behind). After the old scan backoff's span, report DISCONNECTED like that
-    /// backoff did, but keep the request armed: iOS still completes it whenever the glasses
-    /// advertise, and `didConnect` accepts it through `connectingPeripheral`.
+    /// dead, left behind). After `pendingReconnectSettleMs`, report DISCONNECTED, but keep the
+    /// request armed: iOS still completes it whenever the glasses advertise, and `didConnect`
+    /// accepts it through `connectingPeripheral`.
     private func schedulePendingReconnectSettle(attempt: Int) {
         pendingReconnectSettleWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -3278,7 +3277,15 @@ class MentraLive: NSObject, SGCManager {
         #endif
     }
 
-    private func handleReconnection() {
+    /// Get the saved glasses back without a gap. A known peripheral gets a pending connect,
+    /// which CoreBluetooth keeps open with no timeout and completes the moment the glasses
+    /// advertise, even with the app suspended. Without one (never connected on this phone, or a
+    /// pairing window just ended and its advertisement must be read first), a scan runs until
+    /// it finds them. No timer and no attempt count: whenever the glasses come back, something
+    /// is listening.
+    private func handleReconnection(_ peripheral: CBPeripheral? = nil) {
+        reconnectionWorkItem?.cancel()
+        reconnectionWorkItem = nil
         if isKilled {
             Bridge.log("LIVE: Reconnection aborted - device has been killed")
             return
@@ -3292,70 +3299,52 @@ class MentraLive: NSObject, SGCManager {
             return
         }
 
-        // Check if we've exceeded max attempts
-        if reconnectAttempts >= MAX_RECONNECT_ATTEMPTS {
-            Bridge.log("LIVE: Maximum reconnection attempts reached (\(MAX_RECONNECT_ATTEMPTS))")
-            reconnectAttempts = 0
-            updateConnectionState(ConnTypes.DISCONNECTED)
-            clearPhysicalReadiness()
-            connected = false
-            glassesSessionId = nil
-            streamControlVersion = 0
-            readinessCompletedThisBleSession = false
-            readinessCompletedThisBleSession = false // Fresh BLE session starts with no sid known
-            readinessCompletedThisBleSession = false
+        // Without a peripheral (a refusal retry, a timeout, a pairing pause's end), something newer
+        // may already be connecting or connected: leave it. Disconnect and failure callbacks pass
+        // the peripheral they cleared.
+        if !MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
+            forDroppedPeripheral: peripheral != nil,
+            isConnecting: isConnecting,
+            hasLinkedPeripheral: connectedPeripheral != nil
+        ) {
+            Bridge.log("LIVE: Reconnection - an attempt is already pending or connected")
             return
         }
 
-        // Calculate delay with exponential backoff
-        let delayNanoseconds = min(
-            BASE_RECONNECT_DELAY_MS * UInt64(1 << reconnectAttempts), MAX_RECONNECT_DELAY_MS
-        )
-        reconnectAttempts += 1
-
-        // RN keys off connectionState for reconnecting affordance during backoff (matches Android).
-        updateConnectionState(ConnTypes.CONNECTING)
-
-        Bridge.log(
-            "LIVE: Scheduling reconnection attempt \(reconnectAttempts) in \(Double(delayNanoseconds) / 1_000_000_000)s (max \(MAX_RECONNECT_ATTEMPTS))"
-        )
-
-        // Schedule reconnection attempt
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-
-            // Use peripheral presence, not connectionState: we stay CONNECTING during backoff until scan/connect.
-            if self.automaticConnectBlocked() {
-                Bridge.log("LIVE: Reconnection aborted - pairing state \(self.pairingStore.describe())")
-                return
-            }
-            if self.connectedPeripheral == nil, !self.isKilled {
-                // Check for last known device name to start scan
-                if let lastDeviceName = UserDefaults.standard.string(
-                    forKey: self.PREFS_DEVICE_NAME
-                ), !lastDeviceName.isEmpty {
-                    Bridge.log(
-                        "LIVE: Reconnection attempt \(self.reconnectAttempts) - looking for device with name: \(lastDeviceName)"
-                    )
-                    // Start scan to find this device
-                    // The scan will automatically connect if it finds a device with the saved name
-                    self.startScan()
-                } else {
-                    Bridge.log(
-                        "LIVE: Reconnection attempt \(self.reconnectAttempts) - no last device name available"
-                    )
-                    self.updateConnectionState(ConnTypes.DISCONNECTED)
-                }
-            }
+        if let target = peripheral ?? savedGlassesPeripheral(), reconnectDirectly(to: target) {
+            return
         }
 
-        // Store the work item so it can be cancelled if needed
-        reconnectionWorkItem = workItem
+        guard let savedName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME), !savedName.isEmpty else {
+            Bridge.log("LIVE: Reconnection - no saved glasses")
+            updateConnectionState(ConnTypes.DISCONNECTED)
+            return
+        }
+        // The scan connects when it finds the saved name (see handleDiscoveredPeripheral).
+        Bridge.log("LIVE: Reconnection - scanning until \(savedName) advertises")
+        updateConnectionState(ConnTypes.CONNECTING)
+        if !isScanning {
+            startScan(reason: "reconnect")
+        }
+    }
 
-        // Schedule the work item
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + .nanoseconds(Int(delayNanoseconds)), execute: workItem
-        )
+    /// The saved glasses' peripheral, as this session or an earlier one knew it.
+    private func savedGlassesPeripheral() -> CBPeripheral? {
+        guard let name = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME), !name.isEmpty else { return nil }
+        if let known = discoveredPeripherals[name] { return known }
+        guard centralManager?.state == .poweredOn, let id = savedPeripheralId(for: name) else { return nil }
+        return centralManager?.retrievePeripherals(withIdentifiers: [id]).first
+    }
+
+    /// The glasses refused this phone: try again after `REFUSED_RETRY_SECONDS`.
+    private func retryAfterRefusal() {
+        Bridge.log("LIVE: Glasses refused this phone - reconnecting again in \(Int(REFUSED_RETRY_SECONDS))s")
+        updateConnectionState(ConnTypes.CONNECTING)
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.handleReconnection()
+        }
+        reconnectionWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + REFUSED_RETRY_SECONDS, execute: workItem)
     }
 
     // MARK: - L2CAP file channel
@@ -7349,6 +7338,9 @@ class MentraLive: NSObject, SGCManager {
                 if let peripheral = self.connectedPeripheral {
                     self.centralManager?.cancelPeripheralConnection(peripheral)
                 }
+                // Released, so the reconnect below starts afresh and the cancel's late callback is ignored.
+                self.connectedPeripheral = nil
+                self.connectingPeripheral = nil
 
                 self.handleReconnection()
             }

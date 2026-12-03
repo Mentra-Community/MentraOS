@@ -219,15 +219,14 @@ class MentraLive : SGCManager() {
         private val LC3_READ_UUID: UUID = UUID.fromString("6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
         private val LC3_WRITE_UUID: UUID = UUID.fromString("6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
 
-        // Reconnection parameters
-        private const val BASE_RECONNECT_DELAY_MS =
-                500 // Start with 0.5 seconds (faster initial retry)
-        private const val MAX_RECONNECT_DELAY_MS = 20000 // Max 20 seconds (more aggressive)
-        private const val MAX_RECONNECT_ATTEMPTS = 20 // Increased from 10 for better persistence
-        private const val RECONNECT_SCAN_TIMEOUT_MS =
-                10000 // 10 seconds for reconnection scans (faster than 60s default)
-        private const val POST_SHUTDOWN_RECONNECT_DELAY_MS =
-                10_000L // 10s before first scan after shutdown
+        /**
+         * The one wait in reconnecting, for when listening again at once would only repeat a
+         * refusal: Android refused the reconnect scan (too many scanners, throttled), or the
+         * glasses refused this phone. The owner-rejection streak counts refusals at most once per
+         * 2 s and needs them over 45 s, so refusals retried at once would loop without ever
+         * standing down.
+         */
+        private const val RECONNECT_RETRY_MS = 5_000L
 
         private const val MENTRA_MANUFACTURER_ID = 0xB822
         /** `phone_hello.pairing_protocol`: this SDK speaks ownership transfer v4. */
@@ -509,8 +508,6 @@ class MentraLive : SGCManager() {
             }
         }
 
-        private const val SHUTDOWN_RECENT_MS = 45_000L // Consider "recent shutdown" for 45s
-
         // Keep-alive parameters
         private const val KEEP_ALIVE_INTERVAL_MS = 5000 // 5 seconds
         private const val CONNECTION_TIMEOUT_MS = 30000 // 30 seconds
@@ -650,24 +647,16 @@ class MentraLive : SGCManager() {
     // Version info: Flexible parsing - glasses can send any version_info* message with any fields
     // RN accumulates fields via setGlassesInfo({...state, ...info}) - no chunking/merging needed
 
-    private var reconnectAttempts = 0
-    private var isReconnecting = false // Track if we're in reconnection mode
-    // Manual discovery/connect invalidates delayed reconnect work from an earlier GATT failure.
+    /**
+     * The running scan is a reconnect scan: it listens for the saved glasses until they advertise
+     * and then connects (see [handleReconnection]).
+     */
+    private var isReconnecting = false
+    // Manual discovery/connect invalidates a pending reconnect scan retry.
     private var reconnectGeneration = 0
     // Pair Glasses discovery is an explicit no-reconnect zone. It ends only when
     // the user selects a scan result (connectById) or the manager is torn down.
     private var manualDiscoveryActive = false
-    // Set by connectById() so a post-disconnect name scan actually GATT-connects.
-    // Discovery-only scans (findCompatibleDevices) leave this false so a leftover
-    // savedDeviceName cannot auto-connect a spoofed advertiser (iOS parity: iOS
-    // connects on saved-name match because connectById writes that name first).
-    private var explicitConnectByName = false
-    /**
-     * Timestamp when sr_shut (K900 shutdown) was last received; used to delay first reconnect scan
-     * so glasses can reboot.
-     */
-    private var lastShutdownTimeMs = 0L
-
     // State tracking
     private var context: Context? = null
     // private PublishSubject<JSONObject> dataObservable;
@@ -1481,7 +1470,9 @@ class MentraLive : SGCManager() {
 
         bluetoothScanner = bluetoothAdapter!!.bluetoothLeScanner
         if (bluetoothScanner == null) {
+            // Bluetooth is off; DeviceManager reconnects when it comes back on.
             Log.e(TAG, "BLE scanner not available")
+            isReconnecting = false
             return
         }
 
@@ -1513,24 +1504,23 @@ class MentraLive : SGCManager() {
                         .build()
         // filters.add(k900Filter);
 
+        // A reconnect scan listens only for the saved glasses. Filtered by address, Android keeps
+        // it running with the screen off and offloads the matching to the controller.
+        val reconnectAddress = if (isReconnecting) reconnectScanAddress() else null
+        if (reconnectAddress != null) {
+            filters.add(ScanFilter.Builder().setDeviceAddress(reconnectAddress).build())
+        }
+
         // Start scanning
         try {
-            // Use different timeout based on whether we're reconnecting
-            val scanTimeout = if (isReconnecting) RECONNECT_SCAN_TIMEOUT_MS.toLong() else 60000L
+            // A reconnect scan has no timeout: it runs until the saved glasses advertise.
+            val scanTimeout = 60000L
 
             if (isReconnecting) {
-                Log.i(
-                        TAG,
-                        "🔌 ⚡ FAST RECONNECT SCAN - timeout: " +
-                                scanTimeout +
-                                "ms (attempt #" +
-                                reconnectAttempts +
-                                ")"
-                )
                 Bridge.log(
-                        "LIVE: Starting FAST BLE scan for reconnection (timeout: " +
-                                scanTimeout +
-                                "ms)"
+                        "LIVE: 🔌 Reconnect scan listening for the saved glasses until they advertise (" +
+                                (reconnectAddress ?: "by name: $savedDeviceName") +
+                                ")"
                 )
             } else {
                 Bridge.log(
@@ -1546,6 +1536,7 @@ class MentraLive : SGCManager() {
             isScanning = true
             scanCallback = createScanCallback(generation)
             bluetoothScanner!!.startScan(filters, settings, scanCallback)
+            if (isReconnecting) return
 
             // Set a timeout to stop scanning
             handler.postDelayed(
@@ -1557,35 +1548,7 @@ class MentraLive : SGCManager() {
                             if (isScanning) {
                                 stopScan()
                                 emitStopScanEvent()
-
-                                if (isReconnecting) {
-                                    synchronized(connectionLock) {
-                                        // If scanCallback already claimed a connection, don't start
-                                        // another reconnect cycle
-                                        if (isConnecting || isConnected) {
-                                            Log.i(
-                                                    TAG,
-                                                    "🔌 Scan timeout fired but connection already in progress, skipping reconnect"
-                                            )
-                                            return
-                                        }
-                                    }
-                                    // Clear the reconnection latch before scheduling the next
-                                    // attempt.
-                                    // Otherwise handleReconnection() immediately aborts with
-                                    // "already reconnecting".
-                                    isReconnecting = false
-                                    Log.i(
-                                            TAG,
-                                            "🔌 ⏰ Reconnect scan timed out - scheduling next reconnect attempt"
-                                    )
-                                    Bridge.log(
-                                            "LIVE: 🔌 ⏰ Reconnect scan timed out - scheduling next reconnect attempt"
-                                    )
-                                    handleReconnection()
-                                } else {
-                                    startPairingWatchScan()
-                                }
+                                startPairingWatchScan()
                             }
                         }
                     },
@@ -1594,6 +1557,7 @@ class MentraLive : SGCManager() {
         } catch (e: Exception) {
             Log.e(TAG, "Error starting BLE scan", e)
             isScanning = false
+            if (isReconnecting) retryReconnectLater("Reconnect scan failed to start: ${e.message}")
         }
     }
 
@@ -1728,9 +1692,8 @@ class MentraLive : SGCManager() {
                                     deviceName.startsWith("MENTRA_LIVE_BT") ||
                                     deviceName.lowercase().startsWith("mentra_live")
                     ) {
-                        // Connect-by-name only when reconnecting OR connectById() asked for
-                        // this name. A discovery-only pairing scan must not auto-connect just
-                        // because savedDeviceName still matches (spoof risk).
+                        // Only the connect scan connects. A discovery-only pairing scan must not
+                        // auto-connect just because savedDeviceName still matches (spoof risk).
                         val isSavedGlasses =
                                 ConnectedDeviceMatcher.sameSavedName(
                                         DeviceModel.MENTRA_LIVE,
@@ -1738,7 +1701,8 @@ class MentraLive : SGCManager() {
                                         deviceName,
                                 )
                         val isNamedConnectTarget =
-                                isSavedGlasses && (isReconnecting || explicitConnectByName)
+                                isReconnecting &&
+                                        (isSavedGlasses || deviceAddress == reconnectScanAddress())
                         if (MentraLiveOwnerLossPolicy.shouldIgnoreNotPairable(
                                         savedGlasses = isSavedGlasses,
                                         reconnectScan = isReconnecting,
@@ -1791,28 +1755,17 @@ class MentraLive : SGCManager() {
                             return
                         }
 
-                        // connectById / reconnect: user (or reconnect) asked for this name —
-                        // GATT-connect. Discovery-only scans never set explicitConnectByName.
+                        // The connect scan found its target: GATT-connect.
                         // A pairing-mode advert of the saved glasses already paused automatic
                         // connects above (observeSavedGlassesAdvertisement).
 
                         if (isNamedConnectTarget) {
-                            Log.i(
-                                    TAG,
-                                    "🔌 🎯 NAMED CONNECT TARGET FOUND - Device: " +
-                                            deviceName +
-                                            " (Attempt #" +
-                                            reconnectAttempts +
-                                            ")"
-                            )
                             Bridge.log(
-                                    "LIVE: 🔌 🎯 Found target device by name, connecting: " +
+                                    "LIVE: 🔌 🎯 Found target device, connecting: " +
                                             deviceName +
-                                            (if (isReconnecting)
-                                                    " (Reconnect attempt #" +
-                                                            reconnectAttempts +
-                                                            ")"
-                                            else " (connectById)")
+                                            " " +
+                                            deviceAddress +
+                                            (if (isReconnecting) " (reconnect)" else " (connectById)")
                             )
                             synchronized(connectionLock) {
                                 if (automaticConnectBlocked() || isConnected || isConnecting) {
@@ -1823,7 +1776,6 @@ class MentraLive : SGCManager() {
                             stopScan()
                             emitStopScanEvent()
                             isReconnecting = false
-                            explicitConnectByName = false
                             connectToDevice(device)
                         }
                     }
@@ -1834,13 +1786,7 @@ class MentraLive : SGCManager() {
                     if (generation != scanGeneration || !isScanning) return
                     Log.e(TAG, "BLE scan failed with error: " + errorCode)
                     isScanning = false
-                    if (isReconnecting && !isKilled) {
-                        isReconnecting = false
-                        Bridge.log(
-                                "LIVE: 🔌 ❌ Reconnect scan failed - scheduling next reconnect attempt"
-                        )
-                        handleReconnection()
-                    }
+                    if (isReconnecting && !isKilled) retryReconnectLater("Reconnect scan failed with error $errorCode")
                 }
             }
 
@@ -2042,7 +1988,6 @@ class MentraLive : SGCManager() {
                     "LIVE: connectToDevice blocked — pairing state ${MentraLivePairingStateStore.describe()}"
             )
             isConnecting = false
-            isReconnecting = false
             return
         }
         val requestEpoch = ++connectionRequestEpoch
@@ -2063,7 +2008,7 @@ class MentraLive : SGCManager() {
         val gattCallback = createGattCallback(epoch)
 
         beginPairingTiming(
-                "connectToDevice addr=${device.address} name=${safeDeviceName(device)} attempt=$reconnectAttempts"
+                "connectToDevice addr=${device.address} name=${safeDeviceName(device)}"
         )
 
         // Cancel any previous connection timeouts
@@ -2074,21 +2019,12 @@ class MentraLive : SGCManager() {
         // Set connection timeout
         connectionTimeoutRunnable = Runnable {
             if (epoch == gattEpoch && isConnecting && !isConnected) {
-                Log.w(
-                        TAG,
-                        "🔌 ⏰ CONNECTION TIMEOUT after " +
-                                CONNECTION_TIMEOUT_MS +
-                                "ms - Reconnect attempt #" +
-                                reconnectAttempts +
-                                " TIMED OUT"
+                Bridge.log(
+                        "LIVE: 🔌 ⏰ Connection timeout after ${CONNECTION_TIMEOUT_MS}ms - closing GATT, listening for the glasses again"
                 )
-                Bridge.log("LIVE: 🔌 ⏰ Connection timeout - closing GATT connection and retrying")
                 isConnecting = false
 
                 closeGattQuietly(true)
-
-                // Try to reconnect with exponential backoff
-                Log.i(TAG, "🔌 🔄 Scheduling next reconnection attempt after timeout...")
                 handleReconnection()
             }
         }
@@ -2107,16 +2043,9 @@ class MentraLive : SGCManager() {
                         device.address +
                         " (" +
                         safeDeviceName(device) +
-                        ") - Reconnect attempt #" +
-                        reconnectAttempts
-        )
-        Bridge.log(
-                "LIVE: 🔌 🔗 Connecting to device: " +
-                        device.address +
-                        " (Attempt #" +
-                        reconnectAttempts +
                         ")"
         )
+        Bridge.log("LIVE: 🔌 🔗 Connecting to device: " + device.address)
 
         // Connect to the device
         try {
@@ -2135,9 +2064,11 @@ class MentraLive : SGCManager() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "🔌 ❌ ERROR connecting to GATT server - Exception: " + e.message, e)
-            Bridge.log("LIVE: 🔌 ❌ Failed to connect to GATT server: " + e.message)
             isConnecting = false
-            // connectionEvent(SmartGlassesConnectionState.DISCONNECTED);
+            bluetoothGatt = null
+            connectionTimeoutRunnable?.let { connectionTimeoutHandler.removeCallbacks(it) }
+            connectionTimeoutRunnable = null
+            retryReconnectLater("connectGatt threw ${e.message}")
         }
     }
 
@@ -2207,8 +2138,6 @@ class MentraLive : SGCManager() {
             stopScan()
             emitStopScanEvent()
         }
-        reconnectAttempts = 0
-        isReconnecting = false
         handleReconnection()
     }
 
@@ -2249,7 +2178,7 @@ class MentraLive : SGCManager() {
     /** Drop the link and every pending automatic attempt. Bonds and saved identity stay. */
     private fun leaveGlassesLink() {
         connectionRequestEpoch++
-        // Invalidate delayed reconnect callbacks already on the handler.
+        // Invalidate a reconnect scan retry already on the handler.
         reconnectGeneration++
         isReconnecting = false
         isConnecting = false
@@ -2450,240 +2379,69 @@ class MentraLive : SGCManager() {
         applyPairingTransition(transition)
     }
 
-    /** Handle reconnection with exponential backoff */
+    /**
+     * Get the saved glasses back without a gap: keep a reconnect scan running until they
+     * advertise, and connect the moment they do. No timer, no attempt count: the glasses can come
+     * back at any moment (power on, back in range, BES reset), and whatever moment it is, the
+     * scan hears it. Filtered by address, Android keeps the scan going with the screen off and
+     * manages its duty cycle; a found advertisement leads to a direct connect, which takes
+     * tens of milliseconds. The scan also reads the advertisement's pairing flags, so the
+     * check after a pairing window needs nothing of its own.
+     */
     private fun handleReconnection() {
         if (postGattLifecycle { handleReconnection() }) return
-        // Don't attempt reconnection if we've been killed/forgotten
-        if (isKilled) {
-            Bridge.log("LIVE: 🔌 RECONNECT ABORTED - device has been killed/forgotten")
-            isReconnecting = false
-            return
-        }
-
-        if (manualDiscoveryActive) {
-            Bridge.log(
-                    "LIVE: 🔌 RECONNECT ABORTED - Pair Glasses discovery is active"
-            )
-            isReconnecting = false
-            return
-        }
-
-        if (!MentraLivePairingStateStore.allowsAutomaticReconnect) {
-            Bridge.log(
-                    "LIVE: 🔌 RECONNECT ABORTED - pairing state ${MentraLivePairingStateStore.describe()}"
-            )
-            isReconnecting = false
-            startPairingWatchScan()
-            return
-        }
-
-        if (isReconnecting) {
-            Bridge.log("LIVE: 🔌 RECONNECT ABORTED - already reconnecting")
-            return
-        }
-
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            // Keep retrying in cycles until user explicitly forgets/kills the device.
-            Log.w(TAG, "🔌 ♻️ Max reconnect attempts reached - restarting retry cycle")
-            Bridge.log("LIVE: 🔌 ♻️ Max reconnect attempts reached - continuing reconnection cycle")
-            reconnectAttempts = 0
-        }
-
-        // Set reconnecting flag for faster scan timeout
-        isReconnecting = true
-
-        reconnectAttempts++
-        // RN home UI keys off core.searching for "connecting"; auto-reconnect does not set that.
-        // Publish CONNECTING so the app shows reconnecting during backoff (e.g. post-shutdown
-        // delay).
-        updateConnectionState(ConnTypes.CONNECTING)
-        // Calculate delay with exponential backoff
-        var delay =
-                Math.min(
-                        BASE_RECONNECT_DELAY_MS * (1L shl reconnectAttempts),
-                        MAX_RECONNECT_DELAY_MS.toLong()
+        val step =
+                MentraLiveReconnectPolicy.step(
+                        killed = isKilled,
+                        discoveryActive = manualDiscoveryActive,
+                        // An explicit pair (scan list, Pair Again) still connects while automatic ones wait.
+                        automaticConnectBlocked = automaticConnectBlocked(),
+                        connected = isConnected,
+                        // A GATT connect ends in the link or in a callback that comes back here.
+                        gattConnectPending = isConnecting,
+                        connectScanRunning = isScanning && isReconnecting,
+                        hasTarget = reconnectScanAddress() != null || savedDeviceName.isNotEmpty(),
                 )
-        // After K900 shutdown, glasses need time to power cycle before they advertise again
-        if (reconnectAttempts == 1 &&
-                        lastShutdownTimeMs > 0 &&
-                        (System.currentTimeMillis() - lastShutdownTimeMs) < SHUTDOWN_RECENT_MS
-        ) {
-            delay = Math.max(delay, POST_SHUTDOWN_RECONNECT_DELAY_MS)
-            Log.i(
-                    TAG,
-                    "🔌 ⏳ Post-shutdown: waiting " +
-                            (POST_SHUTDOWN_RECONNECT_DELAY_MS / 1000) +
-                            "s before first reconnect scan"
-            )
-            Bridge.log(
-                    "LIVE: 🔌 ⏳ Post-shutdown: waiting for glasses to reboot before first reconnect scan"
-            )
+        when (step) {
+            MentraLiveReconnectStep.STAND_DOWN -> {
+                Bridge.log(
+                        "LIVE: 🔌 RECONNECT ABORTED - killed=$isKilled discovery=$manualDiscoveryActive pairing state ${MentraLivePairingStateStore.describe()}"
+                )
+                if (!isKilled && !manualDiscoveryActive) startPairingWatchScan()
+            }
+            // Readiness, not this, publishes CONNECTED.
+            MentraLiveReconnectStep.CONNECTED -> Unit
+            MentraLiveReconnectStep.PENDING -> updateConnectionState(ConnTypes.CONNECTING)
+            MentraLiveReconnectStep.NO_TARGET -> {
+                Bridge.log("LIVE: 🔌 No saved glasses to reconnect to")
+                updateConnectionState(ConnTypes.DISCONNECTED)
+            }
+            MentraLiveReconnectStep.LISTEN -> {
+                // A pairing watch scan only observes; the connect scan replaces it.
+                if (isScanning) stopScan()
+                // RN home UI keys off core.searching for "connecting"; auto-reconnect does not set that.
+                updateConnectionState(ConnTypes.CONNECTING)
+                isReconnecting = true
+                startScan()
+            }
         }
+    }
 
-        Log.i(
-                TAG,
-                "🔌 📅 SCHEDULING RECONNECT #" +
-                        reconnectAttempts +
-                        "/" +
-                        MAX_RECONNECT_ATTEMPTS +
-                        " in " +
-                        delay +
-                        "ms (base=" +
-                        BASE_RECONNECT_DELAY_MS +
-                        "ms, max=" +
-                        MAX_RECONNECT_DELAY_MS +
-                        "ms, scan_timeout=" +
-                        RECONNECT_SCAN_TIMEOUT_MS +
-                        "ms)"
-        )
-        Bridge.log(
-                "LIVE: 🔌 📅 Scheduling reconnection attempt " +
-                        reconnectAttempts +
-                        "/" +
-                        MAX_RECONNECT_ATTEMPTS +
-                        " in " +
-                        delay +
-                        "ms (fast scan: " +
-                        RECONNECT_SCAN_TIMEOUT_MS +
-                        "ms)"
-        )
+    /** The saved glasses' address for a reconnect scan's filter, or null to match by name. */
+    private fun reconnectScanAddress(): String? {
+        val address = selectedConnectionAddress()?.uppercase()
+                ?: findBondedDeviceByName(savedDeviceName)?.address
+        return address?.takeIf { BluetoothAdapter.checkBluetoothAddress(it) }
+    }
 
-        // Schedule reconnection attempt. A later manual scan/connect invalidates this
-        // callback so stale saved identity cannot hijack user-initiated discovery.
+    /** Listen for the glasses again after [RECONNECT_RETRY_MS]: see there for the two cases. */
+    private fun retryReconnectLater(reason: String) {
+        isReconnecting = false
+        Bridge.log("LIVE: 🔌 $reason - listening for the glasses again in ${RECONNECT_RETRY_MS}ms")
         val generation = reconnectGeneration
         handler.postDelayed(
-                object : Runnable {
-                    override fun run() {
-                        if (generation != reconnectGeneration) {
-                            Bridge.log(
-                                    "LIVE: 🔌 RECONNECT ABORTED - superseded by manual discovery"
-                            )
-                            return
-                        }
-                        if (!MentraLivePairingStateStore.allowsAutomaticReconnect) {
-                            isReconnecting = false
-                            Bridge.log(
-                                    "LIVE: 🔌 RECONNECT ABORTED - pairing state ${MentraLivePairingStateStore.describe()}"
-                            )
-                            return
-                        }
-                        if (!isConnected && !isConnecting && !isKilled) {
-                            // Prefer saved MAC for direct GATT connect (faster and more reliable
-                            // than scanning).
-                            // Falls back to name-based scan if no address is saved. Right after a
-                            // pairing window the scan comes first so the advertisement's
-                            // OWNER_CHANGED bit is read before the first attempt.
-                            val lastDeviceAddress =
-                                    selectedConnectionAddress()
-                            if (lastDeviceAddress != null &&
-                                            !MentraLivePairingStateStore.awaitingTakeoverCheck &&
-                                            !lastDeviceAddress.isEmpty() &&
-                                            bluetoothAdapter != null
-                            ) {
-                                try {
-                                    val device =
-                                            bluetoothAdapter!!.getRemoteDevice(lastDeviceAddress)
-                                    Log.i(
-                                            TAG,
-                                            "🔌 🔁 RECONNECT #" +
-                                                    reconnectAttempts +
-                                                    "/" +
-                                                    MAX_RECONNECT_ATTEMPTS +
-                                                    " - Direct GATT to saved address " +
-                                                    lastDeviceAddress
-                                    )
-                                    Bridge.log(
-                                            "LIVE: 🔌 🔁 Reconnection attempt " +
-                                                    reconnectAttempts +
-                                                    "/" +
-                                                    MAX_RECONNECT_ATTEMPTS +
-                                                    " - connecting to saved BLE address: " +
-                                                    lastDeviceAddress
-                                    )
-                                    // Release latch so connect timeout / GATT error can call
-                                    // handleReconnection() again
-                                    isReconnecting = false
-                                    connectToDevice(device)
-                                    return
-                                } catch (e: IllegalArgumentException) {
-                                    Log.w(
-                                            TAG,
-                                            "🔌 ⚠️ Invalid saved BLE address, falling back to scan: " +
-                                                    lastDeviceAddress,
-                                            e
-                                    )
-                                    Bridge.log(
-                                            "LIVE: 🔌 ⚠️ Invalid saved BLE address, using scan fallback"
-                                    )
-                                }
-                            }
-
-                            if (savedDeviceName != null &&
-                                            !savedDeviceName.isEmpty() &&
-                                            bluetoothAdapter != null
-                            ) {
-                                Log.i(
-                                        TAG,
-                                        "🔌 🔍 STARTING RECONNECT #" +
-                                                reconnectAttempts +
-                                                "/" +
-                                                MAX_RECONNECT_ATTEMPTS +
-                                                " - Fast scan (" +
-                                                RECONNECT_SCAN_TIMEOUT_MS +
-                                                "ms) for device: " +
-                                                savedDeviceName
-                                )
-                                Bridge.log(
-                                        "LIVE: 🔌 🔍 Reconnection attempt " +
-                                                reconnectAttempts +
-                                                "/" +
-                                                MAX_RECONNECT_ATTEMPTS +
-                                                " - Starting FAST BLE scan for: " +
-                                                savedDeviceName
-                                )
-                                startScan()
-                            } else {
-                                Log.w(
-                                        TAG,
-                                        "🔌 ⚠️ RECONNECT #" +
-                                                reconnectAttempts +
-                                                " SKIPPED - No saved address or device id"
-                                )
-                                Bridge.log(
-                                        "LIVE: 🔌 ⚠️ Reconnection attempt " +
-                                                reconnectAttempts +
-                                                " - No saved BLE address or device id, scheduling next attempt"
-                                )
-                                handleReconnection()
-                            }
-                        } else if (isConnected) {
-                            Log.i(
-                                    TAG,
-                                    "🔌 🔗 Reconnect attempt skipped - BLE link already connected (attempt " +
-                                            reconnectAttempts +
-                                            ")"
-                            )
-                            Bridge.log(
-                                    "LIVE: 🔌 🔗 Reconnect attempt skipped - BLE link already connected"
-                            )
-                            reconnectAttempts = 0
-                            isReconnecting = false
-                        } else {
-                            Log.d(
-                                    TAG,
-                                    "🔌 ⏭️ RECONNECT SKIPPED - State changed (connected=" +
-                                            isConnected +
-                                            ", connecting=" +
-                                            isConnecting +
-                                            ", killed=" +
-                                            isKilled +
-                                            ")"
-                            )
-                            isReconnecting = false
-                        }
-                    }
-                },
-                delay
+                { if (generation == reconnectGeneration) handleReconnection() },
+                RECONNECT_RETRY_MS
         )
     }
 
@@ -2792,9 +2550,6 @@ class MentraLive : SGCManager() {
 
                             GlassesLinkDiagnostics.onSessionStart()
 
-                            // Do NOT reset reconnectAttempts here — ephemeral GATT CONNECTED
-                            // followed by status 19 was zeroing the counter every ~1s and
-                            // preventing exponential backoff. Reset at ble_chars_ready instead.
                             isReconnecting = false
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             Log.w(
@@ -2862,14 +2617,7 @@ class MentraLive : SGCManager() {
                         }
                     } else {
                         // Connection error
-                        Log.e(
-                                TAG,
-                                "🔌 ❌ GATT connection error: status=" +
-                                        status +
-                                        " - Reconnect attempt #" +
-                                        reconnectAttempts +
-                                        " FAILED"
-                        )
+                        Log.e(TAG, "🔌 ❌ GATT connection error: status=" + status)
                         Bridge.log(
                                 "LIVE: 🔌 ❌ GATT connection error (status=" +
                                         status +
@@ -2937,6 +2685,8 @@ class MentraLive : SGCManager() {
                                 )
                         ) {
                             if (recordAuthRejection("gatt_auth_status_$status")) return
+                            if (!isKilled) retryReconnectLater("The glasses refused this phone (status $status)")
+                            return
                         } else {
                             MentraLivePairingStateStore.update("connect_failed_$status") {
                                 it.onConnectAttemptFailed()
@@ -3025,17 +2775,6 @@ class MentraLive : SGCManager() {
                                 )
                                 markPairingTiming("ble_chars_ready")
                                 Bridge.log("LIVE: 🔄 Waiting for glasses SOC to become ready...")
-
-                                // GATT stack reached real readiness — safe to clear reconnect
-                                // backoff.
-                                val previousAttempts = reconnectAttempts
-                                reconnectAttempts = 0
-                                Log.i(
-                                        TAG,
-                                        "🔌 ✅ Reconnection counter reset at ble_chars_ready (was at " +
-                                                previousAttempts +
-                                                " attempts)"
-                                )
 
                                 // Don't set connected=true here - wait for SOC to be ready
                                 // (fullyBooted=true)
@@ -6298,8 +6037,6 @@ class MentraLive : SGCManager() {
             }
             "sr_shut" -> {
                 Bridge.log("LIVE: K900 shutdown command received - glasses shutting down")
-                lastShutdownTimeMs = System.currentTimeMillis()
-                reconnectAttempts = 0 // Fresh reconnection budget after power cycle
                 // Notify the system that glasses are intentionally disconnected
                 updateConnectionState(ConnTypes.DISCONNECTED)
                 glassesReady = false
@@ -7219,9 +6956,8 @@ class MentraLive : SGCManager() {
             stopScan()
         }
         manualDiscoveryActive = true
+        // Discovery-only: isReconnecting false, so a leftover savedDeviceName is no connect target.
         isReconnecting = false
-        // Discovery-only: do not treat leftover savedDeviceName as a connect target.
-        explicitConnectByName = false
 
         if (bluetoothAdapter == null) {
             Log.e(TAG, "Bluetooth not available")
@@ -7296,9 +7032,15 @@ class MentraLive : SGCManager() {
         isReconnecting = false
         Bridge.log("LIVE: Connecting to Mentra Live glasses by ID: " + id)
         savedDeviceName = id
-        // Without this, connectToSmartGlasses() falls back to a name scan with
-        // isReconnecting=false and never GATT-connects (loading screen hangs).
-        explicitConnectByName = true
+        // A pending connect to other glasses is not this target's attempt: drop it.
+        val pendingAddress = bluetoothGatt?.device?.address
+        if (isConnecting && !isConnected && pendingAddress != null && pendingAddress != reconnectScanAddress()) {
+            Bridge.log("LIVE: Dropping the pending connect to $pendingAddress for $id")
+            isConnecting = false
+            connectionTimeoutRunnable?.let { connectionTimeoutHandler.removeCallbacks(it) }
+            connectionTimeoutRunnable = null
+            closeGattQuietly(true)
+        }
         connectToSmartGlasses()
     }
 
@@ -7327,10 +7069,8 @@ class MentraLive : SGCManager() {
         savedDeviceName = ""
 
         // Reset reconnection state
-        reconnectAttempts = 0
         isReconnecting = false
         manualDiscoveryActive = false
-        explicitConnectByName = false
 
         val ctx = context ?: Bridge.getContext()
         val bondedAddress = connectedDevice?.address
@@ -7413,6 +7153,12 @@ class MentraLive : SGCManager() {
         DeviceStore.get("bluetooth", "device_address") as? String,
     )
 
+    /**
+     * Connect glasses, app start and Bluetooth back on all come here, and take the same path as
+     * an automatic reconnect: [handleReconnection]. When an attempt is already pending, this joins
+     * it rather than starting over, so pressing Connect (or Cancel, then Connect) does nothing the
+     * connecting state was not already doing.
+     */
     fun connectToSmartGlasses() {
         if (postGattLifecycle { connectToSmartGlasses() }) return
         if (automaticConnectBlocked()) {
@@ -7422,78 +7168,17 @@ class MentraLive : SGCManager() {
             return
         }
         Bridge.log("LIVE: Connecting to Mentra Live glasses")
-        updateConnectionState(ConnTypes.CONNECTING)
-
-        // Clear reconnection mode when user manually initiates connection
-        isReconnecting = false
-
         if (isConnected) {
             Bridge.log("LIVE: #@32 Already connected to Mentra Live glasses")
             updateConnectionState(ConnTypes.CONNECTED)
             return
         }
-
-        if (bluetoothAdapter == null) {
-            Bridge.log("LIVE: Bluetooth not available")
+        if (bluetoothAdapter?.isEnabled != true) {
+            Bridge.log("LIVE: Bluetooth is not available or not enabled")
             updateConnectionState(ConnTypes.DISCONNECTED)
             return
         }
-
-        if (!bluetoothAdapter!!.isEnabled()) {
-            Bridge.log("LIVE: Bluetooth is not enabled")
-            updateConnectionState(ConnTypes.DISCONNECTED)
-            return
-        }
-
-        // Get last known device address
-        // var context = Bridge.getContext();
-        // SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        // String lastDeviceAddress = prefs.getString(PREF_DEVICE_NAME, null);
-        val lastDeviceAddress = selectedConnectionAddress()
-
-        if (lastDeviceAddress != null && lastDeviceAddress.length > 0) {
-            // Connect to last known device if available
-            Bridge.log("LIVE: Attempting to connect to last known device: " + lastDeviceAddress)
-            try {
-                val device = bluetoothAdapter!!.getRemoteDevice(lastDeviceAddress)
-                if (device != null) {
-                    Bridge.log(
-                            "LIVE: Found saved device, connecting directly: " + lastDeviceAddress
-                    )
-                    prepareClassicBeforeBleConnect(device)
-                    connectToDevice(device)
-                } else {
-                    Bridge.log(
-                            "LIVE: ERROR: Could not create device from address: " +
-                                    lastDeviceAddress
-                    )
-                    updateConnectionState(ConnTypes.DISCONNECTED)
-                    startScan() // Fallback to scanning
-                }
-            } catch (e: Exception) {
-                Bridge.log("LIVE: ERROR: Error connecting to saved device: " + e.message)
-                updateConnectionState(ConnTypes.DISCONNECTED)
-                startScan() // Fallback to scanning
-            }
-        } else {
-            // Pairing may only have a name (or address wasn't stashed). Prefer a bonded
-            // device match over scan — Classic-connected glasses often stop advertising.
-            val bonded = findBondedDeviceByName(savedDeviceName)
-            if (bonded != null) {
-                Bridge.log(
-                        "LIVE: No saved address — using bonded device " +
-                                safeDeviceName(bonded) +
-                                " (" +
-                                bonded.address +
-                                ")"
-                )
-                prepareClassicBeforeBleConnect(bonded)
-                connectToDevice(bonded)
-            } else {
-                Bridge.log("LIVE: No last known device, starting scan")
-                startScan()
-            }
-        }
+        handleReconnection()
     }
 
     private fun findBondedDeviceByName(name: String): BluetoothDevice? {
@@ -7509,27 +7194,6 @@ class MentraLive : SGCManager() {
             Bridge.log("LIVE: Error reading bonded devices: " + e.message)
             null
         }
-    }
-
-    /**
-     * Fresh pairing / discovery may need Classic down so glasses leave a stuck ACL.
-     * Owner reconnect must NOT tear Classic first: BES BLE-PAIR-GUARD historically
-     * admitted Mentra App RPAs only while Classic owner ACL was up — tearing it
-     * caused GATT status=19 reject loops after Mentra App disconnect.
-     */
-    private fun prepareClassicBeforeBleConnect(device: BluetoothDevice) {
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
-            return
-        }
-        // Owner reconnect and connectById both go through connectToSmartGlasses(),
-        // which clears isReconnecting first. Leave Classic up: tearing A2DP/HFP
-        // here historically caused GATT status=19 reject loops. Discovery teardown
-        // lives in releaseStaleClassicForDiscovery() for pairing scans only.
-        Bridge.log(
-                "LIVE: Classic: bonded target — leave A2DP/HFP up for BLE admit (" +
-                        safeDeviceName(device) +
-                        ")"
-        )
     }
 
     override fun setMicEnabled(enabled: Boolean) {
@@ -9095,7 +8759,6 @@ class MentraLive : SGCManager() {
         isKilled = true
         clearHeldBesLogs()
         classicAudioServiceDiscovery.cancel()
-        explicitConnectByName = false
         // The pairing state itself lives on in MentraLivePairingStateStore.
         cancelPairingPauseTimer()
         unpairFlushRunnable?.let { handler.removeCallbacks(it) }
@@ -9189,7 +8852,6 @@ class MentraLive : SGCManager() {
         fileProcessingThread.quitSafely()
 
         // Reset state variables
-        reconnectAttempts = 0
         isReconnecting = false
         glassesReady = false
         glassesReadyReceived = false
