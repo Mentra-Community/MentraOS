@@ -147,10 +147,12 @@ export function SpeakingLogger() {
 loudness gate, also called Barrier. It keeps the microphone from picking up the
 glasses' own speaker:
 
-- When enabled, quiet center-microphone input is replaced with silence while
-  the glasses speaker is playing, and for a moment after. Audio frames keep
-  flowing, so the audio timeline stays continuous. The rest of the time, input
-  passes through unchanged.
+- When enabled, center-microphone input is replaced with silence while the
+  glasses speaker is playing, and for a moment after, unless it is clearly
+  louder than what the speaker plays: the bar rises with the speaker's own
+  level, so a loud voice reply stays out while the wearer can still talk over
+  it. Audio frames keep flowing, so the audio timeline stays continuous. The
+  rest of the time, input passes through unchanged.
 - When disabled, input always passes through unchanged.
 - The default is enabled, both in the standalone Bluetooth SDK and in the
   Mentra App, which keeps its own persisted microphone preferences.
