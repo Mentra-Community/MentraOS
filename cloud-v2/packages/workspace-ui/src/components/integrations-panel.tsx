@@ -35,7 +35,7 @@ export const TOOLS_WRITE_SCOPE = "tools.write";
 
 /** Where this Core's MCP and its REST face answer (`/api/portal/me`'s `integrations`). */
 export interface IntegrationUrls {
-  /** The URL a person adds to their AI client: `https://mcp.mentraglass.com/mcp`. */
+  /** The URL a person adds to their AI client: `https://mcp.mentraglass.com/`. */
   mcpUrl: string;
   /** The REST face's base: `https://mcp.mentraglass.com/api/tools`. */
   toolsUrl: string;

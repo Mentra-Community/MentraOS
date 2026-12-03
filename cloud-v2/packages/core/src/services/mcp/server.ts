@@ -1,6 +1,6 @@
 /**
  * @fileoverview The Mentra MCP's messages (design: design_docs/platform/mentra-mcp/spec.md): one JSON-RPC message in,
- * its answer out, for a caller Core has already authenticated. The HTTP endpoint (`/mcp`) carries them.
+ * its answer out, for a caller Core has already authenticated. The HTTP endpoint (`api/mcp/mcp.api.ts`) carries them.
  *
  * Core keeps no MCP session: each request is answered from the caller and Core's state at that moment, and every
  * answer is a single JSON response. So `initialize` advertises tools without `listChanged`: a client sees a change

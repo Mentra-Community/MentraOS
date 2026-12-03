@@ -1,14 +1,16 @@
 /**
  * @fileoverview The Mentra MCP's endpoint (design: design_docs/platform/mentra-mcp/spec.md), on its own public origin
- * (`CLOUD_CORE_MCP_URL`: `https://mcp.mentraglass.com` for hosted prod, routed to Core), or on the issuer's when that
- * is unset, as on a Private Cloud. Sign-in stays on the issuer: the metadata here names it. OAuth clients that look
+ * (`CLOUD_CORE_MCP_URL`: `https://mcp.mentraglass.com` for hosted prod, routed to Core), where it answers at `/`, or
+ * at `/mcp` on the issuer's when that is unset, as on a Private Cloud. Sign-in stays on the issuer: the metadata here names it. OAuth clients that look
  * for the authorization server's metadata on the MCP's own origin find it too: Core serves
  * `/.well-known/oauth-authorization-server` on every host it answers (`api/oidc/oidc.api.ts`).
  *
- *   POST /mcp   one JSON-RPC message (`services/mcp/server.ts`), with an AI client's access token as the bearer
+ * The MCP's path below is `/` on its own origin and `/mcp` on the issuer's (`mcpPath()`); the other answers 404.
+ *
+ *   POST <path>   one JSON-RPC message (`services/mcp/server.ts`), with an AI client's access token as the bearer
  *               (`services/mcp/access-token.ts`), or a workspace key with `tools.read` (`services/mcp/workspace-key.ts`). The answer is one JSON response; a notification is 202.
- *   GET|DELETE /mcp   405: Core opens no event stream and keeps no session.
- *   GET  /.well-known/oauth-protected-resource/mcp (and without `/mcp`)
+ *   GET|DELETE <path>   405: Core opens no event stream and keeps no session.
+ *   GET  /.well-known/oauth-protected-resource, and with `/mcp` after it when that is the path
  *               the protected resource metadata (RFC 9728): the resource, and Core's sign-in server as the
  *               authorization server.
  *
@@ -24,14 +26,19 @@ import {mcpCaller} from "../../services/mcp/access-token"
 import {handleMcpMessage} from "../../services/mcp/server"
 import {workspaceKeyCaller} from "../../services/mcp/workspace-key"
 import {isCredentialToken} from "../../services/workspaces/credential.service"
-import {MCP_PATH, MCP_SCOPE, mcpOrigin, mcpResource, oidcIssuer} from "../../services/oidc/config"
+import {MCP_SCOPE, mcpOrigin, mcpPath, mcpResource, oidcIssuer} from "../../services/oidc/config"
 import {bearerToken} from "../../services/signin/principal.service"
 import type {AppEnv} from "../../types/hono.types"
 
 const logger = createLogger("core").child({service: "mcp-api"})
 
-/** The protected resource metadata's path for the Mentra MCP. */
-export const MCP_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${MCP_PATH}`
+const RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
+
+/** The protected resource metadata's path for the Mentra MCP (RFC 9728: the resource's path after the well-known one). */
+export function mcpResourceMetadataPath(): string {
+  const path = mcpPath()
+  return path === "/" ? RESOURCE_METADATA_PATH : `${RESOURCE_METADATA_PATH}${path}`
+}
 /** The largest request Core reads: arguments are small, and files never come inline in Phase 1. */
 const MCP_BODY_LIMIT_BYTES = 256 * 1024
 
@@ -57,13 +64,13 @@ function resourceMetadata(c: Context<AppEnv>) {
 function unauthorized(c: Context<AppEnv>, origin: string, tokenSent: boolean) {
   c.header("cache-control", "no-store")
   const error = tokenSent ? ', error="invalid_token"' : ""
-  c.header("www-authenticate", `Bearer resource_metadata="${origin}${MCP_RESOURCE_METADATA_PATH}", scope="${MCP_SCOPE}"${error}`)
+  c.header("www-authenticate", `Bearer resource_metadata="${origin}${mcpResourceMetadataPath()}", scope="${MCP_SCOPE}"${error}`)
   return c.json({error: tokenSent ? "invalid_token" : "unauthorized"}, 401)
 }
 
 async function message(c: Context<AppEnv>) {
   const origin = mcpOrigin()
-  if (!origin) return notFound(c)
+  if (!origin || c.req.path !== mcpPath()) return notFound(c)
   const token = bearerToken(c.req.header("authorization"))
   const caller = !token ? null : isCredentialToken(token) ? await workspaceKeyCaller(token) : await mcpCaller(token)
   if (!caller) return unauthorized(c, origin, !!token)
@@ -87,15 +94,16 @@ async function message(c: Context<AppEnv>) {
 
 export function createMcpApi(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
-  app.get(MCP_RESOURCE_METADATA_PATH, resourceMetadata)
-  app.get("/.well-known/oauth-protected-resource", resourceMetadata)
-  app.post(
-    MCP_PATH,
+  app.get(RESOURCE_METADATA_PATH, resourceMetadata)
+  app.get(`${RESOURCE_METADATA_PATH}/mcp`, (c) => (mcpPath() === "/mcp" ? resourceMetadata(c) : notFound(c)))
+  app.on(
+    "POST",
+    ["/", "/mcp"],
     bodyLimit({maxSize: MCP_BODY_LIMIT_BYTES, onError: (c) => c.json({jsonrpc: "2.0", id: null, error: {code: -32600, message: "Request too large"}}, 413)}),
     message,
   )
-  app.on(["GET", "DELETE"], MCP_PATH, (c) => {
-    if (!oidcIssuer()) return notFound(c)
+  app.on(["GET", "DELETE"], ["/", "/mcp"], (c) => {
+    if (!oidcIssuer() || c.req.path !== mcpPath()) return notFound(c)
     c.header("allow", "POST")
     return c.json({error: "method_not_allowed"}, 405)
   })

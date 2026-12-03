@@ -1,16 +1,16 @@
 /**
  * @fileoverview The Mentra MCP end to end against Core's real sign-in server
  * (design_docs/platform/mentra-mcp/spec.md, Phase 1), as an AI client runs it:
- *  - M01: discovery. `/mcp` answers 401 naming its protected resource metadata, which names Core's sign-in server,
+ *  - M01: discovery. The MCP's own origin answers 401 naming its protected resource metadata, which names Core's sign-in server,
  *    whose metadata names the registration endpoint;
  *  - M02: the client registers itself, the person signs in, ticks the miniapps it may read, and the client gets an
  *    access token for the Mentra MCP alone;
  *  - M03: tools/list lists the granted miniapps' read tools, and tools/call reaches the miniapp's backend with the
  *    person's miniapp token naming the AI client;
  *  - M04: revoking the client under Connected apps stops the next call;
- *  - M05: tokens don't cross: a Core API token is refused at /mcp, and an MCP token at Core's API;
+ *  - M05: tokens don't cross: a Core API token is refused at the MCP, and an MCP token at Core's API;
  *  - M06: a workspace key with `tools.read` lists and calls its workspace's assigned miniapps' read tools, over
- *    `/mcp` and over REST (`/api/tools`), as its creator in the key's own workspace with their role there now.
+ *    the MCP and over REST (`/api/tools`), as its creator in the key's own workspace with their role there now.
  *
  * Core's app runs in-process; the test's `fetch` sends the issuer's origin to it, and the miniapp backend is a fake
  * of Core's guarded fetcher. Safety: `localTestMongoUrl` (loopback only, random database), dropped afterwards.
@@ -51,7 +51,8 @@ setDefaultTimeout(30_000)
 
 /** The MCP's own origin, as hosted Core's `mcp.*`: sign-in stays on the issuer's. */
 const MCP_ORIGIN = "https://mcp.test"
-const MCP = `${MCP_ORIGIN}/mcp`
+/** The MCP and its resource: the bare origin, written as URLs are normalized. */
+const MCP = `${MCP_ORIGIN}/`
 const CALLBACK = "https://claude.test/api/mcp/auth_callback"
 const NOTES = "com.mentra.notes"
 const NOTES_URL = "https://miniapps.mentraglass.com/com.mentra.notes/"
@@ -288,17 +289,22 @@ async function rpc(token: string, method: string, params?: unknown) {
 }
 
 describe("M01: discovery", () => {
-  test("/mcp without a token points at its metadata, which points at Core's sign-in server and its registration", async () => {
-    const answer = await fetch(MCP, {method: "POST", headers: {"content-type": "application/json"}, body: "{}"})
+  test("the MCP's origin without a token points at its metadata, which points at Core's sign-in server and its registration", async () => {
+    const answer = await fetch(MCP_ORIGIN, {method: "POST", headers: {"content-type": "application/json"}, body: "{}"})
     expect(answer.status).toBe(401)
-    expect(answer.headers.get("www-authenticate")).toBe(`Bearer resource_metadata="${MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mcp"`)
-    const metadata = (await (await fetch(`${MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp`)).json()) as Record<string, unknown>
+    expect(answer.headers.get("www-authenticate")).toBe(`Bearer resource_metadata="${MCP_ORIGIN}/.well-known/oauth-protected-resource", scope="mcp"`)
+    const metadata = (await (await fetch(`${MCP_ORIGIN}/.well-known/oauth-protected-resource`)).json()) as Record<string, unknown>
     expect(metadata).toMatchObject({resource: MCP, authorization_servers: [OIDC_ISSUER]})
     // At the issuer, and on the MCP's own origin for clients that look there.
     for (const origin of [OIDC_ISSUER, MCP_ORIGIN]) {
       const server = (await (await fetch(`${origin}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>
       expect(server).toMatchObject({issuer: OIDC_ISSUER, registration_endpoint: `${OIDC_ISSUER}/oidc/register`, code_challenge_methods_supported: ["S256"]})
     }
+  })
+
+  test("on its own origin the MCP is at / alone: /mcp is not found", async () => {
+    expect((await fetch(`${MCP_ORIGIN}/mcp`, {method: "POST", headers: {"content-type": "application/json"}, body: "{}"})).status).toBe(404)
+    expect((await fetch(`${MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp`)).status).toBe(404)
   })
 
   test("registration refuses a redirect that isn't HTTPS or loopback", async () => {
@@ -319,7 +325,7 @@ describe("M02-M05: a person connects an AI client", () => {
     const browser = new Browser(app)
     const {tokens, shown} = await connect(clientId, who, [NOTES], browser)
 
-    // M02: the screen named the client and offered the person's miniapps with read tools; the token is for /mcp.
+    // M02: the screen named the client and offered the person's miniapps with read tools; the token is for the MCP.
     expect(shown.client).toMatchObject({name: "Claude", kind: "mcp"})
     expect(shown.miniapps.map((miniapp) => miniapp.packageName).sort()).toEqual([CAPTIONS, NOTES])
     expect(shown.miniapps.find((miniapp) => miniapp.packageName === NOTES)?.iconUrl).toBe(`${NOTES_URL}icon.png`)
@@ -382,7 +388,7 @@ describe("M02-M05: a person connects an AI client", () => {
     expect(tokens.refresh_token).toBeString()
   })
 
-  test("M05: a token for Core's API, signed with the same key, is refused at /mcp", async () => {
+  test("M05: a token for Core's API, signed with the same key, is refused at the MCP", async () => {
     const key = (await jose.importJWK(await oidcSigningJwk(), "EdDSA")) as jose.KeyLike
     const coreApiToken = await new jose.SignJWT({client_id: "mentra-cli", mentra_grant: "g"})
       .setProtectedHeader({alg: "EdDSA", kid: "mentra-oidc-1", typ: "at+jwt"})
@@ -414,7 +420,7 @@ describe("M06: a workspace key", () => {
     })
   }
 
-  test("lists and calls the workspace's read tools over REST and /mcp, as its creator in its own workspace", async () => {
+  test("lists and calls the workspace's read tools over REST and the MCP, as its creator in its own workspace", async () => {
     const owner = await member("owner")
     const workspace = await createWorkspace(owner, {name: "Key workspace"})
     // The creator's other workspace assigns Docs too: the key's token must still name the key's own.
@@ -457,7 +463,7 @@ describe("M06: a workspace key", () => {
       workspaceRole: "owner",
     })
 
-    // The same tool over /mcp.
+    // The same tool over the MCP.
     const viaMcp = await rpc(token, "tools/call", {name: "documentation__get_report", arguments: {id: "r1"}})
     expect(viaMcp.body.result.structuredContent).toEqual({url: "https://bucket.test/export.csv", reports: 3})
 
