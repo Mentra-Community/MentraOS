@@ -30,13 +30,13 @@ describe("auto power-off setting", () => {
     saved.clear()
   })
 
-  test("defaults on for a new install", async () => {
+  test("defaults off for a new install", async () => {
     const {SETTINGS, useSettingsStore} = restartSettings()
-    expect(SETTINGS[AUTO_POWER_OFF_KEY].defaultValue()).toBe(true)
+    expect(SETTINGS[AUTO_POWER_OFF_KEY].defaultValue()).toBe(false)
 
     const result = await useSettingsStore.getState().loadAllSettings()
     expect(result.is_error()).toBe(false)
-    expect(useSettingsStore.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(true)
+    expect(useSettingsStore.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(false)
   })
 
   test("is synced to the glasses rather than kept app-side", async () => {
@@ -46,27 +46,16 @@ describe("auto power-off setting", () => {
     expect(AUTO_POWER_OFF_KEY in useSettingsStore.getState().getBluetoothSettings()).toBe(true)
   })
 
-  test("turns a saved false on once, then preserves a new opt-out", async () => {
-    saved.set(AUTO_POWER_OFF_KEY, false)
-    saved.set("migration:wear_detection_disabled_v3", true) // v3 turned it off
+  test("turns a saved true off once, then preserves a new opt-in", async () => {
+    saved.set(AUTO_POWER_OFF_KEY, true)
+    saved.set("migration:wear_detection_enabled_v4", true) // v4 turned it on
     const {useSettingsStore} = restartSettings()
     await useSettingsStore.getState().loadAllSettings()
-    expect(useSettingsStore.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(true)
-    expect(saved.get("migration:wear_detection_enabled_v4")).toBe(true)
-    await useSettingsStore.getState().setSetting(AUTO_POWER_OFF_KEY, false)
+    expect(useSettingsStore.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(false)
+    expect(saved.get("migration:wear_detection_disabled_v5")).toBe(true)
+    await useSettingsStore.getState().setSetting(AUTO_POWER_OFF_KEY, true)
     const restarted = restartSettings().useSettingsStore
     await restarted.getState().loadAllSettings()
-    expect(restarted.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(false)
-  })
-
-  test("an opt-out survives a restart instead of snapping back to the default", async () => {
-    const {useSettingsStore} = restartSettings()
-    await useSettingsStore.getState().loadAllSettings()
-    await useSettingsStore.getState().setSetting(AUTO_POWER_OFF_KEY, false)
-    expect(saved.get(AUTO_POWER_OFF_KEY)).toBe(false)
-
-    const restarted = restartSettings().useSettingsStore
-    await restarted.getState().loadAllSettings()
-    expect(restarted.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(false)
+    expect(restarted.getState().getBluetoothSettings()[AUTO_POWER_OFF_KEY]).toBe(true)
   })
 })
