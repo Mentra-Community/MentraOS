@@ -56,6 +56,8 @@ export type Step =
   | {see: Text}
   /** The screen doesn't show this (now). */
   | {notSee: Text}
+  /** The screen never shows this from here to the scenario's end, not even for a moment: a screen that flashes. */
+  | {neverSee: Text}
   /** A screenshot of the screen as it is, named. */
   | {shot: string}
   /** Wait, for what has no other signal. */
@@ -267,6 +269,8 @@ async function play<S extends Scenario>(
   host.attach(fake)
   const checks: Check[] = []
   const shots: string[] = []
+  // What the screen must never show, watched from its step on and checked at the end.
+  const watched: Text[] = []
   let screen: Screen | null = null
   try {
     await miniapp.start(fake, scenario)
@@ -325,8 +329,7 @@ async function play<S extends Scenario>(
             await page.mouse.down()
             await page.waitForTimeout(LONG_PRESS_MS)
             await page.mouse.up()
-          }
-          else if ("fill" in step) {
+          } else if ("fill" in step) {
             const byLabel = page.getByLabel(step.fill)
             const field = (await byLabel.count()) > 0 ? byLabel.first() : page.getByPlaceholder(step.fill).first()
             await field.fill(step.text, {timeout: SEE_TIMEOUT_MS})
@@ -338,6 +341,9 @@ async function play<S extends Scenario>(
           } else if ("notSee" in step) {
             const visible = await page.getByText(step.notSee).first().isVisible()
             checks.push({step: what, ok: !visible, ...(visible ? {detail: "it is shown"} : {})})
+          } else if ("neverSee" in step) {
+            await watchFor(page, step.neverSee)
+            watched.push(step.neverSee)
           } else if ("shot" in step) {
             const file = join(scenario.name, `${step.shot}-${name}.png`)
             mkdirSync(join(out, scenario.name), {recursive: true})
@@ -363,6 +369,13 @@ async function play<S extends Scenario>(
     checks.push({step: "start", ok: false, detail: error instanceof Error ? error.message : String(error)})
   } finally {
     if (screen) {
+      for (const text of watched) {
+        const seen = await screen.page.evaluate(
+          (index) => (window as unknown as Watching).__neverSeen?.[index],
+          watched.indexOf(text),
+        )
+        checks.push({step: describe({neverSee: text}), ok: !seen, ...(seen ? {detail: `it was shown: "${seen}"`} : {})})
+      }
       // An error on the page, or a request it made off its origin, fails the scenario whatever its steps saw.
       for (const problem of screen.problems) checks.push({step: "the page", ok: false, detail: problem})
       await screen.close()
@@ -499,4 +512,29 @@ export function summary(results: ScenarioResult[]): string {
   }
   const passed = results.filter((result) => result.ok).length
   return `${lines.join("\n")}\n\n${passed} of ${results.length} passed.\n`
+}
+
+type Watching = {__neverSeen?: (string | undefined)[]}
+
+/**
+ * Watch the page's text for this from now on, at every change of the page, so a screen shown for a moment is caught:
+ * what showed it is kept in `__neverSeen`, by the order watched.
+ */
+async function watchFor(page: Page, text: Text): Promise<void> {
+  const pattern = typeof text === "string" ? {source: text, flags: ""} : {source: text.source, flags: text.flags}
+  await page.evaluate(
+    ({source, flags, literal}) => {
+      const page = window as unknown as Watching
+      const seen = (page.__neverSeen ??= [])
+      const index = seen.push(undefined) - 1
+      const shown = () => {
+        const all = document.body.innerText
+        const at = literal ? (all.includes(source) ? source : undefined) : all.match(new RegExp(source, flags))?.[0]
+        if (at !== undefined) seen[index] ??= at
+      }
+      shown()
+      new MutationObserver(shown).observe(document.body, {subtree: true, childList: true, characterData: true})
+    },
+    {...pattern, literal: typeof text === "string"},
+  )
 }

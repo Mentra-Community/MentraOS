@@ -74,6 +74,7 @@ See `miniapps/documentation/scenarios/` for one, and `miniapps/notes/scenarios/`
     {battery: 12}, {connect: false},  // the glasses
     {tap: "Form"},
     {see: /doesn't check out/}, {notSee: "1HGCM82643A004352"},
+    {neverSee: "Writing your report"}, // from here to the end, not even for a moment
     {scrollTo: "VIN"},
     {shot: "form"},                   // form-<phone>-<scheme>.png
   ],
