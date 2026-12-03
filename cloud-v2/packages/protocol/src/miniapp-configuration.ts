@@ -12,7 +12,16 @@
  */
 import {z} from "zod"
 
-import {FORM_ID, isSessionField, type ConfigurationFile, type FormTemplate} from "./miniapp-configuration-types"
+import {
+  CONTROLLER_TYPES,
+  FORM_ID,
+  isSessionField,
+  matchKey,
+  parsePlace,
+  type ConfigurationFile,
+  type FormField,
+  type FormTemplate,
+} from "./miniapp-configuration-types"
 import {isLocalCanonicalHost} from "./miniapp-url"
 
 export * from "./miniapp-configuration-types"
@@ -66,11 +75,75 @@ const FormFieldSchema = z
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
+    hidden: z.literal(true).optional(),
+    variants: z
+      .array(
+        z
+          .object({
+            when: z.object({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(50)}).strict(),
+            options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
+            required: z.boolean().optional(),
+            hidden: z.boolean().optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(20)
+      .optional(),
   })
   .strict()
   .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
 
 const unique = (ids: string[]) => new Set(ids).size === ids.length
+
+/**
+ * Why a template's variants can't stand (design: design_docs/platform/enterprise/form-conditional-questions/spec.md),
+ * or null: each names a controller that exists, holds one value for the session and has a plain type and no variants
+ * of its own, and is required when what depends on it can be; no value picks two
+ * variants; a choice controller's values are its options; each variant changes something, options on choices only;
+ * and nothing is both hidden and required.
+ */
+export function variantProblem(template: FormTemplate): string | null {
+  const places = new Map<string, {field: FormField}>()
+  for (const field of template.fields) places.set(field.id, {field})
+  for (const table of template.tables) for (const column of table.columns) places.set(`${table.id}.${column.id}`, {field: column})
+  const dependents: FormField[] = [...template.fields, ...template.tables.flatMap((table) => table.columns)]
+  for (const field of dependents) {
+    const name = field.label
+    if (field.hidden && field.required) return `${name} can't be both hidden and required`
+    if (!field.variants) continue
+    const place = field.variants[0]!.when.place
+    if (field.variants.some((variant) => variant.when.place !== place)) return `${name}'s variants depend on one field`
+    const found = places.get(place)
+    if (!found) return `${name} depends on ${place}, which isn't in the form`
+    const controller = found.field
+    if (found.field === field) return `${name} can't depend on itself`
+    if (!CONTROLLER_TYPES.includes(controller.type)) return `${name} can't depend on ${controller.label}, a ${controller.type}`
+    if (controller.variants) return `${controller.label} has variants, so ${name} can't depend on it`
+    // One value for the session: a single field or a once-per-session column, never a value of each row.
+    if ("table" in parsePlace(place) && !controller.perSession)
+      return `${name} can't depend on ${controller.label}, which has a value per row`
+    const seen = new Set<string>()
+    for (const variant of field.variants) {
+      if (variant.options === undefined && variant.required === undefined && variant.hidden === undefined)
+        return `A variant of ${name} changes nothing`
+      if (variant.options && field.type !== "choice") return `Only a choice has options: ${name}`
+      if (variant.required && variant.hidden) return `${name} can't be both hidden and required`
+      if (field.hidden && variant.hidden === false && variant.required === undefined)
+        return `A variant that shows ${name} says whether it's required`
+      for (const value of variant.when.is) {
+        const key = matchKey(value)
+        if (seen.has(key)) return `${value} picks two variants of ${name}`
+        seen.add(key)
+        if (controller.type === "choice" && !controller.options?.some((option) => matchKey(option) === key))
+          return `${value} isn't one of ${controller.label}'s options`
+      }
+    }
+    const requiredSomewhere = field.required === true || field.variants.some((variant) => variant.required === true)
+    if (requiredSomewhere && !controller.required) return `${controller.label} is needed by ${name}, so it must be required`
+  }
+  return null
+}
 
 /** The template format, with its rules: unique ids, `perSession` on table columns only, options on choices only. */
 export const FormTemplateSchema: z.ZodType<FormTemplate> = z
@@ -108,7 +181,11 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
   .refine(
     (template) => unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
     "field and table ids are unique in the template",
-  ) as z.ZodType<FormTemplate>
+  )
+  .superRefine((template, context) => {
+    const problem = variantProblem(template as FormTemplate)
+    if (problem) context.addIssue({code: z.ZodIssueCode.custom, message: problem})
+  }) as z.ZodType<FormTemplate>
 
 const KEY = z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,63}$/)
 const LABEL = z.string().min(1).max(100)

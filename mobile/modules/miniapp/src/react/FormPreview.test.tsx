@@ -101,7 +101,7 @@ test("the flags toggle on and off, and a choice keeps its options one per line",
   expect(template.tables[0]!.columns[0]).toEqual({id: "vin", label: "VIN", type: "text", perSession: true, required: true})
 
   await render(<FormPreview template={template} onChange={onChange} />)
-  await click(body().querySelectorAll(".mentra-form-table .mentra-form-flag input")[1]!) // VIN column: Once per session off
+  await click(body().querySelectorAll(".mentra-form-table .mentra-form-flag input")[2]!) // VIN column: Once per session off
   expect(template.tables[0]!.columns[0]).toEqual({id: "vin", label: "VIN", type: "text", required: true})
 
   await render(<FormPreview template={template} onChange={onChange} />)
@@ -153,4 +153,60 @@ test("fresh ids come from the label, numbered past those taken", () => {
   expect(freshFormId("Damage Area", [])).toBe("damage_area")
   expect(freshFormId("Damage Area", ["damage_area"])).toBe("damage_area_2")
   expect(freshFormId("!!!", [])).toBe("field")
+})
+
+test("a column can depend on a once-per-session answer: its cases name the values, each with its own options", async () => {
+  let template: FormTemplate = {
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true},
+          {id: "area", label: "Area", type: "choice", options: ["01 - Hood"]},
+        ],
+      },
+    ],
+  }
+  const onChange = (next: FormTemplate) => (template = next)
+  // The host's menus, to pick from them as a person would.
+  const menus = new Map<string, {options: {value: string}[]; onChange(value: string): void}>()
+  const controls = {Select: (props: {label: string; options: {value: string}[]; onChange(value: string): void}) => (menus.set(props.label, props), null)}
+  await render(<FormPreview template={template} onChange={onChange} layout="table" controls={controls} />)
+  // Make can't depend on itself, nor Area on itself: only the once-per-session Make is offered.
+  expect(menus.get("Area Depends on")!.options.map((option) => option.value)).toEqual(["", "damages.make"])
+  await act(async () => menus.get("Area Depends on")!.onChange("damages.make"))
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: []}}])
+
+  await render(<FormPreview template={template} onChange={onChange} layout="table" />)
+  expect(body().textContent).toContain("Any other Make")
+  await type(input("When Make is (comma-separated)"), "Hyundai, Kia")
+  await render(<FormPreview template={template} onChange={onChange} layout="table" />)
+  await type(textarea("Area Options, one per line: Hyundai, Kia"), "01 - HOOD")
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: ["Hyundai", "Kia"]}, options: ["01 - HOOD"]}])
+
+  // Read-only, it says what it depends on and how many cases.
+  await render(<FormPreview template={template} />)
+  expect(body().textContent).toContain("By Make: 1 cases")
+})
+
+test("a case's Required, turned off, stays said: a case that shows a hidden field says whether it's required", async () => {
+  let template: FormTemplate = {
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true},
+          {id: "grid", label: "Grid", type: "choice", options: ["1"], hidden: true, variants: [{when: {place: "damages.make", is: ["Kia"]}, hidden: false, required: true}]},
+        ],
+      },
+    ],
+  }
+  await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
+  const flags = body().querySelectorAll(".mentra-form-case .mentra-form-flag input")
+  await click(flags[0]!) // the case's Required off
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: ["Kia"]}, hidden: false, required: false}])
 })
