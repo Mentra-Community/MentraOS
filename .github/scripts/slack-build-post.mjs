@@ -34,7 +34,6 @@ const button = (label, url, style) => ({
 })
 const context = (text) => ({type: "context", elements: [{type: "mrkdwn", text}]})
 
-const PLATFORM_EMOJI = {Android: ":robot_face:", iOS: ":apple:", macOS: ":computer:"}
 
 /** Each channel's docs root, by the branch a release or PR build belongs to. */
 export const DOCS = {
@@ -47,8 +46,8 @@ const installable = (url) => /^https:\/\//.test(url ?? "")
 
 /**
  * Mentra, then the Bluetooth example, each `{name, installs: [{platform, url?, missing?}]}`, with the same
- * slots: Android and iOS, and macOS when either app built it. Each is labelled by the app's name, its
- * platform by the emoji. A slot without an HTTPS URL is missing, for `missing`'s reason. Mentra's buttons
+ * slots: Android and iOS, and macOS when either app built it. Each is labelled by the app's name and
+ * its platform in words. A slot without an HTTPS URL is missing, for `missing`'s reason. Mentra's buttons
  * stand out.
  */
 export function installSlots(apps) {
@@ -56,14 +55,14 @@ export function installSlots(apps) {
     ...(apps.some(({installs}) => installs.some(({platform, url}) => platform === "macOS" && installable(url))) ? ["macOS"] : [])]
   return apps.flatMap(({name, installs}, index) => platforms.map((platform) => {
     const install = installs.find((entry) => entry.platform === platform)
-    return {label: `${PLATFORM_EMOJI[platform]} ${name}`, emoji: PLATFORM_EMOJI[platform], name, platform, primary: !index,
+    return {label: `${name} on ${platform}`, name, platform, primary: !index,
       ...(installable(install?.url) ? {url: install.url} : {missing: install?.missing ?? "not built"})}
   }))
 }
 
 export function installButtons(apps) {
   return installSlots(apps).filter(({url}) => url)
-    .map(({emoji, name, platform, primary, url}) => button(`${emoji} Install ${name}`,
+    .map(({name, platform, primary, url}) => button(`Install ${name} on ${platform}`,
       platform === "Android" ? androidInstallUrl(url) : url, primary ? "primary" : undefined))
 }
 
