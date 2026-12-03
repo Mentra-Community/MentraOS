@@ -118,7 +118,7 @@ describe("arguments", () => {
 
 describe("catalog", () => {
   test("lists a granted Mentra miniapp's read and write tools without a role, named after the miniapp", () => {
-    const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())
+    const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}])
     expect(tools.map((tool) => [tool.name, tool.backendUrl])).toEqual([
       ["notes__get_notes", "https://notes.mentra.example"],
       ["notes__delete_note", "https://notes.mentra.example"],
@@ -127,20 +127,19 @@ describe("catalog", () => {
 
   test("a grant lists the tools its access allows: a grant made before write tools lists only the read ones", () => {
     const of = (read: string[], write: string[]) =>
-      catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(), {read: new Set(read), write: new Set(write)}).map(
+      catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], {read: new Set(read), write: new Set(write)}).map(
         (tool) => tool.name,
       )
     expect(of(["com.mentra.notes"], ["com.mentra.notes"])).toEqual(["notes__get_notes", "notes__delete_note"])
     expect(of(["com.mentra.notes"], [])).toEqual(["notes__get_notes"])
   })
 
-  test("leaves out ungranted, third-party, workspace-assigned and backendless miniapps", () => {
+  test("leaves out ungranted, third-party and backendless miniapps", () => {
     const thirdParty = {...notesManifest, packageName: "com.example.notes"}
     const noBackend = {...notesManifest, configuration: []}
-    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(), {read: new Set(), write: new Set()})).toEqual([])
-    expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}], new Set())).toEqual([])
-    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set(["com.mentra.notes"]))).toEqual([])
-    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}], new Set())).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], {read: new Set(), write: new Set()})).toEqual([])
+    expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}])).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}])).toEqual([])
   })
 
   test("one package is read once, from its most recently reported URL", () => {
@@ -149,7 +148,6 @@ describe("catalog", () => {
         {packageName: "com.mentra.notes", manifest: notesManifest},
         {packageName: "com.mentra.notes", manifest: older},
       ],
-      new Set(),
     )
     expect([...new Set(tools.map((tool) => tool.backendUrl))]).toEqual(["https://notes.mentra.example"])
   })
@@ -160,7 +158,7 @@ describe("catalog", () => {
   })
 })
 
-const tool: CatalogTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set())[0]!
+const tool: CatalogTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}])[0]!
 const answered = (status: number, body: unknown, retryAfter: number | null = null): MiniappPostResult => ({
   kind: "answered",
   status,
@@ -227,7 +225,7 @@ describe("calls", () => {
 
   test("a write tool's token carries the write scope too", async () => {
     const rate = spyOn(limits, "withinCallRate").mockResolvedValue(true)
-    const writeTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], new Set()).find(
+    const writeTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}]).find(
       (entry) => entry.action.id === "delete_note",
     )!
     const minted: Array<{client?: {scope?: string}}> = []

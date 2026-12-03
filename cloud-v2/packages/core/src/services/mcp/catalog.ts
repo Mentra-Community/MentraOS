@@ -7,12 +7,12 @@
  *    archived; when several URLs serve one package, the most recently reported one;
  *  - Mentra's own (`com.mentra.*`, which the registry's domain rule only accepts from Mentra's hosts). Third-party
  *    miniapps aren't listed yet (spec open question 4);
- *  - not assigned by a workspace of theirs: a company's miniapps stay out of personal AI clients until a workspace
- *    admin can turn them on (open question 3), which Phase 1 doesn't have;
  *  - in the person's grant to that client: its `read` actions with `read:<package>`, its `write` ones with
  *    `write:<package>`;
  *  - served by a backend: the verified manifest names a `backendUrl`, read as form Process reads it.
- * An action with a `role` is for a workspace's roles, and none of these miniapps is a workspace's, so it isn't listed.
+ * A miniapp a workspace of theirs assigns counts like any other: people sign in to Mentra with their corporate account,
+ * so their AI client reaches what their phone does, and each call's token names that workspace and their role there
+ * (spec open question 3). An action with a `role` is listed only to workspace keys, which carry a role.
  *
  * The list is read again at every call, so an uninstall, an archive or a narrowed grant takes effect at once.
  */
@@ -26,7 +26,6 @@ import {installedUrls, newestInstalledUrl} from "../registry/installs.service"
 import {archivedUrls, type RegistryEntryRow} from "../registry/registry.service"
 import {WorkspaceAssignedPackagesModel} from "../../models/workspace-assigned-packages.model"
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
-import {assigningWorkspace} from "../workspaces/assigned-packages.service"
 import {roleAtLeast, routedActionsOf, type RoutedAction} from "./declarations"
 import {anyGrantedPackage, type GrantedPackages} from "./grants"
 
@@ -95,9 +94,9 @@ export interface InstalledMiniapp {
  * The tools of these miniapps (pure: every lookup is done by {@link installedTools}), among `onlyPackages` when it is
  * given: a caller's grant.
  */
-export function catalogFrom(miniapps: InstalledMiniapp[], assigned: ReadonlySet<string>, granted?: GrantedPackages): CatalogTool[] {
+export function catalogFrom(miniapps: InstalledMiniapp[], granted?: GrantedPackages): CatalogTool[] {
   return toolsOf(
-    miniapps.filter(({packageName}) => isMentraPackage(packageName) && !assigned.has(packageName)),
+    miniapps.filter(({packageName}) => isMentraPackage(packageName)),
     (action, packageName) =>
       action.role === null && (!granted || (action.access === "read" ? granted.read : granted.write).has(packageName)),
   )
@@ -184,11 +183,7 @@ async function installedTools(mentraUserId: string, onlyPackages?: ReadonlySet<s
       logger.warn({url}, "a verified registry entry holds a manifest that isn't JSON")
     }
   }
-  const packages = [...new Set(miniapps.map((miniapp) => miniapp.packageName))]
-  const assignedList = await Promise.all(
-    packages.map(async (packageName) => ((await assigningWorkspace(mentraUserId, packageName)) ? packageName : null)),
-  )
-  return catalogFrom(miniapps, new Set(assignedList.filter((name): name is string => name !== null)), granted)
+  return catalogFrom(miniapps, granted)
 }
 
 /**

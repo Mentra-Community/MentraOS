@@ -334,8 +334,9 @@ describe("who may register", () => {
   })
 
   test("an account registers at most 120 URLs an hour, then 429 with Retry-After until the window ends", async () => {
-    setSystemTime(new Date("2026-10-24T12:30:00.000Z"))
-    const windowStart = Date.parse("2026-10-24T12:00:00.000Z")
+    // A window that ends in the future by Mongo's clock too: its TTL index would drop a past one mid-test.
+    setSystemTime(new Date("2099-10-24T12:30:00.000Z"))
+    const windowStart = Date.parse("2099-10-24T12:00:00.000Z")
     await AuthRateLimitModel.create({
       _id: `miniapp-registry:mu_alice:${windowStart}`,
       count: 119,
@@ -395,8 +396,9 @@ describe("who may register", () => {
       applyEnv({SUPABASE_URL: undefined, CLOUD_CORE_OIDC_PROVIDERS: PRIVATE_CLOUD_ENV.CLOUD_CORE_OIDC_PROVIDERS}),
     )
     signedInTenant = "contoso"
-    setSystemTime(new Date("2026-10-24T12:30:00.000Z"))
-    const windowStart = Date.parse("2026-10-24T12:00:00.000Z")
+    // A window that ends in the future by Mongo's clock too: its TTL index would drop a past one mid-test.
+    setSystemTime(new Date("2099-10-24T12:30:00.000Z"))
+    const windowStart = Date.parse("2099-10-24T12:00:00.000Z")
     await AuthRateLimitModel.create({
       _id: `miniapp-registry:mu_contoso_dana:${windowStart}`,
       count: 120,

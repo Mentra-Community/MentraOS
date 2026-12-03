@@ -505,6 +505,23 @@ describe("M06: a workspace key", () => {
     expect(scopes).toEqual(["read write", "read"])
   })
 
+  test("a person's AI client reaches the miniapps their workspace assigns, as them in that workspace", async () => {
+    const owner = await member("assigned")
+    const workspace = await createWorkspace(owner, {name: "Field team"})
+    await assign(workspace.workspaceId, [DOCS])
+    await recordInstalls(owner.mentraUserId, [DOCS_URL])
+    const clientId = await registerClient()
+    const {tokens, shown} = await connect(clientId, owner.mentraUserId, [DOCS])
+    expect(shown.miniapps.map((miniapp) => miniapp.packageName)).toEqual([DOCS])
+    // Its tools without a role; an admin tool is for workspace keys, which carry one.
+    const listed = await rpc(tokens.access_token, "tools/list")
+    expect(listed.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual(["documentation__get_report", "documentation__delete_report"])
+    const post = spyOn(fetcher, "postToMiniappBackend").mockResolvedValue({kind: "answered", status: 200, body: JSON.stringify({result: {id: "r1"}}), retryAfter: null})
+    await rpc(tokens.access_token, "tools/call", {name: "documentation__get_report", arguments: {id: "r1"}})
+    expect(jose.decodeJwt(post.mock.calls[0]![1].bearer)).toMatchObject({sub: owner.mentraUserId, client_id: `mcp:${clientId}`, workspaceId: workspace.workspaceId, workspaceRole: "owner"})
+    post.mockRestore()
+  })
+
   test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {
     const owner = await member("owner2")
     const workspace = await createWorkspace(owner, {name: "Unassigned"})
