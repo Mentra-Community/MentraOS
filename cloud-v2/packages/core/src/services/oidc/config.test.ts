@@ -87,7 +87,7 @@ describe("Core's sign-in server configuration", () => {
 describe("the Mentra MCP's origin", () => {
   test("is CLOUD_CORE_MCP_URL, else the issuer's, and none without the sign-in server", () => {
     set({CLOUD_CORE_MCP_URL: "https://mcp.dev.mentraglass.com/"})
-    expect(mcpResource()).toBe("https://mcp.dev.mentraglass.com/mcp")
+    expect(mcpResource()).toBe("https://mcp.dev.mentraglass.com/")
     set({})
     expect(mcpResource()).toBe("https://account.dev.mentraglass.com/mcp")
     set({CLOUD_CORE_OIDC_ISSUER: undefined, CLOUD_CORE_MCP_URL: "https://mcp.dev.mentraglass.com"})

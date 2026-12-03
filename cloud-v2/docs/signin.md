@@ -241,22 +241,24 @@ revoke the site under Connected apps, or expires.
 
 A person adds the Mentra MCP (design in
 `design_docs/platform/mentra-mcp/spec.md`) to an AI client such as Claude or
-ChatGPT. Its URL is `<CLOUD_CORE_MCP_URL>/mcp`:
+ChatGPT. Its URL is `CLOUD_CORE_MCP_URL` itself, the bare origin, where the MCP
+answers at `/`; without one it is `<issuer>/mcp`, since the issuer's `/` isn't
+free:
 
 | Core | `CLOUD_CORE_MCP_URL` |
 | --- | --- |
 | Hosted prod | `https://mcp.mentraglass.com` |
 | Hosted staging | `https://mcp.staging.mentraglass.com` |
 | Hosted dev | `https://mcp.dev.mentraglass.com` |
-| A Mentra Private Cloud | Unset: the issuer's origin, Core's own host |
+| A Mentra Private Cloud | Unset: `/mcp` on the issuer's origin, Core's own host |
 
 Each `mcp.*` host is a domain of that environment's Core app, behind the same
 ingress as Core. Sign-in stays on the issuer. The client finds everything from
 the MCP's URL, as the MCP authorization flow describes:
 
-- `/mcp` answers 401 with `WWW-Authenticate` naming its protected resource
-  metadata (RFC 9728, `/.well-known/oauth-protected-resource/mcp` on the MCP's
-  origin), which names this sign-in server. A client that looks for
+- The MCP's URL answers 401 with `WWW-Authenticate` naming its protected
+  resource metadata (RFC 9728: `/.well-known/oauth-protected-resource` on its
+  own origin, `/.well-known/oauth-protected-resource/mcp` on the issuer's), which names this sign-in server. A client that looks for
   `/.well-known/oauth-authorization-server` on the MCP's own origin finds the
   sign-in server's metadata there too.
 - Discovery, also served as `/.well-known/oauth-authorization-server`, names the
@@ -271,7 +273,8 @@ the MCP's URL, as the MCP authorization flow describes:
   miniapps whose tools the MCP would list them; they tick which ones the client
   may read. The grant holds `read:<packageName>` for each, as scopes of the
   Mentra MCP resource.
-- Its access tokens are for the Mentra MCP alone (`aud` `<MCP origin>/mcp`, with the
+- Its access tokens are for the Mentra MCP alone (`aud` the MCP's URL, `https://mcp.mentraglass.com/` as URLs are
+  normalized, with the
   grant as `mentra_grant`); no token of any other client is accepted there, and
   an AI client's token opens nothing else in Core. The MCP reads the grant at
   every call, so revoking it under Connected apps stops the next call.

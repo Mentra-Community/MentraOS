@@ -10,7 +10,7 @@
  *   client-credentials grant, no PAR or DPoP. The provider's own dynamic
  *   registration is off: AI clients of the Mentra MCP register through Core
  *   (`mcp-clients.service.ts`), and discovery names that endpoint.
- * - AI clients get access tokens for the Mentra MCP alone (`aud` `<MCP origin>/mcp`,
+ * - AI clients get access tokens for the Mentra MCP alone (`aud` `mcpResource()`,
  *   with the grant's ID as `mentra_grant`), never for Core's API, and every
  *   other client the reverse. Their consent screen runs at every authorization,
  *   so a person can add or remove miniapps each time they connect.

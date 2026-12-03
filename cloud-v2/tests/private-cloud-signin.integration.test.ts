@@ -198,6 +198,18 @@ describe("a Private Cloud admin portal on Core's host", () => {
     expect(await missing.text()).not.toContain("Mentra Admin")
   })
 
+  test("the portal's homepage stays the portal's: the MCP is at /mcp here, and with the sign-in server off at no path", async () => {
+    expect(await (await coreRequest("/mcp", {method: "POST", body: "{}"})).json()).toEqual({error: "unauthorized"})
+    for (const env of [{}, {CLOUD_CORE_OIDC_ISSUER: undefined}]) {
+      const restore = applyEnv(env)
+      try {
+        expect(await (await coreRequest("/")).text()).toContain("Mentra Admin")
+      } finally {
+        restore()
+      }
+    }
+  })
+
   test("/api/*, /.well-known/*, /oidc/* and /interaction/* are never answered by the static handler", async () => {
     for (const path of ["/api/does-not-exist", "/api/admin/nope/../../x", "/.well-known/nothing", "/oidc/nothing", "/interaction/nothing"]) {
       const response = await coreRequest(path)

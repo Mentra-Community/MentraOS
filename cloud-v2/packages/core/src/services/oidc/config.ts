@@ -10,8 +10,8 @@
  *   added in front and an old one removed later.
  * - `CLOUD_CORE_OIDC_CLIENTS`: the registered clients (`clients.ts`).
  * - `CLOUD_CORE_MCP_URL`: the Mentra MCP's public origin (`https://mcp.mentraglass.com`
- *   for hosted prod). Unset, the MCP is on the issuer's origin, as on a Private
- *   Cloud whose issuer is Core's own host.
+ *   for hosted prod), where it answers at `/`. Unset, the MCP is at `/mcp` on the
+ *   issuer's origin, as on a Private Cloud whose issuer is Core's own host.
  *
  * Everything is read from the environment at use time. The provider's routes
  * are fixed paths under the issuer; nothing is built from `Host` or forwarding
@@ -36,8 +36,6 @@ export const OIDC_DISCOVERY_PATH = "/.well-known/openid-configuration"
 /** The audience of the access tokens Core's provider issues: Core's API. */
 export const CORE_API_RESOURCE = "urn:mentra:core"
 
-/** The Mentra MCP's path, on the issuer's origin (`api/mcp/mcp.api.ts`). */
-export const MCP_PATH = "/mcp"
 /** Where an AI client registers itself (`services/oidc/mcp-clients.service.ts`). */
 export const MCP_REGISTRATION_PATH = "/oidc/register"
 /** The resource scope every grant to an AI client carries for the Mentra MCP. */
@@ -53,12 +51,21 @@ export function mcpOrigin(): string | null {
 }
 
 /**
- * The Mentra MCP as a resource, and the audience of the access tokens AI clients get: `<MCP origin>/mcp`, the URL a
- * person adds to their AI client (`https://mcp.mentraglass.com/mcp`). Null when the sign-in server is off.
+ * The Mentra MCP's path (`api/mcp/mcp.api.ts`): `/` on its own origin, `/mcp` when it shares the issuer's, whose `/`
+ * isn't free.
+ */
+export function mcpPath(): "/" | "/mcp" {
+  return clean(process.env.CLOUD_CORE_MCP_URL) ? "/" : "/mcp"
+}
+
+/**
+ * The Mentra MCP as a resource, and the audience of the access tokens AI clients get: the URL a person adds to their AI
+ * client, `https://mcp.mentraglass.com/` (written as URLs are normalized, which is the `resource` MCP clients send),
+ * or `<issuer>/mcp`. Null when the sign-in server is off.
  */
 export function mcpResource(): string | null {
   const origin = mcpOrigin()
-  return origin ? `${origin}${MCP_PATH}` : null
+  return origin ? `${origin}${mcpPath()}` : null
 }
 
 /** The scopes Core's provider knows. `offline_access` is accepted and has no effect: refresh tokens follow the client. */

@@ -4,7 +4,7 @@
  *
  * `mcpCaller` accepts a token only when all of these hold:
  * - the header is `alg` EdDSA, `typ` `at+jwt` and `kid` `mentra-oidc-1`, and Core's own key verifies it;
- * - `iss` is this Core's issuer and `aud` is the Mentra MCP (`<MCP origin>/mcp`): a token for Core's API, a phone's,
+ * - `iss` is this Core's issuer and `aud` is the Mentra MCP (`mcpResource()`: its own origin, or `<issuer>/mcp`): a token for Core's API, a phone's,
  *   a miniapp's or a website's never passes;
  * - `client_id` is a registered AI client that hasn't expired;
  * - the person exists, isn't deleted, and wasn't signed out everywhere after the token was issued;

@@ -52,7 +52,7 @@ repository.
 | `CLOUD_CORE_ADMIN_PORTAL_URL` | Public | The admin portal's HTTPS origin; Core's own origin when Core serves the portal. |
 | `CLOUD_CORE_ADMIN_STATIC_DIR` | Public | The built admin portal in the image, `/app/admin-dist`. Core serves it on its own host. |
 | `CLOUD_CORE_OIDC_ISSUER` | Public | Core's sign-in server: Core's own HTTPS origin. |
-| `CLOUD_CORE_MCP_URL` | Public | Optional. The Mentra MCP's HTTPS origin, when it isn't Core's own host; unset, AI clients use `<CLOUD_CORE_OIDC_ISSUER>/mcp`. |
+| `CLOUD_CORE_MCP_URL` | Public | Optional. The Mentra MCP's HTTPS origin, when it isn't Core's own host, where AI clients add the bare origin; unset, they use `<CLOUD_CORE_OIDC_ISSUER>/mcp`. |
 | `CLOUD_CORE_OIDC_COOKIE_KEYS` | Secret | Comma-separated keys (each at least 32 characters) that sign the sign-in server's cookies. |
 | `CLOUD_CORE_OIDC_CLIENTS` | Public | The sign-in server's clients as JSON: the admin portal, with its callback on Core's origin. |
 | `CLOUD_CORE_OIDC_ADMIN_PORTAL_CLIENT_SECRET` | Secret | The admin portal's client secret at Core's sign-in server (at least 32 characters). |
