@@ -149,6 +149,8 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
       // The build numbers Google Play Console and App Store Connect show.
       ...(env.ANDROID_VERSION_CODE ? [`Android ${env.ANDROID_VERSION_CODE}`] : []),
       ...(env.IOS_BUILD_NUMBER ? [`iOS ${env.IOS_BUILD_NUMBER}`] : []),
+      // Recorded and on the CDN either way; Play's own outcome stays visible.
+      ...(env.PLAY_STATUS === "held" ? ["Google Play held: not sent for review while PLAY_HOLD_REVIEW is set"] : []),
       ...(waiting ? [`Once the stores approve it and it's released there, anyone can press Publish and run it on main with version ${name}`] : []),
     ],
     actions: waiting ? [{label: ":rocket: Publish", url: env.PUBLISH_URL}] : [],
@@ -157,6 +159,7 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
     ...ota,
     problems: [
       ...(problem ? [{text: `*Release did not finish:* ${problem.text}`, url: problem.url}] : []),
+      ...(env.PLAY_STATUS === "failed" ? [{text: "*Google Play did not take this build;* its APK is still released", url: runUrl}] : []),
       ...(unfinished.length ? [{text: unfinished.join(" · "), url: runUrl}] : []),
     ],
   })
