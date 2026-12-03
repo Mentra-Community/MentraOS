@@ -5,7 +5,8 @@
  * for the authorization server's metadata on the MCP's own origin find it too: Core serves
  * `/.well-known/oauth-authorization-server` on every host it answers (`api/oidc/oidc.api.ts`).
  *
- * The MCP's path below is `/` on its own origin and `/mcp` on the issuer's (`mcpPath()`); the other answers 404.
+ * The MCP's path below is `/` on its own origin and `/mcp` on the issuer's (`mcpPath()`). A request to the path the MCP
+ * doesn't own goes on to Core's later routes, so a Private Cloud's admin portal still serves its homepage at `/`.
  *
  *   POST <path>   one JSON-RPC message (`services/mcp/server.ts`), with an AI client's access token as the bearer
  *               (`services/mcp/access-token.ts`), or a workspace key with `tools.read` (`services/mcp/workspace-key.ts`). The answer is one JSON response; a notification is 202.
@@ -15,7 +16,8 @@
  *               authorization server.
  *
  * A request without a token Core accepts is 401 with `WWW-Authenticate` naming that metadata, which is how an AI
- * client finds where to sign the person in. Every response is `no-store`. With the sign-in server off, 404.
+ * client finds where to sign the person in. Every response is `no-store`. With the sign-in server off, the MCP owns no
+ * path, and its metadata is 404.
  */
 
 import {createLogger} from "@mentra/cloud-shared"
@@ -68,9 +70,14 @@ function unauthorized(c: Context<AppEnv>, origin: string, tokenSent: boolean) {
   return c.json({error: tokenSent ? "invalid_token" : "unauthorized"}, 401)
 }
 
+/** Whether this request is to the MCP's own path: `/` or `/mcp`, and only with the sign-in server on. */
+function isMcpPath(c: Context<AppEnv>): boolean {
+  return mcpOrigin() !== null && c.req.path === mcpPath()
+}
+
 async function message(c: Context<AppEnv>) {
   const origin = mcpOrigin()
-  if (!origin || c.req.path !== mcpPath()) return notFound(c)
+  if (!origin) return notFound(c)
   const token = bearerToken(c.req.header("authorization"))
   const caller = !token ? null : isCredentialToken(token) ? await workspaceKeyCaller(token) : await mcpCaller(token)
   if (!caller) return unauthorized(c, origin, !!token)
@@ -96,14 +103,17 @@ export function createMcpApi(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
   app.get(RESOURCE_METADATA_PATH, resourceMetadata)
   app.get(`${RESOURCE_METADATA_PATH}/mcp`, (c) => (mcpPath() === "/mcp" ? resourceMetadata(c) : notFound(c)))
-  app.on(
-    "POST",
-    ["/", "/mcp"],
-    bodyLimit({maxSize: MCP_BODY_LIMIT_BYTES, onError: (c) => c.json({jsonrpc: "2.0", id: null, error: {code: -32600, message: "Request too large"}}, 413)}),
-    message,
-  )
-  app.on(["GET", "DELETE"], ["/", "/mcp"], (c) => {
-    if (!oidcIssuer() || c.req.path !== mcpPath()) return notFound(c)
+  // `/` and `/mcp` are both registered; on the one the MCP doesn't own, `next()` goes on to Core's later routes.
+  const limit = bodyLimit({maxSize: MCP_BODY_LIMIT_BYTES, onError: (c) => c.json({jsonrpc: "2.0", id: null, error: {code: -32600, message: "Request too large"}}, 413)})
+  app.on("POST", ["/", "/mcp"], async (c, next) => {
+    if (!isMcpPath(c)) return next()
+    // The limit answers 413 itself, or runs the message, whose answer becomes the response.
+    return (await limit(c, async () => {
+      c.res = await message(c)
+    })) ?? c.res
+  })
+  app.on(["GET", "DELETE"], ["/", "/mcp"], (c, next) => {
+    if (!isMcpPath(c)) return next()
     c.header("allow", "POST")
     return c.json({error: "method_not_allowed"}, 405)
   })
