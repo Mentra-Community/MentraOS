@@ -320,8 +320,14 @@ async function play<S extends Scenario>(
         else {
           if (!screen) throw new Error("the screen isn't open: add an {open} step first")
           const {page} = screen
-          if ("tap" in step) await (await control(page, step.tap)).click({timeout: SEE_TIMEOUT_MS})
-          else if ("longPress" in step) {
+          if ("tap" in step) {
+            const target = await control(page, step.tap)
+            // A control greyed out with aria-disabled still takes a person's tap (a natively disabled one doesn't), but
+            // Playwright counts it as disabled and would wait for it to be enabled: it's tapped once it shows.
+            await target.waitFor({state: "visible", timeout: SEE_TIMEOUT_MS})
+            const greyed = (await target.getAttribute("aria-disabled")) === "true"
+            await target.click({timeout: SEE_TIMEOUT_MS, force: greyed})
+          } else if ("longPress" in step) {
             // A pointer held still on the control's middle, then lifted there: the page sees pointerdown, a pause,
             // pointerup and the click a release makes.
             const target = await control(page, step.longPress)
