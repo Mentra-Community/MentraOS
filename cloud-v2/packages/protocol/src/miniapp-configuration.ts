@@ -72,7 +72,7 @@ const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
     label: z.string().min(1).max(200),
-    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "sessionPerson", "vin"]),
+    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "userEmail", "userName", "vin"]),
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
@@ -98,6 +98,11 @@ const FormFieldSchema = z
   })
   .strict()
   .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+  // Only some accounts have a name (one signed in with Google): a form that required it couldn't be completed.
+  .refine(
+    (field) => field.type !== "userName" || (!field.required && !field.variants?.some((variant) => variant.required)),
+    "a user name is never required: some accounts have none",
+  )
 
 const unique = (ids: string[]) => new Set(ids).size === ids.length
 
@@ -206,7 +211,7 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
               .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table")
               .refine(
                 (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
-                "a location, session date or session person column is once per session (perSession)",
+                "a location, session date, user email or user name column is once per session (perSession)",
               ),
           })
           .strict(),

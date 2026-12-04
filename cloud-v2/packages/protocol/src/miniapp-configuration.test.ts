@@ -163,6 +163,17 @@ describe("form templates", () => {
     expect(check("checklist", {...template, extra: 1})).toBe(false)
   })
 
+  test("who did the session is their email, required or not, and their name, never required; the old person type is gone", () => {
+    const by = (field: object) => check("checklist", {...template, fields: [{id: "by", label: "Inspected By", ...field}]})
+    expect(by({type: "userEmail", required: true})).toBe(true)
+    expect(by({type: "userName"})).toBe(true)
+    expect(by({type: "userName", required: true})).toBe(false)
+    expect(by({type: "sessionPerson"})).toBe(false)
+    const columns = (column: object) => ({...template, tables: [{...template.tables[0], columns: [column]}]})
+    expect(check("checklist", columns({id: "by", label: "By", type: "userName", perSession: true}))).toBe(true)
+    expect(check("checklist", columns({id: "by", label: "By", type: "userEmail"}))).toBe(false)
+  })
+
   test("a source document over the setting's size is refused", () => {
     expect(check("modes", [{form: {...template, file: {...FORM, size: 101}}}])).toBe(false)
   })

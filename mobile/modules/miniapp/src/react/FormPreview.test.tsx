@@ -327,3 +327,40 @@ test("a folded list closes on a press outside it and on Escape, and a case's lis
   await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"})))
   expect(boxes[1]!.open).toBe(false)
 })
+
+test("a user name is never required: retyped to one, its Required and its cases' are off, and a case's can't be ticked", async () => {
+  let template: FormTemplate = {
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true},
+          {
+            id: "tech",
+            label: "Tech",
+            type: "text",
+            perSession: true,
+            required: true,
+            variants: [{when: [{place: "damages.make", is: ["Kia"]}], required: true}],
+          },
+        ],
+      },
+    ],
+  }
+  const menus = new Map<string, {onChange(value: string): void}>()
+  const controls = {Select: (props: {label: string; onChange(value: string): void}) => (menus.set(props.label, props), null)}
+  await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" controls={controls} />)
+  await act(async () => menus.get("Tech type")!.onChange("userName"))
+  expect(template.tables[0]!.columns[1]).toEqual({
+    id: "tech",
+    label: "Tech",
+    type: "userName",
+    perSession: true,
+    variants: [{when: [{place: "damages.make", is: ["Kia"]}], required: false}],
+  })
+  await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
+  const required = body().querySelectorAll<HTMLInputElement>(".mentra-form-case .mentra-form-flag input")[0]!
+  expect(required.disabled).toBe(true)
+})

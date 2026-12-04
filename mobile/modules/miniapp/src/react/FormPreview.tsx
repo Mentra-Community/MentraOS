@@ -110,7 +110,8 @@ const TYPES: {type: FormFieldType; label: string}[] = [
   {type: "photo", label: "Photos"},
   {type: "location", label: "Location"},
   {type: "sessionDate", label: "Session date"},
-  {type: "sessionPerson", label: "Session person"},
+  {type: "userEmail", label: "User email"},
+  {type: "userName", label: "User name"},
   {type: "vin", label: "VIN"},
 ]
 const TYPE_OPTIONS = TYPES.map((item) => ({value: item.type, label: item.label}))
@@ -222,12 +223,21 @@ const PLAIN: FormControls = {
 
 /**
  * The field with a new type: a choice starts with one option, any other type has none. A session field's column
- * (`isSessionField`) is once per session: a session has one of each.
+ * (`isSessionField`) is once per session: a session has one of each. A user name is never required: some accounts
+ * have none.
  */
 function retyped(field: FormField, type: FormFieldType, column: boolean): FormField {
-  const {options: _options, ...rest} = field
+  const {options: _options, ...kept} = field
+  const rest = type === "userName" ? notRequired(kept) : kept
   if (type === "choice") return {...rest, type, options: field.options?.length ? field.options : ["Option 1"]}
   return isSessionField(type) && column ? {...rest, type, perSession: true} : {...rest, type}
+}
+
+/** The field required nowhere, as a user name must be: its own flag off, and each case that said required says not. */
+function notRequired(field: FormField): FormField {
+  const {required: _required, variants, ...rest} = field
+  if (!variants) return rest
+  return {...rest, variants: variants.map((variant) => (variant.required ? {...variant, required: false} : variant))}
 }
 
 /** The field with a flag on or off: a flag is `true` or absent. */
@@ -687,6 +697,7 @@ function FieldRow({
         <ui.Checkbox
           label={copy.required}
           checked={field.required === true}
+          disabled={field.type === "userName"}
           onChange={(on) => onChange(flagged(field, "required", on))}
         />
         {hidden}
@@ -820,6 +831,7 @@ function Cases({
               <ui.Checkbox
                 label={copy.required}
                 checked={variant.required ?? field.required === true}
+                disabled={field.type === "userName"}
                 onChange={(on) => setCase(index, flag(variant, "required", on))}
               />
               <ui.Checkbox
