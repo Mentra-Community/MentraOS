@@ -1419,7 +1419,7 @@ class MentraNex : SGCManager() {
     }
 
     private fun startScan() {
-        val scanner: BluetoothLeScanner = bluetoothAdapter.bluetoothLeScanner
+        val scanner: BluetoothLeScanner? = bluetoothAdapter.bluetoothLeScanner
         if (scanner == null) {
             Log.e(TAG,"BluetoothLeScanner not available.")
             return

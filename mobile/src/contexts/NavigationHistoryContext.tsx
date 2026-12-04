@@ -1,14 +1,14 @@
-import {useFocusEffect, useNavigation} from "expo-router"
-import {useCallback} from "react"
+import {useFocusEffect, useNavigation, usePreventRemove, type NativeStackNavigationProp} from "expo-router"
+import {useCallback, useEffect, useRef, useState} from "react"
 import {Platform} from "react-native"
-import {CommonActions} from "@react-navigation/native"
+import {CommonActions, type ParamListBase} from "expo-router/react-navigation"
 
 import {useNavigationStore} from "@/stores/navigation"
 
 // screens that call this function will prevent the back button from being pressed:
-// Only the iOS beforeRemove listener passes an event, while the screen is already being
-// removed. A handler that gets one must not goBack() again: expo-router runs that call
-// after the removal, so it would pop the screen underneath too.
+// Only the iOS removal listener passes an event, once the screen has been removed (expo-router
+// emits "removed" after the screen unmounts). A handler that gets one must not goBack() again:
+// that would pop the screen underneath too.
 export type PreventBackEvent = {actionType: string}
 
 export const focusEffectPreventBack = (backFn?: (event?: PreventBackEvent) => void, iosDontPreventBack?: boolean) => {
@@ -16,19 +16,19 @@ export const focusEffectPreventBack = (backFn?: (event?: PreventBackEvent) => vo
   const decPreventBack = useNavigationStore((s) => s.decPreventBack)
   const setAndroidBackFn = useNavigationStore((s) => s.setAndroidBackFn)
   const navigation = useNavigation()
+  const backFnRef = useRef(backFn)
+  backFnRef.current = backFn
 
-  // hook into the back button on ios (skip if iosDontPreventBack — let native gesture handle it):
+  // On iOS the native swipe and every other removal bypass the store; report them to backFn.
+  // expo-router 58 has no beforeRemove: "removed" fires after the screen unmounts, and after
+  // effect cleanup, so the unsubscription waits a microtask.
   if (Platform.OS === "ios") {
-    useFocusEffect(
-      useCallback(() => {
-        const unsubscribe = navigation.addListener("beforeRemove", (e: any) => {
-          backFn?.({actionType: e?.data?.action?.type ?? ""})
-        })
-        return () => {
-          unsubscribe()
-        }
-      }, [backFn]),
-    )
+    useEffect(() => {
+      const unsubscribe = navigation.addListener("removed", (event) => {
+        backFnRef.current?.({actionType: event.data?.action?.type ?? ""})
+      })
+      return () => queueMicrotask(unsubscribe)
+    }, [navigation])
   }
 
   // don't prevent back on ios if iosDontPreventBack is true:
@@ -47,6 +47,30 @@ export const focusEffectPreventBack = (backFn?: (event?: PreventBackEvent) => vo
       }
     }, [incPreventBack, decPreventBack, backFn]),
   )
+}
+
+/**
+ * iOS: runs `capture` as the user starts swiping back from this screen, while it is still mounted.
+ * focusEffectPreventBack's handler only runs once the screen has been removed and unmounted, too
+ * late to read its views, so a screen that saves a picture of itself on the way out does it here.
+ * The swipe can still be cancelled: `capture` must only record, never navigate or tear down.
+ *
+ * The native stack reports a screen starting to disappear the same way whether it is leaving or
+ * being covered by a push; only one that leaves is still the focused route at that moment. A
+ * removal dispatched from JS (goBack() and the like) is not reported here: whoever dispatches it
+ * captures first, as the capsule's and the settings screen's own exits do.
+ */
+export function useCaptureOnNativeBack(capture: () => void) {
+  const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>()
+  const captureRef = useRef(capture)
+  captureRef.current = capture
+
+  useEffect(() => {
+    if (Platform.OS !== "ios") return
+    return navigation.addListener("transitionStart", (event) => {
+      if (event.data.closing && navigation.isFocused()) captureRef.current()
+    })
+  }, [navigation])
 }
 
 // Stable identity so focusEffectPreventBack's focus effect (keyed on backFn)
@@ -90,19 +114,13 @@ export const focusEffectLockScreen = () => {
   // Only GO_BACK/POP are blocked: a locked screen still has to be able to leave
   // through its own controls, and those go out as REPLACE/POP_TO_TOP/POP_TO
   // (goBack() is never one of the exits). Blocking removal outright would
-  // strand the user on the screen for good.
-  useFocusEffect(
-    useCallback(
-      () =>
-        navigation.addListener("beforeRemove", (event: any) => {
-          const actionType = event?.data?.action?.type ?? ""
-          if (actionType === "GO_BACK" || actionType === "POP") {
-            event.preventDefault()
-          }
-        }),
-      [navigation],
-    ),
-  )
+  // strand the user on the screen for good, so any other action is let through.
+  const [blockingRemoval, setBlockingRemoval] = useState(true)
+  usePreventRemove(blockingRemoval, ({data, repeat}) => {
+    if (data.action.type === "GO_BACK" || data.action.type === "POP") return
+    setBlockingRemoval(false)
+    repeat()
+  })
 }
 
 export function usePushUnder() {

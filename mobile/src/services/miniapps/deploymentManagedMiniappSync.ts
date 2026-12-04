@@ -109,7 +109,7 @@ function writeState(state: ManagedInstallState | null): void {
     if (file.exists) file.delete()
     return
   }
-  file.write(JSON.stringify(state))
+  file.writeSync(JSON.stringify(state))
 }
 
 function recordKey(entry: Pick<ManagedInstallRecord, "packageName" | "version">): string {

@@ -23,6 +23,21 @@ const AUTO_CHAIN_RELEASE_RANGE = {fromVersion: "3.0.0", toVersion: "3.1.0-dev.1"
 import {useSettingsStore} from "../../../../modules/engine/src/stores/settings"
 const setSuperMode = (enabled: boolean) => useSettingsStore.getState().setSetting("super_mode", enabled, false)
 
+// The screen navigates through the real navigation store; expo-router's imperative router
+// throws before a navigator has rendered, and none renders here.
+jest.mock("expo-router", () => ({
+  ...jest.requireActual("expo-router"),
+  router: {
+    back: jest.fn(),
+    canGoBack: () => true,
+    dismissAll: jest.fn(),
+    dismissTo: jest.fn(),
+    navigate: jest.fn(),
+    push: jest.fn(),
+    replace: jest.fn(),
+  },
+}))
+
 jest.mock("@/contexts/NavigationHistoryContext", () => ({
   focusEffectLockScreen: jest.fn(),
   focusEffectPreventBack: jest.fn(),

@@ -1,5 +1,5 @@
 import {ControllerTypes, DeviceTypes} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 import {Linking, PermissionsAndroid, Image, Platform, ScrollView, View} from "react-native"
 import type {Permission} from "react-native"
 

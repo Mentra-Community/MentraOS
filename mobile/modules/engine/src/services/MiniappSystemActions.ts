@@ -97,7 +97,9 @@ export class MiniappSystemActions {
     try {
       if (base64) {
         const name = safeFileName(filename, "shared_file")
-        handoff = await writeHandoffFile(name, "shared_file", (target) => target.write(base64, {encoding: "base64"}))
+        handoff = await writeHandoffFile(name, "shared_file", (target) =>
+          target.writeSync(base64, {encoding: "base64"}),
+        )
         await Share.open({url: handoff.file.uri, type: mimeType || OCTET, filename: name, title})
       } else if (url) {
         if (isNetworkUrl(url)) {
@@ -114,7 +116,7 @@ export class MiniappSystemActions {
           }
           // A copy in the cache: Android's share provider serves only the cache,
           // and the sheet then gets a file the host placed, not a path it was given.
-          handoff = await writeHandoffFile(own.name, "shared_file", (target) => own.copy(target))
+          handoff = await writeHandoffFile(own.name, "shared_file", (target) => own.copySync(target))
           await Share.open({url: handoff.file.uri, title, message: text})
         }
       } else {
@@ -176,7 +178,7 @@ export class MiniappSystemActions {
     try {
       handoff = await writeHandoffFile(name, "download", (target) =>
         base64
-          ? target.write(base64, {encoding: "base64"})
+          ? target.writeSync(base64, {encoding: "base64"})
           : File.downloadFileAsync(url as string, target, {idempotent: true}),
       )
       // Open share sheet so user can choose where to save

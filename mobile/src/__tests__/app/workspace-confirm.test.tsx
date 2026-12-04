@@ -2,18 +2,32 @@ import {act, fireEvent, render} from "@testing-library/react-native"
 
 import WorkspaceConfirmScreen from "@/app/auth/workspace-confirm"
 
-type RemoveEvent = {data: {action: {type: string}}; preventDefault: jest.Mock}
-const mockListeners = new Set<(event: RemoveEvent) => void>()
+type RemovedEvent = {data: {action: {type: string}}}
+type PreventRemoveCallback = (options: RemovedEvent & {repeat: () => void}) => void
+const mockRemovedListeners = new Set<(event: RemovedEvent) => void>()
 const mockNavigation = {
-  addListener: jest.fn((_name: string, listener: (event: RemoveEvent) => void) => {
-    mockListeners.add(listener)
-    return () => mockListeners.delete(listener)
+  addListener: jest.fn((name: string, listener: (event: RemovedEvent) => void) => {
+    if (name !== "removed") return () => {}
+    mockRemovedListeners.add(listener)
+    return () => mockRemovedListeners.delete(listener)
   }),
 }
-const mockEmitRemove = (type: string) => {
-  const event = {data: {action: {type}}, preventDefault: jest.fn()}
-  for (const listener of [...mockListeners]) listener(event)
-  return event
+/** The latest usePreventRemove registration, as expo-router's navigator sees it. */
+const mockPreventRemove: {prevent: boolean; callback?: PreventRemoveCallback} = {prevent: false}
+/**
+ * Dispatch a removal as expo-router does: while removal is prevented the action is held and
+ * handed to the callback, which lets it through with `repeat`; a removal that goes through
+ * emits "removed". Returns whether the screen was removed.
+ */
+const mockRemove = (type: string) => {
+  const data = {action: {type}}
+  if (mockPreventRemove.prevent) {
+    let repeated = false
+    mockPreventRemove.callback?.({data, repeat: () => (repeated = true)})
+    if (!repeated) return false
+  }
+  for (const listener of [...mockRemovedListeners]) listener({data})
+  return true
 }
 const mockNavigationState = {
   goBack: jest.fn(),
@@ -41,6 +55,11 @@ jest.mock("@/utils/AlertUtils", () => ({
 jest.mock("expo-router", () => ({
   useNavigation: () => mockNavigation,
   useFocusEffect: (effect: () => void) => require("react").useEffect(effect, [effect]),
+  usePreventRemove: (prevent: boolean, callback?: PreventRemoveCallback) => {
+    mockPreventRemove.prevent = prevent
+    mockPreventRemove.callback = callback
+    return () => {}
+  },
 }))
 jest.mock("@/stores/navigation", () => ({
   useNavigationStore: Object.assign(
@@ -73,7 +92,9 @@ jest.mock("@/components/ignite", () => {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockListeners.clear()
+  mockRemovedListeners.clear()
+  mockPreventRemove.prevent = false
+  mockPreventRemove.callback = undefined
   mockLogout.mockResolvedValue(undefined)
   mockDeployment.store.activate.mockReset().mockResolvedValue(undefined)
 })
@@ -92,22 +113,22 @@ it("stays on confirmation after a persistence failure and allows retry", async (
 })
 
 it.each(["immediate", "deferred"])("does not cancel the %s iOS replacement after confirmation", async (timing) => {
-  let replacement: RemoveEvent | undefined
+  let replaced: boolean | undefined
   mockNavigationState.replace.mockImplementation(() => {
-    if (timing === "immediate") replacement = mockEmitRemove("REPLACE")
+    if (timing === "immediate") replaced = mockRemove("REPLACE")
   })
   const screen = render(<WorkspaceConfirmScreen />)
   await act(async () => fireEvent.press(screen.getByText("common:continue")))
   if (timing === "deferred") {
     act(() => {
-      replacement = mockEmitRemove("REPLACE")
+      replaced = mockRemove("REPLACE")
     })
   }
 
   expect(mockLogout).toHaveBeenCalledWith({skipAuthSignOut: true})
   expect(mockDeployment.store.activate).toHaveBeenCalledWith(mockCandidate)
   expect(mockNavigationState.replace).toHaveBeenCalledWith("/auth/workspace-signin")
-  expect(replacement?.preventDefault).not.toHaveBeenCalled()
+  expect(replaced).toBe(true)
   expect(mockNavigationState.goBack).not.toHaveBeenCalled()
 })
 
@@ -115,16 +136,18 @@ it("blocks back during teardown and allows back before activation", async () => 
   let finishLogout!: () => void
   mockLogout.mockImplementation(() => new Promise<void>((resolve) => (finishLogout = resolve)))
   const screen = render(<WorkspaceConfirmScreen />)
-  act(() => mockEmitRemove("GO_BACK"))
+  act(() => {
+    mockRemove("GO_BACK")
+  })
   expect(mockNavigationState.goBack).toHaveBeenCalledTimes(1)
   mockNavigationState.goBack.mockClear()
 
   fireEvent.press(screen.getByText("common:continue"))
-  let back!: RemoveEvent
+  let removed!: boolean
   act(() => {
-    back = mockEmitRemove("GO_BACK")
+    removed = mockRemove("GO_BACK")
   })
-  expect(back.preventDefault).toHaveBeenCalled()
+  expect(removed).toBe(false)
   expect(mockNavigationState.goBack).not.toHaveBeenCalled()
   expect(mockDeployment.store.activate).not.toHaveBeenCalled()
   await act(async () => finishLogout())

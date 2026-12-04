@@ -1068,7 +1068,7 @@ describe("GallerySyncService", () => {
   describe("interrupted transfers", () => {
     const VIDEO = {name: "VID_1.mp4", size: 150_000_000, modified: 1, is_video: true} as any
     const originalAppState = AppState.currentState
-    const setAppState = (state: string) =>
+    const setAppState = (state: typeof AppState.currentState) =>
       Object.defineProperty(AppState, "currentState", {value: state, configurable: true, writable: true})
 
     const flush = async () => {

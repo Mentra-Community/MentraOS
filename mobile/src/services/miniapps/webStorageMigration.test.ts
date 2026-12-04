@@ -69,7 +69,7 @@ jest.mock("expo-file-system", () => {
     constructor(...parts: unknown[]) {
       this.uri = join(parts)
     }
-    write(content: string) {
+    writeSync(content: string) {
       mockFiles.set(this.uri, content)
     }
   }

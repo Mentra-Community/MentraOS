@@ -43,7 +43,6 @@ export const ThemeProvider: FC<{children: React.ReactNode}> = ({children}) => {
       let theme = themeNameToTheme(lightOrDark)
       SystemUI.setBackgroundColorAsync(theme.colors.background)
       if (Platform.OS === "android") {
-        NavigationBar.setBackgroundColorAsync(theme.colors.background)
         NavigationBar.setStyle(lightOrDark)
       }
     }, 1000)

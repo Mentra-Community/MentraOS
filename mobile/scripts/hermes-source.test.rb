@@ -9,11 +9,9 @@ def release_artifact_exists(_version)
   $release_exists
 end
 
-def nightly_artifact_exists(_version)
-  $nightly_exists
-end
+def hermes_log(_message, _level = :warning); end
 
-overrides = %w[REACT_NATIVE_OVERRIDE_HERMES_DIR HERMES_ENGINE_TARBALL_PATH HERMES_COMMIT RCT_BUILD_HERMES_FROM_SOURCE RCT_HERMES_V1_ENABLED]
+overrides = %w[REACT_NATIVE_OVERRIDE_HERMES_DIR HERMES_ENGINE_TARBALL_PATH HERMES_COMMIT RCT_BUILD_HERMES_FROM_SOURCE]
 original_env = overrides.to_h { |key| [key, ENV[key]] }
 checks = 0
 check = lambda do |actual, expected|
@@ -25,33 +23,29 @@ begin
   overrides.each { |key| ENV.delete(key) }
   Dir.mktmpdir('mentra-hermes-selector-') do |rn|
     FileUtils.mkdir_p(File.join(rn, 'sdks'))
-    File.write(File.join(rn, 'sdks/.hermesversion'), "hermes-v0.14.1\n")
-    File.write(File.join(rn, 'sdks/.hermesv1version'), "hermes-v250829098.0.4\n")
+    File.write(File.join(rn, 'sdks/.hermesv1version'), "hermes-v260318099.0.5\n")
 
-    $release_exists = $nightly_exists = false
-    selected = hermes_source_type('0.14.1', rn)
+    # No release tarball on Maven: build the tag React Native ships, never the moving stable branch.
+    $release_exists = false
+    selected = hermes_source_type('260318099.0.5', rn)
     check.call(selected, HermesEngineSourceType::BUILD_FROM_GITHUB_TAG)
-    check.call(podspec_source(selected, '0.14.1', rn), {git: HERMES_GITHUB_URL, tag: 'hermes-v0.14.1'})
+    check.call(podspec_source(selected, '260318099.0.5', rn), {git: HERMES_GITHUB_URL, tag: 'hermes-v260318099.0.5'})
 
     $release_exists = true
-    check.call(hermes_source_type('0.14.1', rn), HermesEngineSourceType::DOWNLOAD_PREBUILD_RELEASE_TARBALL)
-    $release_exists = false
-    $nightly_exists = true
-    check.call(hermes_source_type('0.14.1', rn), HermesEngineSourceType::DOWNLOAD_PREBUILT_NIGHTLY_TARBALL)
+    check.call(hermes_source_type('260318099.0.5', rn), HermesEngineSourceType::DOWNLOAD_PREBUILD_RELEASE_TARBALL)
 
     ENV['HERMES_COMMIT'] = 'explicit-development-commit'
-    check.call(hermes_source_type('0.14.1', rn), HermesEngineSourceType::BUILD_FROM_GITHUB_COMMIT)
+    check.call(hermes_source_type('260318099.0.5', rn), HermesEngineSourceType::BUILD_FROM_GITHUB_COMMIT)
     ENV.delete('HERMES_COMMIT')
 
-    $nightly_exists = false
-    ENV['RCT_HERMES_V1_ENABLED'] = '1'
-    selected = hermes_source_type('250829098.0.4', rn)
-    check.call(selected, HermesEngineSourceType::BUILD_FROM_GITHUB_TAG)
-    check.call(podspec_source(selected, '250829098.0.4', rn), {git: HERMES_GITHUB_URL, tag: 'hermes-v250829098.0.4'})
+    ENV['RCT_BUILD_HERMES_FROM_SOURCE'] = 'true'
+    check.call(hermes_source_type('260318099.0.5', rn), HermesEngineSourceType::BUILD_FROM_GITHUB_TAG)
+    ENV.delete('RCT_BUILD_HERMES_FROM_SOURCE')
 
+    $release_exists = false
     FileUtils.rm(File.join(rn, 'sdks/.hermesv1version'))
     begin
-      podspec_source(hermes_source_type('250829098.0.4', rn), '250829098.0.4', rn)
+      podspec_source(hermes_source_type('260318099.0.5', rn), '260318099.0.5', rn)
       raise 'Missing RN version file must refuse source selection'
     rescue Errno::ENOENT
       checks += 1

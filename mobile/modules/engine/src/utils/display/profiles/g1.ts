@@ -1,6 +1,6 @@
 import {normalizeG1DisplayText} from "../normalization"
 import {G1_LATIN_GLYPH_WIDTHS} from "./g1LatinGlyphs"
-import {DisplayProfile} from "./types"
+import {type DisplayProfile} from "./types"
 
 /**
  * ASCII widths from G1FontLoaderKt and embedded G1 1.5.6 Latin glyphs.

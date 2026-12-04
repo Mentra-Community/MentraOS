@@ -1,4 +1,4 @@
-import {useState, useEffect, useCallback, useMemo, useRef} from "react"
+import {useState, useEffect, useCallback, useMemo, useRef, type ComponentRef} from "react"
 import {View, Platform, TextInput, FlatList, ActivityIndicator, Image, ScrollView} from "react-native"
 import Toast from "react-native-toast-message"
 
@@ -27,7 +27,7 @@ const ITEM_HEIGHT = 64
 
 export default function NotificationSettingsScreen() {
   const {theme} = useAppTheme()
-  const viewShotRef = useRef<View>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
 
   // Render the global capsule (minimize / close) button over this screen, like
   // the other miniapp screens. The import + viewShotRef were already here but the

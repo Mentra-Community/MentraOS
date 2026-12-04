@@ -7,13 +7,13 @@ import * as RNFS from "@dr.pogodin/react-native-fs"
 import NetInfo from "@react-native-community/netinfo"
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import CrustModule from "@mentra/crust"
-import {AppState, AppStateStatus, Platform} from "react-native"
+import {AppState, type AppStateStatus, Platform} from "react-native"
 import BleManager from "react-native-ble-manager"
 import WifiManager from "react-native-wifi-reborn"
 
 import {
   useGallerySyncStore,
-  HotspotInfo,
+  type HotspotInfo,
   selectIssyncing,
   type GallerySyncState,
   type SyncState,
@@ -21,7 +21,7 @@ import {
 import {selectGlassesConnected, useGlassesStore} from "../../stores/glasses"
 import {isGlassesConnected} from "../GlassesReadiness"
 import {SETTINGS, useSettingsStore} from "../../stores/settings"
-import {PhotoInfo, CaptureGroup} from "../../types/asg"
+import {type PhotoInfo, type CaptureGroup} from "../../types/asg"
 import GlobalEventEmitter from "../../utils/GlobalEventEmitter"
 import {BgTimer} from "../../utils/timers"
 import {holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"

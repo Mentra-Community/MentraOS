@@ -67,7 +67,7 @@ async function openMiniappLink(link: string, log: EngineLogger): Promise<void> {
  */
 export function listenForMiniappLinks(log: EngineLogger, engineStarted: Promise<unknown>): () => void {
   let listening = true
-  const open = (url: string | null) => {
+  const open = (url: string | null | undefined) => {
     if (!url) return
     // A failed start has logged its own error; there is no engine to install with.
     void engineStarted.then(

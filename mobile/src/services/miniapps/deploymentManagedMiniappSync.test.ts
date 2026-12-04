@@ -105,14 +105,14 @@ jest.mock("expo-file-system", () => {
     async bytes() {
       return Uint8Array.from(this.exists ? fs.readFileSync(this.uri) : Buffer.from("archive"))
     }
-    write(value: string) {
+    writeSync(value: string) {
       fs.mkdirSync(path.dirname(this.uri), {recursive: true})
       fs.writeFileSync(this.uri, value)
     }
     delete() {
       fs.rmSync(this.uri)
     }
-    move(target: TestDirectory) {
+    moveSync(target: TestDirectory) {
       mockMove()
       const dest = path.join(target.uri, this.name)
       fs.renameSync(this.uri, dest)
@@ -120,7 +120,7 @@ jest.mock("expo-file-system", () => {
     }
     static async downloadFileAsync(url: string, target: TestFile) {
       await mockDownload(url)
-      target.write("archive")
+      target.writeSync("archive")
       return target
     }
   }
@@ -149,7 +149,7 @@ jest.mock("expo-file-system", () => {
       fs.rmSync(this.uri, {recursive: true, force: true})
     }
     // expo-file-system semantics: move into an existing directory, else rename to it.
-    move(target: TestDirectory) {
+    moveSync(target: TestDirectory) {
       const dest = target.exists ? path.join(target.uri, this.name) : target.uri
       fs.renameSync(this.uri, dest)
       this.uri = dest
@@ -165,11 +165,11 @@ jest.mock("react-native-zip-archive", () => ({
   unzip: async (zip: string, target: string) => {
     await mockUnzip(zip)
     const {File} = require("expo-file-system")
-    new File(target, "miniapp.json").write(
+    new File(target, "miniapp.json").writeSync(
       JSON.stringify({packageName: "com.mentra.call", version: mockVersion, entry: {background: "call.js"}}),
     )
-    new File(target, "call.js").write(mockScript)
-    new File(target, "ui", "index.js").write("verified nested UI")
+    new File(target, "call.js").writeSync(mockScript)
+    new File(target, "ui", "index.js").writeSync("verified nested UI")
   },
 }))
 jest.mock("../../../modules/engine/src/utils/storage/zip", () => ({printDirectory: jest.fn()}))
@@ -354,7 +354,7 @@ it.each(["digest", "contents", "extra file"])(
     if (failure === "digest") mockDigest = "b".repeat(64)
     if (failure === "contents") mockScript = "different workspace call"
     const extra = new File(Paths.document, "lmas", pkg, version, "extra.js")
-    if (failure === "extra file") extra.write("unexpected code")
+    if (failure === "extra file") extra.writeSync("unexpected code")
     await deploymentManagedMiniappSync.sync(workspace)
     expect(shouldHideMiniapp(pkg, version)).toBe(true)
     expect(registry.getReleaseIdentity(pkg, version)?.source).toBe("bundled_asset")
@@ -793,11 +793,11 @@ describe("one installer for every install source", () => {
   it("extracts exactly the archive bytes that passed validation, not a file replaced later", async () => {
     mockValidatedArchives.length = 0
     const source = new File(Paths.cache, "caller-owned.zip")
-    source.write("validated archive")
+    source.writeSync("validated archive")
     let extractedFrom: string | undefined
     mockUnzip.mockImplementationOnce(async (zipPath: string) => {
       // Another writer replaces the caller's file while the install waits to extract.
-      source.write("replacement archive")
+      source.writeSync("replacement archive")
       extractedFrom = zipPath
       mockScript = require("node:fs").readFileSync(zipPath, "utf8")
     })
@@ -847,9 +847,9 @@ describe("one installer for every install source", () => {
     // metadata applied, but before the pending marker was committed.
     const packageDir = new Directory(Paths.document, "lmas", pkg)
     const operation = "1800000000000"
-    new Directory(packageDir, version).move(new Directory(packageDir, `.backup-${version}-${operation}`))
-    new File(packageDir, version, "call.js").write("interrupted candidate")
-    new File(packageDir, version, "miniapp.json").write(
+    new Directory(packageDir, version).moveSync(new Directory(packageDir, `.backup-${version}-${operation}`))
+    new File(packageDir, version, "call.js").writeSync("interrupted candidate")
+    new File(packageDir, version, "miniapp.json").writeSync(
       JSON.stringify({packageName: pkg, version, entry: {background: "call.js"}}),
     )
     const releaseKey = `miniapp_release_identity:${pkg}:${version}`
@@ -862,7 +862,7 @@ describe("one installer for every install source", () => {
       release: {present: true, value: JSON.parse(installation.getString(releaseKey)!)},
       active: {present: true, value: version},
     }
-    new File(packageDir, `.pending-existing-${version}-${operation}`, "metadata-rollback.json").write(
+    new File(packageDir, `.pending-existing-${version}-${operation}`, "metadata-rollback.json").writeSync(
       JSON.stringify(journal),
     )
     installation.set(`miniapp_publisher_identity:${pkg}`, JSON.stringify("sha256:interrupted"))

@@ -181,14 +181,14 @@ public class MentraVideoStreamReceiverModule: Module {
 }
 
 final class VideoStreamReceiverError: Exception, @unchecked Sendable {
-  private let message: String
+  private let detail: String
 
   init(_ message: String) {
-    self.message = message
+    self.detail = message
     super.init()
   }
 
   override var reason: String {
-    message
+    detail
   }
 }

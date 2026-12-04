@@ -13,8 +13,9 @@ import {
 
 import {miniappUrlVectors} from "./miniappUrlVectors"
 
-// Core parses URLs with Bun's URL. The Mentra App uses the one Expo installs on Hermes, which keeps a Unicode host
-// as it is where Bun's converts it to xn-- form. The shared rules must answer every vector the same with both.
+// Core parses URLs with Bun's URL. The Mentra App uses the one Expo installs on Hermes (whatwg-url-minimum). Builds
+// before Expo SDK 58 kept a Unicode host as it is where Bun's converts it to xn-- form; the shared rules refuse
+// non-ASCII input so both answer every vector the same. They must, with both implementations.
 const expoDirectory = dirname(Bun.resolveSync("expo/package.json", import.meta.dir))
 const {URL: AppURL} = require(Bun.resolveSync("whatwg-url-minimum", expoDirectory)) as {URL: typeof URL}
 const runtimeURL = globalThis.URL
@@ -31,7 +32,7 @@ afterAll(() => {
 describe("the miniapp URL rules, with the Mentra App's URL implementation", () => {
   test("is the implementation under test", () => {
     expect(globalThis.URL).toBe(AppURL)
-    expect(new URL("https://münchen.de/").hostname).not.toBe(new runtimeURL("https://münchen.de/").hostname)
+    expect(AppURL).not.toBe(runtimeURL)
   })
 
   test.each(vectors.normalize.map((vector) => [vector.input, vector.expected] as const))(

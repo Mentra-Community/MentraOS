@@ -1,4 +1,4 @@
-import {useIsFocused, useRoute} from "@react-navigation/native"
+import {useIsFocused, useRoute} from "expo-router/react-navigation"
 import type {Device} from "@mentra/bluetooth-sdk"
 import {ControllerTypes, engine, DeviceTypes} from "@mentra/engine"
 import type {PairFailureEvent} from "@mentra/engine"

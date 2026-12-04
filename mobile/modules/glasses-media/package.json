@@ -19,7 +19,7 @@
     "@mentra/bluetooth-sdk": "3.6.0"
   },
   "peerDependencies": {
-    "expo-modules-core": "~55.0.25"
+    "expo-modules-core": "~58.2.1"
   },
   "files": [
     "index.js",

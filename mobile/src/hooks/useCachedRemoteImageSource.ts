@@ -1,6 +1,6 @@
 import {Image} from "expo-image"
 import {useEffect, useState} from "react"
-import type {ImageSourcePropType} from "react-native"
+import type {ImageSource} from "expo-image"
 
 const inflight = new Map<string, Promise<string | null>>()
 const resolvedCache = new Map<string, string>()
@@ -83,7 +83,7 @@ export function isRemoteImageSourceFailed(url: string | null | undefined): boole
 export function useCachedRemoteImageSource(
   source: string | number | undefined | null,
   options: {enabled?: boolean} = {},
-): ImageSourcePropType {
+): ImageSource | number {
   const url = typeof source === "string" ? source : null
   const isRemote = url !== null && (url.startsWith("http://") || url.startsWith("https://"))
   const enabled = options.enabled ?? true

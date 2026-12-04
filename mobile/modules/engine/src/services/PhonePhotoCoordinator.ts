@@ -220,7 +220,7 @@ const saveStreamFrameFile: StreamFrameSave = (requestId, jpeg) => {
   const {File, Paths} = require("expo-file-system") as typeof import("expo-file-system")
   const file = new File(Paths.cache, `stream-photo-${requestId}.jpg`)
   file.create({overwrite: true})
-  file.write(new Uint8Array(jpeg))
+  file.writeSync(new Uint8Array(jpeg))
   return file.uri
 }
 

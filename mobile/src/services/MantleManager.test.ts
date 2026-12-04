@@ -92,7 +92,7 @@ jest.mock("@/utils/e2eMetrics", () => ({
   logE2EMetric: jest.fn(),
 }))
 
-jest.mock("expo-calendar", () => ({
+jest.mock("expo-calendar/legacy", () => ({
   getCalendarsAsync: jest.fn(() => Promise.resolve([])),
   getEventsAsync: jest.fn(() => Promise.resolve([])),
   EntityTypes: {EVENT: "event"},

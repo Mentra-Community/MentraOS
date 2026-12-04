@@ -156,7 +156,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Inject App Store Connect API credential
         uses: ./.github/actions/inject-signing

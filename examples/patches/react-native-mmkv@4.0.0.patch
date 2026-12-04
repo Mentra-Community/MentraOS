@@ -1,0 +1,14 @@
+diff --git a/android/build.gradle b/android/build.gradle
+index ff37b8b..dc6b19e 100644
+--- a/android/build.gradle
++++ b/android/build.gradle
+@@ -140,5 +140,9 @@ dependencies {
+ 
+   // Add a dependency on mmkv core (this ships a C++ prefab)
+   implementation "io.github.zhongwuzw:mmkv:2.2.4"
++  // MentraOS patch: mmkv 2.2.4's annotation artifact declares the namespace
++  // com.tencent.mmkv too, which AGP 9 rejects. 2.4.1 is the same class under its
++  // own namespace; drop this when moving to react-native-mmkv 4.3.2 (mmkv 2.4.1).
++  implementation "io.github.zhongwuzw:annotation:2.4.1"
+ }
+ 

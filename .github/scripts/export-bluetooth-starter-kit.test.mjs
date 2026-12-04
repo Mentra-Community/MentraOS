@@ -14,6 +14,7 @@ import {
   releaseRecordUrl,
   sourceReferences,
   transformStarterKit,
+  dropOtherMembersPatches,
   verifyPatchedLockfile,
 } from "./export-bluetooth-starter-kit.mjs"
 
@@ -351,6 +352,40 @@ test("a patch must still resolve in the standalone lockfile", () => {
   }
 })
 
+test("an example drops a patch that another workspace member's version needs, and keeps its own", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "starter-kit-lock-"))
+  try {
+    const patches = {
+      "expo-modules-core@55.0.25": "patches/expo-modules-core@55.0.25.patch",
+      "react-native-webview@14.0.1": "patches/react-native-webview@14.0.1.patch",
+      "react-native-udp@4.1.7": "patches/react-native-udp@4.1.7.patch",
+    }
+    write(directory, "package.json", JSON.stringify({patchedDependencies: patches}))
+    for (const file of Object.values(patches)) write(directory, file, "patch")
+    // The phone example resolves SDK 58's expo-modules-core; the macOS member keeps 55.0.25.
+    write(
+      directory,
+      "bun.lock",
+      '"expo-modules-core": ["expo-modules-core@58.2.1", ""]\n"react-native-webview": ["react-native-webview@14.0.1", ""]',
+    )
+    const workspace = [
+      '"expo-modules-core": ["expo-modules-core@58.2.1", ""]',
+      '"mentra-bluetooth-sdk-macos-example/expo/expo-modules-core": ["expo-modules-core@55.0.25", ""]',
+      '"react-native-webview": ["react-native-webview@14.0.1", ""]',
+    ].join("\n")
+
+    assert.equal(dropOtherMembersPatches(directory, workspace), true)
+    const manifest = JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8"))
+    // A patch nobody resolves stays, so verifyPatchedLockfile still refuses it.
+    assert.deepEqual(Object.keys(manifest.patchedDependencies), ["react-native-webview@14.0.1", "react-native-udp@4.1.7"])
+    assert.equal(existsSync(path.join(directory, patches["expo-modules-core@55.0.25"])), false)
+    assert.throws(() => verifyPatchedLockfile(directory), /react-native-udp@4\.1\.7, but its lockfile resolves another version/)
+    assert.equal(dropOtherMembersPatches(directory, workspace), false)
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+})
+
 test("the MentraOS examples tree exports to a standalone kit", () => {
   const out = mkdtempSync(path.join(tmpdir(), "starter-kit-export-"))
   try {
@@ -475,7 +510,7 @@ test("Markdown links are rewritten for the kit layout", () => {
 
 test("the examples apply the Mentra App's react-native-webview patch, which miniapp screens load through", () => {
   // The kit exports only examples/, so it keeps its own copy of the patch.
-  const patch = "patches/react-native-webview@13.16.0.patch"
+  const patch = "patches/react-native-webview@14.0.1.patch"
   assert.equal(
     readFileSync(path.join(repositoryRoot, "examples", patch), "utf8"),
     readFileSync(path.join(repositoryRoot, "mobile", patch), "utf8"),

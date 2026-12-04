@@ -1,6 +1,6 @@
 import {getTimeZone} from "react-native-localize"
 import {useCallback} from "react"
-import {AsyncResult, result as Res, Result} from "typesafe-ts"
+import {AsyncResult, result as Res, type Result} from "typesafe-ts"
 import {create} from "zustand"
 import {subscribeWithSelector} from "zustand/middleware"
 

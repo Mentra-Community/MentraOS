@@ -1,5 +1,5 @@
 import {DeviceTypes, engine} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 import {Image, ScrollView, View} from "react-native"
 import type {ImageStyle, ViewStyle} from "react-native"
 

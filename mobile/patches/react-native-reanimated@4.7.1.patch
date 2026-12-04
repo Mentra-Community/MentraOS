@@ -1,11 +1,11 @@
 diff --git a/Common/cpp/reanimated/RuntimeDecorators/RNRuntimeDecorator.cpp b/Common/cpp/reanimated/RuntimeDecorators/RNRuntimeDecorator.cpp
-index 634d638..0612e4e 100644
+index c1f2a8f..5c5920a 100644
 --- a/Common/cpp/reanimated/RuntimeDecorators/RNRuntimeDecorator.cpp
 +++ b/Common/cpp/reanimated/RuntimeDecorators/RNRuntimeDecorator.cpp
 @@ -33,6 +33,36 @@ void RNRuntimeDecorator::decorate(
  
    rnRuntime.global().setProperty(
-       rnRuntime, "__reanimatedModuleProxy", jsi::Object::createFromHostObject(rnRuntime, reanimatedModuleProxy));
+       rnRuntime, "__reanimatedModuleProxy", reanimatedModuleProxy->toOptimizedObject(rnRuntime));
 +
 +  // Mentra patch: React Native rewrites `ShadowNodeWrapper::shadowNode` on the JS thread every time React clones the
 +  // node (ShadowNode::updateRuntimeShadowNodeReference), while Reanimated copies the same shared_ptr on the UI thread
@@ -39,35 +39,33 @@ index 634d638..0612e4e 100644
  }
  
  #ifdef IS_REANIMATED_EXAMPLE_APP
-diff --git a/lib/module/fabricUtils.js b/lib/module/fabricUtils.js
-index a1950af..986a73f 100644
---- a/lib/module/fabricUtils.js
-+++ b/lib/module/fabricUtils.js
-@@ -14,6 +14,9 @@ export function getShadowNodeWrapperFromRef(ref, hostInstance) {
-       throw new ReanimatedError(`Failed to find host instance for a ref.}`);
-     }
+diff --git a/lib/module/fabricUtils.native.js b/lib/module/fabricUtils.native.js
+index fde44ff..52d498b 100644
+--- a/lib/module/fabricUtils.native.js
++++ b/lib/module/fabricUtils.native.js
+@@ -38,6 +38,8 @@ export function getShadowNodeWrapperFromRef(ref, hostInstance) {
+   if (!shadowNodeWrapper) {
+     throw new Error(`[Reanimated] Failed to find shadow node for a ref.`);
    }
--  return resolvedInstance.stateNode.node;
-+  const node = resolvedInstance.stateNode.node;
+-  return shadowNodeWrapper;
 +  // Mentra patch: see _reanimatedDetachShadowNodeWrapper in RNRuntimeDecorator.cpp.
 +  const detach = global._reanimatedDetachShadowNodeWrapper;
-+  return detach ? detach(node) : node;
++  return detach ? detach(shadowNodeWrapper) : shadowNodeWrapper;
  }
- //# sourceMappingURL=fabricUtils.js.map
+ //# sourceMappingURL=fabricUtils.native.js.map
 \ No newline at end of file
-diff --git a/src/fabricUtils.ts b/src/fabricUtils.ts
-index 0b83e02..37df7fe 100644
---- a/src/fabricUtils.ts
-+++ b/src/fabricUtils.ts
-@@ -24,5 +24,10 @@ export function getShadowNodeWrapperFromRef(
-     }
+diff --git a/src/fabricUtils.native.ts b/src/fabricUtils.native.ts
+index 4d478fc..50d2fa0 100644
+--- a/src/fabricUtils.native.ts
++++ b/src/fabricUtils.native.ts
+@@ -65,5 +65,9 @@ export function getShadowNodeWrapperFromRef(
+     throw new Error(`[Reanimated] Failed to find shadow node for a ref.`);
    }
  
--  return resolvedInstance!.stateNode.node as ShadowNodeWrapper;
-+  const node = resolvedInstance!.stateNode.node as ShadowNodeWrapper;
+-  return shadowNodeWrapper;
 +  // Mentra patch: see _reanimatedDetachShadowNodeWrapper in RNRuntimeDecorator.cpp.
 +  const detach = (global as any)._reanimatedDetachShadowNodeWrapper as
 +    | ((wrapper: ShadowNodeWrapper) => ShadowNodeWrapper)
 +    | undefined;
-+  return detach ? detach(node) : node;
++  return detach ? detach(shadowNodeWrapper) : shadowNodeWrapper;
  }

@@ -1,7 +1,15 @@
+// The app's global fetch is expo/fetch, a native module Jest doesn't have. Keep Node's fetch,
+// which the tests (and jest.setup.js's expo/fetch mock) use, as before Expo SDK 58.
+process.env.EXPO_PUBLIC_USE_RN_FETCH = "1"
+
 /** @type {import('@jest/types').Config.ProjectConfig} */
 module.exports = {
   preset: "jest-expo",
+  // Gesture Handler's own mocks of its native module and components.
+  setupFiles: ["<rootDir>/node_modules/react-native-gesture-handler/jestSetup.js"],
   setupFilesAfterEnv: ["<rootDir>/jest.setup.js"],
+  // Jest 30's default also matches .mjs/.cjs; those suites run with `node --test`.
+  testMatch: ["**/__tests__/**/*.[jt]s?(x)", "**/?(*.)+(spec|test).[jt]s?(x)"],
   moduleNameMapper: {
     "^@babel/runtime/(.*)$": "<rootDir>/node_modules/@babel/runtime/$1",
     "^@/(.*)$": "<rootDir>/src/$1",
@@ -43,6 +51,6 @@ module.exports = {
     "<rootDir>/modules/frame-preview/tools/",
   ],
   transformIgnorePatterns: [
-    "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|@jsamr/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|react-native-svg|react-native-marked|react-native-reanimated-table|marked|github-slugger|html-entities|svg-parser|core|typesafe-ts|uniwind)",
+    "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|@jsamr/.*|standard-navigation|@sentry/.*|@shopify/flash-list|native-base|react-native-svg|react-native-marked|react-native-reanimated-table|marked|github-slugger|html-entities|svg-parser|core|typesafe-ts|uniwind)",
   ],
 }

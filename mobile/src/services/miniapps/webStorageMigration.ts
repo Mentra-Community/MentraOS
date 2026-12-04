@@ -338,7 +338,7 @@ export function writeWebStorageReader(move: WebStorageMove): {pageUri: string; d
   if (directory.exists) directory.delete()
   directory.create({intermediates: true})
   const page = new File(directory, "read.html")
-  page.write(webStorageReaderHtml(move))
+  page.writeSync(webStorageReaderHtml(move))
   return {pageUri: page.uri, directoryUri: directory.uri}
 }
 

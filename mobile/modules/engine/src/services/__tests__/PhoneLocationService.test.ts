@@ -34,7 +34,7 @@ const startLocationUpdatesAsync = mock(async (_name: string, options: LocationTa
 
 mock.module("react-native", () => ({Platform: platform, AppState: appState}))
 mock.module("expo-location", () => ({
-  LocationAccuracy: {Lowest: 1, Low: 2, Balanced: 3, High: 4, BestForNavigation: 6},
+  Accuracy: {Lowest: 1, Low: 2, Balanced: 3, High: 4, BestForNavigation: 6},
   hasStartedLocationUpdatesAsync,
   stopLocationUpdatesAsync,
   startLocationUpdatesAsync,

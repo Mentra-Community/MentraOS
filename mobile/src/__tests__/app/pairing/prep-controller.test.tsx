@@ -4,7 +4,7 @@ import type {ReactNode} from "react"
 import ControllerPrepScreen from "@/app/pairing/prep-controller"
 import en from "@/i18n/en"
 
-jest.mock("@react-navigation/native", () => ({
+jest.mock("expo-router/react-navigation", () => ({
   useRoute: () => ({params: {deviceModel: "Even Realities R1"}}),
 }))
 jest.mock("@/stores/navigation", () => ({

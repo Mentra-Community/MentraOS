@@ -1,8 +1,8 @@
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
-index 07f73fd..7349b88 100644
+index 1b5c4c9..99a1845 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
-@@ -89,6 +89,13 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
+@@ -86,6 +86,13 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
      public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
  
          final WebView newWebView = new WebView(view.getContext());
@@ -232,20 +232,20 @@ index 80c6803..5fa57ac 100644
  
      public void setInjectedJavaScriptObject(String obj) {
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
-index 0287e1c..e29eed5 100644
+index 209b855..55ec3ef 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
-@@ -2,6 +2,7 @@ package com.reactnativecommunity.webview;
+@@ -1,6 +1,7 @@
+ package com.reactnativecommunity.webview;
  
- import android.annotation.TargetApi;
  import android.graphics.Bitmap;
 +import android.net.Uri;
  import android.net.http.SslError;
  import android.os.Build;
  import android.os.SystemClock;
-@@ -35,7 +36,24 @@ import com.reactnativecommunity.webview.events.TopShouldStartLoadWithRequestEven
+@@ -32,7 +33,24 @@ import com.reactnativecommunity.webview.events.TopRenderProcessGoneEvent;
+ import com.reactnativecommunity.webview.events.TopShouldStartLoadWithRequestEvent;
  import android.webkit.CookieManager;
- import android.webkit.CookieSyncManager;
  
 +import java.io.ByteArrayInputStream;
 +import java.io.ByteArrayOutputStream;
@@ -268,7 +268,7 @@ index 0287e1c..e29eed5 100644
  
  public class RNCWebViewClient extends WebViewClient {
      private static String TAG = "RNCWebViewClient";
-@@ -90,9 +108,47 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -83,9 +101,47 @@ public class RNCWebViewClient extends WebViewClient {
        reactWebView.callInjectedJavaScriptBeforeContentLoaded();
      }
  
@@ -316,7 +316,7 @@ index 0287e1c..e29eed5 100644
          final boolean isJsDebugging = rncWebView.getReactApplicationContext().getJavaScriptContextHolder().get() == 0;
  
          if (!isJsDebugging && rncWebView.mMessagingJSModule != null) {
-@@ -102,6 +158,9 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -95,6 +151,9 @@ public class RNCWebViewClient extends WebViewClient {
  
              final WritableMap event = createWebViewEvent(view, url);
              event.putDouble("lockIdentifier", lockIdentifier);
@@ -326,7 +326,7 @@ index 0287e1c..e29eed5 100644
              rncWebView.dispatchDirectShouldStartLoadWithRequest(event);
  
              try {
-@@ -132,9 +191,13 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -125,9 +184,13 @@ public class RNCWebViewClient extends WebViewClient {
              progressChangedFilter.setWaitingForCommandLoadUrl(true);
  
              int reactTag = RNCWebViewWrapper.getReactTagFromWebView(view);
@@ -341,7 +341,7 @@ index 0287e1c..e29eed5 100644
              return true;
          }
      }
-@@ -143,7 +206,12 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -135,7 +198,12 @@ public class RNCWebViewClient extends WebViewClient {
      @Override
      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
          final String url = request.getUrl().toString();
@@ -355,12 +355,10 @@ index 0287e1c..e29eed5 100644
      }
  
      @Override
-@@ -327,4 +395,436 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -317,4 +385,436 @@ public class RNCWebViewClient extends WebViewClient {
      public void setProgressChangedFilter(RNCWebView.ProgressChangedFilter filter) {
          progressChangedFilter = filter;
      }
--}
-\ No newline at end of file
 +
 +    // BEGIN MiniappOrigin (MentraOS patch)
 +    /**
@@ -793,7 +791,7 @@ index 0287e1c..e29eed5 100644
 +        }
 +    }
 +    // END MiniappOrigin
-+}
+ }
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
 index f83033b..f9ab4e2 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
@@ -892,7 +890,7 @@ index f83033b..f9ab4e2 100644
  
      fun setAllowsFullscreenVideo(viewWrapper: RNCWebViewWrapper, value: Boolean) {
 diff --git a/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java b/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
-index 4709e28..ef73eba 100644
+index fa8efb8..57e2627 100644
 --- a/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
 +++ b/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
 @@ -112,6 +112,13 @@ public class RNCWebViewManager extends ViewGroupManager<RNCWebViewWrapper>
@@ -1421,10 +1419,10 @@ index 0000000..0e9a1c6
 +
 +@end
 diff --git a/apple/RNCWebView.mm b/apple/RNCWebView.mm
-index 95c0fcc..336af88 100644
+index 2be7877..be96997 100644
 --- a/apple/RNCWebView.mm
 +++ b/apple/RNCWebView.mm
-@@ -359,6 +359,20 @@ auto stringToOnLoadingFinishNavigationTypeEnum(std::string value) {
+@@ -382,6 +382,20 @@ static inline std::string nullSafeStringWithLength(id value) {
          [_view setContentInset: edgesInsets];
      }
  
@@ -1446,10 +1444,10 @@ index 95c0fcc..336af88 100644
          [_view setBasicAuthCredential: @{
              @"username": RCTNSStringFromString(newViewProps.basicAuthCredential.username),
 diff --git a/apple/RNCWebViewImpl.h b/apple/RNCWebViewImpl.h
-index 1f6bbfd..0d73e17 100644
+index 1f637c1..b9d0668 100644
 --- a/apple/RNCWebViewImpl.h
 +++ b/apple/RNCWebViewImpl.h
-@@ -106,6 +106,13 @@ shouldStartLoadForRequest:(NSMutableDictionary<NSString *, id> *)request
+@@ -107,6 +107,13 @@ shouldStartLoadForRequest:(NSMutableDictionary<NSString *, id> *)request
  @property (nonatomic, assign) BOOL directionalLockEnabled;
  @property (nonatomic, assign) BOOL ignoreSilentHardwareSwitch;
  @property (nonatomic, copy) NSString * _Nullable allowingReadAccessToURL;
@@ -1464,7 +1462,7 @@ index 1f6bbfd..0d73e17 100644
  @property (nonatomic, assign) BOOL pullToRefreshEnabled;
  @property (nonatomic, assign) BOOL refreshControlLightMode;
 diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
-index 7f5c24d..56efeb7 100644
+index 3890426..8680065 100644
 --- a/apple/RNCWebViewImpl.m
 +++ b/apple/RNCWebViewImpl.m
 @@ -9,6 +9,7 @@
@@ -1514,7 +1512,7 @@ index 7f5c24d..56efeb7 100644
    }
    if (_javaScriptCanOpenWindowsAutomatically) {
      [prefs setValue:@TRUE forKey:@"javaScriptCanOpenWindowsAutomatically"];
-@@ -813,6 +827,72 @@ RCTAutoInsetsProtocol>
+@@ -827,6 +841,72 @@ RCTAutoInsetsProtocol>
    }
  }
  
@@ -1587,7 +1585,7 @@ index 7f5c24d..56efeb7 100644
  - (void)setContentInset:(UIEdgeInsets)contentInset
  {
  #if !TARGET_OS_OSX
-@@ -839,7 +919,7 @@ RCTAutoInsetsProtocol>
+@@ -853,7 +933,7 @@ RCTAutoInsetsProtocol>
    NSString *html = [RCTConvert NSString:_source[@"html"]];
    if (html) {
      NSURL *baseURL = [RCTConvert NSURL:_source[@"baseUrl"]];
@@ -1596,7 +1594,7 @@ index 7f5c24d..56efeb7 100644
        baseURL = [NSURL URLWithString:@"about:blank"];
      }
      [_webView loadHTMLString:html baseURL:baseURL];
-@@ -857,6 +937,12 @@ RCTAutoInsetsProtocol>
+@@ -871,6 +951,12 @@ RCTAutoInsetsProtocol>
    NSURLRequest *request = [self requestForSource:_source];
    __weak WKWebView *webView = _webView;
    NSString *allowingReadAccessToURL = _allowingReadAccessToURL;
@@ -1609,7 +1607,7 @@ index 7f5c24d..56efeb7 100644
  
    [self syncCookiesToWebView:^{
      // Add observer to sync cookies from webview to sharedHTTPCookieStorage
-@@ -1348,6 +1434,12 @@ RCTAutoInsetsProtocol>
+@@ -1362,6 +1448,12 @@ RCTAutoInsetsProtocol>
      BOOL isTopFrame = [request.URL isEqual:request.mainDocumentURL];
      BOOL hasTargetFrame = navigationAction.targetFrame != nil;
  
@@ -1622,7 +1620,7 @@ index 7f5c24d..56efeb7 100644
      if (_onOpenWindow && !hasTargetFrame) {
        // When OnOpenWindow should be called, we want to prevent the navigation
        // If not prevented, the `decisionHandler` is called first and after that `createWebViewWithConfiguration` is called
-@@ -1615,6 +1707,9 @@ didFinishNavigation:(WKNavigation *)navigation
+@@ -1629,6 +1721,9 @@ didFinishNavigation:(WKNavigation *)navigation
     */
    NSURLRequest *request = [self requestForSource:self.source];
  
@@ -1633,10 +1631,10 @@ index 7f5c24d..56efeb7 100644
      [_webView loadRequest:request];
    } else {
 diff --git a/apple/RNCWebViewManager.mm b/apple/RNCWebViewManager.mm
-index f8f375f..3439fad 100644
+index a510ffd..8584b44 100644
 --- a/apple/RNCWebViewManager.mm
 +++ b/apple/RNCWebViewManager.mm
-@@ -78,6 +78,8 @@ RCT_EXPORT_VIEW_PROPERTY(applicationNameForUserAgent, NSString)
+@@ -79,6 +79,8 @@ RCT_EXPORT_VIEW_PROPERTY(applicationNameForUserAgent, NSString)
  RCT_EXPORT_VIEW_PROPERTY(cacheEnabled, BOOL)
  RCT_EXPORT_VIEW_PROPERTY(allowsLinkPreview, BOOL)
  RCT_EXPORT_VIEW_PROPERTY(allowingReadAccessToURL, NSString)
@@ -1645,8 +1643,22 @@ index f8f375f..3439fad 100644
  RCT_EXPORT_VIEW_PROPERTY(basicAuthCredential, NSDictionary)
  
  #if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 110000 /* __IPHONE_11_0 */
+diff --git a/index.d.ts b/index.d.ts
+index 10b9c14..2eb8e59 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -5,7 +5,8 @@ export { FileDownload, WebViewMessageEvent, WebViewNavigation } from './lib/WebV
+ 
+ export type WebViewProps = IOSWebViewProps & AndroidWebViewProps & WindowsWebViewProps;
+ 
+-declare class WebView<P = undefined> extends Component<WebViewProps & P> {
++// Mentra patch: 14.0 changed the default to `undefined`, and `WebViewProps & undefined` is `never`.
++declare class WebView<P = {}> extends Component<WebViewProps & P> {
+   /**
+    * Go back one page in the webview's history.
+    */
 diff --git a/lib/WebViewTypes.d.ts b/lib/WebViewTypes.d.ts
-index 998cc88..9b44604 100644
+index f666e81..ca30d4b 100644
 --- a/lib/WebViewTypes.d.ts
 +++ b/lib/WebViewTypes.d.ts
 @@ -180,6 +180,18 @@ export interface BasicAuthCredential {
@@ -1676,7 +1688,7 @@ index 998cc88..9b44604 100644
  }
  export declare type ContentInsetAdjustmentBehavior = 'automatic' | 'scrollableAxes' | 'never' | 'always';
  export declare type MediaCapturePermissionGrantType = 'grantIfSameHostElsePrompt' | 'grantIfSameHostElseDeny' | 'deny' | 'grant' | 'prompt';
-@@ -966,6 +979,18 @@ export interface WebViewSharedProps extends ViewProps {
+@@ -978,6 +991,18 @@ export interface WebViewSharedProps extends ViewProps {
       * Loads static html or a uri (with optional headers) in the WebView.
       */
      source?: WebViewSource;
@@ -1696,10 +1708,10 @@ index 998cc88..9b44604 100644
       * Boolean value to enable JavaScript in the `WebView`. Used on Android only
       * as JavaScript is enabled by default on iOS. The default value is `true`.
 diff --git a/src/RNCWebViewNativeComponent.ts b/src/RNCWebViewNativeComponent.ts
-index 7f4e6c4..53c7a1d 100644
+index ca3af15..0f233bc 100644
 --- a/src/RNCWebViewNativeComponent.ts
 +++ b/src/RNCWebViewNativeComponent.ts
-@@ -255,6 +255,12 @@ export interface NativeProps extends ViewProps {
+@@ -234,6 +234,12 @@ export interface NativeProps extends ViewProps {
      username: string;
      password: string;
    }>;
@@ -1713,10 +1725,10 @@ index 7f4e6c4..53c7a1d 100644
    incognito?: boolean;
    injectedJavaScript?: string;
 diff --git a/src/WebViewTypes.ts b/src/WebViewTypes.ts
-index eca8141..e7a8b07 100644
+index 4e7247f..e61c217 100644
 --- a/src/WebViewTypes.ts
 +++ b/src/WebViewTypes.ts
-@@ -287,6 +287,19 @@ export interface BasicAuthCredential {
+@@ -277,6 +277,19 @@ export interface BasicAuthCredential {
    password: string;
  }
  
@@ -1736,7 +1748,7 @@ index eca8141..e7a8b07 100644
  export interface CommonNativeWebViewProps extends ViewProps {
    cacheEnabled?: boolean;
    incognito?: boolean;
-@@ -318,6 +331,7 @@ export interface CommonNativeWebViewProps extends ViewProps {
+@@ -307,6 +320,7 @@ export interface CommonNativeWebViewProps extends ViewProps {
     */
    applicationNameForUserAgent?: string;
    basicAuthCredential?: BasicAuthCredential;
@@ -1744,7 +1756,7 @@ index eca8141..e7a8b07 100644
  }
  
  export declare type ContentInsetAdjustmentBehavior =
-@@ -1176,6 +1190,19 @@ export interface WebViewSharedProps extends ViewProps {
+@@ -1177,6 +1191,19 @@ export interface WebViewSharedProps extends ViewProps {
     */
    source?: WebViewSource;
  

@@ -62,33 +62,33 @@ TaskManager.defineTask<{locations?: Location.LocationObject[]}>(LOCATION_TASK_NA
 })
 
 /** Map a MentraOS location tier/accuracy string to an expo-location accuracy. */
-export function getLocationAccuracy(accuracy: string | undefined): Location.LocationAccuracy {
+export function getLocationAccuracy(accuracy: string | undefined): Location.Accuracy {
   switch (accuracy) {
     // Aggregate miniapp tiers (LocalMiniappRuntime.recomputeLocation → "passive" |
     // "low" | "high" | "realtime"). Previously only "realtime" mapped; "passive"/"low"/
     // "high" fell through to Lowest, so a miniapp asking for high-rate GPS got the
     // coarsest accuracy.
     case "realtime":
-      return Location.LocationAccuracy.BestForNavigation
+      return Location.Accuracy.BestForNavigation
     case "high":
-      return Location.LocationAccuracy.High
+      return Location.Accuracy.High
     case "low":
-      return Location.LocationAccuracy.Low
+      return Location.Accuracy.Low
     case "passive":
-      return Location.LocationAccuracy.Lowest
+      return Location.Accuracy.Lowest
     // Accuracy-string vocabulary (persisted location_tier setting / boot path).
     case "tenMeters":
-      return Location.LocationAccuracy.High
+      return Location.Accuracy.High
     case "hundredMeters":
-      return Location.LocationAccuracy.Balanced
+      return Location.Accuracy.Balanced
     case "kilometer":
-      return Location.LocationAccuracy.Low
+      return Location.Accuracy.Low
     case "threeKilometers":
-      return Location.LocationAccuracy.Lowest
+      return Location.Accuracy.Lowest
     case "reduced":
-      return Location.LocationAccuracy.Lowest
+      return Location.Accuracy.Lowest
     default:
-      return Location.LocationAccuracy.Lowest
+      return Location.Accuracy.Lowest
   }
 }
 

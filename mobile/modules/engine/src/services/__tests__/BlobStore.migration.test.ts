@@ -29,7 +29,7 @@ class Directory {
         fs.statSync(path.join(this.uri, name)).isDirectory() ? new Directory(this, name) : new File(this, name),
       )
   }
-  move(target: Directory) {
+  moveSync(target: Directory) {
     if (failMove) throw new Error("move failed")
     fs.renameSync(this.uri, target.uri)
     this.uri = target.uri
@@ -49,7 +49,7 @@ class File {
   get exists() {
     return fs.existsSync(this.uri)
   }
-  move(target: Directory | File) {
+  moveSync(target: Directory | File) {
     if (failMove) throw new Error("move failed")
     const to = target instanceof Directory ? path.join(target.uri, this.name) : target.uri
     fs.renameSync(this.uri, to)

@@ -85,7 +85,7 @@
     "clean": "expo-module clean",
     "test": "expo-module test",
     "test:release-metadata": "node --test scripts/*.test.mjs",
-    "prepare": "expo-module prepare",
+    "prepare": "expo-module clean && expo-module build && expo-module build plugin",
     "prepack": "node scripts/inject-ios-sdk-version.mjs",
     "postpack": "node scripts/inject-ios-sdk-version.mjs --restore",
     "write:release-metadata": "node scripts/write-release-metadata.mjs",
@@ -124,7 +124,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.9.3",
-    "expo-module-scripts": "^55.0.2",
+    "expo-module-scripts": "56.0.8",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {

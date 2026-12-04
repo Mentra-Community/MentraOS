@@ -1,5 +1,5 @@
 import {useState, useEffect, useRef} from "react"
-import {View, Pressable, Modal, ScrollView, Platform, ViewStyle, TextStyle} from "react-native"
+import {View, Pressable, Modal, ScrollView, Platform, ViewStyle, TextStyle, type ScrollViewInstance} from "react-native"
 
 import {Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -42,9 +42,9 @@ const TimeSetting: React.FC<TimeSettingProps> = ({
   const [localSeconds, setLocalSeconds] = useState(0)
 
   // Refs for scroll positions
-  const hoursScrollRef = useRef<ScrollView>(null)
-  const minutesScrollRef = useRef<ScrollView>(null)
-  const secondsScrollRef = useRef<ScrollView>(null)
+  const hoursScrollRef = useRef<ScrollViewInstance>(null)
+  const minutesScrollRef = useRef<ScrollViewInstance>(null)
+  const secondsScrollRef = useRef<ScrollViewInstance>(null)
 
   // Helper to ensure a safe number
   const safeNumber = (n: any) => (typeof n === "number" && !isNaN(n) ? n : 0)
@@ -67,7 +67,7 @@ const TimeSetting: React.FC<TimeSettingProps> = ({
   const CENTER_SLOT = Math.floor(REPEATS / 2)
 
   // Function to scroll to center the selected value
-  const scrollToCenter = (scrollRef: React.RefObject<ScrollView | null>, value: number, max: number) => {
+  const scrollToCenter = (scrollRef: React.RefObject<ScrollViewInstance | null>, value: number, max: number) => {
     if (scrollRef.current) {
       // Center slot index for the selected value
       const centerIndex = CENTER_SLOT * max + value
@@ -144,9 +144,10 @@ const TimeSetting: React.FC<TimeSettingProps> = ({
   const currentSeconds = currentTotalSeconds % 60
 
   // Add a helper to trigger scrollToCenter on layout
-  const handleScrollViewLayout = (scrollRef: React.RefObject<ScrollView | null>, value: number, max: number) => () => {
-    scrollToCenter(scrollRef, value, max)
-  }
+  const handleScrollViewLayout =
+    (scrollRef: React.RefObject<ScrollViewInstance | null>, value: number, max: number) => () => {
+      scrollToCenter(scrollRef, value, max)
+    }
 
   return (
     <View style={[themed($container), groupedStyle, containerStyle]}>

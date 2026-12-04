@@ -1,6 +1,4 @@
-import * as React from "react"
-
-import {CrustViewProps} from "./Crust.types"
+import {type CrustViewProps} from "./Crust.types"
 
 export default function CrustView(props: CrustViewProps) {
   return (

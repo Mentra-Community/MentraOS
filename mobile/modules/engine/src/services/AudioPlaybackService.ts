@@ -1,4 +1,10 @@
-import {createAudioPlayer, AudioPlayer, AudioStatus, setAudioModeAsync, setIsAudioActiveAsync} from "expo-audio"
+import {
+  createAudioPlayer,
+  type AudioPlayer,
+  type AudioStatus,
+  setAudioModeAsync,
+  setIsAudioActiveAsync,
+} from "expo-audio"
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import {Platform} from "react-native"
 import {BgTimer} from "../utils/timers"
@@ -534,8 +540,8 @@ class AudioPlaybackService {
     const loggedUrl = audioUrl.startsWith("data:")
       ? `${audioUrl.split(",")[0]},[bundled audio]`
       : /^https?:/i.test(audioUrl)
-      ? audioUrl.split("?")[0]
-      : audioUrl
+        ? audioUrl.split("?")[0]
+        : audioUrl
     console.log(`AUDIO: Play request ${requestId}${appId ? ` from ${appId}` : ""}: ${loggedUrl}`)
 
     try {

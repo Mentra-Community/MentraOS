@@ -1,7 +1,6 @@
 import {act, fireEvent, render} from "@testing-library/react-native"
 import type {ClientApp} from "@mentra/engine"
 import {useRef} from "react"
-import {InteractionManager} from "react-native"
 
 import Compositor from "./Compositor"
 import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
@@ -74,10 +73,6 @@ reanimated.useSharedValue = (initial: unknown) => useRef({value: initial}).curre
 
 beforeEach(() => {
   jest.useFakeTimers()
-  jest.spyOn(InteractionManager, "runAfterInteractions").mockImplementation((callback: any) => {
-    callback()
-    return {cancel: jest.fn()} as any
-  })
   useMiniappPresentationStore.setState({closingPackageName: null, revealedPackageName: null, replacementGenerations: {}})
   mockMount.mockClear()
   mockForegroundApp = {packageName: "one", name: "One", foregrounded: true, running: true} as ClientApp

@@ -10,7 +10,7 @@
     "clean": "expo-module clean",
     "lint": "expo-module lint",
     "test": "expo-module test",
-    "prepare": "expo-module prepare && EXPO_NONINTERACTIVE=1 expo-module build plugin",
+    "prepare": "expo-module clean && expo-module build && expo-module build plugin",
     "prepublishOnly": "expo-module prepublishOnly",
     "expo-module": "expo-module",
     "open:ios": "xed example/ios",
@@ -40,7 +40,7 @@
   "devDependencies": {
     "@expo/config-plugins": ">=8.0.0",
     "@types/node": "^25.9.3",
-    "expo-module-scripts": "^55.0.2",
+    "expo-module-scripts": "56.0.8",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {

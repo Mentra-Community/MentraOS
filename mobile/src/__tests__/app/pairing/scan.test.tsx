@@ -310,7 +310,7 @@ describe("pairing scan screen", () => {
   it("an iOS back swipe cleans up once without popping model selection too", async () => {
     render(<SelectGlassesBluetoothScreen />)
 
-    // The beforeRemove listener: the swipe is already removing the screen.
+    // The iOS removal listener: the swipe has already removed the screen.
     const backHandler = (focusEffectPreventBack as jest.Mock).mock.calls[0][0]
     backHandler({actionType: "POP"})
     backHandler({actionType: "POP"})
@@ -322,7 +322,7 @@ describe("pairing scan screen", () => {
     expect(goBack).not.toHaveBeenCalled()
   })
 
-  it("the back chevron pops once even though its goBack() reaches beforeRemove", async () => {
+  it("the back chevron pops once even though its goBack() reaches the removal listener", async () => {
     const screen = render(<SelectGlassesBluetoothScreen />)
     fireEvent.press(screen.getByLabelText("common:back"))
     const backHandler = (focusEffectPreventBack as jest.Mock).mock.calls[0][0]

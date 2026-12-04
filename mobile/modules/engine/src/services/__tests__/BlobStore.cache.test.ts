@@ -42,14 +42,14 @@ class File {
   get md5() {
     return "md5"
   }
-  move(target: File) {
+  moveSync(target: File) {
     fs.renameSync(this.path, target.path)
     this.path = target.path
   }
   rename(name: string) {
-    this.move(new File(path.dirname(this.path), name))
+    this.moveSync(new File(path.dirname(this.path), name))
   }
-  copy(target: File) {
+  copySync(target: File) {
     fs.copyFileSync(this.path, target.path)
   }
   delete() {
@@ -67,7 +67,7 @@ class File {
     const file = this.path
     return {
       offset: 0,
-      writeBytes: (bytes: Uint8Array) => fs.appendFileSync(file, bytes),
+      writeBytesSync: (bytes: Uint8Array) => fs.appendFileSync(file, bytes),
       close: () => {},
     }
   }

@@ -24,7 +24,7 @@ const mockNav = {goBack: jest.fn(), push: jest.fn()}
 /** The effects the screens run on focus: calling them again is the person coming back to the screen. */
 const mockFocusEffects = new Set<() => void>()
 
-jest.mock("@react-navigation/native", () => ({
+jest.mock("expo-router/react-navigation", () => ({
   useFocusEffect: (effect: () => void) => {
     const {useEffect} = require("react")
     useEffect(() => {

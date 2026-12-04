@@ -1,6 +1,6 @@
 import {registerWebModule, NativeModule} from "expo"
 
-import {CrustModuleEvents} from "./Crust.types"
+import {type CrustModuleEvents} from "./Crust.types"
 
 class CrustModule extends NativeModule<CrustModuleEvents> {
   PI = Math.PI

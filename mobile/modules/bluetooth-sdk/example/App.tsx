@@ -9,7 +9,7 @@ import type {
   PhotoStatusEvent,
 } from "@mentra/bluetooth-sdk"
 import PhotoReceiver from "@mentra/bluetooth-sdk/photo-receiver"
-import * as MediaLibrary from "expo-media-library"
+import * as MediaLibrary from "expo-media-library/legacy"
 import type {ReactNode} from "react"
 import {useCallback, useEffect, useRef, useState} from "react"
 // The SDK example intentionally uses plain React Native primitives outside the mobile app shell.

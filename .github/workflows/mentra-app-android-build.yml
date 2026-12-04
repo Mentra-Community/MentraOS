@@ -228,7 +228,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install Android tools used for artifact verification
         run: node .github/scripts/install-android-sdk.mjs platform-tools "build-tools;36.0.0"

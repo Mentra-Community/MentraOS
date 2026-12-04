@@ -1,6 +1,6 @@
 import {AppletInterface, AppletPermission} from "@mentra/engine"
 import CrustModule from "@mentra/crust"
-import * as ExpoCalendar from "expo-calendar"
+import * as ExpoCalendar from "expo-calendar/legacy"
 import {Linking, PermissionsAndroid, Platform} from "react-native"
 import BleManager from "react-native-ble-manager"
 import {check, PERMISSIONS, request, RESULTS} from "react-native-permissions"

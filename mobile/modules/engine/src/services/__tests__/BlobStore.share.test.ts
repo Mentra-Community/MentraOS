@@ -61,13 +61,13 @@ class File {
   get size() {
     return fs.statSync(this.path).size
   }
-  copy(target: File) {
+  copySync(target: File) {
     if (failCopy) throw new Error("copy failed")
     copies++
     fs.copyFileSync(this.path, target.path)
     touch(path.dirname(target.path))
   }
-  write(value: string) {
+  writeSync(value: string) {
     fs.writeFileSync(this.path, value)
   }
   textSync() {

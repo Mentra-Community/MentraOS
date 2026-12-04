@@ -27,7 +27,7 @@
  */
 
 import {engine} from "@mentra/engine"
-import {useCallback, useEffect, useRef, useState} from "react"
+import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {StyleSheet, View} from "react-native"
 import {Screen as NativeScreen, ScreenStack} from "react-native-screens"
 
@@ -64,7 +64,7 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
   stackRef.current = stack
   const depth = stack.length
 
-  const viewShotRef = useRef<View | null>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const setForceGestureEnabled = useNavigationStore((s) => s.setForceGestureEnabled)
 
   const {theme} = useAppTheme()
@@ -152,7 +152,7 @@ export default function OfflineAppHost({packageName, appName, iconUrl, onExit, o
     }
   }, [def, popOrExit, isHostForegrounded])
 
-  // Android hardware back / iOS beforeRemove. The depth dependency gives the
+  // Android hardware back / iOS removal. The depth dependency gives the
   // callback a fresh identity after every internal navigation, which re-runs
   // the focus effect AFTER the just-mounted hosted screen registered its own
   // androidBackFn — re-asserting the host's handler.

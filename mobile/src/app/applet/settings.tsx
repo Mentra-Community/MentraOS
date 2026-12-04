@@ -10,7 +10,7 @@ import LoadingOverlay from "@/components/ui/LoadingOverlay"
 import Divider from "@/components/ui/Divider"
 import InfoCardSection from "@/components/ui/InfoCard"
 import {RouteButton} from "@/components/ui/RouteButton"
-import {focusEffectPreventBack} from "@/contexts/NavigationHistoryContext"
+import {focusEffectPreventBack, useCaptureOnNativeBack} from "@/contexts/NavigationHistoryContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
@@ -104,13 +104,16 @@ export default function AppSettings() {
     await saveScreenshot()
     goBack()
   }
+  // On iOS, iosDontPreventBack=true lets the native swipe navigate, and the handler below would
+  // only run once the screen is gone: the screenshot is taken as the swipe starts instead. On
+  // Android, preventBack is still true, so the handler captures and then goes back itself.
+  useCaptureOnNativeBack(() => {
+    void saveScreenshot()
+  })
   focusEffectPreventBack(() => {
     console.log("SETTINGS: focusEffectPreventBack() called")
-    // On iOS, iosDontPreventBack=true lets the native gesture handle navigation,
-    // so we only need to capture the screenshot. On Android, preventBack is still
-    // true so we must also call goBack() to navigate.
-    saveScreenshot()
     if (Platform.OS === "android") {
+      void saveScreenshot()
       goBack()
     }
   }, true)

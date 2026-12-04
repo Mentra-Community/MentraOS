@@ -24,8 +24,6 @@ import {SaferAreaProvider, useSaferAreaInsets} from "@/contexts/SaferAreaContext
 import CoreStatusBar from "@/components/dev/CoreStatusBar"
 import {useShallow} from "zustand/shallow"
 import {useNavigationStore} from "@/stores/navigation"
-// JsStack imports commented out - were used for Android-specific navigation (currently disabled)
-// import {getAnimation, JsStack, woltScreenOptions} from "@/components/navigation/JsStack"
 
 const convertToNativeAnimation = (animation: string) => {
   if (animation === "zoom") {
@@ -172,21 +170,6 @@ export const AllProviders = withWrappers(
         <Stack screenOptions={screenOptions} />
       </>
     )
-
-    // return (
-    //   <>
-    //     {props.children}
-    //     <JsStack
-    //       screenOptions={{
-    //         headerShown: false,
-    //         ...woltScreenOptions,
-    //         gestureEnabled: screenOptions.gestureEnabled,
-    //         gestureDirection: screenOptions.gestureDirection,
-    //         cardStyleInterpolator: getAnimation(screenOptions.animation),
-    //       }}
-    //     />
-    //   </>
-    // )
   },
 )
 

@@ -1,6 +1,8 @@
 {
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
-    "strict": true
+    "strict": true,
+    // TypeScript 6 includes no @types packages by default; the tests run under Bun.
+    "types": ["bun"]
   }
 }

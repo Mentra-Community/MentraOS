@@ -1,8 +1,8 @@
-import {useFocusEffect} from "@react-navigation/native"
-import {useCallback, useEffect, useRef, useState} from "react"
+import {useFocusEffect} from "expo-router/react-navigation"
+import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {Platform, ScrollView, View} from "react-native"
 import {LinearGradient} from "expo-linear-gradient"
-import MaskedView from "@react-native-masked-view/masked-view"
+import {MaskedView} from "@/components/ui/MaskedView"
 
 import {CustomBackground} from "@/components/home/CustomBackground"
 import {AppsGrid} from "@/components/home/AppsGrid"
@@ -43,7 +43,7 @@ export default function Homepage() {
   const swipeProgress = appSwitcherProgress
   const insets = useSaferAreaInsets()
   const bottomSheetRef = useRef<BottomSheet>(null)
-  const blurTargetRef = useRef<View | null>(null)
+  const blurTargetRef = useRef<ComponentRef<typeof View>>(null)
   const [androidBlur] = useSetting(SETTINGS.android_blur.key)
   const [homePackageNames, setHomePackageNames] = useState<string[]>([])
   const handleHomeAppsChange = useCallback((packageNames: string[]) => {

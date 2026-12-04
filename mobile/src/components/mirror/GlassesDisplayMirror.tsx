@@ -1,4 +1,4 @@
-import {useState, useEffect, useRef} from "react"
+import {useState, useEffect, useRef, type ComponentRef} from "react"
 import {Image, ImageStyle, View, ViewStyle, TextStyle} from "react-native"
 import Canvas, {Image as CanvasImage} from "react-native-canvas"
 
@@ -7,6 +7,9 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {ThemedStyle} from "@/theme"
 import {engine} from "@mentra/engine"
+
+/** React Native's style types are read-only; these are built up field by field. */
+type Mutable<T> = {-readonly [K in keyof T]: T[K]}
 
 // Native glasses display resolution. Canvas (positioned_text / bitmap) layouts
 // give coordinates in this space; the mirror scales them to its rendered size.
@@ -28,7 +31,7 @@ const GlassesDisplayMirror: React.FC<GlassesDisplayMirrorProps> = ({
 }) => {
   const {themed} = useAppTheme()
   const canvasRef = useRef<Canvas>(null)
-  const containerRef = useRef<View | null>(null)
+  const containerRef = useRef<ComponentRef<typeof View>>(null)
   const [containerWidth, setContainerWidth] = useState<number | null>(null)
   const currentEvent = useEngineSnapshot(engine.display.mirror.current, (onChange) =>
     engine.display.mirror.onMirror(onChange),
@@ -138,7 +141,7 @@ const GlassesDisplayMirror: React.FC<GlassesDisplayMirrorProps> = ({
     layout: any,
     textStyle?: TextStyle,
     canvasRef?: React.RefObject<Canvas | null>,
-    containerRef?: React.RefObject<View | null>,
+    containerRef?: React.RefObject<ComponentRef<typeof View> | null>,
     setContainerWidth?: (width: number) => void,
   ) => {
     switch (layout.layoutType) {
@@ -217,7 +220,7 @@ const GlassesDisplayMirror: React.FC<GlassesDisplayMirrorProps> = ({
         // container measures, so default to 1 (unscaled) before first layout.
         const scale = containerWidth ? containerWidth / GLASSES_WIDTH : 1
 
-        const boxStyle: ViewStyle = {
+        const boxStyle: Mutable<ViewStyle> = {
           position: "absolute",
           left: (Number(x) || 0) * scale,
           top: (Number(y) || 0) * scale,
@@ -270,7 +273,7 @@ const GlassesDisplayMirror: React.FC<GlassesDisplayMirrorProps> = ({
             {elements.map((element: any, index: number) => {
               const box = element?.box ?? {}
               const elementStyle = element?.style ?? {}
-              const frameStyle: ImageStyle = {
+              const frameStyle: Mutable<ImageStyle> = {
                 position: "absolute",
                 left: (Number(box.x) || 0) * scale,
                 top: (Number(box.y) || 0) * scale,

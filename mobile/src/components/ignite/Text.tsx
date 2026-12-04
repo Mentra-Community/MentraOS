@@ -1,5 +1,5 @@
 import {TOptions} from "i18next"
-import {ReactNode, forwardRef, ForwardedRef} from "react"
+import {ReactNode, forwardRef, ForwardedRef, type ComponentRef} from "react"
 // eslint-disable-next-line no-restricted-imports
 import {StyleProp, Text as RNText, TextProps as RNTextProps, TextStyle} from "react-native"
 import {StyleSheet} from "react-native"
@@ -59,7 +59,7 @@ export interface TextProps extends RNTextProps {
  * @param {TextProps} props - The props for the `Text` component.
  * @returns {JSX.Element} The rendered `Text` component.
  */
-export const TextBase = forwardRef(function Text(props: TextProps, ref: ForwardedRef<RNText>) {
+export const TextBase = forwardRef(function Text(props: TextProps, ref: ForwardedRef<ComponentRef<typeof RNText>>) {
   const {weight, size, tx, txOptions, text, children, style: $styleOverride, ...rest} = props
   const {themed} = useAppTheme()
 

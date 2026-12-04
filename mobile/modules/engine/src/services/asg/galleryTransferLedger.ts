@@ -1,4 +1,4 @@
-import {CaptureGroup} from "../../types/asg"
+import {type CaptureGroup} from "../../types/asg"
 import {storage} from "../../utils/storage"
 import * as RNFS from "@dr.pogodin/react-native-fs"
 

@@ -75,10 +75,10 @@ export class FakeFile {
   get size() {
     return fs.statSync(this.path).size
   }
-  write(value: string, options: {encoding?: "base64" | "utf8"} = {}) {
+  writeSync(value: string, options: {encoding?: "base64" | "utf8"} = {}) {
     fs.writeFileSync(this.path, options.encoding === "base64" ? Buffer.from(value, "base64") : value)
   }
-  copy(target: FakeFile) {
+  copySync(target: FakeFile) {
     fs.copyFileSync(this.path, target.path)
   }
   textSync() {

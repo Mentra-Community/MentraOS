@@ -11,6 +11,12 @@ const TRANSIENT =
 const PERMANENT =
   /Failed to find package|Unknown (?:argument|option)|licenses?.*(?:not accepted|not been accepted)|No space left on device|Permission denied/i
 
+// From API 37 the SDK names every platform package with its minor version
+// ("platforms;android-37.0"); there is no "platforms;android-37".
+export function platformPackage(api) {
+  return `platforms;android-${!api.includes(".") && Number(api) >= 37 ? `${api}.0` : api}`
+}
+
 export function mobilePackages(mobileDir) {
   const versions = readFileSync(path.join(mobileDir, "node_modules/react-native/gradle/libs.versions.toml"), "utf8")
   const version = (key) => {
@@ -25,11 +31,9 @@ export function mobilePackages(mobileDir) {
   return [
     ...new Set([
       "platform-tools",
-      `platforms;android-${version("compileSdk")}`,
+      platformPackage(version("compileSdk")),
       `build-tools;${version("buildTools")}`,
-      `platforms;android-${lc3Sdk}`,
-      // react-native-wifi-reborn's unquoted safeExtGet key falls back to API 31.
-      "platforms;android-31",
+      platformPackage(lc3Sdk),
       `ndk;${version("ndkVersion")}`,
       `cmake;${lc3Cmake}`,
     ]),

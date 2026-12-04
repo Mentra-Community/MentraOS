@@ -1,4 +1,4 @@
-import {useScrollToTop} from "@react-navigation/native"
+import {useScrollToTop} from "expo-router/react-navigation"
 import {StatusBar, StatusBarProps, StatusBarStyle} from "expo-status-bar"
 import {ReactNode, useRef, useState} from "react"
 import {
@@ -6,11 +6,11 @@ import {
   KeyboardAvoidingViewProps,
   LayoutChangeEvent,
   Platform,
-  ScrollView,
   ScrollViewProps,
   StyleProp,
   View,
   ViewStyle,
+  type ScrollViewInstance,
 } from "react-native"
 import {KeyboardAwareScrollView} from "react-native-keyboard-controller"
 
@@ -207,7 +207,7 @@ function ScreenWithScrolling(props: ScreenProps) {
     style,
   } = props as ScrollScreenProps
 
-  const ref = useRef<ScrollView>(null)
+  const ref = useRef<ScrollViewInstance>(null)
 
   const {scrollEnabled, onContentSizeChange, onLayout} = useAutoPreset(props as AutoScreenProps)
 

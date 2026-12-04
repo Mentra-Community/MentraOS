@@ -8,7 +8,8 @@ via TestFlight.
 
 - macOS 14+, Xcode 26 or later, CocoaPods, Node 20.19.4+ and Bun 1.4.
 - React Native macOS 0.83.0 with React Native 0.83.6, React 19.2.0 and Expo SDK
-  55, the same React Native and Expo versions as the phone examples.
+  55. The phone examples are on Expo SDK 58 and React Native 0.88; this one
+  stays on SDK 55 until React Native macOS has a release for 0.88.
 - A Bluetooth-capable Mac for real device testing.
 
 Microsoft's Expo Modules integration is experimental. Keep

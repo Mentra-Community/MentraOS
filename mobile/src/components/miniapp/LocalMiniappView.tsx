@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from "react"
+import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {findNodeHandle, Platform, View} from "react-native"
 import type {WebView} from "react-native-webview"
 
@@ -88,7 +88,7 @@ function LocalMiniappView({
   const appNameRef = useRef(appName)
   appNameRef.current = appName
 
-  const viewShotRef = useRef<View | null>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const miniappViewRef = useRef<MiniappViewHandle | null>(null)
   const webViewRef = useRef<WebView | null>(null)
   const [webViewCanGoBack, setWebViewCanGoBack] = useState(false)

@@ -431,13 +431,46 @@ export function arrangeKitLayout(root) {
 // lets Bun prune it to the example and add the published SDK packages.
 export function writeLockfiles({outDir, workspaceDir, examples, bun = "bun"}) {
   const seed = path.join(workspaceDir, "bun.lock")
+  const workspaceLockfile = existsSync(seed) ? readFileSync(seed, "utf8") : ""
   for (const example of examples) {
     const directory = path.join(outDir, example)
-    if (existsSync(seed)) cpSync(seed, path.join(directory, "bun.lock"))
-    const result = spawnSync(bun, ["install", "--lockfile-only"], {cwd: directory, stdio: "inherit"})
-    if (result.status !== 0) throw new Error(`bun install --lockfile-only failed in ${example}`)
+    const lock = () => {
+      if (existsSync(seed)) cpSync(seed, path.join(directory, "bun.lock"))
+      const result = spawnSync(bun, ["install", "--lockfile-only"], {cwd: directory, stdio: "inherit"})
+      if (result.status !== 0) throw new Error(`bun install --lockfile-only failed in ${example}`)
+    }
+    lock()
+    if (dropOtherMembersPatches(directory, workspaceLockfile)) lock()
     verifyPatchedLockfile(directory)
   }
+}
+
+// Whether a lockfile resolves name@version, at the top level or nested under
+// another package ("member/expo/expo-modules-core").
+function lockfileResolves(lockfile, key) {
+  const name = key.slice(0, key.lastIndexOf("@"))
+  return lockfile.includes(`"${name}": ["${key}"`) || lockfile.includes(`/${name}": ["${key}"`)
+}
+
+// The workspace applies its patches to every member, but members can resolve
+// different versions (the macOS example stays on an older Expo SDK than the
+// phone examples). A patch the workspace resolves and this example doesn't
+// belongs to another member: drop it here. Returns whether anything changed.
+export function dropOtherMembersPatches(directory, workspaceLockfile) {
+  const manifestFile = path.join(directory, "package.json")
+  const manifest = readJson(manifestFile)
+  const lockfile = readFileSync(path.join(directory, "bun.lock"), "utf8")
+  let changed = false
+  for (const [key, patchFile] of Object.entries(manifest.patchedDependencies || {})) {
+    if (lockfileResolves(lockfile, key) || !lockfileResolves(workspaceLockfile, key)) continue
+    delete manifest.patchedDependencies[key]
+    rmSync(path.join(directory, patchFile), {force: true})
+    changed = true
+  }
+  if (!changed) return false
+  if (Object.keys(manifest.patchedDependencies).length === 0) delete manifest.patchedDependencies
+  writeJson(manifestFile, manifest)
+  return true
 }
 
 // A patch keyed on a version the lockfile no longer resolves would be dropped
@@ -446,9 +479,7 @@ export function verifyPatchedLockfile(directory) {
   const manifest = readJson(path.join(directory, "package.json"))
   const lockfile = readFileSync(path.join(directory, "bun.lock"), "utf8")
   for (const key of Object.keys(manifest.patchedDependencies || {})) {
-    const at = key.lastIndexOf("@")
-    const name = key.slice(0, at)
-    if (!lockfile.includes(`"${name}": ["${key}"`)) {
+    if (!lockfileResolves(lockfile, key)) {
       throw new Error(`${path.basename(directory)} patches ${key}, but its lockfile resolves another version`)
     }
   }

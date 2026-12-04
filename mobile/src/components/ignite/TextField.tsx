@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
   ViewStyle,
+  type TextInputInstance,
 } from "react-native"
 
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -108,7 +109,7 @@ export interface TextFieldProps extends Omit<TextInputProps, "ref"> {
  * @param {TextFieldProps} props - The props for the `TextField` component.
  * @returns {JSX.Element} The rendered `TextField` component.
  */
-export const TextField = forwardRef(function TextField(props: TextFieldProps, ref: Ref<TextInput>) {
+export const TextField = forwardRef(function TextField(props: TextFieldProps, ref: Ref<TextInputInstance>) {
   const {
     labelTx,
     label,
@@ -129,7 +130,7 @@ export const TextField = forwardRef(function TextField(props: TextFieldProps, re
     inputWrapperStyle: $inputWrapperStyleOverride,
     ...TextInputProps
   } = props
-  const input = useRef<TextInput>(null)
+  const input = useRef<TextInputInstance>(null)
 
   const {
     themed,
@@ -173,7 +174,7 @@ export const TextField = forwardRef(function TextField(props: TextFieldProps, re
     input.current?.focus()
   }
 
-  useImperativeHandle(ref, () => input.current as TextInput)
+  useImperativeHandle(ref, () => input.current as TextInputInstance)
 
   return (
     <TouchableOpacity activeOpacity={1} style={$containerStyles} onPress={focusInput} accessibilityState={{disabled}}>

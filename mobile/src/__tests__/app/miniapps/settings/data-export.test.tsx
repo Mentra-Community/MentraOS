@@ -46,7 +46,7 @@ const defaultBluetoothStatus = jest.mocked(engine.dev.bluetoothStatus).getMockIm
 const defaultUseApps = jest.mocked(useApps).getMockImplementation()
 
 async function sharedExport(): Promise<string> {
-  const share = jest.spyOn(Share, "share").mockResolvedValue({action: Share.sharedAction})
+  const share = jest.spyOn(Share, "share").mockResolvedValue({action: Share.sharedAction, activityType: undefined})
   render(<DataExportPage />)
   await act(async () => {})
   await act(async () => fireEvent.press(screen.getByRole("button", {name: "profileSettings:dataExportShare"})))

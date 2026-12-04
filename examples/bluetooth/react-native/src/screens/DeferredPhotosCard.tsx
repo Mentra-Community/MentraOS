@@ -37,7 +37,7 @@ function photoSize(uri: string) {
   try {
     const file = new File(uri).open();
     try {
-      return jpegSize(file.readBytes(Math.min(file.size ?? 0, 128 * 1024))) ?? {};
+      return jpegSize(file.readBytesSync(Math.min(file.size ?? 0, 128 * 1024))) ?? {};
     } finally {
       file.close();
     }

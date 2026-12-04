@@ -60,10 +60,11 @@
         "expo-build-properties",
         {
           "ios": {
-            "deploymentTarget": "15.5"
+            "deploymentTarget": "16.4"
           },
           "android": {
             "minSdkVersion": 28,
+            "enableMinifyInReleaseBuilds": false,
             "packagingOptions": {
               "pickFirst": [
                 "**/libc++_shared.so",

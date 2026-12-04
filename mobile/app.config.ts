@@ -184,7 +184,6 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
     updates: {
       fallbackToCacheTimeout: 0,
     },
-    jsEngine: "hermes",
     assetBundlePatterns: ["**/*"],
     android: {
       // icon: "./assets/app-icons/ic_launcher.png",
@@ -400,23 +399,15 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
           android: {
             minSdkVersion: 28,
             targetSdkVersion: 36,
-            compileSdkVersion: 36,
+            compileSdkVersion: 37, // Expo SDK 58's; targetSdkVersion is what changes runtime behavior
             enableCoreLibraryDesugaring: true,
+            // Expo SDK 58's template turns R8 on for release builds. Ours have never been
+            // minified; doing so needs keep rules (EventBus subscribers, JNI) and a device pass.
+            enableMinifyInReleaseBuilds: false,
           },
           ios: {
-            deploymentTarget: "15.5", // for react-native-zip-archive
+            deploymentTarget: "16.4", // Expo SDK 58's minimum
             extraPods: [
-              {
-                // AzureCommunicationCalling is a dynamic binary framework and
-                // links AzureCommunicationCommon as another dynamic framework.
-                // The public Common CocoaPod builds a static library unless the
-                // entire React Native project enables use_frameworks!, which is
-                // incompatible with other binary dependencies in this app. Use
-                // Microsoft's official Common XCFramework (the same artifact its
-                // SwiftPM package consumes) through our small local podspec.
-                name: "AzureCommunicationCommon",
-                podspec: "../podspecs/AzureCommunicationCommon.podspec",
-              },
               {
                 name: "FirebaseCore",
                 modular_headers: true,

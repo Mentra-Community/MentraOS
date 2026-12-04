@@ -1,7 +1,7 @@
 import {createAudioPlayer, setAudioModeAsync, type AudioPlayer} from 'expo-audio';
 import {File, Paths} from 'expo-file-system';
 import {useEffect, useRef, useState} from 'react';
-import {Linking, PermissionsAndroid, Platform} from 'react-native';
+import {Linking, PermissionsAndroid, Platform, type Permission} from 'react-native';
 import BluetoothSdk, {
   DeviceModels,
   type AudioConnectedEvent,
@@ -3885,7 +3885,7 @@ function currentPhotoSource(destination: PhotoDestination): PhotoPreviewDetails[
 }
 
 function androidRuntimePermissions() {
-  const permissions = [
+  const permissions: Permission[] = [
     PermissionsAndroid.PERMISSIONS.CAMERA,
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
     PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,

@@ -1,5 +1,5 @@
 import {FontAwesome} from "@expo/vector-icons"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 import {useEffect, useState} from "react"
 import {ActivityIndicator, ScrollView, TextInput, TextStyle, TouchableOpacity, View, ViewStyle} from "react-native"
 

@@ -1,4 +1,4 @@
-import {useFocusEffect, useNavigation} from "expo-router"
+import {usePreventRemove} from "expo-router"
 import {useCallback, useEffect, useRef, useState} from "react"
 import {ActivityIndicator, ScrollView, View} from "react-native"
 
@@ -15,7 +15,6 @@ import showAlert from "@/utils/AlertUtils"
 export default function WorkspaceConfirmScreen() {
   const {candidate, clearCandidate, store} = useDeployment()
   const {goBack, replace} = useNavigationStore.getState()
-  const navigation = useNavigation()
   const {theme} = useAppTheme()
   const [activating, setActivating] = useState(false)
   const activatingRef = useRef(false)
@@ -38,8 +37,8 @@ export default function WorkspaceConfirmScreen() {
   focusEffectPreventBack(
     useCallback(
       (event?: PreventBackEvent) => {
-        // iOS emits beforeRemove for forward replacements too. Only an
-        // actual back action should cancel enrollment.
+        // iOS reports forward replacements too. Only an actual back action
+        // should cancel enrollment.
         if (event && event.actionType !== "GO_BACK" && event.actionType !== "POP") return
         cancel()
       },
@@ -49,16 +48,11 @@ export default function WorkspaceConfirmScreen() {
 
   // iOS swipe-back and any other removal bypass the store. Block removal
   // while the local teardown runs so the captured candidate is never
-  // activated on a screen the user has already left.
-  useFocusEffect(
-    useCallback(
-      () =>
-        navigation.addListener("beforeRemove", (event) => {
-          if (activatingRef.current) event.preventDefault()
-        }),
-      [navigation],
-    ),
-  )
+  // activated on a screen the user has already left. Our own replacement goes
+  // out once the teardown is done (the ref is clear), so it is let through.
+  usePreventRemove(activating, ({repeat}) => {
+    if (!activatingRef.current) repeat()
+  })
 
   if (!candidate) {
     return (

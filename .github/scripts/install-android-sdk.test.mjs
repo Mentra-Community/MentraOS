@@ -3,7 +3,7 @@ import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:
 import {tmpdir} from "node:os"
 import path from "node:path"
 import test from "node:test"
-import {installPackages, mobilePackages} from "./install-android-sdk.mjs"
+import {installPackages, mobilePackages, platformPackage} from "./install-android-sdk.mjs"
 import {MOBILE_INPUT_PATHS, MOBILE_PR_PATHS} from "./pr-mobile-build.mjs"
 
 function fixture(t, outcomes) {
@@ -136,10 +136,9 @@ test("resolves versions from the installed React Native and lc3Lib sources befor
   )
   assert.deepEqual(mobilePackages(f.dir), [
     "platform-tools",
-    "platforms;android-37",
+    "platforms;android-37.0",
     "build-tools;37.0.1",
     "platforms;android-34",
-    "platforms;android-31",
     "ndk;28.1.12345678",
     "cmake;3.25.1",
   ])
@@ -181,4 +180,12 @@ test("coordinated Android builds install their selected SDK after dependencies a
     assert.doesNotMatch(step, /continue-on-error/)
   }
   assert.match(android, /Download the existing immutable Android pair\n        if: inputs\.dry_run != true && needs\.prepare\.outputs\.android_assets_exist == 'true'/)
+})
+
+test("platform packages carry the minor version from API 37", () => {
+  assert.equal(platformPackage("34"), "platforms;android-34")
+  assert.equal(platformPackage("36"), "platforms;android-36")
+  assert.equal(platformPackage("36.1"), "platforms;android-36.1")
+  assert.equal(platformPackage("37"), "platforms;android-37.0")
+  assert.equal(platformPackage("37.2"), "platforms;android-37.2")
 })

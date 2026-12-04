@@ -174,10 +174,10 @@ export class BlobStore {
       if (legacyDir.exists && !targetDir.exists) {
         const parent = new Directory(Paths.document, ROOT_DIR_NAME, partitionId)
         if (!parent.exists) parent.create({intermediates: true})
-        legacyDir.move(targetDir)
+        legacyDir.moveSync(targetDir)
       } else if (legacyDir.exists) {
         for (const entry of legacyDir.list()) {
-          if (entry instanceof File && !new File(targetDir, entry.name).exists) entry.move(targetDir)
+          if (entry instanceof File && !new File(targetDir, entry.name).exists) entry.moveSync(targetDir)
         }
       }
       const legacyPrefix = `${LEGACY_META_KEY_ROOT}${sanitizeSegment(userId)}_${packageName}_`
@@ -389,7 +389,7 @@ export class BlobStore {
    */
   storeCachedFile(packageName: string, key: string, sourceUri: string, mimeType: string) {
     const fileName = this.makeId()
-    new File(sourceUri).move(this.fileFor(packageName, fileName))
+    new File(sourceUri).moveSync(this.fileFor(packageName, fileName))
     return this.commitFile(packageName, key, fileName, mimeType, undefined, undefined, true)
   }
 
@@ -402,7 +402,7 @@ export class BlobStore {
   /** Publish bytes the host fetched for this miniapp as the cached blob for `key`. */
   storeCachedBytes(packageName: string, key: string, bytes: Uint8Array, mimeType: string) {
     const fileName = this.makeId()
-    this.fileFor(packageName, fileName).write(bytes)
+    this.fileFor(packageName, fileName).writeSync(bytes)
     return this.commitFile(packageName, key, fileName, mimeType, undefined, undefined, true)
   }
 
@@ -516,7 +516,7 @@ export class BlobStore {
           return
         }
         up.handle.offset = payload.offset
-        up.handle.writeBytes(bytes)
+        up.handle.writeBytesSync(bytes)
         up.handle.offset = up.bytes // restore append position
         this.hooks.sendResult(packageName, requestId, true, {bytesWritten: up.bytes})
         return
@@ -532,7 +532,7 @@ export class BlobStore {
       )
         return
       up.handle.offset = up.bytes
-      up.handle.writeBytes(bytes)
+      up.handle.writeBytesSync(bytes)
       up.bytes += bytes.length
       this.hooks.sendResult(packageName, requestId, true, {bytesWritten: up.bytes})
     } catch (err) {
@@ -702,7 +702,7 @@ export class BlobStore {
       }
       const fileName = this.makeId()
       // The cache copy is ours: it becomes the blob.
-      file.move(this.fileFor(packageName, fileName))
+      file.moveSync(this.fileFor(packageName, fileName))
       const name = picked.name || basename(picked.uri) || key
       const mimeType = picked.mimeType || inferMime(name) || types[0] || OCTET
       const meta = this.commitFile(
@@ -739,7 +739,7 @@ export class BlobStore {
     this.touch(packageName, source)
     try {
       const fileName = this.makeId()
-      file.copy(this.fileFor(packageName, fileName))
+      file.copySync(this.fileFor(packageName, fileName))
       const meta = this.commitFile(packageName, key, fileName, source.mimeType, source.name, source.meta, cached)
       this.hooks.sendResult(packageName, requestId, true, meta)
     } catch (err) {
@@ -838,7 +838,7 @@ export class BlobStore {
     }
     try {
       const want = Math.max(0, Math.min(Number(payload.maxBytes) || 1024 * 1024, reader.remaining))
-      const bytes = want > 0 ? reader.handle.readBytes(want) : new Uint8Array(0)
+      const bytes = want > 0 ? reader.handle.readBytesSync(want) : new Uint8Array(0)
       reader.remaining -= bytes.length
       const done = reader.remaining <= 0
       const base64 = bytes.length
@@ -939,7 +939,7 @@ export class BlobStore {
       const temp = new File(tempDir, shareName)
       if (!temp.exists || temp.size !== meta.bytes) {
         if (temp.exists) temp.delete()
-        file.copy(temp)
+        file.copySync(temp)
       }
       // Resolve, then verify: the copy is directly in its share directory.
       const tempPath = filePathOfUri(temp.uri)
@@ -951,7 +951,7 @@ export class BlobStore {
       cacheReady = true
       // Persist each handoff's age, even when reusing old bytes. Directory
       // modification time does not change when an existing file is shared.
-      new File(tempDir, SHARE_LAST_USED_FILE).write(String(Date.now()))
+      new File(tempDir, SHARE_LAST_USED_FILE).writeSync(String(Date.now()))
       this.activeShareDirs.set(tempDir.uri, (this.activeShareDirs.get(tempDir.uri) ?? 0) + 1)
       handoffStarted = true
       await Share.open({
@@ -974,7 +974,7 @@ export class BlobStore {
         // Give async readers a full window after the chooser returns, even
         // if it stayed open longer than the retention period.
         try {
-          new File(tempDir, SHARE_LAST_USED_FILE).write(String(Date.now()))
+          new File(tempDir, SHARE_LAST_USED_FILE).writeSync(String(Date.now()))
         } catch (error) {
           console.warn(`${LOG_TAG}: could not refresh share retention`, error)
         }

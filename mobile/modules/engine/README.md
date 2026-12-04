@@ -13,7 +13,7 @@ npm install @mentra/engine
 > package manager. Until every peer is published to npm, consume the engine
 > from this monorepo's workspace (as the example OEM app does).
 
-> **Secure storage:** `expo-secure-store` (`~55.0.14`) is a required peer
+> **Secure storage:** `expo-secure-store` (`~58.0.3`) is a required peer
 > dependency. The engine keeps Core sign-in credentials in it (iOS Keychain,
 > Android Keystore) instead of in MMKV, and moves existing ones on first
 > launch. Install it in your app like the other Expo peers.

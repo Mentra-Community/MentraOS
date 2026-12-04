@@ -1,4 +1,4 @@
-import {forwardRef, ReactElement} from "react"
+import {forwardRef, ReactElement, type ComponentRef} from "react"
 import {StyleProp, TextStyle, TouchableOpacity, TouchableOpacityProps, View, ViewStyle} from "react-native"
 
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -99,7 +99,10 @@ interface ListItemActionProps {
  * @param {ListItemProps} props - The props for the `ListItem` component.
  * @returns {JSX.Element} The rendered `ListItem` component.
  */
-export const ListItem = forwardRef<View, ListItemProps>(function ListItem(props: ListItemProps, ref) {
+export const ListItem = forwardRef<ComponentRef<typeof View>, ListItemProps>(function ListItem(
+  props: ListItemProps,
+  ref,
+) {
   const {
     bottomSeparator,
     children,

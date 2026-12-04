@@ -1,0 +1,13 @@
+diff --git a/plugin/build/ios/appDelegate.js b/plugin/build/ios/appDelegate.js
+index 68bc955660961f0d3b833a5f7ff5b160568c3d7d..1e4e0000071708268982df443b24b627bbfb66f5 100644
+--- a/plugin/build/ios/appDelegate.js
++++ b/plugin/build/ios/appDelegate.js
+@@ -61,7 +61,7 @@ function modifyObjcAppDelegate(contents) {
+ }
+ function modifySwiftAppDelegate(contents) {
+     const methodInvocationBlock = `FirebaseApp.configure()`;
+-    const methodInvocationLineMatcher = /(?:self\.moduleName\s*=\s*"([^"]*)")|(?:factory\.startReactNative\()/;
++    const methodInvocationLineMatcher = /(?:self\.moduleName\s*=\s*"([^"]*)")|(?:factory\.startReactNative\()|(?:return\s+super\.application\(\s*application\s*,\s*didFinishLaunchingWithOptions:\s*launchOptions\s*\))/;
+     // Add import
+     if (!contents.includes('import FirebaseCore')) {
+         contents = contents.replace(/import Expo/g, `import Expo

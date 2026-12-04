@@ -99,7 +99,7 @@ function withGradlePropertiesModifications(config: any) {
       if (jvmArgsIndex !== -1) {
         // Append nodePath to existing jvmargs if not already present
         const jvmArgsProp = props[jvmArgsIndex]
-        if (jvmArgsProp.type === "property" && "value" in jvmArgsProp) {
+        if (jvmArgsProp?.type === "property" && "value" in jvmArgsProp) {
           const currentValue = jvmArgsProp.value
           if (!currentValue.includes("-Dorg.gradle.project.nodePath=")) {
             jvmArgsProp.value = `${currentValue} -Dorg.gradle.project.nodePath=${nodePath}`

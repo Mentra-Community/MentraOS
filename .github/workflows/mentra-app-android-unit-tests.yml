@@ -47,7 +47,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Test Android SDK download recovery
         run: node --test .github/scripts/install-android-sdk.test.mjs

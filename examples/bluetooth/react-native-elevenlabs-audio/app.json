@@ -42,6 +42,7 @@
         {
           "android": {
             "minSdkVersion": 28,
+            "enableMinifyInReleaseBuilds": false,
             "usesCleartextTraffic": true,
             "packagingOptions": {
               "pickFirst": [

@@ -1,3 +1,4 @@
+import type {ComponentRef} from "react"
 import {Platform, type View} from "react-native"
 import {captureRef} from "react-native-view-shot"
 
@@ -8,7 +9,7 @@ import {captureMiniappPreview} from "./captureMiniappPreview"
 jest.mock("@mentra/crust", () => ({__esModule: true, default: {captureMiniappPreview: jest.fn()}}))
 jest.mock("react-native-view-shot", () => ({captureRef: jest.fn()}))
 
-const viewRef = {current: {} as View}
+const viewRef = {current: {} as ComponentRef<typeof View>}
 const nativeCapture = jest.mocked(Crust.captureMiniappPreview)
 const softwareCapture = jest.mocked(captureRef)
 

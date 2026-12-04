@@ -5,7 +5,7 @@
  * miniapps.
  */
 import {useEffect, useRef} from "react"
-import {TextInput, View} from "react-native"
+import {TextInput, View, type TextInputInstance} from "react-native"
 
 import {Text} from "@/components/ignite"
 import {showAlert, waitForAlertHost} from "@/contexts/ModalContext"
@@ -30,7 +30,7 @@ export function parseDeclaredAge(text: string): number | null {
 
 function AgeField({initial, invalid, onChange}: {initial: string; invalid: boolean; onChange: (text: string) => void}) {
   const {theme} = useAppTheme()
-  const input = useRef<TextInput>(null)
+  const input = useRef<TextInputInstance>(null)
 
   useEffect(() => {
     const timer = setTimeout(() => input.current?.focus(), FOCUS_DELAY_MS)

@@ -1,14 +1,14 @@
 import {fireEvent, render} from "@testing-library/react-native"
 import type {ReactNode} from "react"
 import {engine} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 
 import UnpairEvenScreen from "@/app/pairing/unpair-even"
 import en from "@/i18n/en"
 import {useNavigationStore} from "@/stores/navigation"
 import {SettingsNavigationUtils} from "@/utils/SettingsNavigationUtils"
 
-jest.mock("@react-navigation/native", () => ({useRoute: jest.fn()}))
+jest.mock("expo-router/react-navigation", () => ({useRoute: jest.fn()}))
 jest.mock("@/contexts/NavigationHistoryContext", () => ({focusEffectPreventBack: jest.fn()}))
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: jest.fn()}}))
 jest.mock("@/utils/SettingsNavigationUtils", () => ({

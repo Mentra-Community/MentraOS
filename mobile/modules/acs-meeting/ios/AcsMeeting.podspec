@@ -15,8 +15,8 @@ Pod::Spec.new do |s|
   s.source         = { git: 'https://github.com/Mentra-Community/MentraOS.git' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.dependency 'AzureCommunicationCalling', '~> 2.15'
-  s.dependency 'AzureCommunicationCommon', '~> 1.1'
+  s.dependency 'AzureCommunicationCalling', '~> 2.18.4'
+  s.dependency 'AzureCommunicationCommon', '~> 1.3.8'
   # Pin to the same WebRTC-SDK the Mentra App already links via LiveKit.
   s.dependency 'GlassesMedia'
   # The glasses hotspot join (GlassesHotspotNetwork) the call reads.

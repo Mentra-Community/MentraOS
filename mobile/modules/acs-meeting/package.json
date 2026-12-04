@@ -9,7 +9,7 @@
     "build": "expo-module build",
     "clean": "expo-module clean",
     "lint": "expo-module lint",
-    "prepare": "expo-module prepare",
+    "prepare": "expo-module clean && expo-module build",
     "prepublishOnly": "expo-module prepublishOnly",
     "expo-module": "expo-module"
   },
@@ -36,7 +36,7 @@
     "@mentra/glasses-media": "3.6.0"
   },
   "devDependencies": {
-    "expo-module-scripts": "^55.0.2",
+    "expo-module-scripts": "56.0.8",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {

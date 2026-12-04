@@ -1,4 +1,4 @@
-import {RefObject, useCallback, useEffect, useRef, useState} from "react"
+import {RefObject, useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {View, Pressable, Platform, BackHandler, useWindowDimensions} from "react-native"
 import {Image, useImage} from "expo-image"
 import {Text} from "@/components/ignite/"
@@ -263,7 +263,7 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
 
 interface AppSwitcherProps {
   swipeProgress: SharedValue<number>
-  blurTargetRef: RefObject<View | null>
+  blurTargetRef: RefObject<ComponentRef<typeof View> | null>
 }
 
 // for testing:

@@ -1,4 +1,4 @@
-import { DisplayProfile } from "./types";
+import { type DisplayProfile } from "./types";
 
 /**
  * Vuzix Z100 glyph widths - extracted from NotoSans-Regular.ttf at 21px

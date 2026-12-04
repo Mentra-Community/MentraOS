@@ -17,7 +17,7 @@ async function saveBackgroundImage(uri: string): Promise<string> {
   }
   const filename = `bg_${Date.now()}.jpg`
   const source = new File(uri)
-  source.copy(new File(bgDir, filename))
+  source.copySync(new File(bgDir, filename))
   return new File(bgDir, filename).uri
 }
 

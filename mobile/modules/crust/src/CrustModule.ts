@@ -1,6 +1,11 @@
 import {NativeModule, requireNativeModule} from "expo"
 
-import {AppPermissionReceipt, AppPermissionSnapshot, CrustModuleEvents, InstalledApp} from "./Crust.types"
+import {
+  type AppPermissionReceipt,
+  type AppPermissionSnapshot,
+  type CrustModuleEvents,
+  type InstalledApp,
+} from "./Crust.types"
 
 declare class CrustModule extends NativeModule<CrustModuleEvents> {
   /** True for the native iOS app running on an Apple Silicon Mac. */

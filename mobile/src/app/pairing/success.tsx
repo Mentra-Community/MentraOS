@@ -1,5 +1,5 @@
 import {SETTINGS, useSetting} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 import {useCallback, useEffect, useRef, useState} from "react"
 
 import {ControllerTypes, DeviceTypes} from "@mentra/engine"

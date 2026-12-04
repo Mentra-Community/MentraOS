@@ -3,7 +3,7 @@ import type {ReactNode} from "react"
 import {Platform} from "react-native"
 
 import {engine} from "@mentra/engine"
-import {useIsFocused, useRoute} from "@react-navigation/native"
+import {useIsFocused, useRoute} from "expo-router/react-navigation"
 import en from "@/i18n/en"
 import {useNavigationStore} from "@/stores/navigation"
 import GlassesPairingLoadingScreen from "@/app/pairing/loading"
@@ -23,7 +23,7 @@ jest.mock("@mentra/bluetooth-sdk", () => {
   }
 })
 
-jest.mock("@react-navigation/native", () => ({
+jest.mock("expo-router/react-navigation", () => ({
   useIsFocused: jest.fn(() => true),
   useRoute: jest.fn(),
 }))

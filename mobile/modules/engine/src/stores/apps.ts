@@ -12,7 +12,7 @@
 
 import {useMemo} from "react"
 import {AppState} from "react-native"
-import {AsyncResult, Result, result as Res} from "typesafe-ts"
+import {AsyncResult, type Result, result as Res} from "typesafe-ts"
 import {create} from "zustand"
 import type {FleetLaunchFailureReason} from "@mentra/cloud-protocol"
 

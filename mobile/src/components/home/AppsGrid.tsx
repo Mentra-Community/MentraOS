@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from "react"
+import {useCallback, useEffect, useMemo, useRef, useState, type ComponentRef} from "react"
 import {FlatList, LayoutChangeEvent, Platform, Pressable, StyleSheet, View, useWindowDimensions} from "react-native"
 import Animated, {
   cancelAnimation,
@@ -309,7 +309,7 @@ export function AppsGrid({
   const [selectedApp, setSelectedApp] = useState<ClientApp | null>(null)
   const {push} = useNavigationStore.getState()
 
-  const containerRef = useRef<View>(null)
+  const containerRef = useRef<ComponentRef<typeof View>>(null)
   const isMovingRef = useRef(false)
   const draggingIndexRef = useRef(0)
 
@@ -906,7 +906,7 @@ export function AppsGrid({
     saveAppsOrder(newOrderMap)
   }
 
-  const itemRefs = useRef<Record<string, View | null>>({})
+  const itemRefs = useRef<Record<string, ComponentRef<typeof View> | null>>({})
 
   const renderItem = useCallback(
     ({item}: {item: MasonryAppItem}) => {

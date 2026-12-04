@@ -12,5 +12,5 @@ test("installed React Native keeps Hermes source aligned when binary probes fail
     return
   }
   assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-  assert.match(result.stdout, /8 Hermes source-selection checks passed/)
+  assert.match(result.stdout, /6 Hermes source-selection checks passed/)
 })

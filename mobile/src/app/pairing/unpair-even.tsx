@@ -1,5 +1,5 @@
 import {DeviceTypes, engine} from "@mentra/engine"
-import {useRoute} from "@react-navigation/native"
+import {useRoute} from "expo-router/react-navigation"
 import {View} from "react-native"
 
 import {Button, Screen} from "@/components/ignite"

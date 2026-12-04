@@ -99,7 +99,7 @@ mock.module("expo-file-system", () => ({
   File: class {
     uri = "file:///test-cache/bundle.zip"
     exists = false
-    write() {
+    writeSync() {
       this.exists = true
     }
     delete() {

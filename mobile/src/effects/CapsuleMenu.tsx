@@ -3,9 +3,18 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useCapsuleStore} from "@/stores/capsule"
 import {translate} from "@/i18n"
 
-import {Dimensions, InteractionManager, PixelRatio, Platform, Share, View} from "react-native"
+import {Dimensions, PixelRatio, Platform, Share, View} from "react-native"
 import {Pressable} from "react-native-gesture-handler"
-import {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react"
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from "react"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
 import {usePathname} from "expo-router"
@@ -229,9 +238,9 @@ let screenshotFileSequence = 0
 
 /**
  * Resolve once the UI has settled enough to photograph, or after
- * CAPTURE_SETTLE_TIMEOUT_MS, whichever comes first. Two nested frames after
- * interactions finish: the first lets React commit the released pressed state,
- * the second lets the native view tree draw it.
+ * CAPTURE_SETTLE_TIMEOUT_MS, whichever comes first. Two nested frames: the
+ * first lets React commit the released pressed state, the second lets the
+ * native view tree draw it.
  */
 function settleBeforeCapture(): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -242,19 +251,17 @@ function settleBeforeCapture(): Promise<void> {
       resolve()
     }
     const guard = setTimeout(finish, CAPTURE_SETTLE_TIMEOUT_MS)
-    InteractionManager.runAfterInteractions(() => {
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          clearTimeout(guard)
-          finish()
-        }),
-      )
-    })
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        clearTimeout(guard)
+        finish()
+      }),
+    )
   })
 }
 
 export async function captureScreenshot(
-  viewShotRef: React.RefObject<View | null>,
+  viewShotRef: React.RefObject<ComponentRef<typeof View> | null>,
   packageName: string,
   topInsetOffset: number = 0,
   options: {settle?: boolean} = {},
@@ -266,7 +273,7 @@ export async function captureScreenshot(
 
 /** Capture the current pixels now; defer processing and publication until after dismissal. */
 export async function captureScreenshotForLater(
-  viewShotRef: React.RefObject<View | null>,
+  viewShotRef: React.RefObject<ComponentRef<typeof View> | null>,
   packageName: string,
   topInsetOffset: number = 0,
 ): Promise<(() => Promise<void>) | undefined> {
@@ -311,7 +318,7 @@ export async function captureScreenshotForLater(
         const legacyName = `${safePackageName}.jpg`
         const captureId = `${Date.now()}-${screenshotFileSequence++}`
         const persistentFile = new File(screenshotDirectory, `${prefix}${captureId}.jpg`)
-        new File(screenshotUri).copy(persistentFile)
+        new File(screenshotUri).copySync(persistentFile)
 
         // Publish the new URI before removing older files. Persistence is
         // serialized so another capture cannot publish a file this sweep deletes.

@@ -1,11 +1,10 @@
-import {useCallback, useEffect, useRef} from "react"
-import type {RefObject} from "react"
+import {useCallback, useEffect, useRef, type ComponentRef, type RefObject} from "react"
 import {Image as RNImage, PixelRatio, Platform, View} from "react-native"
 import {captureRef} from "react-native-view-shot"
 import * as ImageManipulator from "expo-image-manipulator"
 import {create} from "zustand"
 
-import {focusEffectPreventBack} from "@/contexts/NavigationHistoryContext"
+import {focusEffectPreventBack, useCaptureOnNativeBack} from "@/contexts/NavigationHistoryContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {captureScreenshot} from "@/effects/CapsuleMenu"
@@ -13,7 +12,7 @@ import {BgTimer, engine} from "@mentra/engine"
 
 export interface CapsuleRegistration {
   packageName: string
-  viewShotRef: RefObject<View | null>
+  viewShotRef: RefObject<ComponentRef<typeof View> | null>
   appNameOverride?: string
   iconUrlOverride?: string
   /** Routes on which the visible capsule button should render. Empty/undefined = always visible while registered. */
@@ -37,7 +36,7 @@ export const useCapsuleStore = create<CapsuleStore>((set) => ({
 
 interface UseRegisterCapsuleArgs {
   packageName: string
-  viewShotRef: RefObject<View | null>
+  viewShotRef: RefObject<ComponentRef<typeof View> | null>
   appNameOverride?: string
   iconUrlOverride?: string
   visibleOnRoutes?: string[]
@@ -130,6 +129,14 @@ export function useRegisterCapsule({
         },
     onBackPress ? false : true,
   )
+
+  // On iOS the minimize above runs after the swipe has removed the screen, when viewShotRef is
+  // already empty: take the switcher preview as the swipe starts instead. Screens with their own
+  // back or minimize handling block the swipe or capture for themselves.
+  useCaptureOnNativeBack(() => {
+    if (onBackPress || onMinimizePress) return
+    void captureScreenshot(viewShotRef, packageName, insetsTopRef.current)
+  })
 
   // Register / update / unregister the capsule entry in the store.
   const routesKey = visibleOnRoutes?.join("|") ?? ""

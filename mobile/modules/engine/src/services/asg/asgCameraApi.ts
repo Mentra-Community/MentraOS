@@ -5,7 +5,13 @@
 
 import * as RNFS from "@dr.pogodin/react-native-fs"
 
-import {PhotoInfo, CaptureGroup, GalleryResponse, ServerStatus, HealthResponse} from "../../types/asg"
+import {
+  type PhotoInfo,
+  type CaptureGroup,
+  type GalleryResponse,
+  type ServerStatus,
+  type HealthResponse,
+} from "../../types/asg"
 import {BgTimer} from "../../utils/timers"
 
 import {localStorageService} from "./localStorageService"

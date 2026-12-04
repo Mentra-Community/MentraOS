@@ -13,11 +13,11 @@ import {
   useForegroundApp,
   type ClientApp,
 } from "@mentra/engine"
-import {RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react"
+import {RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef} from "react"
 import {scheduleOnRN} from "react-native-worklets"
 import {BlurView} from "expo-blur"
 import {LinearGradient} from "expo-linear-gradient"
-import MaskedView from "@react-native-masked-view/masked-view"
+import {MaskedView} from "@/components/ui/MaskedView"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
 import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
@@ -29,7 +29,7 @@ import showAlert from "@/contexts/ModalContext"
 interface AppSwitcherButtonProps {
   swipeProgress: SharedValue<number>
   onGridButtonPress: () => void
-  blurTargetRef: RefObject<View | null>
+  blurTargetRef: RefObject<ComponentRef<typeof View> | null>
 }
 
 const SWIPE_DISTANCE_MULTIPLIER = 1

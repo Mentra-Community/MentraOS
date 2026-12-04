@@ -1,0 +1,11 @@
+diff --git a/sdks/hermes-engine/hermes-utils.rb b/sdks/hermes-engine/hermes-utils.rb
+index 71ef048..0610a80 100644
+--- a/sdks/hermes-engine/hermes-utils.rb
++++ b/sdks/hermes-engine/hermes-utils.rb
+@@ -44,2 +44 @@ end
+-# release tarball for the current version on Maven. If not, it will fall back
+-# to building from the stable Hermes branch.
++# release tarball for the current version on Maven. If not, build the tag shipped with React Native, never a moving branch.
+@@ -78 +77 @@ def hermes_source_type(version, react_native_path)
+-    return HermesEngineSourceType::BUILD_FROM_GITHUB_STABLE_BRANCH
++    return HermesEngineSourceType::BUILD_FROM_GITHUB_TAG

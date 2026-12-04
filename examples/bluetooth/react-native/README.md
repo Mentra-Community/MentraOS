@@ -8,8 +8,8 @@ Expo Go cannot load the SDK because the package contains native Android and iOS 
 
 ## Requirements
 
-- Node.js 20+.
-- Xcode 26.2+ for Expo SDK 55 iOS builds.
+- Node.js 22.13+.
+- Xcode 26.4+ for Expo SDK 58 iOS builds.
 - Android Studio / Android SDK and Java 17 for Android builds.
 - A physical phone for Bluetooth, camera, microphone, direct phone photo, and direct phone WebRTC testing.
 - Mentra smart glasses with Bluetooth enabled.

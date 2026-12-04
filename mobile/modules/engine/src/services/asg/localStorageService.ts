@@ -5,10 +5,10 @@
 
 import * as RNFS from "@dr.pogodin/react-native-fs"
 
-import {PhotoInfo} from "../../types/asg"
+import {type PhotoInfo} from "../../types/asg"
 import {BgTimer} from "../../utils/timers"
 import {storage, StorageValueNotFoundError} from "../../utils/storage"
-import {galleryTransferLedger, GalleryAssetReceipt} from "./galleryTransferLedger"
+import {galleryTransferLedger, type GalleryAssetReceipt} from "./galleryTransferLedger"
 import {toPortableGalleryPath} from "./galleryPathMigration"
 
 export interface DownloadedFile {

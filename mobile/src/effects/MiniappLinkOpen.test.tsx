@@ -62,7 +62,7 @@ test("its close button stops the link", () => {
 })
 
 test("Android back stops the link, and goes nowhere else", () => {
-  const listeners: Array<() => boolean | null | undefined> = []
+  const listeners: Array<Parameters<typeof BackHandler.addEventListener>[1]> = []
   const remove = jest.fn()
   const add = jest.spyOn(BackHandler, "addEventListener").mockImplementation((_event, listener) => {
     listeners.push(listener)
@@ -75,7 +75,7 @@ test("Android back stops the link, and goes nowhere else", () => {
   })
   let handled: boolean | null | undefined
   act(() => {
-    handled = listeners.at(-1)?.()
+    handled = listeners.at(-1)?.({type: "hardwareBackPress", timeStamp: 0})
   })
   expect(handled).toBe(true)
   expect(opening.cancelled).toBe(true)

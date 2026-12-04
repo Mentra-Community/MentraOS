@@ -283,11 +283,11 @@ This is already set in `ios/.xcode.env`, so builds will work without Sentry cred
 
 - **macOS or Linux** (recommended) - Windows has known issues with this project
 - Use **nvm** (Node Version Manager) to manage Node.js versions
-- **Node.js 20.x** (recommended version)
+- **Node.js 22.x** (recommended version)
 
 ### Prerequisites
 
-- Node.js ^18.18.0 || >=20.0.0 (20.x recommended)
+- Node.js ^22.13.0 || ^24.3.0 || >=26.0.0 (22.x recommended; Expo SDK 58 requires it)
 - nvm (Node Version Manager - highly recommended)
 - bun (preferred package manager)
 - Android Studio (for Android development)

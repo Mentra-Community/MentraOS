@@ -19,8 +19,8 @@
  * mounted while the miniapp is foreground.
  */
 
-import {useCallback, useEffect, useRef, useState} from "react"
-import {InteractionManager, Keyboard, Platform, View, useWindowDimensions} from "react-native"
+import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
+import {Keyboard, Platform, View, useWindowDimensions} from "react-native"
 import {Gesture, GestureDetector} from "react-native-gesture-handler"
 import Animated, {
   Easing,
@@ -98,7 +98,7 @@ export default function Compositor() {
     persistScreenshot?: () => Promise<void>
   } | null>(null)
   const [isClosing, setIsClosing] = useState(false)
-  const viewShotRef = useRef<View | null>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const insets = useSaferAreaInsets()
 
   // Keep the app mounted through the exit animation. `foregroundApp` flips to
@@ -253,32 +253,29 @@ export default function Compositor() {
     // views draw it. Start from this effect so those changes precede the slide.
     let cancelled = false
     let frame: number | undefined
-    const interaction = InteractionManager.runAfterInteractions(() => {
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(async () => {
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(async () => {
+        if (cancelled || closingRequestRef.current !== request) return
+        if (!request.stop) {
+          // Only the native pixel capture must happen before movement. Image
+          // processing, disk persistence, and the switcher update wait until after.
+          const persist = await captureScreenshotForLater(viewShotRef, packageName, insets.top)
           if (cancelled || closingRequestRef.current !== request) return
-          if (!request.stop) {
-            // Only the native pixel capture must happen before movement. Image
-            // processing, disk persistence, and the switcher update wait until after.
-            const persist = await captureScreenshotForLater(viewShotRef, packageName, insets.top)
-            if (cancelled || closingRequestRef.current !== request) return
-            request.persistScreenshot = persist
-          }
-          // DURING: only animate the surface. Keep foreground and runtime intact.
-          swipeTranslateX.value = withTiming(
-            screenWidth,
-            {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)},
-            (finished) => {
-              // AFTER: update Home and either stop the runtime or persist its preview.
-              if (finished) runOnJS(finishClose)(packageName)
-            },
-          )
-        })
+          request.persistScreenshot = persist
+        }
+        // DURING: only animate the surface. Keep foreground and runtime intact.
+        swipeTranslateX.value = withTiming(
+          screenWidth,
+          {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)},
+          (finished) => {
+            // AFTER: update Home and either stop the runtime or persist its preview.
+            if (finished) runOnJS(finishClose)(packageName)
+          },
+        )
       })
     })
     return () => {
       cancelled = true
-      interaction.cancel()
       if (frame !== undefined) cancelAnimationFrame(frame)
     }
   }, [isClosing, swipeTranslateX, screenWidth, finishClose, insets.top])

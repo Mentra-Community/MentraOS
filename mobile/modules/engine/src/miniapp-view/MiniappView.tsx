@@ -18,7 +18,7 @@
  * (its `miniappOrigin` prop serves the bundle from the package's own origin).
  */
 import {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react"
-import {AppState, Linking, Platform, type AppStateStatus} from "react-native"
+import {AppState, Linking, Platform} from "react-native"
 import {WebView, type WebViewMessageEvent, type WebViewProps} from "react-native-webview"
 
 import {getConfigValues} from "../runtime/bootstrap"
@@ -132,7 +132,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   holdSourceRef.current = holdSource
 
   const webViewRef = useRef<WebView | null>(null)
-  const appStateRef = useRef<AppStateStatus>(AppState.currentState)
+  const appStateRef = useRef(AppState.currentState)
   const spaDepth = useRef(0)
   const nativeCanGoBack = useRef(false)
   const [screen, setScreen] = useState<MiniappScreen | null>(null)

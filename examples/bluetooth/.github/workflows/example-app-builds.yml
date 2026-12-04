@@ -265,7 +265,8 @@ jobs:
 
   react-native-macos:
     name: React Native macOS example
-    # Expo SDK 55's expo-modules-core needs Swift 6.2 (Xcode 26).
+    # Expo SDK 55's expo-modules-core needs Swift 6.2 (Xcode 26); the phone
+    # examples' SDK 58 needs Xcode 26.4.
     runs-on: macos-26
     timeout-minutes: 45
     env:

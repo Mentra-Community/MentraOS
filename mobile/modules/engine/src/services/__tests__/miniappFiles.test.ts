@@ -72,7 +72,7 @@ describe("fileInside", () => {
 describe("writeHandoffFile", () => {
   const write = (name: unknown) =>
     writeHandoffFile(name, "fallback.bin", (target) =>
-      target.write(Buffer.from("bytes").toString("base64"), {encoding: "base64"}),
+      target.writeSync(Buffer.from("bytes").toString("base64"), {encoding: "base64"}),
     )
 
   it("writes into a new directory of its own under the cache", async () => {

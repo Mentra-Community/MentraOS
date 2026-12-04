@@ -13,7 +13,7 @@ export interface ForegroundLocationPermissionClient {
  */
 export async function resolveForegroundLocationPermission(
   client: ForegroundLocationPermissionClient,
-  getAppState: () => string,
+  getAppState: () => string | null | undefined,
 ): Promise<ForegroundLocationPermissionResponse> {
   const current = await client.getForegroundPermissionsAsync()
   if (current.status === "granted" || getAppState() !== "active") {

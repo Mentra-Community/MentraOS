@@ -96,7 +96,7 @@ await $({ stdio: 'inherit' })`bun expo prebuild --platform ios`;
 // but are not inherited by the Expo/Metro bundling process.
 await $({ stdio: 'inherit' })`cp .env ios/.xcode.env.local`;
 
-// Pin NODE_BINARY to THIS node (the one running release:ios, i.e. the Node 20
+// Pin NODE_BINARY to THIS node (the one running release:ios, i.e. the Node
 // from setup-node). Xcode's "[CP-User] Generate app.config" build phase sources
 // .xcode.env(.local) and otherwise resolves `command -v node` against Xcode's
 // minimal PATH, which on the self-hosted runners hits the SYSTEM node symlink

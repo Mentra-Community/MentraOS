@@ -1,6 +1,7 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
+    "podspecPath": "ios/AcsMeeting.podspec",
     "modules": ["AcsMeetingModule"]
   },
   "android": {

@@ -4,7 +4,7 @@
 
 import type {ReactNode} from "react"
 
-import {HardwareRequirement} from "./hardware"
+import {type HardwareRequirement} from "./hardware"
 
 import type {CompatibilityResult} from "../utils/hardware/hardware"
 

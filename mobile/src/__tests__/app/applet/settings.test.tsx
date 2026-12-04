@@ -18,7 +18,10 @@ jest.mock("@mentra/engine", () => ({
 }))
 jest.mock("@mentra/engine-host-internal", () => ({hasAssignmentReason: () => mockManaged}))
 jest.mock("@/contexts/SaferAreaContext", () => ({useSaferAreaInsets: () => ({top: 0, bottom: 0, left: 0, right: 0})}))
-jest.mock("@/contexts/NavigationHistoryContext", () => ({focusEffectPreventBack: jest.fn()}))
+jest.mock("@/contexts/NavigationHistoryContext", () => ({
+  focusEffectPreventBack: jest.fn(),
+  useCaptureOnNativeBack: jest.fn(),
+}))
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => {
     const theme = {colors: {text: "#000", error: "#d00", errorBackground: "#fee"}, spacing: {}}

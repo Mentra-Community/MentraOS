@@ -1,6 +1,6 @@
 /**
  * The patched react-native-webview takes a `miniappOrigin` prop
- * (patches/react-native-webview@13.16.0.patch). These check that the prop
+ * (patches/react-native-webview@14.0.1.patch). These check that the prop
  * reaches the native view on both platforms; the native serving itself is
  * covered by scripts/test-webview-miniapp-origin*.sh.
  */

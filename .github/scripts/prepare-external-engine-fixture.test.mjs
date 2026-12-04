@@ -79,12 +79,12 @@ test("pins external Engine native peers to the app's verified version", () => {
 })
 
 // expo-audio accepts any expo-asset peer; a clean npm host otherwise installs
-// the current SDK's asset package ahead of Expo 55's nested dependency.
+// the current SDK's asset package ahead of Expo 58's nested dependency.
 test("constrains the external Engine asset peer to the mobile Expo SDK", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
   const readPackage = (relativePath) => JSON.parse(readFileSync(path.join(root, relativePath), "utf8"))
   const expected = readPackage("mobile/package.json").dependencies["expo-asset"]
-  assert.match(expected, /^~55\.0\.\d+$/)
+  assert.match(expected, /^~58\.0\.\d+$/)
   assert.equal(readPackage("mobile/modules/engine/package.json").peerDependencies["expo-asset"], expected)
   assert.equal(readPackage("examples/oem-app/package.json").dependencies["expo-asset"], expected)
 

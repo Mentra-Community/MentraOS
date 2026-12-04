@@ -1,4 +1,4 @@
-import {useFocusEffect} from "@react-navigation/native"
+import {useFocusEffect} from "expo-router/react-navigation"
 import {Platform, View} from "react-native"
 import {ScrollView} from "react-native-gesture-handler"
 
@@ -15,7 +15,7 @@ import {refreshMyWorkspace, useMyWorkspaceStore} from "@/services/fleet/myWorksp
 import {useDeployment} from "@/services/deployment"
 import {isMiniappDevelopmentAllowed} from "@/services/deployment/miniappDevelopmentPolicy"
 import {SETTINGS, useSetting} from "@mentra/engine"
-import {useCallback, useRef} from "react"
+import {useCallback, useRef, type ComponentRef} from "react"
 import {useRegisterCapsule} from "@/stores/capsule"
 
 export default function MainSettingsPage() {
@@ -25,7 +25,7 @@ export default function MainSettingsPage() {
   const [superMode] = useSetting(SETTINGS.super_mode.key)
   const [appearanceMenuEnabled] = useSetting(SETTINGS.appearance_menu_enabled.key)
   const {activeDeployment} = useDeployment()
-  const viewShotRef = useRef<View>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const workspace = useMyWorkspaceStore((state) => state.workspace)
 
   // The role can change in the portal at any time: read it again each time the page gains focus.

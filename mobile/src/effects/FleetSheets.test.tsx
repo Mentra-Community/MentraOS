@@ -573,7 +573,7 @@ describe("the Fleet notice", () => {
   })
 
   it("resists the swipe, the backdrop and Android back", async () => {
-    const listeners: Array<() => boolean | null | undefined> = []
+    const listeners: Array<Parameters<typeof BackHandler.addEventListener>[1]> = []
     const addListener = jest.spyOn(BackHandler, "addEventListener").mockImplementation((_event, listener) => {
       listeners.push(listener)
       return {remove: () => listeners.splice(listeners.indexOf(listener), 1)}
@@ -589,7 +589,7 @@ describe("the Fleet notice", () => {
       })
       let handled: boolean | null | undefined
       await act(async () => {
-        handled = listeners[listeners.length - 1]?.()
+        handled = listeners[listeners.length - 1]?.({type: "hardwareBackPress", timeStamp: 0})
       })
       expect(handled).toBe(true)
       expect(screen.getByText(NOTICE)).toBeTruthy()

@@ -75,6 +75,6 @@ export function MentraCallScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
-  cover: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: colors.bg },
+  cover: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: colors.bg },
   error: { color: colors.ink, fontSize: 14, textAlign: 'center' },
 });

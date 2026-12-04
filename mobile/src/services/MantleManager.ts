@@ -1,7 +1,7 @@
 import {Platform} from "react-native"
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
 import CrustModule from "@mentra/crust"
-import * as Calendar from "expo-calendar"
+import * as Calendar from "expo-calendar/legacy"
 import Constants from "expo-constants"
 import {router} from "expo-router"
 

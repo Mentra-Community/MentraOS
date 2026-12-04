@@ -32,10 +32,10 @@ import {Directory, Paths, File} from "expo-file-system"
 import {unzip} from "react-native-zip-archive"
 import {createMMKV, type MMKV} from "react-native-mmkv"
 import semver from "semver"
-import {AsyncResult, Result, result as Res} from "typesafe-ts"
+import {AsyncResult, type Result, result as Res} from "typesafe-ts"
 
 import type {AppletType, ClientApp} from "../types/applet"
-import {HardwareRequirement, HardwareRequirementLevel, HardwareType} from "../types"
+import {type HardwareRequirement, HardwareRequirementLevel, HardwareType} from "../types"
 import {readBoundedBody} from "../utils/boundedByteStream"
 import {storage} from "../utils/storage/storage"
 import {printDirectory} from "../utils/storage/zip"
@@ -577,7 +577,7 @@ function writePrivateArchive(bytes: Uint8Array): File {
     directory,
     `bundle-${nextInstallOperationId()}-${Math.random().toString(36).slice(2, 10)}.zip`,
   )
-  archive.write(bytes)
+  archive.writeSync(bytes)
   return archive
 }
 
@@ -792,7 +792,7 @@ async function activateExtractedMiniApp(
   try {
     const contents = adoptingExisting ? [] : appDir.list()
     for (const item of contents) {
-      item.move(directory(stagingName))
+      item.moveSync(directory(stagingName))
     }
   } catch (error) {
     console.error("Error moving the contents of the folder to the destination directory", error)
@@ -820,17 +820,17 @@ async function activateExtractedMiniApp(
     // Once the marker exists its name records whether a prior target existed,
     // making recovery idempotent even if it is interrupted itself.
     if (!adoptingExisting && directory(version).exists) {
-      directory(version).move(directory(backupName))
+      directory(version).moveSync(directory(backupName))
       movedExisting = true
     }
     directory(pendingName).create()
-    if (!adoptingExisting) directory(stagingName).move(directory(version))
+    if (!adoptingExisting) directory(stagingName).moveSync(directory(version))
   } catch (error) {
     console.error("Error activating the staged miniapp", error)
     try {
       if (movedExisting) {
         if (directory(version).exists) directory(version).delete()
-        if (directory(backupName).exists) directory(backupName).move(directory(version))
+        if (directory(backupName).exists) directory(backupName).moveSync(directory(version))
       } else if (!hadExisting && directory(version).exists) {
         // No prior install can be harmed; remove a partially moved first
         // install if the filesystem move failed after creating its target.
@@ -852,7 +852,7 @@ async function activateExtractedMiniApp(
       // Renaming the journal is the atomic commit boundary. Recovery keeps a
       // candidate with a committed marker and rolls back one with a pending
       // marker. Cleanup after the rename may be retried on the next launch.
-      if (directory(pendingName).exists) directory(pendingName).move(directory(committedName))
+      if (directory(pendingName).exists) directory(pendingName).moveSync(directory(committedName))
       else if (!directory(committedName).exists) throw new Error("activation journal disappeared before commit")
       try {
         if (directory(backupName).exists) directory(backupName).delete()
@@ -865,11 +865,11 @@ async function activateExtractedMiniApp(
       try {
         if (options?.preserveRecoveryState && directory(committedName).exists) {
           if (directory(pendingName).exists) directory(committedName).delete()
-          else directory(committedName).move(directory(pendingName))
+          else directory(committedName).moveSync(directory(pendingName))
         }
         if (!adoptingExisting) {
           if (directory(version).exists) directory(version).delete()
-          if (directory(backupName).exists) directory(backupName).move(directory(version))
+          if (directory(backupName).exists) directory(backupName).moveSync(directory(version))
         }
         if (!options?.preserveRecoveryState) {
           if (directory(pendingName).exists) directory(pendingName).delete()
@@ -882,7 +882,7 @@ async function activateExtractedMiniApp(
     },
     recordRecoveryState: (serializedState: string) => {
       const file = new File(directory(pendingName), INSTALL_METADATA_ROLLBACK_FILE)
-      file.write(serializedState)
+      file.writeSync(serializedState)
     },
   }
 }
@@ -1157,7 +1157,7 @@ class AppRegistry {
           })
           if (recovery === "restore-backup") {
             if (target.exists) target.delete()
-            new Directory(packageDir, matchingBackup!.name).move(target)
+            new Directory(packageDir, matchingBackup!.name).moveSync(target)
           } else if (recovery === "remove-target" && target.exists) {
             target.delete()
           }
@@ -1171,7 +1171,7 @@ class AppRegistry {
           const target = new Directory(packageDir, parsed.version)
           if (!directory.exists) continue
           if (target.exists) directory.delete()
-          else new Directory(packageDir, directory.name).move(target)
+          else new Directory(packageDir, directory.name).moveSync(target)
         }
         for (const {directory, parsed} of artifacts) {
           if (

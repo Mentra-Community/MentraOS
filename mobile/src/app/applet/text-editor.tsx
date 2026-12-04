@@ -1,6 +1,15 @@
 import {useLocalSearchParams} from "expo-router"
 import {useState, useRef, useEffect} from "react"
-import {View, TextInput, Platform, ScrollView, TextStyle, ViewStyle, TouchableOpacity} from "react-native"
+import {
+  View,
+  TextInput,
+  Platform,
+  ScrollView,
+  TextStyle,
+  ViewStyle,
+  TouchableOpacity,
+  type TextInputInstance,
+} from "react-native"
 import {SafeAreaView} from "react-native-safe-area-context"
 
 import {Screen, Text} from "@/components/ignite"
@@ -13,7 +22,7 @@ export default function TextEditorScreen() {
   const {label, value, settingKey} = useLocalSearchParams()
   const [tempValue, setTempValue] = useState((value as string) || "")
   const {theme, themed} = useAppTheme()
-  const textInputRef = useRef<TextInput>(null)
+  const textInputRef = useRef<TextInputInstance>(null)
   const {goBack} = useNavigationStore.getState()
 
   // Auto-focus text input when screen opens

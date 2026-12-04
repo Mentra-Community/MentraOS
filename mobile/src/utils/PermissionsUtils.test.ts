@@ -1,4 +1,4 @@
-import * as ExpoCalendar from "expo-calendar"
+import * as ExpoCalendar from "expo-calendar/legacy"
 import {Linking, PermissionsAndroid, Platform} from "react-native"
 import {check, PERMISSIONS, request, RESULTS} from "react-native-permissions"
 
@@ -16,7 +16,7 @@ jest.mock("@mentra/crust", () => ({
   default: {hasNotificationListenerPermission: jest.fn()},
 }))
 
-jest.mock("expo-calendar", () => ({
+jest.mock("expo-calendar/legacy", () => ({
   getCalendarPermissionsAsync: jest.fn(),
   requestCalendarPermissionsAsync: jest.fn(),
 }))

@@ -1,5 +1,14 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react"
-import {AppState, BackHandler, Keyboard, Platform, Pressable, TextInput, View} from "react-native"
+import {
+  AppState,
+  BackHandler,
+  Keyboard,
+  Platform,
+  Pressable,
+  TextInput,
+  View,
+  type TextInputInstance,
+} from "react-native"
 import {Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import BottomSheet, {
@@ -26,7 +35,7 @@ export default function AllAppsGridSheet({
 
   const [searchQuery, setSearchQuery] = useState("")
   const [isOpen, setIsOpen] = useState(false)
-  const searchInputRef = useRef<TextInput>(null)
+  const searchInputRef = useRef<TextInputInstance>(null)
   const clearSearch = useCallback(() => setSearchQuery(""), [])
   const addMiniapp = useCallback(() => {
     bottomSheetRef.current?.close()

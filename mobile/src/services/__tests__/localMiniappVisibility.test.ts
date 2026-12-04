@@ -19,7 +19,7 @@ describe("LocalMiniappRuntime visibility", () => {
   const appB = "com.example.visibility-b"
   const messages: Array<{packageName: string; type: unknown; visibility: unknown}> = []
   const listeners = new Set<(state: AppStateStatus) => void>()
-  let originalAppState: AppStateStatus
+  let originalAppState: typeof AppState.currentState
   let originalForeground: string | null
 
   beforeEach(() => {

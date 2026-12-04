@@ -2,11 +2,11 @@ import {GalleryScreen} from "@/components/glasses/Gallery/GalleryScreen"
 import {Screen} from "@/components/ignite"
 import {cameraPackageName} from "@/constants/miniapps"
 import {useRegisterCapsule} from "@/stores/capsule"
-import {useRef} from "react"
+import {useRef, type ComponentRef} from "react"
 import {View} from "react-native"
 
 export default function AsgGallery() {
-  const viewShotRef = useRef<View>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
 
   useRegisterCapsule({
     packageName: cameraPackageName,

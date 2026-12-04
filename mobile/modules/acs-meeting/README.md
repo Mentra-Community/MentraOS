@@ -153,15 +153,20 @@ The JS host that drives all of this lives in `mobile/modules/engine/src/services
 
 Add `"@mentra/acs-meeting"` to the host's Expo `plugins` list, including when this module
 is installed through `@mentra/engine`, then run Expo prebuild for the target platform. The
-plugin enables Android core library desugaring and builds `AzureCommunicationCommon` as the
-dynamic framework ACS requires on iOS. These requirements apply even when the host does not
-use Crust or Mapbox.
+plugin enables Android core library desugaring and adds the two Azure Communication Services
+frameworks to the iOS Podfile. These requirements apply even when the host does not use Crust
+or Mapbox.
 
-For iOS, run `expo prebuild --platform ios` and `pod install`. The plugin builds only
-`AzureCommunicationCommon` as a dynamic framework with `BUILD_LIBRARY_FOR_DISTRIBUTION=YES`.
-Calling's binary requires that framework at runtime and imports its generated Swift header
-and stable module interface at build time; CocoaPods' default static-library layout cannot
-satisfy that contract. The host's other pods retain their configured linkage.
+For iOS, run `expo prebuild --platform ios` and `pod install`. The plugin adds
+`AzureCommunicationCalling` (2.18.4) and `AzureCommunicationCommon` (1.3.8) to the app target
+from this module's own podspecs (`ios/AzureCommunicationCalling.podspec`,
+`ios/AzureCommunicationCommon.podspec`): Microsoft's prebuilt dynamic XCFrameworks, the same
+artifacts its SwiftPM packages use. Calling's binary loads Common.framework at runtime and
+imports its Swift header and module interface at build time, so both come as frameworks. Calling
+releases after 2.15.1, including the ones that build with Xcode 27, are not on CocoaPods trunk.
+To move to a newer release, change the version, URL and `sha256` in those podspecs (the checksum
+is in Microsoft's SwiftPM `Package.swift` for that tag). The host's other pods keep their
+configured linkage.
 
 ## The two transports
 

@@ -156,12 +156,12 @@ describe("alert sheet", () => {
   })
 
   it("treats Android back as cancel, and swallows it when the alert can't be dismissed", async () => {
-    const listeners: Array<() => boolean | null | undefined> = []
+    const listeners: Array<Parameters<typeof BackHandler.addEventListener>[1]> = []
     const addListener = jest.spyOn(BackHandler, "addEventListener").mockImplementation((_event, listener) => {
       listeners.push(listener)
       return {remove: () => listeners.splice(listeners.indexOf(listener), 1)}
     })
-    const pressBack = () => listeners[listeners.length - 1]?.()
+    const pressBack = () => listeners[listeners.length - 1]?.({type: "hardwareBackPress", timeStamp: 0})
     try {
       const screen = render(<ModalProvider>{null}</ModalProvider>)
       await show({title: "Pair your glasses", buttons: [{text: "Got it"}]})

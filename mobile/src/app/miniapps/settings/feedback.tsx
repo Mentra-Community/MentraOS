@@ -1,7 +1,7 @@
 import {useLocalSearchParams} from "expo-router"
 import * as ImagePicker from "expo-image-picker"
 import * as Clipboard from "expo-clipboard"
-import {useRef, useState} from "react"
+import {useRef, useState, type ComponentRef} from "react"
 import {Image, Platform, Pressable, ScrollView, TextInput, View, Linking, ActivityIndicator} from "react-native"
 
 import {Button, Icon, Screen, Text} from "@/components/ignite"
@@ -47,7 +47,7 @@ export default function FeedbackPage() {
 
   const {theme} = useAppTheme()
   const {user} = useAuth()
-  const viewShotRef = useRef<View>(null)
+  const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const {goBack, getPreviousRoute} = useNavigationStore.getState()
   const deployment = deploymentStore.getActive()
   const reviewUrl =
