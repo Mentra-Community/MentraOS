@@ -82,6 +82,28 @@ repository's own workflows keep their image's `DEVELOPER_DIR`. In the
 monorepo, the `maintain-mac-ci-runners` skill covers the Macs themselves:
 installing or upgrading Xcode, its license, and failures of this step.
 
+## Install Bun with the setup-bun action on self-hosted Macs
+
+A job that can land on a self-hosted Mac installs Bun with MentraOS's
+`setup-bun` action, never `oven-sh/setup-bun` directly. In the monorepo:
+
+```yaml
+      - uses: ./public/mentraos/.github/actions/setup-bun
+        with:
+          bun-version: "1.3.11"
+```
+
+MentraOS's own workflows use `./.github/actions/setup-bun`.
+
+`oven-sh/setup-bun` always installs into `$HOME/.bun/bin`, and several runners
+share each Mac as one user, with jobs asking for different Bun versions: one
+job's install rewrote the binary under another job's `bun`. The action gives
+each self-hosted runner its own install and changes nothing elsewhere. It's a
+local action, so it runs after the checkout, which must include
+`public/mentraos/.github/actions/setup-bun`. Linux jobs on Blacksmith get a
+fresh machine each and keep `oven-sh/setup-bun`. In the monorepo, the
+`maintain-mac-ci-runners` skill covers the failure it prevents.
+
 ## Check the complete workflow
 
 Inspect every job, runner matrix, input/default that supplies `runs-on`, and

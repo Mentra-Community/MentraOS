@@ -30,6 +30,7 @@ name: Example App Builds
       - "cloud-v2/packages/cloud-client/**"
       - ".github/workflows/example-app-builds.yml"
       - ".github/workflows/reusable-bluetooth-examples.yml"
+      - ".github/actions/setup-bun/**"
   workflow_dispatch:
 
 permissions:
