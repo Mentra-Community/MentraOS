@@ -177,14 +177,14 @@ test("a column can depend on a once-per-session answer: its cases name the value
   // Make can't depend on itself, nor Area on itself: only the once-per-session Make is offered.
   expect(menus.get("Area Depends on")!.options.map((option) => option.value)).toEqual(["", "damages.make"])
   await act(async () => menus.get("Area Depends on")!.onChange("damages.make"))
-  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: []}}])
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: [{place: "damages.make", is: []}]}])
 
   await render(<FormPreview template={template} onChange={onChange} layout="table" />)
   expect(body().textContent).toContain("Any other Make")
   await type(input("When Make is (comma-separated)"), "Hyundai, Kia")
   await render(<FormPreview template={template} onChange={onChange} layout="table" />)
   await type(textarea("Area Options, one per line: Hyundai, Kia"), "01 - HOOD")
-  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: ["Hyundai", "Kia"]}, options: ["01 - HOOD"]}])
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], options: ["01 - HOOD"]}])
 
   // Read-only, it says what it depends on and how many cases.
   await render(<FormPreview template={template} />)
@@ -200,7 +200,7 @@ test("a case's Required, turned off, stays said: a case that shows a hidden fiel
         label: "Damages",
         columns: [
           {id: "make", label: "Make", type: "text", perSession: true, required: true},
-          {id: "grid", label: "Grid", type: "choice", options: ["1"], hidden: true, variants: [{when: {place: "damages.make", is: ["Kia"]}, hidden: false, required: true}]},
+          {id: "grid", label: "Grid", type: "choice", options: ["1"], hidden: true, variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: true}]},
         ],
       },
     ],
@@ -208,7 +208,30 @@ test("a case's Required, turned off, stays said: a case that shows a hidden fiel
   await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
   const flags = body().querySelectorAll(".mentra-form-case .mentra-form-flag input")
   await click(flags[0]!) // the case's Required off
-  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: {place: "damages.make", is: ["Kia"]}, hidden: false, required: false}])
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: false}])
+})
+
+test("a case can need a second answer, the row's own: And when… adds one from the table's columns", async () => {
+  let template: FormTemplate = {
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true},
+          {id: "area", label: "Area", type: "choice", options: ["27 - Hood", "20 - Windshield"], required: true},
+          {id: "grid", label: "Grid", type: "choice", options: ["1"], hidden: true, variants: [{when: [{place: "damages.make", is: ["Jeep"]}], hidden: false, required: true}]},
+        ],
+      },
+    ],
+  }
+  await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
+  await click(button("And when…"))
+  expect(template.tables[0]!.columns[2]!.variants![0]!.when).toEqual([{place: "damages.make", is: ["Jeep"]}, {place: "damages.area", is: []}])
+  await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
+  await type(input("Area is (comma-separated)"), "27 - Hood")
+  expect(template.tables[0]!.columns[2]!.variants![0]!.when[1]).toEqual({place: "damages.area", is: ["27 - Hood"]})
 })
 
 test("a folded list closes on a press outside it and on Escape, and a case's list folds like the row's", async () => {
@@ -220,7 +243,7 @@ test("a folded list closes on a press outside it and on Escape, and a case's lis
         label: "Damages",
         columns: [
           {id: "make", label: "Make", type: "text", perSession: true, required: true},
-          {id: "area", label: "Area", type: "choice", required: true, options: ["01 - Hood", "02 - Roof"], variants: [{when: {place: "damages.make", is: ["Kia"]}, options: ["01 - HOOD", "02 - ROOF", "03 - TRUNK"]}]},
+          {id: "area", label: "Area", type: "choice", required: true, options: ["01 - Hood", "02 - Roof"], variants: [{when: [{place: "damages.make", is: ["Kia"]}], options: ["01 - HOOD", "02 - ROOF", "03 - TRUNK"]}]},
         ],
       },
     ],

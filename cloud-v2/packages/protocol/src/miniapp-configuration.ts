@@ -14,13 +14,14 @@ import {z} from "zod"
 
 import {
   CONTROLLER_TYPES,
+  controllersOf,
   FORM_ID,
   isSessionField,
   matchKey,
-  parsePlace,
   type ConfigurationFile,
   type FormField,
   type FormTemplate,
+  type FormVariant,
 } from "./miniapp-configuration-types"
 import {isLocalCanonicalHost} from "./miniapp-url"
 
@@ -76,11 +77,15 @@ const FormFieldSchema = z
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
     hidden: z.literal(true).optional(),
+    help: z.string().min(1).max(500).optional(),
     variants: z
       .array(
         z
           .object({
-            when: z.object({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(50)}).strict(),
+            when: z
+              .array(z.object({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(100)}).strict())
+              .min(1)
+              .max(3),
             options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
             required: z.boolean().optional(),
             hidden: z.boolean().optional(),
@@ -98,49 +103,85 @@ const unique = (ids: string[]) => new Set(ids).size === ids.length
 
 /**
  * Why a template's variants can't stand (design: design_docs/platform/enterprise/form-conditional-questions/spec.md),
- * or null: each names a controller that exists, holds one value for the session and has a plain type and no variants
- * of its own, and is required when what depends on it can be; no value picks two
- * variants; a choice controller's values are its options; each variant changes something, options on choices only;
- * and nothing is both hidden and required.
+ * or null. Each condition names a controller that exists, has a plain type, and is required when what depends on it
+ * can be; controllers may depend on others in turn, never in a loop. A controller is a single value for the session, or, for a column, another column of its
+ * table, read row by row. No two cases can both hold: they share a controller whose values they don't share. A choice
+ * controller's values are its options. Each case changes something, options on choices only, and nothing is both
+ * hidden and required.
  */
 export function variantProblem(template: FormTemplate): string | null {
-  const places = new Map<string, {field: FormField}>()
+  const places = new Map<string, {field: FormField; table?: string}>()
   for (const field of template.fields) places.set(field.id, {field})
-  for (const table of template.tables) for (const column of table.columns) places.set(`${table.id}.${column.id}`, {field: column})
-  const dependents: FormField[] = [...template.fields, ...template.tables.flatMap((table) => table.columns)]
-  for (const field of dependents) {
+  for (const table of template.tables) for (const column of table.columns) places.set(`${table.id}.${column.id}`, {field: column, table: table.id})
+  const dependents: {field: FormField; table?: string}[] = [
+    ...template.fields.map((field) => ({field})),
+    ...template.tables.flatMap((table) => table.columns.map((field) => ({field, table: table.id}))),
+  ]
+  for (const {field, table} of dependents) {
     const name = field.label
     if (field.hidden && field.required) return `${name} can't be both hidden and required`
     if (!field.variants) continue
-    const place = field.variants[0]!.when.place
-    if (field.variants.some((variant) => variant.when.place !== place)) return `${name}'s variants depend on one field`
-    const found = places.get(place)
-    if (!found) return `${name} depends on ${place}, which isn't in the form`
-    const controller = found.field
-    if (found.field === field) return `${name} can't depend on itself`
-    if (!CONTROLLER_TYPES.includes(controller.type)) return `${name} can't depend on ${controller.label}, a ${controller.type}`
-    if (controller.variants) return `${controller.label} has variants, so ${name} can't depend on it`
-    // One value for the session: a single field or a once-per-session column, never a value of each row.
-    if ("table" in parsePlace(place) && !controller.perSession)
-      return `${name} can't depend on ${controller.label}, which has a value per row`
-    const seen = new Set<string>()
+    const controllers = new Map<string, FormField>()
     for (const variant of field.variants) {
+      const named = variant.when.map((condition) => condition.place)
+      if (new Set(named).size !== named.length) return `A case of ${name} names one field twice`
+      for (const condition of variant.when) {
+        const found = places.get(condition.place)
+        if (!found) return `${name} depends on ${condition.place}, which isn't in the form`
+        const controller = found.field
+        if (controller === field) return `${name} can't depend on itself`
+        if (!CONTROLLER_TYPES.includes(controller.type)) return `${name} can't depend on ${controller.label}, a ${controller.type}`
+        // A row's value: only another column of the same table, row by row, can depend on it.
+        if (found.table && !controller.perSession && (found.table !== table || field.perSession))
+          return `${name} can't depend on ${controller.label}, which has a value per row of another place`
+        for (const value of condition.is)
+          if (controller.type === "choice" && !controller.options?.some((option) => matchKey(option) === matchKey(value)))
+            return `${value} isn't one of ${controller.label}'s options`
+        controllers.set(condition.place, controller)
+      }
       if (variant.options === undefined && variant.required === undefined && variant.hidden === undefined)
-        return `A variant of ${name} changes nothing`
+        return `A case of ${name} changes nothing`
       if (variant.options && field.type !== "choice") return `Only a choice has options: ${name}`
       if (variant.required && variant.hidden) return `${name} can't be both hidden and required`
       if (field.hidden && variant.hidden === false && variant.required === undefined)
-        return `A variant that shows ${name} says whether it's required`
-      for (const value of variant.when.is) {
-        const key = matchKey(value)
-        if (seen.has(key)) return `${value} picks two variants of ${name}`
-        seen.add(key)
-        if (controller.type === "choice" && !controller.options?.some((option) => matchKey(option) === key))
-          return `${value} isn't one of ${controller.label}'s options`
-      }
+        return `A case that shows ${name} says whether it's required`
     }
+    // Two cases never hold at once: some controller both name has no value in common.
+    const apart = (a: FormVariant, b: FormVariant) =>
+      a.when.some((one) =>
+        b.when.some(
+          (other) =>
+            other.place === one.place && !one.is.some((value) => other.is.some((alike) => matchKey(alike) === matchKey(value))),
+        ),
+      )
+    for (const [index, variant] of field.variants.entries())
+      for (const other of field.variants.slice(index + 1))
+        if (!apart(variant, other)) return `Two cases of ${name} can both hold`
     const requiredSomewhere = field.required === true || field.variants.some((variant) => variant.required === true)
-    if (requiredSomewhere && !controller.required) return `${controller.label} is needed by ${name}, so it must be required`
+    for (const controller of controllers.values())
+      if (requiredSomewhere && !controller.required) return `${controller.label} is needed by ${name}, so it must be required`
+  }
+  // Chains are fine (a grid by area, an area by make), loops aren't: no field may depend on itself through others.
+  const dependsOn = new Map<string, string[]>()
+  const label = new Map<string, string>()
+  for (const field of template.fields) label.set(field.id, field.label)
+  for (const table of template.tables) for (const column of table.columns) label.set(`${table.id}.${column.id}`, column.label)
+  for (const field of template.fields) dependsOn.set(field.id, controllersOf(field))
+  for (const table of template.tables) for (const column of table.columns) dependsOn.set(`${table.id}.${column.id}`, controllersOf(column))
+  const done = new Set<string>()
+  const visit = (place: string, path: string[]): string | null => {
+    if (path.includes(place)) return `${[...path.slice(path.indexOf(place)), place].map((one) => label.get(one) ?? one).join(" → ")}: a loop`
+    if (done.has(place)) return null
+    for (const next of dependsOn.get(place) ?? []) {
+      const loop = visit(next, [...path, place])
+      if (loop) return loop
+    }
+    done.add(place)
+    return null
+  }
+  for (const place of dependsOn.keys()) {
+    const loop = visit(place, [])
+    if (loop) return `Fields can't depend on each other in a loop: ${loop}`
   }
   return null
 }

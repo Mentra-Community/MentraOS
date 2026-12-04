@@ -184,7 +184,7 @@ describe("form template variants", () => {
             type: "choice",
             required: true,
             options: codes("M22"),
-            variants: [{when: {place: "damages.make", is: ["Hyundai", "Kia"]}, options: codes("GLOVIS")}],
+            variants: [{when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], options: codes("GLOVIS")}],
             ...changes.area,
           },
           {
@@ -193,7 +193,7 @@ describe("form template variants", () => {
             type: "choice",
             hidden: true,
             options: ["1", "2"],
-            variants: [{when: {place: "damages.make", is: ["Hyundai", "Kia"]}, hidden: false, required: true}],
+            variants: [{when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], hidden: false, required: true}],
             ...changes.grid,
           },
         ],
@@ -211,33 +211,70 @@ describe("form template variants", () => {
 
   test("the field as it stands: the make's list, the default for any other make, nothing while it's empty", () => {
     const area = (dvi().tables[0]!.columns[1] as FormField)
-    expect(fieldAsItStands(area, " KIA ")?.options).toEqual(codes("GLOVIS"))
-    expect(fieldAsItStands(area, "Ford")?.options).toEqual(codes("M22"))
-    expect(fieldAsItStands(area, "")).toBeNull()
+    const make = (value: string) => () => value
+    expect(fieldAsItStands(area, make(" KIA "))?.options).toEqual(codes("GLOVIS"))
+    expect(fieldAsItStands(area, make("Ford"))?.options).toEqual(codes("M22"))
+    expect(fieldAsItStands(area, make(""))).toBeNull()
     const grid = dvi().tables[0]!.columns[2] as FormField
-    expect(fieldAsItStands(grid, "Kia")).toMatchObject({required: true})
-    expect(fieldAsItStands(grid, "Kia")?.hidden).toBeUndefined()
-    expect(fieldAsItStands(grid, "Ford")).toMatchObject({hidden: true})
-    expect(fieldAsItStands(grid, "Ford")?.variants).toBeUndefined()
+    expect(fieldAsItStands(grid, make("Kia"))).toMatchObject({required: true})
+    expect(fieldAsItStands(grid, make("Kia"))?.hidden).toBeUndefined()
+    expect(fieldAsItStands(grid, make("Ford"))).toMatchObject({hidden: true})
+    expect(fieldAsItStands(grid, make("Ford"))?.variants).toBeUndefined()
   })
 
   test("a template that breaks a rule is refused, with why", () => {
-    expect(problem(dvi({area: {variants: [{when: {place: "damages.model", is: ["Kia"]}, options: ["x"]}]}}))).toContain("isn't in the form")
+    expect(problem(dvi({area: {variants: [{when: [{place: "damages.model", is: ["Kia"]}], options: ["x"]}]}}))).toContain("isn't in the form")
     expect(problem(dvi({make: {required: undefined}}))).toContain("must be required")
     expect(problem(dvi({make: {type: "photo"}}))).toContain("can't depend on Make")
-    expect(problem(dvi({area: {variants: [{when: {place: "damages.make", is: ["Kia"]}}]}}))).toContain("changes nothing")
+    expect(problem(dvi({area: {variants: [{when: [{place: "damages.make", is: ["Kia"]}]}]}}))).toContain("changes nothing")
     expect(
-      problem(dvi({area: {variants: [{when: {place: "damages.make", is: ["Kia"]}, options: ["a"]}, {when: {place: "damages.make", is: ["kia"]}, options: ["b"]}]}})),
-    ).toContain("picks two variants")
-    expect(problem(dvi({grid: {variants: [{when: {place: "damages.area", is: ["01 - M22 Antenna"]}, hidden: false, required: false}]}}))).toContain("has variants")
+      problem(dvi({area: {variants: [{when: [{place: "damages.make", is: ["Kia"]}], options: ["a"]}, {when: [{place: "damages.make", is: ["kia"]}], options: ["b"]}]}})),
+    ).toContain("can both hold")
+    // A chain (the grid by area, the area by make) stands; a loop doesn't.
+    expect(problem(dvi({grid: {variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], hidden: false, required: false}]}}))).toBeNull()
+    expect(
+      problem(
+        dvi({
+          area: {variants: [{when: [{place: "damages.grid", is: ["1"]}], options: ["01 - M22 Antenna"]}]},
+          grid: {hidden: undefined, required: true, variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], options: ["2"]}]},
+        }),
+      ),
+    ).toContain("loop")
     expect(problem(dvi({grid: {required: true}}))).toContain("both hidden and required")
-    expect(problem(dvi({grid: {variants: [{when: {place: "damages.make", is: ["Kia"]}, hidden: false}]}}))).toContain("says whether it's required")
+    expect(problem(dvi({grid: {variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false}]}}))).toContain("says whether it's required")
     expect(problem(dvi({make: {type: "choice", options: ["Ford", "Hyundai"]}}))).toContain("isn't one of Make's options")
   })
 
-  test("a controller holds one value for the session, never one per row", () => {
-    const grid = {hidden: undefined, variants: undefined}
-    const area = {variants: [{when: {place: "damages.grid", is: ["1"]}, options: ["b"]}]}
-    expect(problem(dvi({grid, area}))).toContain("has a value per row")
+  test("a case can also depend on the row's own value: a grid by make and area, standing per row", () => {
+    const jeep = {
+      when: [
+        {place: "damages.make", is: ["Jeep", "Ram"]},
+        {place: "damages.area", is: ["01 - M22 Antenna"]},
+      ],
+      hidden: false,
+      required: true,
+    }
+    // An area with one list for every make, so it can be a controller.
+    const template = dvi({area: {variants: undefined}, grid: {variants: [...(dvi().tables[0]!.columns[2] as FormField).variants!, jeep]}})
+    expect(problem(template)).toBeNull()
+    const grid = template.tables[0]!.columns[2] as FormField
+    // The whole form: the make is known, the row's area isn't yet: the Jeep case is left to stand per row.
+    const forJeep = fieldAsItStands(grid, (place) => (place === "damages.make" ? "Jeep" : undefined))!
+    expect(forJeep.variants).toEqual([{...jeep, when: [jeep.when[1]]}])
+    expect(fieldAsItStands(forJeep, () => "01 - M22 Antenna")).toMatchObject({required: true})
+    expect(fieldAsItStands(forJeep, () => "02 - M22 Battery")).toMatchObject({hidden: true})
+    expect(fieldAsItStands(forJeep, () => "")).toBeNull()
+    // A Kia's grid holds whatever the area, even an empty one: the Jeep case is ruled out by the make.
+    expect(fieldAsItStands(grid, (place) => (place === "damages.make" ? "Kia" : ""))).toMatchObject({required: true})
+    // A Kia's grid holds whatever the area.
+    expect(fieldAsItStands(grid, (place) => (place === "damages.make" ? "Kia" : undefined))).toMatchObject({required: true})
+  })
+
+  test("two cases that can both hold, or a row's value read from elsewhere, are refused", () => {
+    const both = {variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: true}, {when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], hidden: false, required: true}]}
+    expect(problem(dvi({area: {variants: undefined}, grid: both}))).toContain("can both hold")
+    const other = {id: "parts", label: "Parts", columns: [{id: "part", label: "Part", type: "choice", options: ["a"], variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], options: ["b"]}]}]}
+    const template = dvi({area: {variants: undefined}})
+    expect(problem({...template, tables: [...template.tables, other]})).toContain("value per row of another place")
   })
 })
