@@ -212,12 +212,7 @@
         "label": "Support",
         "href": "https://discord.gg/5ukNvkEAqT"
       }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Submit a miniapp",
-      "href": "https://apps.mentraglass.com/submit"
-    }
+    ]
   },
   "contextual": {
     "options": ["copy", "view", "chatgpt", "claude", "perplexity", "cursor", "vscode"]
