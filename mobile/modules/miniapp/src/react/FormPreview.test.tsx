@@ -62,7 +62,8 @@ async function click(element: Element) {
   await act(async () => void (element as HTMLElement).click())
 }
 
-const button = (text: string) => Array.from(body().querySelectorAll("button")).find((item) => item.textContent === text)!
+const button = (text: string) =>
+  Array.from(body().querySelectorAll("button")).find((item) => item.textContent === text)!
 
 test("read-only shows each field and column with its type, options and flags, and no inputs", async () => {
   await render(<FormPreview template={DVI} />)
@@ -88,7 +89,9 @@ test("a rename keeps the id; an added field gets a fresh one", async () => {
 
 test("each Remove is named after what it removes", async () => {
   await render(<FormPreview template={DVI} onChange={() => {}} />)
-  const names = Array.from(body().querySelectorAll("button"), (node) => node.getAttribute("aria-label")).filter((name) => name?.startsWith("Remove"))
+  const names = Array.from(body().querySelectorAll("button"), (node) => node.getAttribute("aria-label")).filter(
+    (name) => name?.startsWith("Remove"),
+  )
   expect(names).toEqual(["Remove VIN", "Remove Damages", "Remove VIN", "Remove Damage Area"])
 })
 
@@ -98,7 +101,13 @@ test("the flags toggle on and off, and a choice keeps its options one per line",
   await render(<FormPreview template={template} onChange={onChange} />)
   const flags = body().querySelectorAll(".mentra-form-table .mentra-form-flag input")
   await click(flags[0]!) // VIN column: Required on
-  expect(template.tables[0]!.columns[0]).toEqual({id: "vin", label: "VIN", type: "text", perSession: true, required: true})
+  expect(template.tables[0]!.columns[0]).toEqual({
+    id: "vin",
+    label: "VIN",
+    type: "text",
+    perSession: true,
+    required: true,
+  })
 
   await render(<FormPreview template={template} onChange={onChange} />)
   await click(body().querySelectorAll(".mentra-form-table .mentra-form-flag input")[2]!) // VIN column: Once per session off
@@ -130,7 +139,9 @@ test("with a source, Process says it replaces edits; while processing and on err
   expect(body().textContent).toContain("Processing the document…")
   expect(body().querySelector(".mentra-form-fields")).toBeNull()
 
-  await render(<FormPreview template={DVI} onChange={() => {}} source={{...source, error: "No form in this workbook."}} />)
+  await render(
+    <FormPreview template={DVI} onChange={() => {}} source={{...source, error: "No form in this workbook."}} />,
+  )
   expect(body().querySelector('[role="alert"]')?.textContent).toBe("No form in this workbook.")
 })
 
@@ -140,9 +151,24 @@ test("a host's controls draw every control, and the table layout heads the colum
     drawn.push(kind)
     return <i data-control={kind} aria-label={props.label} />
   }
-  const controls = {Input: mark("input"), Select: mark("select"), Checkbox: mark("checkbox"), Textarea: mark("textarea"), Button: mark("button")}
+  const controls = {
+    Input: mark("input"),
+    Select: mark("select"),
+    Checkbox: mark("checkbox"),
+    Textarea: mark("textarea"),
+    Button: mark("button"),
+  }
   const source = {onChoose() {}, onProcess() {}, processing: false}
-  await render(<FormPreview template={DVI} onChange={() => {}} source={source} controls={controls} layout="table" copy={{perSession: "Once per report"}} />)
+  await render(
+    <FormPreview
+      template={DVI}
+      onChange={() => {}}
+      source={source}
+      controls={controls}
+      layout="table"
+      copy={{perSession: "Once per report"}}
+    />,
+  )
   expect(body().querySelectorAll("input, select, textarea, button")).toHaveLength(0)
   expect(new Set(drawn)).toEqual(new Set(["input", "select", "checkbox", "textarea", "button"]))
   expect(body().querySelector(".mentra-form-table .mentra-form-head")?.textContent).toContain("Once per report")
@@ -172,7 +198,12 @@ test("a column can depend on a once-per-session answer: its cases name the value
   const onChange = (next: FormTemplate) => (template = next)
   // The host's menus, to pick from them as a person would.
   const menus = new Map<string, {options: {value: string}[]; onChange(value: string): void}>()
-  const controls = {Select: (props: {label: string; options: {value: string}[]; onChange(value: string): void}) => (menus.set(props.label, props), null)}
+  const controls = {
+    Select: (props: {label: string; options: {value: string}[]; onChange(value: string): void}) => (
+      menus.set(props.label, props),
+      null
+    ),
+  }
   await render(<FormPreview template={template} onChange={onChange} layout="table" controls={controls} />)
   // Make can't depend on itself, nor Area on itself: only the once-per-session Make is offered.
   expect(menus.get("Area Depends on")!.options.map((option) => option.value)).toEqual(["", "damages.make"])
@@ -184,7 +215,9 @@ test("a column can depend on a once-per-session answer: its cases name the value
   await type(input("When Make is (comma-separated)"), "Hyundai, Kia")
   await render(<FormPreview template={template} onChange={onChange} layout="table" />)
   await type(textarea("Area Options, one per line: Hyundai, Kia"), "01 - HOOD")
-  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], options: ["01 - HOOD"]}])
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([
+    {when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], options: ["01 - HOOD"]},
+  ])
 
   // Read-only, it says what it depends on and how many cases.
   await render(<FormPreview template={template} />)
@@ -200,7 +233,14 @@ test("a case's Required, turned off, stays said: a case that shows a hidden fiel
         label: "Damages",
         columns: [
           {id: "make", label: "Make", type: "text", perSession: true, required: true},
-          {id: "grid", label: "Grid", type: "choice", options: ["1"], hidden: true, variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: true}]},
+          {
+            id: "grid",
+            label: "Grid",
+            type: "choice",
+            options: ["1"],
+            hidden: true,
+            variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: true}],
+          },
         ],
       },
     ],
@@ -208,7 +248,9 @@ test("a case's Required, turned off, stays said: a case that shows a hidden fiel
   await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
   const flags = body().querySelectorAll(".mentra-form-case .mentra-form-flag input")
   await click(flags[0]!) // the case's Required off
-  expect(template.tables[0]!.columns[1]!.variants).toEqual([{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: false}])
+  expect(template.tables[0]!.columns[1]!.variants).toEqual([
+    {when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: false},
+  ])
 })
 
 test("a case can need a second answer, the row's own: And when… adds one from the table's columns", async () => {
@@ -221,14 +263,24 @@ test("a case can need a second answer, the row's own: And when… adds one from 
         columns: [
           {id: "make", label: "Make", type: "text", perSession: true, required: true},
           {id: "area", label: "Area", type: "choice", options: ["27 - Hood", "20 - Windshield"], required: true},
-          {id: "grid", label: "Grid", type: "choice", options: ["1"], hidden: true, variants: [{when: [{place: "damages.make", is: ["Jeep"]}], hidden: false, required: true}]},
+          {
+            id: "grid",
+            label: "Grid",
+            type: "choice",
+            options: ["1"],
+            hidden: true,
+            variants: [{when: [{place: "damages.make", is: ["Jeep"]}], hidden: false, required: true}],
+          },
         ],
       },
     ],
   }
   await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
   await click(button("And when…"))
-  expect(template.tables[0]!.columns[2]!.variants![0]!.when).toEqual([{place: "damages.make", is: ["Jeep"]}, {place: "damages.area", is: []}])
+  expect(template.tables[0]!.columns[2]!.variants![0]!.when).toEqual([
+    {place: "damages.make", is: ["Jeep"]},
+    {place: "damages.area", is: []},
+  ])
   await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
   await type(input("Area is (comma-separated)"), "27 - Hood")
   expect(template.tables[0]!.columns[2]!.variants![0]!.when[1]).toEqual({place: "damages.area", is: ["27 - Hood"]})
@@ -243,7 +295,16 @@ test("a folded list closes on a press outside it and on Escape, and a case's lis
         label: "Damages",
         columns: [
           {id: "make", label: "Make", type: "text", perSession: true, required: true},
-          {id: "area", label: "Area", type: "choice", required: true, options: ["01 - Hood", "02 - Roof"], variants: [{when: [{place: "damages.make", is: ["Kia"]}], options: ["01 - HOOD", "02 - ROOF", "03 - TRUNK"]}]},
+          {
+            id: "area",
+            label: "Area",
+            type: "choice",
+            required: true,
+            options: ["01 - Hood", "02 - Roof"],
+            variants: [
+              {when: [{place: "damages.make", is: ["Kia"]}], options: ["01 - HOOD", "02 - ROOF", "03 - TRUNK"]},
+            ],
+          },
         ],
       },
     ],
@@ -256,7 +317,12 @@ test("a folded list closes on a press outside it and on Escape, and a case's lis
   expect(boxes[0]!.open).toBe(false)
   boxes[1]!.open = true
   // A press inside keeps it open; Escape closes it.
-  await act(async () => void boxes[1]!.querySelector("textarea")!.dispatchEvent(new Event("pointerdown", {bubbles: true, composed: true})))
+  await act(
+    async () =>
+      void boxes[1]!
+        .querySelector("textarea")!
+        .dispatchEvent(new Event("pointerdown", {bubbles: true, composed: true})),
+  )
   expect(boxes[1]!.open).toBe(true)
   await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"})))
   expect(boxes[1]!.open).toBe(false)
