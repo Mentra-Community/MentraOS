@@ -58,6 +58,15 @@ test("a long press holds a pointer on the control, then lifts it there", async (
   expect(result!.checks).toEqual([{step: 'see "Held, then let go"', ok: true}])
 }, 30_000)
 
+test("a control greyed out with aria-disabled still takes the tap, as it does a person's", async () => {
+  const [result] = await runScenarios(
+    page("greyed"),
+    [{name: "greyed", about: "greyed", steps: [{open: ""}, {tap: "Form incomplete"}, {see: "Shown what's missing"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks).toEqual([{step: 'see "Shown what\'s missing"', ok: true}])
+}, 30_000)
+
 test("neverSee catches a screen shown only for a moment, which notSee after it misses", async () => {
   const [result] = await runScenarios(
     page("flash"),

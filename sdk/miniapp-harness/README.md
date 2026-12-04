@@ -67,7 +67,7 @@ See `miniapps/documentation/scenarios/` for one, and `miniapps/notes/scenarios/`
   routes: {"GET /api/reports": {status: 500}},                // backend answers or failures
   steps: [
     {open: ""},                       // the screen opens (a hash route)
-    {tap: "New report"},              // a button, link or text by name
+    {tap: "New report"},              // a button, link or text by name; one greyed out with aria-disabled too
     {longPress: "Basement"},          // held 800 ms, then lifted: a long press (selects a row, opens a menu)
     {hearing: "the VIN is"},           // words still being said: a partial, not final
     {say: "the VIN is 1HGCM82643A004352"},
