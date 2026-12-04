@@ -263,11 +263,30 @@ describe("form template variants", () => {
     expect(forJeep.variants).toEqual([{...jeep, when: [jeep.when[1]]}])
     expect(fieldAsItStands(forJeep, () => "01 - M22 Antenna")).toMatchObject({required: true})
     expect(fieldAsItStands(forJeep, () => "02 - M22 Battery")).toMatchObject({hidden: true})
-    expect(fieldAsItStands(forJeep, () => "")).toBeNull()
+    // An area not said yet: the grid stays as it is, hidden, until it is.
+    expect(fieldAsItStands(forJeep, () => "")).toMatchObject({hidden: true})
     // A Kia's grid holds whatever the area, even an empty one: the Jeep case is ruled out by the make.
     expect(fieldAsItStands(grid, (place) => (place === "damages.make" ? "Kia" : ""))).toMatchObject({required: true})
     // A Kia's grid holds whatever the area.
     expect(fieldAsItStands(grid, (place) => (place === "damages.make" ? "Kia" : undefined))).toMatchObject({required: true})
+  })
+
+  test("a case that only hides waits for nothing: a size is kept before the type that may hide it", () => {
+    const severity = {
+      id: "severity",
+      label: "Severity",
+      type: "choice" as const,
+      options: ["1", "2"],
+      required: true as const,
+      variants: [{when: [{place: "damages.type", is: ["Cannot inspect"]}], hidden: true, required: false}],
+    }
+    expect(fieldAsItStands(severity, () => "")).toEqual({id: "severity", label: "Severity", type: "choice", options: ["1", "2"], required: true})
+    expect(fieldAsItStands(severity, () => "Cannot inspect")).toMatchObject({hidden: true})
+    expect(fieldAsItStands(severity, () => "Cannot inspect")?.required).toBeUndefined()
+    // Read for the whole form, the case stands per row.
+    expect(fieldAsItStands(severity, () => undefined)?.variants).toEqual(severity.variants)
+    // A case that changes the list still waits for its answer.
+    expect(fieldAsItStands({...severity, variants: [{when: [{place: "damages.type", is: ["Cannot inspect"]}], options: ["0"]}]}, () => "")).toBeNull()
   })
 
   test("two cases that can both hold, or a row's value read from elsewhere, are refused", () => {

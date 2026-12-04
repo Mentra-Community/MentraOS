@@ -114,8 +114,9 @@ export const controllersOf = (field: FormField): string[] => [
 
 /**
  * The field as it stands for its controllers' values (`valueOf`): its own options, required and hidden with the
- * variant those values pick applied. `null` while a case no given answer rules out needs an answer still empty: no
- * list is right before it, so it takes no value. `valueOf` answers `undefined` for a controller it can't know yet, a row's value when the whole
+ * variant those values pick applied. `null` while a case no given answer rules out changes the list and needs an
+ * answer still empty: no list is right before it, so it takes no value. A case that only hides or requires leaves the
+ * field as its own until that answer. `valueOf` answers `undefined` for a controller it can't know yet, a row's value when the whole
  * form is read: the field then keeps the cases still possible, with only those conditions left, to stand per row. A
  * field with no variants stands as it is.
  */
@@ -133,11 +134,16 @@ export function fieldAsItStands(
   const possible = variants.filter((variant) => variant.when.every((condition) => !given(condition.place) || holds(condition)))
   const variant = possible.find((one) => one.when.every((condition) => given(condition.place)))
   if (!variant) {
-    // A case still possible needs an answer not given yet: no list is right before it.
-    if (possible.some((one) => one.when.some((condition) => values.get(condition.place) !== undefined && !given(condition.place))))
-      return null
+    // A case still possible that needs an answer not given yet: when it changes the list, no list is right before it;
+    // when it only hides or requires (no severity for a panel that can't be inspected), the field's own stands till then.
+    const pending = possible.filter((one) =>
+      one.when.some((condition) => values.get(condition.place) !== undefined && !given(condition.place)),
+    )
+    if (pending.some((one) => one.options)) return null
     // Those that need a row's value stand per row, with only those conditions left.
-    const left = possible.map((one) => ({...one, when: one.when.filter((condition) => values.get(condition.place) === undefined)}))
+    const left = possible
+      .filter((one) => !pending.includes(one))
+      .map((one) => ({...one, when: one.when.filter((condition) => values.get(condition.place) === undefined)}))
     return left.length ? {...own, variants: left} : own
   }
   const {required: _required, hidden: _hidden, ...rest} = own
