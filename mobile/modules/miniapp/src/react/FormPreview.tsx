@@ -55,13 +55,34 @@ export interface FormSource {
 /** The host's controls. Each takes what it shows and reports changes as values; it draws its own markup. */
 export interface FormControls {
   Input(props: {value: string; label: string; disabled?: boolean; onChange(value: string): void}): ReactNode
-  Select(props: {value: string; label: string; options: {value: string; label: string}[]; disabled?: boolean; onChange(value: string): void}): ReactNode
+  Select(props: {
+    value: string
+    label: string
+    options: {value: string; label: string}[]
+    disabled?: boolean
+    onChange(value: string): void
+  }): ReactNode
   /** `label` names the box; under column headings the heading says it, so a host may show it to assistive technology only. */
   Checkbox(props: {checked: boolean; label: string; disabled?: boolean; onChange(checked: boolean): void}): ReactNode
   /** Grows with its text where the host can. `purpose`: the instructions for the AI, or a choice's options. */
-  Textarea(props: {value: string; label: string; purpose: "instructions" | "options"; placeholder?: string; readOnly?: boolean; disabled?: boolean; onChange(value: string): void; onBlur?(): void}): ReactNode
+  Textarea(props: {
+    value: string
+    label: string
+    purpose: "instructions" | "options"
+    placeholder?: string
+    readOnly?: boolean
+    disabled?: boolean
+    onChange(value: string): void
+    onBlur?(): void
+  }): ReactNode
   /** `primary` is the one main action (Process); `remove` takes something away. */
-  Button(props: {children: ReactNode; label?: string; kind?: "primary" | "remove"; disabled?: boolean; onClick(): void}): ReactNode
+  Button(props: {
+    children: ReactNode
+    label?: string
+    kind?: "primary" | "remove"
+    disabled?: boolean
+    onClick(): void
+  }): ReactNode
 }
 
 export interface FormPreviewProps {
@@ -147,10 +168,21 @@ export const emptyFormTemplate = (): FormTemplate => ({fields: [], tables: []})
 /** The plain controls: elements with `mentra-form-*` classes, for a host that styles those. */
 const PLAIN: FormControls = {
   Input: ({value, label, disabled, onChange}) => (
-    <input className="mentra-form-input" aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
+    <input
+      className="mentra-form-input"
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+    />
   ),
   Select: ({value, label, options, disabled, onChange}) => (
-    <select className="mentra-form-select" aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
+    <select
+      className="mentra-form-select"
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}>
       {options.map((option) => (
         <option key={option.value} value={option.value}>
           {option.label}
@@ -160,7 +192,12 @@ const PLAIN: FormControls = {
   ),
   Checkbox: ({checked, label, disabled, onChange}) => (
     <label className="mentra-form-flag">
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
       {label}
     </label>
   ),
@@ -205,7 +242,9 @@ function controllersOf(template: FormTemplate): {place: string; label: string}[]
   return [
     ...template.fields.filter(plain).map((field) => ({place: field.id, label: field.label})),
     ...template.tables.flatMap((table) =>
-      table.columns.filter((column) => column.perSession && plain(column)).map((column) => ({place: `${table.id}.${column.id}`, label: column.label})),
+      table.columns
+        .filter((column) => column.perSession && plain(column))
+        .map((column) => ({place: `${table.id}.${column.id}`, label: column.label})),
     ),
   ]
 }
@@ -214,7 +253,10 @@ function controllersOf(template: FormTemplate): {place: string; label: string}[]
 function dependent(field: FormField, place: string): FormField {
   const {variants: _variants, ...rest} = field
   if (!place) return rest
-  const keep = field.variants?.map((variant) => ({...variant, when: [{...variant.when[0]!, place}, ...variant.when.slice(1)]}))
+  const keep = field.variants?.map((variant) => ({
+    ...variant,
+    when: [{...variant.when[0]!, place}, ...variant.when.slice(1)],
+  }))
   return {...rest, variants: keep?.length ? keep : [{when: [{place, is: []}]}]}
 }
 
@@ -229,7 +271,10 @@ const rowControllersOf = (table: FormTable, column: FormField): {place: string; 
 /** Comma-separated values as a condition's list, each trimmed of what typing left at its start. */
 const valuesOf = (text: string) => text.split(",").map((item) => item.trimStart())
 
-const templateIds = (template: FormTemplate) => [...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]
+const templateIds = (template: FormTemplate) => [
+  ...template.fields.map((field) => field.id),
+  ...template.tables.map((table) => table.id),
+]
 
 /** What one editor draws with: its words, its controls and its layout. */
 interface Kit {
@@ -243,18 +288,43 @@ interface Kit {
 /** The answers one field can depend on: the session's single values, and for a column its table's row values. */
 type Pool = {place: string; label: string}[]
 
-export function FormPreview({template, onChange, source, disabled = false, className, copy: words, controls, layout = "stacked"}: FormPreviewProps): ReactNode {
-  const kit: Kit = {copy: {...FORM_PREVIEW_COPY, ...words}, ui: {...PLAIN, ...controls}, table: layout === "table", controllers: controllersOf(template)}
+export function FormPreview({
+  template,
+  onChange,
+  source,
+  disabled = false,
+  className,
+  copy: words,
+  controls,
+  layout = "stacked",
+}: FormPreviewProps): ReactNode {
+  const kit: Kit = {
+    copy: {...FORM_PREVIEW_COPY, ...words},
+    ui: {...PLAIN, ...controls},
+    table: layout === "table",
+    controllers: controllersOf(template),
+  }
   const {copy, ui} = kit
   const editable = onChange !== undefined && !disabled
   const set = (next: Partial<FormTemplate>) => onChange?.({...template, ...next})
   const setField = (index: number, field: FormField | null) =>
-    set({fields: field === null ? template.fields.filter((_, at) => at !== index) : template.fields.map((old, at) => (at === index ? field : old))})
+    set({
+      fields:
+        field === null
+          ? template.fields.filter((_, at) => at !== index)
+          : template.fields.map((old, at) => (at === index ? field : old)),
+    })
   const setTable = (index: number, table: FormTable | null) =>
-    set({tables: table === null ? template.tables.filter((_, at) => at !== index) : template.tables.map((old, at) => (at === index ? table : old))})
+    set({
+      tables:
+        table === null
+          ? template.tables.filter((_, at) => at !== index)
+          : template.tables.map((old, at) => (at === index ? table : old)),
+    })
 
   return (
-    <div className={["mentra-form", kit.table ? "mentra-form-table-layout" : null, className].filter(Boolean).join(" ")}>
+    <div
+      className={["mentra-form", kit.table ? "mentra-form-table-layout" : null, className].filter(Boolean).join(" ")}>
       {source ? (
         <div className="mentra-form-source">
           <div className="mentra-form-row">
@@ -322,19 +392,41 @@ export function FormPreview({template, onChange, source, disabled = false, class
       ) : (
         <>
           <section className="mentra-form-fields" aria-label={copy.fields}>
-            {template.fields.length === 0 && template.tables.length === 0 ? <p className="mentra-form-empty">{copy.empty}</p> : null}
+            {template.fields.length === 0 && template.tables.length === 0 ? (
+              <p className="mentra-form-empty">{copy.empty}</p>
+            ) : null}
             {editable && kit.table && template.fields.length > 0 ? <Headings kit={kit} column={false} /> : null}
             {template.fields.map((field, index) => (
-              <FieldRow key={field.id} field={field} editable={editable} kit={kit} onChange={(next) => setField(index, next)} />
+              <FieldRow
+                key={field.id}
+                field={field}
+                editable={editable}
+                kit={kit}
+                onChange={(next) => setField(index, next)}
+              />
             ))}
             {editable ? (
-              <ui.Button onClick={() => set({fields: [...template.fields, {id: freshFormId("New field", templateIds(template)), label: "New field", type: "text"}]})}>
+              <ui.Button
+                onClick={() =>
+                  set({
+                    fields: [
+                      ...template.fields,
+                      {id: freshFormId("New field", templateIds(template)), label: "New field", type: "text"},
+                    ],
+                  })
+                }>
                 {copy.addField}
               </ui.Button>
             ) : null}
           </section>
           {template.tables.map((table, index) => (
-            <TableSection key={table.id} table={table} editable={editable} kit={kit} onChange={(next) => setTable(index, next)} />
+            <TableSection
+              key={table.id}
+              table={table}
+              editable={editable}
+              kit={kit}
+              onChange={(next) => setTable(index, next)}
+            />
           ))}
           {editable ? (
             <ui.Button
@@ -342,11 +434,14 @@ export function FormPreview({template, onChange, source, disabled = false, class
                 set({
                   tables: [
                     ...template.tables,
-                    {id: freshFormId("New table", templateIds(template)), label: "New table", columns: [{id: "new_column", label: "New column", type: "text"}]},
+                    {
+                      id: freshFormId("New table", templateIds(template)),
+                      label: "New table",
+                      columns: [{id: "new_column", label: "New column", type: "text"}],
+                    },
                   ],
                 })
-              }
-            >
+              }>
               {copy.addTable}
             </ui.Button>
           ) : null}
@@ -364,7 +459,13 @@ export function FormPreview({template, onChange, source, disabled = false, class
 function Folded({count, copy, children}: {count: number; copy: FormPreviewCopy; children: ReactNode}): ReactNode {
   return (
     <details className="mentra-form-options-box" ref={closesOutside}>
-      <summary>{count === 0 ? copy.sameOptions : count === 1 ? copy.oneOption : copy.optionCount.replace("{count}", String(count))}</summary>
+      <summary>
+        {count === 0
+          ? copy.sameOptions
+          : count === 1
+            ? copy.oneOption
+            : copy.optionCount.replace("{count}", String(count))}
+      </summary>
       {children}
     </details>
   )
@@ -414,17 +515,34 @@ function Headings({kit, column}: {kit: Kit; column: boolean}): ReactNode {
   )
 }
 
-function TableSection({table, editable, kit, onChange}: {table: FormTable; editable: boolean; kit: Kit; onChange(table: FormTable | null): void}): ReactNode {
+function TableSection({
+  table,
+  editable,
+  kit,
+  onChange,
+}: {
+  table: FormTable
+  editable: boolean
+  kit: Kit
+  onChange(table: FormTable | null): void
+}): ReactNode {
   const {copy, ui} = kit
   const setColumn = (index: number, column: FormField | null) => {
-    const columns = column === null ? table.columns.filter((_, at) => at !== index) : table.columns.map((old, at) => (at === index ? column : old))
+    const columns =
+      column === null
+        ? table.columns.filter((_, at) => at !== index)
+        : table.columns.map((old, at) => (at === index ? column : old))
     // A table keeps at least one column: removing the last removes the table.
     onChange(columns.length === 0 ? null : {...table, columns})
   }
   return (
     <section className="mentra-form-table" aria-label={table.label}>
       <div className="mentra-form-row">
-        {editable ? <ui.Input label="Table name" value={table.label} onChange={(label) => onChange({...table, label})} /> : <span className="mentra-form-table-label">{table.label}</span>}
+        {editable ? (
+          <ui.Input label="Table name" value={table.label} onChange={(label) => onChange({...table, label})} />
+        ) : (
+          <span className="mentra-form-table-label">{table.label}</span>
+        )}
         {editable ? (
           <ui.Button kind="remove" label={`${copy.remove} ${table.label}`} onClick={() => onChange(null)}>
             {copy.remove}
@@ -433,10 +551,34 @@ function TableSection({table, editable, kit, onChange}: {table: FormTable; edita
       </div>
       {editable && kit.table ? <Headings kit={kit} column /> : null}
       {table.columns.map((column, index) => (
-        <FieldRow key={column.id} field={column} column rows={rowControllersOf(table, column)} editable={editable} kit={kit} onChange={(next) => setColumn(index, next)} />
+        <FieldRow
+          key={column.id}
+          field={column}
+          column
+          rows={rowControllersOf(table, column)}
+          editable={editable}
+          kit={kit}
+          onChange={(next) => setColumn(index, next)}
+        />
       ))}
       {editable ? (
-        <ui.Button onClick={() => onChange({...table, columns: [...table.columns, {id: freshFormId("New column", table.columns.map((item) => item.id)), label: "New column", type: "text"}]})}>
+        <ui.Button
+          onClick={() =>
+            onChange({
+              ...table,
+              columns: [
+                ...table.columns,
+                {
+                  id: freshFormId(
+                    "New column",
+                    table.columns.map((item) => item.id),
+                  ),
+                  label: "New column",
+                  type: "text",
+                },
+              ],
+            })
+          }>
           {copy.addColumn}
         </ui.Button>
       ) : null}
@@ -444,17 +586,36 @@ function TableSection({table, editable, kit, onChange}: {table: FormTable; edita
   )
 }
 
-function FieldRow({field, column = false, rows = [], editable, kit, onChange}: {field: FormField; column?: boolean; rows?: Pool; editable: boolean; kit: Kit; onChange(field: FormField | null): void}): ReactNode {
+function FieldRow({
+  field,
+  column = false,
+  rows = [],
+  editable,
+  kit,
+  onChange,
+}: {
+  field: FormField
+  column?: boolean
+  rows?: Pool
+  editable: boolean
+  kit: Kit
+  onChange(field: FormField | null): void
+}): ReactNode {
   const {copy, ui} = kit
   const type = TYPES.find((item) => item.type === field.type)?.label ?? field.type
-  const pool: Pool = [...kit.controllers.filter((item) => item.place !== field.id && !item.place.endsWith(`.${field.id}`)), ...rows]
+  const pool: Pool = [
+    ...kit.controllers.filter((item) => item.place !== field.id && !item.place.endsWith(`.${field.id}`)),
+    ...rows,
+  ]
   if (!editable) {
     const by = pool.find((item) => item.place === field.variants?.[0]?.when[0]?.place)?.label
     const flags = [
       field.required ? copy.required : null,
       field.perSession ? copy.perSession : null,
       field.hidden ? copy.hidden : null,
-      field.variants ? copy.byCount.replace("{label}", by ?? "").replace("{count}", String(field.variants.length)) : null,
+      field.variants
+        ? copy.byCount.replace("{label}", by ?? "").replace("{count}", String(field.variants.length))
+        : null,
     ].filter(Boolean)
     return (
       <div className="mentra-form-field">
@@ -474,7 +635,9 @@ function FieldRow({field, column = false, rows = [], editable, kit, onChange}: {
         value={(field.options ?? []).join("\n")}
         onChange={(value) => onChange({...field, options: value.split("\n")})}
         // Blank lines are left while typing, so a new line can be started, and dropped once the box is left.
-        onBlur={() => onChange({...field, options: (field.options ?? []).map((option) => option.trim()).filter(Boolean)})}
+        onBlur={() =>
+          onChange({...field, options: (field.options ?? []).map((option) => option.trim()).filter(Boolean)})
+        }
       />
     ) : null
   const once = column ? (
@@ -494,33 +657,48 @@ function FieldRow({field, column = false, rows = [], editable, kit, onChange}: {
       onChange={(next) => onChange(dependent(field, next))}
     />
   )
-  const hidden = <ui.Checkbox label={copy.hidden} checked={field.hidden === true} onChange={(on) => onChange(flagged(field, "hidden", on))} />
+  const hidden = (
+    <ui.Checkbox
+      label={copy.hidden}
+      checked={field.hidden === true}
+      onChange={(on) => onChange(flagged(field, "hidden", on))}
+    />
+  )
   return (
     <>
-    <div className="mentra-form-field">
-      <ui.Input label="Name" value={field.label} onChange={(label) => onChange({...field, label})} />
-      <ui.Select label={`${field.label} type`} value={field.type} options={TYPE_OPTIONS} onChange={(next) => onChange(retyped(field, next as FormFieldType, column))} />
-      {kit.table ? depends : null}
-      {kit.table ? (
-        options ? (
-          <Folded count={field.options?.length ?? 0} copy={copy}>
-            {options}
-          </Folded>
-        ) : (
-          <span className="mentra-form-options-none" />
-        )
-      ) : null}
-      <ui.Checkbox label={copy.required} checked={field.required === true} onChange={(on) => onChange(flagged(field, "required", on))} />
-      {hidden}
-      {once}
-      {kit.table && !column ? <span /> : null}
-      <ui.Button kind="remove" label={`${copy.remove} ${field.label}`} onClick={() => onChange(null)}>
-        {copy.remove}
-      </ui.Button>
-      {kit.table ? null : options}
-      {kit.table ? null : depends}
-    </div>
-    {field.variants ? <Cases field={field} pool={pool} kit={kit} onChange={onChange} /> : null}
+      <div className="mentra-form-field">
+        <ui.Input label="Name" value={field.label} onChange={(label) => onChange({...field, label})} />
+        <ui.Select
+          label={`${field.label} type`}
+          value={field.type}
+          options={TYPE_OPTIONS}
+          onChange={(next) => onChange(retyped(field, next as FormFieldType, column))}
+        />
+        {kit.table ? depends : null}
+        {kit.table ? (
+          options ? (
+            <Folded count={field.options?.length ?? 0} copy={copy}>
+              {options}
+            </Folded>
+          ) : (
+            <span className="mentra-form-options-none" />
+          )
+        ) : null}
+        <ui.Checkbox
+          label={copy.required}
+          checked={field.required === true}
+          onChange={(on) => onChange(flagged(field, "required", on))}
+        />
+        {hidden}
+        {once}
+        {kit.table && !column ? <span /> : null}
+        <ui.Button kind="remove" label={`${copy.remove} ${field.label}`} onClick={() => onChange(null)}>
+          {copy.remove}
+        </ui.Button>
+        {kit.table ? null : options}
+        {kit.table ? null : depends}
+      </div>
+      {field.variants ? <Cases field={field} pool={pool} kit={kit} onChange={onChange} /> : null}
     </>
   )
 }
@@ -530,22 +708,41 @@ function FieldRow({field, column = false, rows = [], editable, kit, onChange}: {
  * that must hold too ("and when Area is …"), and what it changes (the options, Required, Hidden). The row's own hold
  * for any other values.
  */
-function Cases({field, pool, kit, onChange}: {field: FormField; pool: Pool; kit: Kit; onChange(field: FormField | null): void}): ReactNode {
+function Cases({
+  field,
+  pool,
+  kit,
+  onChange,
+}: {
+  field: FormField
+  pool: Pool
+  kit: Kit
+  onChange(field: FormField | null): void
+}): ReactNode {
   const {copy, ui} = kit
   const variants = field.variants ?? []
   const labelOf = (place: string) => pool.find((item) => item.place === place)?.label ?? ""
   const label = labelOf(variants[0]?.when[0]?.place ?? "")
   const setCase = (index: number, variant: FormVariant | null) => {
-    const next = variant === null ? variants.filter((_, at) => at !== index) : variants.map((old, at) => (at === index ? variant : old))
+    const next =
+      variant === null
+        ? variants.filter((_, at) => at !== index)
+        : variants.map((old, at) => (at === index ? variant : old))
     const {variants: _variants, ...rest} = field
     onChange(next.length ? {...field, variants: next} : rest)
   }
   const setCondition = (variant: FormVariant, at: number, condition: FormCondition | null): FormVariant => ({
     ...variant,
-    when: condition === null ? variant.when.filter((_, index) => index !== at) : variant.when.map((old, index) => (index === at ? condition : old)),
+    when:
+      condition === null
+        ? variant.when.filter((_, index) => index !== at)
+        : variant.when.map((old, index) => (index === at ? condition : old)),
   })
   /** A case's flag, said explicitly: a case that shows a hidden field must say whether it's required. */
-  const flag = (variant: FormVariant, name: "required" | "hidden", on: boolean): FormVariant => ({...variant, [name]: on})
+  const flag = (variant: FormVariant, name: "required" | "hidden", on: boolean): FormVariant => ({
+    ...variant,
+    [name]: on,
+  })
   return (
     <div className="mentra-form-cases">
       {kit.table ? (
@@ -563,7 +760,11 @@ function Cases({field, pool, kit, onChange}: {field: FormField; pool: Pool; kit:
         return (
           <div key={index} className="mentra-form-case-block">
             <div className="mentra-form-case">
-              <ui.Input label={copy.when.replace("{label}", label)} value={first.is.join(", ")} onChange={(value) => setCase(index, setCondition(variant, 0, {...first, is: valuesOf(value)}))} />
+              <ui.Input
+                label={copy.when.replace("{label}", label)}
+                value={first.is.join(", ")}
+                onChange={(value) => setCase(index, setCondition(variant, 0, {...first, is: valuesOf(value)}))}
+              />
               {field.type === "choice" ? (
                 // Folded like the row's own list: a case's list can be as long (89 codes).
                 kit.table ? (
@@ -580,7 +781,13 @@ function Cases({field, pool, kit, onChange}: {field: FormField; pool: Pool; kit:
                       onBlur={() => {
                         const options = (variant.options ?? []).map((option) => option.trim()).filter(Boolean)
                         const {options: _options, ...rest} = variant
-                        setCase(index, {...(options.length ? {...rest, options} : rest), when: variant.when.map((condition) => ({...condition, is: condition.is.map((item) => item.trim()).filter(Boolean)}))})
+                        setCase(index, {
+                          ...(options.length ? {...rest, options} : rest),
+                          when: variant.when.map((condition) => ({
+                            ...condition,
+                            is: condition.is.map((item) => item.trim()).filter(Boolean),
+                          })),
+                        })
                       }}
                     />
                   </Folded>
@@ -597,16 +804,33 @@ function Cases({field, pool, kit, onChange}: {field: FormField; pool: Pool; kit:
                     onBlur={() => {
                       const options = (variant.options ?? []).map((option) => option.trim()).filter(Boolean)
                       const {options: _options, ...rest} = variant
-                      setCase(index, {...(options.length ? {...rest, options} : rest), when: variant.when.map((condition) => ({...condition, is: condition.is.map((item) => item.trim()).filter(Boolean)}))})
+                      setCase(index, {
+                        ...(options.length ? {...rest, options} : rest),
+                        when: variant.when.map((condition) => ({
+                          ...condition,
+                          is: condition.is.map((item) => item.trim()).filter(Boolean),
+                        })),
+                      })
                     }}
                   />
                 )
               ) : (
                 <span />
               )}
-              <ui.Checkbox label={copy.required} checked={variant.required ?? field.required === true} onChange={(on) => setCase(index, flag(variant, "required", on))} />
-              <ui.Checkbox label={copy.hidden} checked={variant.hidden ?? field.hidden === true} onChange={(on) => setCase(index, flag(variant, "hidden", on))} />
-              <ui.Button kind="remove" label={`${copy.remove} ${first.is.join(", ")}`} onClick={() => setCase(index, null)}>
+              <ui.Checkbox
+                label={copy.required}
+                checked={variant.required ?? field.required === true}
+                onChange={(on) => setCase(index, flag(variant, "required", on))}
+              />
+              <ui.Checkbox
+                label={copy.hidden}
+                checked={variant.hidden ?? field.hidden === true}
+                onChange={(on) => setCase(index, flag(variant, "hidden", on))}
+              />
+              <ui.Button
+                kind="remove"
+                label={`${copy.remove} ${first.is.join(", ")}`}
+                onClick={() => setCase(index, null)}>
                 {copy.remove}
               </ui.Button>
             </div>
@@ -615,27 +839,45 @@ function Cases({field, pool, kit, onChange}: {field: FormField; pool: Pool; kit:
                 <ui.Select
                   label={`${copy.andWhen} ${first.is.join(", ")}`}
                   value={condition.place}
-                  options={[...pool.filter((item) => item.place === condition.place), ...unused].map((item) => ({value: item.place, label: item.label}))}
+                  options={[...pool.filter((item) => item.place === condition.place), ...unused].map((item) => ({
+                    value: item.place,
+                    label: item.label,
+                  }))}
                   onChange={(place) => setCase(index, setCondition(variant, at + 1, {...condition, place}))}
                 />
                 <ui.Input
                   label={copy.andIs.replace("{label}", labelOf(condition.place))}
                   value={condition.is.join(", ")}
-                  onChange={(value) => setCase(index, setCondition(variant, at + 1, {...condition, is: valuesOf(value)}))}
+                  onChange={(value) =>
+                    setCase(index, setCondition(variant, at + 1, {...condition, is: valuesOf(value)}))
+                  }
                 />
-                <ui.Button kind="remove" label={`${copy.remove} ${labelOf(condition.place)}`} onClick={() => setCase(index, setCondition(variant, at + 1, null))}>
+                <ui.Button
+                  kind="remove"
+                  label={`${copy.remove} ${labelOf(condition.place)}`}
+                  onClick={() => setCase(index, setCondition(variant, at + 1, null))}>
                   {copy.remove}
                 </ui.Button>
               </div>
             ))}
             {unused.length && variant.when.length < 3 ? (
-              <ui.Button onClick={() => setCase(index, {...variant, when: [...variant.when, {place: unused[0]!.place, is: []}]})}>{copy.addCondition}</ui.Button>
+              <ui.Button
+                onClick={() =>
+                  setCase(index, {...variant, when: [...variant.when, {place: unused[0]!.place, is: []}]})
+                }>
+                {copy.addCondition}
+              </ui.Button>
             ) : null}
           </div>
         )
       })}
       <p className="mentra-form-note">{copy.anyOther.replace("{label}", label)}</p>
-      <ui.Button onClick={() => onChange({...field, variants: [...variants, {when: [{place: variants[0]!.when[0]!.place, is: []}]}]})}>{copy.addCase}</ui.Button>
+      <ui.Button
+        onClick={() =>
+          onChange({...field, variants: [...variants, {when: [{place: variants[0]!.when[0]!.place, is: []}]}]})
+        }>
+        {copy.addCase}
+      </ui.Button>
     </div>
   )
 }
