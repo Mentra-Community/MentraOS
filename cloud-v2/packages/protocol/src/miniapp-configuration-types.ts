@@ -57,18 +57,25 @@ export interface FormField {
   /** Not asked, not shown and not written, unless a variant shows it: the grid digit only for the makes that use it. */
   hidden?: true
   /**
-   * What changes while another field, its controller, has one of some values: a variant's `options`, `required` and
-   * `hidden` replace the field's own, which hold for any other value (design:
-   * design_docs/platform/enterprise/form-conditional-questions/spec.md). Damage codes by make.
+   * What changes while other fields, its controllers, hold some values: a variant's `options`, `required` and
+   * `hidden` replace the field's own, which hold for any other values (design:
+   * design_docs/platform/enterprise/form-conditional-questions/spec.md). Damage codes by make; a grid by make and area.
    */
   variants?: FormVariant[]
+  /** How to answer it, for the worker and the AI: "1–9, standing in front of the panel; #1 at the near left corner". */
+  help?: string
 }
 /**
- * One case of a field's variants: while its controller (`when.place`) holds one of `when.is`, the field takes these.
- * `place` is a single field's id, or `table.column` for a once-per-session column: one value for the session.
+ * One answer a case depends on: a controller and the values that pick the case. `place` is a single field's id, or
+ * `table.column` for a column: a once-per-session column's one value, or, for a column of the same table, the row's.
  */
+export interface FormCondition {
+  place: string
+  is: string[]
+}
+/** One case of a field's variants: while every condition of `when` holds, the field takes these. */
 export interface FormVariant {
-  when: {place: string; is: string[]}
+  when: FormCondition[]
   options?: string[]
   required?: boolean
   hidden?: boolean
@@ -100,18 +107,39 @@ export function parsePlace(place: string): {field: string} | {table: string; col
   return dot < 0 ? {field: place} : {table: place.slice(0, dot), column: place.slice(dot + 1)}
 }
 
+/** Every controller a field's variants name, once each. */
+export const controllersOf = (field: FormField): string[] => [
+  ...new Set((field.variants ?? []).flatMap((variant) => variant.when.map((condition) => condition.place))),
+]
+
 /**
- * The field as it stands for its controller's value: its own options, required and hidden with the variant that
- * value picks applied, and no variants. `null` while it has variants and its controller is empty: no list is right
- * before that answer, so it takes no value. A field with no variants stands as it is.
+ * The field as it stands for its controllers' values (`valueOf`): its own options, required and hidden with the
+ * variant those values pick applied. `null` while a case no given answer rules out needs an answer still empty: no
+ * list is right before it, so it takes no value. `valueOf` answers `undefined` for a controller it can't know yet, a row's value when the whole
+ * form is read: the field then keeps the cases still possible, with only those conditions left, to stand per row. A
+ * field with no variants stands as it is.
  */
-export function fieldAsItStands(field: FormField, controller: string | undefined): FormField | null {
+export function fieldAsItStands(
+  field: FormField,
+  valueOf: (place: string) => string | undefined,
+): FormField | null {
   const {variants, ...own} = field
   if (!variants?.length) return own
-  if (!controller?.trim()) return null
-  const key = matchKey(controller)
-  const variant = variants.find((one) => one.when.is.some((value) => matchKey(value) === key))
-  if (!variant) return own
+  const values = new Map(controllersOf(field).map((place) => [place, valueOf(place)]))
+  const given = (place: string) => !!values.get(place)?.trim()
+  const holds = (condition: FormCondition) =>
+    condition.is.some((value) => matchKey(value) === matchKey(values.get(condition.place)!))
+  // The cases no given answer rules out: a Kia's case stands whatever the area, a Jeep's is gone.
+  const possible = variants.filter((variant) => variant.when.every((condition) => !given(condition.place) || holds(condition)))
+  const variant = possible.find((one) => one.when.every((condition) => given(condition.place)))
+  if (!variant) {
+    // A case still possible needs an answer not given yet: no list is right before it.
+    if (possible.some((one) => one.when.some((condition) => values.get(condition.place) !== undefined && !given(condition.place))))
+      return null
+    // Those that need a row's value stand per row, with only those conditions left.
+    const left = possible.map((one) => ({...one, when: one.when.filter((condition) => values.get(condition.place) === undefined)}))
+    return left.length ? {...own, variants: left} : own
+  }
   const {required: _required, hidden: _hidden, ...rest} = own
   const required = variant.required ?? own.required === true
   const hidden = variant.hidden ?? own.hidden === true
@@ -162,23 +190,29 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       required: {const: true, description: "A report without it is incomplete"},
       ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),
       hidden: {const: true, description: "Not asked, shown or written unless a variant shows it"},
+      help: {type: "string", maxLength: 500, description: "How to answer it, for the worker and the AI"},
       variants: {
         type: "array",
         maxItems: 20,
         description:
-          "Cases by another field's value (its controller, which has no variants itself): the first whose 'is' holds the controller's value (case aside) replaces options, required and hidden. While the controller is empty the field takes no value; any other value keeps the field's own. A controller of a required field is required.",
+          "Cases by other fields' values (its controllers, which have no variants themselves): the case whose conditions all hold (case aside) replaces options, required and hidden; no two cases may both hold. While a controller is empty the field takes no value; any other values keep the field's own. A controller of a required field is required.",
         items: {
           type: "object",
           additionalProperties: false,
           required: ["when"],
           properties: {
             when: {
-              type: "object",
-              additionalProperties: false,
-              required: ["place", "is"],
-              properties: {
-                place: {type: "string", description: "The controller: a single field's id, or table.column for a once-per-session column"},
-                is: {type: "array", minItems: 1, maxItems: 50, items: {type: "string", minLength: 1, maxLength: 200}},
+              type: "array",
+              minItems: 1,
+              maxItems: 3,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["place", "is"],
+                properties: {
+                  place: {type: "string", description: "A controller: a single field's id, or table.column: a once-per-session column, or a column of the same table, read row by row"},
+                  is: {type: "array", minItems: 1, maxItems: 100, items: {type: "string", minLength: 1, maxLength: 200}},
+                },
               },
             },
             options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}},

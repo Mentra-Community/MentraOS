@@ -14,10 +14,12 @@ export type {
   FormFieldType,
   FormTable,
   FormTemplate,
+  FormCondition,
   FormVariant,
 } from "@mentra/cloud-protocol/miniapp-configuration-types"
 export {
   CONTROLLER_TYPES,
+  controllersOf,
   fieldAsItStands,
   freshFormId,
   isSessionField,

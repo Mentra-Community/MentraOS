@@ -30,9 +30,10 @@ export type {
   FormFieldType,
   FormTable,
   FormTemplate,
+  FormCondition,
   FormVariant,
 } from "./modules/configuration"
-export {CONTROLLER_TYPES, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
+export {CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
