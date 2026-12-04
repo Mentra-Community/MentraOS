@@ -1,6 +1,6 @@
 ---
 title: "Publish your miniapp"
-description: "Host your miniapp at an HTTPS URL, share it, and get it listed in the Mentra Miniapp Store."
+description: "Host your miniapp at an HTTPS URL and share it."
 icon: "rocket"
 ---
 
@@ -177,32 +177,6 @@ Two optional fields in `miniapp.json` describe your miniapp to people.
   listing comes from fields you already have: `name`, `description` and `icon`.
   A listing has no screenshots.
 
-## Get listed in the Mentra Miniapp Store
-
-Every miniapp is **unlisted** by default: installable by anyone with its URL, and
-out of browse and search. To be **listed**:
-
-1. Sign in to the [Mentra Developer Console](https://console.mentraglass.com/miniapps)
-   with your Mentra account (its email must be verified) and submit the URL
-   under **My miniapps**. Mentra reads your `miniapp.json` from that URL, so it
-   must be on the public internet, and its package name must be on the URL's
-   domain.
-2. Mentra staff review the submission and approve or reject it. **My miniapps**
-   shows where each of your submissions stands: pending review, listed, changes
-   waiting for review, rejected (with the reason) or delisted.
-
-The listing shows your `name`, `description`, `icon`, `ageRating` and
-`listing.category`, exactly as your `miniapp.json` has them, and **My miniapps**
-previews it that way. Private miniapps
-and miniapps Mentra hasn't verified can't be listed.
-
-Staff review a listing again when its text or icon changes, never for a code
-update. Until they approve the change, the Store keeps showing the version they
-approved. The Store sees an icon change when the icon's URL changes, so give a
-new image a new file name. Changing your listing means changing your
-`miniapp.json`; there is nothing to edit in the Console. **Check for changes now**
-looks at Mentra's latest copy of your `miniapp.json` right away instead of waiting for the hourly check.
-
 ## Private miniapps
 
 A miniapp's server can decide who gets its files, the way a website decides who
@@ -235,10 +209,9 @@ app.use("/tools/*", serveStatic({ root: "./public" }));
   assigned your miniapp through Fleet; otherwise it is `null`.
 - Admitted responses are marked `Cache-Control: private`, so shared caches never
   serve a gated file to someone else.
-- A private miniapp can't be listed in the Mentra Miniapp Store.
 
 Often the ZIP doesn't need hiding. A miniapp that keeps its secrets in its
-backend can be an ordinary unlisted miniapp whose backend checks `workspaceId`.
+backend can be an ordinary miniapp whose backend checks `workspaceId`.
 
 ## Build against your own machine
 
