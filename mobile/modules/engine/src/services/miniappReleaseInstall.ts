@@ -248,7 +248,7 @@ async function installRunningUpdate(
         if (miniappLauncher.isRunning(packageName)) {
           // Close it only if the restart can start the new release with the
           // glasses paired now; otherwise it installs once the miniapp stops.
-          if (!launchesWithPairedGlasses(staged.hardwareRequirements, packageName)) {
+          if (!launchesWithPairedGlasses(staged, packageName)) {
             refuseRunningUpdate(packageName)
             refused = true
             throw new MiniappRunningError(packageName)

@@ -133,7 +133,7 @@ export interface MiniappUrlUpdaterDependencies {
   pinFor: MiniappPinReader
   compatibilityPolicy(): MiniappVersionPolicy | null
   /** Whether a release declaring these `hardwareRequirements` would pass the launch gate with the glasses paired now. */
-  launchesWithPairedGlasses(hardwareRequirements: unknown, packageName: string): boolean
+  launchesWithPairedGlasses(release: {hardwareRequirements?: unknown; permissions?: unknown}, packageName: string): boolean
   /**
    * `miniapp.json`, conditional on `etag`, answering a sign-in challenge for `packageName` only, and answering a
    * redirect with its `location` instead of following it (`fetchMiniappJson` with `redirect: "manual"`). Throws
@@ -629,7 +629,7 @@ export class MiniappUrlUpdater {
       this.backoff.delete(packageName)
       return
     }
-    const launches = () => pinned || this.deps.launchesWithPairedGlasses(manifest.hardwareRequirements, packageName)
+    const launches = () => pinned || this.deps.launchesWithPairedGlasses(manifest, packageName)
 
     // A miniapp about to start keeps the build it has when the paired glasses can't launch the served one, as a
     // running one does: installed now, the start would run a build its glasses refuse. A later check installs it

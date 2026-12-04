@@ -169,8 +169,14 @@ export enum MiniappRequestType {
   /** Download a file (triggers OS share sheet for save location). */
   DOWNLOAD = "miniapp_download",
   /**
-   * Open a phone-camera QR scanner overlay. Host must not unmount the miniapp
-   * (clearing foreground fires UI_CLOSE and can hang up live sessions).
+   * Open the phone-camera code scanner over the miniapp: `{types?, title?, hint?}`, answered with
+   * `{data, type}` or `{cancelled: true}`. Host must not unmount the miniapp (clearing foreground
+   * fires UI_CLOSE and can hang up live sessions).
+   */
+  SCAN_CODE = "miniapp_scan_code",
+  /**
+   * The QR-only scanner of SDK 3.4 (`scanQr`): `{title?, hint?}`, answered with `{data}` or
+   * `{cancelled: true}`. The SDK no longer sends it; the Mentra App answers it for 3.4 miniapps.
    */
   SCAN_QR = "miniapp_scan_qr",
 
@@ -232,7 +238,17 @@ export enum MiniappRequestType {
   DASHBOARD_CONTENT_UPDATE = "miniapp_dashboard_content_update",
 
   // ----- Photos, streaming -----
+  /**
+   * A photo for `takeCloudPhoto`, or (`delivery: "local"`) the glasses photo of SDK 3.4's `takePhoto`.
+   * The SDK's `takePhoto` sends PHOTO_V2.
+   */
   PHOTO = "miniapp_photo",
+  /**
+   * `camera.takePhoto`: `{source?: "glasses" | "phone", ...photo options}`, answered with a photo kept
+   * on the phone (`PhotoTaken`). Without `source`, the glasses' camera when glasses with one are
+   * connected, else the phone's.
+   */
+  PHOTO_V2 = "miniapp_photo_v2",
   /**
    * Start a photo in stages (`camera.capture`): `{photoId, preview?, ...options}`; answers once it
    * started. Without `preview: true` the glasses send no preview and the `preview` stage is refused.

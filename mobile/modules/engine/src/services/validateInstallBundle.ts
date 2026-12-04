@@ -24,6 +24,8 @@ export async function validateInstallBundleArchive(
   version: string
   minHostVersion?: string
   hardwareRequirements: HardwareRequirement[]
+  /** The manifest's `permissions` as it declares them: what the launch check reads `PHONE_CAMERA` from. */
+  permissions?: unknown
   publisherKeyFingerprint?: string
 }> {
   inspectCentralDirectory(bytes)
@@ -120,6 +122,7 @@ export async function validateInstallBundleArchive(
     version,
     minHostVersion,
     hardwareRequirements,
+    ...(manifest.permissions !== undefined ? {permissions: manifest.permissions} : {}),
     ...(publisherKeyFingerprint ? {publisherKeyFingerprint} : {}),
   }
 }

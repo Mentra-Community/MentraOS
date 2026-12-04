@@ -149,7 +149,7 @@ function deps(overrides: Partial<InstallMiniappDependencies> = {}): InstallMinia
       return ageVerdict()
     },
     compatibilityPolicy: () => ({hostVersion}),
-    missingHardware: (requirements) => missingRequiredHardware(requirements, getModelCapabilities(glasses)),
+    missingHardware: (release) => missingRequiredHardware(release, getModelCapabilities(glasses)),
     install: async (bundleUrl, options) => {
       // Like the installer: download through the caller's downloader, then read the identity, then the ZIP's manifest.
       const bytes = await options.downloadBundle!(bundleUrl)

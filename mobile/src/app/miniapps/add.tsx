@@ -13,7 +13,7 @@ import {RouteButton} from "@/components/ui/RouteButton"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {startMiniappInstallFromLink} from "@/services/miniapps/miniappInstallFlow"
-import {requestPhoneQrScan} from "@/services/qrScanRequest"
+import {requestPhoneCodeScan} from "@/services/phoneCameraRequest"
 import {useNavigationStore} from "@/stores/navigation"
 
 export default function AddMiniappScreen() {
@@ -37,7 +37,8 @@ export default function AddMiniappScreen() {
   }
 
   const scan = async () => {
-    const result = await requestPhoneQrScan({
+    const result = await requestPhoneCodeScan({
+      types: ["qr"],
       title: translate("miniappInstall:scanTitle"),
       hint: translate("miniappInstall:scanHint"),
     })

@@ -162,7 +162,7 @@ const fr = {
         "Aucun favori n'a été ajouté pour le moment. Appuyez sur le cœur d'un épisode pour l'ajouter à vos favoris !",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "Scanner un code QR",
     defaultHint: "Pointez la caméra vers un code QR",
     checkingPermission: "Vérification de l'autorisation caméra\u2026",

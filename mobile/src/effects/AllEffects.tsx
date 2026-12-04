@@ -14,7 +14,7 @@ import CapsuleMenu from "@/effects/CapsuleMenu"
 import Compositor from "@/effects/Compositor"
 import {MiniappOpenWait} from "@/effects/MiniappOpenWait"
 import {MiniappLinkOpen} from "@/effects/MiniappLinkOpen"
-import {QrScanOverlay} from "@/effects/QrScanOverlay"
+import {PhoneCameraOverlay} from "@/effects/PhoneCameraOverlay"
 import {PhoneWifiOverlay} from "@/effects/PhoneWifiOverlay"
 import {FleetSheets} from "@/effects/FleetSheets"
 import {RunningUpdateFailure} from "@/effects/RunningUpdateFailure"
@@ -51,7 +51,7 @@ export const AllEffects = () => {
           <Compositor />
           {/* Above the Compositor: a miniapp opened from a link opens under its splash, which then closes. */}
           <MiniappLinkOpen />
-          <QrScanOverlay />
+          <PhoneCameraOverlay />
           <PhoneWifiOverlay />
           <RunningUpdateFailure />
           <FleetSheets />

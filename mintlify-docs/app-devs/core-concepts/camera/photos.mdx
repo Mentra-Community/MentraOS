@@ -8,17 +8,16 @@ import BetaNote from '/snippets/beta-note.mdx'
 
 <BetaNote />
 
-`session.camera.takePhoto` captures a still on glasses that have a camera, like
-Mentra Live. It resolves once the photo is on the phone, as one of your
-miniapp's own files. Nothing is uploaded: your miniapp decides where the photo
-goes.
+`session.camera.takePhoto` takes a still with the glasses' camera, on glasses
+that have one like Mentra Live, or with the phone's. It resolves once the photo is
+on the phone, as one of your miniapp's own files. Nothing is uploaded: your
+miniapp decides where the photo goes.
 
 ```typescript src/background/index.ts
 import { registerMiniapp } from "@mentra/miniapp/background";
 
 registerMiniapp((session) => {
   session.input.onButtonPress(async () => {
-    if (!session.capabilities?.hasCamera) return;
     const photo = await session.camera.takePhoto();
     const bytes = await session.blob.bytes(photo.key);
     if (!bytes) return; // the photo left the cache
@@ -31,11 +30,41 @@ registerMiniapp((session) => {
 });
 ```
 
-Camera needs the `CAMERA` permission and glasses with a camera. Declare a
-`CAMERA` permission in your [manifest](/app-devs/core-concepts/miniapp-manifest)
+Declare a `CAMERA` permission in your [manifest](/app-devs/core-concepts/miniapp-manifest)
 so the call is allowed, and a `CAMERA` hardware requirement so the miniapp only
-installs on glasses that can capture. Check `session.capabilities.hasCamera`
-before calling so you don't fire a request the glasses can't satisfy.
+runs with glasses that can capture. A miniapp that also declares `PHONE_CAMERA`
+takes its photos with the phone's camera when the glasses have none (in phone
+mode, for example), and a `CAMERA` requirement then doesn't keep it off them.
+
+## The phone's camera
+
+Some photos are better taken with the phone: a label to read, a document, a
+part number. Pass `source: "phone"`, and declare `PHONE_CAMERA` in your
+manifest. The Mentra App shows the phone's back camera full screen over your
+miniapp, whose screen and background keep running, and the person takes the
+photo. You get the same `PhotoTaken` as from the glasses, so the rest of your
+code doesn't change.
+
+```typescript
+const photo = await session.camera.takePhoto({ source: "phone" });
+```
+
+| `source` | Takes the photo with | Permission |
+|---|---|---|
+| none | The glasses' camera when glasses with one are connected, else the phone's if you declare `PHONE_CAMERA` | `CAMERA` for the glasses', `PHONE_CAMERA` for the phone's |
+| `"glasses"` | The glasses' camera only; fails when there are none | `CAMERA` |
+| `"phone"` | The phone's camera, with glasses connected or not | `PHONE_CAMERA` |
+
+If the person closes the camera instead, `takePhoto` rejects with the code
+`PHOTO_CANCELLED`. A photo from the phone waits as long as the person takes to
+frame it: `takePhoto` sets no deadline for `source: "phone"`, and a long one
+when it might come from either. A phone photo honors `size` (`auto` and `high`
+are 2560 px on the long side, `low` 640 and `medium` 1280, `max` the phone
+camera's full size) and `sound`; the glasses' capture settings (`compress`,
+exposure, `saveToGallery`) don't apply to it. `capture` and camera sessions
+(below) take glasses photos only, so a miniapp that declares `PHONE_CAMERA`
+checks `session.capabilities?.hasCamera` before using them and takes its photos
+with `takePhoto` when the glasses have no camera.
 
 ## Take a photo
 
@@ -62,6 +91,7 @@ All options are optional. The defaults are listed below.
 
 | Option | Type | Default | What it does |
 |---|---|---|---|
+| `source` | `"glasses" \| "phone"` | either | The camera to use ([above](#the-phones-camera)). |
 | `size` | `"auto" \| "low" \| "medium" \| "high" \| "max"` | `"auto"` | Resolution: `auto` by link, as above, or a fixed one. |
 | `compress` | `"none" \| "low" \| "medium" \| "high"` | `"none"` | JPEG compression applied on the glasses. |
 | `sound` | `boolean` | `true` | Play a shutter sound on the glasses. |

@@ -156,7 +156,7 @@ const ko = {
       content: "즐겨찾기가 없습니다. 에피소드에 있는 하트를 눌러서 즐겨찾기에 추가하세요.",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "QR 코드 스캔",
     defaultHint: "카메라를 QR 코드에 맞춰 주세요",
     checkingPermission: "카메라 권한을 확인하는 중\u2026",

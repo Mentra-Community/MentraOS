@@ -163,7 +163,7 @@ const es = {
         "No se han agregado episodios favoritos todavía. ¡Presiona el corazón dentro de un episodio para agregarlo a tus favoritos!",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "Escanear código QR",
     defaultHint: "Apunta la cámara a un código QR",
     checkingPermission: "Comprobando permiso de cámara\u2026",

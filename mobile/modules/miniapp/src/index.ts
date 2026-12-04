@@ -134,6 +134,8 @@ export type {
   StopVideoRecordingOptions,
   TakeCloudPhotoOptions,
   TakePhotoOptions,
+  PhotoOptions,
+  CameraSource,
   VideoRecordingStarted,
 } from "./modules/camera"
 export type {DashboardMode} from "./modules/dashboard"
@@ -162,9 +164,11 @@ export type {
   ShareResult,
   DownloadOptions,
   DownloadResult,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  ScanCodeOptions,
+  ScanCodeResult,
 } from "./modules/system"
+export {CODE_TYPES} from "./modules/system"
 export type {
   MiniappInfo,
   MiniappActionInfo,

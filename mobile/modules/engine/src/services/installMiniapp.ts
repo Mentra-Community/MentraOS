@@ -187,8 +187,8 @@ export interface InstallMiniappDependencies {
   checkAge(miniapp: AgeRatedMiniapp): Promise<AgeGateVerdict>
   /** What the phone can run (its Mentra App and SDK versions), or null when the host configured none. */
   compatibilityPolicy(): MiniappVersionPolicy | null
-  /** The required hardware of these `hardwareRequirements` that the paired glasses (or none) lack. */
-  missingHardware(hardwareRequirements: unknown): HardwareType[]
+  /** The required hardware of a release's `miniapp.json` that the paired glasses (or none) lack. */
+  missingHardware(release: {hardwareRequirements?: unknown; permissions?: unknown}): HardwareType[]
   install(bundleUrl: string, options: ReleaseInstallOptions): Promise<void>
   /** Install a local build of the package ({@link installLocalBuild}). */
   installLocal(bundleUrl: string, install: LocalBuildInstall): Promise<void>
@@ -283,7 +283,7 @@ export function createMiniappInstaller(
       ageRating: manifest.ageRating ?? null,
       private: Boolean(served.challenge),
       alreadyInstalled: active !== null || development !== null,
-      missingHardware: deps.missingHardware(manifest.hardwareRequirements),
+      missingHardware: deps.missingHardware(manifest),
     }
 
     // What the URL serves replaces a release installed from elsewhere, and a development build of its name, whatever
@@ -407,7 +407,7 @@ async function installFromLocalNetwork(
         ageRating: manifest.ageRating ?? null,
         private: false,
         alreadyInstalled: deps.activeRelease(packageName) !== null || development !== null,
-        missingHardware: deps.missingHardware(manifest.hardwareRequirements),
+        missingHardware: deps.missingHardware(manifest),
       },
       assertCurrent,
     )
@@ -683,9 +683,9 @@ const engineDependencies: InstallMiniappDependencies = {
     isInstalledMiniappAllowed(packageName, version, identity, {assigned: source === "assignment"}),
   checkAge: (miniapp) => checkMiniappAge(miniapp, {interactive: true}),
   compatibilityPolicy: () => ({hostVersion: getConfigValues().hostVersion}),
-  missingHardware: (hardwareRequirements) => {
+  missingHardware: (release) => {
     const capabilities = localMiniappRuntime.currentInstallCompatibilityPolicy()?.hardwareCapabilities
-    return capabilities ? missingRequiredHardware(hardwareRequirements, capabilities) : []
+    return capabilities ? missingRequiredHardware(release, capabilities) : []
   },
   install: (bundleUrl, options) => installMiniappRelease(bundleUrl, options),
   installLocal: (bundleUrl, install) => installLocalBuild(bundleUrl, install),

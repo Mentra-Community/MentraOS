@@ -32,7 +32,10 @@ mock.module("../../services/MiniappRunningRegistry", () => ({
 mock.module("../../services/LocalDisplayManager", () => ({default: {onCoreAppChange: () => {}}}))
 mock.module("../../services/NotificationsEmitter", () => ({islandNotifications: {emit: () => {}}}))
 mock.module("../../services/STTModelManager", () => ({default: {isModelAvailable: async () => modelAvailable}}))
-mock.module("../../utils/hardware/hardware", () => ({HardwareCompatibility: {checkCompatibility: () => compatible}}))
+mock.module("../../utils/hardware/hardware", () => ({
+  HardwareCompatibility: {checkCompatibility: () => compatible},
+  declaresPhoneCamera: () => false,
+}))
 mock.module("../../types/hardware", () => ({getModelCapabilities: () => ({})}))
 mock.module("../../utils/storage/storage", () => ({
   storage: {load: () => ({is_ok: () => false}), save: saveSetting},
