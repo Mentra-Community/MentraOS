@@ -27,6 +27,8 @@ public final class PhotoCapture {
     private let previewStage = PendingResponse<PhotoPreview>(operation: "photo preview")
     private let photoStage = PendingResponse<PhotoResponseEvent>(operation: "photo")
     private var photoAsked: Bool
+    /// The glasses answered for it (a status, its preview or a response): they have its take_photo.
+    private var answered = false
 
     /// Glasses from this `deferred_photos` version on keep the full photo and send a preview only when asked.
     static let deferredPhotosVersion = 2
@@ -93,14 +95,19 @@ public final class PhotoCapture {
     var done: Bool { capturedStage.isCompleted && previewStage.isCompleted && photoStage.isCompleted }
 
     func onStatus(_ event: PhotoStatusEvent) {
+        answered = true
         if event.status == "captured" { capturedStage.resolve(()) }
     }
 
     func onPreview(_ preview: PhotoPreview) {
+        answered = true
+        // A preview is made from the written capture.
+        capturedStage.resolve(())
         previewStage.resolve(preview)
     }
 
     func onResponse(_ event: PhotoResponseEvent) {
+        answered = true
         switch event.response {
         case let .success(_, _, photoUrl, _, _, _, _):
             capturedStage.resolve(())
@@ -108,20 +115,28 @@ public final class PhotoCapture {
             photoStage.resolve(event)
         case let .error(_, errorCode, errorMessage, _):
             let error = BluetoothSdkError(code: errorCode ?? "photo_request_failed", message: errorMessage)
-            if !capturedStage.isCompleted {
-                fail(error)
-            } else if errorCode == "PREVIEW_FAILED" {
-                // Only the preview failed: the photo is still on the glasses.
+            if errorCode == "PREVIEW_FAILED" {
+                // Only the preview failed: the capture is written and the photo still on the glasses.
+                capturedStage.resolve(())
                 previewStage.reject(error)
+            } else if !capturedStage.isCompleted {
+                fail(error)
             } else {
                 photoStage.reject(error)
             }
         }
     }
 
-    /// The glasses are back after a reconnect or restart: ask again for what is still awaited.
+    /// The glasses are back after a reconnect or restart: ask again for what is still awaited. The
+    /// glasses keep a written capture across a restart, but what they sent while the link was down
+    /// is lost, its `captured` status included: so a capture not known to be written is asked too.
+    /// Its preview also says it was written; one the glasses never wrote is answered
+    /// `PHOTO_NOT_PENDING` and fails. One the glasses haven't answered for isn't asked: its
+    /// take_photo may still be on its way, and a fetch that overtook it would be answered
+    /// `PHOTO_NOT_PENDING`, failing a photo about to be taken. Without a preview asked for, nothing
+    /// is asked before `photo()`: `captured()` waits for its status.
     func resume() {
-        guard deferred, capturedStage.isCompleted else { return }
+        guard deferred, answered else { return }
         if !previewStage.isCompleted { glasses.fetch(request, true) }
         if photoAsked, !photoStage.isCompleted { glasses.fetch(request, false) }
     }

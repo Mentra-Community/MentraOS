@@ -37,6 +37,85 @@ final class PhotoCaptureTests: XCTestCase {
         XCTAssertEqual(calls, ["preview"])
     }
 
+    private func status(_ status: String) -> PhotoStatusEvent {
+        PhotoStatusEvent(values: ["requestId": "p1", "status": status])
+    }
+
+    private func failed(_ errorCode: String) -> PhotoResponseEvent {
+        PhotoResponseEvent(values: [
+            "requestId": "p1", "state": "error", "errorCode": errorCode, "errorMessage": "-", "timestamp": 1,
+        ])
+    }
+
+    private func errorCode<T>(_ stage: () async throws -> T) async -> String? {
+        do {
+            _ = try await stage()
+            return nil
+        } catch {
+            return (error as? BluetoothSdkError)?.code
+        }
+    }
+
+    func testACaptureWhoseCapturedStatusARestartLostIsAskedForItsPreview() async throws {
+        let capture = capture()
+        capture.onStatus(status("queued"))
+        capture.resume()
+        capture.onPreview(PhotoPreview(url: "data:image/jpeg;base64,AA==", width: 500, height: 375))
+        try await capture.captured()
+        let preview = try await capture.preview()
+        XCTAssertEqual(preview.width, 500)
+        capture.resume()
+        XCTAssertEqual(calls, ["preview"])
+    }
+
+    func testACaptureTheGlassesNeverTookFailsOnceAskedAfterARestart() async {
+        let capture = capture()
+        capture.onStatus(status("queued"))
+        capture.resume()
+        capture.onResponse(failed("PHOTO_NOT_PENDING"))
+        XCTAssertEqual(calls, ["preview"])
+        let captured = await errorCode { try await capture.captured() }
+        XCTAssertEqual(captured, "PHOTO_NOT_PENDING")
+        let preview = await errorCode { try await capture.preview() }
+        XCTAssertEqual(preview, "PHOTO_NOT_PENDING")
+    }
+
+    func testACaptureTheGlassesHaveNotAnsweredForIsNotAskedOnResume() {
+        let capture = capture()
+        capture.resume()
+        XCTAssertEqual(calls, [])
+        capture.onStatus(status("queued"))
+        capture.resume()
+        XCTAssertEqual(calls, ["preview"])
+    }
+
+    func testAFailedPreviewStillMeansTheCaptureIsWritten() async throws {
+        let capture = capture()
+        capture.onStatus(status("queued"))
+        capture.onResponse(failed("PREVIEW_FAILED"))
+        try await capture.captured()
+        let preview = await errorCode { try await capture.preview() }
+        XCTAssertEqual(preview, "PREVIEW_FAILED")
+    }
+
+    func testWithoutAPreviewALostCaptureIsAskedOnlyForAPhotoAlreadyAskedFor() async throws {
+        let capture = capture(preview: false)
+        capture.onStatus(status("queued"))
+        capture.resume()
+        XCTAssertEqual(calls, [])
+        let photo = Task { try await capture.photo() }
+        while calls.isEmpty {
+            await Task.yield()
+        }
+        capture.resume()
+        XCTAssertEqual(calls, ["fetch", "fetch"])
+        capture.onResponse(PhotoResponseEvent(values: [
+            "requestId": "p1", "state": "success", "photoUrl": "file:///cache/photo.jpg", "timestamp": 1,
+        ]))
+        _ = try await photo.value
+        try await capture.captured()
+    }
+
     func testWithoutAPreviewAskedForThereIsNone() async {
         let capture = capture(preview: false)
         capture.onStatus(PhotoStatusEvent(values: ["requestId": "p1", "status": "captured"]))

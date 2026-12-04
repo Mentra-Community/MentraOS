@@ -39,6 +39,9 @@ class PhotoCapture internal constructor(
     private val previewStage = CompletableDeferred<PhotoPreview>()
     private val photoStage = CompletableDeferred<PhotoResponseEvent>()
     private val photoAsked = AtomicBoolean(!deferred)
+
+    /** The glasses answered for it (a status, its preview or a response): they have its take_photo. */
+    @Volatile private var answered = false
     private val thumbnailLock = Mutex()
     private var withThumbnail: PhotoResponseEvent? = null
 
@@ -85,14 +88,19 @@ class PhotoCapture internal constructor(
         get() = capturedStage.isCompleted && previewStage.isCompleted && photoStage.isCompleted
 
     internal fun onStatus(event: PhotoStatusEvent) {
+        answered = true
         if (event.status == "captured") capturedStage.complete(Unit)
     }
 
     internal fun onPreview(preview: PhotoPreview) {
+        answered = true
+        // A preview is made from the written capture.
+        capturedStage.complete(Unit)
         previewStage.complete(preview)
     }
 
     internal fun onResponse(event: PhotoResponseEvent) {
+        answered = true
         when (val response = event.response) {
             is PhotoResponse.Success -> {
                 capturedStage.complete(Unit)
@@ -102,18 +110,30 @@ class PhotoCapture internal constructor(
             is PhotoResponse.Error -> {
                 val error = BluetoothSdkException(response.errorCode ?: "photo_request_failed", response.errorMessage)
                 when {
+                    // Only the preview failed: the capture is written and the photo still on the glasses.
+                    response.errorCode == "PREVIEW_FAILED" -> {
+                        capturedStage.complete(Unit)
+                        previewStage.completeExceptionally(error)
+                    }
                     !capturedStage.isCompleted -> fail(error)
-                    // Only the preview failed: the photo is still on the glasses.
-                    response.errorCode == "PREVIEW_FAILED" -> previewStage.completeExceptionally(error)
                     else -> photoStage.completeExceptionally(error)
                 }
             }
         }
     }
 
-    /** The glasses are back after a reconnect or restart: ask again for what is still awaited. */
+    /**
+     * The glasses are back after a reconnect or restart: ask again for what is still awaited. The
+     * glasses keep a written capture across a restart, but what they sent while the link was down
+     * is lost, its `captured` status included: so a capture not known to be written is asked too.
+     * Its preview also says it was written; one the glasses never wrote is answered
+     * `PHOTO_NOT_PENDING` and fails. One the glasses haven't answered for isn't asked: its
+     * take_photo may still be on its way, and a fetch that overtook it would be answered
+     * `PHOTO_NOT_PENDING`, failing a photo about to be taken. Without a preview asked for, nothing
+     * is asked before [photo]: [captured] waits for its status.
+     */
     internal fun resume() {
-        if (!deferred || !capturedStage.isCompleted) return
+        if (!deferred || !answered) return
         if (!previewStage.isCompleted) glasses.fetch(request, preview = true)
         if (photoAsked.get() && !photoStage.isCompleted) glasses.fetch(request, preview = false)
     }

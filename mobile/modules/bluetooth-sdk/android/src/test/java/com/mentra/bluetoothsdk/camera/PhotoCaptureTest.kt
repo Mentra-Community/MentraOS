@@ -1,7 +1,9 @@
 package com.mentra.bluetoothsdk
 
 import org.assertj.core.api.Assertions.assertThat
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Test
 
 class PhotoCaptureTest {
@@ -49,6 +51,76 @@ class PhotoCaptureTest {
         capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
         capture.resume()
         assertThat(calls).containsExactly("preview")
+    }
+
+    private fun status(status: String) = PhotoStatusEvent(mapOf("requestId" to "p1", "status" to status))
+
+    private fun failed(errorCode: String) =
+        PhotoResponseEvent(
+            mapOf("requestId" to "p1", "state" to "error", "errorCode" to errorCode, "errorMessage" to "-", "timestamp" to 1L),
+        )
+
+    private suspend fun errorCode(stage: suspend () -> Any?): String? =
+        (runCatching { stage() }.exceptionOrNull() as? BluetoothSdkException)?.code
+
+    private fun capture(preview: Boolean = true) =
+        PhotoCapture(PhotoRequest(requestId = "p1", size = PhotoSize.MEDIUM, preview = preview), deferred = true, glasses) { null }
+
+    @Test
+    fun `a capture whose captured status a restart lost is asked for its preview, which settles it`(): Unit = runBlocking {
+        val capture = capture()
+        capture.onStatus(status("queued"))
+        capture.resume()
+        capture.onPreview(PhotoPreview("data:image/jpeg;base64,AA==", 500, 375))
+        capture.captured()
+        assertThat(capture.preview().width).isEqualTo(500)
+        capture.resume()
+        assertThat(calls).containsExactly("preview")
+    }
+
+    @Test
+    fun `a capture the glasses never took fails once asked after a restart`(): Unit = runBlocking {
+        val capture = capture()
+        capture.onStatus(status("queued"))
+        capture.resume()
+        capture.onResponse(failed("PHOTO_NOT_PENDING"))
+        assertThat(calls).containsExactly("preview")
+        assertThat(errorCode { capture.captured() }).isEqualTo("PHOTO_NOT_PENDING")
+        assertThat(errorCode { capture.preview() }).isEqualTo("PHOTO_NOT_PENDING")
+    }
+
+    @Test
+    fun `a capture the glasses haven't answered for isn't asked on resume`() {
+        val capture = capture()
+        capture.resume()
+        assertThat(calls).isEmpty()
+        capture.onStatus(status("queued"))
+        capture.resume()
+        assertThat(calls).containsExactly("preview")
+    }
+
+    @Test
+    fun `a failed preview still means the capture is written`(): Unit = runBlocking {
+        val capture = capture()
+        capture.onStatus(status("queued"))
+        capture.onResponse(failed("PREVIEW_FAILED"))
+        capture.captured()
+        assertThat(errorCode { capture.preview() }).isEqualTo("PREVIEW_FAILED")
+    }
+
+    @Test
+    fun `without a preview a lost capture is asked only for a photo already asked for`(): Unit = runBlocking {
+        val capture = capture(preview = false)
+        capture.onStatus(status("queued"))
+        capture.resume()
+        assertThat(calls).isEmpty()
+        val photo = async { capture.photo() }
+        yield()
+        capture.resume()
+        assertThat(calls).containsExactly("fetch", "fetch")
+        capture.onResponse(saved("p1"))
+        assertThat(photo.await().requestId).isEqualTo("p1")
+        capture.captured()
     }
 
     @Test
