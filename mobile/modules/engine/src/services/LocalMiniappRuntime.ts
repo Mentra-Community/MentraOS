@@ -104,7 +104,7 @@ import {
   isFeatureEnabled,
   isMiniappAvailable,
 } from "../runtime/bootstrap"
-import {invokeScanQrSeam} from "../runtime/scanQrSeam"
+import {invokeScanCodeSeam} from "../runtime/scanCodeSeam"
 import {invokePhoneWifiSeam} from "../runtime/phoneWifiSeam"
 import {
   normalizeStreamAudioConfig,
@@ -1559,8 +1559,9 @@ class LocalMiniappRuntime {
       case MiniappRequestType.DOWNLOAD:
         void this.systemActions.handleDownload(packageName, payload, requestId)
         break
+      case MiniappRequestType.SCAN_CODE:
       case MiniappRequestType.SCAN_QR:
-        void this.handleScanQr(packageName, payload, requestId)
+        void this.handleScanCode(packageName, payload, requestId, requestType === MiniappRequestType.SCAN_QR)
         break
 
       // Persistent binary blob storage (session.blob)
@@ -1654,6 +1655,9 @@ class LocalMiniappRuntime {
       // Cloud-coordinated features
       case MiniappRequestType.PHOTO:
         void this.handlePhoto(packageName, payload, requestId)
+        break
+      case MiniappRequestType.PHOTO_V2:
+        void this.handleTakePhoto(packageName, payload, requestId)
         break
       case MiniappRequestType.PHOTO_CAPTURE:
       case MiniappRequestType.PHOTO_CAPTURE_STAGE:
@@ -3902,20 +3906,25 @@ class LocalMiniappRuntime {
   }
 
   /**
-   * session.system.scanQr — host camera overlay. Must not clear miniapp
-   * foreground; the host seam is responsible for presenting a Modal on top.
+   * session.system.scanCode (and a 3.4 miniapp's scanQr) — host camera overlay. Must not clear
+   * miniapp foreground; the host seam is responsible for presenting a Modal on top.
    */
-  private async handleScanQr(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
+  private async handleScanCode(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId: string | undefined,
+    legacyQr: boolean,
+  ): Promise<void> {
     try {
-      const result = await invokeScanQrSeam(getUiSeams().scanQr, payload)
+      const result = await invokeScanCodeSeam(getUiSeams().scanCode, payload, legacyQr)
       this.sendResult(packageName, requestId, true, result)
     } catch (err) {
-      if (!getUiSeams().scanQr) {
-        console.warn(`${LOG_TAG}: scanQr seam missing — QR overlay is not registered`)
+      if (!getUiSeams().scanCode) {
+        console.warn(`${LOG_TAG}: scanCode seam missing — the phone camera overlay is not registered`)
       }
       this.sendResult(packageName, requestId, false, undefined, {
         code: (err as {code?: string} | null | undefined)?.code || MiniappErrorCode.INTERNAL,
-        message: err instanceof Error ? err.message : "QR scan failed",
+        message: err instanceof Error ? err.message : "Code scan failed",
       })
     }
   }
@@ -4133,6 +4142,60 @@ class LocalMiniappRuntime {
     } catch (err) {
       this.sendPhotoError(packageName, requestId, err, "Photo request failed")
     }
+  }
+
+  /**
+   * `camera.takePhoto()`: a photo kept on the phone, from the camera the miniapp names, or without one
+   * from the glasses' camera when glasses with a camera are connected, else the phone's for a miniapp
+   * that declares PHONE_CAMERA (the hardware check lets it run without a glasses camera for that). Either
+   * way the miniapp gets the same PhotoTaken. The glasses' camera needs CAMERA, the phone's PHONE_CAMERA.
+   */
+  private async handleTakePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
+    const source = payload.source
+    if (source !== undefined && source !== "glasses" && source !== "phone") {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: `Invalid source ${JSON.stringify(source)}. Expected "glasses" or "phone".`,
+      })
+      return
+    }
+    const camera =
+      source ??
+      (this.glassesCameraConnected() || !this.hasManifestPermission(packageName, "PHONE_CAMERA") ? "glasses" : "phone")
+    const permitted =
+      camera === "glasses"
+        ? this.cameraPermitted(packageName, requestId, MiniappRequestType.PHOTO_V2)
+        : this.requireManifestPermission(
+            packageName,
+            requestId,
+            "PHONE_CAMERA",
+            "to take a photo with the phone's camera",
+            MiniappRequestType.PHOTO_V2,
+          )
+    if (!permitted) return
+    try {
+      const opts = this.photoOpts(payload)
+      if (camera === "phone") {
+        console.log(`${LOG_TAG}: ${packageName} takes a photo with the phone's camera (source: ${source ?? "any"})`)
+        const photo = await this.keepPhotoForMiniapp(packageName, await phonePhotoCoordinator.takePhonePhoto(opts))
+        this.sendResult(packageName, requestId, true, photo)
+        return
+      }
+      const result = await this.takeLocalPhoto(packageName, opts)
+      this.sendResult(packageName, requestId, true, result)
+      if (requestId) fleetEvents.photo({operationId: result.requestId, stage: "delivered"})
+    } catch (err) {
+      this.sendPhotoError(packageName, requestId, err, "Photo request failed")
+    }
+  }
+
+  /** Glasses with a camera are connected: a photo with no source named comes from them. */
+  private glassesCameraConnected(): boolean {
+    if (!isGlassesConnected(useGlassesStore.getState().connection)) return false
+    const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
+      | DeviceTypes
+      | undefined
+    return getModelCapabilities(defaultWearable || DeviceTypes.NONE).hasCamera
   }
 
   /** `camera.capture()`: start a capture, answer one of its stages, or release it. */

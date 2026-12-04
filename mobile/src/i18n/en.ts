@@ -996,16 +996,22 @@ const en = {
     miniappUrlEmptyTitle: "Empty URL",
     miniappUrlEmptyBody: "Please enter a dev server URL.",
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "Scan QR code",
     defaultHint: "Point the camera at a QR code",
+    scanTitle: "Scan a code",
+    scanHint: "Point the camera at a QR code or barcode",
+    photoTitle: "Take a photo",
+    takePhoto: "Take photo",
+    photoFailed: "Couldn't take the photo. Try again.",
     checkingPermission: "Checking camera permission\u2026",
     permissionTitle: "Camera access needed",
-    permissionBody: "We need your camera to scan QR codes. The camera is only used while this screen is open.",
+    permissionBody:
+      "We need your camera to scan codes and take photos. The camera is only used while this screen is open.",
     grantAccess: "Grant Camera Access",
     openSettings: "Open Settings",
     permissionDeniedTitle: "Permission Denied",
-    permissionDeniedBody: "Please enable camera access in Settings to scan QR codes.",
+    permissionDeniedBody: "Please enable camera access in Settings to use the camera.",
   },
   miniappDevSettings: {
     title: "Miniapp Developer",

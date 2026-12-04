@@ -30,8 +30,13 @@ export async function startEngineRuntime(log: EngineLogger): Promise<() => void>
     ui: {
       // Engine dispatches miniapp wifi-setup requests here; the OEM owns the screen.
       requestWifiSetup: (reason) => log(`wifi setup requested (${reason ?? "no reason"})`),
-      scanQr: async (options) => {
-        log(`scanQr requested (${options?.title ?? "no title"})`)
+      // The phone's camera: miniapps scan codes and take phone photos through it.
+      scanCode: async (options) => {
+        log(`scanCode requested (${options.title ?? "no title"}: ${options.types.join(", ")})`)
+        return {cancelled: true}
+      },
+      takePhonePhoto: async () => {
+        log("phone photo requested")
         return {cancelled: true}
       },
     },

@@ -151,7 +151,7 @@ const ar = {
       content: "لم تتم اضافة اي مفضلات حتى الان. اضغط على القلب في إحدى الحلقات لإضافته الى المفضلة.",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "مسح رمز QR",
     defaultHint: "وجّه الكاميرا نحو رمز QR",
     checkingPermission: "جارٍ التحقق من إذن الكاميرا\u2026",

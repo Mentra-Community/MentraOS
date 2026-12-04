@@ -264,7 +264,7 @@ export interface InstallBundleOptions {
    * holding up other installs. Throwing discards the unpacked files. It gets
    * the hardware requirements the staged release's own manifest declares.
    */
-  whenStaged?: (staged: {hardwareRequirements: HardwareRequirement[]}) => Promise<void>
+  whenStaged?: (staged: {hardwareRequirements: HardwareRequirement[]; permissions?: unknown}) => Promise<void>
   /**
    * Synchronous check run inside the serialized install, after extraction and
    * immediately before installed files change. Throwing aborts the install
@@ -1468,7 +1468,9 @@ class AppRegistry {
         {
           onProgress: opts?.onProgress,
           whenStaged:
-            opts?.whenStaged && (() => opts.whenStaged!({hardwareRequirements: manifest.hardwareRequirements})),
+            opts?.whenStaged &&
+            (() =>
+              opts.whenStaged!({hardwareRequirements: manifest.hardwareRequirements, permissions: manifest.permissions})),
         },
       )
     } finally {

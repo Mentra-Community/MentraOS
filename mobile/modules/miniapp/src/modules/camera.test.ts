@@ -76,7 +76,7 @@ describe("CameraModule", () => {
     await expect(camera.takePhoto({size: "max", compress: "none"})).resolves.toEqual(result)
     expect(requestCalls).toEqual([
       {
-        type: MiniappRequestType.PHOTO,
+        type: MiniappRequestType.PHOTO_V2,
         size: "max",
         mode: "photo",
         compress: "none",
@@ -85,9 +85,20 @@ describe("CameraModule", () => {
         exposureTimeNs: undefined,
         zsl: undefined,
         mfnr: undefined,
-        delivery: "local",
       },
     ])
+  })
+
+  test("takePhoto names the camera it asks for, and a phone photo waits for the person", async () => {
+    const {session, requestCalls, requestOptions} = mockSession(PHOTO)
+    const camera = new CameraModule(session)
+
+    await camera.takePhoto({source: "phone"})
+    await camera.takePhoto({source: "glasses"})
+    await camera.takePhoto({source: "phone", timeoutMs: 5_000})
+
+    expect(requestCalls.map((call) => (call as {source?: string}).source)).toEqual(["phone", "glasses", "phone"])
+    expect(requestOptions).toEqual([{timeoutMs: 0}, undefined, {timeoutMs: 5_000}])
   })
 
   test("takeCloudPhoto keeps the cloud upload: no local delivery, and the transfer method it names", async () => {
@@ -108,16 +119,6 @@ describe("CameraModule", () => {
 
     await camera.takeCloudPhoto({transferMethod: "ble"})
     expect(requestCalls[1]).toMatchObject({transferMethod: "ble"})
-  })
-
-  test("takePhoto rejects the cloud URL of a Mentra App from before local photos", async () => {
-    const {session} = mockSession({
-      requestId: "rq-1",
-      photoUrl: "https://example.com/p.jpg",
-      mimeType: "image/jpeg",
-      size: -1,
-    })
-    await expect(new CameraModule(session).takePhoto()).rejects.toThrow("Update the Mentra App")
   })
 
   test("takePhoto forwards text mode", async () => {
@@ -156,13 +157,14 @@ describe("CameraModule", () => {
     expect(requestOptions).toEqual([{timeoutMs: 1_200}])
   })
 
-  test("takePhoto omits the options argument when timeoutMs is unset", async () => {
-    const {session, requestOptions} = mockSession(PHOTO)
+  test("takePhoto without a source or timeoutMs waits long enough for a phone photo", async () => {
+    const {session, requestCalls, requestOptions} = mockSession(PHOTO)
     const camera = new CameraModule(session)
 
     await camera.takePhoto({})
 
-    expect(requestOptions).toEqual([undefined])
+    expect("source" in requestCalls[0]!).toBe(false)
+    expect(requestOptions).toEqual([{timeoutMs: 600_000}])
   })
 
   test("warmUp holds the camera warm until released, once", async () => {

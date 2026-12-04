@@ -1075,3 +1075,58 @@ describe("a photo during a stream this phone relays", () => {
     expect(warmUpCameraNative).toHaveBeenCalledTimes(1)
   })
 })
+
+const {configure, resetForTests, updateUiSeams} = await import("../../runtime/bootstrap")
+
+describe("takePhonePhoto", () => {
+  const auth = {getSubjectToken: async () => ({token: "t", type: "core" as const})} as never
+
+  afterEach(() => resetForTests())
+
+  test("takes the photo with the host's camera, sized for its size, with a thumbnail as a glasses photo has", async () => {
+    configure({auth})
+    const takePhonePhoto = mock(async (_options: unknown) => ({
+      fileUri: "file:///cache/ImageManipulator/a.jpg",
+      width: 2560,
+      height: 1920,
+      size: 812_000,
+    }))
+    updateUiSeams({takePhonePhoto})
+    const makePhotoThumbnail = mock(async (fileUri: string) => ({
+      fileUri: fileUri.replace(".jpg", ".thumb.jpg"),
+      width: 512,
+      height: 384,
+      mimeType: "image/jpeg",
+    }))
+    Object.assign(bluetoothSdk, {makePhotoThumbnail})
+    glassesState = {connection: {state: "disconnected"}}
+
+    const photo = await new PhonePhotoCoordinator().takePhonePhoto({size: "auto", sound: false})
+    expect(takePhonePhoto).toHaveBeenCalledWith({maxLongSide: 2560, sound: false})
+    expect(photo).toMatchObject({
+      fileUri: "file:///cache/ImageManipulator/a.jpg",
+      mimeType: "image/jpeg",
+      size: 812_000,
+      thumbnail: {fileUri: "file:///cache/ImageManipulator/a.thumb.jpg", width: 512},
+    })
+    expect(photo.requestId).toBeTruthy()
+    expect(capturePhotoNative).not.toHaveBeenCalled()
+
+    await new PhonePhotoCoordinator().takePhonePhoto({size: "max"})
+    expect(takePhonePhoto).toHaveBeenLastCalledWith({sound: true})
+    await new PhonePhotoCoordinator().takePhonePhoto({size: "low"})
+    expect(takePhonePhoto).toHaveBeenLastCalledWith({maxLongSide: 640, sound: true})
+  })
+
+  test("a closed camera is PHOTO_CANCELLED, and a host without the camera NOT_IMPLEMENTED", async () => {
+    configure({auth})
+    updateUiSeams({takePhonePhoto: async () => ({cancelled: true})})
+    const cancelled = await expectPhotoError(new PhonePhotoCoordinator().takePhonePhoto({}))
+    expect(cancelled.code).toBe("PHOTO_CANCELLED")
+
+    resetForTests()
+    configure({auth})
+    const missing = await expectPhotoError(new PhonePhotoCoordinator().takePhonePhoto({}))
+    expect(missing.code).toBe("NOT_IMPLEMENTED")
+  })
+})

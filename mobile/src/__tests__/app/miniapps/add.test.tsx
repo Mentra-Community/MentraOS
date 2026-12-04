@@ -9,7 +9,7 @@ jest.mock("@/services/miniapps/miniappInstallFlow", () => ({
 const mockScan = jest.fn(
   async (..._args: unknown[]): Promise<{data: string} | {cancelled: true}> => ({cancelled: true}),
 )
-jest.mock("@/services/qrScanRequest", () => ({requestPhoneQrScan: (...args: unknown[]) => mockScan(...args)}))
+jest.mock("@/services/phoneCameraRequest", () => ({requestPhoneCodeScan: (...args: unknown[]) => mockScan(...args)}))
 const mockGoBack = jest.fn()
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({goBack: mockGoBack})}}))
 jest.mock("@/contexts/ThemeContext", () => ({
@@ -84,7 +84,11 @@ it("installs from a scanned QR code", async () => {
   await act(async () => {
     fireEvent.press(screen.getByText("miniappInstall:scanLabel"))
   })
-  expect(mockScan).toHaveBeenCalledWith({title: "miniappInstall:scanTitle", hint: "miniappInstall:scanHint"})
+  expect(mockScan).toHaveBeenCalledWith({
+    types: ["qr"],
+    title: "miniappInstall:scanTitle",
+    hint: "miniappInstall:scanHint",
+  })
   expect(mockStartInstall).toHaveBeenCalledWith(
     "https://apps.mentraglass.com/package/com.example.notes",
     "scanner",

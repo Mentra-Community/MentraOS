@@ -33,7 +33,7 @@
  * ```
  */
 import type {MiniappSession, PermissionRecord, PermissionType} from "../session"
-import type {CameraSession, PhotoCapture, PhotoTaken, TakePhotoOptions} from "../modules/camera"
+import type {CameraSession, PhotoCapture, PhotoOptions, PhotoTaken, TakePhotoOptions} from "../modules/camera"
 import type {ButtonPressData, LocationData, TranscriptionData} from "../modules/events"
 import type {BlobMeta, BlobReader, BlobWriter} from "../modules/blob"
 import {base64ToBytes} from "../modules/base64"
@@ -85,7 +85,7 @@ export interface FakeSessionOptions {
 export interface FakePhoto {
   name: string
   key: string
-  options: TakePhotoOptions
+  options: PhotoOptions
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -281,7 +281,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
   // ── the camera ──
   let shot = 0
   /** The next photo shown to the camera, kept as the camera's own blob. */
-  const photo = (options: TakePhotoOptions): PhotoTaken => {
+  const photo = (options: PhotoOptions): PhotoTaken => {
     const name = shown.shift()
     if (!name) throw new Unscripted("The camera was shown no photo: call show(name) first.")
     const bytes = photos[name]!
@@ -598,7 +598,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       openUrl: () => {},
       copyToClipboard: ok,
       download: async () => ({success: true}),
-      scanQr: async () => ({cancelled: true}),
+      scanCode: async () => ({cancelled: true}),
     },
     transcription: {
       on: listener,

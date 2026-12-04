@@ -19,7 +19,7 @@ import type {FleetLaunchFailureReason} from "@mentra/cloud-protocol"
 import type {ClientApp} from "../types/applet"
 import {DeviceTypes} from "../types/enums"
 import {getModelCapabilities} from "../types/hardware"
-import {HardwareCompatibility, type CompatibilityResult} from "../utils/hardware/hardware"
+import {declaresPhoneCamera, HardwareCompatibility, type CompatibilityResult} from "../utils/hardware/hardware"
 import {storage} from "../utils/storage/storage"
 import appRegistry, {buildHardwareRequirements, type UninstallOptions} from "../services/AppRegistry"
 import localDisplayManager from "../services/LocalDisplayManager"
@@ -233,15 +233,20 @@ function pairedGlassesCapabilities() {
 }
 
 /**
- * Whether a release declaring these `hardwareRequirements` (its `miniapp.json`'s) would pass the hardware gate in
- * `start()` with the glasses paired now.
+ * Whether a release with this `miniapp.json`'s `hardwareRequirements` and `permissions` would pass the hardware gate
+ * in `start()` with the glasses paired now.
  */
-export function launchesWithPairedGlasses(hardwareRequirements: unknown, packageName: string): boolean {
+export function launchesWithPairedGlasses(
+  release: {hardwareRequirements?: unknown; permissions?: unknown},
+  packageName: string,
+): boolean {
   const requirements = buildHardwareRequirements(
-    hardwareRequirements as Parameters<typeof buildHardwareRequirements>[0],
+    release.hardwareRequirements as Parameters<typeof buildHardwareRequirements>[0],
     packageName,
   )
-  return HardwareCompatibility.checkCompatibility(requirements, pairedGlassesCapabilities()).isCompatible
+  return HardwareCompatibility.checkCompatibility(requirements, pairedGlassesCapabilities(), {
+    phoneCamera: declaresPhoneCamera(release.permissions),
+  }).isCompatible
 }
 
 /**
@@ -287,7 +292,9 @@ function projectApps(previousState: AppStatusState, localApps: ClientApp[]): Cli
     const next: ClientApp = {
       ...app,
       screenshot: previousByPackage.get(app.packageName)?.screenshot ?? app.screenshot,
-      compatibility: HardwareCompatibility.checkCompatibility(app.hardwareRequirements, capabilities),
+      compatibility: HardwareCompatibility.checkCompatibility(app.hardwareRequirements, capabilities, {
+        phoneCamera: declaresPhoneCamera(app.permissions),
+      }),
       // A registry source can force an app off the primary home screen (for
       // example, Miniapp Developer while its home-screen setting is disabled).
       // Compose that gate with the user's persisted home-screen layout instead

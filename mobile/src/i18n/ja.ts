@@ -160,7 +160,7 @@ const ja = {
         "お気に入りのエピソードがまだありません。エピソードにあるハートマークにタップして、お気に入りに追加しましょう！",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "QRコードをスキャン",
     defaultHint: "カメラをQRコードに向けてください",
     checkingPermission: "カメラの許可を確認しています\u2026",

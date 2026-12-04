@@ -44,6 +44,8 @@ function fixture(
     screenOrigin?: string | null
     photoPauseHeld?: boolean
     thumbnail?: boolean
+    permissions?: string[]
+    glassesCamera?: boolean
   } = {},
 ) {
   const takePhoto = mock(async () => ({
@@ -75,6 +77,12 @@ function fixture(
       ...urlOf(fileName),
     }
   })
+  const takePhonePhoto = mock(async (_opts: unknown) => ({
+    fileUri: "file:///cache/ImageManipulator/phone_1.jpg",
+    mimeType: "image/jpeg",
+    size: 812_000,
+    requestId: "ph1",
+  }))
   const released = mock(async () => {})
   const capturePhoto = mock((_pkg: string, _opts: unknown, _photoId?: string) => ({}))
   const capture = mock((_pkg: string, photoId: string) => ({
@@ -102,19 +110,33 @@ function fixture(
     "LOG_TAG",
     `${compiled}; return Host`,
   )(
-    {takePhoto, takeLocalPhoto, capturePhoto, capture},
+    {takePhoto, takeLocalPhoto, takePhonePhoto, capturePhoto, capture},
     {photo: () => {}},
     (value: unknown) => value ?? "none",
     () => {},
-    {PHOTO: "photo", PHOTO_CAPTURE: "capture", PHOTO_CAPTURE_STAGE: "stage", PHOTO_RELEASE: "release"},
-    {PERMISSION_NOT_DECLARED: "PERMISSION_NOT_DECLARED", INTERNAL: "INTERNAL"},
+    {
+      PHOTO: "photo",
+      PHOTO_V2: "photo_v2",
+      PHOTO_CAPTURE: "capture",
+      PHOTO_CAPTURE_STAGE: "stage",
+      PHOTO_RELEASE: "release",
+    },
+    {PERMISSION_NOT_DECLARED: "PERMISSION_NOT_DECLARED", INTERNAL: "INTERNAL", INVALID_ARGUMENT: "INVALID_ARGUMENT"},
     PhotoError,
     {photoPauseHeld: () => opts.photoPauseHeld === true},
     "LOCAL_MINIAPP",
   )
   const host = new Host()
   const results: Array<{ok: boolean; data?: unknown; error?: {code?: string; stage?: string; photoId?: string}}> = []
-  host.connectedApps = new Map([[PACKAGE, {installedManifest: {permissions: [{type: "CAMERA"}]}}]])
+  const declared = opts.permissions ?? ["CAMERA"]
+  host.connectedApps = new Map([[PACKAGE, {installedManifest: {permissions: declared.map((type) => ({type}))}}]])
+  host.hasManifestPermission = (_pkg: string, permission: string) => declared.includes(permission)
+  host.requireManifestPermission = (_pkg: string, requestId: string, permission: string) => {
+    if (declared.includes(permission)) return true
+    host.sendResult(PACKAGE, requestId, false, undefined, {code: "PERMISSION_NOT_DECLARED", permission})
+    return false
+  }
+  host.glassesCameraConnected = () => opts.glassesCamera !== false
   host.blobStore = {storeCachedFile, discardFile}
   host.sendResult = (_pkg: string, _requestId: string | undefined, ok: boolean, data?: unknown, error?: never) => {
     results.push({ok, data, error})
@@ -124,6 +146,7 @@ function fixture(
     results,
     takePhoto,
     takeLocalPhoto,
+    takePhonePhoto,
     capturePhoto,
     capture,
     released,
@@ -242,6 +265,83 @@ describe("handlePhoto with local delivery", () => {
     expect(f.discardFile).toHaveBeenCalledWith("file:///cache/mentra_local_photos/photo_1.jpg")
     expect(f.discardFile).toHaveBeenCalledWith(THUMBNAIL.fileUri)
     expect(f.results[0]).toMatchObject({ok: false, error: {code: "PHOTO_STORE_FAILED", stage: "save"}})
+  })
+})
+
+describe("camera.takePhoto() (miniapp_photo_v2)", () => {
+  test("without a source, glasses with a camera take it", async () => {
+    const f = fixture()
+    await f.host.handleTakePhoto(PACKAGE, {size: "high"}, "req-1")
+    expect(f.takeLocalPhoto).toHaveBeenCalledWith(PACKAGE, expect.objectContaining({size: "high"}))
+    expect(f.takePhonePhoto).not.toHaveBeenCalled()
+    expect(f.results[0]).toMatchObject({ok: true, data: {key: "photo/p1abc"}})
+  })
+
+  test("without a source and no camera glasses, the phone takes it for a miniapp with PHONE_CAMERA, kept as a glasses photo is", async () => {
+    const f = fixture({glassesCamera: false, permissions: ["CAMERA", "PHONE_CAMERA"]})
+    await f.host.handleTakePhoto(PACKAGE, {size: "auto"}, "req-1")
+    expect(f.takeLocalPhoto).not.toHaveBeenCalled()
+    expect(f.takePhonePhoto).toHaveBeenCalledWith(expect.objectContaining({size: "auto"}))
+    expect(f.storeCachedFile).toHaveBeenCalledWith(
+      PACKAGE,
+      "photo/ph1",
+      "file:///cache/ImageManipulator/phone_1.jpg",
+      "image/jpeg",
+    )
+    expect(f.results[0]).toMatchObject({ok: true, data: {requestId: "ph1", key: "photo/ph1", size: 61234}})
+  })
+
+  test("without a source and no camera glasses, a miniapp without PHONE_CAMERA asks the glasses, as before", async () => {
+    const f = fixture({glassesCamera: false})
+    await f.host.handleTakePhoto(PACKAGE, {}, "req-1")
+    expect(f.takePhonePhoto).not.toHaveBeenCalled()
+    expect(f.takeLocalPhoto).toHaveBeenCalled()
+  })
+
+  test("source phone uses the phone's camera with glasses connected, and needs PHONE_CAMERA", async () => {
+    const f = fixture({permissions: ["CAMERA", "PHONE_CAMERA"]})
+    await f.host.handleTakePhoto(PACKAGE, {source: "phone"}, "req-1")
+    expect(f.takePhonePhoto).toHaveBeenCalled()
+    expect(f.takeLocalPhoto).not.toHaveBeenCalled()
+
+    const undeclared = fixture({permissions: ["CAMERA"]})
+    await undeclared.host.handleTakePhoto(PACKAGE, {source: "phone"}, "req-2")
+    expect(undeclared.takePhonePhoto).not.toHaveBeenCalled()
+    expect(undeclared.results[0]).toMatchObject({ok: false, error: {code: "PERMISSION_NOT_DECLARED"}})
+  })
+
+  test("PHONE_CAMERA alone takes phone photos, not glasses ones", async () => {
+    const f = fixture({permissions: ["PHONE_CAMERA"], glassesCamera: false})
+    await f.host.handleTakePhoto(PACKAGE, {}, "req-1")
+    expect(f.results[0]).toMatchObject({ok: true})
+
+    const glasses = fixture({permissions: ["PHONE_CAMERA"]})
+    await glasses.host.handleTakePhoto(PACKAGE, {}, "req-2")
+    expect(glasses.takeLocalPhoto).not.toHaveBeenCalled()
+    expect(glasses.results[0]).toMatchObject({ok: false, error: {code: "PERMISSION_NOT_DECLARED"}})
+  })
+
+  test("source glasses never falls back to the phone", async () => {
+    const f = fixture({glassesCamera: false})
+    f.takeLocalPhoto.mockImplementation(async () => {
+      throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
+    })
+    await f.host.handleTakePhoto(PACKAGE, {source: "glasses"}, "req-1")
+    expect(f.takePhonePhoto).not.toHaveBeenCalled()
+    expect(f.results[0]).toMatchObject({ok: false, error: {code: "GLASSES_NOT_CONNECTED"}})
+  })
+
+  test("a cancelled phone photo and an unknown source are errors for the miniapp", async () => {
+    const f = fixture({glassesCamera: false, permissions: ["PHONE_CAMERA"]})
+    f.takePhonePhoto.mockImplementation(async () => {
+      throw new PhotoError("PHOTO_CANCELLED", "The photo was cancelled", "capture")
+    })
+    await f.host.handleTakePhoto(PACKAGE, {}, "req-1")
+    await f.host.handleTakePhoto(PACKAGE, {source: "watch"}, "req-2")
+    expect(f.results).toMatchObject([
+      {ok: false, error: {code: "PHOTO_CANCELLED", stage: "capture"}},
+      {ok: false, error: {code: "INVALID_ARGUMENT"}},
+    ])
   })
 })
 

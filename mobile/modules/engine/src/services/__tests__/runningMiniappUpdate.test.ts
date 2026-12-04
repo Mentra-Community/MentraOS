@@ -142,6 +142,7 @@ mock.module("../../utils/hardware/hardware", () => ({
         ? {isCompatible: true, missingRequired: [], missingOptional: [], warnings: []}
         : {isCompatible: false, missingRequired: [{type: "EXIST"}], missingOptional: [], warnings: []},
   },
+  declaresPhoneCamera: () => false,
 }))
 mock.module("../../types/hardware", () => ({getModelCapabilities: () => ({})}))
 // The URL updater's own check that this phone runs a release: every release here does.

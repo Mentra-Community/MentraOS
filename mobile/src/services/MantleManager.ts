@@ -30,7 +30,7 @@ import {storage} from "@/utils/storage"
 import {migrate} from "@/services/Migrations"
 import {buildSpokenNotification} from "@/services/notifications/spokenNotification"
 import {deploymentCloudConfigValues} from "@/services/cloudClient"
-import {requestPhoneQrScan} from "@/services/qrScanRequest"
+import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
 import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
 import {engine, BgTimer, SETTINGS, getAppBuildInfo} from "@mentra/engine"
 import {
@@ -575,7 +575,8 @@ class MantleManager {
             ])
           }),
         // Overlay only — never clearForeground. UI_CLOSE hangs up live calls.
-        scanQr: (options) => requestPhoneQrScan(options),
+        scanCode: requestPhoneCodeScan,
+        takePhonePhoto: requestPhonePhoto,
         askDeclaredAge,
         showAgeRestricted: showMiniappAgeRestrictedAlert,
       },

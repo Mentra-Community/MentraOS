@@ -111,8 +111,8 @@ function updaterDeps(): ConstructorParameters<typeof MiniappUrlUpdater>[0] {
     compatibilityPolicy: () => ({
       hostVersion,
     }),
-    launchesWithPairedGlasses: (hardwareRequirements) => {
-      glassesAsked.push(hardwareRequirements)
+    launchesWithPairedGlasses: (release) => {
+      glassesAsked.push(release.hardwareRequirements)
       return glassesLaunch
     },
     fetchManifest: async (url, {etag, local}) => {

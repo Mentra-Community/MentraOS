@@ -146,11 +146,17 @@ export interface IslandUiSeams {
   /** Host prompt + system settings round trip. Keep the requesting miniapp mounted. */
   requestPhoneWifiEnable?: (reason?: string) => Promise<{enabled: boolean | null; cancelled: boolean}>
   /**
-   * `session.system.scanQr` — open a phone-camera QR scanner overlay. Must NOT
+   * `session.system.scanCode` — open the phone-camera code scanner over the miniapp. Must NOT
    * clear miniapp foreground: UI_CLOSE on a live call hangs it up. Absent ⇒
    * miniapps get NOT_IMPLEMENTED.
    */
-  scanQr?: (options?: ScanQrOptions) => Promise<ScanQrResult>
+  scanCode?: (options: ScanCodeOptions) => Promise<ScanCodeResult>
+  /**
+   * A photo with the phone's camera (`camera.takePhoto` from the phone): the host shows the camera
+   * over the miniapp, as for `scanCode`, and resolves with the photo's JPEG file in the app's cache
+   * folder, upright, or `{cancelled: true}`. Absent ⇒ phone photos fail with NOT_IMPLEMENTED.
+   */
+  takePhonePhoto?: (options: PhonePhotoOptions) => Promise<PhonePhotoResult>
   /**
    * Ask the person how old they are, once: a miniapp rated above `hostAgeRating` is installing or opening and their
    * Core account has no declared age yet. Resolve the whole number of years they give, or null when they cancel. The
@@ -173,12 +179,39 @@ export interface AgeRestrictionNotice {
   reason: "too_young" | "unavailable"
 }
 
-export interface ScanQrOptions {
+/** A kind of code the phone's scanner reads; the names are expo-camera's `BarcodeType`. */
+export type CodeType =
+  | "qr"
+  | "aztec"
+  | "datamatrix"
+  | "pdf417"
+  | "ean13"
+  | "ean8"
+  | "upc_a"
+  | "upc_e"
+  | "code39"
+  | "code93"
+  | "code128"
+  | "itf14"
+  | "codabar"
+
+export interface ScanCodeOptions {
+  /** The kinds of code to read: at least one. */
+  types: CodeType[]
   title?: string
   hint?: string
 }
 
-export type ScanQrResult = {data: string} | {cancelled: true}
+export type ScanCodeResult = {data: string; type: CodeType} | {cancelled: true}
+
+export interface PhonePhotoOptions {
+  /** The photo's longest side in pixels at most; absent for the camera's full size. */
+  maxLongSide?: number
+  /** Play the shutter sound. */
+  sound: boolean
+}
+
+export type PhonePhotoResult = {fileUri: string; width: number; height: number; size: number} | {cancelled: true}
 
 export interface IslandConfigureOptions {
   /** REQUIRED — the only must-have seam. The host owns login; engine owns the rest. */

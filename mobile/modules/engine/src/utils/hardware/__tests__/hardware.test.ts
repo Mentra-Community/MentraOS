@@ -2,7 +2,7 @@ import {describe, expect, test} from "bun:test"
 
 import {HardwareRequirementLevel, HardwareType} from "../../../types"
 import {vuzixZ100} from "../../../types/capabilities/vuzix-z100"
-import {HardwareCompatibility} from "../hardware"
+import {declaresPhoneCamera, HardwareCompatibility} from "../hardware"
 
 describe("HardwareCompatibility", () => {
   test("accepts a microphone requirement when glasses use the phone microphone fallback", () => {
@@ -19,6 +19,18 @@ describe("HardwareCompatibility", () => {
       missingOptional: [],
       warnings: [],
     })
+  })
+
+  test("a camera requirement passes on glasses without one, and in phone mode, only for a miniapp with PHONE_CAMERA", () => {
+    expect(vuzixZ100.hasCamera).toBe(false)
+    const camera = [{type: HardwareType.CAMERA, level: HardwareRequirementLevel.REQUIRED}]
+    expect(HardwareCompatibility.checkCompatibility(camera, vuzixZ100).isCompatible).toBe(false)
+    expect(HardwareCompatibility.checkCompatibility(camera, vuzixZ100, {phoneCamera: true}).isCompatible).toBe(true)
+    expect(HardwareCompatibility.checkCompatibility(camera, null, {phoneCamera: true}).isCompatible).toBe(true)
+    expect(declaresPhoneCamera([{type: "CAMERA"}, {type: "PHONE_CAMERA"}])).toBe(true)
+    expect(declaresPhoneCamera(["PHONE_CAMERA"])).toBe(true)
+    expect(declaresPhoneCamera([{type: "CAMERA"}])).toBe(false)
+    expect(declaresPhoneCamera(undefined)).toBe(false)
   })
 
   test("continues to reject unavailable physical hardware", () => {

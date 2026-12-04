@@ -46,6 +46,7 @@ import {fleetEvents} from "./fleet/fleetEvents"
 import {isGlassesConnected} from "./GlassesReadiness"
 import {nativeStreamFrames, type StreamFrame, type StreamFrameSource} from "./StreamFrameSource"
 import {useGlassesStore} from "../stores/glasses"
+import {getUiSeams} from "../runtime/bootstrap"
 
 interface PhotoResult {
   photoUrl: string
@@ -224,6 +225,15 @@ const saveStreamFrameFile: StreamFrameSave = (requestId, jpeg) => {
 }
 
 let bleRequestCounter = 0
+
+/** A phone photo's long side for each size; none is the phone camera's full size. */
+const PHONE_PHOTO_LONG_SIDE: Record<PhotoSize, number | undefined> = {
+  low: 640,
+  medium: 1280,
+  auto: 2560,
+  high: 2560,
+  max: undefined,
+}
 
 /** The Bluetooth SDK's thumbnail as a local photo carries it. */
 function thumbnailOf(t: PhotoThumbnail): LocalPhotoThumbnail {
@@ -558,6 +568,41 @@ export class PhonePhotoCoordinator {
       return await capture.photo()
     } finally {
       void capture.release().catch(() => undefined)
+    }
+  }
+
+  /**
+   * A photo with the phone's own camera, kept on the phone like a glasses photo: the host shows the
+   * camera over the miniapp and the person takes it. Rejects with `PHOTO_CANCELLED` when they close
+   * the camera instead. `size` caps its long side as a glasses photo's does (`auto` as `high`, `max`
+   * the phone camera's full size); the glasses' capture settings don't apply.
+   */
+  async takePhonePhoto(opts: PhotoOpts): Promise<LocalPhotoTaken> {
+    const takePhonePhoto = getUiSeams().takePhonePhoto
+    if (!takePhonePhoto) {
+      throw new PhotoError("NOT_IMPLEMENTED", "This Mentra App can't take photos with the phone's camera.", "command")
+    }
+    const requestId = mintLocalRequestId()
+    const maxLongSide = PHONE_PHOTO_LONG_SIDE[normalizePhotoSize(opts.size ?? "auto")]
+    let result
+    try {
+      result = await takePhonePhoto({...(maxLongSide ? {maxLongSide} : {}), sound: opts.sound !== false})
+    } catch (err) {
+      throw this.toPhotoError(err, "PHONE_CAMERA_FAILED", "capture")
+    }
+    if ("cancelled" in result) {
+      throw new PhotoError("PHOTO_CANCELLED", "The photo was cancelled: the phone's camera was closed.", "capture")
+    }
+    const thumbnail = await BluetoothSdk.makePhotoThumbnail(result.fileUri).catch((err: unknown) => {
+      console.warn(`[PhonePhotoCoordinator] No thumbnail for phone photo ${requestId}:`, err)
+      return null
+    })
+    return {
+      fileUri: result.fileUri,
+      mimeType: "image/jpeg",
+      size: result.size,
+      requestId,
+      ...(thumbnail ? {thumbnail: thumbnailOf(thumbnail)} : {}),
     }
   }
 

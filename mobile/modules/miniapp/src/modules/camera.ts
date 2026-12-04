@@ -89,6 +89,24 @@ export interface TakePhotoOptions {
 }
 
 /**
+ * Which camera takes a photo. `glasses` is the glasses' camera, `phone` the phone's back camera,
+ * which the Mentra App shows full screen over the miniapp for the person to take the photo.
+ */
+export type CameraSource = "glasses" | "phone"
+
+/** {@link CameraModule.takePhoto}'s options: a photo's settings and the camera that takes it. */
+export interface PhotoOptions extends TakePhotoOptions {
+  /**
+   * The camera to use. Without it, the glasses' camera when glasses with a camera are connected,
+   * else the phone's (in phone mode, for example). `phone` needs `PHONE_CAMERA` in miniapp.json;
+   * the phone's camera without it needs `CAMERA`, as the glasses' does. A phone photo honors `size`
+   * (`auto` and `high` are 2560 px on the long side, `max` the phone camera's full size) and `sound`;
+   * the glasses' capture settings (exposure, ISO, `mode` and the like) don't apply to it.
+   */
+  source?: CameraSource
+}
+
+/**
  * A photo from the glasses, kept on the phone as one of the miniapp's own files. Nothing is uploaded:
  * the miniapp decides where the photo goes.
  */
@@ -307,6 +325,9 @@ function quiet<T>(promise: Promise<T>): Promise<T> {
   return promise
 }
 
+/** How long `takePhoto` without a source waits: long enough for a person framing a phone photo. */
+const PHOTO_ANY_SOURCE_TIMEOUT_MS = 10 * 60_000
+
 export class CameraModule {
   constructor(private readonly session: MiniappSession) {}
 
@@ -332,31 +353,32 @@ export class CameraModule {
   }
 
   /**
-   * Take a photo with the glasses camera. Requires CAMERA permission declared in miniapp.json.
+   * Take a photo with the glasses' camera or the phone's ({@link PhotoOptions.source}). Requires
+   * CAMERA permission declared in miniapp.json, or PHONE_CAMERA for `source: "phone"`.
    *
-   * The same as `capture(options).photo()`, releasing the glasses' copy once the photo is here. The
-   * photo comes to the phone (over the glasses Wi-Fi link when it is up, else Bluetooth) and stays
-   * there as one of the miniapp's own files: no internet connection is needed and nothing is uploaded. Read it with
+   * From the glasses it is the same as `capture(options).photo()`, releasing the glasses' copy once the
+   * photo is here; it comes to the phone over the glasses Wi-Fi link when it is up, else Bluetooth. From
+   * the phone, the Mentra App shows the phone's camera full screen over the miniapp, and the person takes
+   * the photo or cancels (`PHOTO_CANCELLED`). Either way the photo stays on the phone as one of the
+   * miniapp's own files: no internet connection is needed and nothing is uploaded. Read it with
    * `session.blob.bytes(photo.key)`, show it in the miniapp's screen from `photo.url`, and send it
    * wherever the miniapp needs it. The phone deletes it after 30 minutes.
-   *
-   * If the glasses don't have a camera, the phone-side handler rejects with an error. Check
-   * `session.capabilities.hasCamera` before calling.
    */
-  async takePhoto(options: TakePhotoOptions = {}): Promise<PhotoTaken> {
-    // One request, which every Mentra App with local photos answers; a current one serves it as
-    // capture(options).photo() and then releases the glasses' copy.
-    const photo = await this.session.sendRequest<PhotoTaken>(
-      {...this.photoRequest(options, "auto"), delivery: "local"},
-      options.timeoutMs != null ? {timeoutMs: options.timeoutMs} : undefined,
+  async takePhoto(options: PhotoOptions = {}): Promise<PhotoTaken> {
+    // A photo the person takes with the phone has no deadline: they frame it as long as they need.
+    // The glasses' camera answers on its own clock and keeps the default ceiling. Without a source
+    // either may answer, so the ceiling is a long one.
+    const timeoutMs =
+      options.timeoutMs ??
+      (options.source === "phone" ? 0 : options.source === undefined ? PHOTO_ANY_SOURCE_TIMEOUT_MS : undefined)
+    return this.session.sendRequest<PhotoTaken>(
+      {
+        ...this.photoRequest(options, "auto"),
+        type: MiniappRequestType.PHOTO_V2,
+        ...(options.source !== undefined ? {source: options.source} : {}),
+      },
+      timeoutMs != null ? {timeoutMs} : undefined,
     )
-    // A Mentra App from before local photos answers with a cloud URL and no key. A miniapp built with this
-    // SDK declares the first version that has them as its minHostVersion, so this is a development build
-    // that is behind.
-    if (typeof photo?.key !== "string" || !photo.key) {
-      throw new Error("This Mentra App can't keep photos on the phone yet. Update the Mentra App.")
-    }
-    return photo
   }
 
   /**
