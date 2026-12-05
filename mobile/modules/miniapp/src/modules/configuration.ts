@@ -10,6 +10,7 @@ import type {UnsubscribeFn} from "./events"
  */
 export type {
   ConfigurationFile,
+  ConfigurationIcon,
   FormField,
   FormFieldType,
   FormTable,
@@ -18,6 +19,7 @@ export type {
   FormVariant,
 } from "@mentra/cloud-protocol/miniapp-configuration-types"
 export {
+  CONFIGURATION_ICONS,
   CONTROLLER_TYPES,
   controllersOf,
   fieldAsItStands,

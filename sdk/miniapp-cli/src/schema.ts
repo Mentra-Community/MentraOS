@@ -146,7 +146,7 @@ export function generateSchema(): Record<string, unknown> {
           required: ['key', 'type'],
           properties: {
             key: { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9._-]{0,63}$' },
-            type: { type: 'string', enum: ['string', 'url', 'number', 'boolean', 'choice', 'file', 'form', 'list'] },
+            type: { type: 'string', enum: ['string', 'url', 'number', 'boolean', 'icon', 'choice', 'file', 'form', 'list'] },
             label: { type: 'string' },
             description: { type: 'string' },
             setBy: {

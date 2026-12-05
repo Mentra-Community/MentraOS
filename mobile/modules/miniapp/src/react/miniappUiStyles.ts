@@ -110,7 +110,11 @@ export const MINIAPP_UI_CSS = `
 .mentra-plan-card.out {
   border: 1px solid color-mix(in srgb, var(--mentra-ui-danger) 18%, transparent); background: var(--mentra-ui-danger-soft);
 }
-.mentra-plan-card.out .mentra-plan-icon { background: transparent; color: color-mix(in srgb, var(--mentra-ui-danger) 82%, var(--mentra-ui-text)); }
+/* Out: the warning drawn on its own, no circle around it. */
+.mentra-plan-card.out .mentra-plan-icon {
+  width: auto; height: auto; flex: none; background: transparent; color: color-mix(in srgb, var(--mentra-ui-danger) 82%, var(--mentra-ui-text));
+}
+.mentra-plan-card.out .mentra-plan-icon svg { width: 26px; height: 26px; }
 .mentra-plan-card.out strong { color: color-mix(in srgb, var(--mentra-ui-danger) 82%, var(--mentra-ui-text)); }
 .mentra-plan-dots { display: inline-flex; gap: 8px; }
 .mentra-plan-dots i { width: 14px; height: 14px; border-radius: 50%; background: color-mix(in srgb, var(--mentra-ui-text) 14%, transparent); }

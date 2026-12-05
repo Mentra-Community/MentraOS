@@ -13,6 +13,7 @@
 import {z} from "zod"
 
 import {
+  CONFIGURATION_ICONS,
   CONTROLLER_TYPES,
   controllersOf,
   FORM_ID,
@@ -247,6 +248,8 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
   z.object({...fieldBase, type: z.literal("url")}).strict(),
   z.object({...fieldBase, type: z.literal("number")}).strict(),
   z.object({...fieldBase, type: z.literal("boolean")}).strict(),
+  /** One of `CONFIGURATION_ICONS`, by name. */
+  z.object({...fieldBase, type: z.literal("icon")}).strict(),
   z
     .object({
       ...fieldBase,
@@ -413,6 +416,8 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
       return typeof value === "number" && Number.isFinite(value) ? value : undefined
     case "boolean":
       return typeof value === "boolean" ? value : undefined
+    case "icon":
+      return (CONFIGURATION_ICONS as readonly unknown[]).includes(value) ? value : undefined
     case "choice":
       if (typeof value !== "string") return undefined
       if (field.options.includes(value)) return value

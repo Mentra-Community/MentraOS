@@ -147,14 +147,14 @@ export interface MiniappManifestV1 {
   actions?: ManifestAction[];
   /**
    * Managed settings: what a deployment or a workspace admin may set, read with session.configuration. Each entry has
-   * a key, a type (string, url, number, boolean, choice, file, form, or list of records of those), who may set it (`setBy`,
+   * a key, a type (string, url, number, boolean, icon, choice, file, form, or list of records of those), who may set it (`setBy`,
    * deployment only by default), and an optional shipped `default`. The Mentra App checks values against it.
    */
   configuration?: unknown[];
 }
 
 const CONFIGURATION_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
-const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'choice', 'file', 'form'];
+const CONFIGURATION_FIELD_TYPES = ['string', 'url', 'number', 'boolean', 'icon', 'choice', 'file', 'form'];
 const CONFIGURATION_SETTERS = ['deployment', 'workspace', 'person'];
 
 /** The shape of `configuration`; the Mentra App checks values and defaults in full (@mentra/cloud-protocol). */

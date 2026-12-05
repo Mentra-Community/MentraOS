@@ -196,6 +196,7 @@ export {MiniappConfigurationError} from "../modules/configuration"
 export {NeedsNewerMentraAppError} from "../needsNewerApp"
 export type {
   ConfigurationFile,
+  ConfigurationIcon,
   ConfigurationModule,
   ConfigurationSource,
   FormField,

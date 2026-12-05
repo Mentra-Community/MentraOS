@@ -256,3 +256,28 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
     },
   } as const
 })()
+
+/**
+ * The icons an `icon` setting can name, for a list item such as a report type. Mentra Portal shows these as its
+ * picker, and the configuration check accepts no other: one list for both. A miniapp draws each its own way, and
+ * draws its own default where none is set.
+ */
+export const CONFIGURATION_ICONS = [
+  "document",
+  "clipboard",
+  "car",
+  "truck",
+  "wrench",
+  "hammer",
+  "fan",
+  "flame",
+  "droplet",
+  "bolt",
+  "thermometer",
+  "home",
+  "building",
+  "factory",
+  "shield",
+  "leaf",
+] as const
+export type ConfigurationIcon = (typeof CONFIGURATION_ICONS)[number]

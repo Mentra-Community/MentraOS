@@ -100,7 +100,7 @@ export {useHistoryState, type SetHistoryState} from "../react/useHistoryState"
 export {StreamPreview} from "../react/StreamPreview"
 export {emptyFormTemplate, FORM_PREVIEW_COPY, FormPreview, freshFormId} from "../react/FormPreview"
 export type {FormControls, FormPreviewCopy, FormPreviewProps, FormSource} from "../react/FormPreview"
-export type {ConfigurationFile, FormField, FormFieldType, FormTable, FormTemplate} from "../modules/configuration"
+export type {ConfigurationFile, ConfigurationIcon, FormField, FormFieldType, FormTable, FormTemplate} from "../modules/configuration"
 export type {StreamPreviewProps, StreamPreviewStatus, PreviewFit, PreviewConnectionState} from "../react/StreamPreview"
 
 /**

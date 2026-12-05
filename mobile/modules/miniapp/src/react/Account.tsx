@@ -2,7 +2,7 @@
  * The account on a miniapp's home screen, the same in every miniapp that sells a plan (Mentra Call, Docs): the
  * account's initials at the top left, which open a sheet with the account's name, its plan (paid and unlimited, the
  * free trial and its end, or what's left of the free allowance and when it's back) and the way to Settings. Never a
- * price or a way to buy. Only the counted thing ("calls", "documentations") and the paid plan's name differ.
+ * price or a way to buy. Only the counted thing ("calls", "sessions") and the paid plan's name differ.
  */
 import type {ReactNode} from "react"
 
@@ -12,7 +12,7 @@ import {Sheet, useSheetDismiss} from "./Sheet"
 
 /**
  * The person's plan, as the sheet shows it:
- * - `unlimited`: the paid plan (`product`, such as "Unlimited Plan" or "Docs Pro");
+ * - `unlimited`: the paid plan (`product`, such as "Unlimited Plan" or "Docs Pro Plan");
  * - `trial`: the free trial, unlimited until `endsAt` (when known);
  * - `allowance`: `remaining` of `limit` free uses, back to `limit` at `resetsAt`, each `period` (a week by default).
  */
@@ -21,7 +21,7 @@ export type PlanStatus =
   | {kind: "trial"; endsAt?: string}
   | {kind: "allowance"; limit: number; remaining: number; resetsAt: string; period?: "week" | "day"}
 
-/** What a plan counts, plural: "calls", "documentations". */
+/** What a plan counts, plural: "calls", "sessions". */
 export type PlanNoun = string
 
 /** A name's initials: the first and last words' first letters; "?" for none. */
@@ -99,11 +99,12 @@ export function planLines(status: PlanStatus, noun: PlanNoun): {title: string; d
   if (status.kind === "trial")
     return {
       title: "Free trial",
-      detail: status.endsAt ? `Unlimited ${noun} until ${date(status.endsAt)}` : `Unlimited ${noun}`,
+      // The plan, not the counted thing: the trial is everything the paid plan is, until it ends.
+      detail: status.endsAt ? `Unlimited plan until ${date(status.endsAt)}` : "Unlimited plan",
     }
   const span = status.period === "day" ? "today" : "this week"
   if (allowanceUsed(status))
-    return {title: `You're out of free ${noun}.`, detail: `${status.limit} more on ${when(status.resetsAt)}`}
+    return {title: `You're out of free ${noun}`, detail: `${status.limit} more on ${when(status.resetsAt)}`}
   return {
     title: `${status.remaining} of ${status.limit} free ${noun} left ${span}`,
     detail: `Back to ${status.limit} on ${when(status.resetsAt)}`,

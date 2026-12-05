@@ -1,6 +1,7 @@
 import {describe, expect, test} from "bun:test"
 import {
   checkLayer,
+  CONFIGURATION_ICONS,
   ConfigurationDeclarationSchema,
   fieldAsItStands,
   FormTemplateSchema,
@@ -89,6 +90,17 @@ describe("managed miniapp settings", () => {
     expect(ConfigurationDeclarationSchema.safeParse([choice]).success).toBe(false)
     expect(ConfigurationDeclarationSchema.safeParse([modes, {...choice, optionLabels: {never: "Never"}}]).success).toBe(false)
     expect(ConfigurationDeclarationSchema.safeParse([{key: "c", type: "choice", options: []}]).success).toBe(false)
+  })
+
+  test("an icon is one of the listed names, and a list item may have one", () => {
+    const icons = ConfigurationDeclarationSchema.parse([
+      {key: "modes", type: "list", setBy: ["workspace"], fields: [{key: "name", type: "string"}, {key: "icon", type: "icon"}]},
+    ]) as ConfigurationDeclaration
+    const merged = mergeConfiguration(icons, {workspace: {modes: [{name: "DVI", icon: "car"}, {name: "Other"}]}})
+    expect(merged.values.modes).toEqual([{name: "DVI", icon: "car"}, {name: "Other"}])
+    // A name off the list is refused, as any value of the wrong type.
+    expect(mergeConfiguration(icons, {workspace: {modes: [{name: "DVI", icon: "rocket"}]}}).rejected.workspace).toEqual(["modes"])
+    expect(CONFIGURATION_ICONS).toContain("document")
   })
 
   test("without a declaration, only the deployment's strings pass, as before", () => {

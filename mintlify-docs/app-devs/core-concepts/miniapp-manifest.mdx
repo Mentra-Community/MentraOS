@@ -58,6 +58,7 @@ else is optional.
 | `port` | number | Dev-server starting port (default `3000`). Used only by `dev`, with or without `--production`. |
 | `permissions` | array | Runtime permissions you request. See below. |
 | `actions` | array | Capabilities other miniapps / Mentra AI can invoke. See [Interop & Actions](/app-devs/core-concepts/miniapp-interop). |
+| `configuration` | array | Managed settings a deployment or a workspace admin may set, read with `session.configuration`. See below. |
 
 Don't write `bundle` or `versions` yourself: `mentra-miniapp pack` adds them to
 the `miniapp.json` it serves. `bundle: {url, sha256}` names the ZIP and its
@@ -111,6 +112,39 @@ falls back to the phone microphone otherwise. A miniapp that requires audio is
 therefore compatible with glasses such as the Vuzix Z100 that do not have an
 onboard microphone.
 </Note>
+
+## Managed settings
+
+`configuration` declares the settings a deployment, or a workspace admin in
+Mentra Portal, may set for your miniapp. Each entry has a `key`, a `type`, an
+optional `label`, `description` and shipped `default`, and `setBy`: who may set
+it besides the default (`deployment`, the default, `workspace`, `person`). Read
+the values with `session.configuration`; they are read-only on the phone, and a
+value that doesn't match its declaration never reaches your miniapp.
+
+| `type` | Value |
+|---|---|
+| `string`, `url`, `number`, `boolean` | As named. A `url` is `https`, or `http` on the local network. |
+| `choice` | One of `options`; `optionLabels` names them in Mentra Portal, and `optionsFrom` adds a list setting's items. |
+| `icon` | An icon's name, picked from a grid in Mentra Portal: `document`, `clipboard`, `car`, `truck`, `wrench`, `hammer`, `fan`, `flame`, `droplet`, `bolt`, `thermometer`, `home`, `building`, `factory`, `shield` or `leaf` (`CONFIGURATION_ICONS` in `@mentra/miniapp`). Draw each your own way, and pick your own default for one not set. |
+| `file` | A file a workspace admin uploads, by `accept` and `maxBytes`. |
+| `form` | A form template, with `process` naming the backend route that reads a document into one. |
+| `list` | Records of the `fields` above, at most `maxItems`; `"merge": "append"` keeps every layer's items. |
+
+```json
+"configuration": [
+  {
+    "key": "modes",
+    "type": "list",
+    "label": "Report types",
+    "setBy": ["workspace"],
+    "fields": [
+      {"key": "name", "type": "string", "label": "Name"},
+      {"key": "icon", "type": "icon", "label": "Icon"}
+    ]
+  }
+]
+```
 
 ## Editing the manifest
 
