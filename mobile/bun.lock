@@ -393,6 +393,7 @@
   "patchedDependencies": {
     "react-native-wifi-reborn@4.13.6": "patches/react-native-wifi-reborn@4.13.6.patch",
     "react-native-reanimated@4.7.1": "patches/react-native-reanimated@4.7.1.patch",
+    "uniwind@1.9.0": "patches/uniwind@1.9.0.patch",
     "@dr.pogodin/react-native-fs@2.38.2": "patches/@dr.pogodin%2Freact-native-fs@2.38.2.patch",
     "react-native-inner-shadow@2.4.0": "patches/react-native-inner-shadow@2.4.0.patch",
     "react-native-mmkv@4.0.0": "patches/react-native-mmkv@4.0.0.patch",
