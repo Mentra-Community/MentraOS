@@ -152,9 +152,9 @@ export interface IslandUiSeams {
    */
   scanCode?: (options: ScanCodeOptions) => Promise<ScanCodeResult>
   /**
-   * A photo with the phone's camera (`camera.takePhoto` from the phone): the host shows the camera
-   * over the miniapp, as for `scanCode`, and resolves with the photo's JPEG file in the app's cache
-   * folder, upright, or `{cancelled: true}`. Absent ⇒ phone photos fail with NOT_IMPLEMENTED.
+   * A photo with the phone's camera (`camera.takePhoto` from the phone): the host opens the phone's
+   * own camera app and resolves with the photo's JPEG file in the app's cache folder, upright, or
+   * `{cancelled: true}`. Absent ⇒ phone photos fail with NOT_IMPLEMENTED.
    */
   takePhonePhoto?: (options: PhonePhotoOptions) => Promise<PhonePhotoResult>
   /**
@@ -207,8 +207,6 @@ export type ScanCodeResult = {data: string; type: CodeType} | {cancelled: true}
 export interface PhonePhotoOptions {
   /** The photo's longest side in pixels at most; absent for the camera's full size. */
   maxLongSide?: number
-  /** Play the shutter sound. */
-  sound: boolean
 }
 
 export type PhonePhotoResult = {fileUri: string; width: number; height: number; size: number} | {cancelled: true}

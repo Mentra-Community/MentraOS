@@ -572,8 +572,8 @@ export class PhonePhotoCoordinator {
   }
 
   /**
-   * A photo with the phone's own camera, kept on the phone like a glasses photo: the host shows the
-   * camera over the miniapp and the person takes it. Rejects with `PHOTO_CANCELLED` when they close
+   * A photo with the phone's own camera, kept on the phone like a glasses photo: the host opens the
+   * phone's camera app and the person takes it. Rejects with `PHOTO_CANCELLED` when they close
    * the camera instead. `size` caps its long side as a glasses photo's does (`auto` as `high`, `max`
    * the phone camera's full size); the glasses' capture settings don't apply.
    */
@@ -586,7 +586,7 @@ export class PhonePhotoCoordinator {
     const maxLongSide = PHONE_PHOTO_LONG_SIDE[normalizePhotoSize(opts.size ?? "auto")]
     let result
     try {
-      result = await takePhonePhoto({...(maxLongSide ? {maxLongSide} : {}), sound: opts.sound !== false})
+      result = await takePhonePhoto(maxLongSide ? {maxLongSide} : {})
     } catch (err) {
       throw this.toPhotoError(err, "PHONE_CAMERA_FAILED", "capture")
     }
