@@ -1708,6 +1708,11 @@ export interface BluetoothSdkPublicModule {
   setGalleryModeEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
+  /**
+   * Mentra Live only. Power the glasses off after 20 minutes unworn. On by default; the SDK
+   * resends its value on every connection and forgets it when the app restarts. Resolves once
+   * queued, without waiting for the glasses to confirm.
+   */
   setAutoPowerOffEnabled(enabled: boolean): Promise<void>
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request

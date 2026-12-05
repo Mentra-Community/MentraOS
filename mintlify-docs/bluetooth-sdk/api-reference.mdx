@@ -561,6 +561,7 @@ These are the supported React Native app developer entrypoints:
 | Camera and gallery | `capturePhoto`, `takePhoto`, `uploadPhoto`, `warmUpCamera`, `stopCameraWarmUp`, `holdCameraWarm`, `queryGalleryStatus`, `setGalleryModeEnabled`, `setPhotoCaptureDefaults` (deprecated), `setVideoRecordingDefaults`, `setMaxVideoRecordingDuration`, `setCameraFov`, `setCameraFovOverride`, `releaseCameraFovOverride`, `startVideoRecording`, `stopVideoRecording`, `queryVideoRecordingStatus` |
 | Streaming | `startStream`, `stopStream` |
 | Audio | `setMicState`, `setVoiceActivityDetectionEnabled`, `setLoudnessGateEnabled`, `setPreferredMic`, `setOwnAppAudioPlaying`, `getGlassesMediaVolume`, `setGlassesMediaVolume` |
+| Glasses behavior | `setAutoPowerOffEnabled`, `setTouchGestureDefaultBehaviorEnabled`, `setGalleryServerEnabled` (see [Glasses Behavior Settings](#glasses-behavior-settings)) |
 | LED, version, and OTA | `rgbLedControl`, `requestVersionInfo`, `checkForOtaUpdate`, `startOtaUpdate` |
 
 React Native helper exports include `DeviceModels`, `WifiForgetResult`, `WifiForgetOutcome`, `SavedWifiNetworksResult`, `SavedWifiNetworksOutcome`, `isConnectedGlassesConnectionStatus`, `isReadyGlassesConnectionStatus`, `isBusyGlassesConnectionStatus`, and `isConnectedWifiStatus`. The React subpath exports `useMentraBluetooth`, `useBluetoothScan`, and `useBluetoothEvent`.
@@ -685,6 +686,8 @@ React Native exposes the narrowest return types for clear branching after `await
 | `setHotspotState(enabled)` (Android and iOS) | `HotspotStatusChangeEvent` matching the requested enabled/disabled state. | `hotspot_error`, timeout, send failure, or another hotspot command in flight. |
 | `link.openFast()` (React Native) | Nothing, once the fast link (the glasses Wi-Fi) is up; at once if your app already holds it and it is up. | The link can't come up; photos keep going over Bluetooth. |
 | `link.closeFast()` (React Native) | Nothing, once your hold is given back; the link goes down when nobody else holds it. | Idempotent: closing a link your app doesn't hold does nothing. |
+| `setTouchGestureDefaultBehaviorEnabled(gesture, enabled)` | `SettingsAckSuccessEvent` with `status: "applied"`, the echoed `gesture`, and the applied `enabled` value. | `status: "error"` (for example `invalid_touch_gesture_setting`), timeout on firmware without the command, or send failure. |
+| `setGalleryServerEnabled(enabled)` | `SettingsAckSuccessEvent` with the saved enabled state, plus whether the server is listening now and its URL. Without Wi-Fi it is saved but not listening. | Failure status, timeout, or send failure. |
 | `requestVersionInfo()` | `VersionInfoResult` from the ASG `version_info` response. | Timeout, send failure, or another version query in flight. |
 | Gallery capture settings | `SettingsAckSuccessEvent` with a non-failure status such as `applied` or `ready`; the SDK local settings store updates only after this ASG ack resolves. | `settings_ack.status` of `error`, `failed`, `failure`, or `rejected`; timeout; or send failure. |
 | `setCameraFov(...)` | `CameraFovResult` with `fov`, `roiPosition`, `requestId`, and `timestamp` after the ASG client reports the setting was applied to camera hardware after the restart cooldown; the SDK local FOV setting updates only after this result resolves. | Glasses-side FOV/settings error, persist-only/no hardware-application ack, timeout, or send failure. |
@@ -719,6 +722,61 @@ Use `setGalleryModeEnabled(true)` to enable local button capture, and `setGaller
 
 `setPhotoCaptureDefaults(...)` is **deprecated**. It still accepts `size`, `zsl`, `mfnr`, `noiseReduction`, `edgeEnhancement`, `ispDigitalGain`, `ispAnalogGain`, `aeExposureDivisor`, `isoCap`, `compress`, `sound`, and `resetCaptureTuning`, but prefer per-request `uploadPhoto(...)` options (for example `mode: "text"` for text sensor size/crop, or explicit `aeExposureDivisor`) instead of sticky button-photo presets. Its independent `zsl` and `mfnr` values are persisted for physical camera-button photos; when either is omitted, that field inherits the corresponding global device default. Omitted fields leave existing action-button photo defaults unchanged. `resetCaptureTuning: true` clears the optional action-button tuning overrides without changing global ZSL/MFNR settings or photo size unless `size` is also provided.
 
+## Glasses Behavior Settings
+
+These settings change what Mentra Live does on its own, without your app asking each time.
+
+### Power off when unworn
+
+Mentra Live powers itself off after it has been off the user's head for 20 minutes. **This is on by default in the Bluetooth SDK.** Call `setAutoPowerOffEnabled(false)` if glasses connected to your app should stay on when nobody wears them.
+
+<Tabs>
+  <Tab title="React Native">
+
+```ts
+await BluetoothSdk.setAutoPowerOffEnabled(true)  // power off after 20 minutes unworn (the default)
+await BluetoothSdk.setAutoPowerOffEnabled(false) // stay on
+```
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+sdk.setAutoPowerOffEnabled(true)
+sdk.setAutoPowerOffEnabled(false)
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+```swift
+try await sdk.setAutoPowerOffEnabled(true)
+try await sdk.setAutoPowerOffEnabled(false)
+```
+
+  </Tab>
+</Tabs>
+
+- The SDK sends the value to the glasses at once when they are connected, and again on every connection. The glasses also save it, so it holds while they are away from the phone.
+- The SDK keeps the value only while your app runs. After a restart it is back to on until you call the method again, so call it at launch if your app wants it off.
+- Because the SDK sends its value on every connection, it replaces whatever another app, such as the Mentra App, set on the same glasses.
+- The call resolves once the command is queued; it does not wait for the glasses to confirm.
+- Putting the glasses back on restarts the 20 minutes. The glasses don't power off while charging, during a software update, or during a phone call. Audio playing to glasses nobody wears does not keep them on.
+
+### Touch gesture stock actions
+
+By default each Mentra Live touch gesture also does its stock action, such as play/pause or volume. `setTouchGestureDefaultBehaviorEnabled(gesture, false)` turns off the stock action for one gesture so your app can give it its own meaning; your app still receives the touch event. Gestures are `single_tap`, `double_tap`, `triple_tap`, `long_press`, `forward_swipe`, `backward_swipe`, `up_swipe`, and `down_swipe` (`TouchGesture.SINGLE_TAP` and so on on Android, `.singleTap` and so on on iOS).
+
+```ts
+await BluetoothSdk.setTouchGestureDefaultBehaviorEnabled("double_tap", false)
+```
+
+The glasses keep this only for the current connection: every gesture's stock action comes back when the phone disconnects or the glasses restart, so set it again after each connection. The call resolves with the glasses' acknowledgement; firmware without the command never answers, so the call times out there.
+
+### Gallery HTTP server
+
+`setGalleryServerEnabled(true)` keeps the glasses' web server running on their Wi-Fi network, not only on their hotspot. **It has no authentication**: any device on that network can list and download the photos and videos on the glasses, delete them, and take a photo. It is off by default, and once enabled it stays on across reconnects and glasses restarts until you turn it off. Enable it only on networks you trust. The acknowledgement reports the saved state, whether the server is listening now, and its URL; without Wi-Fi the setting is saved but the server is not listening.
+
 ## Common Commands
 
 | Area | Commands |
@@ -729,7 +787,7 @@ Use `setGalleryModeEnabled(true)` to enable local button capture, and `setGaller
 | Camera | `capturePhoto`, `takePhoto`, `uploadPhoto`, gallery mode, photo capture defaults, video recording defaults, camera field of view |
 | Streaming | `startStream`, `stopStream` |
 | Audio | `setMicState`, Voice Activity Detection setting and events, audio callbacks, local transcription, media volume |
-| Settings | Gallery mode, camera options, microphone route, Wi-Fi, hotspot, and OTA |
+| Settings | Gallery mode, camera options, microphone route, Wi-Fi, hotspot, OTA, power-off when unworn, touch gesture stock actions, and the gallery HTTP server |
 | LEDs | `rgbLedControl` on supported glasses |
 | System | `requestVersionInfo`, `checkForOtaUpdate`, `startOtaUpdate` |
 

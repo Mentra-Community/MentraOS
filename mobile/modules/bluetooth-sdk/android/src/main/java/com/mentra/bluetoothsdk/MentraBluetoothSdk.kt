@@ -702,6 +702,10 @@ class MentraBluetoothSdk private constructor(
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "loudness_gate_enabled", enabled)
     }
 
+    /**
+     * Mentra Live only. Power the glasses off after 20 minutes unworn. On by default; the SDK
+     * resends its value on every connection and forgets it when the app restarts.
+     */
     fun setAutoPowerOffEnabled(enabled: Boolean) {
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "auto_power_off_enabled", enabled)
     }

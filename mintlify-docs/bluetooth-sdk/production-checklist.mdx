@@ -35,6 +35,8 @@ Use this checklist before shipping an app with the Mentra Bluetooth SDK.
 - React Native apps remove every SDK event subscription when screens/session owners unmount.
 - App uses typed settings APIs for gallery mode, camera, LED, Wi-Fi, streaming, and microphone settings.
 - Advanced controls are gated behind SDK capability/status checks.
+- App decides whether Mentra Live powers off when unworn (`setAutoPowerOffEnabled`, on by default) and, if it wants it off, sets it at every launch.
+- App leaves the gallery HTTP server off (`setGalleryServerEnabled`) unless it ships only to trusted networks; the server has no authentication.
 
 ## Privacy And Compliance
 

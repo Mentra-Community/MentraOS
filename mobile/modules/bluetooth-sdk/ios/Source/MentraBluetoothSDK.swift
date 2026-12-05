@@ -782,6 +782,8 @@ public final class MentraBluetoothSDK {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "loudness_gate_enabled", enabled)
     }
 
+    /// Mentra Live only. Power the glasses off after 20 minutes unworn. On by default; the SDK
+    /// resends its value on every connection and forgets it when the app restarts.
     public func setAutoPowerOffEnabled(_ enabled: Bool) async throws {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "auto_power_off_enabled", enabled)
     }
