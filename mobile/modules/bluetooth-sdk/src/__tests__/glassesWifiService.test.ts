@@ -16,6 +16,8 @@ const mockState = {
   statusListeners: new Set<(changed: {connection?: Connection}) => void>(),
   // The phone's one native join.
   wifiDirect: false,
+  // The phone's own Wi-Fi.
+  phoneWifi: true,
   // The Nearby devices permission, and how often the link asked for it.
   permission: true,
   permissionAsks: 0,
@@ -24,7 +26,7 @@ const mockState = {
   joins: 0,
   joinAnswers: [] as Array<string | Error | Promise<string>>,
   disconnects: 0,
-  lostListeners: new Set<() => void>(),
+  lostListeners: new Set<(reason?: string) => void>(),
   // The link's wait after its last release ([RELEASE_LINGER_MS]); a test ends it with `lingerOut`.
   lingers: [] as Array<() => void>,
 }
@@ -60,6 +62,7 @@ jest.mock("../glasses-wifi/native", () => ({
     return answer
   },
   wifiDirectAvailable: async () => mockState.wifiDirect,
+  phoneWifiEnabled: async () => mockState.phoneWifi,
   ensureWifiPermission: async () => {
     mockState.permissionAsks++
     return mockState.permission
@@ -72,7 +75,7 @@ jest.mock("../glasses-wifi/native", () => ({
   leave: async () => {
     mockState.disconnects++
   },
-  onLost: (listener: () => void) => {
+  onLost: (listener: (reason?: string) => void) => {
     mockState.lostListeners.add(listener)
     return () => mockState.lostListeners.delete(listener)
   },
@@ -121,6 +124,7 @@ beforeEach(() => {
     directJoins: 0,
     directJoinError: null,
     wifiDirect: false,
+    phoneWifi: true,
     permission: true,
     permissionAsks: 0,
     joinAnswers: [],
@@ -368,6 +372,19 @@ describe("losing and restoring the link", () => {
     await lingerOut()
   })
 
+  test("glasses that stop answering on a joined link are a loss with that reason, and the link comes back", async () => {
+    mockState.wifiDirect = true
+    const hold = await holdGlassesWifi({consumer: "miniapp com.mentra.docs"})
+    const events: string[] = []
+    hold.onChange((event) => events.push(event.type === "lost" ? `lost: ${event.reason}` : event.type))
+    mockState.lostListeners.forEach((listener) => listener("the glasses stopped answering on the link"))
+    await settle()
+    expect(events).toEqual(["lost: the glasses stopped answering on the link", "restored"])
+    expect(mockState.directJoins).toBe(2)
+    await hold.release()
+    await lingerOut()
+  })
+
   test("glasses that turn their hotspot off are a loss", async () => {
     const hold = await holdGlassesWifi({consumer: "call"})
     const events: string[] = []
@@ -502,6 +519,42 @@ describe("the Wi-Fi Direct link", () => {
     expect(mockState.directJoins).toBe(1)
     expect(mockState.joins).toBe(1)
     expect(hold.binding.ssid).toBe("MentraLive_abc123")
+    await hold.release()
+    await lingerOut()
+  })
+})
+
+describe("the phone's Wi-Fi off", () => {
+  test("a hold fails at once, as a join with Wi-Fi off does, and asks the glasses for nothing", async () => {
+    mockState.phoneWifi = false
+    await expect(holdGlassesWifi({consumer: "gallery"})).rejects.toMatchObject({
+      stage: "join",
+      code: "SOFTAP_WIFI_DISABLED",
+    })
+    await settle()
+    expect(mockState.commands).toEqual([])
+    expect(mockState.joins + mockState.directJoins).toBe(0)
+  })
+
+  test("a link lost to it is not asked for through the glasses' hotspot, and comes back over Wi-Fi Direct once it is on", async () => {
+    mockState.wifiDirect = true
+    const hold = await holdGlassesWifi({consumer: "miniapp com.mentra.docs"})
+    const events: string[] = []
+    hold.onChange((event) => events.push(event.type))
+    // Turning the phone's Wi-Fi off drops the group, and Wi-Fi Direct needs it on.
+    mockState.phoneWifi = false
+    mockState.wifiDirect = false
+    mockState.lostListeners.forEach((listener) => listener())
+    await settle()
+    await lingerOut() // the retry 5 s later finds it still off
+    expect(events).toEqual(["lost"])
+    expect(mockState.commands).toEqual([])
+    mockState.phoneWifi = true
+    mockState.wifiDirect = true
+    await lingerOut()
+    expect(events).toEqual(["lost", "restored"])
+    expect(mockState.directJoins).toBe(2)
+    expect(mockState.commands).toEqual([])
     await hold.release()
     await lingerOut()
   })

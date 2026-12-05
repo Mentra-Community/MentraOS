@@ -269,6 +269,16 @@ function bringUp(first: Holder | null): Promise<GlassesWifiBinding> {
           code: "WIFI_PERMISSION_DENIED",
         }),
       )
+    // With the phone's Wi-Fi off it can join neither network. Asking the glasses for their hotspot
+    // anyway only takes them off their own Wi-Fi, for as long as a restore keeps asking: their next
+    // Wi-Fi Direct group then starts as the hotspot hands the radio back.
+    if (!(await native.phoneWifiEnabled()))
+      throw new GlassesWifiError(
+        "join",
+        Object.assign(new Error("Phone Wi-Fi is off; turn it on before joining the glasses' Wi-Fi"), {
+          code: "SOFTAP_WIFI_DISABLED",
+        }),
+      )
     linkType = await chooseLink()
     console.log(`[GlassesWifi] Bringing up the ${linkType} link`)
     const joined = linkType === "wifi_direct" ? await joinWifiDirect(report) : await joinHotspot(first, report)
@@ -468,10 +478,11 @@ async function takeDown(): Promise<void> {
   endedReason = null
   await native.leave().catch((error) => console.warn("[GlassesWifi] Leaving the glasses network failed", error))
   releasedAt = Date.now()
-  // Leaving the Wi-Fi Direct group above also told the glasses to remove it.
+  // Leaving the Wi-Fi Direct group above also told the glasses to remove it, and a bring-up that
+  // stopped before choosing a radio asked the glasses for nothing.
   const down = linkType
   linkType = null
-  if (down === "wifi_direct") return
+  if (down !== "hotspot") return
   // Glasses away now get their AP turned off on return, by the late-hotspot watch, or by their idle stop.
   if (!isConnectedGlassesConnectionStatus(glassesConnection())) return
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -546,7 +557,7 @@ async function restore(): Promise<void> {
 async function watch(): Promise<void> {
   if (watching) return
   const unsubscribeStatus = onGlassesConnection(onConnection)
-  const networkLost = native.onLost(() => lose("the phone left the glasses network"))
+  const networkLost = native.onLost((reason) => lose(reason ?? "the phone left the glasses network"))
   const hotspot = PrivateBluetoothSdkModule.addListener("hotspot_status_change", (event) => {
     if (linkType === "hotspot" && event.state !== "enabled" && !bringingUp) lose("the glasses turned their hotspot off")
   })

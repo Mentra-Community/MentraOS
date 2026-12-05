@@ -49,8 +49,8 @@ export type LocalNetworkDownloadProgress = {
 
 type LocalNetworkEvents = {
   downloadProgress: (event: LocalNetworkDownloadProgress) => void
-  /** Android: the joined network went away. */
-  networkLost: (event: {ssid: string}) => void
+  /** Android: the joined network went away (`ssid`), or the glasses stopped answering on it (`reason`). */
+  networkLost: (event: {ssid?: string; reason?: string}) => void
   /** iOS: the hotspot join has waited a few seconds for Local Network access. */
   hotspotPermissionRequired: (event: {id: string; systemAnswer?: string}) => void
   /** iOS: the phone left the joined hotspot. */
@@ -83,6 +83,8 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
   ): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
   connectWifiDirect(incoming: boolean): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
   wifiDirectAvailable(): Promise<boolean>
+  /** Android only. */
+  wifiEnabled?(): Promise<boolean>
   request(
     requestId: string,
     url: string,

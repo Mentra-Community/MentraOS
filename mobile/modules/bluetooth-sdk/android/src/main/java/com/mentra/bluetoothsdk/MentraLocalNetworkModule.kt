@@ -4,6 +4,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Base64
+import com.mentra.bluetoothsdk.hotspot.LinkAnswers
 import com.mentra.bluetoothsdk.hotspot.ScopedNetworkError
 import com.mentra.bluetoothsdk.hotspot.ScopedSoftApNetwork
 import com.mentra.bluetoothsdk.utils.NativeLog as Log
@@ -12,6 +13,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
@@ -39,6 +41,8 @@ class MentraLocalNetworkModule : Module() {
     private var scoped: ScopedSoftApNetwork? = null
     /** Bumped by every connect and disconnect, so a join that was superseded knows it. */
     private var generation = 0
+    /** Whether the glasses still answer on the network joined now; a new one for every join. */
+    private var answers: LinkAnswers? = null
 
     override fun definition() = ModuleDefinition {
         Name("MentraLocalNetwork")
@@ -83,6 +87,11 @@ class MentraLocalNetworkModule : Module() {
         /** The glasses' Wi-Fi Direct group instead of their hotspot; this asks them for it too. */
         AsyncFunction("connectWifiDirect") { incoming: Boolean, promise: Promise ->
             connect("", "", incoming, wifiDirect = true, promise)
+        }
+
+        /** Whether the phone's Wi-Fi is on: with it off, the phone can join neither of the glasses' networks. */
+        AsyncFunction("wifiEnabled") {
+            appContext.reactContext?.let { ScopedSoftApNetwork.shared(it).isWifiEnabled() } ?: true
         }
 
         /** Whether this phone and the connected glasses can use Wi-Fi Direct now; right after connecting, it waits for the glasses to say. */
@@ -151,6 +160,7 @@ class MentraLocalNetworkModule : Module() {
             val network = ScopedSoftApNetwork.shared(context)
             val mine = synchronized(lock) {
                 scoped = network
+                answers = LinkAnswers()
                 ++generation
             }
             val current = { synchronized(lock) { generation == mine } }
@@ -207,10 +217,9 @@ class MentraLocalNetworkModule : Module() {
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
             headers.forEach(connection::setRequestProperty)
-            if (body != null) {
-                connection.doOutput = true
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
+            if (body != null) connection.doOutput = true
+            connectToGlasses(connection)
+            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
@@ -245,6 +254,7 @@ class MentraLocalNetworkModule : Module() {
             connection.connectTimeout = connectionTimeoutMs
             connection.readTimeout = readTimeoutMs
             headers.forEach(connection::setRequestProperty)
+            connectToGlasses(connection)
             val status = connection.responseCode
             if (status !in 200..299) throw IllegalStateException("HTTP $status")
             val contentLength = connection.contentLengthLong
@@ -309,6 +319,29 @@ class MentraLocalNetworkModule : Module() {
         return connection
     }
 
+    /**
+     * Opens the connection, and tells the link whether the glasses answered. A link that stopped
+     * answering is reported lost, as Android reports a network it lost, and the glasses Wi-Fi
+     * service brings it back: until then every request over it waits out its connect timeout.
+     */
+    private fun connectToGlasses(connection: HttpURLConnection) {
+        val link = synchronized(lock) { answers }
+        try {
+            connection.connect()
+        } catch (error: IOException) {
+            if (link != null && LinkAnswers.isNoAnswer(error) && link.unanswered()) linkStoppedAnswering(link)
+            throw error
+        }
+        link?.answered()
+    }
+
+    private fun linkStoppedAnswering(link: LinkAnswers) {
+        if (synchronized(lock) { answers !== link }) return // the phone has joined again since
+        Log.w(TAG, "The glasses stopped answering on the joined network; reporting it lost")
+        cancelAll()
+        sendEvent("networkLost", mapOf("reason" to "the glasses stopped answering on the link"))
+    }
+
     private fun responseHeaders(connection: HttpURLConnection): Map<String, String> =
         connection.headerFields
             .filterKeys { it != null }
@@ -326,6 +359,7 @@ class MentraLocalNetworkModule : Module() {
         cancelAll()
         val network = synchronized(lock) {
             generation++
+            answers = null
             scoped.also { scoped = null }
         }
         network?.release()

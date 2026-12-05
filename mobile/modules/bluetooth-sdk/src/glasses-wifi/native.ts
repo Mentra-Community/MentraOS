@@ -59,6 +59,11 @@ export async function wifiDirectAvailable(): Promise<boolean> {
   return Platform.OS === "android" && (await MentraLocalNetwork?.wifiDirectAvailable?.()) === true
 }
 
+/** Android: whether the phone's Wi-Fi is on. iOS doesn't say, so it counts as on there, as it always did. */
+export async function phoneWifiEnabled(): Promise<boolean> {
+  return Platform.OS !== "android" || (await MentraLocalNetwork?.wifiEnabled?.()) !== false
+}
+
 /** Join the glasses' hotspot. Resolves with the phone's address on it, when the platform reports it. */
 export async function joinHotspot(
   ssid: string,
@@ -139,17 +144,17 @@ export async function leave(): Promise<void> {
   scoped = false
 }
 
-/** The phone left the glasses' network without being asked to. */
-export function onLost(listener: () => void): () => void {
+/** The phone left the glasses' network without being asked to, or the glasses stopped answering on it. */
+export function onLost(listener: (reason?: string) => void): () => void {
   if (!MentraLocalNetwork) return () => {}
   const subscription =
     Platform.OS === "ios"
       ? MentraLocalNetwork.addListener("hotspotLost", (event) => {
           if (event.id === iosOwner) listener()
         })
-      : MentraLocalNetwork.addListener("networkLost", () => {
+      : MentraLocalNetwork.addListener("networkLost", (event) => {
           scoped = false
-          listener()
+          listener(event.reason)
         })
   return () => subscription.remove()
 }
