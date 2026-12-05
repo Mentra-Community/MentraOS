@@ -223,7 +223,8 @@
     "react-native-wifi-reborn@4.13.6": "patches/react-native-wifi-reborn@4.13.6.patch",
     "react-native-mmkv@4.0.0": "patches/react-native-mmkv@4.0.0.patch",
     "@react-native-firebase/app@23.8.8": "patches/@react-native-firebase%2Fapp@23.8.8.patch",
-    "uniwind@1.9.0": "patches/uniwind@1.9.0.patch"
+    "uniwind@1.9.0": "patches/uniwind@1.9.0.patch",
+    "react-native-nitro-modules@0.31.10": "patches/react-native-nitro-modules@0.31.10.patch"
   },
   "trustedDependencies": [
     "@sentry/cli",
