@@ -29,6 +29,8 @@ import com.mentra.bluetoothsdk.sgcs.MentraNex
 import com.mentra.bluetoothsdk.sgcs.Nimo
 import com.mentra.bluetoothsdk.sgcs.SGCManager
 import com.mentra.bluetoothsdk.sgcs.Simulated
+import com.mentra.bluetoothsdk.simulated.SimulatedDeviceProfile
+import com.mentra.bluetoothsdk.simulated.SimulatedDeviceProfiles
 import com.mentra.bluetoothsdk.utils.ControllerTypes
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.utils.MicMap
@@ -100,6 +102,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     // Read by the welcome executor as well as device lifecycle handlers.
     @Volatile var sgc: SGCManager? = null
     var controller: ControllerManager? = null
+    private var simulatedProfile: SimulatedDeviceProfile? = null
 
     // settings:
     private var defaultWearable: String
@@ -1374,8 +1377,20 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             return
         }
 
-        if (wearable.contains(DeviceTypes.SIMULATED)) {
-            sgc = Simulated()
+        val matchingSimulatedProfile = simulatedProfile?.takeIf { profile ->
+            profile.deviceType == wearable &&
+                (pendingDeviceName.isEmpty() || pendingDeviceName == profile.name)
+        }
+        if (simulatedProfile != null && matchingSimulatedProfile == null) {
+            simulatedProfile = null
+        }
+
+        if (matchingSimulatedProfile != null) {
+            sgc = Simulated(matchingSimulatedProfile)
+        } else if (wearable.contains(DeviceTypes.SIMULATED)) {
+            val profile = SimulatedDeviceProfiles.default()
+            simulatedProfile = profile
+            sgc = Simulated(profile)
         } else if (wearable.contains(DeviceTypes.G1)) {
             sgc = G1()
         } else if (wearable.contains(DeviceTypes.G2)) {
@@ -1397,6 +1412,18 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
         // update device model:
         DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
+    }
+
+    internal fun isSimulatedTarget(deviceType: String, name: String? = null): Boolean {
+        val profile = simulatedProfile ?: return false
+        return profile.deviceType == deviceType && (name == null || profile.name == name)
+    }
+
+    internal fun hasSimulatedDefault(): Boolean = isSimulatedTarget(defaultWearable, deviceName)
+
+    internal fun allowsUpdateCheck(deviceType: String, name: String? = null): Boolean {
+        val profile = simulatedProfile?.takeIf { isSimulatedTarget(deviceType, name) } ?: return true
+        return !profile.behavior.offline && profile.behavior.updateCheckEnabled
     }
 
     private fun createOptionalMach1Sgc(deviceType: String): SGCManager? {
@@ -2417,7 +2444,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             Bridge.log("MAN: No reconnect target, returning")
             return
         }
-        if (!hasBluetoothPermissions()) {
+        if (!isSimulatedTarget(defaultWearable, deviceName) && !hasBluetoothPermissions()) {
             // Auto-reconnect paths (boot, BT toggle, app launch before perm flow)
             // may fire before user has granted runtime Bluetooth permissions on Android 12+.
             // Bail out instead of crashing with SecurityException on startScan / getRemoteName.
@@ -2514,10 +2541,13 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         Bridge.log("MAN: No compatible device model, returning")
     }
 
-    fun connectSimulated() {
-        defaultWearable = DeviceTypes.SIMULATED
-        deviceName = DeviceTypes.SIMULATED
-        initSGC(defaultWearable)
+    fun connectSimulated(profile: SimulatedDeviceProfile = SimulatedDeviceProfiles.default()) {
+        disconnect()
+        simulatedProfile = profile
+        defaultWearable = profile.deviceType
+        deviceName = profile.name
+        sgc = Simulated(profile)
+        DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
         handleDeviceReady()
     }
 
@@ -2530,7 +2560,14 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         // NIMO owns a background canvas encoder and this path discards its instance.
         // A link-level reconnect keeps the instance (and encoder) through disconnect().
         val device = sgc
-        if (device is Nimo) device.cleanup() else device?.disconnect()
+        when (device) {
+            is Nimo -> device.cleanup()
+            is Simulated -> {
+                device.disconnect()
+                device.cleanup()
+            }
+            else -> device?.disconnect()
+        }
         sgc = null // Clear the SGC reference after disconnect
         // This cache belongs to the discarded connection. Keep consumer demand,
         // but require a new mic-enable command when replacement glasses are ready.
@@ -2620,6 +2657,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             connectionRecovery.clear()
         }
         Bridge.log("MAN: Forgetting smart glasses")
+        simulatedProfile = null
         // Read before it is cleared: glasses that keep former owners' keys (pairing-spec V9)
         // take this phone back later with the bond it has, so Unpair keeps it.
         val keepLiveBonds =
