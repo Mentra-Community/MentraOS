@@ -21,8 +21,8 @@ export type {
 } from "./miniappGlobalsScript"
 
 /** The capsule menu bounding rect in the WebView's own coordinate space; see `capsuleMenuRect`. */
-export function getCapsuleMenuRect(topInsetOffset = 0): CapsuleMenuRect {
-  return capsuleMenuRect(Dimensions.get("window").width, topInsetOffset)
+export function getCapsuleMenuRect(topInsetOffset = 0, rightInsetOffset = 0): CapsuleMenuRect {
+  return capsuleMenuRect(Dimensions.get("window").width, topInsetOffset, rightInsetOffset)
 }
 
 /** The script to inject into a miniapp WebView before its content loads; see `miniappGlobalsScript`. */

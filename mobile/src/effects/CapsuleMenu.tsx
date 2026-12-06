@@ -200,6 +200,9 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
   top += active?.offsetTop ?? 0
   right += active?.offsetRight ?? 0
   top += insets.top
+  // Miniapps fill the screen to its sides, so the capsule keeps clear of a side status area too (a foldable's cover
+  // screen), as it does of the status bar.
+  right += insets.right
 
   if (!forceShow) {
     const isOnAllowedRoute = useMemo(() => {

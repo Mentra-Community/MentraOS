@@ -30,8 +30,8 @@ export interface CapsuleMenuRect {
  *
  * Keep in sync with CapsuleMenu.tsx:
  *   - CapsuleButton is `h-8 w-20` (32×80)
- *   - Positioned at right = theme.spacing.s4 (16px), top = theme.spacing.s2 (8px)
- *     below insets.top
+ *   - Positioned at right = theme.spacing.s4 (16px) in from insets.right, and
+ *     top = theme.spacing.s2 (8px) below insets.top
  */
 const CAPSULE_MENU_HEIGHT = 32
 const CAPSULE_MENU_WIDTH = 80
@@ -39,19 +39,23 @@ const CAPSULE_MENU_TOP = 8
 const CAPSULE_MENU_RIGHT = 16
 
 /**
- * @param screenWidth     the window's width.
- * @param topInsetOffset  extra top offset to add when the WebView container does
+ * @param screenWidth       the window's width.
+ * @param topInsetOffset    extra top offset to add when the WebView container does
  *   NOT already pad by the safe-area inset (i.e. WebView fills edge-to-edge under
  *   the status bar). Pass `insets.top` in that case, or 0 when the container
  *   already applies top padding.
+ * @param rightInsetOffset  the same for the right edge: `insets.right` when the
+ *   WebView reaches the side of the screen, as on a foldable's cover screen with
+ *   its status area at the side.
  */
-export function capsuleMenuRect(screenWidth: number, topInsetOffset = 0): CapsuleMenuRect {
+export function capsuleMenuRect(screenWidth: number, topInsetOffset = 0, rightInsetOffset = 0): CapsuleMenuRect {
   const top = topInsetOffset + CAPSULE_MENU_TOP
+  const right = rightInsetOffset + CAPSULE_MENU_RIGHT
   return {
     top,
-    right: CAPSULE_MENU_RIGHT,
+    right,
     bottom: top + CAPSULE_MENU_HEIGHT,
-    left: screenWidth - CAPSULE_MENU_RIGHT - CAPSULE_MENU_WIDTH,
+    left: screenWidth - right - CAPSULE_MENU_WIDTH,
     width: CAPSULE_MENU_WIDTH,
     height: CAPSULE_MENU_HEIGHT,
   }
@@ -66,9 +70,10 @@ export interface BuildMiniappGlobalsOptions {
   miniappDeveloperMode?: boolean
   safeAreaInsets: MiniappSafeArea
   /**
-   * True when the WebView container renders edge-to-edge (no top padding for
-   * the status bar). In that case the capsule menu rect needs to shift down by
-   * the top inset so its coords match where it's actually drawn on screen.
+   * True when the WebView container renders edge-to-edge (no padding for the
+   * status bar or the screen's sides). In that case the capsule menu rect moves
+   * in by the top and right insets so its coords match where it's actually drawn
+   * on screen.
    */
   webviewFillsStatusBar?: boolean
   /** Current host color scheme. Miniapps may follow this to match the phone. */
@@ -91,11 +96,12 @@ export function miniappGlobalsScript(
   opts: BuildMiniappGlobalsOptions & {platform: string; screenWidth: number},
 ): string {
   const capsuleTopOffset = opts.webviewFillsStatusBar ? opts.safeAreaInsets.top : 0
+  const capsuleRightOffset = opts.webviewFillsStatusBar ? opts.safeAreaInsets.right : 0
   const globals: Record<string, unknown> = {
     platform: opts.platform,
     capabilities: opts.capabilities ?? ["share", "open_url", "copy_clipboard", "download"],
     safeAreaInsets: opts.safeAreaInsets,
-    capsuleMenu: capsuleMenuRect(opts.screenWidth, capsuleTopOffset),
+    capsuleMenu: capsuleMenuRect(opts.screenWidth, capsuleTopOffset, capsuleRightOffset),
   }
   if (opts.packageName) globals.packageName = opts.packageName
   if (opts.miniappLocal) globals.miniappLocal = true

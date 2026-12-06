@@ -80,7 +80,7 @@ const GLASS_WARMUP_MS = 10
 export default function Compositor() {
   const foregroundApp = useForegroundApp()
   const replacementGenerations = useMiniappPresentationStore((state) => state.replacementGenerations)
-  const replacementGeneration = foregroundApp ? replacementGenerations[foregroundApp.packageName] ?? 0 : 0
+  const replacementGeneration = foregroundApp ? (replacementGenerations[foregroundApp.packageName] ?? 0) : 0
   const renderedGeneration = useRef(0)
   // A miniapp that comes to the front again mounts a new surface, also when the one it left is still sliding out.
   // A miniapp restarted by its update can come back within that slide, and the surface it left shows the files it
@@ -201,11 +201,9 @@ export default function Compositor() {
       engine.miniapps.clearForeground()
     }
     if (request.stop) {
-      void engine.miniapps
-        .stop(packageName)
-        .catch((error) => {
-          console.warn(`Compositor: failed to stop ${packageName}`, error)
-        })
+      void engine.miniapps.stop(packageName).catch((error) => {
+        console.warn(`Compositor: failed to stop ${packageName}`, error)
+      })
       // stop() clears running synchronously. The animation-only marker must
       // end here so a relaunch remains visible while runtime teardown settles.
       const presentation = useMiniappPresentationStore.getState()
@@ -551,6 +549,8 @@ export default function Compositor() {
       <Screen
         preset="fixed"
         backgroundColor="transparent"
+        // A miniapp fills the screen to its sides and gets the side insets, as it does the top one.
+        sideInsets={false}
         // safeAreaEdges={Platform.OS === "android" ? ["top", "bottom"] : ["top"]}
         KeyboardAvoidingViewProps={{enabled: false}}
         className="px-0"

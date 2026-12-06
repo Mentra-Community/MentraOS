@@ -1,6 +1,6 @@
 import {useScrollToTop} from "expo-router/react-navigation"
 import {StatusBar, StatusBarProps, StatusBarStyle} from "expo-status-bar"
-import {ReactNode, useRef, useState} from "react"
+import {createContext, ReactNode, useContext, useRef, useState} from "react"
 import {
   KeyboardAvoidingView,
   KeyboardAvoidingViewProps,
@@ -20,6 +20,9 @@ import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsSty
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 
 export const DEFAULT_BOTTOM_OFFSET = 50
+
+/** True inside a Screen that already keeps its content clear of the screen's sides. */
+const SidesInsetContext = createContext(false)
 
 interface BaseScreenProps {
   /**
@@ -44,6 +47,12 @@ interface BaseScreenProps {
    * Override the default edges for the safe area.
    */
   safeAreaEdges?: ExtendedEdge[]
+  /**
+   * Keep the content clear of the screen's side insets: a notch in landscape, or a foldable's cover screen with its
+   * status area at the side. Defaults to true. Pass false when the content handles them itself, like a miniapp that
+   * fills the screen and gets the insets. A Screen inside one that already applied them doesn't apply them again.
+   */
+  sideInsets?: boolean
   /**
    * Skip the automatic Android 3-button nav bar bottom inset.
    * Use when a parent (e.g. tab bar) already handles bottom spacing.
@@ -254,6 +263,7 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
     KeyboardAvoidingViewProps,
     keyboardOffset = 0,
     safeAreaEdges,
+    sideInsets = true,
     extraAndroidInsets,
     StatusBarProps,
     statusBarStyle,
@@ -266,6 +276,8 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
 
   // on some screens, we need some extra bottom padding on android so buttons look nice:
   const insets = useSaferAreaInsets()
+  const sidesInsetAbove = useContext(SidesInsetContext)
+  const insetSides = sideInsets && !sidesInsetAbove
   if (Platform.OS === "android" && extraAndroidInsets) {
     // this additional s6 padding is intentional and is what the extraAndroidInsets prop is for
     $containerInsets = {...$containerInsets, paddingBottom: insets.bottom + theme.spacing.s6}
@@ -276,9 +288,8 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
     <View
       className="flex-1"
       style={[
-        // The side insets always apply: a notch in landscape, or a foldable's cover screen with its status area at
-        // the side. They're 0 on a phone in portrait.
-        {paddingLeft: insets.left, paddingRight: insets.right},
+        // They're 0 on a phone in portrait.
+        insetSides && {paddingLeft: insets.left, paddingRight: insets.right},
         {...$containerInsets},
         {backgroundColor: backgroundColor || colors.background},
       ]}>
@@ -294,7 +305,9 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
           keyboardVerticalOffset={keyboardOffset}
           {...KeyboardAvoidingViewProps}
           style={[$styles.flex1, KeyboardAvoidingViewProps?.style]}>
-          {isNonScrolling(props.preset) ? <ScreenWithoutScrolling {...props} /> : <ScreenWithScrolling {...props} />}
+          <SidesInsetContext.Provider value={sidesInsetAbove || insetSides}>
+            {isNonScrolling(props.preset) ? <ScreenWithoutScrolling {...props} /> : <ScreenWithScrolling {...props} />}
+          </SidesInsetContext.Provider>
         </KeyboardAvoidingView>
         {/* {debugCoreStatusBarEnabled && <CoreStatusBar />} */}
       </View>
