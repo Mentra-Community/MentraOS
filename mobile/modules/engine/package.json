@@ -172,7 +172,7 @@
     "react-native-localize": "*",
     "react-native-ble-manager": "*",
     "react-native-permissions": "*",
-    "react-native-wifi-reborn": "~4.13.6",
+    "react-native-wifi-reborn": "~4.14.1",
     "@react-native-community/netinfo": "*",
     "@dr.pogodin/react-native-fs": "2.38.2",
     "@craftzdog/react-native-buffer": "*",

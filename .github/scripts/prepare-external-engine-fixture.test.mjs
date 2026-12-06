@@ -5,7 +5,7 @@ import path from "node:path"
 import test from "node:test"
 import {fileURLToPath} from "node:url"
 
-import {prepareExternalEngineFixture} from "./prepare-external-engine-fixture.mjs"
+import {parseJsonc, prepareExternalEngineFixture} from "./prepare-external-engine-fixture.mjs"
 
 test("removes every monorepo shortcut from the external Engine fixture", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "mentra-engine-fixture-"))
@@ -55,6 +55,26 @@ test("removes every monorepo shortcut from the external Engine fixture", () => {
   assert.equal(readFileSync(path.join(output, "modules", "mentra-barcode-scanner", "android", "build.gradle"), "utf8"), "gradle")
   assert.equal(readFileSync(path.join(output, "modules", "mentra-barcode-scanner", "ios", "Scanner.podspec"), "utf8"), "podspec")
   assert.throws(() => readFileSync(path.join(output, "modules", "mentra-barcode-scanner", "node_modules", "ignored")))
+})
+
+test("reads tsconfig.json as TypeScript does, with comments and trailing commas", () => {
+  assert.deepEqual(
+    parseJsonc('{\n  // a comment\n  "a": "keeps // and /* in strings,]", /* block */\n  "b": [1, 2,],\n  "c": "\\"",\n}\n'),
+    {a: "keeps // and /* in strings,]", b: [1, 2], c: '"'},
+  )
+})
+
+// The release's Engine consumer job builds these hosts from the published Engine.
+test("prepares an external Engine host from each example the release builds", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+  for (const source of ["examples/oem-app", "examples/bluetooth/react-native"]) {
+    const output = path.join(mkdtempSync(path.join(os.tmpdir(), "mentra-engine-host-")), "host")
+    prepareExternalEngineFixture({sourceDir: path.join(root, source), outputDir: output, releaseIdentity: "3.3.0-dev.932"})
+    const packageJson = JSON.parse(readFileSync(path.join(output, "package.json"), "utf8"))
+    assert.equal(packageJson.dependencies["@mentra/engine"], "3.3.0-dev.932", source)
+    const tsconfig = JSON.parse(readFileSync(path.join(output, "tsconfig.json"), "utf8"))
+    assert.equal(tsconfig.compilerOptions?.paths, undefined, source)
+  }
 })
 
 test("pins external Engine native peers to the app's verified version", () => {

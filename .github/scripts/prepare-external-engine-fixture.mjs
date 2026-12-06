@@ -14,6 +14,32 @@ function parseArgs(args) {
   return values
 }
 
+// tsconfig.json is JSON with comments and trailing commas, as TypeScript reads it.
+// The fixture is prepared before anything is installed, so this reads it without TypeScript.
+export function parseJsonc(text) {
+  let json = ""
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (char === '"') {
+      const start = index
+      for (index++; index < text.length && text[index] !== '"'; index++) if (text[index] === "\\") index++
+      json += text.slice(start, index + 1)
+    } else if (char === "/" && text[index + 1] === "/") {
+      while (index < text.length && text[index] !== "\n") index++
+      json += "\n"
+    } else if (char === "/" && text[index + 1] === "*") {
+      const end = text.indexOf("*/", index + 2)
+      if (end < 0) throw new Error("Unterminated comment")
+      index = end + 1
+    } else {
+      // A string ends in a quote, so a comma last is a trailing comma.
+      if ((char === "}" || char === "]") && json.trimEnd().endsWith(",")) json = json.trimEnd().slice(0, -1)
+      json += char
+    }
+  }
+  return JSON.parse(json)
+}
+
 function writeJson(file, value) {
   writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
 }
@@ -46,7 +72,7 @@ export function prepareExternalEngineFixture({sourceDir, outputDir, releaseIdent
   writeJson(packageFile, packageJson)
 
   const tsconfigFile = path.join(outputDir, "tsconfig.json")
-  const tsconfig = JSON.parse(readFileSync(tsconfigFile, "utf8"))
+  const tsconfig = parseJsonc(readFileSync(tsconfigFile, "utf8"))
   delete tsconfig.compilerOptions?.paths
   writeJson(tsconfigFile, tsconfig)
 
