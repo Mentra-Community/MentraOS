@@ -273,7 +273,15 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
 
   return (
     // separate view for screenshots:
-    <View className="flex-1" style={[{...$containerInsets}, {backgroundColor: backgroundColor || colors.background}]}>
+    <View
+      className="flex-1"
+      style={[
+        // The side insets always apply: a notch in landscape, or a foldable's cover screen with its status area at
+        // the side. They're 0 on a phone in portrait.
+        {paddingLeft: insets.left, paddingRight: insets.right},
+        {...$containerInsets},
+        {backgroundColor: backgroundColor || colors.background},
+      ]}>
       <View
         ref={ref}
         className={`flex-1 px-6 ${className ?? ""}`}
