@@ -106,9 +106,9 @@
         "react-native-keyboard-controller": "1.22.7",
         "react-native-linear-gradient": "^2.8.3",
         "react-native-localize": "^3.7.0",
-        "react-native-mmkv": "4.0.0",
-        "react-native-nitro-bg-timer": "^0.1.0",
-        "react-native-nitro-modules": "^0.31.10",
+        "react-native-mmkv": "4.3.2",
+        "react-native-nitro-bg-timer": "^0.2.0",
+        "react-native-nitro-modules": "^0.37.2",
         "react-native-permissions": "^5.5.1",
         "react-native-popover-view": "^6.1.0",
         "react-native-reanimated": "4.7.1",
@@ -266,7 +266,7 @@
         "@types/semver": "^7.7.1",
         "expo-module-scripts": "56.0.8",
         "expo-modules-core": "58.2.1",
-        "react-native-nitro-modules": "^0.31.10",
+        "react-native-nitro-modules": "^0.37.2",
         "typescript": "~5.9.2",
       },
       "peerDependencies": {
@@ -295,8 +295,8 @@
         "react-native": "*",
         "react-native-ble-manager": "*",
         "react-native-localize": "*",
-        "react-native-mmkv": "*",
-        "react-native-nitro-bg-timer": "*",
+        "react-native-mmkv": "^4.3.2",
+        "react-native-nitro-bg-timer": "^0.2.0",
         "react-native-nitro-modules": "*",
         "react-native-permissions": "*",
         "react-native-reanimated": "4.7.1",
@@ -393,7 +393,6 @@
   "patchedDependencies": {
     "react-native-reanimated@4.7.1": "patches/react-native-reanimated@4.7.1.patch",
     "uniwind@1.9.0": "patches/uniwind@1.9.0.patch",
-    "react-native-nitro-modules@0.31.10": "patches/react-native-nitro-modules@0.31.10.patch",
     "@dr.pogodin/react-native-fs@2.38.2": "patches/@dr.pogodin%2Freact-native-fs@2.38.2.patch",
     "react-native-inner-shadow@2.4.0": "patches/react-native-inner-shadow@2.4.0.patch",
     "@react-native-firebase/app@23.8.8": "patches/@react-native-firebase%2Fapp@23.8.8.patch",
@@ -2345,6 +2344,8 @@
 
     "negotiator": ["negotiator@1.0.0", "", {}, "sha512-8Ofs/AUQh8MaEcrlq5xOX0CQ9ypTF5dl78mjlMNfOK08fzpgTHQRQPBxcPlEtIw0yRpws+Zo/3r+5WRby7u3Gg=="],
 
+    "nitro-core": ["nitro-core@0.37.2", "", {}, "sha512-dhagikz9VXXzfidRH/vPNJfYWPmTBArDOo9wE/wEqeERU9C8uRWz9YccOyNUOvADccPAZq319yzhDMoJ9excSQ=="],
+
     "no-case": ["no-case@3.0.4", "", { "dependencies": { "lower-case": "^2.0.2", "tslib": "^2.0.3" } }, "sha512-fgAN3jGAh+RoxUGZHTSOLJIqUc2wmoBwGR4tbpNAKmmovFoWq0OdRkb0VkldReO2a2iBT/OEulG9XSUc10r3zg=="],
 
     "node-addon-api": ["node-addon-api@7.1.1", "", {}, "sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ=="],
@@ -2545,11 +2546,11 @@
 
     "react-native-marked": ["react-native-marked@8.1.1", "", { "dependencies": { "@jsamr/counter-style": "2.0.2", "@jsamr/react-native-li": "2.3.1", "github-slugger": "2.0.0", "html-entities": "2.6.0", "marked": "18.0.6", "react-native-reanimated-table": "0.0.2", "svg-parser": "2.0.4" }, "peerDependencies": { "react": ">=16.8.6", "react-native": ">=0.76.0", "react-native-svg": ">=12.3.0" } }, "sha512-J1f5oB6oq/REYlOXoYUDWGCS++MFjk2dXfiFS7CxolQW14WiMqM/J5A1GKdCrOiRGayRD41sEs9q/rRtAG0kPQ=="],
 
-    "react-native-mmkv": ["react-native-mmkv@4.0.0", "", { "peerDependencies": { "react": "*", "react-native": "*", "react-native-nitro-modules": "*" } }, "sha512-Osoy8as2ZLzO1TTsKxc4tX14Qk19qRVMWnS4ZVBwxie9Re5cjt7rqlpDkJczK3H/y3z70EQ6rmKI/cNMCLGAYQ=="],
+    "react-native-mmkv": ["react-native-mmkv@4.3.2", "", { "peerDependencies": { "react": "*", "react-native": "*", "react-native-nitro-modules": "*" } }, "sha512-49OAyfkg0/TMWiWELZN6VuVQPZPhizwL4DTmp8b7B1md3dB/s3LH3mGfC3T+lp9W0y/rqxZMEnotLFTIbOAenQ=="],
 
-    "react-native-nitro-bg-timer": ["react-native-nitro-bg-timer@0.1.0", "", { "dependencies": { "eventemitter3": "^5.0.1" }, "peerDependencies": { "react": "*", "react-native": "*", "react-native-nitro-modules": "*" } }, "sha512-ovaPAKIZhdrT0PwNxK9cKoYREuee6+UPvhU3d9TY9P4F9JKlJto6pKZMuaGNlQc08CTKD+cCwjvfQ+jJPvEVqw=="],
+    "react-native-nitro-bg-timer": ["react-native-nitro-bg-timer@0.2.0", "", { "dependencies": { "eventemitter3": "^5.0.1" }, "peerDependencies": { "react": "*", "react-native": "*", "react-native-nitro-modules": "*" } }, "sha512-Q+j31NnDIMFuM3v7IbG+mmxq0A+p8RoszW51eOSf76kHZ88CLSR4rZWnoOD7XyFLIuGzt8cUEDXYP7ByKAc7Nw=="],
 
-    "react-native-nitro-modules": ["react-native-nitro-modules@0.31.10", "", { "peerDependencies": { "react": "*", "react-native": "*" } }, "sha512-hcvjTu9YJE9fMmnAUvhG8CxvYLpOuMQ/2eyi/S6GyrecezF6Rmk/uRQEL6v09BRFWA/xRVZNQVulQPS+2HS3mQ=="],
+    "react-native-nitro-modules": ["react-native-nitro-modules@0.37.2", "", { "dependencies": { "nitro-core": "0.37.2" }, "peerDependencies": { "react": "*", "react-native": "*" } }, "sha512-Odnrq/p6/q0R01qZlkqeXu9VHHMuGEnZZmyxMvehEu6QiACNHhBCmAHgyBDqOSo9Lb3G0TscFAT+HG0uxsR/GA=="],
 
     "react-native-permissions": ["react-native-permissions@5.6.0", "", { "peerDependencies": { "react": "*", "react-native": "*", "react-native-windows": "*" }, "optionalPeers": ["react-native-windows"] }, "sha512-iKq7rgAg9cQSy9e/7A6wCj0GYhw+o29Ob4OKC793fniDdwraDNu7D67X4holGJLChUDNzFZH1Qj+YWgrPNsGLw=="],
 

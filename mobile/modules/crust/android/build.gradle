@@ -148,21 +148,6 @@ dependencies {
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
 }
 
-// The Engine stores its data with react-native-mmkv 4.0.0 (the newest that runs on
-// its Nitro 0.31), whose MMKV core 2.2.4 brings an `annotation` 2.2.4 declaring the
-// core's own namespace, com.tencent.mmkv. AGP 9 fails the host's manifest merge on
-// the duplicate. annotation 2.4.1 is the same class under its own namespace. Crust
-// is in every Engine host, so this constraint raises it there, npm hosts included,
-// and adds nothing to a host without MMKV. Remove it with the move to
-// react-native-mmkv 4.3.2 (MMKV 2.4.1), which needs Nitro 0.35.
-dependencies {
-  constraints {
-    implementation('io.github.zhongwuzw:annotation:2.4.1') {
-      because 'annotation 2.2.4 declares the namespace com.tencent.mmkv, as MMKV core does'
-    }
-  }
-}
-
 // Notification lifecycle tests run against Android APIs without a device.
 dependencies {
   testImplementation 'junit:junit:4.13.2'

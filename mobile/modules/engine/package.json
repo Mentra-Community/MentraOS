@@ -134,7 +134,7 @@
     "@types/semver": "^7.7.1",
     "expo-module-scripts": "56.0.8",
     "expo-modules-core": "58.2.1",
-    "react-native-nitro-modules": "^0.31.10",
+    "react-native-nitro-modules": "^0.37.2",
     "typescript": "~5.9.2"
   },
   "peerDependencies": {
@@ -147,8 +147,8 @@
     "react-native-udp": "*",
     "react-native-webview": "14.0.1",
     "@types/react": "*",
-    "react-native-mmkv": "*",
-    "react-native-nitro-bg-timer": "*",
+    "react-native-mmkv": "^4.3.2",
+    "react-native-nitro-bg-timer": "^0.2.0",
     "react-native-nitro-modules": "*",
     "react-native-reanimated": "4.7.1",
     "react-native-worklets": "0.13.0",

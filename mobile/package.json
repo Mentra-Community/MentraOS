@@ -156,9 +156,9 @@
     "react-native-keyboard-controller": "1.22.7",
     "react-native-linear-gradient": "^2.8.3",
     "react-native-localize": "^3.7.0",
-    "react-native-mmkv": "4.0.0",
-    "react-native-nitro-bg-timer": "^0.1.0",
-    "react-native-nitro-modules": "^0.31.10",
+    "react-native-mmkv": "4.3.2",
+    "react-native-nitro-bg-timer": "^0.2.0",
+    "react-native-nitro-modules": "^0.37.2",
     "react-native-permissions": "^5.5.1",
     "react-native-popover-view": "^6.1.0",
     "react-native-reanimated": "4.7.1",
@@ -221,8 +221,7 @@
     "react-native-reanimated@4.7.1": "patches/react-native-reanimated@4.7.1.patch",
     "react-native-webview@14.0.1": "patches/react-native-webview@14.0.1.patch",
     "@react-native-firebase/app@23.8.8": "patches/@react-native-firebase%2Fapp@23.8.8.patch",
-    "uniwind@1.9.0": "patches/uniwind@1.9.0.patch",
-    "react-native-nitro-modules@0.31.10": "patches/react-native-nitro-modules@0.31.10.patch"
+    "uniwind@1.9.0": "patches/uniwind@1.9.0.patch"
   },
   "trustedDependencies": [
     "@sentry/cli",
