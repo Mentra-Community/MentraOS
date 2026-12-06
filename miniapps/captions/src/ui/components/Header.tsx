@@ -27,6 +27,9 @@ export function Header({
   onReconnect,
   isLanguageSelectorOpen = false,
 }: HeaderProps) {
+  // Until the settings arrive, the default language holds the row's place (hidden).
+  const language = settings?.language ?? "auto"
+  const languageHints = settings?.languageHints ?? []
   return (
     <div className="w-full flex flex-col">
       {/* Top header bar */}
@@ -37,7 +40,7 @@ export function Header({
         <div className="flex justify-start items-center gap-2">
           <img src={CCIcon} alt="CC" className="w-7 h-5" />
           <div
-            className="text-center text-lg font-semibold font-['Red_Hat_Display'] leading-6"
+            className="text-center text-lg font-semibold font-['Inter'] leading-6"
             style={{color: accentForeground}}>
             Captions
           </div>
@@ -64,76 +67,73 @@ export function Header({
         <button
           onClick={onToggleLanguageSelector}
           className="w-full px-3 py-3 bg-white dark:bg-zinc-900 rounded-bl-2xl rounded-br-2xl backdrop-blur-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors flex items-center gap-2 shadow-md">
-          {settings && (
-            <>
-              {/* Connection status indicator - before all chips */}
+          {/* The row is drawn from the first render, before the settings arrive, with its chips hidden until
+              then: it keeps one height, so the page under it doesn't jump down when they do. */}
+          {/* Connection status indicator - before all chips */}
+          <div
+            className={`w-2.5 h-2.5 rounded-full flex-shrink-0 transition-colors ${
+              connected ? "bg-green-500" : "bg-red-500"
+            } ${settings ? "" : "invisible"}`}
+            style={connected ? {backgroundColor: accentColor} : {}}
+            title={connected ? "Connected" : "Disconnected"}
+          />
+
+          {/* Scrollable chips container with fade-out edges */}
+          <div className={`relative flex-1 min-w-0 ${settings ? "" : "invisible"}`} aria-hidden={!settings}>
+            {/* Left fade gradient */}
+            <div className="absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-r from-white dark:from-zinc-900 to-transparent pointer-events-none z-10" />
+
+            {/* Scrollable chips */}
+            <div className="flex items-center gap-3 overflow-x-auto scrollbar-hide">
+              <div className="px-0"></div>
+              {/* Primary language chip */}
               <div
-                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 transition-colors ${
-                  connected ? "bg-green-500" : "bg-red-500"
-                }`}
-                style={connected ? {backgroundColor: accentColor} : {}}
-                title={connected ? "Connected" : "Disconnected"}
-              />
-
-              {/* Scrollable chips container with fade-out edges */}
-              <div className="relative flex-1 min-w-0">
-                {/* Left fade gradient */}
-                <div className="absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-r from-white dark:from-zinc-900 to-transparent pointer-events-none z-10" />
-
-                {/* Scrollable chips */}
-                <div className="flex items-center gap-3 overflow-x-auto scrollbar-hide">
-                  <div className="px-0"></div>
-                  {/* Primary language chip */}
-                  <div
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
-                    style={{backgroundColor: accentColor, color: accentForeground}}>
-                    <span className="text-base">
-                      {settings.language === "auto" ? "🏳️" : getFlagEmoji(settings.language)}
-                    </span>
-                    <span className="text-sm font-semibold font-['Red_Hat_Display']">
-                      {settings.language === "auto" ? "Auto" : getLanguageName(settings.language)}
-                    </span>
-                  </div>
-
-                  {/* Hint chips */}
-                  {settings.languageHints &&
-                    settings.languageHints.map((hint) => (
-                      <div
-                        key={hint}
-                        className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
-                        style={{backgroundColor: accentColor, color: accentForeground}}>
-                        <span className="text-base">{getFlagEmoji(hint)}</span>
-                        <span className="text-sm font-semibold font-['Red_Hat_Display']">
-                          {getLanguageName(hint)}
-                        </span>
-                      </div>
-                    ))}
-                  <div className="px-0"></div>
-                </div>
-
-                {/* Right fade gradient */}
-                <div className="absolute right-0 top-0 bottom-0 w-1 bg-gradient-to-l from-white dark:from-zinc-900 to-transparent pointer-events-none z-10" />
+                className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
+                style={{backgroundColor: accentColor, color: accentForeground}}>
+                <span className="text-base">
+                  {language === "auto" ? "🏳️" : getFlagEmoji(language)}
+                </span>
+                <span className="text-sm font-semibold font-['Inter']">
+                  {language === "auto" ? "Auto" : getLanguageName(language)}
+                </span>
               </div>
 
-              {/* Dropdown arrow - fixed at right edge, always visible */}
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                className="flex-shrink-0">
-                <path
-                  d="M6 9L12 15L18 9"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="text-gray-600 dark:text-zinc-300"
-                />
-              </svg>
-            </>
-          )}
+              {/* Hint chips */}
+              {languageHints.map((hint) => (
+                <div
+                  key={hint}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
+                  style={{backgroundColor: accentColor, color: accentForeground}}>
+                  <span className="text-base">{getFlagEmoji(hint)}</span>
+                  <span className="text-sm font-semibold font-['Inter']">
+                    {getLanguageName(hint)}
+                  </span>
+                </div>
+              ))}
+              <div className="px-0"></div>
+            </div>
+
+            {/* Right fade gradient */}
+            <div className="absolute right-0 top-0 bottom-0 w-1 bg-gradient-to-l from-white dark:from-zinc-900 to-transparent pointer-events-none z-10" />
+          </div>
+
+          {/* Dropdown arrow - fixed at right edge, always visible */}
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            className="flex-shrink-0">
+            <path
+              d="M6 9L12 15L18 9"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="text-gray-600 dark:text-zinc-300"
+            />
+          </svg>
         </button>
       )}
     </div>

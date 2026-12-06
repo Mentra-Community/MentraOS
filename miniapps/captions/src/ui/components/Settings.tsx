@@ -123,7 +123,7 @@ export function Settings({
     <div className="h-full overflow-y-auto px-4 py-6 space-y-6 bg-zinc-100 dark:bg-zinc-950">
       {/* Preview Section */}
       <div className="space-y-3">
-        <h3 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Preview</h3>
+        <h3 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Inter']">Preview</h3>
         <div
           className={`p-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-sm border border-gray-100 dark:border-zinc-800 h-[180px] overflow-x-auto overflow-y-hidden flex flex-col ${
             captionPosition === "bottom" && canPosition ? "justify-end" : "justify-start"
@@ -133,7 +133,7 @@ export function Settings({
               {displayPreview.lines.map((line, i) => (
                 <p
                   key={i}
-                  className={`text-xs font-['Red_Hat_Display'] leading-tight whitespace-pre ${
+                  className={`text-xs font-['Inter'] leading-tight whitespace-pre ${
                     displayPreview.isFinal ? "text-gray-800 dark:text-zinc-200" : "text-gray-500 dark:text-zinc-400"
                   }`}>
                   {line || "\u00A0"} {/* Non-breaking space for empty lines */}
@@ -141,7 +141,7 @@ export function Settings({
               ))}
             </div>
           ) : (
-            <p className="text-gray-400 dark:text-zinc-500 text-sm font-['Red_Hat_Display'] leading-relaxed italic">
+            <p className="text-gray-400 dark:text-zinc-500 text-sm font-['Inter'] leading-relaxed italic">
               Captions will appear here
             </p>
           )}
@@ -150,17 +150,17 @@ export function Settings({
 
       {/* Speech-to-Text Settings */}
       <div className="space-y-4">
-        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Inter']">
           Speech to Text
         </h2>
 
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-zinc-800">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+              <p className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">
                 Use Offline Speech to Text Models
               </p>
-              <p className="mt-1 text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">
+              <p className="mt-1 text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">
                 Uses the downloaded on-device model instead of cloud transcription.
               </p>
             </div>
@@ -186,7 +186,7 @@ export function Settings({
 
       {/* Glasses Display Settings */}
       <div className="space-y-4">
-        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Inter']">
           Glasses Display Settings
         </h2>
 
@@ -207,7 +207,7 @@ export function Settings({
                 <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
                 <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">
                 Display lines
               </span>
             </div>
@@ -217,7 +217,7 @@ export function Settings({
                 <button
                   key={lines}
                   onClick={() => handleDisplayLinesChange(lines)}
-                  className={`py-3 rounded-xl text-lg font-medium font-['Red_Hat_Display'] transition-colors ${
+                  className={`py-3 rounded-xl text-lg font-medium font-['Inter'] transition-colors ${
                     displayLines === lines
                       ? "shadow-sm"
                       : "bg-gray-50 dark:bg-zinc-800 text-gray-900 dark:text-zinc-50 hover:bg-gray-100 dark:hover:bg-zinc-700"
@@ -247,7 +247,7 @@ export function Settings({
                 <path d="M7 16l-4-4 4-4" />
                 <line x1="3" y1="12" x2="21" y2="12" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">
                 Display Width
               </span>
             </div>
@@ -261,7 +261,7 @@ export function Settings({
                 <button
                   key={option.value}
                   onClick={() => handleDisplayWidthChange(option.value)}
-                  className={`py-3 rounded-xl text-base font-medium font-['Red_Hat_Display'] transition-colors ${
+                  className={`py-3 rounded-xl text-base font-medium font-['Inter'] transition-colors ${
                     displayWidth === option.value
                       ? "shadow-sm"
                       : "bg-gray-50 dark:bg-zinc-800 text-gray-900 dark:text-zinc-50 hover:bg-gray-100 dark:hover:bg-zinc-700"
@@ -295,10 +295,10 @@ export function Settings({
                     <path d="M12 15v6" />
                   </svg>
                   <div>
-                    <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+                    <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">
                       Caption position
                     </span>
-                    <p className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">
+                    <p className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">
                       Place captions at the top or bottom of the display
                     </p>
                   </div>
@@ -309,7 +309,7 @@ export function Settings({
                     <button
                       key={position}
                       onClick={() => handleCaptionPositionChange(position)}
-                      className={`py-3 rounded-xl text-base font-medium capitalize font-['Red_Hat_Display'] transition-colors ${
+                      className={`py-3 rounded-xl text-base font-medium capitalize font-['Inter'] transition-colors ${
                         captionPosition === position
                           ? "shadow-sm"
                           : "bg-gray-50 dark:bg-zinc-800 text-gray-900 dark:text-zinc-50 hover:bg-gray-100 dark:hover:bg-zinc-700"
@@ -342,10 +342,10 @@ export function Settings({
                 <path d="M12 7v5l3 2" />
               </svg>
               <div>
-                <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+                <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">
                   Clear captions after
                 </span>
-                <p className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">
+                <p className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">
                   Time without new speech
                 </p>
               </div>
@@ -356,7 +356,7 @@ export function Settings({
                 <button
                   key={seconds}
                   onClick={() => handleCaptionTimeoutChange(seconds)}
-                  className={`py-3 rounded-xl text-base font-medium font-['Red_Hat_Display'] transition-colors ${
+                  className={`py-3 rounded-xl text-base font-medium font-['Inter'] transition-colors ${
                     captionTimeoutSeconds === seconds
                       ? "shadow-sm"
                       : "bg-gray-50 dark:bg-zinc-800 text-gray-900 dark:text-zinc-50 hover:bg-gray-100 dark:hover:bg-zinc-700"
@@ -389,14 +389,14 @@ export function Settings({
                 <path d="M4 17h13" />
                 <path d="M18 14l2 2-2 2" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">
                 Word Breaking
               </span>
             </div>
 
             <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-zinc-800 rounded-xl">
               <div className="flex-1 pr-4">
-                <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Red_Hat_Display']">
+                <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Inter']">
                   {wordBreaking
                     ? "Break words with hyphens to fill each line completely"
                     : "Keep words whole, break only at spaces"}

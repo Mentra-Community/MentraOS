@@ -3,6 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <!-- Inter, bundled (fonts/OFL.txt). Preloaded with font-display: optional, so the first paint
+         already uses it: no fallback flash, no reflow when it arrives, and no network. -->
+    <link rel="preload" href="./fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./fonts/Inter-Medium.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./fonts/Inter-Bold.woff2" as="font" type="font/woff2" crossorigin />
+    <style>
+      @font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: optional; src: url("./fonts/Inter-Regular.woff2") format("woff2"); }
+      @font-face { font-family: "Inter"; font-style: normal; font-weight: 500; font-display: optional; src: url("./fonts/Inter-Medium.woff2") format("woff2"); }
+      @font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: optional; src: url("./fonts/Inter-SemiBold.woff2") format("woff2"); }
+      @font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: optional; src: url("./fonts/Inter-Bold.woff2") format("woff2"); }
+    </style>
     <title>Translation</title>
     <link rel="stylesheet" href="./index.css" />
   </head>

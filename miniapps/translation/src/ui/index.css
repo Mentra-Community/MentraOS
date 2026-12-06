@@ -1,5 +1,9 @@
-@import url("https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@400;500;600;700&display=swap");
 @import "tailwindcss";
+
+/* Tailwind's `font-sans` is Inter too. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
 
 /* Class-based dark mode: `dark:` utilities apply when `<html class="dark">` is
    set (synced from the host color scheme by MentraProvider). */
@@ -33,7 +37,7 @@
   --chart-5: oklch(0.769 0.188 70.08);
 
   font-family:
-    "Red Hat Display",
+    "Inter",
     ui-sans-serif,
     system-ui,
     -apple-system,
@@ -89,7 +93,7 @@ body {
   background: #f4f4f5;
   color: var(--foreground);
   overflow: hidden;
-  font-family: "Red Hat Display", -apple-system, system-ui, sans-serif;
+  font-family: "Inter", -apple-system, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 

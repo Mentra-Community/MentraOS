@@ -3,8 +3,8 @@
   "packageName": "com.mentra.captions",
   "version": "1.0.28",
   "name": "Captions",
+  "description": "Live captions of what people around you say.",
   "icon": "icon.png",
-  "description": "Live captions of the conversation around you, on your glasses' display. Choose from dozens of languages, adjust how the text looks, and keep captioning offline with on-device speech recognition.",
   "type": "standard",
   "port": 3100,
   "entry": {

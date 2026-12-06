@@ -102,14 +102,14 @@ export function Settings({
     <div className="h-full overflow-y-auto px-4 py-6 space-y-6 bg-zinc-100 dark:bg-zinc-950">
       {/* Preview Section */}
       <div className="space-y-3">
-        <h3 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Preview</h3>
+        <h3 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Inter']">Preview</h3>
         <div className="p-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-sm border border-gray-100 dark:border-zinc-800 min-h-[100px] overflow-x-auto">
           {displayPreview?.text ? (
             <div className="space-y-0.5">
               {displayPreview.lines.map((line, i) => (
                 <p
                   key={i}
-                  className={`text-xs font-['Red_Hat_Display'] leading-tight whitespace-pre ${
+                  className={`text-xs font-['Inter'] leading-tight whitespace-pre ${
                     displayPreview.isFinal ? "text-gray-800 dark:text-zinc-200" : "text-gray-500 dark:text-zinc-400"
                   }`}>
                   {line || "\u00A0"} {/* Non-breaking space for empty lines */}
@@ -117,7 +117,7 @@ export function Settings({
               ))}
             </div>
           ) : (
-            <p className="text-gray-400 dark:text-zinc-500 text-sm font-['Red_Hat_Display'] leading-relaxed italic">
+            <p className="text-gray-400 dark:text-zinc-500 text-sm font-['Inter'] leading-relaxed italic">
               Translation will appear here
             </p>
           )}
@@ -126,7 +126,7 @@ export function Settings({
 
       {/* Glasses Display Settings */}
       <div className="space-y-4">
-        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Glasses Display Settings</h2>
+        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Inter']">Glasses Display Settings</h2>
 
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-zinc-800 space-y-6">
           {/* Display Lines */}
@@ -145,7 +145,7 @@ export function Settings({
                 <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
                 <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Display lines</span>
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">Display lines</span>
             </div>
 
             <div className="grid grid-cols-4 gap-2">
@@ -153,7 +153,7 @@ export function Settings({
                 <button
                   key={lines}
                   onClick={() => handleDisplayLinesChange(lines)}
-                  className={`py-3 rounded-xl text-lg font-medium font-['Red_Hat_Display'] transition-colors ${
+                  className={`py-3 rounded-xl text-lg font-medium font-['Inter'] transition-colors ${
                     displayLines === lines ? "shadow-sm" : "bg-gray-50 text-gray-900 hover:bg-gray-100 dark:bg-zinc-800 dark:text-zinc-50 dark:hover:bg-zinc-700"
                   }`}
                   style={displayLines === lines ? {backgroundColor: accentColor, color: accentForeground} : {}}>
@@ -181,7 +181,7 @@ export function Settings({
                 <path d="M7 16l-4-4 4-4" />
                 <line x1="3" y1="12" x2="21" y2="12" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Display Width</span>
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">Display Width</span>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
@@ -193,7 +193,7 @@ export function Settings({
                 <button
                   key={option.value}
                   onClick={() => handleDisplayWidthChange(option.value)}
-                  className={`py-3 rounded-xl text-base font-medium font-['Red_Hat_Display'] transition-colors ${
+                  className={`py-3 rounded-xl text-base font-medium font-['Inter'] transition-colors ${
                     displayWidth === option.value ? "shadow-sm" : "bg-gray-50 text-gray-900 hover:bg-gray-100 dark:bg-zinc-800 dark:text-zinc-50 dark:hover:bg-zinc-700"
                   }`}
                   style={displayWidth === option.value ? {backgroundColor: accentColor, color: accentForeground} : {}}>
@@ -222,12 +222,12 @@ export function Settings({
                 <path d="M4 17h13" />
                 <path d="M18 14l2 2-2 2" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Word Breaking</span>
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">Word Breaking</span>
             </div>
 
             <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-zinc-800 rounded-xl">
               <div className="flex-1 pr-4">
-                <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Red_Hat_Display']">
+                <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Inter']">
                   {wordBreaking
                     ? "Break words with hyphens to fill each line completely"
                     : "Keep words whole, break only at spaces"}
@@ -265,7 +265,7 @@ export function Settings({
                 <path d="M3 15h18" />
                 <rect x="3" y="4" width="18" height="16" rx="2" />
               </svg>
-              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Display content</span>
+              <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">Display content</span>
             </div>
 
             <div className="flex gap-2">
@@ -278,7 +278,7 @@ export function Settings({
                 <button
                   key={mode}
                   onClick={() => handleGlassesDisplayModeChange(mode)}
-                  className={`flex-1 px-3 py-2 rounded-xl text-sm font-medium font-['Red_Hat_Display'] transition-colors ${
+                  className={`flex-1 px-3 py-2 rounded-xl text-sm font-medium font-['Inter'] transition-colors ${
                     glassesDisplayMode === mode ? "" : "bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-zinc-300"
                   }`}
                   style={glassesDisplayMode === mode ? {backgroundColor: accentColor, color: accentForeground} : {}}>
@@ -292,7 +292,7 @@ export function Settings({
 
       {/* Phone List Settings */}
       <div className="space-y-4">
-        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Translation List</h2>
+        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Inter']">Translation List</h2>
 
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-zinc-800 space-y-3">
           <div className="flex items-center gap-3">
@@ -311,12 +311,12 @@ export function Settings({
               <path d="m22 22-5-10-5 10" />
               <path d="M14 18h6" />
             </svg>
-            <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">Show original language</span>
+            <span className="text-base font-medium text-gray-900 dark:text-zinc-50 font-['Inter']">Show original language</span>
           </div>
 
           <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-zinc-800 rounded-xl">
             <div className="flex-1 pr-4">
-              <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Red_Hat_Display']">
+              <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Inter']">
                 {showOriginalText
                   ? "Each card shows what was said, plus the translation"
                   : "Each card shows the translation only"}

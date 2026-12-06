@@ -3,7 +3,7 @@
   "packageName": "com.mentra.translation",
   "version": "1.0.28",
   "name": "Translation",
-  "description": "Real-time translation on your glasses. Translation detects the language being spoken and shows it in yours on your glasses' display, with or without the original words. Needs an internet connection.",
+  "description": "Live translation of what people around you say.",
   "type": "standard",
   "port": 3110,
   "entry": {

@@ -54,7 +54,7 @@ export function TargetLanguageSelector({
             className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
             style={{backgroundColor: accentColor, color: accentForeground}}>
             <span className="text-lg">{getFlagEmoji(targetLanguage)}</span>
-            <span className="text-sm font-semibold font-['Red_Hat_Display']">
+            <span className="text-sm font-semibold font-['Inter']">
               {TARGET_LANGUAGES.find((lang) => lang.code === targetLanguage)?.name ?? targetLanguage}
             </span>
           </div>
@@ -70,7 +70,7 @@ export function TargetLanguageSelector({
             placeholder="Search target language"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full py-3 pl-10 pr-4 bg-white dark:bg-zinc-900 rounded-xl text-base text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Red_Hat_Display'] shadow-sm"
+            className="w-full py-3 pl-10 pr-4 bg-white dark:bg-zinc-900 rounded-xl text-base text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Inter'] shadow-sm"
             style={{"--tw-ring-color": `${accentColor}80`} as CSSProperties}
           />
         </div>
@@ -88,11 +88,11 @@ export function TargetLanguageSelector({
                 <div className="flex items-center gap-4 min-w-0">
                   <span className="text-2xl overflow-hidden flex-shrink-0">{getFlagEmoji(lang.code)}</span>
                   <div className="flex flex-col items-start min-w-0">
-                    <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display'] truncate">
+                    <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter'] truncate">
                       {lang.name}
                     </span>
                     {lang.nativeName && (
-                      <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display'] truncate">
+                      <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter'] truncate">
                         {lang.nativeName}
                       </span>
                     )}
@@ -110,13 +110,13 @@ export function TargetLanguageSelector({
           <button
             onClick={onCancel}
             disabled={saving}
-            className="flex-1 py-3.5 bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border border-gray-200 dark:border-zinc-700 rounded-full font-bold text-lg font-['Red_Hat_Display'] shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+            className="flex-1 py-3.5 bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border border-gray-200 dark:border-zinc-700 rounded-full font-bold text-lg font-['Inter'] shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
             Cancel
           </button>
           <button
             onClick={handleSave}
             disabled={saving}
-            className="flex-1 py-3.5 rounded-full font-bold text-lg font-['Red_Hat_Display'] shadow-sm transition-colors disabled:opacity-50"
+            className="flex-1 py-3.5 rounded-full font-bold text-lg font-['Inter'] shadow-sm transition-colors disabled:opacity-50"
             style={{backgroundColor: accentColor, color: accentForeground}}>
             {saving ? "Saving..." : "Save"}
           </button>

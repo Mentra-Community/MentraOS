@@ -83,7 +83,7 @@ export function LanguageSelector({
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
               <span className="text-lg">{getFlagEmoji(tempLanguage)}</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">
+              <span className="text-sm font-semibold font-['Inter']">
                 {getLanguageName(tempLanguage)}
               </span>
               <button
@@ -97,7 +97,7 @@ export function LanguageSelector({
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
               <span className="text-lg">🏳️</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">Auto</span>
+              <span className="text-sm font-semibold font-['Inter']">Auto</span>
             </div>
           )}
 
@@ -108,7 +108,7 @@ export function LanguageSelector({
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
               <span className="text-lg">{getFlagEmoji(code)}</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">{getLanguageName(code)}</span>
+              <span className="text-sm font-semibold font-['Inter']">{getLanguageName(code)}</span>
               <button onClick={() => handleLanguageClick(code)} className="ml-1 p-0.5 rounded-full hover:bg-white/20">
                 <X className="w-3 h-3" />
               </button>
@@ -126,7 +126,7 @@ export function LanguageSelector({
             placeholder="Search languages"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full py-3 pl-10 pr-4 bg-white dark:bg-zinc-900 rounded-xl text-base text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Red_Hat_Display'] shadow-sm"
+            className="w-full py-3 pl-10 pr-4 bg-white dark:bg-zinc-900 rounded-xl text-base text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Inter'] shadow-sm"
             style={{"--tw-ring-color": `${accentColor}80`} as CSSProperties}
           />
         </div>
@@ -145,9 +145,9 @@ export function LanguageSelector({
                 <div className="flex items-center gap-4">
                   <span className="text-2xl overflow-hidden">{getFlagEmoji(lang.code)}</span>
                   <div className="flex flex-col items-start">
-                    <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">{lang.name}</span>
+                    <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Inter']">{lang.name}</span>
                     {lang.nativeName && (
-                      <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">{lang.nativeName}</span>
+                      <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Inter']">{lang.nativeName}</span>
                     )}
                   </div>
                 </div>
@@ -164,13 +164,13 @@ export function LanguageSelector({
           <button
             onClick={onCancel}
             disabled={saving}
-            className="flex-1 py-3.5 bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border border-gray-200 dark:border-zinc-800 rounded-full font-bold text-lg font-['Red_Hat_Display'] shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+            className="flex-1 py-3.5 bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border border-gray-200 dark:border-zinc-800 rounded-full font-bold text-lg font-['Inter'] shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
             Cancel
           </button>
           <button
             onClick={handleSave}
             disabled={saving}
-            className="flex-1 py-3.5 rounded-full font-bold text-lg font-['Red_Hat_Display'] shadow-sm transition-colors disabled:opacity-50"
+            className="flex-1 py-3.5 rounded-full font-bold text-lg font-['Inter'] shadow-sm transition-colors disabled:opacity-50"
             style={{backgroundColor: accentColor, color: accentForeground}}>
             {saving ? "Saving..." : "Save"}
           </button>

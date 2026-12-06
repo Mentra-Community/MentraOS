@@ -37,7 +37,7 @@ export function OfflineModelNotice({
   return (
     <p
       role={unavailable ? "alert" : "status"}
-      className={`text-sm font-['Red_Hat_Display'] rounded-xl px-3 py-2 ${
+      className={`text-sm font-['Inter'] rounded-xl px-3 py-2 ${
         unavailable
           ? "bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-100"
           : "bg-gray-50 text-gray-600 dark:bg-zinc-800 dark:text-zinc-300"
