@@ -713,6 +713,7 @@ project(':lc3Lib').projectDir = new File(rootDir, '../modules/bluetooth-sdk/andr
  * (smallest width of at least 600dp) follow the user's rotation setting.
  * MainActivity applies this before React Native's first frame and re-applies
  * it when a foldable folds or unfolds; configChanges keeps the activity alive.
+ * plugins/ios-large-screen-rotation.ts is the iOS side.
  */
 function withLargeScreenRotation(config: any) {
   return withMainActivity(config, (config) => {

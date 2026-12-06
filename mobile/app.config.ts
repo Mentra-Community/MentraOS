@@ -286,9 +286,14 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         NSLocationAlwaysAndWhenInUseUsageDescription:
           "Mentra requires background location access to deliver continuous updates for apps like navigation and running, even when the app isn't in the foreground.",
         UIRequiresFullScreen: true,
+        // Every orientation, so an unfolded foldable iPhone shows the app full
+        // screen in landscape rather than letterboxing a portrait window.
+        // plugins/ios-large-screen-rotation.ts keeps phones in portrait.
         UISupportedInterfaceOrientations: [
           "UIInterfaceOrientationPortrait",
           "UIInterfaceOrientationPortraitUpsideDown",
+          "UIInterfaceOrientationLandscapeLeft",
+          "UIInterfaceOrientationLandscapeRight",
         ],
         BGTaskSchedulerPermittedIdentifiers: ["com.mentra.background-timer"],
         // Mapbox Navigation SDK v3 (iOS) reads its public access token from
@@ -316,6 +321,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
     plugins: [
       // our custom plugins:
       "./plugins/remove-ipad-orientations.js",
+      "./plugins/ios-large-screen-rotation.ts",
       // Crust owns the Android dependencies and iOS Mapbox SPM/build-order setup.
       "@mentra/crust",
       "@mentra/acs-meeting",

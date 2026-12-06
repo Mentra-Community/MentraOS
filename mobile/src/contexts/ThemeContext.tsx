@@ -1,6 +1,6 @@
-import React, {createContext, FC, useCallback, useContext, useEffect, useMemo, useRef, useState} from "react"
+import {createContext, FC, ReactNode, useCallback, useContext, useEffect, useMemo, useState} from "react"
 import * as SystemUI from "expo-system-ui"
-import {Appearance, ColorSchemeName, Platform, StyleProp, useColorScheme} from "react-native"
+import {ColorSchemeName, Platform, StyleProp, useColorScheme} from "react-native"
 import * as NavigationBar from "expo-navigation-bar"
 
 import {useSetting, SETTINGS} from "@mentra/engine"
@@ -25,82 +25,46 @@ const themeNameToTheme = (name: ColorSchemeName): Theme => (name === "dark" ? da
 
 export type ThemeType = "light" | "dark" | "system"
 
-export const ThemeProvider: FC<{children: React.ReactNode}> = ({children}) => {
+/**
+ * The theme preference is told to the OS, so it draws the status bar, alerts, keyboards and pickers
+ * for the app's theme rather than the phone's.
+ *
+ * Uniwind's setTheme calls Appearance.setColorScheme: "light" and "dark" set the app's windows to
+ * that style (on Android, the app's night mode), and "system" clears it so the phone's own setting
+ * shows through. Light and Dark take effect at once; only System waits for the OS to report the
+ * phone's scheme, since setColorScheme does not notify useColorScheme() itself.
+ */
+export const ThemeProvider: FC<{children: ReactNode}> = ({children}) => {
   const colorScheme = useColorScheme()
   const [overrideTheme, setTheme] = useState<ThemeContexts>(undefined)
-  const [savedTheme] = useSetting(SETTINGS.theme_preference.key)
-  const hasLoaded = useRef(false)
+  const [savedTheme] = useSetting<ThemeType>(SETTINGS.theme_preference.key)
 
   const setThemeContextOverride = useCallback((newTheme: ThemeContexts) => {
     setTheme(newTheme)
   }, [])
 
-  const updateThemeType = (lightOrDark: "light" | "dark", updateUniwind = true) => {
-    console.log("updateThemeType()", lightOrDark, updateUniwind)
+  const preference: ThemeType = savedTheme === "light" || savedTheme === "dark" ? savedTheme : "system"
+  const systemScheme = colorScheme === "dark" ? "dark" : "light"
+  const themeScheme: ThemeContexts = overrideTheme || (preference === "system" ? systemScheme : preference)
+
+  // Uniwind does not follow the phone by itself: in "system" it reads the phone's scheme when told,
+  // so it is told again whenever the scheme changes.
+  useEffect(() => {
+    Uniwind.setTheme(preference)
+  }, [preference, colorScheme])
+
+  useEffect(() => {
+    console.log(`THEME: ${preference} preference, ${themeScheme} in effect`)
     // somehow this helps with getting the status bar style to update:
-    BgTimer.setTimeout(() => {
-      setStatusBarStyle(lightOrDark === "dark" ? "light" : "dark", true)
-      let theme = themeNameToTheme(lightOrDark)
-      SystemUI.setBackgroundColorAsync(theme.colors.background)
+    const timer = BgTimer.setTimeout(() => {
+      setStatusBarStyle(themeScheme === "dark" ? "light" : "dark", true)
+      SystemUI.setBackgroundColorAsync(themeNameToTheme(themeScheme).colors.background)
       if (Platform.OS === "android") {
-        NavigationBar.setStyle(lightOrDark)
+        NavigationBar.setStyle(themeScheme)
       }
     }, 1000)
-    setTheme(lightOrDark)
-    // until the uniwind bug is fixed we can't set the uniwind theme without breaking the useColorScheme hook:
-    if (updateUniwind) {
-      Uniwind.setTheme(lightOrDark)
-    }
-  }
-
-  // Load saved theme preference on mount
-  useEffect(() => {
-    console.log("loadThemePreference", savedTheme, colorScheme)
-
-    if (savedTheme !== "system") {
-      updateThemeType(savedTheme, true)
-    } else {
-      let themeType: "light" | "dark" = colorScheme === "dark" ? "dark" : "light"
-      updateThemeType(themeType, false)
-    }
-
-    BgTimer.setTimeout(() => {
-      hasLoaded.current = true
-    }, 1000)
-  }, [])
-
-  useEffect(() => {
-    console.log("colorScheme changed", colorScheme)
-    if (!hasLoaded.current) {
-      return
-    }
-
-    if (savedTheme !== "system") {
-      //   updateThemeType(savedTheme, true)
-      return
-    }
-
-    let themeType: "light" | "dark" = colorScheme === "dark" ? "dark" : "light"
-    updateThemeType(themeType, false)
-  }, [colorScheme])
-
-  // react to the setting being changed:
-  useEffect(() => {
-    if (!hasLoaded.current) {
-      return
-    }
-
-    if (savedTheme !== "system") {
-      updateThemeType(savedTheme, true)
-      return
-    }
-
-    let scheme = Appearance.getColorScheme()
-    let themeType: "light" | "dark" = scheme === "dark" ? "dark" : "light"
-    updateThemeType(themeType, false)
-  }, [savedTheme])
-
-  const themeScheme: ThemeContexts = overrideTheme || (colorScheme === "dark" ? "dark" : "light")
+    return () => BgTimer.clearTimeout(timer)
+  }, [themeScheme]) // eslint-disable-line react-hooks/exhaustive-deps -- preference is only logged
 
   return <ThemeContext.Provider value={{themeScheme, setThemeContextOverride}}>{children}</ThemeContext.Provider>
 }
