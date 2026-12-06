@@ -360,7 +360,6 @@
   "patchedDependencies": {
     "react-native-webview@14.0.1": "patches/react-native-webview@14.0.1.patch",
     "expo-modules-core@55.0.25": "patches/expo-modules-core@55.0.25.patch",
-    "react-native-mmkv@4.0.0": "patches/react-native-mmkv@4.0.0.patch",
   },
   "packages": {
     "2g": ["2g@1.0.1", "", { "peerDependencies": { "typescript": ">=5.8.0" }, "optionalPeers": ["typescript"], "bin": { "2g": "bin/cli.js" } }, "sha512-+uViadKOS/wwR4pFu5g8TPn3QHpKqoX19JHCnp8k/3cLpImdcXozwvZA6Q/5PeW3AcU8neL8faaMidBcv7o8CA=="],
