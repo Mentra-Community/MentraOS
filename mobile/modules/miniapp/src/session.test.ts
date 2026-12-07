@@ -305,6 +305,23 @@ describe("MiniappSession language", () => {
     expect(heard).toEqual(["es-ES"])
   })
 
+  test("a handler registered before the handshake hears the language it brings", async () => {
+    const transport = new FakeTransport()
+    const session = new MiniappSession({transport})
+    const heard: string[] = []
+    session.onLanguageChange((language) => heard.push(language))
+    const connectPromise = session.connect()
+    transport.deliverFromPhone({
+      type: MiniappResponseType.CONNECT_ACK,
+      userId: "u",
+      packageName: "p",
+      capabilities: null,
+      language: "es-ES",
+    })
+    await connectPromise
+    expect(heard).toEqual(["es-ES"])
+  })
+
   test("a Mentra App that sends no language leaves it null", async () => {
     const {session} = await connected({})
     expect(session.language).toBeNull()

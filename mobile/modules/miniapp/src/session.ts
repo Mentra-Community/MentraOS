@@ -863,7 +863,10 @@ export class MiniappSession<TChannels extends object = any> {
     return this.on("colorScheme", handler)
   }
 
-  /** Called with the person's new preferred language when they change it in the Mentra App. See `language`. */
+  /**
+   * Called with the person's preferred language when the handshake brings it, and again whenever they change it in the
+   * Mentra App. See `language`.
+   */
   onLanguageChange(handler: (language: TranscriptionLanguage) => void): () => void {
     return this.on("language", handler)
   }
@@ -933,7 +936,10 @@ export class MiniappSession<TChannels extends object = any> {
         if (ack.colorScheme === "light" || ack.colorScheme === "dark") {
           this.colorScheme = ack.colorScheme
         }
-        if (typeof ack.language === "string" && isTranscriptionLanguage(ack.language)) this.language = ack.language
+        // A handler registered before the handshake (registerMiniapp runs it first) hears the language it brings.
+        const sent = typeof ack.language === "string" && isTranscriptionLanguage(ack.language) ? ack.language : null
+        const newLanguage = sent !== this.language ? sent : null
+        if (newLanguage) this.language = newLanguage
         if (ack.auth) {
           this.applyAuth(ack.auth)
           if (!this.userId) this.userId = ack.auth.mentraUserId
@@ -947,6 +953,7 @@ export class MiniappSession<TChannels extends object = any> {
         this.ready = true
         this.flushQueue()
         this.emitter.emit("ready")
+        if (newLanguage) this.emitter.emit("language", newLanguage)
         // Don't resolve request correlation here — CONNECT_ACK has no requestId.
         return
       }

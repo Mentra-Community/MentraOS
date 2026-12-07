@@ -172,7 +172,8 @@ succeeded.
 The Mentra App keeps one language for the person: the phone's language unless they pick another on its Speech page.
 `session.language` is that language as a BCP-47 tag from `SUPPORTED_TRANSCRIPTION_LANGUAGES` (for example `"en-US"`,
 `"es-ES"`, `"uk-UA"`), set by the time the session is ready. Show your screens, ask your questions and write your
-spoken lines in it, and follow changes with `onLanguageChange`:
+spoken lines in it, and follow changes with `onLanguageChange`. It also hears the language the handshake brings, so a
+handler that subscribes before the session is ready, as `registerMiniapp`'s does, gets it too:
 
 `inLanguage` picks the text for a language from texts keyed by language code, and English for any other language or
 for `null`:
