@@ -15,7 +15,11 @@ import type {Browser, BrowserContext, Page} from "playwright-core"
 
 import {MentraUIRouter} from "../../../mobile/modules/engine/src/services/MentraUIRouter"
 import {buildMentraUiShim} from "../../../mobile/modules/engine/src/services/mentraUiShim"
-import {miniappGlobalsScript} from "../../../mobile/modules/engine/src/utils/miniappGlobalsScript"
+import {
+  capsuleMenuRect,
+  miniappGlobalsScript,
+  type CapsuleMenuRect,
+} from "../../../mobile/modules/engine/src/utils/miniappGlobalsScript"
 
 /** A phone the screen is shown on: its window in CSS pixels and the insets the Mentra App gives a miniapp. */
 export interface Phone {
@@ -152,6 +156,13 @@ export interface Screen {
   context: BrowserContext
   /** What went wrong on the page: uncaught errors, console errors, requests it tried to make off the local origin. */
   problems: string[]
+  /** Where the Mentra App's capsule menu (minimize, close) sits over the page, as the page's `capsuleMenu` gives it. */
+  capsule: CapsuleMenuRect
+  /**
+   * Adds to `problems` each control the page shows under the capsule menu, where a person's tap reaches the app's
+   * menu instead. A control scrolled under it doesn't count.
+   */
+  checkCapsule(): Promise<void>
   /** Waits until the frames sent to the page have been delivered. */
   delivered(): Promise<void>
   close(): Promise<void>
@@ -239,6 +250,8 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
       packageName,
       miniappLocal: true,
       safeAreaInsets: phone.safeArea,
+      // As the Mentra App's MiniappView: the web view fills the screen, under the status bar.
+      webviewFillsStatusBar: true,
       colorScheme,
       platform: phone.platform,
       screenWidth: phone.width,
@@ -246,6 +259,9 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
   )
   await page.addInitScript("window.ReactNativeWebView = {postMessage: function (raw) { window.__harnessPost(raw) }};")
   await page.addInitScript(buildMentraUiShim({packageName}))
+  // The capsule menu, as the app draws it over the web view: in every screenshot, and taking the taps under it.
+  const capsule = capsuleMenuRect(phone.width, phone.safeArea.top)
+  await page.addInitScript(drawCapsule, {capsule, dark: colorScheme === "dark"})
 
   host.bind(page)
   await page.goto(`${server.origin}/${options.hash ? `#${options.hash}` : ""}`)
@@ -253,6 +269,13 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     page,
     context,
     problems,
+    capsule,
+    checkCapsule: async () => {
+      for (const control of await page.evaluate(controlsUnder, capsule).catch(() => [])) {
+        const problem = `${control} is under the capsule menu, where a tap reaches the app's minimize and close`
+        if (!problems.includes(problem)) problems.push(problem)
+      }
+    },
     delivered: () => host.delivered(),
     close: async () => {
       host.unbind()
@@ -313,4 +336,59 @@ export class ScreenHost {
   delivered(): Promise<void> {
     return this.injected.then(() => undefined)
   }
+}
+
+/**
+ * Runs in the page before its scripts: draws the capsule menu (CapsuleMenu.tsx's 80×32 pill with minimize and close)
+ * at `capsule`, above everything, in a closed shadow root outside `body`, so the page's own queries never find it.
+ */
+function drawCapsule({capsule, dark}: {capsule: CapsuleMenuRect; dark: boolean}): void {
+  const draw = () => {
+    const host = document.createElement("mentra-harness-capsule")
+    host.setAttribute("aria-hidden", "true")
+    const root = host.attachShadow({mode: "closed"})
+    const ink = dark ? "#FFFFFF" : "#000000"
+    root.innerHTML = `<div style="position:fixed;z-index:2147483647;top:${capsule.top}px;left:${capsule.left}px;
+      width:${capsule.width}px;height:${capsule.height}px;border-radius:9999px;display:flex;align-items:center;
+      justify-content:space-around;background:${dark ? "rgba(40,40,40,0.85)" : "rgba(255,255,255,0.85)"};
+      box-shadow:0 2px 8px rgba(0,0,0,0.12);backdrop-filter:blur(12px)">
+      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" stroke="${ink}" stroke-width="2" stroke-linecap="round"/></svg>
+      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="${ink}" stroke-width="2" stroke-linecap="round"/></svg>
+    </div>`
+    document.documentElement.appendChild(host)
+  }
+  if (document.documentElement) draw()
+  else document.addEventListener("DOMContentLoaded", draw, {once: true})
+}
+
+/**
+ * Runs in the page: the controls shown under `capsule`, by name. One scrolled under it (its page or a scrolling
+ * ancestor isn't at the top) doesn't count: it's in place at the top of its page, or fixed there, that it's stuck under.
+ */
+function controlsUnder(capsule: CapsuleMenuRect): string[] {
+  const selector =
+    'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="tab"], [role="switch"], ' +
+    '[role="checkbox"], [role="menuitem"]'
+  const found: string[] = []
+  for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+    const box = element.getBoundingClientRect()
+    const overlaps =
+      box.width > 0 &&
+      box.height > 0 &&
+      box.left < capsule.left + capsule.width &&
+      box.right > capsule.left &&
+      box.top < capsule.top + capsule.height &&
+      box.bottom > capsule.top
+    if (!overlaps || getComputedStyle(element).visibility === "hidden") continue
+    let pinned = false, scrolled = false
+    for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+      const position = getComputedStyle(node).position
+      if (position === "fixed" || position === "sticky") pinned = true
+      if (node !== document.documentElement && node !== document.body && node.scrollTop > 0) scrolled = true
+    }
+    if (scrolled || (window.scrollY > 0 && !pinned)) continue
+    const name = element.getAttribute("aria-label") || element.textContent?.trim().replace(/\s+/g, " ").slice(0, 40)
+    found.push(`"${name || element.tagName.toLowerCase()}"`)
+  }
+  return found
 }

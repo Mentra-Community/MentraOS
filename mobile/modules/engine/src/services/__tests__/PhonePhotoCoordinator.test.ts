@@ -1101,8 +1101,8 @@ describe("takePhonePhoto", () => {
     Object.assign(bluetoothSdk, {makePhotoThumbnail})
     glassesState = {connection: {state: "disconnected"}}
 
-    const photo = await new PhonePhotoCoordinator().takePhonePhoto({size: "auto", sound: false})
-    expect(takePhonePhoto).toHaveBeenCalledWith({maxLongSide: 2560, sound: false})
+    const photo = await new PhonePhotoCoordinator().takePhonePhoto({size: "auto"})
+    expect(takePhonePhoto).toHaveBeenCalledWith({maxLongSide: 2560})
     expect(photo).toMatchObject({
       fileUri: "file:///cache/ImageManipulator/a.jpg",
       mimeType: "image/jpeg",
@@ -1113,9 +1113,9 @@ describe("takePhonePhoto", () => {
     expect(capturePhotoNative).not.toHaveBeenCalled()
 
     await new PhonePhotoCoordinator().takePhonePhoto({size: "max"})
-    expect(takePhonePhoto).toHaveBeenLastCalledWith({sound: true})
+    expect(takePhonePhoto).toHaveBeenLastCalledWith({})
     await new PhonePhotoCoordinator().takePhonePhoto({size: "low"})
-    expect(takePhonePhoto).toHaveBeenLastCalledWith({maxLongSide: 640, sound: true})
+    expect(takePhonePhoto).toHaveBeenLastCalledWith({maxLongSide: 640})
   })
 
   test("a closed camera is PHOTO_CANCELLED, and a host without the camera NOT_IMPLEMENTED", async () => {

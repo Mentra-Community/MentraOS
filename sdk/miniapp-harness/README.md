@@ -33,12 +33,15 @@ the screen showed, `failed-<variant>.png`.
   over a WebSocket to its backend gets the miniapp's `socket` on the other end, a server of its own for each variant:
   Notes plays its backend's sync protocol there from the scenario's notes. Any other socket the page opens is refused
   and fails the scenario.
+- **The capsule menu** (minimize, close) is drawn over the page where the Mentra App draws it, at the `capsuleMenu`
+  the page is given: it's in every screenshot and takes the taps under it. A button, link or field the screen shows
+  under it fails the scenario, unless it was scrolled there.
 - **Time** starts at the same moment every run (2026-06-01 10:30 Pacific) in both the page and the background, and
   runs, so a scenario's screenshots are the same from one run to the next.
 
 ## Not covered
 
-Native app screens (Home, the capsule menu, permission sheets), OS prompts, the real web view's engine (Safari's
+Native app screens (Home, the capsule menu's own sheets, permission sheets), OS prompts, the real web view's engine (Safari's
 WebKit on iOS, Android's WebView), Bluetooth, Wi-Fi, the glasses' display and camera, and timing or camera performance.
 Those need the lab's routines (`testing/`, the `verify-on-hardware` skill).
 

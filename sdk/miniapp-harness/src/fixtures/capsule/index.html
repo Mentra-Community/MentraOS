@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+  <body style="margin: 0">
+    <!-- Add where the small phone's capsule menu sits (8 px under its 20 px status bar, 16 px from the right), as a
+         header's top-right button would; Below clear of it. -->
+    <button style="position: fixed; top: 28px; right: 16px; width: 80px; height: 32px">Add</button>
+    <button style="margin-top: 100px">Below</button>
+    <div id="said"></div>
+    <script>
+      for (const button of document.querySelectorAll("button"))
+        button.onclick = () => (document.getElementById("said").textContent = `Tapped ${button.textContent}`)
+      mentra.ready()
+    </script>
+  </body>
+</html>

@@ -93,3 +93,24 @@ test("neverSee catches a screen shown only for a moment, which notSee after it m
     {step: "neverSee /Missing/", ok: true},
   ])
 }, 30_000)
+
+test("a control under the capsule menu fails the scenario, and the menu takes the tap meant for it", async () => {
+  const [result] = await runScenarios(
+    page("capsule"),
+    [{name: "capsule", about: "capsule", steps: [{open: ""}, {tap: "Below"}, {see: "Tapped Below"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.ok).toBe(false)
+  expect(result!.checks).toContainEqual({step: 'see "Tapped Below"', ok: true})
+  expect(result!.checks).toContainEqual({
+    step: "the page",
+    ok: false,
+    detail: `"Add" is under the capsule menu, where a tap reaches the app's minimize and close`,
+  })
+  const [tapped] = await runScenarios(
+    page("capsule"),
+    [{name: "capsule-tap", about: "capsule", steps: [{open: ""}, {tap: "Add"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(tapped!.checks[0]).toMatchObject({step: 'tap "Add"', ok: false})
+}, 60_000)
