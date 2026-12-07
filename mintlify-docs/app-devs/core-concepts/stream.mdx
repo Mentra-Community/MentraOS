@@ -15,7 +15,8 @@ it for you (the default), or you publish straight to a URL you own.
 ```typescript src/background/index.ts
 // Managed: Mentra hosts the stream and gives you playback URLs.
 const stream = await session.stream.startStream();
-session.display.render([{type: "text", id: "msg", box: {x: 0, y: 0, w: 576, h: 288}, text: `Live\n${stream.hlsUrl}`}]);
+const d = session.capabilities?.display;
+session.display.render([{type: "text", id: "msg", box: {x: 0, y: 0, w: d?.width ?? 576, h: d?.height ?? 288}, text: `Live\n${stream.hlsUrl}`}]);
 ```
 
 ## Managed streaming (default)
