@@ -1006,6 +1006,10 @@ const en = {
     defaultHint: "Point the camera at a QR code",
     scanTitle: "Scan a code",
     scanHint: "Point the camera at a QR code or barcode",
+    photoTitle: "Take a photo",
+    takePhoto: "Take photo",
+    close: "Close camera",
+    photoFailed: "Couldn't take the photo. Try again.",
     checkingPermission: "Checking camera permission\u2026",
     permissionTitle: "Camera access needed",
     permissionBody:

@@ -13,7 +13,7 @@ import {RouteButton} from "@/components/ui/RouteButton"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {startMiniappInstallFromLink} from "@/services/miniapps/miniappInstallFlow"
-import {requestPhoneCodeScan} from "@/services/codeScanRequest"
+import {requestPhoneCodeScan} from "@/services/phoneCameraRequest"
 import {useNavigationStore} from "@/stores/navigation"
 
 export default function AddMiniappScreen() {

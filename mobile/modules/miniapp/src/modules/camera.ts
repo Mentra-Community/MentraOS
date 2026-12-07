@@ -100,7 +100,7 @@ export interface PhotoOptions extends TakePhotoOptions {
    * The camera to use. Without it, the glasses' camera when glasses with a camera are connected,
    * else the phone's for a miniapp that declares `PHONE_CAMERA` (in phone mode, for example). The
    * phone's camera needs `PHONE_CAMERA` in miniapp.json, the glasses' `CAMERA`. A phone photo is taken
-   * with the phone's own camera app, and honors `size` (`auto` and `high` are 2560 px on the long
+   * on the Mentra App's full-screen camera, one tap on its shutter, and honors `size` (`auto` and `high` are 2560 px on the long
    * side, `max` the photo's full size); the glasses' capture settings (sound, exposure, ISO, `mode`
    * and the like) don't apply to it.
    */
@@ -359,8 +359,8 @@ export class CameraModule {
    *
    * From the glasses it is the same as `capture(options).photo()`, releasing the glasses' copy once the
    * photo is here; it comes to the phone over the glasses Wi-Fi link when it is up, else Bluetooth. From
-   * the phone, the Mentra App opens the phone's own camera app, and the person takes the photo or
-   * cancels (`PHOTO_CANCELLED`). Either way the photo stays on the phone as one of the
+   * the phone, the Mentra App shows the phone's camera full screen over the miniapp: one tap on its shutter
+   * takes the photo and hands it back, with no review step, and closing the camera cancels (`PHOTO_CANCELLED`). Either way the photo stays on the phone as one of the
    * miniapp's own files: no internet connection is needed and nothing is uploaded. Read it with
    * `session.blob.bytes(photo.key)`, show it in the miniapp's screen from `photo.url`, and send it
    * wherever the miniapp needs it. The phone deletes it after 30 minutes.

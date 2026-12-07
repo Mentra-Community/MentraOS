@@ -572,8 +572,8 @@ export class PhonePhotoCoordinator {
   }
 
   /**
-   * A photo with the phone's own camera, kept on the phone like a glasses photo: the host opens the
-   * phone's camera app and the person takes it. Rejects with `PHOTO_CANCELLED` when they close
+   * A photo with the phone's own camera, kept on the phone like a glasses photo: the host shows the
+   * camera full screen and one tap on its shutter takes it. Rejects with `PHOTO_CANCELLED` when they close
    * the camera instead. `size` caps its long side as a glasses photo's does (`auto` as `high`, `max`
    * the phone camera's full size); the glasses' capture settings don't apply.
    */

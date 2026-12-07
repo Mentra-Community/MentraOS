@@ -1020,6 +1020,10 @@ const uk: UkrainianTranslations = {
     defaultHint: "Наведіть камеру на QR-код",
     scanTitle: "Сканувати код",
     scanHint: "Наведіть камеру на QR-код або штрихкод",
+    photoTitle: "Зробити фото",
+    takePhoto: "Зробити фото",
+    close: "Закрити камеру",
+    photoFailed: "Не вдалося зробити фото. Спробуйте ще раз.",
     checkingPermission: "Перевірка дозволу на камеру…",
     permissionTitle: "Потрібен доступ до камери",
     permissionBody:

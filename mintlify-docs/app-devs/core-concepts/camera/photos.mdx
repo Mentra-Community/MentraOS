@@ -40,9 +40,10 @@ mode, for example), and a `CAMERA` requirement then doesn't keep it off them.
 
 Some photos are better taken with the phone: a label to read, a document, a
 part number. Pass `source: "phone"`, and declare `PHONE_CAMERA` in your
-manifest. The Mentra App opens the phone's own camera app, full screen, and the
-person takes the photo and confirms it there, while your miniapp's screen and
-background keep running. You get the same `PhotoTaken` as from the glasses, so
+manifest. The Mentra App shows the phone's camera full screen over your
+miniapp, whose screen and background keep running. One tap on the shutter takes
+the photo and hands it back: there is no review or confirmation step, so if your
+miniapp lets people retake a photo, offer it on your own screen. You get the same `PhotoTaken` as from the glasses, so
 the rest of your code doesn't change.
 
 ```typescript
@@ -56,12 +57,12 @@ const photo = await session.camera.takePhoto({ source: "phone" });
 | `"phone"` | The phone's camera, with glasses connected or not | `PHONE_CAMERA` |
 
 If the person closes the camera instead, `takePhoto` rejects with the code
-`PHOTO_CANCELLED`, and with `PERMISSION_DENIED` when the phone's camera isn't
-allowed for the Mentra App. A photo from the phone waits as long as the person takes to
+`PHOTO_CANCELLED`. When the phone's camera isn't allowed, the camera screen asks
+for it, or offers Settings. A photo from the phone waits as long as the person takes to
 frame it: `takePhoto` sets no deadline for `source: "phone"`, and a long one
 when it might come from either. A phone photo honors `size` (`auto` and `high`
 are 2560 px on the long side, `low` 640 and `medium` 1280, `max` the phone
-photo's full size); the camera app makes its own sound, and the glasses' capture
+photo's full size); the glasses' capture
 settings (`sound`, `compress`, exposure, `saveToGallery`) don't apply to it. `capture` and camera sessions
 (below) take glasses photos only, so a miniapp that declares `PHONE_CAMERA`
 checks `session.capabilities?.hasCamera` before using them and takes its photos
