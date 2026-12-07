@@ -249,7 +249,8 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
 
 /**
  * The radio, chosen once per bring-up from the platform and the glasses' capability: Wi-Fi Direct
- * on Android with glasses that advertise `wifi_direct_version`, the hotspot otherwise.
+ * on Android with glasses that advertise `wifi_direct_version`, unless the phone's own hotspot is
+ * on (many phones can't hold both); the glasses' hotspot otherwise.
  */
 async function chooseLink(): Promise<Link> {
   return (await native.wifiDirectAvailable()) ? "wifi_direct" : "hotspot"

@@ -602,7 +602,7 @@ await BluetoothSdk.link.closeFast()
 stop()
 ```
 
-`state.glasses` says whether the glasses are connected over Bluetooth; `state.fast` whether the fast link is up. The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it, the glasses' hotspot otherwise) and shares the one link with its other users: `closeFast()` gives your hold back, and the link goes down once nobody else holds it. Both calls are idempotent. `openFast()` rejects if the link can't come up; photos keep going over Bluetooth. While it is held, the SDK brings the link back after the glasses restart. On an iPhone, joining the glasses' hotspot takes the phone's Wi-Fi while it is held, so hold it only while you take photos.
+`state.glasses` says whether the glasses are connected over Bluetooth; `state.fast` whether the fast link is up. The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it while the phone's own hotspot is off, the glasses' hotspot otherwise) and shares the one link with its other users: `closeFast()` gives your hold back, and the link goes down once nobody else holds it. Both calls are idempotent. `openFast()` rejects if the link can't come up; photos keep going over Bluetooth. While it is held, the SDK brings the link back after the glasses restart. On an iPhone, joining the glasses' hotspot takes the phone's Wi-Fi while it is held, so hold it only while you take photos.
 
 `openCamera(options)` opens the camera for a stretch of work (documenting a site, a walk-through). While it is open the camera stays warm, so each photo is taken at once, and the SDK holds the fast link for you: you don't call `link.openFast()` yourself.
 

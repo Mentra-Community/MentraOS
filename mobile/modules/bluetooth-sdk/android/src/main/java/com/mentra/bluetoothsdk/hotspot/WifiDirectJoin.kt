@@ -52,7 +52,11 @@ internal class WifiDirectJoin(context: Context) {
     private var releases = 0
 
     /** Whether the phone and the connected glasses can hold this link now, once the glasses have said what they support. */
-    fun available(): Boolean = blocker() == null
+    fun available(): Boolean {
+        val blocker = blocker() ?: return true
+        if (blocker == PHONE_HOTSPOT_ON) SoftApTrace.stage("wifi_direct_skipped_phone_hotspot_on")
+        return false
+    }
 
     @Throws(ScopedNetworkError::class)
     fun join(onLost: () -> Unit): Joined {
@@ -212,9 +216,29 @@ internal class WifiDirectJoin(context: Context) {
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) return "unsupported"
         val wifi = context.getSystemService(WifiManager::class.java)
         if (wifi == null || !wifi.isWifiEnabled) return "wifi_off"
+        // Many phones can't hold a Wi-Fi Direct group while their own hotspot is on: asked for one,
+        // Samsung offers to turn the person's hotspot off. The glasses' hotspot works beside it.
+        if (phoneHotspotOn()) return PHONE_HOTSPOT_ON
         if (context.checkSelfPermission(nearbyPermission()) != PackageManager.PERMISSION_GRANTED) return "permission"
         if (GlassesWifiDirect.awaitVersion(CAPABILITY_WAIT_MS) < 1) return "glasses_unsupported"
         return null
+    }
+
+    /**
+     * Whether the phone shares its connection over its own Wi-Fi hotspot now. Android keeps its last
+     * tethering state as a sticky broadcast any app can read, listing the interfaces sharing. The
+     * network stack sends it, not the system, so a not-exported registration would not see it; with
+     * no receiver, nothing is delivered either way.
+     */
+    private fun phoneHotspotOn(): Boolean {
+        val filter = IntentFilter(ACTION_TETHER_STATE_CHANGED)
+        val state =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(null, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(null, filter)
+            } ?: return false
+        return sharesOverWifi(state.getStringArrayListExtra(EXTRA_ACTIVE_TETHER).orEmpty())
     }
 
     private fun nearbyPermission(): String =
@@ -419,6 +443,19 @@ internal class WifiDirectJoin(context: Context) {
             awaitGone()
             if (groupLeft()) throw ScopedNetworkError.RequestFailed("wifi_direct_other_group_not_removed")
         }
+
+        /**
+         * Whether any of the [tethered] interfaces is a Wi-Fi hotspot: those that are not USB,
+         * Bluetooth, Ethernet or a Wi-Fi Direct group. Vendors name hotspots freely (`wlan1`, `ap0`,
+         * Samsung's `swlan0`), while the others keep their kernel names.
+         */
+        fun sharesOverWifi(tethered: List<String>): Boolean = tethered.any { !NOT_WIFI_TETHER.containsMatchIn(it) }
+
+        private val NOT_WIFI_TETHER = Regex("^(rndis|usb|ncm|bt-pan|eth|p2p)")
+        const val PHONE_HOTSPOT_ON = "phone_hotspot_on"
+        // TetheringManager's ACTION_TETHER_STATE_CHANGED and EXTRA_ACTIVE_TETHER, which are system API.
+        const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+        const val EXTRA_ACTIVE_TETHER = "tetherArray"
 
         fun existingGroup(name: String?, isOwner: Boolean, ssid: String): ExistingGroup =
             when {
