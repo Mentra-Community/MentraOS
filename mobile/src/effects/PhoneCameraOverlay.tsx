@@ -1,7 +1,7 @@
 import {CameraView, useCameraPermissions} from "expo-camera"
 import * as Haptics from "expo-haptics"
 import {useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from "react"
-import {ActivityIndicator, Linking, Modal, Pressable, Text as RNText, View} from "react-native"
+import {ActivityIndicator, AppState, Linking, Modal, Pressable, Text as RNText, View} from "react-native"
 import {useSafeAreaInsets} from "react-native-safe-area-context"
 
 import {engine} from "@mentra/engine"
@@ -34,7 +34,7 @@ export function PhoneCameraOverlay() {
   const request = usePhoneCameraRequest()
   const {theme} = useAppTheme()
   const insets = useSafeAreaInsets()
-  const [permission, requestPermission] = useCameraPermissions()
+  const [permission, requestPermission, getPermission] = useCameraPermissions()
   const [done, setDone] = useState(false)
   const [taking, setTaking] = useState(false)
   const camera = useRef<CameraView>(null)
@@ -51,6 +51,18 @@ export function PhoneCameraOverlay() {
     setTaking(false)
     if (!request) askedPermissionForId.current = null
   }, [request?.id])
+
+  // The hook reads the permission once, at mount. Read it again for every request and whenever the app comes back to
+  // the foreground with one pending, so access granted in Settings (or revoked there) shows at once.
+  const pending = request !== null
+  useEffect(() => {
+    if (!pending) return
+    void getPermission()
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void getPermission()
+    })
+    return () => subscription.remove()
+  }, [pending, request?.id, getPermission])
 
   useEffect(() => {
     if (!request || !permission || permission.granted || !permission.canAskAgain) return
