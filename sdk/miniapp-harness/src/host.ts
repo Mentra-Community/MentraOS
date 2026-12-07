@@ -361,17 +361,24 @@ function drawCapsule({capsule, dark}: {capsule: CapsuleMenuRect; dark: boolean})
     </div>`
     document.documentElement.appendChild(host)
     host.showPopover()
-    const raise = () => {
-      host.hidePopover()
-      // A modal dialog makes everything outside it inert: the capsule moves into the topmost one, to keep its taps.
+    // Shown over everything, in the topmost modal dialog while one is open (a modal makes everything outside it inert,
+    // and the capsule keeps its taps), else in the document. `raise` puts it back on top of the top layer.
+    const place = (raise: boolean) => {
       const modal = Array.from(document.querySelectorAll("dialog")).filter((dialog) => dialog.matches(":modal")).pop()
       const parent = modal ?? document.documentElement
+      const open = host.matches(":popover-open")
+      if (!raise && open && host.parentNode === parent) return
+      if (open) host.hidePopover()
       if (host.parentNode !== parent) parent.appendChild(host)
       host.showPopover()
     }
-    // A modal dialog opening, or another popover.
-    new MutationObserver(raise).observe(document.documentElement, {subtree: true, attributeFilter: ["open"]})
-    document.addEventListener("toggle", (event) => event.target !== host && raise(), {capture: true})
+    // A dialog opening or closing raises it; any removal (an open dialog taken out with the capsule in it) re-places it.
+    new MutationObserver((changes) => place(changes.some((change) => change.type === "attributes"))).observe(
+      document.documentElement,
+      {subtree: true, childList: true, attributeFilter: ["open"]},
+    )
+    // Another popover.
+    document.addEventListener("toggle", (event) => event.target !== host && place(true), {capture: true})
   }
   if (document.documentElement) draw()
   else document.addEventListener("DOMContentLoaded", draw, {once: true})
@@ -390,11 +397,24 @@ function controlsUnder(capsule: CapsuleMenuRect): string[] {
   for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
     if (getComputedStyle(element).visibility === "hidden") continue
     let {left, top, right, bottom} = element.getBoundingClientRect()
-    let pinned = false, scrolled = false
+    // `fixed`: the control, or a container between it and `node`, is fixed, so containers above it neither clip nor
+    // scroll it, up to the one it's fixed in: a transform, filter or containment makes a container hold its fixed
+    // descendants, and that one clips them again.
+    let pinned = false, scrolled = false, fixed = false
     for (let node: HTMLElement | null = element; node; node = node.parentElement) {
       const style = getComputedStyle(node)
-      if (style.position === "fixed" || style.position === "sticky") pinned = true
-      if (node === element || node === document.documentElement || node === document.body) continue
+      const holdsFixed =
+        style.transform !== "none" ||
+        style.perspective !== "none" ||
+        style.filter !== "none" ||
+        style.backdropFilter !== "none" ||
+        /paint|layout|strict|content/.test(style.contain) ||
+        /transform|perspective|filter/.test(style.willChange)
+      if (node !== element && holdsFixed) fixed = false
+      const below = fixed
+      if (style.position === "fixed") fixed = pinned = true
+      if (style.position === "sticky") pinned = true
+      if (node === element || below || node === document.documentElement || node === document.body) continue
       if (node.scrollTop > 0) scrolled = true
       if (style.overflowX !== "visible" || style.overflowY !== "visible") {
         const clip = node.getBoundingClientRect()
