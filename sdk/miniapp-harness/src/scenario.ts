@@ -362,6 +362,8 @@ async function play<S extends Scenario>(
           }
         }
         await settle(fake, screen)
+        // After every step: a control the screen shows under the capsule menu fails the scenario.
+        await screen?.checkCapsule()
       } catch (error) {
         const message = error instanceof Error ? error.message.split("\n")[0]! : String(error)
         checks.push({step: what, ok: false, detail: message})
