@@ -1,12 +1,22 @@
-import {expect, test} from "bun:test"
-import {existsSync, mkdtempSync, readdirSync} from "node:fs"
+import {afterAll, beforeAll, expect, test} from "bun:test"
+import {mkdtempSync, readFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 
 import type {Browser} from "playwright-core"
 
-import {launchChrome, runScenarios, VARIANTS, type Miniapp} from "./scenario"
-import {findFfmpeg, joinClips, joinCommand} from "./video"
+import {launchChrome, runScenarios as runIn, VARIANTS, type Miniapp} from "./scenario"
+
+// One Chrome for the file: under Bun 1.3 on CI's Linux runner, a run that launched its own Chrome after a dozen others
+// lost it about 25 s in, its pipe to Chrome closed under it, and hung.
+let browser: Browser
+beforeAll(async () => {
+  browser = await launchChrome()
+})
+afterAll(async () => {
+  await browser.close()
+})
+const runScenarios: typeof runIn = (miniapp, scenarios, options) => runIn(miniapp, scenarios, {...options, browser})
 
 // Real headless Chrome: the installed one, or CHROME_PATH.
 const page = (name: string): Miniapp => ({
@@ -164,37 +174,41 @@ test("the capsule menu comes back when the page takes out an open dialog it was 
   expect(result!.checks).not.toContainEqual(expect.objectContaining({step: 'tap "Remove"', ok: false}))
 }, 30_000)
 
-// Only lab Macs record (testing/agent/lanes/miniapp.ts installs Playwright's recorder there). On CI's Linux runner the
-// second recorded page of a run hung in Playwright, so this runs on macOS only.
-test.skipIf(process.platform !== "darwin")(
-  "with video, each screen is recorded and the recordings joined into video.mp4",
-  async () => {
-    const out = mkdtempSync(join(tmpdir(), "harness-"))
-    const steps = [{open: ""}, {see: "Hello"}, {wait: 300}]
-    const results = await runScenarios(
-      page("clean"),
-      [
-        {name: "first", about: "first", steps},
-        {name: "second", about: "second", steps},
-      ],
-      {out, variants: VARIANTS.slice(0, 1), video: true},
-    )
-    expect(results.every((result) => result.ok && result.clip === undefined)).toBe(true)
-    if (findFfmpeg()) {
-      expect(existsSync(join(out, "video.mp4"))).toBe(true)
-      expect(existsSync(join(out, "clips"))).toBe(false)
-    } else {
-      // Without ffmpeg the recordings stay, one per screen, for whoever wants them.
-      const clips = readdirSync(join(out, "clips"), {recursive: true}).filter((file) => String(file).endsWith(".webm"))
-      expect(clips).toHaveLength(2)
-    }
-  },
-  60_000,
-)
+test("with video, each scenario's first screen streams as JPEGs, ten a second, while it plays", async () => {
+  const out = mkdtempSync(join(tmpdir(), "harness-")),
+    video = join(out, "frames.mjpeg")
+  const steps = [{open: ""}, {see: "Hello"}, {wait: 1000}]
+  const results = await runScenarios(
+    page("clean"),
+    [
+      {name: "first", about: "first", steps},
+      {name: "second", about: "second", steps},
+    ],
+    {out, variants: VARIANTS.slice(0, 2), video},
+  )
+  expect(results.every((result) => result.ok)).toBe(true)
+  // A JPEG starts with FF D8 FF: about ten for each second a first screen was open, none for the second variant's.
+  const bytes = readFileSync(video)
+  let frames = 0
+  for (
+    let at = bytes.indexOf(Buffer.from([0xff, 0xd8, 0xff]));
+    at >= 0;
+    at = bytes.indexOf(Buffer.from([0xff, 0xd8, 0xff]), at + 3)
+  )
+    frames++
+  expect(frames).toBeGreaterThan(10)
+  expect(frames).toBeLessThan(60)
+}, 30_000)
 
-test("the join says why there's no video, and encodes to H.264 on the Mac's encoder there", async () => {
-  expect(await joinClips([], "/nowhere/video.mp4", "ffmpeg")).toBe("no scenario opened the screen")
-  expect(await joinClips(["a.webm"], "/nowhere/video.mp4", null)).toContain("ffmpeg isn't installed")
-  expect(joinCommand("ffmpeg", "clips.txt", "video.mp4", "darwin")).toContain("h264_videotoolbox")
-  expect(joinCommand("ffmpeg", "clips.txt", "video.mp4", "linux")).toContain("libx264")
-})
+test("with video to a pipe nothing reads, as when its recorder didn't start, the scenarios run without one", async () => {
+  // Beside the scenarios' folder, which they empty first, as a lab run's is.
+  const video = join(mkdtempSync(join(tmpdir(), "harness-")), "frames")
+  expect(Bun.spawnSync(["mkfifo", video]).exitCode).toBe(0)
+  const out = mkdtempSync(join(tmpdir(), "harness-"))
+  const [result] = await runScenarios(
+    page("clean"),
+    [{name: "unread", about: "unread", steps: [{open: ""}, {see: "Hello"}]}],
+    {out, variants: VARIANTS.slice(0, 1), video},
+  )
+  expect(result!.ok).toBe(true)
+}, 30_000)

@@ -127,8 +127,6 @@ export interface OpenScreenOptions {
   timezoneId?: string
   /** The route to open, after `#` (a hash router's path), or nothing. */
   hash?: string
-  /** A folder to record the page's video in (Playwright's WebM), at the phone's size: see `Screen.video`. */
-  recordVideo?: string
   /**
    * The miniapp's backend as its screen loads it itself (an `<img>` of a photo URL the backend signed): the page's
    * requests under `url` are answered by `fetch`, the session's backend, as the background's are.
@@ -167,10 +165,7 @@ export interface Screen {
   checkCapsule(): Promise<void>
   /** Waits until the frames sent to the page have been delivered. */
   delivered(): Promise<void>
-  /** Closes the page, and with it its browser context. */
   close(): Promise<void>
-  /** The page's video, once it's closed, when it was opened with `recordVideo`. */
-  video(): Promise<string | undefined>
 }
 
 /**
@@ -187,9 +182,6 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     colorScheme,
     timezoneId: options.timezoneId ?? "America/Los_Angeles",
     locale: "en-US",
-    ...(options.recordVideo
-      ? {recordVideo: {dir: options.recordVideo, size: {width: phone.width, height: phone.height}}}
-      : {}),
   })
   const problems: string[] = []
   // The page loads its own files and blobs, nothing else: a request elsewhere is a finding, not a dependency.
@@ -289,8 +281,6 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
       host.unbind()
       await context.close()
     },
-    // Written as the context closes.
-    video: async () => page.video()?.path(),
   }
 }
 
