@@ -25,12 +25,16 @@ test("a cloud disconnect reroutes transcription once the cloud reads as down", (
     "localSttFallbackCoordinator",
     "useSettingsStore",
     "ISLAND_SETTINGS_KEYS",
+    "onPreferredLanguageChange",
+    "MiniappResponseType",
     `${code}; return Host`,
   )(
     cloud,
     {onSelectionChanged: () => {}, getCurrentLanguageFromPreferences: async () => "en"},
     {onModelStatusChanged: () => {}},
     {subscribe: () => () => {}},
+    {},
+    () => () => {},
     {},
   )
   const host = new Host()

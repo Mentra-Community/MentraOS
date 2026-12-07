@@ -143,6 +143,13 @@ export {default as audioPlaybackService} from "./services/AudioPlaybackService"
 export {default as sttModelManager, STTModelManager} from "./services/STTModelManager"
 export {default as ttsModelManager, TTSModelManager} from "./services/TTSModelManager"
 export {default as offlineSpeechModelService} from "./services/OfflineSpeechModelService"
+export {
+  onPreferredLanguageChange,
+  phoneLanguage,
+  preferredLanguage,
+  registryLanguage,
+} from "./services/preferredLanguage"
+export {SUPPORTED_LANGUAGE_HINTS, languageCode, languageNames} from "@mentra/cloud-protocol/languages"
 export {default as wakeWordModelManager, WakeWordModelManager} from "./services/WakeWordModelManager"
 export type {WakeWordModelInfo} from "./services/WakeWordModelManager"
 

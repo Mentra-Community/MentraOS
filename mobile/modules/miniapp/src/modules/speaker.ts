@@ -83,6 +83,12 @@ export interface SpeakOptions {
    *   `TTS_LOCAL_UNAVAILABLE` when the on-device model isn't ready.
    */
   processing?: SpeechProcessing
+  /**
+   * The text's language, such as `"en"` or `"es-ES"`: the on-device voice speaks it in that language. Without it, the
+   * on-device voice speaks the person's language (`session.language`), so a miniapp whose lines are always English
+   * passes `"en"`. Cloud TTS voices read any language as written.
+   */
+  language?: string
   /** @deprecated Use `processing: "localOnly"`. Removed in 4.0; ignored when `processing` is set. */
   forceLocal?: boolean
 }
@@ -326,6 +332,7 @@ export class SpeakerModule {
           stopOtherAudio: options.stopOtherAudio ?? false,
           enableSanitization: options.enableSanitization ?? true,
           processing,
+          language: options.language,
           // Hosts before `processing` (Mentra App 3.4.0) read only this flag.
           forceLocal: processing === "localOnly",
         },

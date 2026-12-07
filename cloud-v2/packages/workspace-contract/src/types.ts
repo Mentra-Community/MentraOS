@@ -658,6 +658,30 @@ export interface CredentialView {
 }
 
 /**
+ * A tool of a workspace's miniapps, read from their manifests' routed actions, as a workspace key reaches it over REST
+ * (`GET /api/tools` lists a key's; `GET /api/workspaces/:id/tools` lists what a key the caller made would reach).
+ */
+export interface WorkspaceToolView {
+  /** The tool name's prefix: `documentation` for `com.mentra.documentation`. */
+  miniapp: string
+  /** The action's id. */
+  tool: string
+  /** `<miniapp>__<tool>`, as MCP clients show it. */
+  name: string
+  /** The miniapp's name, from its manifest. */
+  miniappName: string
+  description: string
+  /** `read` needs a key with `tools.read`; `write` one with `tools.write`. */
+  access: "read" | "write"
+  /** A JSON Schema object of the arguments. */
+  inputSchema: Record<string, unknown>
+  /** A JSON Schema object of the answer's `result`, when the miniapp declares one. */
+  outputSchema?: Record<string, unknown>
+  /** Where to POST a call, under the tools URL's origin: `/api/tools/<miniapp>/<tool>`. */
+  path: string
+}
+
+/**
  * One entry of a workspace's audit log, newest first. `target`, `before` and `after` are snapshots whose shape
  * depends on `action`.
  *

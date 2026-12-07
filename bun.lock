@@ -210,6 +210,7 @@
       "devDependencies": {
         "@happy-dom/global-registrator": "^17.6.3",
         "@mentra/miniapp-cli": "workspace:*",
+        "@mentra/miniapp-harness": "workspace:*",
         "@types/react": "^19.1.6",
         "@types/react-dom": "^19.1.6",
         "bun-plugin-tailwind": "^0.1.2",
@@ -288,6 +289,7 @@
       },
       "devDependencies": {
         "@mentra/miniapp-cli": "workspace:*",
+        "@mentra/miniapp-harness": "workspace:*",
         "@types/react": "^19.1.6",
         "@types/react-dom": "^19.1.6",
         "bun-plugin-tailwind": "^0.1.2",
@@ -331,6 +333,14 @@
       "devDependencies": {
         "@types/qrcode": "^1.5.5",
         "bun-types": "1.3.14",
+      },
+    },
+    "sdk/miniapp-harness": {
+      "name": "@mentra/miniapp-harness",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mentra/miniapp": "workspace:*",
+        "playwright-core": "1.65.1",
       },
     },
   },
@@ -452,6 +462,8 @@
     "@mentra/miniapp": ["@mentra/miniapp@workspace:mobile/modules/miniapp"],
 
     "@mentra/miniapp-cli": ["@mentra/miniapp-cli@workspace:sdk/miniapp-cli"],
+
+    "@mentra/miniapp-harness": ["@mentra/miniapp-harness@workspace:sdk/miniapp-harness"],
 
     "@mentra/miniapp-tools": ["@mentra/miniapp-tools@workspace:cloud-v2/packages/miniapp-tools"],
 
@@ -1682,6 +1694,8 @@
     "pino-std-serializers": ["pino-std-serializers@7.1.0", "", {}, "sha512-BndPH67/JxGExRgiX1dX0w1FvZck5Wa4aal9198SrRhZjH3GxKQUKIBnYJTdj2HDN3UQAS06HlfcSbQj2OHmaw=="],
 
     "pkce-challenge": ["pkce-challenge@5.0.1", "", {}, "sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ=="],
+
+    "playwright-core": ["playwright-core@1.65.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw=="],
 
     "pngjs": ["pngjs@5.0.0", "", {}, "sha512-40QW5YalBNfQo5yRYmiw7Yz6TKKVr3h6970B2YE+3fQpsWcrbj1PzJgxeJ19DRQjhMbKPIuMY8rFaXc8moolVw=="],
 

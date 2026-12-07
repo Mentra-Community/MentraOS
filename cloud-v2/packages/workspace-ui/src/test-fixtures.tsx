@@ -11,6 +11,7 @@ import {
   type WorkspaceCapability,
   type WorkspaceDetail,
   type WorkspaceRole,
+  type WorkspaceToolView,
 } from "@mentra/workspace-contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
@@ -170,6 +171,7 @@ export interface Seed {
   members?: MemberView[];
   invitations?: InvitationView[];
   credentials?: CredentialView[];
+  tools?: WorkspaceToolView[];
   licenses?: LicenseView[];
   audit?: { items: AuditEventView[]; next: string | null };
 }
@@ -180,6 +182,7 @@ export function seedClient(api: WorkspaceApi, seed: Seed, client = new QueryClie
   if (seed.members) client.setQueryData(workspaceKeys.members(api, WORKSPACE_ID), seed.members);
   if (seed.invitations) client.setQueryData(workspaceKeys.invitations(api, WORKSPACE_ID), seed.invitations);
   if (seed.credentials) client.setQueryData(workspaceKeys.credentials(api, WORKSPACE_ID), seed.credentials);
+  if (seed.tools) client.setQueryData(workspaceKeys.tools(api, WORKSPACE_ID), seed.tools);
   if (seed.licenses) client.setQueryData(workspaceKeys.licenses(api, WORKSPACE_ID), seed.licenses);
   if (seed.audit) {
     client.setQueryData(workspaceKeys.audit(api, WORKSPACE_ID), { pages: [seed.audit], pageParams: [undefined] });

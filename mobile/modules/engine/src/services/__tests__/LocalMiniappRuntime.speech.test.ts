@@ -43,14 +43,16 @@ type PcmUrlRequest = {
   suppressCloudUplink?: boolean
 }
 
-function createHost(options: {offlineAvailable?: boolean; cloudSpeak?: () => Promise<{audioUrl: string}>} = {}) {
-  const {offlineAvailable = true} = options
+function createHost(
+  options: {offlineAvailable?: boolean; cloudSpeak?: () => Promise<{audioUrl: string}>; person?: string} = {},
+) {
+  const {offlineAvailable = true, person = "en-US"} = options
   const plays: Array<{request: PlayRequest; complete: Completion}> = []
   const streams: Array<{request: PcmUrlRequest; complete: Completion}> = []
   const cleanup = mock(async () => {})
   const ttsModelManager = {
     isModelAvailable: mock(async () => offlineAvailable),
-    getAvailableLanguages: () => [{code: "en"}],
+    getAvailableLanguages: () => [{code: "en"}, {code: "es"}],
     synthesizeToFile: mock(async () => ({audioUrl: "file://offline.wav", cleanup})),
   }
   const audioPlaybackService = {
@@ -72,6 +74,7 @@ function createHost(options: {offlineAvailable?: boolean; cloudSpeak?: () => Pro
     "isFeatureEnabled",
     "MiniappErrorCode",
     "LOG_TAG",
+    "preferredLanguage",
     `${compiled}; return Host`,
   )(
     prepareTtsSentences,
@@ -82,6 +85,7 @@ function createHost(options: {offlineAvailable?: boolean; cloudSpeak?: () => Pro
     () => true,
     {INTERNAL: "INTERNAL", TTS_UPSTREAM_ERROR: "TTS_UPSTREAM_ERROR", TTS_LOCAL_UNAVAILABLE: "TTS_LOCAL_UNAVAILABLE"},
     "TEST",
+    () => person,
   )
   const host = new Host()
   host.speechRuns = new Map()
@@ -273,6 +277,20 @@ describe("processing", () => {
     expect(ttsSpeak).not.toHaveBeenCalled()
     expect(streams).toHaveLength(0)
     expect(plays[0].request.audioUrl).toBe("file://offline.wav")
+  })
+
+  test("the on-device voice speaks the text's language when the miniapp names it, else the person's", async () => {
+    // The voice keeps the last language it spoke, so speech that names none still says the person's after English.
+    const {host, ttsModelManager} = createHost({person: "es-ES"})
+    for (const [app, payload, languageCode] of [
+      ["com.example.english", {language: "en-US"}, "en"],
+      ["com.example.speech", {}, "es"],
+      ["com.example.other", {language: "xx"}, "es"],
+    ] as const) {
+      ttsModelManager.synthesizeToFile.mockClear()
+      await host.handleSpeak(app, {text: "Hello.", processing: "preferLocal", ...payload}, "lang")
+      expect(ttsModelManager.synthesizeToFile).toHaveBeenCalledWith("Hello.", expect.objectContaining({languageCode}))
+    }
   })
 
   test("preferLocal uses cloud speech when the on-device model is missing or can't say it", async () => {

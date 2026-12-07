@@ -1,6 +1,6 @@
 import CCIcon from "../assets/icons/path0.svg"
 import {CaptionSettings} from "../hooks/useSettings"
-import {getLanguageName, getFlagEmoji} from "../lib/languages"
+import {getFlagEmoji, getLanguageName, myLanguageChoice} from "../lib/languages"
 
 interface HeaderProps {
   connected: boolean
@@ -91,10 +91,10 @@ export function Header({
                 className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
                 style={{backgroundColor: accentColor, color: accentForeground}}>
                 <span className="text-base">
-                  {language === "auto" ? "🏳️" : getFlagEmoji(language)}
+                  {language === "auto" ? myLanguageChoice(settings?.myLanguage).flag : getFlagEmoji(language)}
                 </span>
                 <span className="text-sm font-semibold font-['Inter']">
-                  {language === "auto" ? "Auto" : getLanguageName(language)}
+                  {language === "auto" ? myLanguageChoice(settings?.myLanguage).label : getLanguageName(language)}
                 </span>
               </div>
 

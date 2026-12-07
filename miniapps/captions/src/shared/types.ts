@@ -19,6 +19,10 @@ export type CaptionPosition = "top" | "bottom"
 
 /** Caption settings — persisted in storage, mirrored to the UI. */
 export interface CaptionSettings {
+  /**
+   * "auto" (the default): the person's language in the Mentra App, which transcription favors when Captions names no
+   * language. Any other value is a language picked here to override it.
+   */
   language: string
   languageHints: string[]
   useOfflineStt: boolean
@@ -27,6 +31,8 @@ export interface CaptionSettings {
   captionPosition: CaptionPosition
   wordBreaking: boolean
   captionTimeoutSeconds: number
+  /** The person's language in the Mentra App (`session.language`), shown for "auto"; null on Mentra Apps before 3.5. */
+  myLanguage: string | null
 }
 
 /** Display capabilities needed by the settings UI. */

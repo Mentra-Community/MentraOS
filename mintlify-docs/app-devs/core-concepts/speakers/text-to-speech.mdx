@@ -94,6 +94,7 @@ if (!result.completed) {
 | `stopOtherAudio`     | `boolean?`                 | Interrupt, don't queue. Defaults to `false`.      |
 | `enableSanitization` | `boolean?`                 | Normalize markup and symbols. Defaults to `true`. |
 | `processing`         | `SpeechProcessing?`        | Cloud or on-device. Defaults to `"preferCloud"`.  |
+| `language`           | `string?`                  | The text's language, for the on-device voice.     |
 
 `SpeakResult` has one field, `completed`: `true` if playback finished, `false`
 if it was interrupted.
@@ -127,6 +128,17 @@ queued, stops other audio, and speaks at once. The cut-off calls resolve with
 ```typescript
 await session.speaker.speak("Battery low", {processing: "preferLocal"})
 ```
+
+The on-device voice speaks the person's language
+([`session.language`](/app-devs/core-concepts/session#the-persons-language)): write your text in it. Text in another
+language says which with `language`, such as a miniapp whose lines are always English. Cloud TTS reads the language
+from the text.
+
+```typescript
+await session.speaker.speak("Battery low", {processing: "preferLocal", language: "en"})
+```
+
+<Note>Mentra Apps before 3.5 ignore `language`; their on-device voice doesn't follow the person's language either.</Note>
 
 <Note>
   `processing` replaces `{forceLocal: true}`, which still works as `processing: "localOnly"` until SDK 4.0. When both

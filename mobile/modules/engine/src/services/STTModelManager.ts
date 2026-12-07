@@ -237,10 +237,18 @@ class STTModelManager {
     return Object.values(this.languages)
   }
 
-  /** The listed model whose language is `language` (BCP-47, any case), if there is one. */
+  /**
+   * The listed model for `language` (BCP-47, any case), if there is one: the one for that exact tag, else the one for
+   * its language in another region (es-MX gets the es-ES model).
+   */
   findModelForLanguage(language: string): LanguageConfig | undefined {
     const wanted = language.toLowerCase()
-    return this.getAvailableLanguages().find((model) => model.languageCode.toLowerCase() === wanted)
+    const primary = (tag: string) => tag.toLowerCase().split("-")[0]
+    const models = this.getAvailableLanguages()
+    return (
+      models.find((model) => model.languageCode.toLowerCase() === wanted) ??
+      models.find((model) => primary(model.languageCode) === primary(wanted))
+    )
   }
 
   /** The listed model that replaces a saved legacy model, or undefined when `code` is current. */

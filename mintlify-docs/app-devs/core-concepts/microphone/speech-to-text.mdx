@@ -39,8 +39,9 @@ you only want settled text.
 
 ## Targeting languages
 
-`on()` auto-detects the language. To listen for specific ones, use
-`forLanguage()` with BCP-47 tags:
+`on()` auto-detects the language, favoring the person's language
+([`session.language`](/app-devs/core-concepts/session#the-persons-language)) unless you set your own
+`languageHints`. To listen for specific ones, use `forLanguage()` with BCP-47 tags:
 
 ```typescript
 // One language.
@@ -73,8 +74,10 @@ quality of the cloud as a fallback and costs nothing while the phone can do the
 work. When no listener on a stream needs the cloud, the phone doesn't send that
 audio to the cloud at all.
 
-The phone runs one on-device speech model at a time, the one the user picked
-on its Speech page, and every miniapp's on-device transcription uses it. If it
+The phone runs one on-device speech model at a time, the one for the person's
+language, and every miniapp's on-device transcription uses it. Some languages
+(Ukrainian, for one) have no on-device model: the phone keeps the model it had,
+and a `preferLocal` listener that names no language stays on the cloud. If it
 isn't downloaded yet, the phone downloads it when a `preferLocal` or
 `localOnly` listener in its language arrives, and loads it while any of them
 stays subscribed.
@@ -83,13 +86,13 @@ stays subscribed.
   language. A `preferLocal` listener in another language stays on the cloud; a
   `localOnly` one gets no text.
 - **`on()`** (auto-detect) follows the model's language, so it gets on-device
-  text in whatever language the user picked. A `preferLocal` listener whose
+  text in the person's language. A `preferLocal` listener whose
   miniapp set `configure({languageHints})` to a language the model can't
   transcribe stays on the cloud, which can tell those languages apart.
 
 A listener moves between the cloud and on-device by itself: when the model
-finishes downloading or loading, when it fails, when the user picks another
-model, or when the cloud connection drops or returns. It moves during a pause
+finishes downloading or loading, when it fails, when the person picks another
+language, or when the cloud connection drops or returns. It moves during a pause
 in speech, once both the cloud and the phone have finished with what was said
 before it, so it never misses speech or hears the same speech twice. In
 continuous speech the move waits for the next pause of a few seconds. If its
@@ -162,7 +165,7 @@ subsequent results:
 
 ```typescript
 session.transcription.configure({
-  languageHints: ["en", "ja"],     // ISO 639-1 hints to improve detection
+  languageHints: ["en", "ja"],     // ISO 639-1 hints to improve detection (default: the person's language)
   vocabulary: ["MentraOS", "HIPAA"], // boost domain terms
   diarization: true,                // tag speakers when the provider supports it
 });

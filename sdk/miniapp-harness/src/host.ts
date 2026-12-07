@@ -398,18 +398,21 @@ function controlsUnder(capsule: CapsuleMenuRect): string[] {
     if (getComputedStyle(element).visibility === "hidden") continue
     let {left, top, right, bottom} = element.getBoundingClientRect()
     // `fixed`: the control, or a container between it and `node`, is fixed, so containers above it neither clip nor
-    // scroll it, up to the one it's fixed in: a transform, filter or containment makes a container hold its fixed
+    // scroll it, up to the one it's fixed in: a transform (`translate`, `rotate` and `scale` too), filter or containment makes a container hold its fixed
     // descendants, and that one clips them again.
     let pinned = false, scrolled = false, fixed = false
     for (let node: HTMLElement | null = element; node; node = node.parentElement) {
       const style = getComputedStyle(node)
       const holdsFixed =
         style.transform !== "none" ||
+        style.translate !== "none" ||
+        style.rotate !== "none" ||
+        style.scale !== "none" ||
         style.perspective !== "none" ||
         style.filter !== "none" ||
         style.backdropFilter !== "none" ||
         /paint|layout|strict|content/.test(style.contain) ||
-        /transform|perspective|filter/.test(style.willChange)
+        /transform|translate|rotate|scale|perspective|filter/.test(style.willChange)
       if (node !== element && holdsFixed) fixed = false
       const below = fixed
       if (style.position === "fixed") fixed = pinned = true

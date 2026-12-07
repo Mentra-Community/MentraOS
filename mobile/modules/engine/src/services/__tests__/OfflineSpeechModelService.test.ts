@@ -6,7 +6,10 @@ const events: string[] = []
 let saved = "en"
 const available = new Set<string>(["en"])
 let failDownload = false
+let preferred = "en-US"
+const modelFor: Record<string, string> = {"en-US": "en-kroko", "fr-FR": "fr", "es-ES": "es"}
 const stt = {
+  findModelForLanguage: (language: string) => (modelFor[language] ? {code: modelFor[language]} : undefined),
   getCurrentLanguageFromPreferences: mock(async () => saved),
   getCurrentLanguage: () => saved || "en-kroko",
   getLegacyReplacement: (code: string) => (code === "en" ? "en-kroko" : undefined),
@@ -27,14 +30,18 @@ const stt = {
   }),
 }
 mock.module("../STTModelManager", () => ({default: stt}))
-mock.module("../TTSModelManager", () => ({
-  default: {
-    getCurrentLanguageFromPreferences: async () => "en",
-    getCurrentLanguage: () => "en",
-    isModelAvailable: async () => true,
-    activateLanguage: async () => {},
-  },
+mock.module("../preferredLanguage", () => ({
+  preferredLanguage: () => preferred,
+  onPreferredLanguageChange: () => () => {},
 }))
+const tts = {
+  getCurrentLanguageFromPreferences: async () => "en",
+  getCurrentLanguage: () => "en",
+  getAvailableLanguages: () => ["en", "es", "uk"].map((code) => ({code})),
+  isModelAvailable: async () => true,
+  activateLanguage: mock(async (_code: string) => {}),
+}
+mock.module("../TTSModelManager", () => ({default: tts}))
 const wakeWord = {
   code: "hey-mentra",
   isModelAvailable: mock(async () => true),
@@ -53,6 +60,8 @@ beforeEach(() => {
   available.clear()
   available.add("en")
   failDownload = false
+  preferred = "en-US"
+  tts.activateLanguage.mockClear()
   wakeWord.isModelAvailable.mockImplementation(async () => true)
   wakeWord.downloadModel.mockClear()
 })
@@ -69,30 +78,26 @@ test("an old English selection keeps working until Kroko is downloaded, then mov
   expect(statuses.at(-1)).toBe("stt:en-kroko:complete")
 })
 
-test("picking another language while Kroko downloads keeps that choice and still frees the old model", async () => {
-  available.add("fr")
-  stt.downloadModel.mockImplementationOnce(async (code: string) => {
-    events.push(`download ${code}`)
-    saved = "fr" // the user picks French on the Speech page mid-download
-    available.add(code)
-  })
+test("an old English selection with a Spanish preference gets the Spanish model, then frees the old one", async () => {
+  preferred = "es-ES"
   await service().ensureSttModel()
-  expect(events).toEqual(["download en-kroko", "delete en"])
-  expect(saved).toBe("fr")
+  expect(events).toEqual(["download es", "activate es", "delete en"])
+  expect(saved).toBe("es")
 })
 
-test("picking another language while the default downloads does not switch back", async () => {
+test("a language change during a download fetches the new language's model next", async () => {
   saved = ""
   available.clear()
-  available.add("fr")
+  const svc = service()
   stt.downloadModel.mockImplementationOnce(async (code: string) => {
     events.push(`download ${code}`)
-    saved = "fr"
     available.add(code)
+    preferred = "es-ES" // the person picks Spanish mid-download
+    void svc.ensureSttModel()
   })
-  await service().ensureSttModel()
-  expect(events).toEqual(["download en-kroko"])
-  expect(saved).toBe("fr")
+  await svc.ensureSttModel()
+  expect(events).toEqual(["download en-kroko", "download es", "activate es"])
+  expect(saved).toBe("es")
 })
 
 test("a failed Kroko download leaves the old English model selected", async () => {
@@ -103,16 +108,34 @@ test("a failed Kroko download leaves the old English model selected", async () =
   expect(events).toEqual(["download en-kroko"])
 })
 
-test("no saved model downloads the default; a current model is just activated", async () => {
+test("the on-device models follow the person's language; one with no model keeps the saved model", async () => {
   saved = ""
   available.clear()
+  preferred = "fr-FR"
   await service().ensureSttModel()
-  expect(events).toEqual(["download en-kroko", "activate en-kroko"])
+  expect(events).toEqual(["download fr", "activate fr"])
   events.length = 0
-  saved = "fr"
-  available.add("fr")
+  preferred = "uk-UA"
   await service().ensureSttModel()
   expect(events).toEqual(["activate fr"])
+})
+
+test("switching to a model already on the phone says it is ready, though nothing downloaded", async () => {
+  saved = "en-kroko"
+  available.add("fr")
+  preferred = "fr-FR"
+  const statuses: string[] = []
+  const svc = service()
+  svc.subscribe((status) => status && statuses.push(`${status.kind}:${status.languageCode}:${status.stage}`))
+  await svc.ensureSttModel()
+  expect(events).toEqual(["activate fr"])
+  expect(statuses).toEqual(["stt:fr:complete"])
+})
+
+test("the on-device voice speaks the person's language", async () => {
+  preferred = "es-ES"
+  await service().ensureTtsModel()
+  expect(tts.activateLanguage).toHaveBeenCalledWith("es")
 })
 
 test("the startup download includes the wake-word model", async () => {

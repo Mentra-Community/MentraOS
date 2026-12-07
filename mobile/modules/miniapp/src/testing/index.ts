@@ -35,6 +35,7 @@
 import type {MiniappSession, PermissionRecord, PermissionType} from "../session"
 import type {CameraSession, PhotoCapture, PhotoOptions, PhotoTaken, TakePhotoOptions} from "../modules/camera"
 import type {ButtonPressData, LocationData, TranscriptionData} from "../modules/events"
+import type {TranscriptionLanguage} from "../modules/languages"
 import type {BlobMeta, BlobReader, BlobWriter} from "../modules/blob"
 import {base64ToBytes} from "../modules/base64"
 import {needsNewerMentraApp} from "../needsNewerApp"
@@ -69,6 +70,8 @@ export interface FakeSessionOptions {
   denied?: PermissionType[]
   packageName?: string
   userId?: string
+  /** The person's preferred language (`session.language`); default "en-US". `null` is a Mentra App that sends none. */
+  language?: TranscriptionLanguage | null
   /** Glasses connected from the start (default false: `connect()` connects them). */
   connected?: boolean
   /**
@@ -152,6 +155,8 @@ export interface FakeSession<TChannels extends object = any> {
   press(pressType?: ButtonPressData["pressType"]): void
   /** A configuration value changes (`configuration.onChange` hears it). */
   configure(key: string, value: unknown): void
+  /** The person picks another language in the Mentra App (`session.onLanguageChange` hears it). */
+  setLanguage(language: TranscriptionLanguage): void
   /** A permission is granted or taken away (`permissions.onUpdate` hears it). */
   permit(type: PermissionType, granted: boolean): void
   /** The screen opens: `ui.onOpen` handlers run. */
@@ -225,6 +230,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
   const actions = new Map<string, ActionHandler>()
   let lastLocation: LocationData | undefined
   let connected = options.connected ?? false
+  let language: TranscriptionLanguage | null = options.language === undefined ? "en-US" : options.language
   let capabilities: MiniappSession["capabilities"] = connected ? ({} as MiniappSession["capabilities"]) : null
 
   // What's in flight, for `settled`.
@@ -665,6 +671,9 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     packageName: options.packageName ?? "com.example.fake",
     visibility: "foreground",
     colorScheme: "light",
+    get language() {
+      return language
+    },
     ready: true,
     handshakeDone: true,
     connect: ok,
@@ -688,6 +697,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     onVisibilityChange: (handler) => surface.on("visibility", handler),
     onCapabilitiesChange: (handler) => surface.on("capabilities", handler),
     onColorSchemeChange: (handler) => surface.on("colorScheme", handler),
+    onLanguageChange: (handler) => surface.on("language", handler),
   }
 
   /**
@@ -774,6 +784,10 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       configuration[key] = value
       fire(session.configuration.onChange, [key])
       fireEvent("configuration", [key])
+    },
+    setLanguage: (next) => {
+      language = next
+      fireEvent("language", next)
     },
     permit: (type, granted) => {
       permissions[type] = granted

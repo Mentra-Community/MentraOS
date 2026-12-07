@@ -40,12 +40,13 @@ import {oidcSigningJwk} from "../packages/core/src/services/oidc/keys"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
 import * as fetcher from "../packages/core/src/services/registry/miniapp-fetcher"
 import {recordInstalls} from "../packages/core/src/services/registry/installs.service"
+import {createPortalSession} from "../packages/core/src/services/signin/browser-session.service"
 import {createWorkspaceCredential, revokeCredential} from "../packages/core/src/services/workspaces/credential.service"
 import {createWorkspace} from "../packages/core/src/services/workspaces/workspace.service"
 import {resetCoreKeyCaches} from "./support/key-caches"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 import {Browser, coreKeyEnv, OIDC_ISSUER, providerEnv, routeOriginsToApp, signedInPerson} from "./support/oidc-harness"
-import {applyEnv} from "./support/signin-harness"
+import {applyEnv, PORTAL_COOKIE, PORTAL_ORIGIN} from "./support/signin-harness"
 
 setDefaultTimeout(30_000)
 
@@ -106,6 +107,7 @@ beforeAll(async () => {
     CLOUD_CORE_ENABLED_FEATURES: undefined,
     REFRESH_TOKEN_PEPPER: "mentra-mcp-pepper",
     CLOUD_CORE_MCP_URL: MCP_ORIGIN,
+    CLOUD_CORE_ENTERPRISE_PORTAL_URL: PORTAL_ORIGIN,
   })
   resetCoreKeyCaches()
   await connectMongo(databaseUrl)
@@ -519,6 +521,35 @@ describe("M06: a workspace key", () => {
     await rpc(tokens.access_token, "tools/call", {name: "documentation__get_report", arguments: {id: "r1"}})
     expect(jose.decodeJwt(post.mock.calls[0]![1].bearer)).toMatchObject({sub: owner.mentraUserId, client_id: `mcp:${clientId}`, workspaceId: workspace.workspaceId, workspaceRole: "owner"})
     post.mockRestore()
+  })
+
+  test("Portal lists each member the tools a key they made would reach, by their role, without making one", async () => {
+    const owner = await member("portal")
+    const workspace = await createWorkspace(owner, {name: "Portal tools"})
+    await assign(workspace.workspaceId, [DOCS])
+    const tools = async () => {
+      const {cookieValue} = await createPortalSession("portal", {
+        mentraUserId: owner.mentraUserId,
+        tenantId: "mentra",
+        sourceId: "mentra",
+        subject: "supa-mcp-key-portal",
+        email: owner.email,
+        emailVerified: true,
+        authTime: new Date(),
+      })
+      const response = await app.request(`http://localhost/api/portal/workspaces/${workspace.workspaceId}/tools`, {
+        headers: {cookie: `${PORTAL_COOKIE}=${cookieValue}`},
+      })
+      expect(response.status).toBe(200)
+      return ((await response.json()) as {items: Array<{name: string; access: string; path: string}>}).items
+    }
+    expect((await tools()).map((tool) => [tool.name, tool.access, tool.path])).toEqual([
+      ["documentation__export_reports", "read", "/api/tools/documentation/export_reports"],
+      ["documentation__get_report", "read", "/api/tools/documentation/get_report"],
+      ["documentation__delete_report", "write", "/api/tools/documentation/delete_report"],
+    ])
+    await WorkspaceMembershipModel.updateOne({workspaceId: workspace.workspaceId, mentraUserId: owner.mentraUserId}, {$set: {role: "member"}})
+    expect((await tools()).map((tool) => tool.name)).toEqual(["documentation__get_report", "documentation__delete_report"])
   })
 
   test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {

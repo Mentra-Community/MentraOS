@@ -21,6 +21,7 @@ const methods = [
   "scheduleHandoff",
   "cloudSpeechUp",
   "transcriptionRoutingState",
+  "transcriptionHintsOf",
 ]
   .map((name) => {
     const start = source.search(new RegExp(`^  (?:public |private )${name}\\(`, "m"))
@@ -76,6 +77,8 @@ const Host = new Function(
   "LOG_TAG",
   "BgTimer",
   "Date",
+  "preferredLanguage",
+  "toLanguageHint",
   `${code}; return Host`,
 )(
   {},
@@ -89,6 +92,8 @@ const Host = new Function(
   "TEST",
   BgTimer,
   {now: () => clock.now},
+  () => "en-US",
+  (tag: string) => tag.split("-")[0],
 )
 
 type Sent = {owner: string; payload: any}

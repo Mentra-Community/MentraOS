@@ -162,6 +162,7 @@ export class MockTransport implements Transport {
       capabilities: null,
       visibility: "foreground",
       colorScheme: "light",
+      language: "en-US",
       configuration: {...this.configuration},
       configurationSources: {...this.configurationSources},
       auth: {

@@ -83,6 +83,7 @@ export function App() {
           {showTargetLanguageSelector && settings ? (
             <TargetLanguageSelector
               currentTargetLanguage={settings.targetLanguage}
+              myLanguage={settings.myLanguage}
               accentColor={presentation.accentColor}
               accentForeground={presentation.accentForeground}
               onSave={handleSaveTargetLanguage}

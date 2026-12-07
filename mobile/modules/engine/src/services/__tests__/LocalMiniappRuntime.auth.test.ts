@@ -137,6 +137,7 @@ function fixture() {
     "LOG_TAG",
     "Date",
     "console",
+    "preferredLanguage",
     `${compiled}; return Host`,
   )(
     bgTimer,
@@ -157,6 +158,7 @@ function fixture() {
     "LOCAL_MINIAPP",
     {now: () => now},
     {log() {}, warn: (message: string) => warnings.push(message)},
+    () => "en-US",
   )
 
   let visible: string | null = null

@@ -34,6 +34,9 @@
  * DELETE (or any other call with nothing to say) is 204. The response types are
  * the contract's (`@mentra/workspace-contract`), shared with the portals and the Developer Console.
  *
+ * Tools: `GET /:workspaceId/tools` answers every member the tools a workspace key they made would reach, read and
+ * write, by their role there (`services/mcp/catalog.ts`), each as `GET /api/tools` lists it.
+ *
  * Members: `GET /:workspaceId/members` names each member with the last name a sign-in through Core's
  * provider carried, trimmed (`name`, null when none has), all of them read in one query.
  *
@@ -75,6 +78,8 @@ import {
 } from "@mentra/workspace-contract"
 import {Hono} from "hono"
 import type {WorkspaceAuditEventRow} from "../../models/workspace-audit-event.model"
+import {workspaceTools} from "../../services/mcp/catalog"
+import {listed} from "../tools/tools.api"
 import {
   assignSeat,
   assignSeats,
@@ -363,6 +368,17 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     }
     await revokeCredential(requestActor(c), credentialId)
     return c.body(null, 204)
+  })
+
+  // --- Tools -----------------------------------------------------------------
+
+  // What a key the caller made here would reach, read and write: the tools of the workspace's assigned miniapps that
+  // their role is shown, the list `GET /api/tools` gives such a key. Every member sees their own. An Organization
+  // Admin or operator key that isn't a member acts as an Owner (`authorization.service`).
+  app.get("/:workspaceId/tools", requireWorkspaceCapability("workspace.read"), async (c) => {
+    const role = c.get("workspaceAuthorization")?.membership?.role ?? "owner"
+    const tools = await workspaceTools({workspaceId: c.req.param("workspaceId"), role, read: true, write: true})
+    return c.json({items: tools.map(listed)})
   })
 
   // --- Licenses --------------------------------------------------------------

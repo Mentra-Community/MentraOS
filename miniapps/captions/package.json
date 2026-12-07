@@ -7,7 +7,8 @@
     "build": "bun run build.ts",
     "pack": "mentra-miniapp pack",
     "test": "bun test",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "scenarios": "bun run build && bun scenarios/run.ts"
   },
   "dependencies": {
     "@mentra/miniapp": "workspace:*",
@@ -21,6 +22,7 @@
   "devDependencies": {
     "@happy-dom/global-registrator": "^17.6.3",
     "@mentra/miniapp-cli": "workspace:*",
+    "@mentra/miniapp-harness": "workspace:*",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.6",
     "bun-plugin-tailwind": "^0.1.2"

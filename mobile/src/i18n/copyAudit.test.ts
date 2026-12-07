@@ -5,10 +5,11 @@ import fr from "./fr"
 import hi from "./hi"
 import ja from "./ja"
 import ko from "./ko"
+import uk from "./uk"
 
 type Tree = {[key: string]: string | Tree}
 
-const locales: Record<string, Tree> = {en, ar, es, fr, hi, ja, ko} as unknown as Record<string, Tree>
+const locales: Record<string, Tree> = {en, ar, es, fr, hi, ja, ko, uk} as unknown as Record<string, Tree>
 const translated = Object.entries(locales).filter(([code]) => code !== "en")
 
 const flatten = (tree: Tree, prefix = ""): [string, string][] =>
@@ -19,7 +20,8 @@ const flatten = (tree: Tree, prefix = ""): [string, string][] =>
 const get = (tree: Tree, path: string): unknown => path.split(".").reduce<any>((node, key) => node?.[key], tree)
 
 // "owner" and its everyday translations: the pairing flow never talks about ownership.
-const OWNER_WORDS = /owner|propietari|dueñ|propriétaire|proprietaire|مالك|मालिक|स्वामी|オーナー|所有者|소유자|오너/i
+const OWNER_WORDS =
+  /owner|propietari|dueñ|propriétaire|proprietaire|مالك|मालिक|स्वामी|オーナー|所有者|소유자|오너|власник|власниц/i
 
 const NEW_KEYS = [
   "pairing.livePairingScanTitle",

@@ -10,10 +10,10 @@ import {Platform} from "react-native"
 
 import {SentryNavigationIntegration, SentrySetup} from "@/effects/SentrySetup"
 import {initI18n} from "@/i18n"
+import {followPreferredLanguage} from "@/i18n/followPreferredLanguage"
 import {useNavigationStore} from "@/stores/navigation"
 import {engine} from "@mentra/engine"
 import {customFontsToLoad} from "@/theme"
-import {loadDateFnsLocale} from "@/utils/formatDate"
 import {AllEffects} from "@/effects/AllEffects"
 import {AllProviders} from "@/contexts/AllProviders"
 import "@/global.css"
@@ -53,7 +53,7 @@ function Root() {
   const loadAssets = async () => {
     try {
       await initI18n()
-      await loadDateFnsLocale()
+      await followPreferredLanguage()
       // initialize webrtc
       // await registerGlobals()
     } catch (error) {

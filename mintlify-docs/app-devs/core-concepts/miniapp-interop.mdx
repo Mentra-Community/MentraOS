@@ -14,8 +14,10 @@ your background layer. Mentra AI reads your declarations and decides when to cal
 them.
 
 Actions map 1:1 onto [MCP](https://modelcontextprotocol.io) tools (`id` to `name`,
-`description`, `parameters` to `inputSchema`, and `outputSchema`), so the same
-declarations can be surfaced to external agents later.
+`description`, `parameters` to `inputSchema`, and `outputSchema`). An action
+with a `route` also reaches AI clients through the Mentra MCP, and a company's
+own systems over REST (see [Reach it from a company's
+systems](#reach-it-from-a-companys-systems)).
 
 ## Declare an action
 
@@ -51,7 +53,7 @@ reads, so say *when* the action should be used.
 | Field | Rules |
 |---|---|
 | `id` | `^[a-z][a-z0-9_]*$`, unique within your miniapp, ≤64 chars. |
-| `description` | Required, non-empty. The AI-facing contract: say when to use it. |
+| `description` | Required, non-empty. The contract an AI reads, and the one an IT team reads in Mentra Portal: say what it does, what it answers, and when to use it. |
 | `parameters` | A JSON-Schema object (the MCP subset): top-level `type: "object"`, `properties` typed `string` / `number` / `boolean` / `array` (of primitives), plus `enum`, `description`, `items`, and a top-level `required` array. Use `number`, not `integer`. |
 | `outputSchema` | Optional JSON Schema describing the handler's structured return value. Declaring it lets result-aware agents interpret the result reliably instead of guessing from arbitrary JSON. |
 | `lifecycle` | Optional. `"persistent"` (default) starts your miniapp as normal activity that keeps running after the call. `"transient"` wakes it invisibly for the call only: it does not show as running and stops when the call settles, unless the user opens it meanwhile. |
@@ -85,6 +87,41 @@ structured result through a result-finalization step, which turns values such as
 `{ "ok": true, "count": 3 }` into concise user-facing language. A thrown error
 or a result that explicitly reports failure produces a failure answer instead of
 an optimistic success message.
+
+## Reach it from a company's systems
+
+A routed action (one with a `route`) is also a tool a company's IT system or
+script can call over REST, with a **workspace key** made in **Mentra Portal →
+Integrations**. The key reaches the routed actions of the miniapps the workspace
+assigns, as the member who created it: its `read` actions always, its `write`
+ones when the key can make changes, and an action with a `role` only when that
+member's role is at least that role.
+
+```bash
+curl https://mcp.mentraglass.com/api/tools -H "Authorization: Bearer $MENTRA_KEY"
+
+curl -X POST https://mcp.mentraglass.com/api/tools/<miniapp>/<action-id> \
+  -H "Authorization: Bearer $MENTRA_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ ...the arguments... }'
+```
+
+`<miniapp>` is the last part of a Mentra package name (`notes` for
+`com.mentra.notes`), and any other package name in full with `_` for `.`. A call reaches your `route` exactly as an AI client's does,
+with the member's miniapp token as the bearer, and answers `{"result": ...}` or
+`{"error": {"code", "message"}}`.
+
+Integrations lists every tool to each member as their role sees it, read from
+your manifest: its `description`, its inputs and answer from `parameters` and
+`outputSchema`, whether it reads or makes changes, and a ready `curl`. So write
+them for an IT team as well as for an AI:
+
+- Say what the action does and what it answers, not only when an AI should use it.
+- Give every parameter a `description`, with its format and default
+  ("An ISO 8601 time", "1 to 5000 (the default)"), and list `required` ones.
+- Declare an `outputSchema` whose properties have descriptions: it is the only
+  description of your answer that a company's developers see.
+- Keep `id`s and parameter names stable: changing one breaks their scripts.
 
 ## How a call reaches you
 

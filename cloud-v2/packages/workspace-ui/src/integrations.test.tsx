@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { CredentialView } from "@mentra/workspace-contract";
+import type { CredentialView, WorkspaceToolView } from "@mentra/workspace-contract";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ClientSteps, integrationKeys, IntegrationsScreen } from "./components/integrations-panel";
+import { ClientSteps, curlFor, integrationKeys, IntegrationsScreen } from "./components/integrations-panel";
 import { CREDENTIALS, detailFor, offlineApi, renderSeeded, TOKEN, WORKSPACE_ID } from "./test-fixtures";
 
 const URLS = { mcpUrl: "https://mcp.mentra.test/mcp", toolsUrl: "https://mcp.mentra.test/api/tools" };
@@ -24,6 +24,28 @@ function render(role: Parameters<typeof detailFor>[0], secret?: { status: "shown
   );
   return { markup, requests };
 }
+
+const GET_REPORT: WorkspaceToolView = {
+  miniapp: "reports",
+  tool: "get_report",
+  name: "reports__get_report",
+  miniappName: "Reports",
+  description: "One report, by its id.",
+  access: "read",
+  inputSchema: { type: "object", properties: { id: { type: "string", description: "The report's id." } }, required: ["id"] },
+  outputSchema: { type: "object", properties: { title: { type: "string" } } },
+  path: "/api/tools/reports/get_report",
+};
+const DELETE_REPORT: WorkspaceToolView = {
+  miniapp: "reports",
+  tool: "delete_report",
+  name: "reports__delete_report",
+  miniappName: "Reports",
+  description: "Delete a report.",
+  access: "write",
+  inputSchema: { type: "object", properties: {} },
+  path: "/api/tools/reports/delete_report",
+};
 
 const WRITE_KEY: CredentialView = { ...TOOLS_KEY, credentialId: "cred_sync", name: "Sync", scopes: ["tools.read", "tools.write"] };
 
@@ -63,7 +85,6 @@ describe("integrations panel", () => {
     expect(markup).toContain("Can make changes");
     expect(markup).toContain("Create key");
     expect(markup).toContain("curl https://mcp.mentra.test/api/tools");
-    expect(markup).toContain("https://mcp.mentra.test/api/tools/&lt;miniapp&gt;/&lt;tool&gt;");
     expect(markup).not.toContain("instead of signing in");
   });
 
@@ -74,5 +95,35 @@ describe("integrations panel", () => {
 
   test("integrationKeys keeps keys that can call tools", () => {
     expect(integrationKeys([...CREDENTIALS, TOOLS_KEY, WRITE_KEY]).map((key) => key.credentialId)).toEqual(["cred_it", "cred_sync"]);
+  });
+
+  test("everyone sees the tools a key would reach, per miniapp: what each does, its inputs and answer, read or write, and a call", () => {
+    const { api } = offlineApi();
+    const markup = renderSeeded(
+      api,
+      { detail: detailFor("member"), tools: [GET_REPORT, DELETE_REPORT] },
+      <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} />,
+    );
+    expect(markup).toContain(">Reports</h3>");
+    expect(markup).toContain("One report, by its id.");
+    expect(markup).toContain("The report&#x27;s id.");
+    expect(markup).toContain(">Reads</span>");
+    expect(markup).toContain(">Makes changes</span>");
+    expect(markup).toContain("Not described");
+    expect(markup).toContain("https://mcp.mentra.test/api/tools/reports/get_report");
+  });
+
+  test("a tool's call carries its required arguments, and no body when it needs none", () => {
+    expect(curlFor(GET_REPORT, URLS.toolsUrl)).toBe(
+      [
+        "curl -X POST https://mcp.mentra.test/api/tools/reports/get_report",
+        '  -H "Authorization: Bearer $MENTRA_KEY"',
+        '  -H "Content-Type: application/json"',
+        `  -d '{"id":"<id>"}'`,
+      ].join(" \\\n"),
+    );
+    expect(curlFor(DELETE_REPORT, URLS.toolsUrl)).toBe(
+      'curl -X POST https://mcp.mentra.test/api/tools/reports/delete_report \\\n  -H "Authorization: Bearer $MENTRA_KEY"',
+    );
   });
 });

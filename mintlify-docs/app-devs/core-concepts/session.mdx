@@ -164,7 +164,67 @@ succeeded.
 | `session.capabilities` | `GlassesCapabilities \| null` | What the connected glasses can do. `null` until `ready`. |
 | `session.visibility` | `"foreground" \| "background"` | Whether the user is currently in your miniapp. |
 | `session.colorScheme` | `"light" \| "dark"` | The host's current color scheme. |
+| `session.language` | `TranscriptionLanguage \| null` | The person's language, for example `"es-ES"`. `null` on Mentra Apps before 3.5. See below. |
 | `session.ready` | `boolean` | Whether the connect handshake has completed. |
+
+## The person's language
+
+The Mentra App keeps one language for the person: the phone's language unless they pick another on its Speech page.
+`session.language` is that language as a BCP-47 tag from `SUPPORTED_TRANSCRIPTION_LANGUAGES` (for example `"en-US"`,
+`"es-ES"`, `"uk-UA"`), set by the time the session is ready. Show your screens, ask your questions and write your
+spoken lines in it, and follow changes with `onLanguageChange`. It also hears the language the handshake brings, so a
+handler that subscribes before the session is ready, as `registerMiniapp`'s does, gets it too:
+
+`inLanguage` picks the text for a language from texts keyed by language code, and English for any other language or
+for `null`:
+
+```typescript
+import {inLanguage} from "@mentra/miniapp"
+
+const strings = {en: english, es: spanish, uk: ukrainian}
+
+let text = inLanguage(strings, session.language)
+session.onLanguageChange((language) => {
+  text = inLanguage(strings, language)
+})
+```
+
+To show a language's name, such as in a language list, `languageNames("uk-UA")` gives it in English and in that
+language (`{name: "Ukrainian", nativeName: "Українська"}`), or `null` for a tag it doesn't know.
+
+You don't need it to listen or speak in it: [transcription](/app-devs/core-concepts/microphone/speech-to-text) that
+names no language already favors it, and the phone's on-device voice speaks it unless `speak` names the text's
+language.
+
+<Note>
+  Mentra Apps before 3.5 don't send a language: `session.language` stays `null` there and `onLanguageChange` never
+  fires; `inLanguage` then gives English.
+</Note>
+
+### Your miniapp in the person's language
+
+Every Mentra miniapp handles the language the same way:
+
+- **The language your text is in.** Resolve it from the languages you have text for, with the same `inLanguage`: any
+  other language, or `null`, is English.
+
+  ```typescript
+  const language = inLanguage({en: "en", es: "es", uk: "uk"}, session.language)
+  ```
+
+- **Speak it as that language.** Pass it to `speak`, so English lines are read as English, not by a voice in the
+  person's language. A miniapp whose lines are all English passes `"en"`.
+
+  ```typescript
+  await session.speaker.speak(inLanguage(lines, language).saved, {language})
+  ```
+
+- **A model answers in it.** Tell your model the person's language (`session.language`), and to answer in it.
+- **A language setting of your own** (a caption, translation or answer language) defaults to the person's: its first
+  choice is "Same as my language", which stores no language and follows `session.language`, with that language named
+  beside it in its own name (`languageNames(session.language)?.nativeName`, as the Mentra App's Language page names
+  it). A language picked there overrides it.
+- **Records stay as written.** Free text a miniapp keeps for the person (notes, report fields) isn't translated.
 
 ## Testing without glasses
 

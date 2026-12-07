@@ -49,6 +49,8 @@ function makeDisplayController(savedTarget?: string) {
       return () => lifecycle.delete(event)
     },
     onCapabilitiesChange: noop,
+    language: null,
+    onLanguageChange: noop,
     cloud: {onStatusChanged: noop},
   }
   const controller = new TranslationController(session as never) as unknown as {
@@ -101,15 +103,15 @@ describe("TranslationController subscription replacement", () => {
     controller.settings.targetLanguage = "es"
     controller.subscribeTranslation()
 
-    expect(events).toEqual(["subscribe:en", "subscribe:es", "cleanup:en"])
+    expect(events).toEqual(["subscribe:en-US", "subscribe:es", "cleanup:en-US"])
   })
 })
 
 describe("TranslationController target defaults", () => {
-  test.each([undefined, ""])("uses English when the saved target is %p", async (savedTarget) => {
+  test.each([undefined, ""])("follows the person's language (English on a Mentra App that sends none) when the saved target is %p", async (savedTarget) => {
     const {controller, targets} = makeDisplayController(savedTarget)
     await controller.start()
-    expect(targets).toEqual(["en"])
+    expect(targets).toEqual(["en-US"])
     controller.stop()
   })
 
@@ -120,11 +122,11 @@ describe("TranslationController target defaults", () => {
     controller.stop()
   })
 
-  test("falls back to English if settings cannot be loaded", async () => {
+  test("falls back to the person's language if settings cannot be loaded", async () => {
     const {controller, targets, session} = makeDisplayController()
     session.storage.get = () => Promise.reject(new Error("storage unavailable"))
     await controller.start()
-    expect(targets).toEqual(["en"])
+    expect(targets).toEqual(["en-US"])
     controller.stop()
   })
 
@@ -135,7 +137,7 @@ describe("TranslationController target defaults", () => {
     expect(await session.storage.get("targetLanguage")).toBe("fr")
     controller.stop()
     await controller.start()
-    expect(targets).toEqual(["en", "fr", "fr"])
+    expect(targets).toEqual(["en-US", "fr", "fr"])
     controller.stop()
   })
 })
