@@ -1,11 +1,12 @@
 import {expect, test} from "bun:test"
-import {mkdtempSync} from "node:fs"
+import {existsSync, mkdtempSync, readdirSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 
 import type {Browser} from "playwright-core"
 
 import {launchChrome, runScenarios, VARIANTS, type Miniapp} from "./scenario"
+import {findFfmpeg, joinClips, joinCommand} from "./video"
 
 // Real headless Chrome: the installed one, or CHROME_PATH.
 const page = (name: string): Miniapp => ({
@@ -162,3 +163,38 @@ test("the capsule menu comes back when the page takes out an open dialog it was 
   expect(result!.checks).toContainEqual(expect.objectContaining({step: 'tap "Under"', ok: false}))
   expect(result!.checks).not.toContainEqual(expect.objectContaining({step: 'tap "Remove"', ok: false}))
 }, 30_000)
+
+// Only lab Macs record (testing/agent/lanes/miniapp.ts installs Playwright's recorder there). On CI's Linux runner the
+// second recorded page of a run hung in Playwright, so this runs on macOS only.
+test.skipIf(process.platform !== "darwin")(
+  "with video, each screen is recorded and the recordings joined into video.mp4",
+  async () => {
+    const out = mkdtempSync(join(tmpdir(), "harness-"))
+    const steps = [{open: ""}, {see: "Hello"}, {wait: 300}]
+    const results = await runScenarios(
+      page("clean"),
+      [
+        {name: "first", about: "first", steps},
+        {name: "second", about: "second", steps},
+      ],
+      {out, variants: VARIANTS.slice(0, 1), video: true},
+    )
+    expect(results.every((result) => result.ok && result.clip === undefined)).toBe(true)
+    if (findFfmpeg()) {
+      expect(existsSync(join(out, "video.mp4"))).toBe(true)
+      expect(existsSync(join(out, "clips"))).toBe(false)
+    } else {
+      // Without ffmpeg the recordings stay, one per screen, for whoever wants them.
+      const clips = readdirSync(join(out, "clips"), {recursive: true}).filter((file) => String(file).endsWith(".webm"))
+      expect(clips).toHaveLength(2)
+    }
+  },
+  60_000,
+)
+
+test("the join says why there's no video, and encodes to H.264 on the Mac's encoder there", async () => {
+  expect(await joinClips([], "/nowhere/video.mp4", "ffmpeg")).toBe("no scenario opened the screen")
+  expect(await joinClips(["a.webm"], "/nowhere/video.mp4", null)).toContain("ffmpeg isn't installed")
+  expect(joinCommand("ffmpeg", "clips.txt", "video.mp4", "darwin")).toContain("h264_videotoolbox")
+  expect(joinCommand("ffmpeg", "clips.txt", "video.mp4", "linux")).toContain("libx264")
+})

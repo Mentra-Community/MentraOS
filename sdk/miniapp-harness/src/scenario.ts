@@ -20,6 +20,7 @@ import {
   type Screen,
   type SocketConnection,
 } from "./host"
+import {joinClips} from "./video"
 
 /** Text on the screen: a substring, or a pattern. */
 export type Text = string | RegExp
@@ -146,6 +147,8 @@ export interface ScenarioResult {
   checks: Check[]
   /** Screenshot files, relative to the output folder. */
   shots: string[]
+  /** Its screen's recording, with `video`, until the recordings are joined. */
+  clip?: string
   ms: number
 }
 
@@ -158,6 +161,11 @@ export interface RunOptions {
   variants?: Variant[]
   /** Chrome to use: `CHROME_PATH`, else the installed Chrome. */
   executablePath?: string
+  /**
+   * Record each screen and join, in order, the same ones as the contact sheet (each scenario on the first variant, and
+   * every one that failed) into `video.mp4` (needs ffmpeg).
+   */
+  video?: boolean
 }
 
 const DEFAULT_NOW = new Date("2026-06-01T17:30:00Z")
@@ -181,6 +189,8 @@ function setClock(now: Date): void {
   globalThis.Date = ScenarioDate as DateConstructor
 }
 const SEE_TIMEOUT_MS = 5000
+/** Where the screens' recordings go, by scenario and variant, until they're joined. */
+const CLIPS = "clips"
 /** How long a `longPress` step holds: past the half second iOS and Android take for a long press. */
 export const LONG_PRESS_MS = 800
 
@@ -246,6 +256,7 @@ async function play<S extends Scenario>(
   browser: Browser,
   server: ScreenServer,
   out: string,
+  video: boolean,
 ): Promise<ScenarioResult> {
   const started = performance.now()
   const name = variantName(variant)
@@ -274,6 +285,7 @@ async function play<S extends Scenario>(
   // What the screen must never show, watched from its step on and checked at the end.
   const watched: Text[] = []
   let screen: Screen | null = null
+  let clip: string | undefined
   try {
     await miniapp.start(fake, scenario)
     if (scenario.connected !== false) fake.connect(true, "Mentra Live")
@@ -304,6 +316,7 @@ async function play<S extends Scenario>(
                 // The page's clock where the background's is now.
                 now: new Date(),
                 hash: step.open,
+                ...(video ? {recordVideo: join(out, CLIPS, scenario.name, name)} : {}),
                 ...(miniapp.backendUrl
                   ? {backend: {url: miniapp.backendUrl, fetch: backendFetch!, ...(socket ? {socket} : {})}}
                   : {}),
@@ -391,6 +404,7 @@ async function play<S extends Scenario>(
       // An error on the page, or a request it made off its origin, fails the scenario whatever its steps saw.
       for (const problem of screen.problems) checks.push({step: "the page", ok: false, detail: problem})
       await screen.close()
+      clip = await screen.video()
     }
     blobs.end()
   }
@@ -401,6 +415,7 @@ async function play<S extends Scenario>(
     ok: checks.every((check) => check.ok),
     checks,
     shots,
+    ...(clip ? {clip} : {}),
     ms: Math.round(performance.now() - started),
   }
 }
@@ -453,7 +468,9 @@ export async function runScenarios<S extends Scenario>(
     // backend's outside answers, the clock) is the same for each.
     for (const scenario of chosen) {
       const played = await Promise.all(
-        (options.variants ?? VARIANTS).map((variant) => play(miniapp, scenario, variant, browser, server, options.out)),
+        (options.variants ?? VARIANTS).map((variant) =>
+          play(miniapp, scenario, variant, browser, server, options.out, !!options.video),
+        ),
       )
       for (const result of played) {
         results.push(result)
@@ -469,6 +486,18 @@ export async function runScenarios<S extends Scenario>(
   } finally {
     server.close()
     await browser.close()
+  }
+  if (options.video) {
+    const first = results[0]?.variant
+    const clips = results.flatMap((result) =>
+      result.clip && (result.variant === first || !result.ok) ? [result.clip] : [],
+    )
+    const why = await joinClips(clips, join(options.out, "video.mp4"))
+    if (why) {
+      console.log(`No video: ${why}.`)
+      if (clips.length) console.log(`The recordings are in ${join(options.out, CLIPS)}`)
+    } else rmSync(join(options.out, CLIPS), {recursive: true, force: true})
+    for (const result of results) delete result.clip
   }
   writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2))
   writeFileSync(join(options.out, "summary.md"), summary(results))

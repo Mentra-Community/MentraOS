@@ -9,4 +9,5 @@ export {launchChrome, runScenarios, summary, VARIANTS, variantName} from "./scen
 export type {Check, Miniapp, RouteAnswer, RunOptions, Scenario, ScenarioResult, Step, Text, Variant} from "./scenario"
 export {main} from "./cli"
 export {compare} from "./compare"
+export {joinClips} from "./video"
 export type {Compared} from "./compare"

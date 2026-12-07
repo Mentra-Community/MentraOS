@@ -12,10 +12,20 @@ bun run scenarios --only vin-misheard    # some scenarios
 bun run scenarios --quick                # the small phone in light only
 bun run scenarios --list
 bun run scenarios --compare <base out>   # before/after images for each screenshot that changed
+bun run scenarios --video                # also video.mp4: the screens as they played
 ```
 
 Screenshots, `results.json` and `summary.md` go to `scenarios/out/` (`--out` for elsewhere). A failed step saves what
-the screen showed, `failed-<variant>.png`.
+the screen showed, `failed-<variant>.png`. `sheet.png` puts every scenario's shots on the first screen (small, light),
+and every failed screen's, in one image.
+
+With `--video`, Playwright records each screen while it's open, and the same screens as the sheet's are joined in
+scenario order into `video.mp4`, each scaled into the large phone's frame. Playwright records VP8, which MP4 doesn't
+carry, so `ffmpeg` encodes the join once, to H.264 (the Mac's own encoder there): Docs' 31 scenarios make about a minute
+of video in a few seconds, and recording adds about a fifth to the run. Recording needs Playwright's own recorder
+(`bunx playwright-core install ffmpeg` here), which a lab run's setup installs. It's for macOS: on CI's Linux
+runner Playwright hung recording a run's second page. Without `ffmpeg` the
+run says so and leaves the recordings in `clips/`. A lab run of a miniapp's routine shows the video at the top of its page.
 
 ## What is real and what is fake
 
