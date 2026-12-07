@@ -7,13 +7,11 @@ import {OptionList} from "@/components/ui/Options"
 import {ThemedSlider} from "@/components/settings/ThemedSlider"
 import ToggleSetting from "@/components/settings/ToggleSetting"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import Toast from "react-native-toast-message"
 import {SETTINGS, useSetting} from "@mentra/engine"
 import {spacing, ThemedStyle} from "@/theme"
-import {engine} from "@mentra/engine"
 
 type PhotoSize = "low" | "medium" | "high" | "max"
 // The Mentra Live sensor only records 1080p/720p — 1440p/4K wedge the camera.
@@ -94,8 +92,6 @@ export default function CameraSettingsScreen() {
   const [cameraFovSetting, setCameraFovSetting] = useSetting(SETTINGS.camera_fov.key)
   const [postProcessing, setPostProcessing] = useSetting(SETTINGS.media_post_processing.key)
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
-  const glassesConnected =
-    useEngineSnapshot(engine.glasses.status, (onChange) => engine.glasses.onStatus(onChange)).state === "connected"
 
   const currentFov: number =
     typeof cameraFovSetting?.fov === "number" &&
@@ -117,8 +113,8 @@ export default function CameraSettingsScreen() {
 
   // One-time migration: rewrite any persisted legacy 1440p/4K dimensions to a
   // supported resolution so the stored value and future sends stay consistent.
-  // This only corrects the saved setting (no BLE push to the glasses — the
-  // change handlers below do that when the user actually picks a value).
+  // Like every change on this screen, the saved value reaches the glasses
+  // through the settings sync, now or when they next connect.
   useEffect(() => {
     if (!videoSettings) return
     const norm = normalizeVideoResolution(videoSettings.width, videoSettings.height)
@@ -147,18 +143,10 @@ export default function CameraSettingsScreen() {
   const maxRecordingTimeKey: MaxRecordingTime = maxRecordingTime ? (`${maxRecordingTime}m` as MaxRecordingTime) : "5m"
 
   const handlePhotoSizeChange = (size: PhotoSize) => {
-    if (!glassesConnected) {
-      console.log("Cannot change photo size - glasses not connected")
-      return
-    }
     setPhotoSize(size)
   }
 
   const handleVideoResolutionChange = (resolution: VideoResolution) => {
-    if (!glassesConnected) {
-      console.log("Cannot change video resolution - glasses not connected")
-      return
-    }
     const width = resolution === "1080p" ? 1920 : 1280
     const height = resolution === "1080p" ? 1080 : 720
     const fps = videoSettings?.fps ?? 30
@@ -166,29 +154,17 @@ export default function CameraSettingsScreen() {
   }
 
   const handleVideoFpsChange = (fpsKey: VideoFps) => {
-    if (!glassesConnected) {
-      console.log("Cannot change video fps - glasses not connected")
-      return
-    }
     const {width, height} = normalizeVideoResolution(videoSettings?.width, videoSettings?.height)
     const fps = parseInt(fpsKey, 10)
     setVideoSettings({width, height, fps})
   }
 
   const handleMaxRecordingTimeChange = (time: MaxRecordingTime) => {
-    if (!glassesConnected) {
-      console.log("Cannot change max recording time - glasses not connected")
-      return
-    }
     const minutes = parseInt(time.replace("m", ""))
     setMaxRecordingTime(minutes)
   }
 
   const handleCameraFovChange = (fov: number, roiPosition: CameraRoiPosition) => {
-    if (!glassesConnected) {
-      console.log("Cannot change camera FOV - glasses not connected")
-      return
-    }
     try {
       const clampedFov = Math.round(Math.max(CAMERA_FOV_MIN, Math.min(CAMERA_FOV_MAX, fov)))
       const effectiveRoi = clampedFov === CAMERA_FOV_MAX ? 0 : roiPosition

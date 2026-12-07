@@ -220,6 +220,16 @@ export function DeviceSettingsSection() {
         />
       )} */}
 
+      {/* Camera — action-button photo/video settings. Open while disconnected too:
+          a change is saved and sent to the glasses when they next connect. */}
+      {features?.hasButton && features?.hasCamera && (
+        <RouteButton
+          icon={<Icon name="camera" size={24} color={theme.colors.secondary_foreground} />}
+          label={translate("settings:cameraSettings")}
+          onPress={() => push("/miniapps/settings/camera")}
+        />
+      )}
+
       {/* Microphone */}
       <RouteButton
         icon={<Icon name="microphone" size={24} color={theme.colors.secondary_foreground} />}

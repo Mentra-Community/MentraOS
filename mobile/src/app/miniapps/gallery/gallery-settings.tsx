@@ -1,4 +1,3 @@
-import {getModelCapabilities} from "@mentra/engine"
 import {useState, useEffect} from "react"
 import {View, ViewStyle, TextStyle, ScrollView} from "react-native"
 
@@ -16,7 +15,7 @@ import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 
 export default function GallerySettingsScreen() {
-  const {goBack, push} = useNavigationStore.getState()
+  const {goBack} = useNavigationStore.getState()
   const {themed} = useAppTheme()
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
 
@@ -118,22 +117,10 @@ export default function GallerySettingsScreen() {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
   }
 
-  let features = getModelCapabilities(defaultWearable)
-
   return (
     <Screen preset="fixed">
       <Header title={translate("glasses:gallerySettings")} leftIcon="chevron-left" onLeftPress={() => goBack()} />
       <ScrollView showsVerticalScrollIndicator={false}>
-        {/* Camera Settings button for glasses with configurable button */}
-        {features?.hasButton && (
-          <View style={themed($section)}>
-            <RouteButton
-              label={translate("settings:cameraSettings")}
-              onPress={() => push("/miniapps/settings/camera")}
-            />
-          </View>
-        )}
-
         <View style={themed($sectionCompact)}>
           <Text style={themed($sectionTitle)}>{translate("glasses:automaticSync")}</Text>
           <GalleryCameraRollSetting />

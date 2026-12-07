@@ -99,7 +99,6 @@ export const offlineAppRegistry: Record<string, OfflineAppDef> = {
     routes: {
       "/asg/gallery": GalleryScreen,
       "/asg/gallery-settings": GallerySettingsScreen,
-      "/miniapps/settings/camera": CameraSettings,
     },
   },
   [feedbackPackageName]: {
