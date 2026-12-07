@@ -37,7 +37,10 @@ Pod::Spec.new do |s|
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
     'CLANG_CXX_LIBRARY' => 'libc++',
-    'SWIFT_INCLUDE_PATHS' => '$(PODS_TARGET_SRCROOT)/Packages/libbz2'
+    'SWIFT_INCLUDE_PATHS' => '$(PODS_TARGET_SRCROOT)/Packages/libbz2',
+    # Report every concurrency violation, such as main-actor state reached from a
+    # Bluetooth queue. In Swift 5 mode these are warnings, so they don't stop the build.
+    'SWIFT_STRICT_CONCURRENCY' => 'complete'
   }
 
   # iOS frameworks required by Bluetooth SDK

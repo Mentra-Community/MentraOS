@@ -2483,7 +2483,7 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
             return
         }
         sendDisconnectRequest()
-        MentraNexSGC._bluetoothQueue.asyncAfter(deadline: .now() + 0.25, execute: teardown)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: teardown)
     }
 
     private func sendDisconnectRequest() {
@@ -2669,10 +2669,21 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
 
     // MARK: - CBCentralManagerDelegate
 
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        Bridge.log("NEX: 🔄 Bluetooth state changed to: \(central.state.rawValue)")
+    // CoreBluetooth calls these on its background queue (_bluetoothQueue). Each one copies
+    // what it needs from its arguments and hops to the main actor once: everything after
+    // that (this class's state, DeviceStore, Bridge) is main-actor state.
 
-        switch central.state {
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let state = central.state
+        DispatchQueue.main.async { [weak self] in
+            self?.handleCentralStateUpdate(state)
+        }
+    }
+
+    private func handleCentralStateUpdate(_ state: CBManagerState) {
+        Bridge.log("NEX: 🔄 Bluetooth state changed to: \(state.rawValue)")
+
+        switch state {
         case .poweredOn:
             Bridge.log("NEX: ✅ Bluetooth is On and ready for scanning")
             if scanOnPowerOn || peripheralToConnectName != nil {
@@ -2695,14 +2706,20 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         case .unknown:
             Bridge.log("NEX: ❓ Bluetooth state is unknown - may be initializing")
         @unknown default:
-            Bridge.log("NEX: ❓ A new Bluetooth state was introduced: \(central.state.rawValue)")
+            Bridge.log("NEX: ❓ A new Bluetooth state was introduced: \(state.rawValue)")
         }
     }
 
-    func centralManager(
+    nonisolated func centralManager(
         _: CBCentralManager, didDiscover peripheral: CBPeripheral,
         advertisementData _: [String: Any], rssi RSSI: NSNumber
     ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleDiscovered(peripheral, rssi: RSSI)
+        }
+    }
+
+    private func handleDiscovered(_ peripheral: CBPeripheral, rssi RSSI: NSNumber) {
         guard let deviceName = peripheral.name else {
             // Bridge.log("NEX-CONN: 🚫 Ignoring device with no name")
             return
@@ -2768,7 +2785,13 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         Bridge.log("NEX-CONN: 🚀 Connection initiated with enhanced options")
     }
 
-    func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    nonisolated func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleConnected(peripheral)
+        }
+    }
+
+    private func handleConnected(_ peripheral: CBPeripheral) {
         Bridge.log("NEX-CONN: ✅ Successfully connected to \(peripheral.name ?? "unknown device").")
         isConnecting = false
         peripheralUUID = peripheral.identifier // Persist UUID
@@ -2797,9 +2820,15 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         Bridge.log("NEX-CONN: 🔄 Reset reconnection attempts counter")
     }
 
-    func centralManager(
+    nonisolated func centralManager(
         _: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?
     ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleFailedToConnect(peripheral, error: error)
+        }
+    }
+
+    private func handleFailedToConnect(_ peripheral: CBPeripheral, error: Error?) {
         Bridge.log(
             "NEX-CONN: ❌ Failed to connect to peripheral \(peripheral.name ?? "Unknown"). Error: \(error?.localizedDescription ?? "unknown")"
         )
@@ -2817,10 +2846,16 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         }
     }
 
-    func centralManager(
+    nonisolated func centralManager(
         _: CBCentralManager, didDisconnectPeripheral disconnectedPeripheral: CBPeripheral,
         error: Error?
     ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleDisconnected(disconnectedPeripheral, error: error)
+        }
+    }
+
+    private func handleDisconnected(_ disconnectedPeripheral: CBPeripheral, error: Error?) {
         Bridge.log(
             "NEX-CONN: 🔌 Disconnected from peripheral: \(disconnectedPeripheral.name ?? "Unknown")"
         )
@@ -3070,7 +3105,13 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
 
     // MARK: - CBPeripheralDelegate
 
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleServicesDiscovered(peripheral, error: error)
+        }
+    }
+
+    private func handleServicesDiscovered(_ peripheral: CBPeripheral, error: Error?) {
         if let error {
             Bridge.log("NEX-CONN: ❌ Error discovering services: \(error.localizedDescription)")
             return
@@ -3090,8 +3131,16 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         }
     }
 
-    func peripheral(
+    nonisolated func peripheral(
         _ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleCharacteristicsDiscovered(peripheral, service: service, error: error)
+        }
+    }
+
+    private func handleCharacteristicsDiscovered(
+        _ peripheral: CBPeripheral, service: CBService, error: Error?
     ) {
         if let error {
             Bridge.log(
@@ -3127,15 +3176,23 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         }
     }
 
-    func peripheral(
+    nonisolated func peripheral(
         _: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?
     ) {
+        // Read the value here: the characteristic's value changes with the next notification.
+        let data = characteristic.value
+        DispatchQueue.main.async { [weak self] in
+            self?.handleValueUpdate(data, error: error)
+        }
+    }
+
+    private func handleValueUpdate(_ value: Data?, error: Error?) {
         if let error {
             Bridge.log("NEX-CONN: ❌ Error on updating value: \(error.localizedDescription)")
             return
         }
 
-        guard let data = characteristic.value else {
+        guard let data = value else {
             Bridge.log("NEX-CONN: ⚠️ Received notification with no data.")
             return
         }
@@ -3149,12 +3206,19 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         processReceivedData(data)
     }
 
-    func peripheral(
+    nonisolated func peripheral(
         _: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?
     ) {
+        let uuid = characteristic.uuid
+        DispatchQueue.main.async { [weak self] in
+            self?.handleWriteCompleted(uuid, error: error)
+        }
+    }
+
+    private func handleWriteCompleted(_ uuid: CBUUID, error: Error?) {
         if let error {
             Bridge.log(
-                "NEX-CONN: ❌ Error writing value to \(characteristic.uuid): \(error.localizedDescription)"
+                "NEX-CONN: ❌ Error writing value to \(uuid): \(error.localizedDescription)"
             )
             resumePendingAck()
             return
@@ -3162,34 +3226,44 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         resumePendingAck()
     }
 
-    func peripheralIsReady(toSendWriteWithoutResponse _: CBPeripheral) {
+    nonisolated func peripheralIsReady(toSendWriteWithoutResponse _: CBPeripheral) {
         // CoreBluetooth can accept more write-without-response data; unblock the sender.
-        resumePendingWrite()
+        DispatchQueue.main.async { [weak self] in
+            self?.resumePendingWrite()
+        }
     }
 
-    func peripheral(
+    nonisolated func peripheral(
         _: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        let uuid = characteristic.uuid
+        let isNotifying = characteristic.isNotifying
+        DispatchQueue.main.async { [weak self] in
+            self?.handleNotificationStateUpdate(uuid, isNotifying: isNotifying, error: error)
+        }
+    }
+
+    private func handleNotificationStateUpdate(_ uuid: CBUUID, isNotifying: Bool, error: Error?) {
         if let error {
             Bridge.log(
-                "NEX-CONN: ❌ Error changing notification state for \(characteristic.uuid): \(error.localizedDescription)"
+                "NEX-CONN: ❌ Error changing notification state for \(uuid): \(error.localizedDescription)"
             )
             return
         }
 
-        if characteristic.isNotifying {
+        if isNotifying {
             Bridge.log(
-                "NEX-CONN: ✅ Successfully subscribed to notifications for characteristic \(characteristic.uuid.uuidString)."
+                "NEX-CONN: ✅ Successfully subscribed to notifications for characteristic \(uuid.uuidString)."
             )
-            if characteristic.uuid == NOTIFY_CHAR_UUID {
+            if uuid == NOTIFY_CHAR_UUID {
                 setServicesReady(true)
             }
         } else {
             Bridge.log(
-                "NEX-CONN:  unsubscribed from notifications for characteristic \(characteristic.uuid.uuidString)."
+                "NEX-CONN:  unsubscribed from notifications for characteristic \(uuid.uuidString)."
             )
-            if characteristic.uuid == NOTIFY_CHAR_UUID {
+            if uuid == NOTIFY_CHAR_UUID {
                 setServicesReady(false)
             }
         }

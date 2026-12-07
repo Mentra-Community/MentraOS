@@ -31,6 +31,11 @@ let package = Package(
       ],
       resources: [
         .process("PrivacyInfo.xcprivacy")
+      ],
+      // The same complete concurrency checking as the podspec's SWIFT_STRICT_CONCURRENCY:
+      // warnings in Swift 5 mode.
+      swiftSettings: [
+        .enableExperimentalFeature("StrictConcurrency")
       ]
     ),
     .target(
