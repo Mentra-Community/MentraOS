@@ -325,7 +325,7 @@ function pickDevPort(start: number): number {
  * The sidecar's `bundle.zip` endpoint reads from disk, so the build must
  * finish before the phone fetches.
  */
-async function runBuild(cwd: string): Promise<void> {
+export async function runBuild(cwd: string): Promise<void> {
   const buildScript = resolve(cwd, 'build.ts');
   if (!existsSync(buildScript)) {
     throw new Error(
@@ -336,6 +336,10 @@ async function runBuild(cwd: string): Promise<void> {
   }
   const proc = Bun.spawn(['bun', 'run', 'build.ts'], {
     cwd,
+    // Bun gives a child the environment this process started with unless `env`
+    // is passed, so a variable the project's dev script set before calling
+    // dev() (a LAN API URL, say) would not reach build.ts.
+    env: { ...process.env },
     stdout: 'inherit',
     stderr: 'inherit',
   });
