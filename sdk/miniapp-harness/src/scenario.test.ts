@@ -142,13 +142,15 @@ test("a fixed control under the capsule counts though a container that hides its
     ok: false,
     detail: `"Add" is under the capsule menu, where a tap reaches the app's minimize and close`,
   })
-  // Unless the container holds its fixed children (a transform here): then it clips them again.
-  const [held] = await runScenarios(
-    page("capsule-held"),
-    [{name: "capsule-held", about: "capsule", steps: [{open: ""}, {see: "Held"}]}],
-    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
-  )
-  expect(held!.ok).toBe(true)
+  // Unless the container holds its fixed children (a transform, or `translate` alone): then it clips them again.
+  for (const fixture of ["capsule-held", "capsule-held-translate"]) {
+    const [held] = await runScenarios(
+      page(fixture),
+      [{name: fixture, about: "capsule", steps: [{open: ""}, {see: "Held"}]}],
+      {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+    )
+    expect(held!.ok).toBe(true)
+  }
 }, 30_000)
 
 test("the capsule menu comes back when the page takes out an open dialog it was in", async () => {
