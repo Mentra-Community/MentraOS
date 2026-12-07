@@ -418,11 +418,13 @@ describe("runBuild: the project's build.ts", () => {
   test("sees an environment variable the dev script set after it started", async () => {
     const root = project()
     write(root, "build.ts", 'await Bun.write("build-env.txt", process.env.MENTRA_DEV_TEST_API_URL ?? "unset")\n')
+    const previous = process.env.MENTRA_DEV_TEST_API_URL
     process.env.MENTRA_DEV_TEST_API_URL = "http://192.168.1.5:8787"
     try {
       await runBuild(root)
     } finally {
-      delete process.env.MENTRA_DEV_TEST_API_URL
+      if (previous === undefined) delete process.env.MENTRA_DEV_TEST_API_URL
+      else process.env.MENTRA_DEV_TEST_API_URL = previous
     }
     expect(readFileSync(join(root, "build-env.txt"), "utf-8")).toBe("http://192.168.1.5:8787")
   })
