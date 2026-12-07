@@ -4,7 +4,7 @@
  * `tools.read` or `tools.write` is the bearer (`services/mcp/workspace-key.ts`). The tools, the checks, the token the backend gets and
  * the limits are the MCP's: a call goes through the same `runTool`.
  *
- *   GET  /api/tools                     {tools: [{miniapp, tool, name, description, inputSchema, outputSchema, path}]}
+ *   GET  /api/tools                     {tools: [{miniapp, tool, name, miniappName, description, access, inputSchema, outputSchema, path}]}
  *   POST /api/tools/:miniapp/:tool      the tool's arguments as a JSON object (or no body) →
  *                                       200 {result} | {error: {code, message}}
  *
@@ -14,6 +14,7 @@
  * the key isn't listed. Without a key that can call tools, 401. Every response is `no-store`.
  */
 
+import type {WorkspaceToolView} from "@mentra/workspace-contract"
 import {Hono, type Context} from "hono"
 import {bodyLimit} from "hono/body-limit"
 
@@ -51,16 +52,17 @@ function withKey(handler: Handler) {
   }
 }
 
-/** A tool as the REST face lists it. */
-function listed(tool: CatalogTool) {
-  const [miniapp] = tool.name.split("__")
+/** A tool as the REST face lists it, and as Portal's Integrations shows it (`GET /api/workspaces/:id/tools`). */
+export function listed(tool: CatalogTool): WorkspaceToolView {
+  const [miniapp = tool.name] = tool.name.split("__")
   return {
     miniapp,
     tool: tool.action.id,
     name: tool.name,
     miniappName: tool.miniappName,
     description: tool.action.description,
-    inputSchema: tool.action.inputSchema,
+    access: tool.action.access,
+    inputSchema: tool.action.inputSchema as unknown as Record<string, unknown>,
     ...(tool.action.outputSchema ? {outputSchema: tool.action.outputSchema} : {}),
     path: `/api/tools/${miniapp}/${tool.action.id}`,
   }

@@ -200,8 +200,16 @@ async function installedMiniapps(mentraUserId: string): Promise<InstalledMiniapp
   return miniapps
 }
 
-/** The tools of a workspace's assigned miniapps for a key whose creator holds `role` there. */
-async function workspaceTools({workspaceId, role, read, write}: NonNullable<McpCaller["workspace"]>): Promise<CatalogTool[]> {
+/**
+ * The tools of a workspace's assigned miniapps for a key whose creator holds `role` there: what `catalogFor` lists a
+ * workspace key, and what Portal's Integrations shows a member as the tools a key they made would reach.
+ */
+export async function workspaceTools({
+  workspaceId,
+  role,
+  read,
+  write,
+}: Pick<NonNullable<McpCaller["workspace"]>, "workspaceId" | "role" | "read" | "write">): Promise<CatalogTool[]> {
   return workspaceCatalogFrom(await assignedMiniapps(workspaceId), role, {read, write})
 }
 

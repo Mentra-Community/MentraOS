@@ -7,24 +7,27 @@
  *  - Whoever may create keys: workspace keys, for a system or a script. A key uses the workspace's miniapps as the
  *    member who created it, over REST (or the MCP, sent as a bearer): their read tools always (`tools.read`), and their write tools when
  *    it may make changes (`tools.write`). This panel lists only keys that can call tools; publishing keys stay in Keys.
+ *  - Everyone: the tools a key they made would reach, by their role, per miniapp, read from the manifests by Core
+ *    (`GET /:workspaceId/tools`, the list `GET /api/tools` gives such a key): what each does, its inputs and answer,
+ *    whether it reads or makes changes, and a `curl` with this environment's address.
  *
  * The token is shown once, as in Keys (`credentials-panel`): only the one-time dialog ever holds it.
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { CredentialView } from "@mentra/workspace-contract";
+import type { CredentialView, WorkspaceToolView } from "@mentra/workspace-contract";
 import { useId, useReducer, useState, type FormEvent } from "react";
 import type { WorkspaceApi } from "../api";
 import { formatDate, formatDateTime } from "../lib/format";
 import { cn } from "../lib/utils";
-import { credentialsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
+import { credentialsQuery, toolsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
 import { can, canCreateCredentials } from "../roles";
 import { licenseStrings } from "../strings/licenses";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
-import { ErrorNotice, Panel, QueryGate, Restricted } from "./common";
+import { Badge, CopyButton, ErrorNotice, Panel, QueryGate, Restricted } from "./common";
 import { ConfirmDialog, useAsking } from "./confirm-dialog";
 import { createCredentialAndReveal, expiryFromDateInput, secretReducer, type SecretState } from "./credentials-panel";
 import { KeySecretDialog } from "./secret-dialog";
@@ -71,6 +74,7 @@ export function IntegrationsScreen({
     ...credentialsQuery(api, workspaceId),
     enabled: can(detailResult.data, "miniapps.credentials.create"),
   });
+  const toolsResult = useQuery(toolsQuery(api, workspaceId));
   const [secret, dispatch] = useReducer(secretReducer, initialSecret);
   const create = useWorkspaceMutation(api, workspaceId, (input: KeyInput) =>
     createCredentialAndReveal(
@@ -119,6 +123,12 @@ export function IntegrationsScreen({
             )
           }
         </QueryGate>
+      </Panel>
+      <Panel
+        title="Tools"
+        description="What a workspace key can call, as your role allows: a key you create reaches exactly these. Tools that make changes need a key that can make changes."
+      >
+        <QueryGate result={toolsResult}>{(tools) => <ToolsList tools={tools} toolsUrl={urls.toolsUrl} />}</QueryGate>
       </Panel>
       {secret.status === "shown" ? (
         <KeySecretDialog name={secret.name} token={secret.token} onDone={() => dispatch({ type: "dismissed" })} />
@@ -285,15 +295,10 @@ function KeysContent({ keys, canCreate, toolsUrl, busy, createError, onCreate, o
       <div className="space-y-2 text-sm">
         <p className="font-semibold">Using a key</p>
         <p>
-          Send it as <Code>{"Authorization: Bearer <key>"}</Code>. List the tools it can use, then call one with its arguments as
-          a JSON body:
+          Send it as <Code>{"Authorization: Bearer <key>"}</Code>. Tools, below, has a ready call for each tool, with its
+          arguments as a JSON body. This lists the tools a key can use:
         </p>
-        <CodeBlock>{`curl ${toolsUrl} -H "Authorization: Bearer $MENTRA_KEY"
-
-curl -X POST ${toolsUrl}/<miniapp>/<tool> \\
-  -H "Authorization: Bearer $MENTRA_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{ ... }'`}</CodeBlock>
+        <CodeBlock>{`curl ${toolsUrl} -H "Authorization: Bearer $MENTRA_KEY"`}</CodeBlock>
         <p>
           A call answers <Code>{"{result}"}</Code> or <Code>{"{error: {code, message}}"}</Code>.
         </p>
@@ -361,5 +366,135 @@ curl -X POST ${toolsUrl}/<miniapp>/<tool> \\
         />
       ) : null}
     </div>
+  );
+}
+
+/** One property of a JSON Schema object, as the manifests declare them. */
+interface SchemaProperty {
+  type?: string;
+  description?: string;
+  enum?: unknown[];
+  items?: { type?: string };
+}
+
+/** The properties of an object schema, each with whether it is required; none for anything else. */
+function schemaFields(schema: Record<string, unknown> | undefined): Array<{ name: string; required: boolean; property: SchemaProperty }> {
+  const properties = schema?.properties;
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return [];
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  return Object.entries(properties as Record<string, SchemaProperty>).map(([name, property]) => ({
+    name,
+    required: required.includes(name),
+    property: property && typeof property === "object" ? property : {},
+  }));
+}
+
+function typeLabel(property: SchemaProperty): string {
+  if (property.enum?.length) return property.enum.map((value) => JSON.stringify(value)).join(" | ");
+  if (property.type === "array") return `${property.items?.type ?? "any"}[]`;
+  return property.type ?? "any";
+}
+
+/** A value to show in a ready call: the first allowed one, else a placeholder of the property's type. */
+function exampleValue(name: string, property: SchemaProperty): unknown {
+  if (property.enum?.length) return property.enum[0];
+  switch (property.type) {
+    case "number":
+    case "integer":
+      return 0;
+    case "boolean":
+      return false;
+    case "array":
+      return [];
+    default:
+      return `<${name}>`;
+  }
+}
+
+/** A ready `curl` for a tool: this environment's address, the key from `$MENTRA_KEY`, and its required arguments. */
+export function curlFor(tool: WorkspaceToolView, toolsUrl: string): string {
+  const url = new URL(tool.path, toolsUrl).href;
+  const required = schemaFields(tool.inputSchema).filter((field) => field.required);
+  const lines = [`curl -X POST ${url}`, `  -H "Authorization: Bearer $MENTRA_KEY"`];
+  if (required.length > 0) {
+    const body = JSON.stringify(Object.fromEntries(required.map((field) => [field.name, exampleValue(field.name, field.property)])));
+    lines.push(`  -H "Content-Type: application/json"`, `  -d '${body.replaceAll("'", "'\\''")}'`);
+  }
+  return lines.join(" \\\n");
+}
+
+/** A schema's fields at a glance, or `empty` when it has none. */
+function Fields({ schema, empty }: { schema: Record<string, unknown> | undefined; empty: string }) {
+  const fields = schemaFields(schema);
+  if (fields.length === 0) return <span className="text-muted-foreground">{empty}</span>;
+  return (
+    <ul className="space-y-1">
+      {fields.map(({ name, required, property }) => (
+        <li key={name}>
+          <code className="font-mono text-[13px] font-semibold">{name}</code>{" "}
+          <span className="text-muted-foreground font-mono text-xs">
+            {typeLabel(property)}
+            {required ? ", required" : ""}
+          </span>
+          {property.description ? <span className="text-muted-foreground"> — {property.description}</span> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The tools, per miniapp, as Core lists them. */
+export function ToolsList({ tools, toolsUrl }: { tools: WorkspaceToolView[]; toolsUrl: string }) {
+  if (tools.length === 0) {
+    return <Restricted>No tools yet. They appear here when this workspace assigns a miniapp that offers them.</Restricted>;
+  }
+  const byMiniapp = new Map<string, WorkspaceToolView[]>();
+  for (const tool of tools) byMiniapp.set(tool.miniapp, [...(byMiniapp.get(tool.miniapp) ?? []), tool]);
+  return (
+    <div className="space-y-6">
+      {[...byMiniapp.values()].map((list) => (
+        <section key={list[0]!.miniapp} className="space-y-1">
+          <h3 className="text-[15px] font-semibold">{list[0]!.miniappName}</h3>
+          <ul className="divide-y">
+            {list.map((tool) => (
+              <ToolItem key={tool.name} tool={tool} toolsUrl={toolsUrl} />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function ToolItem({ tool, toolsUrl }: { tool: WorkspaceToolView; toolsUrl: string }) {
+  const curl = curlFor(tool, toolsUrl);
+  return (
+    <li className="space-y-2 py-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <code className="font-mono text-sm font-semibold">{tool.tool}</code>
+        <Badge tone={tool.access === "write" ? "outline" : "neutral"}>{tool.access === "write" ? "Makes changes" : "Reads"}</Badge>
+      </div>
+      <p>{tool.description}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt className="text-muted-foreground">Inputs</dt>
+        <dd>
+          <Fields schema={tool.inputSchema} empty="None" />
+        </dd>
+        <dt className="text-muted-foreground">Answer</dt>
+        <dd>
+          <Fields schema={tool.outputSchema} empty={tool.outputSchema ? "A JSON object" : "Not described"} />
+        </dd>
+      </dl>
+      <details className="group">
+        <summary className="text-muted-foreground hover:text-foreground w-fit cursor-pointer list-none text-xs font-semibold select-none [&::-webkit-details-marker]:hidden">
+          <span className="group-open:hidden">Show call</span>
+          <span className="hidden group-open:inline">Hide call</span>
+        </summary>
+        <div className="space-y-2 pt-2">
+          <CodeBlock>{curl}</CodeBlock>
+          <CopyButton text={curl} ariaLabel={`Copy the call to ${tool.tool}`} />
+        </div>
+      </details>
+    </li>
   );
 }
