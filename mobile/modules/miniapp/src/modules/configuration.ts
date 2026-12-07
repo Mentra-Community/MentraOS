@@ -13,19 +13,23 @@ export type {
   ConfigurationIcon,
   FormField,
   FormFieldType,
+  FormNames,
   FormTable,
   FormTemplate,
   FormCondition,
   FormVariant,
 } from "@mentra/cloud-protocol/miniapp-configuration-types"
 export {
+  allOptionsOf,
   CONFIGURATION_ICONS,
   CONTROLLER_TYPES,
   controllersOf,
+  displayName,
   fieldAsItStands,
   freshFormId,
   isSessionField,
   matchKey,
+  optionName,
   parsePlace,
 } from "@mentra/cloud-protocol/miniapp-configuration-types"
 

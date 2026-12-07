@@ -172,7 +172,7 @@ test("a host's controls draw every control, and the table layout heads the colum
   expect(body().querySelectorAll("input, select, textarea, button")).toHaveLength(0)
   expect(new Set(drawn)).toEqual(new Set(["input", "select", "checkbox", "textarea", "button"]))
   expect(body().querySelector(".mentra-form-table .mentra-form-head")?.textContent).toContain("Once per report")
-  expect(body().querySelector(".mentra-form-table details summary")?.textContent).toBe("1 option")
+  expect(body().querySelector(".mentra-form-table .mentra-form-options-box summary")?.textContent).toBe("1 option")
 })
 
 test("fresh ids come from the label, numbered past those taken", () => {
@@ -363,4 +363,26 @@ test("a user name is never required: retyped to one, its Required and its cases'
   await render(<FormPreview template={template} onChange={(next) => (template = next)} layout="table" />)
   const required = body().querySelectorAll<HTMLInputElement>(".mentra-form-case .mentra-form-flag input")[0]!
   expect(required.disabled).toBe(true)
+})
+
+test("display names: typed per language under a field and each option, folded under what workers see; a gone option's go", async () => {
+  let template = DVI
+  const onChange = (next: FormTemplate) => (template = next)
+  await render(<FormPreview template={template} onChange={onChange} />)
+  expect(body().querySelector(".mentra-form-table .mentra-form-names summary")?.textContent).toBe("Workers see the form's words")
+  await type(input("Damage Area Spanish"), "Zona del daño")
+  // English is always there: the form's own words until it's typed.
+  expect(template.tables[0]!.columns[1]!.names).toEqual({en: "Damage Area", es: "Zona del daño"})
+
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await type(input("01 - Hood Spanish"), "Capó")
+  expect(template.tables[0]!.columns[1]!.optionNames).toEqual({"01 - Hood": {en: "01 - Hood", es: "Capó"}})
+  await render(<FormPreview template={template} onChange={onChange} />)
+  expect(Array.from(body().querySelectorAll(".mentra-form-names summary"), (node) => node.textContent)).toContain(
+    "Workers see: Damage Area · Zona del daño",
+  )
+
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await type(textarea("Damage Area Options, one per line"), "02 - Roof")
+  expect(template.tables[0]!.columns[1]!.optionNames).toBeUndefined()
 })

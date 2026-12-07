@@ -5,7 +5,9 @@
  * It shows a template's single fields, then each table with its columns: each one's label, type and options, and
  * Required and, on a column, Once per session. Without `onChange` it is read-only. With `onChange` every label, type,
  * option and flag can be changed, and fields, tables and columns added or removed; an added one gets a fresh id from
- * its label, and a rename never changes an id, since values are kept by id. With `source`, it also shows the source
+ * its label, and a rename never changes an id, since values are kept by id. Under each field and table, its display
+ * names: what a worker sees and hears it and its options called in each language (`FORM_NAME_LANGUAGES`), folded
+ * under one line; the form's own words stay for the filled form. With `source`, it also shows the source
  * document, the instructions for the AI and Process, which replaces the template below, edits included.
  *
  * One editor, each host's look: `controls` draws its inputs, menus, checkboxes, text boxes and buttons with the host's
@@ -20,11 +22,13 @@
 import type {ReactNode} from "react"
 
 import {
+  allOptionsOf,
   CONTROLLER_TYPES,
   freshFormId,
   isSessionField,
   type FormField,
   type FormFieldType,
+  type FormNames,
   type FormTable,
   type FormTemplate,
   type FormCondition,
@@ -158,7 +162,19 @@ export const FORM_PREVIEW_COPY = {
   andIs: "{label} is (comma-separated)",
   /** Read-only: `{label}` is what it depends on, `{count}` its cases. */
   byCount: "By {label}: {count} cases",
+  /** Folded display names: `{names}` is what a worker sees it called, in each language. */
+  shownAs: "Workers see: {names}",
+  /** A place with no display names: workers see the form's own words. */
+  notNamed: "Workers see the form's words",
+  /** The display names' first column: the form's own words. */
+  onTheForm: "On the form",
+  en: "English",
+  es: "Spanish",
+  uk: "Ukrainian",
 } as const
+
+/** The languages a form's display names are written in: what workers may use. */
+export const FORM_NAME_LANGUAGES = ["en", "es", "uk"] as const
 
 /** The editor's words, by what each names. */
 export type FormPreviewCopy = Record<keyof typeof FORM_PREVIEW_COPY, string>
@@ -244,6 +260,26 @@ function notRequired(field: FormField): FormField {
 function flagged(field: FormField, flag: "required" | "perSession" | "hidden", on: boolean): FormField {
   const {[flag]: _flag, ...rest} = field
   return on ? {...rest, [flag]: true} : rest
+}
+
+/**
+ * Display names with one language's changed: empty ones dropped, none at all when every one is. English is always
+ * there while any other is: the form's own words until it's typed.
+ */
+function renamed(names: FormNames | undefined, text: string, language: string, value: string): FormNames | undefined {
+  const next: Partial<Record<string, string>> = {...names, [language]: value}
+  for (const key of Object.keys(next)) if (!next[key]?.trim()) delete next[key]
+  if (!Object.keys(next).length) return undefined
+  return {...next, en: next.en ?? text}
+}
+
+/** The field without names for options it no longer has: a renamed option's names would never be shown. */
+function withOwnOptionNames(field: FormField): FormField {
+  const {optionNames, ...rest} = field
+  if (!optionNames) return field
+  const options = allOptionsOf(field)
+  const kept = Object.fromEntries(Object.entries(optionNames).filter(([option]) => options.includes(option)))
+  return Object.keys(kept).length ? {...rest, optionNames: kept} : rest
 }
 
 /** The answers a field can depend on: single values for the session, of a plain type. A loop is refused at save. */
@@ -559,6 +595,20 @@ function TableSection({
           </ui.Button>
         ) : null}
       </div>
+      <NamesBox
+        kit={kit}
+        editable={editable}
+        rows={[
+          {
+            text: table.label,
+            names: table.names,
+            onChange: (names) => {
+              const {names: _names, ...rest} = table
+              onChange(names ? {...rest, names} : rest)
+            },
+          },
+        ]}
+      />
       {editable && kit.table ? <Headings kit={kit} column /> : null}
       {table.columns.map((column, index) => (
         <FieldRow
@@ -602,7 +652,7 @@ function FieldRow({
   rows = [],
   editable,
   kit,
-  onChange,
+  onChange: change,
 }: {
   field: FormField
   column?: boolean
@@ -612,7 +662,36 @@ function FieldRow({
   onChange(field: FormField | null): void
 }): ReactNode {
   const {copy, ui} = kit
+  const onChange = (next: FormField | null) => change(next && withOwnOptionNames(next))
   const type = TYPES.find((item) => item.type === field.type)?.label ?? field.type
+  const names = (
+    <NamesBox
+      kit={kit}
+      editable={editable}
+      rows={[
+        {
+          text: field.label,
+          names: field.names,
+          onChange: (next: FormNames | undefined) => {
+            const {names: _names, ...rest} = field
+            onChange(next ? {...rest, names: next} : rest)
+          },
+        },
+        ...(field.type === "choice"
+          ? allOptionsOf(field).map((option) => ({
+              text: option,
+              names: field.optionNames?.[option],
+              onChange: (next: FormNames | undefined) => {
+                const {[option]: _old, ...others} = field.optionNames ?? {}
+                const optionNames = next ? {...others, [option]: next} : others
+                const {optionNames: _names, ...rest} = field
+                onChange(Object.keys(optionNames).length ? {...rest, optionNames} : rest)
+              },
+            }))
+          : []),
+      ]}
+    />
+  )
   const pool: Pool = [
     ...kit.controllers.filter((item) => item.place !== field.id && !item.place.endsWith(`.${field.id}`)),
     ...rows,
@@ -633,6 +712,7 @@ function FieldRow({
         <span className="mentra-form-type">{type}</span>
         {flags.length ? <span className="mentra-form-flags">{flags.join(" · ")}</span> : null}
         {field.options ? <span className="mentra-form-options">{field.options.join(", ")}</span> : null}
+        {names}
       </div>
     )
   }
@@ -709,8 +789,51 @@ function FieldRow({
         {kit.table ? null : options}
         {kit.table ? null : depends}
       </div>
+      {names}
       {field.variants ? <Cases field={field} pool={pool} kit={kit} onChange={onChange} /> : null}
     </>
+  )
+}
+
+/** One text's display names in the box: the form's own words, its names, and where a change goes. */
+type NamesRow = {text: string; names: FormNames | undefined; onChange(names: FormNames | undefined): void}
+
+/**
+ * Display names under a field or table, folded under one line saying what workers see it called: open, a row for it
+ * and one for each of its options, the form's own words then a box per language. Read-only, the line alone.
+ */
+function NamesBox({rows, kit, editable}: {rows: NamesRow[]; kit: Kit; editable: boolean}): ReactNode {
+  const {copy, ui} = kit
+  const own = rows[0]!.names
+  const line = own
+    ? copy.shownAs.replace("{names}", FORM_NAME_LANGUAGES.flatMap((language) => own[language] ?? []).join(" · "))
+    : copy.notNamed
+  if (!editable) return <span className="mentra-form-names-line">{line}</span>
+  return (
+    <details className="mentra-form-names" ref={closesOutside}>
+      <summary>{line}</summary>
+      <div className="mentra-form-names-grid">
+        <span className="mentra-form-names-head">{copy.onTheForm}</span>
+        {FORM_NAME_LANGUAGES.map((language) => (
+          <span key={language} className="mentra-form-names-head">
+            {copy[language]}
+          </span>
+        ))}
+        {rows.map((row) => [
+          <span key={`${row.text}:text`} className="mentra-form-names-text">
+            {row.text}
+          </span>,
+          ...FORM_NAME_LANGUAGES.map((language) => (
+            <ui.Input
+              key={`${row.text}:${language}`}
+              label={`${row.text} ${copy[language]}`}
+              value={row.names?.[language] ?? ""}
+              onChange={(value) => row.onChange(renamed(row.names, row.text, language, value))}
+            />
+          )),
+        ])}
+      </div>
+    </details>
   )
 }
 

@@ -203,6 +203,7 @@ export type {
   ConfigurationSource,
   FormField,
   FormFieldType,
+  FormNames,
   FormTable,
   FormTemplate,
 } from "../modules/configuration"

@@ -13,6 +13,7 @@
 import {z} from "zod"
 
 import {
+  allOptionsOf,
   CONFIGURATION_ICONS,
   CONTROLLER_TYPES,
   controllersOf,
@@ -21,6 +22,7 @@ import {
   matchKey,
   type ConfigurationFile,
   type FormField,
+  type FormNames,
   type FormTemplate,
   type FormVariant,
 } from "./miniapp-configuration-types"
@@ -69,6 +71,11 @@ function utf8Bytes(value: string): number {
 // -- Form templates -------------------------------------------------------------------------------------------
 
 
+/** A form text's display names (`FormNames`): English and any other language by its code. */
+const FormNamesSchema = z
+  .record(z.string().regex(/^[a-z]{2}$/), z.string().trim().min(1).max(200))
+  .refine((names) => names.en !== undefined, "display names have English") as unknown as z.ZodType<FormNames>
+
 const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
@@ -79,6 +86,8 @@ const FormFieldSchema = z
     perSession: z.literal(true).optional(),
     hidden: z.literal(true).optional(),
     help: z.string().min(1).max(500).optional(),
+    names: FormNamesSchema.optional(),
+    optionNames: z.record(z.string(), FormNamesSchema).optional(),
     variants: z
       .array(
         z
@@ -99,6 +108,11 @@ const FormFieldSchema = z
   })
   .strict()
   .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+  // Like a foreign key: a name for an option the field doesn't have would never be shown, and hides a rename's miss.
+  .refine(
+    (field) => Object.keys(field.optionNames ?? {}).every((option) => allOptionsOf(field as FormField).includes(option)),
+    "optionNames name only the field's options",
+  )
   // Only some accounts have a name (one signed in with Google): a form that required it couldn't be completed.
   .refine(
     (field) => field.type !== "userName" || (!field.required && !field.variants?.some((variant) => variant.required)),
@@ -205,6 +219,7 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
           .object({
             id: z.string().regex(FORM_ID),
             label: z.string().min(1).max(200),
+            names: FormNamesSchema.optional(),
             columns: z
               .array(FormFieldSchema)
               .min(1)

@@ -29,12 +29,24 @@ export type {
   ConfigurationIcon,
   FormField,
   FormFieldType,
+  FormNames,
   FormTable,
   FormTemplate,
   FormCondition,
   FormVariant,
 } from "./modules/configuration"
-export {CONFIGURATION_ICONS, CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
+export {
+  allOptionsOf,
+  CONFIGURATION_ICONS,
+  CONTROLLER_TYPES,
+  controllersOf,
+  displayName,
+  fieldAsItStands,
+  freshFormId,
+  matchKey,
+  optionName,
+  parsePlace,
+} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
