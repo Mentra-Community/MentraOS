@@ -130,3 +130,33 @@ test("the capsule menu stays above a modal dialog, and a control it clips off do
   )
   expect(clipped!.ok).toBe(true)
 }, 60_000)
+
+test("a fixed control under the capsule counts though a container that hides its overflow holds it", async () => {
+  const [result] = await runScenarios(
+    page("capsule-fixed"),
+    [{name: "capsule-fixed", about: "capsule", steps: [{open: ""}, {see: "Inside"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks).toContainEqual({
+    step: "the page",
+    ok: false,
+    detail: `"Add" is under the capsule menu, where a tap reaches the app's minimize and close`,
+  })
+  // Unless the container holds its fixed children (a transform here): then it clips them again.
+  const [held] = await runScenarios(
+    page("capsule-held"),
+    [{name: "capsule-held", about: "capsule", steps: [{open: ""}, {see: "Held"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(held!.ok).toBe(true)
+}, 30_000)
+
+test("the capsule menu comes back when the page takes out an open dialog it was in", async () => {
+  const [result] = await runScenarios(
+    page("capsule-removed"),
+    [{name: "capsule-removed", about: "capsule", steps: [{open: ""}, {tap: "Open"}, {tap: "Remove"}, {tap: "Under"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks).toContainEqual(expect.objectContaining({step: 'tap "Under"', ok: false}))
+  expect(result!.checks).not.toContainEqual(expect.objectContaining({step: 'tap "Remove"', ok: false}))
+}, 30_000)
