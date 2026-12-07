@@ -114,3 +114,19 @@ test("a control under the capsule menu fails the scenario, and the menu takes th
   )
   expect(tapped!.checks[0]).toMatchObject({step: 'tap "Add"', ok: false})
 }, 60_000)
+
+test("the capsule menu stays above a modal dialog, and a control it clips off doesn't count", async () => {
+  const [modal] = await runScenarios(
+    page("capsule-modal"),
+    [{name: "capsule-modal", about: "capsule", steps: [{open: ""}, {tap: "Open"}, {see: "A sheet"}, {tap: "Close"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(modal!.checks).toContainEqual({step: 'see "A sheet"', ok: true})
+  expect(modal!.checks).toContainEqual(expect.objectContaining({step: 'tap "Close"', ok: false}))
+  const [clipped] = await runScenarios(
+    page("capsule-clipped"),
+    [{name: "capsule-clipped", about: "capsule", steps: [{open: ""}, {see: "First row"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(clipped!.ok).toBe(true)
+}, 60_000)

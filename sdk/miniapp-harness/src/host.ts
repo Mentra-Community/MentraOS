@@ -340,30 +340,47 @@ export class ScreenHost {
 
 /**
  * Runs in the page before its scripts: draws the capsule menu (CapsuleMenu.tsx's 80×32 pill with minimize and close)
- * at `capsule`, above everything, in a closed shadow root outside `body`, so the page's own queries never find it.
+ * at `capsule`, in a closed shadow root outside `body` (inside the topmost modal dialog while one is open), so the
+ * page's own queries never find it. The app draws it above the web view, so it's a popover in the top layer, raised
+ * again over each modal dialog or popover the page opens later (the top layer stacks in the order things enter it).
  */
 function drawCapsule({capsule, dark}: {capsule: CapsuleMenuRect; dark: boolean}): void {
   const draw = () => {
     const host = document.createElement("mentra-harness-capsule")
     host.setAttribute("aria-hidden", "true")
+    host.popover = "manual"
+    host.style.cssText = `all:initial;position:fixed;inset:auto;margin:0;top:${capsule.top}px;left:${capsule.left}px;
+      width:${capsule.width}px;height:${capsule.height}px;overflow:visible;background:transparent;border:0;padding:0`
     const root = host.attachShadow({mode: "closed"})
     const ink = dark ? "#FFFFFF" : "#000000"
-    root.innerHTML = `<div style="position:fixed;z-index:2147483647;top:${capsule.top}px;left:${capsule.left}px;
-      width:${capsule.width}px;height:${capsule.height}px;border-radius:9999px;display:flex;align-items:center;
+    root.innerHTML = `<div style="width:100%;height:100%;border-radius:9999px;display:flex;align-items:center;
       justify-content:space-around;background:${dark ? "rgba(40,40,40,0.85)" : "rgba(255,255,255,0.85)"};
       box-shadow:0 2px 8px rgba(0,0,0,0.12);backdrop-filter:blur(12px)">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" stroke="${ink}" stroke-width="2" stroke-linecap="round"/></svg>
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="${ink}" stroke-width="2" stroke-linecap="round"/></svg>
     </div>`
     document.documentElement.appendChild(host)
+    host.showPopover()
+    const raise = () => {
+      host.hidePopover()
+      // A modal dialog makes everything outside it inert: the capsule moves into the topmost one, to keep its taps.
+      const modal = Array.from(document.querySelectorAll("dialog")).filter((dialog) => dialog.matches(":modal")).pop()
+      const parent = modal ?? document.documentElement
+      if (host.parentNode !== parent) parent.appendChild(host)
+      host.showPopover()
+    }
+    // A modal dialog opening, or another popover.
+    new MutationObserver(raise).observe(document.documentElement, {subtree: true, attributeFilter: ["open"]})
+    document.addEventListener("toggle", (event) => event.target !== host && raise(), {capture: true})
   }
   if (document.documentElement) draw()
   else document.addEventListener("DOMContentLoaded", draw, {once: true})
 }
 
 /**
- * Runs in the page: the controls shown under `capsule`, by name. One scrolled under it (its page or a scrolling
- * ancestor isn't at the top) doesn't count: it's in place at the top of its page, or fixed there, that it's stuck under.
+ * Runs in the page: the controls shown under `capsule`, by name. Only the part of a control its containers don't clip
+ * counts, and one scrolled under the capsule (its page or a scrolling ancestor isn't at the top) doesn't count: it's
+ * in place at the top of its page, or fixed there, that it's stuck under.
  */
 function controlsUnder(capsule: CapsuleMenuRect): string[] {
   const selector =
@@ -371,22 +388,27 @@ function controlsUnder(capsule: CapsuleMenuRect): string[] {
     '[role="checkbox"], [role="menuitem"]'
   const found: string[] = []
   for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
-    const box = element.getBoundingClientRect()
-    const overlaps =
-      box.width > 0 &&
-      box.height > 0 &&
-      box.left < capsule.left + capsule.width &&
-      box.right > capsule.left &&
-      box.top < capsule.top + capsule.height &&
-      box.bottom > capsule.top
-    if (!overlaps || getComputedStyle(element).visibility === "hidden") continue
+    if (getComputedStyle(element).visibility === "hidden") continue
+    let {left, top, right, bottom} = element.getBoundingClientRect()
     let pinned = false, scrolled = false
     for (let node: HTMLElement | null = element; node; node = node.parentElement) {
-      const position = getComputedStyle(node).position
-      if (position === "fixed" || position === "sticky") pinned = true
-      if (node !== document.documentElement && node !== document.body && node.scrollTop > 0) scrolled = true
+      const style = getComputedStyle(node)
+      if (style.position === "fixed" || style.position === "sticky") pinned = true
+      if (node === element || node === document.documentElement || node === document.body) continue
+      if (node.scrollTop > 0) scrolled = true
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+        const clip = node.getBoundingClientRect()
+        left = Math.max(left, clip.left)
+        top = Math.max(top, clip.top)
+        right = Math.min(right, clip.right)
+        bottom = Math.min(bottom, clip.bottom)
+      }
     }
-    if (scrolled || (window.scrollY > 0 && !pinned)) continue
+    const overlaps =
+      right > left &&
+      bottom > top &&
+      left < capsule.left + capsule.width && right > capsule.left && top < capsule.top + capsule.height && bottom > capsule.top
+    if (!overlaps || scrolled || (window.scrollY > 0 && !pinned)) continue
     const name = element.getAttribute("aria-label") || element.textContent?.trim().replace(/\s+/g, " ").slice(0, 40)
     found.push(`"${name || element.tagName.toLowerCase()}"`)
   }
