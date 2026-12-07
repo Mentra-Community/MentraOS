@@ -73,6 +73,7 @@ describe("speech-to-text catalog", () => {
   test("finds the listed model for a language", () => {
     expect(manager.findModelForLanguage("ru-RU")?.code).toBe("ru")
     expect(manager.findModelForLanguage("FR-fr")?.code).toBe("fr")
+    expect(manager.findModelForLanguage("es-MX")?.code).toBe("es")
     expect(manager.findModelForLanguage("ja-JP")).toBeUndefined()
   })
 

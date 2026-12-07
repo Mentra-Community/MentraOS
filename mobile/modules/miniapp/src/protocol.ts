@@ -366,6 +366,9 @@ export enum MiniappResponseType {
   /** Push: host color scheme (light/dark) changed. */
   COLOR_SCHEME_CHANGE = "miniapp_color_scheme_change",
 
+  /** Push: the person's preferred language changed. Carries {language}, a registry BCP-47 tag. */
+  LANGUAGE_CHANGE = "miniapp_language_change",
+
   /**
    * Push: speaker playback state transitioned. Per-miniapp; the runtime sends
    * to the owning miniapp only. Carries {state, errorCode?, errorMessage?,

@@ -28,6 +28,7 @@ import {ConfigurationModule, type ConfigurationSource} from "./modules/configura
 import {DashboardAPI} from "./modules/dashboard"
 import {DisplayManager} from "./modules/display"
 import {EventManager, type TranscriptionEventRoute, type UnsubscribeFn} from "./modules/events"
+import {isTranscriptionLanguage, type TranscriptionLanguage} from "./modules/languages"
 import type {SpeechProcessingOptions} from "./modules/speechProcessing"
 import {GlassesModule} from "./modules/glasses"
 import {HeadingModule} from "./modules/heading"
@@ -114,6 +115,8 @@ export interface ConnectAckPayload {
   capabilities: GlassesCapabilities | null
   visibility?: MiniappVisibility
   colorScheme?: MiniappColorScheme
+  /** The person's preferred language, a registry BCP-47 tag. Absent on Mentra Apps before 3.5. */
+  language?: string
   /**
    * Manifest-declared permission record. Mirrors cloud SDK v3's PermissionRecord:
    * `{location, microphone, camera, notifications, calendar}` — booleans
@@ -259,6 +262,7 @@ type SessionEmitterEvents = {
   visibility: (v: MiniappVisibility) => void
   capabilities: (cap: GlassesCapabilities | null) => void
   colorScheme: (scheme: MiniappColorScheme) => void
+  language: (language: TranscriptionLanguage) => void
   permissions: (perms: PermissionRecord) => void
   speakerState: (event: import("./modules/speaker").SpeakerStateEvent) => void
   meetingState: (event: import("./modules/meeting").MeetingState) => void
@@ -344,6 +348,13 @@ export class MiniappSession<TChannels extends object = any> {
   public visibility: MiniappVisibility = "foreground"
   /** Host color scheme. Seeded from window.MentraOS, updated via session events. */
   public colorScheme: MiniappColorScheme = "light"
+  /**
+   * The person's preferred language in the Mentra App, a registry BCP-47 tag such as `"es-ES"`, set by the time the
+   * session is ready. It follows the phone's language unless the person picked another. `null` on Mentra Apps before
+   * 3.5, which don't send it: use your own default then. Follow changes with `onLanguageChange`. Transcription and
+   * speech already use it when you name no language.
+   */
+  public language: TranscriptionLanguage | null = null
 
   /** True after CONNECT_ACK. Observe with waitForReady() or the "ready" event. */
   public ready = false
@@ -852,6 +863,11 @@ export class MiniappSession<TChannels extends object = any> {
     return this.on("colorScheme", handler)
   }
 
+  /** Called with the person's new preferred language when they change it in the Mentra App. See `language`. */
+  onLanguageChange(handler: (language: TranscriptionLanguage) => void): () => void {
+    return this.on("language", handler)
+  }
+
   // -------------------------------------------------------------------------
   // Internal — transport glue
   // -------------------------------------------------------------------------
@@ -917,6 +933,7 @@ export class MiniappSession<TChannels extends object = any> {
         if (ack.colorScheme === "light" || ack.colorScheme === "dark") {
           this.colorScheme = ack.colorScheme
         }
+        if (typeof ack.language === "string" && isTranscriptionLanguage(ack.language)) this.language = ack.language
         if (ack.auth) {
           this.applyAuth(ack.auth)
           if (!this.userId) this.userId = ack.auth.mentraUserId
@@ -1089,6 +1106,15 @@ export class MiniappSession<TChannels extends object = any> {
         if (next === "light" || next === "dark") {
           this.colorScheme = next
           this.emitter.emit("colorScheme", next)
+        }
+        return
+      }
+
+      case MiniappResponseType.LANGUAGE_CHANGE: {
+        const next = payload.language
+        if (typeof next === "string" && isTranscriptionLanguage(next) && next !== this.language) {
+          this.language = next
+          this.emitter.emit("language", next)
         }
         return
       }

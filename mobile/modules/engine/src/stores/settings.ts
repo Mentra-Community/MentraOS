@@ -608,6 +608,15 @@ export const SETTINGS: Record<string, Setting> = {
     saveOnServer: true,
     persist: true,
   },
+  // The person's language, a registry BCP-47 tag ("es-ES"). Empty follows the phone's language. Miniapps read it
+  // through `session.language`, and speech uses it when a miniapp names no language (services/preferredLanguage.ts).
+  preferred_language: {
+    key: "preferred_language",
+    defaultValue: () => "",
+    writable: true,
+    saveOnServer: true,
+    persist: true,
+  },
   enforce_local_transcription: {
     key: "enforce_local_transcription",
     defaultValue: () => false,

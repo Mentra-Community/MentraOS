@@ -113,6 +113,7 @@ import {
   resolveCaptureAudio,
 } from "../runtime/streamConfig"
 import {toLanguageHint} from "@mentra/cloud-protocol/languages"
+import {onPreferredLanguageChange, preferredLanguage} from "./preferredLanguage"
 import type {
   AudioPosition,
   AudioSubscription,
@@ -1917,6 +1918,7 @@ class LocalMiniappRuntime {
         capabilities,
         permissions: declaredPermissions,
         visibility: this.currentVisiblePackage() === packageName ? "foreground" : "background",
+        language: preferredLanguage(),
         ...this.configurationOf(packageName, existing.installedManifest),
         // The SDK's HostFeatures. miniappInstall: system-list miniapps may call session.miniapps.install({url});
         // the Mentra Apps before it answer NOT_PERMITTED.
@@ -2965,7 +2967,13 @@ class LocalMiniappRuntime {
         }
         if (run.cancelled) return true
 
-        const languageCode = ttsModelManager.getAvailableLanguages().some((l) => l.code === voice) ? voice : undefined
+        // The text's language when the miniapp names it, else a language named as the voice, else the person's. Each
+        // call names its own: the voice keeps the last language it spoke, so a default left out would inherit another
+        // miniapp's English.
+        const primary = (tag: unknown) => (typeof tag === "string" ? tag.split("-")[0].toLowerCase() : undefined)
+        const languageCode = [primary(payload.language), voice, primary(preferredLanguage())].find(
+          (code) => !!code && ttsModelManager.getAvailableLanguages().some((l) => l.code === code),
+        )
         const offlineSentences = sentences
 
         if (offlineSentences.length > 1) {
@@ -6406,8 +6414,16 @@ class LocalMiniappRuntime {
       onDevice: isFeatureEnabled("onDeviceSpeech"),
       localLanguage: localSttFallbackCoordinator.getActiveLanguage(),
       pickedLanguage: sttModelManager.getBcp47ForLanguage(),
-      hints: this.transcriptionHintsByApp.get(packageName) ?? [],
+      hints: this.transcriptionHintsOf(packageName),
     }
+  }
+
+  /** The app's `configure({languageHints})`, or the person's language when it gave none. */
+  private transcriptionHintsOf(packageName: string): string[] {
+    const configured = this.transcriptionHintsByApp.get(packageName)
+    if (configured?.length) return configured
+    const hint = toLanguageHint(preferredLanguage())
+    return hint ? [hint] : []
   }
 
   /**
@@ -6516,7 +6532,7 @@ class LocalMiniappRuntime {
     // apply to the auto-mode TRANSCRIPTION subscription (the wire schema has
     // no hints field on specific-language sources — the language IS the hint
     // there), and are deliberately NOT attached to translation sources.
-    const hintUnion = [...new Set([...this.transcriptionHintsByApp.values()].flat())].sort()
+    const hintUnion = [...new Set([...this.connectedApps.keys()].flatMap((app) => this.transcriptionHintsOf(app)))].sort()
     const langSource = (code: string): LanguageSource =>
       code === "auto" || code === "*" ? {mode: "auto"} : {mode: "specific", code}
     for (const stream of cloudStreams) {
@@ -6647,6 +6663,13 @@ class LocalMiniappRuntime {
     // hands listeners to the on-device model at once, and back on reconnect.
     cloudClientService.onConnectionChange(() => this.updateCloudSubscriptions())
     sttModelManager.onSelectionChanged(() => this.updateCloudSubscriptions())
+    // The person's language: every miniapp hears it, and it is the default transcription hint.
+    onPreferredLanguageChange((language) => {
+      for (const packageName of this.handshookApps) {
+        this.sendToMiniapp(packageName, {type: MiniappResponseType.LANGUAGE_CHANGE, language})
+      }
+      this.updateCloudSubscriptions()
+    })
     // Routing compares each listener's language with the picked model's, so read
     // the saved Speech-page choice now, not only once on-device speech is needed.
     void sttModelManager.getCurrentLanguageFromPreferences()
@@ -6691,7 +6714,7 @@ class LocalMiniappRuntime {
       return {language, state: "unavailable", reason: "No on-device transcription subscription"}
     }
     // "auto" follows the picked model; any other language must be the picked one.
-    const hints = this.transcriptionHintsByApp.get(packageName) ?? []
+    const hints = this.transcriptionHintsOf(packageName)
     if (!onDeviceListeners.some((listener) => onDeviceServes(listener, language, hints))) {
       return {language, state: "unavailable", reason: this.otherLanguageReason(language, onDeviceListeners)}
     }
@@ -6718,11 +6741,11 @@ class LocalMiniappRuntime {
       .map((listener) => listener.stream.slice("transcription:".length))
       .find((stream) => stream !== "auto")
     if (!requested) {
-      return `The on-device speech model is ${language}; choose another language on the Speech page`
+      return `The on-device speech model is ${language}; set another language on the Speech page`
     }
     const model = sttModelManager.findModelForLanguage(requested)
     if (!model) return `No on-device speech model for ${requested}`
-    return `The on-device speech model is ${language}; choose ${model.displayName} on the Speech page`
+    return `The on-device speech model is ${language}; set your language to ${model.displayName} on the Speech page`
   }
 
   private sendTranscriptionModelStatus(packageName: string, force = false): void {

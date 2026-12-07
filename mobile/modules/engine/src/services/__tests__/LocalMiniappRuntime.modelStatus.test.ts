@@ -11,8 +11,10 @@ const begin = source.indexOf("  private transcriptionModelStatusFor(")
 const end = source.indexOf("  /** Bumped after each final local transcript", begin)
 const cloudSpeechBegin = source.indexOf("  private cloudSpeechUp(")
 const cloudSpeechUp = source.slice(cloudSpeechBegin, source.indexOf("\n  }\n", cloudSpeechBegin) + 5)
+const hintsBegin = source.indexOf("  private transcriptionHintsOf(")
+const hintsOf = source.slice(hintsBegin, source.indexOf("\n  }\n", hintsBegin) + 5)
 const code = new Bun.Transpiler({loader: "ts"}).transformSync(
-  `class Host { ${cloudSpeechUp} ${source.slice(begin, end)} }`,
+  `class Host { ${cloudSpeechUp} ${hintsOf} ${source.slice(begin, end)} }`,
 )
 
 let coordinatorStatus: {code: string; language: string; state: string; progress?: number; reason?: string}
@@ -26,6 +28,8 @@ const Host = new Function(
   "MiniappStreamType",
   "MiniappResponseType",
   "onDeviceServes",
+  "preferredLanguage",
+  "toLanguageHint",
   `${code}; return Host`,
 )(
   {getModelStatus: () => coordinatorStatus},
@@ -39,6 +43,8 @@ const Host = new Function(
   {TRANSCRIPTION: "transcription", TRANSCRIPTION_MODEL_STATUS: "transcription_model_status"},
   {EVENT: "miniapp_event"},
   onDeviceServes,
+  () => "en-US",
+  (tag: string) => tag.split("-")[0],
 )
 
 type Listeners = Record<string, SpeechProcessing>
@@ -107,7 +113,7 @@ test("the reason says which Speech-page model serves the language, or that none 
     russian: {"transcription:ru-RU": "localOnly"},
   })
   expect(runtime.transcriptionModelStatusFor("french").reason).toBe(
-    "The on-device speech model is en-US; choose Français on the Speech page",
+    "The on-device speech model is en-US; set your language to Français on the Speech page",
   )
   expect(runtime.transcriptionModelStatusFor("russian")).toEqual({
     language: "en-US",

@@ -51,6 +51,8 @@ export {
   MiniappValidationError,
   SUPPORTED_LANGUAGE_HINTS,
   SUPPORTED_TRANSCRIPTION_LANGUAGES,
+  inLanguage,
+  languageNames,
   isTranscriptionLanguage,
 } from "./modules/languages"
 export type {LanguageHint, TranscriptionLanguage} from "./modules/languages"

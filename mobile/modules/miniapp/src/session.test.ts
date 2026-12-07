@@ -279,6 +279,38 @@ describe("MiniappSession auto-PONG", () => {
   })
 })
 
+describe("MiniappSession language", () => {
+  async function connected(ack: object): Promise<{transport: FakeTransport; session: MiniappSession}> {
+    const transport = new FakeTransport()
+    const session = new MiniappSession({transport})
+    const connectPromise = session.connect()
+    transport.deliverFromPhone({
+      type: MiniappResponseType.CONNECT_ACK,
+      userId: "u",
+      packageName: "p",
+      capabilities: null,
+      ...ack,
+    })
+    await connectPromise
+    return {transport, session}
+  }
+
+  test("the person's language arrives with the session and its changes reach onLanguageChange", async () => {
+    const {transport, session} = await connected({language: "uk-UA"})
+    expect(session.language).toBe("uk-UA")
+    const heard: string[] = []
+    session.onLanguageChange((language) => heard.push(language))
+    transport.deliverFromPhone({type: MiniappResponseType.LANGUAGE_CHANGE, language: "es-ES"})
+    expect(session.language).toBe("es-ES")
+    expect(heard).toEqual(["es-ES"])
+  })
+
+  test("a Mentra App that sends no language leaves it null", async () => {
+    const {session} = await connected({})
+    expect(session.language).toBeNull()
+  })
+})
+
 describe("MiniappSession auth", () => {
   test("session.auth reads miniapp token from CONNECT_ACK", async () => {
     const transport = new FakeTransport()

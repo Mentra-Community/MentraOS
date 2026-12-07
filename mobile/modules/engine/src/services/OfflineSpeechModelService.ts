@@ -1,5 +1,6 @@
 // import NetInfo from "@react-native-community/netinfo"
 
+import {onPreferredLanguageChange, preferredLanguage} from "./preferredLanguage"
 import STTModelManager from "./STTModelManager"
 import TTSModelManager from "./TTSModelManager"
 import WakeWordModelManager from "./WakeWordModelManager"
@@ -42,6 +43,7 @@ class OfflineSpeechModelService {
   startBackgroundDownloads(): void {
     if (this.started) return
     this.started = true
+    this.followPreferredLanguage()
 
     // Wi-Fi gate (currently disabled — uncomment to skip background downloads on cellular):
     // NetInfo.fetch().then((state) => {
@@ -107,20 +109,65 @@ class OfflineSpeechModelService {
     }
   }
 
+  /**
+   * Make the on-device recognizer run the model for the person's language, downloading it if needed. A call
+   * during a running one runs it again afterwards, so a language change mid-download still lands.
+   */
   async ensureSttModel(): Promise<void> {
+    this.sttAgain = true
     if (this.sttPromise) return this.sttPromise
-    this.sttPromise = this.ensureSttModelInner().finally(() => {
+    this.sttPromise = this.repeat("stt", () => this.ensureSttModelInner()).finally(() => {
       this.sttPromise = null
     })
     return this.sttPromise
   }
 
+  /** Make the on-device voice speak the person's language, downloading it if needed. */
   async ensureTtsModel(): Promise<void> {
+    this.ttsAgain = true
     if (this.ttsPromise) return this.ttsPromise
-    this.ttsPromise = this.ensureTtsModelInner().finally(() => {
+    this.ttsPromise = this.repeat("tts", () => this.ensureTtsModelInner()).finally(() => {
       this.ttsPromise = null
     })
     return this.ttsPromise
+  }
+
+  private sttAgain = false
+  private ttsAgain = false
+
+  private async repeat(kind: "stt" | "tts", run: () => Promise<void>): Promise<void> {
+    const again = () => (kind === "stt" ? this.sttAgain : this.ttsAgain)
+    while (again()) {
+      if (kind === "stt") this.sttAgain = false
+      else this.ttsAgain = false
+      await run()
+    }
+    // The model in use may have changed with no download (one already on the phone): say so, so the Speech page shows it.
+    const current = kind === "stt" ? STTModelManager.getCurrentLanguage() : TTSModelManager.getCurrentLanguage()
+    this.setStatus({kind, languageCode: current, stage: "complete", percent: 100})
+  }
+
+  /** Move the on-device models to the person's language whenever it changes. */
+  private followPreferredLanguage(): void {
+    onPreferredLanguageChange(() => {
+      void this.ensureSttModel().catch((error) => console.warn("OFFLINE_MODELS: STT model setup failed:", error))
+      void this.ensureTtsModel().catch((error) => console.warn("OFFLINE_MODELS: TTS model setup failed:", error))
+    })
+  }
+
+  /** The listed STT model for the person's language; none (for example Ukrainian) keeps the saved one. */
+  private wantedSttCode(saved: string): string {
+    return (
+      STTModelManager.findModelForLanguage(preferredLanguage())?.code ?? (saved || STTModelManager.getCurrentLanguage())
+    )
+  }
+
+  /** The on-device voice's language for the person's language; one it can't speak keeps the saved one. */
+  private wantedTtsCode(saved: string): string {
+    const primary = preferredLanguage().split("-")[0]
+    return TTSModelManager.getAvailableLanguages().some((language) => language.code === primary)
+      ? primary
+      : saved || TTSModelManager.getCurrentLanguage()
   }
 
   /**
@@ -171,31 +218,32 @@ class OfflineSpeechModelService {
   }
 
   private async ensureSttModelInner(): Promise<void> {
-    const preferred = await STTModelManager.getCurrentLanguageFromPreferences()
-    const replacement = preferred ? STTModelManager.getLegacyReplacement(preferred) : undefined
-    if (replacement) {
-      await this.replaceLegacySttModel(preferred, replacement)
+    const saved = await STTModelManager.getCurrentLanguageFromPreferences()
+    const replacement = saved ? STTModelManager.getLegacyReplacement(saved) : undefined
+    const code = this.wantedSttCode(replacement ?? saved)
+    if (replacement && code === replacement) {
+      await this.replaceLegacySttModel(saved, replacement)
       return
     }
-    const code = preferred || STTModelManager.getCurrentLanguage()
 
     if (await STTModelManager.isModelAvailable(code)) {
       await STTModelManager.activateLanguage(code)
       console.log(`OFFLINE_MODELS: STT model ready: ${code}`)
-      return
+    } else {
+      await this.downloadSttModel(code)
+      // The person's language can change while this downloads; the next pass takes the new one.
+      if (this.wantedSttCode(replacement ?? saved) === code) await STTModelManager.activateLanguage(code)
     }
-
-    await this.downloadSttModel(code)
-    // The user can pick another language on the Speech page while this downloads.
-    if (STTModelManager.getCurrentLanguage() === code) await STTModelManager.activateLanguage(code)
+    // A legacy model the person's language replaced with another one is freed once that one runs.
+    if (replacement && STTModelManager.getCurrentLanguage() !== saved) await STTModelManager.deleteModel(saved)
   }
 
   /**
    * A saved model that is no longer listed (the old English Zipformer) keeps
    * running while its replacement downloads; then the replacement becomes the
    * saved model and the old folder is deleted. A failed download leaves the old
-   * model in place and runs again next launch. If the user picked another model
-   * during the download, that choice stands and only the old folder is removed.
+   * model in place and runs again next launch. Used only when the person's
+   * language has no other model; one that has gets that model instead.
    */
   private async replaceLegacySttModel(legacy: string, replacement: string): Promise<void> {
     console.log(`OFFLINE_MODELS: replacing saved STT model ${legacy} with ${replacement}`)
@@ -206,8 +254,8 @@ class OfflineSpeechModelService {
   }
 
   private async ensureTtsModelInner(): Promise<void> {
-    const preferred = await TTSModelManager.getCurrentLanguageFromPreferences()
-    const code = preferred || TTSModelManager.getCurrentLanguage()
+    const saved = await TTSModelManager.getCurrentLanguageFromPreferences()
+    const code = this.wantedTtsCode(saved)
 
     if (await TTSModelManager.isModelAvailable(code)) {
       await TTSModelManager.activateLanguage(code)

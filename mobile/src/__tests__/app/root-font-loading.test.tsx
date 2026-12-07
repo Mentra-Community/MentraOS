@@ -20,6 +20,7 @@ jest.mock("expo-splash-screen", () => ({
 jest.mock("@/effects/SentrySetup", () => ({SentrySetup: jest.fn(), SentryNavigationIntegration: {}}))
 jest.mock("@/theme", () => ({customFontsToLoad: {redHatDisplayRegular: 1}}))
 jest.mock("@/i18n", () => ({initI18n: jest.fn().mockResolvedValue(undefined)}))
+jest.mock("@/i18n/followPreferredLanguage", () => ({followPreferredLanguage: jest.fn().mockResolvedValue(undefined)}))
 jest.mock("@/utils/formatDate", () => ({loadDateFnsLocale: jest.fn().mockResolvedValue(undefined)}))
 jest.mock("@mentra/engine", () => ({engine: {settings: {loadAll: jest.fn()}}}))
 jest.mock("@mentra/engine-host-internal", () => ({logBuffer: {startConsoleInterception: jest.fn()}}))
