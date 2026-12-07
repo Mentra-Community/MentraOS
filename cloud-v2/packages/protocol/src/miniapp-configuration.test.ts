@@ -3,9 +3,7 @@ import {
   checkLayer,
   CONFIGURATION_ICONS,
   ConfigurationDeclarationSchema,
-  displayName,
   fieldAsItStands,
-  optionName,
   FormTemplateSchema,
   type FormField,
   configurationFiles,
@@ -320,32 +318,5 @@ describe("form template variants", () => {
     const other = {id: "parts", label: "Parts", columns: [{id: "part", label: "Part", type: "choice", options: ["a"], variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], options: ["b"]}]}]}
     const template = dvi({area: {variants: undefined}})
     expect(problem({...template, tables: [...template.tables, other]})).toContain("value per row of another place")
-  })
-})
-
-describe("form display names", () => {
-  const template = (column: object) => ({
-    fields: [],
-    tables: [{id: "damages", label: "Damages", names: {en: "Damages", es: "Daños"}, columns: [{id: "severity", label: "Damage Severity Desc", type: "choice", options: ["1 - Less Than & Including 1 in."], variants: [{when: [{place: "damages.make", is: ["Kia"]}], options: ["9 - Glass"]}], ...column}, {id: "make", label: "Make", type: "text", perSession: true}]}],
-  })
-  const severity = {
-    names: {en: "Damage severity", es: "Gravedad del daño"},
-    optionNames: {"1 - Less Than & Including 1 in.": {en: "Less than 1 inch", es: "Menos de 1 pulgada"}, "9 - Glass": {en: "Glass"}},
-  }
-
-  test("a field's, a table's and its own or its variants' options' names stand; English is always there; no name for an option it hasn't", () => {
-    expect(FormTemplateSchema.safeParse(template(severity)).success).toBe(true)
-    expect(FormTemplateSchema.safeParse(template({names: {es: "Gravedad"}})).success).toBe(false)
-    expect(FormTemplateSchema.safeParse(template({optionNames: {"2 - Over 1 in.": {en: "Over 1 inch"}}})).success).toBe(false)
-  })
-
-  test("what a worker sees: the name in their language, else English, else the form's own words", () => {
-    const field = {...(template(severity).tables[0]!.columns[0] as FormField)}
-    expect(displayName(field, "es-MX")).toBe("Gravedad del daño")
-    expect(displayName(field, "uk")).toBe("Damage severity")
-    expect(displayName({label: "Make"}, "es")).toBe("Make")
-    expect(optionName(field, "1 - Less Than & Including 1 in.", "es")).toBe("Menos de 1 pulgada")
-    expect(optionName(field, "9 - Glass", "es")).toBe("Glass")
-    expect(optionName(field, "Other", "es")).toBe("Other")
   })
 })

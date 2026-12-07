@@ -66,39 +66,7 @@ export interface FormField {
   variants?: FormVariant[]
   /** How to answer it, for the worker and the AI: "1–9, standing in front of the panel; #1 at the near left corner". */
   help?: string
-  /** What a worker sees and hears it called, in their language: `label` stays the form's own, for the filled form. */
-  names?: FormNames
-  /**
-   * What a worker sees and hears each option called, by the option as listed (its own or a variant's): "Less than 1
-   * inch" for "1 - Less Than & Including 1 in.". The filled form still gets the option as listed.
-   */
-  optionNames?: Record<string, FormNames>
 }
-/**
- * A form's text as a worker sees and hears it, by language code (`en`, `es`, `uk`): short plain words, no codes or
- * abbreviations, "Damage severity" for the column "Damage Severity Desc". English is always there. The form itself, its
- * export and its report keep the form's own words.
- */
-export type FormNames = {en: string} & Partial<Record<string, string>>
-
-/** The words for `language` (its primary subtag), else English, else the form's own `text`. */
-function inNames(names: FormNames | undefined, language: string | null | undefined, text: string): string {
-  if (!names) return text
-  return names[language?.split("-")[0].toLowerCase() ?? "en"] ?? names.en ?? text
-}
-
-/** A field, column or table as a worker sees and hears it in `language`: its display name, else its label. */
-export const displayName = (place: {label: string; names?: FormNames}, language: string | null | undefined): string =>
-  inNames(place.names, language, place.label)
-
-/** An option as a worker sees and hears it in `language`: its display name, else the option as listed. */
-export const optionName = (field: FormField, option: string, language: string | null | undefined): string =>
-  inNames(field.optionNames?.[option], language, option)
-
-/** Every option a field may take: its own and its variants', once each. */
-export const allOptionsOf = (field: FormField): string[] => [
-  ...new Set([...(field.options ?? []), ...(field.variants ?? []).flatMap((variant) => variant.options ?? [])]),
-]
 /**
  * One answer a case depends on: a controller and the values that pick the case. `place` is a single field's id, or
  * `table.column` for a column: a once-per-session column's one value, or, for a column of the same table, the row's.
@@ -118,8 +86,6 @@ export interface FormVariant {
 export interface FormTable {
   id: string
   label: string
-  /** What a worker sees it called, in their language (`FormNames`). */
-  names?: FormNames
   columns: FormField[]
 }
 export interface FormTemplate {
@@ -216,14 +182,6 @@ export function freshFormId(label: string, taken: Iterable<string>): string {
  * tables in the template, columns in their table), `options` on a choice only, and `perSession` on columns only.
  */
 export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
-  const names = {
-    type: "object",
-    required: ["en"],
-    propertyNames: {pattern: "^[a-z]{2}$"},
-    additionalProperties: {type: "string", minLength: 1, maxLength: 200},
-    description:
-      "What a worker sees and hears it called, by language code (en, es, uk): short plain words, no codes or abbreviations. label stays the form's own",
-  }
   const field = (perSession: boolean) => ({
     type: "object",
     additionalProperties: false,
@@ -241,12 +199,6 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),
       hidden: {const: true, description: "Not asked, shown or written unless a variant shows it"},
       help: {type: "string", maxLength: 500, description: "How to answer it, for the worker and the AI"},
-      names,
-      optionNames: {
-        type: "object",
-        additionalProperties: names,
-        description: "Each option's display names, by the option as listed (its own or a variant's); the filled form gets the option as listed",
-      },
       variants: {
         type: "array",
         maxItems: 20,
@@ -295,7 +247,6 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
           properties: {
             id: {type: "string", pattern: "^[a-z0-9_]{1,40}$"},
             label: {type: "string", minLength: 1, maxLength: 200},
-            names,
             columns: {type: "array", minItems: 1, maxItems: 50, items: field(true)},
           },
         },
