@@ -827,6 +827,8 @@ const en = {
     speechSettings: "Speech",
     language: "Language",
     phoneLanguage: "Phone language ({{name}})",
+    languageSearch: "Search languages",
+    languageNoMatch: "No language matches “{{query}}”",
     languageFooter: "Miniapps use this language to listen, speak and show their screens.",
     speechRecognitionModel: "Speech recognition on this phone",
     voiceModel: "Voice on this phone",

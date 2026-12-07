@@ -841,6 +841,8 @@ const uk: UkrainianTranslations = {
     speechSettings: "Мовлення",
     language: "Мова",
     phoneLanguage: "Мова телефону ({{name}})",
+    languageSearch: "Пошук мов",
+    languageNoMatch: "Жодна мова не відповідає «{{query}}»",
     languageFooter: "Мінізастосунки використовують цю мову, щоб слухати, говорити й показувати свої екрани.",
     speechRecognitionModel: "Розпізнавання мовлення на цьому телефоні",
     voiceModel: "Голос на цьому телефоні",
