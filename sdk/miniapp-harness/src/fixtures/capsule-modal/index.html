@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+  <body style="margin: 0">
+    <!-- A modal dialog, in the top layer, with Close where the small phone's capsule menu sits. -->
+    <dialog id="sheet" style="margin: 0; padding: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none">
+      <button style="position: fixed; top: 28px; right: 16px; width: 80px; height: 32px">Close</button>
+      <p>A sheet</p>
+    </dialog>
+    <button style="margin-top: 100px" onclick="document.getElementById('sheet').showModal()">Open</button>
+    <script>
+      mentra.ready()
+    </script>
+  </body>
+</html>
