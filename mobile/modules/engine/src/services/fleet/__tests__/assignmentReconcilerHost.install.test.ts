@@ -131,9 +131,7 @@ interface Installed {
 }
 let phone: Map<string, Installed>
 let running: Set<string>
-/** Running miniapps offered their update, and those whose offer the person took. */
-let offered: Set<string>
-let accepted: Set<string>
+let prompts: Map<string, (answer: "update" | "not_now") => void>
 let releaseInstalls: Array<{bundleUrl: string; options: ReleaseInstallOptions}>
 let outcomes: FleetAssignmentOutcomePayload[]
 let workspaces: Array<string | null>
@@ -169,15 +167,17 @@ mock.module("../../AppRegistry", () => ({
 }))
 
 class InstallCancelled extends Error {}
-/** The shared installer: a running miniapp's update is offered until the person takes it; then download and commit. */
+/** The shared installer: download through the caller, then ask a running miniapp's person, then commit. */
 async function installRelease(bundleUrl: string, options: ReleaseInstallOptions): Promise<void> {
   releaseInstalls.push({bundleUrl, options})
   const packageName = options.expectedPackageName
-  if (running.has(packageName) && options.offerIfRunning && !accepted.has(packageName)) {
-    offered.add(packageName)
-    throw new MiniappRunningError(packageName)
-  }
   await options.downloadBundle!(bundleUrl)
+  if (running.has(packageName) && options.askIfRunning) {
+    options.onAsking?.()
+    const answer = await new Promise<"update" | "not_now">((resolve) => prompts.set(packageName, resolve))
+    prompts.delete(packageName)
+    if (answer !== "update") throw new MiniappRunningError(packageName)
+  }
   if (options.isCancelled?.()) throw new InstallCancelled()
   const app = phone.get(packageName) ?? {versions: [], identities: new Map(), reasons: [], assignment: null}
   app.versions.push(options.expectedVersion)
@@ -193,8 +193,8 @@ mock.module("../../miniappReleaseInstall", () => ({
     error instanceof MiniappRunningError
       ? {kind: "running", retryable: true}
       : error instanceof InstallCancelled
-      ? {kind: "cancelled", retryable: true}
-      : {kind: "download_failed", retryable: true},
+        ? {kind: "cancelled", retryable: true}
+        : {kind: "download_failed", retryable: true},
   stopMiniappForRevocation: async () => {},
   uninstallManagedMiniapp: async (packageName: string) => void phone.delete(packageName),
 }))
@@ -219,14 +219,10 @@ mock.module("../../MiniappLauncher", () => ({miniappLauncher: {isRunning: (name:
 mock.module("../../miniappDataPartition", () => ({
   setFleetWorkspace: (_session: unknown, workspaceId: string | null) => workspaces.push(workspaceId),
 }))
-mock.module("../../runningUpdateOffer", () => ({
-  clearRunningUpdateOffer: (packageName: string) => offered.delete(packageName),
-  onRunningUpdateAccepted: (listener: (packageName: string) => void) => {
-    acceptedListeners.add(listener)
-    return () => acceptedListeners.delete(listener)
-  },
+mock.module("../../runningUpdatePrompt", () => ({
+  dismissRunningUpdatePrompt: (packageName: string) => prompts.get(packageName)?.("not_now"),
+  onRunningUpdatePromptDue: () => () => {},
 }))
-const acceptedListeners = new Set<(packageName: string) => void>()
 mock.module("@react-native-community/netinfo", () => ({default: {addEventListener: () => () => {}}}))
 mock.module("../fleetRevisionSignal", () => ({
   emitAssignmentOutcome: (outcome: FleetAssignmentOutcomePayload) => outcomes.push(outcome),
@@ -309,8 +305,7 @@ beforeEach(() => {
   registryAnswer = () => ({result: "accepted", entry: {} as never, manifest: {} as never})
   phone = new Map()
   running = new Set()
-  offered = new Set()
-  accepted = new Set()
+  prompts = new Map()
   releaseInstalls = []
   outcomes = []
   workspaces = []
@@ -339,7 +334,7 @@ describe("an assigned miniapp", () => {
       assignment: {assignmentId: "asg_notes", workspaceId: "ws_acme", coreUrl: CORE, mentraUserId: "mu_1"},
       // Headless: a first install is silent, and a running miniapp is never closed without the person.
       onlyIfStopped: true,
-      offerIfRunning: true,
+      askIfRunning: true,
       firstInstall: true,
     })
     expect(phone.get(notes)!.identities.get("1.0.0")).toEqual({
@@ -493,7 +488,7 @@ describe("a pinned assignment", () => {
 })
 
 describe("an assigned miniapp that is running", () => {
-  test("offers its update while other assignments go on, and installs it once the person chooses Update", async () => {
+  test("waits for the person's answer to its update prompt while other assignments go on", async () => {
     sites.set(notesUrl, await site(notes, ["1.1.0"]))
     sites.set(toolsUrl, await site(tools, ["2.0.0"]))
     phone.set(notes, {
@@ -507,17 +502,17 @@ describe("an assigned miniapp that is running", () => {
     start()
     await reconcileUntil(() => states(tools).includes("installed"))
 
+    // The update is staged and asks; the reconciler went on to the next assignment.
     expect(states(notes)).toEqual(["downloading", "deferred_running"])
-    expect(offered.has(notes)).toBe(true)
+    expect(prompts.has(notes)).toBe(true)
     expect(phone.get(notes)!.versions).toEqual(["1.0.0"])
 
-    accepted.add(notes)
-    for (const listener of [...acceptedListeners]) listener(notes)
+    prompts.get(notes)!("update")
     await reconcileUntil(() => states(notes).includes("installed"))
     expect(last(notes)).toMatchObject({state: "installed", installedVersion: "1.1.0"})
   })
 
-  test("ignored, the offer waits for the miniapp to stop", async () => {
+  test("waits for it to stop when the person says Not now", async () => {
     sites.set(notesUrl, await site(notes, ["1.1.0"]))
     phone.set(notes, {
       versions: ["1.0.0"],
@@ -527,7 +522,10 @@ describe("an assigned miniapp that is running", () => {
     })
     running.add(notes)
     start()
-    await reconcileUntil(() => offered.has(notes) && states(notes).includes("deferred_running"))
+    await reconcileUntil(() => prompts.has(notes))
+    prompts.get(notes)!("not_now")
+    await reconcileUntil(() => releaseInstalls.length === 1 && prompts.size === 0)
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(states(notes)).toEqual(["downloading", "deferred_running"])
     expect(phone.get(notes)!.versions).toEqual(["1.0.0"])

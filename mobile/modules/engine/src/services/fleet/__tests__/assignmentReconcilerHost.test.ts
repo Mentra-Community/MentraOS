@@ -70,9 +70,9 @@ mock.module("../../miniappReleaseInstall", () => ({
   uninstallManagedMiniapp: async () => {},
 }))
 mock.module("../../miniappUrlResolution", () => ({resolveMiniappUrl: async () => ({ok: false})}))
-mock.module("../../runningUpdateOffer", () => ({
-  clearRunningUpdateOffer: () => {},
-  onRunningUpdateAccepted: () => () => {},
+mock.module("../../runningUpdatePrompt", () => ({
+  dismissRunningUpdatePrompt: () => {},
+  onRunningUpdatePromptDue: () => () => {},
 }))
 mock.module("../assignmentReconciler", () => ({
   createAssignmentReconciler: (deps: AssignmentReconcilerDeps) => {
@@ -179,7 +179,8 @@ describe("the Fleet host's miniapp port", () => {
 
   test("installs an assignment headlessly through installMiniapp, for the package it resolved", async () => {
     const isCancelled = () => false
-    expect(await port!.install({resolution, assignment, isCancelled})).toEqual({version: "1.2.0"})
+    const onAsking = () => {}
+    expect(await port!.install({resolution, assignment, isCancelled, onAsking})).toEqual({version: "1.2.0"})
     expect(installs).toHaveLength(1)
     expect(installs[0]!.url).toBe(assignment.url)
     expect(installs[0]!.options).toEqual({
@@ -187,6 +188,7 @@ describe("the Fleet host's miniapp port", () => {
       assignment,
       expectedPackageName: pkg,
       isCancelled,
+      onAsking,
     })
     // No install sheet.
     expect("confirm" in installs[0]!.options).toBe(false)

@@ -30,6 +30,7 @@ import {miniappLauncher} from "../services/MiniappLauncher"
 import {checkMiniappAge, isMiniappAgeGateOn, miniappRequiredAge} from "../services/miniappAgeGate"
 import {miniappRunningRegistry} from "../services/MiniappRunningRegistry"
 import {nativeMiniappExecution} from "../services/NativeMiniappExecution"
+import {noteMiniappOpened} from "../services/runningUpdatePrompt"
 import {isMiniappAvailable} from "../runtime/bootstrap"
 import {resolveHiddenStatus} from "./appVisibility"
 import {SETTINGS, useSettingsStore} from "./settings"
@@ -696,6 +697,7 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
       foregroundedPackage: packageName,
       apps: s.apps.map((a) => ({...a, foregrounded: a.packageName === packageName})),
     }))
+    noteMiniappOpened(packageName)
 
     // Ensure the JSContext exists. start() is idempotent for an
     // already-running app and enforces the foreground-only-one rule for

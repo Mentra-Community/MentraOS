@@ -27,7 +27,7 @@ import {miniappPins} from "../miniappPins"
 import {resolveMiniappUrl} from "../miniappUrlResolution"
 import {miniappUpdateUrl} from "../miniappUrlUpdates"
 import {miniappContextRegistry, miniappRunningRegistry} from "../MiniappRunningRegistry"
-import {clearRunningUpdateOffer, onRunningUpdateAccepted} from "../runningUpdateOffer"
+import {dismissRunningUpdatePrompt, onRunningUpdatePromptDue} from "../runningUpdatePrompt"
 import {isSystemMiniappPackage} from "../SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "../systemMiniappTrust"
 import {
@@ -87,19 +87,21 @@ function allowsRelease(packageName: string, version: string, bundleSha256: strin
 }
 
 /**
- * Install an assignment headlessly through `installMiniapp`: no install sheet, and a running miniapp's update is
- * offered and waits for it to stop or for the person to choose Update. Rejects when nothing committed.
+ * Install an assignment headlessly through `installMiniapp`: no install sheet, and a running miniapp's update waits
+ * for it to stop or for the person's answer to its prompt. Rejects when nothing committed.
  */
 export async function installAssignment({
   resolution,
   assignment,
   isCancelled,
+  onAsking,
 }: Parameters<ManagedMiniappPort["install"]>[0]): Promise<{version: string}> {
   const result = await installMiniapp(assignment.url, {
     source: "assignment",
     assignment,
     expectedPackageName: resolution.packageName,
     isCancelled,
+    ...(onAsking ? {onAsking} : {}),
   })
   if (result.status === "deferred") throw new MiniappRunningError(result.packageName)
   // An assignment install never answers `opened`: what the URL serves replaces what is installed.
@@ -168,11 +170,11 @@ const miniapps: ManagedMiniappPort = {
   uninstall: uninstallManagedMiniapp,
   isRunning: (packageName) => miniappRunningRegistry.has(packageName) || miniappLauncher.isRunning(packageName),
   onStopped: (listener) => miniappContextRegistry.onRemoved(listener),
-  onUpdateAccepted: onRunningUpdateAccepted,
+  onUpdateDue: onRunningUpdatePromptDue,
   revokeAccess: stopMiniappForRevocation,
   restoreAccess: (packageName) => appRegistry.restoreMiniappAccess(packageName),
   isAccessRevoked: (packageName) => appRegistry.isMiniappAccessRevoked(packageName),
-  withdrawUpdateOffer: clearRunningUpdateOffer,
+  dismissUpdatePrompt: dismissRunningUpdatePrompt,
   setWorkspaceContext: (session, workspaceId) => setFleetWorkspace(session, workspaceId),
   setWorkspaceConfiguration: (packageName, values, session) =>
     void miniappConfiguration().setWorkspace(packageName, values, session),
