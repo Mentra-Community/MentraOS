@@ -200,6 +200,31 @@ language.
   fires; `inLanguage` then gives English.
 </Note>
 
+### Your miniapp in the person's language
+
+Every Mentra miniapp handles the language the same way:
+
+- **The language your text is in.** Resolve it from the languages you have text for, with the same `inLanguage`: any
+  other language, or `null`, is English.
+
+  ```typescript
+  const language = inLanguage({en: "en", es: "es", uk: "uk"}, session.language)
+  ```
+
+- **Speak it as that language.** Pass it to `speak`, so English lines are read as English, not by a voice in the
+  person's language. A miniapp whose lines are all English passes `"en"`.
+
+  ```typescript
+  await session.speaker.speak(inLanguage(lines, language).saved, {language})
+  ```
+
+- **A model answers in it.** Tell your model the person's language (`session.language`), and to answer in it.
+- **A language setting of your own** (a caption, translation or answer language) defaults to the person's: its first
+  choice is "Same as my language", which stores no language and follows `session.language`, with that language named
+  beside it in its own name (`languageNames(session.language)?.nativeName`, as the Mentra App's Language page names
+  it). A language picked there overrides it.
+- **Records stay as written.** Free text a miniapp keeps for the person (notes, report fields) isn't translated.
+
 ## Testing without glasses
 
 `@mentra/miniapp/testing` fakes the whole session, every module, so a test or a

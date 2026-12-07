@@ -2,10 +2,13 @@ import {Check, Search} from "lucide-react"
 import type {CSSProperties} from "react"
 import {useEffect, useState} from "react"
 
-import {TARGET_LANGUAGES, getFlagEmoji} from "../lib/languages"
+import {MY_LANGUAGE} from "../../shared/types"
+import {TARGET_LANGUAGES, getFlagEmoji, myLanguageChoice} from "../lib/languages"
 
 interface TargetLanguageSelectorProps {
   currentTargetLanguage: string
+  /** The person's language in the Mentra App, which the default follows. */
+  myLanguage: string | null
   accentColor?: string
   accentForeground?: string
   onSave: (targetLanguage: string) => Promise<void>
@@ -14,6 +17,7 @@ interface TargetLanguageSelectorProps {
 
 export function TargetLanguageSelector({
   currentTargetLanguage,
+  myLanguage,
   accentColor = "#2089F3",
   accentForeground = "#FFFFFF",
   onSave,
@@ -39,6 +43,9 @@ export function TargetLanguageSelector({
     }
   }
 
+  const mine = myLanguageChoice(myLanguage)
+  const followsMine = targetLanguage === MY_LANGUAGE
+
   const filteredLanguages = TARGET_LANGUAGES.filter(
     (lang) =>
       lang.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -51,11 +58,13 @@ export function TargetLanguageSelector({
       <div className="px-6 py-4 flex flex-col gap-4 shrink-0">
         <div className="flex items-center gap-3">
           <div
-            className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
+            className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm shrink-0 whitespace-nowrap"
             style={{backgroundColor: accentColor, color: accentForeground}}>
-            <span className="text-lg">{getFlagEmoji(targetLanguage)}</span>
+            <span className="text-lg">{followsMine ? mine.flag : getFlagEmoji(targetLanguage)}</span>
             <span className="text-sm font-semibold font-['Red_Hat_Display']">
-              {TARGET_LANGUAGES.find((lang) => lang.code === targetLanguage)?.name ?? targetLanguage}
+              {followsMine
+                ? mine.label
+                : (TARGET_LANGUAGES.find((lang) => lang.code === targetLanguage)?.name ?? targetLanguage)}
             </span>
           </div>
           <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">Any source language</span>
@@ -77,6 +86,22 @@ export function TargetLanguageSelector({
       </div>
 
       <div className="flex-1 overflow-y-auto min-h-0 px-6 pb-4">
+        <button
+          onClick={() => setTargetLanguage(MY_LANGUAGE)}
+          className="w-full mb-3 px-5 py-4 flex items-center justify-between bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+          <div className="flex items-center gap-4 min-w-0">
+            <span className="text-2xl overflow-hidden flex-shrink-0">{mine.flag}</span>
+            <div className="flex flex-col items-start min-w-0">
+              <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display'] truncate">
+                {mine.label}
+              </span>
+              <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display'] truncate">
+                {mine.detail}
+              </span>
+            </div>
+          </div>
+          {followsMine && <Check className="w-5 h-5 flex-shrink-0" style={{color: accentColor}} />}
+        </button>
         <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-sm overflow-hidden">
           {filteredLanguages.map((lang) => {
             const selected = targetLanguage === lang.code

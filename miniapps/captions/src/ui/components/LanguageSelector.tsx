@@ -2,11 +2,13 @@ import {Search, X, Check} from "lucide-react"
 import type {CSSProperties} from "react"
 import {useState} from "react"
 
-import {AVAILABLE_LANGUAGES, getLanguageName, getFlagEmoji} from "../lib/languages"
+import {AVAILABLE_LANGUAGES, getFlagEmoji, getLanguageName, myLanguageChoice} from "../lib/languages"
 
 interface LanguageSelectorProps {
   currentLanguage: string
   currentHints: string[]
+  /** The person's language in the Mentra App, which "auto" follows. */
+  myLanguage: string | null
   accentColor?: string
   accentForeground?: string
   onSave: (language: string, hints: string[]) => Promise<void>
@@ -16,6 +18,7 @@ interface LanguageSelectorProps {
 export function LanguageSelector({
   currentLanguage,
   currentHints,
+  myLanguage,
   accentColor = "#6DAEA6",
   accentForeground = "#FFFFFF",
   onSave,
@@ -37,7 +40,7 @@ export function LanguageSelector({
         setTempLanguage(newPrimary)
         setTempHints((prev) => prev.slice(1))
       } else {
-        // Deselecting the last language - go back to Auto mode
+        // Deselecting the last language - back to the person's language
         setTempLanguage("auto")
       }
     } else if (tempHints.includes(code)) {
@@ -50,6 +53,12 @@ export function LanguageSelector({
       // Selecting new language (as hint)
       setTempHints((prev) => [...prev, code])
     }
+  }
+
+  const mine = myLanguageChoice(myLanguage)
+  const followMine = () => {
+    setTempLanguage("auto")
+    setTempHints([])
   }
 
   const isSelected = (code: string) => tempLanguage === code || tempHints.includes(code)
@@ -96,8 +105,8 @@ export function LanguageSelector({
             <div
               className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
               style={{backgroundColor: accentColor, color: accentForeground}}>
-              <span className="text-lg">🏳️</span>
-              <span className="text-sm font-semibold font-['Red_Hat_Display']">Auto</span>
+              <span className="text-lg">{mine.flag}</span>
+              <span className="text-sm font-semibold font-['Red_Hat_Display']">{mine.label}</span>
             </div>
           )}
 
@@ -134,6 +143,22 @@ export function LanguageSelector({
 
       {/* Language List */}
       <div className="flex-1 overflow-y-auto min-h-0 px-6 pb-4">
+        <button
+          onClick={followMine}
+          className="w-full mb-3 px-5 py-4 flex items-center justify-between bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+          <div className="flex items-center gap-4">
+            <span className="text-2xl overflow-hidden">{mine.flag}</span>
+            <div className="flex flex-col items-start">
+              <span className="text-base font-bold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+                {mine.label}
+              </span>
+              {mine.detail && (
+                <span className="text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">{mine.detail}</span>
+              )}
+            </div>
+          </div>
+          {tempLanguage === "auto" && <Check className="w-5 h-5" style={{color: accentColor}} />}
+        </button>
         <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-sm overflow-hidden">
           {filteredLanguages.map((lang) => {
             const selected = isSelected(lang.code)

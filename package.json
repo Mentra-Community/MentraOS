@@ -8,6 +8,7 @@
     "miniapps/*",
     "examples/miniapp",
     "sdk/miniapp-cli",
+    "sdk/miniapp-harness",
     "mobile/modules/miniapp"
   ],
   "trustedDependencies": [

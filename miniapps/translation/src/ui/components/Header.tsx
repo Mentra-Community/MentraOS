@@ -1,7 +1,8 @@
 import {Languages} from "lucide-react"
 
 import {TranslationSettings} from "../hooks/useSettings"
-import {getLanguageName, getFlagEmoji} from "../lib/languages"
+import {getFlagEmoji, getLanguageName, myLanguageChoice} from "../lib/languages"
+import {MY_LANGUAGE} from "../../shared/types"
 
 interface HeaderProps {
   connected: boolean
@@ -84,9 +85,15 @@ export function Header({
                   <div
                     className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
                     style={{backgroundColor: accentColor, color: accentForeground}}>
-                    <span className="text-base">{getFlagEmoji(settings.targetLanguage)}</span>
+                    <span className="text-base">
+                      {settings.targetLanguage === MY_LANGUAGE
+                        ? myLanguageChoice(settings.myLanguage).flag
+                        : getFlagEmoji(settings.targetLanguage)}
+                    </span>
                     <span className="text-sm font-semibold font-['Red_Hat_Display']">
-                      {getLanguageName(settings.targetLanguage)}
+                      {settings.targetLanguage === MY_LANGUAGE
+                        ? myLanguageChoice(settings.myLanguage).label
+                        : getLanguageName(settings.targetLanguage)}
                     </span>
                   </div>
                   <div className="px-0"></div>
