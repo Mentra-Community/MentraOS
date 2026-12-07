@@ -406,7 +406,8 @@ is independent of installation: it can configure both approved system miniapps
 and managed userland miniapps.
 
 A miniapp declares what can be set in its `miniapp.json` `configuration`: each
-key's type (string, url, number, boolean, choice, file, or a list of records),
+key's type (string, url, number, boolean, icon, choice, file, form, or a list of
+records),
 who may set it (`setBy`: the deployment by default, a workspace admin in
 Mentra Portal, the person), and an optional shipped `default`. The Mentra App
 merges the layers per key: a workspace's value, else the deployment's, else the

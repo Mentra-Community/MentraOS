@@ -18,9 +18,10 @@ export interface ConfigurationFile {
  * session's answers, which stay the miniapp's. Values are kept by `id`, which a rename never changes.
  */
 /**
- * `photo`: the photos that show it, none or several, attached by the miniapp that fills it. `location`, `sessionDate`
- * and `sessionPerson`: where and when the session took place and who did it, which the miniapp fills itself
- * (`isSessionField`): the person by their account's full name, else their verified email. A plain
+ * `photo`: the photos that show it, none or several, attached by the miniapp that fills it. `location`, `sessionDate`,
+ * `userEmail` and `userName`: where and when the session took place and who did it, which the miniapp fills itself
+ * (`isSessionField`): `userEmail` with the signed-in account's verified email, `userName` with its full name, which
+ * only some accounts have (one signed in with Google), so a `userName` is never required. A plain
  * `date` is any other date, said like any value. `vin`: a vehicle identification number, kept only when it checks
  * out (17 characters, no I, O or Q, the check digit), and the vehicle it names confirmed by the worker.
  */
@@ -33,15 +34,16 @@ export type FormFieldType =
   | "photo"
   | "location"
   | "sessionDate"
-  | "sessionPerson"
+  | "userEmail"
+  | "userName"
   | "vin"
 
 /**
- * A place a session has one value of, its own place, date or person, which the miniapp fills rather than the worker: a
+ * A place a session has one value of, its own place, date, or who did it, which the miniapp fills rather than the worker: a
  * table column of it is always `perSession`.
  */
 export const isSessionField = (type: FormFieldType): boolean =>
-  type === "location" || type === "sessionDate" || type === "sessionPerson"
+  type === "location" || type === "sessionDate" || type === "userEmail" || type === "userName"
 export interface FormField {
   /** Stable: given when processed or added, never changed by a rename. Unique among its table's columns. */
   id: string
@@ -188,9 +190,9 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       id: {type: "string", pattern: "^[a-z0-9_]{1,40}$", description: "Stable: values are kept by it; a rename keeps it."},
       label: {type: "string", minLength: 1, maxLength: 200, description: "As printed"},
       type: {
-        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "sessionPerson", "vin"],
+        enum: ["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "userEmail", "userName", "vin"],
         description:
-          "photo: the photos that show it; location, sessionDate and sessionPerson: where and when the session took place and who did it, filled by the miniapp (a column of any is perSession); date: any other date; vin: a vehicle identification number, checked and decoded",
+          "photo: the photos that show it; location, sessionDate, userEmail and userName: where and when the session took place and who did it (their verified email; their full name, which some accounts lack, so never required), filled by the miniapp (a column of any is perSession); date: any other date; vin: a vehicle identification number, checked and decoded",
       },
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},
@@ -260,3 +262,28 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
     },
   } as const
 })()
+
+/**
+ * The icons an `icon` setting can name, for a list item such as a report type. Mentra Portal shows these as its
+ * picker, and the configuration check accepts no other: one list for both. A miniapp draws each its own way, and
+ * draws its own default where none is set.
+ */
+export const CONFIGURATION_ICONS = [
+  "document",
+  "clipboard",
+  "car",
+  "truck",
+  "wrench",
+  "hammer",
+  "fan",
+  "flame",
+  "droplet",
+  "bolt",
+  "thermometer",
+  "home",
+  "building",
+  "factory",
+  "shield",
+  "leaf",
+] as const
+export type ConfigurationIcon = (typeof CONFIGURATION_ICONS)[number]

@@ -1,6 +1,7 @@
 import {describe, expect, test} from "bun:test"
 import {
   checkLayer,
+  CONFIGURATION_ICONS,
   ConfigurationDeclarationSchema,
   fieldAsItStands,
   FormTemplateSchema,
@@ -91,6 +92,17 @@ describe("managed miniapp settings", () => {
     expect(ConfigurationDeclarationSchema.safeParse([{key: "c", type: "choice", options: []}]).success).toBe(false)
   })
 
+  test("an icon is one of the listed names, and a list item may have one", () => {
+    const icons = ConfigurationDeclarationSchema.parse([
+      {key: "modes", type: "list", setBy: ["workspace"], fields: [{key: "name", type: "string"}, {key: "icon", type: "icon"}]},
+    ]) as ConfigurationDeclaration
+    const merged = mergeConfiguration(icons, {workspace: {modes: [{name: "DVI", icon: "car"}, {name: "Other"}]}})
+    expect(merged.values.modes).toEqual([{name: "DVI", icon: "car"}, {name: "Other"}])
+    // A name off the list is refused, as any value of the wrong type.
+    expect(mergeConfiguration(icons, {workspace: {modes: [{name: "DVI", icon: "rocket"}]}}).rejected.workspace).toEqual(["modes"])
+    expect(CONFIGURATION_ICONS).toContain("document")
+  })
+
   test("without a declaration, only the deployment's strings pass, as before", () => {
     const merged = mergeConfiguration(null, {deployment: {backendUrl: "https://acme.example", flag: true}, workspace: {x: "y"}})
     expect(merged.values).toEqual({backendUrl: "https://acme.example"})
@@ -161,6 +173,17 @@ describe("form templates", () => {
     expect(check("checklist", {...template, fields: [{id: "damages", label: "A", type: "text"}]})).toBe(false)
     expect(check("checklist", {...template, tables: [{...template.tables[0], columns: [column, column]}]})).toBe(false)
     expect(check("checklist", {...template, extra: 1})).toBe(false)
+  })
+
+  test("who did the session is their email, required or not, and their name, never required; the old person type is gone", () => {
+    const by = (field: object) => check("checklist", {...template, fields: [{id: "by", label: "Inspected By", ...field}]})
+    expect(by({type: "userEmail", required: true})).toBe(true)
+    expect(by({type: "userName"})).toBe(true)
+    expect(by({type: "userName", required: true})).toBe(false)
+    expect(by({type: "sessionPerson"})).toBe(false)
+    const columns = (column: object) => ({...template, tables: [{...template.tables[0], columns: [column]}]})
+    expect(check("checklist", columns({id: "by", label: "By", type: "userName", perSession: true}))).toBe(true)
+    expect(check("checklist", columns({id: "by", label: "By", type: "userEmail"}))).toBe(false)
   })
 
   test("a source document over the setting's size is refused", () => {

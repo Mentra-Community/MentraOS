@@ -13,6 +13,7 @@
 import {z} from "zod"
 
 import {
+  CONFIGURATION_ICONS,
   CONTROLLER_TYPES,
   controllersOf,
   FORM_ID,
@@ -72,7 +73,7 @@ const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
     label: z.string().min(1).max(200),
-    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "sessionPerson", "vin"]),
+    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "userEmail", "userName", "vin"]),
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
@@ -98,6 +99,11 @@ const FormFieldSchema = z
   })
   .strict()
   .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+  // Only some accounts have a name (one signed in with Google): a form that required it couldn't be completed.
+  .refine(
+    (field) => field.type !== "userName" || (!field.required && !field.variants?.some((variant) => variant.required)),
+    "a user name is never required: some accounts have none",
+  )
 
 const unique = (ids: string[]) => new Set(ids).size === ids.length
 
@@ -206,7 +212,7 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
               .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table")
               .refine(
                 (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
-                "a location, session date or session person column is once per session (perSession)",
+                "a location, session date, user email or user name column is once per session (perSession)",
               ),
           })
           .strict(),
@@ -242,6 +248,8 @@ const ScalarFieldSchema = z.discriminatedUnion("type", [
   z.object({...fieldBase, type: z.literal("url")}).strict(),
   z.object({...fieldBase, type: z.literal("number")}).strict(),
   z.object({...fieldBase, type: z.literal("boolean")}).strict(),
+  /** One of `CONFIGURATION_ICONS`, by name. */
+  z.object({...fieldBase, type: z.literal("icon")}).strict(),
   z
     .object({
       ...fieldBase,
@@ -408,6 +416,8 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
       return typeof value === "number" && Number.isFinite(value) ? value : undefined
     case "boolean":
       return typeof value === "boolean" ? value : undefined
+    case "icon":
+      return (CONFIGURATION_ICONS as readonly unknown[]).includes(value) ? value : undefined
     case "choice":
       if (typeof value !== "string") return undefined
       if (field.options.includes(value)) return value

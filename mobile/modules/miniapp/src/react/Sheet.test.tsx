@@ -202,18 +202,18 @@ describe("account sheet", () => {
 
 describe("plan lines", () => {
   test("say the plan the same way for every miniapp, only the noun and the paid plan's name differ", () => {
-    expect(planLines({kind: "unlimited", product: "Docs Pro"}, "documentations")).toEqual({
-      title: "Docs Pro",
-      detail: "Unlimited documentations",
+    expect(planLines({kind: "unlimited", product: "Docs Pro Plan"}, "sessions")).toEqual({
+      title: "Docs Pro Plan",
+      detail: "Unlimited sessions",
     })
     expect(planLines({kind: "trial", endsAt: new Date(2026, 10, 26, 12).toISOString()}, "calls")).toEqual({
       title: "Free trial",
-      detail: "Unlimited calls until Nov 26",
+      detail: "Unlimited plan until Nov 26",
     })
-    expect(planLines({kind: "trial"}, "calls").detail).toBe("Unlimited calls")
+    expect(planLines({kind: "trial"}, "calls").detail).toBe("Unlimited plan")
     expect(planLines(ALLOWANCE, "documentations").title).toBe("2 of 3 free documentations left this week")
     expect(planLines({...ALLOWANCE, period: "day"}, "calls").title).toBe("2 of 3 free calls left today")
-    expect(planLines({...ALLOWANCE, remaining: 0}, "calls").title).toBe("You're out of free calls.")
+    expect(planLines({...ALLOWANCE, remaining: 0}, "calls").title).toBe("You're out of free calls")
     expect(planLines({...ALLOWANCE, remaining: 0}, "calls").detail).toStartWith("3 more on ")
   })
 })
