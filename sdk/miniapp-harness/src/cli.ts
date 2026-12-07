@@ -6,6 +6,7 @@
  *   bun run scenarios --only vin,settings   these scenarios
  *   bun run scenarios --quick               the small phone in light only
  *   bun run scenarios --out <folder>        where the screenshots and results go (default: scenarios/out)
+ *   bun run scenarios --video <file>        each scenario's first screen as it plays, as JPEGs ten a second (MJPEG)
  *   bun run scenarios --compare <folder>    then each shot that differs from that run's (the base branch's), before
  *                                           and after side by side in <out>/compare/, listed in <out>/compare.md
  *   bun run scenarios --list                the scenarios, by name
@@ -35,6 +36,7 @@ export async function main<S extends Scenario>(
     out,
     only: option("--only")?.split(","),
     variants: args.includes("--quick") ? VARIANTS.slice(0, 1) : VARIANTS,
+    video: option("--video"),
   })
   const failed = results.filter((result) => !result.ok)
   const base = option("--compare")

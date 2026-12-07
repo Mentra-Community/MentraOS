@@ -12,10 +12,17 @@ bun run scenarios --only vin-misheard    # some scenarios
 bun run scenarios --quick                # the small phone in light only
 bun run scenarios --list
 bun run scenarios --compare <base out>   # before/after images for each screenshot that changed
+bun run scenarios --video <file>         # the screens as they play, as JPEGs ten a second (MJPEG)
 ```
 
 Screenshots, `results.json` and `summary.md` go to `scenarios/out/` (`--out` for elsewhere). A failed step saves what
-the screen showed, `failed-<variant>.png`.
+the screen showed, `failed-<variant>.png`. `sheet.png` puts every scenario's shots on the first screen (small, light),
+and every failed screen's, in one image.
+
+With `--video`, each scenario's first screen (the first variant's) streams to the file or pipe as it plays: Chrome's
+screencast of the page, as JPEGs written one after the other, ten a second, nothing while no screen is open. A lab run
+of a miniapp's routine passes its recorder's pipe, and shows the video live at the top of its page
+(`testing/agent/video.ts`). `ffplay` plays the file; `ffmpeg -f mjpeg -i <file> video.mp4` makes it a video.
 
 ## What is real and what is fake
 
