@@ -81,7 +81,10 @@ translation together:
 ```typescript
 session.translation.to("es", (data) => {
   if (data.originalText) {
-    session.display.showDoubleTextWall(data.originalText, data.text);
+    session.display.render([
+      {type: "text", id: "source", box: {x: 0, y: 0, w: 576, h: 144}, text: data.originalText},
+      {type: "text", id: "msg", box: {x: 0, y: 144, w: 576, h: 144}, text: data.text},
+    ]);
   } else {
     session.display.render([{type: "text", id: "msg", box: {x: 0, y: 0, w: 576, h: 288}, text: data.text}]);
   }
