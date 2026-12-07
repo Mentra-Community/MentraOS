@@ -172,7 +172,35 @@ describe("form templates", () => {
     expect(check("checklist", {...template, fields: [{id: "Damage Area", label: "A", type: "text"}]})).toBe(false)
     expect(check("checklist", {...template, fields: [{id: "damages", label: "A", type: "text"}]})).toBe(false)
     expect(check("checklist", {...template, tables: [{...template.tables[0], columns: [column, column]}]})).toBe(false)
-    expect(check("checklist", {...template, extra: 1})).toBe(false)
+  })
+
+  test("a key a newer template adds is dropped, not refused, so an older Mentra App keeps the whole setting", () => {
+    const [vin, type] = template.tables[0].columns
+    const newer = {
+      ...template,
+      added: 1,
+      fields: [{...template.fields[0], names: {en: "VIN"}}],
+      tables: [
+        {
+          ...template.tables[0],
+          names: {en: "Damages"},
+          columns: [
+            vin,
+            {
+              ...type,
+              optionNames: {"12 - Scratched": {en: "Scratched"}},
+              variants: [{when: [{place: "damages.vin", is: ["x"], added: 1}], options: ["12 - Scratched"], added: 1}],
+            },
+          ],
+        },
+      ],
+    }
+    const merged = mergeConfiguration(forms, {workspace: {modes: [{name: "DVI", form: newer}]}})
+    expect(merged.unsupported).toEqual([])
+    const saved = JSON.stringify(merged.values.modes)
+    expect(saved).not.toContain("names")
+    expect(saved).not.toContain("added")
+    expect(saved).toContain("12 - Scratched")
   })
 
   test("who did the session is their email, required or not, and their name, never required; the old person type is gone", () => {
