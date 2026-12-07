@@ -16,8 +16,8 @@ export interface GlassesLink {
   onChange(handler: (state: LinkState) => void): () => void
   /**
    * Hold the fast link, so photos travel over it instead of Bluetooth, until {@link closeFast}.
-   * The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it, the glasses'
-   * hotspot otherwise), shares the one link with its other users and brings it back after the
+   * The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it while the
+   * phone's own hotspot is off, the glasses' hotspot otherwise), shares the one link with its other users and brings it back after the
    * glasses restart. Resolves once it is up; rejects if it can't come up. Opening a link already
    * held waits for the same one.
    */
