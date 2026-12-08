@@ -229,6 +229,8 @@ export type {PhoneModule, PhoneNotificationsModule, PhoneCalendarModule} from ".
 export type {
   TranscriptionModule,
   TranscriptionConfig,
+  IntentOptions,
+  IntentMatch,
   TranscriptionModelStatus,
   TranscriptionOptions,
 } from "./modules/transcription"

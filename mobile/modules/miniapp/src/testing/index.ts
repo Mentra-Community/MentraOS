@@ -611,6 +611,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       forLanguage: listener,
       configure: ok,
       onModelStatus: listener,
+      onIntent: listener,
       finishUtterance: async () => null,
       stop: () => {},
       get hasPermission() {

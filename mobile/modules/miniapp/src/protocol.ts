@@ -226,6 +226,15 @@ export enum MiniappRequestType {
    * model can't finish early.
    */
   TRANSCRIPTION_FINISH = "miniapp_transcription_finish",
+  /**
+   * Learn an intent on the phone (transcription.onIntent): `{intentId, examples, counterExamples}`. Resolves once the
+   * phone can score it (its model downloaded and loaded).
+   */
+  INTENT_WATCH = "miniapp_intent_watch",
+  /** Score one final on-device transcript against a watched intent: `{intentId, text}`. Result: 0–1, or null once unwatched. */
+  INTENT_SCORE = "miniapp_intent_score",
+  /** Stop watching an intent: `{intentId}`. The phone releases the model after the last one. */
+  INTENT_UNWATCH = "miniapp_intent_unwatch",
 
   // ----- Telemetry -----
 

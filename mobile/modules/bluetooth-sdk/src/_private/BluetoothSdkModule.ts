@@ -278,6 +278,12 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setMicSourcePin(source: string | null): Promise<void>
   /** See the public `setWakeWordDetection`. `modelDir` is required when enabling. */
   setWakeWordDetection(enabled: boolean, modelDir?: string | null): Promise<void>
+  /** Load the intent model (multilingual-e5-small ONNX) at `path`; a no-op when it is loaded. */
+  loadTextEmbedder(path: string): Promise<void>
+  /** Release the intent model. */
+  unloadTextEmbedder(): Promise<void>
+  /** The loaded intent model's last hidden state for one sentence's token ids: `ids.length` rows, flattened. */
+  textHiddenState(ids: number[]): Promise<number[]>
   /** Whether the active recognizer has `path` loaded. Never blocks on a model load. */
   isSttModelLoaded(path: string): Promise<boolean>
   /** See the public `finishTranscription`. */

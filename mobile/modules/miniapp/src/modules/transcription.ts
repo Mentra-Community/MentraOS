@@ -10,6 +10,7 @@
  *   session.transcription.configure({languageHints, vocabulary, diarization})
  *   session.transcription.onModelStatus(handler)                     // on-device model state
  *   session.transcription.finishUtterance()                          // end the on-device line now
+ *   session.transcription.onIntent({examples, counterExamples}, h)  // a request said any way, on the phone
  *   session.transcription.stop()                                     // tear down all
  *
  * Hoisted to top-level (vs. nested under `session.mic`) because transcription
@@ -88,6 +89,31 @@ export interface TranscriptionModelStatus {
   progress?: number
   reason?: string
 }
+
+/** An intent the phone recognizes in what the person says (`onIntent`). */
+export interface IntentOptions {
+  /** A few ways of saying it, in each language you expect. */
+  examples: string[]
+  /**
+   * Sentences close to it that don't mean it: the same words in another tense or negated ("don't start it yet"),
+   * the same verb about something else, your miniapp's own spoken lines.
+   */
+  counterExamples: string[]
+}
+
+export interface IntentMatch {
+  /** The final on-device transcript that matched. */
+  text: string
+  /** 0.5–1: how sure the phone is that `text` means the intent. */
+  score: number
+  /** BCP-47 language of the transcript. */
+  language?: string
+}
+
+/** Score at or above which `onIntent` calls back. */
+const INTENT_MATCH = 0.5
+
+let nextIntentId = 0
 
 export class TranscriptionModule {
   private readonly unsubs = new Set<UnsubscribeFn>()
@@ -236,6 +262,59 @@ export class TranscriptionModule {
    */
   finishUtterance(): Promise<string | null> {
     return this.session.sendRequest<string | null>({type: MiniappRequestType.TRANSCRIPTION_FINISH})
+  }
+
+  /**
+   * Be told when the person says something that means what `examples` mean, phrased any way. The phone decides,
+   * with a small language model and no cloud: it listens to on-device transcripts (a `localOnly` listener), scores
+   * each final one against a model it learns from your examples and counter-examples, and calls `handler` when the
+   * score is at least 0.5. Nothing you hear this way leaves the phone.
+   *
+   * Needs the MICROPHONE permission and on-device speech in the deployment. The phone downloads the model at start
+   * with its speech models, loads it while any miniapp watches an intent, and releases it after the last one.
+   * A watch the phone refuses or can't set up (for example with no on-device speech) is logged, and never calls back.
+   */
+  onIntent(options: IntentOptions, handler: (match: IntentMatch) => void): UnsubscribeFn {
+    const failed = (error: Error) => console.warn("[transcription] onIntent:", error.message)
+    const intentId = `intent-${++nextIntentId}`
+    let ended = false
+    // The first watch may wait for the model's download (about 135 MB).
+    const watch = () =>
+      this.session.sendRequest<void>(
+        {
+          type: MiniappRequestType.INTENT_WATCH,
+          intentId,
+          examples: [...options.examples],
+          counterExamples: [...options.counterExamples],
+        },
+        {timeoutMs: 0},
+      )
+    let watching = watch()
+    watching.catch(failed)
+    const unlisten = this.on(
+      (data) => {
+        if (!data.isFinal || !data.text.trim()) return
+        void watching
+          .then(() =>
+            this.session.sendRequest<number | null>({type: MiniappRequestType.INTENT_SCORE, intentId, text: data.text}),
+          )
+          .then((score) => {
+            if (ended) return
+            // The phone forgot the intent (it restarted): learn it again for the next sentence.
+            if (score === null) {
+              watching = watch()
+              watching.catch(failed)
+            } else if (score >= INTENT_MATCH) handler({text: data.text, score, language: data.language})
+          })
+          .catch(() => undefined)
+      },
+      {processing: "localOnly"},
+    )
+    return this.track(() => {
+      ended = true
+      unlisten()
+      void this.session.sendRequest<void>({type: MiniappRequestType.INTENT_UNWATCH, intentId}).catch(() => undefined)
+    })
   }
 
   /** Tear down every transcription subscription this module owns. */

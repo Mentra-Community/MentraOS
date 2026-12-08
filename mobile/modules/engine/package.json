@@ -132,6 +132,7 @@
   },
   "devDependencies": {
     "@types/semver": "^7.7.1",
+    "onnxruntime-node": "1.24.3",
     "expo-module-scripts": "^55.0.2",
     "expo-modules-core": "55.0.25",
     "react-native-nitro-modules": "^0.31.10",

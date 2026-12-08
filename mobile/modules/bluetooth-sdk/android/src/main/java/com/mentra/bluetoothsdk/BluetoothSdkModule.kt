@@ -942,6 +942,19 @@ class BluetoothSdkModule : Module() {
             }
         }
 
+        // The intent model (stt/TextEmbedder.kt): the Engine loads it while a miniapp has an intent.
+        AsyncFunction("loadTextEmbedder") Coroutine { path: String ->
+            withContext(Dispatchers.IO) { com.mentra.bluetoothsdk.stt.TextEmbedder.load(path) }
+        }
+
+        AsyncFunction("unloadTextEmbedder") Coroutine { ->
+            withContext(Dispatchers.IO) { com.mentra.bluetoothsdk.stt.TextEmbedder.unload() }
+        }
+
+        AsyncFunction("textHiddenState") Coroutine { ids: List<Int> ->
+            withContext(Dispatchers.Default) { com.mentra.bluetoothsdk.stt.TextEmbedder.hiddenState(ids).toList() }
+        }
+
         // Lock-free: never waits on a model load.
         AsyncFunction("isSttModelLoaded") { path: String ->
             deviceManager?.isSttModelLoaded(path) ?: false

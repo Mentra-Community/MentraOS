@@ -158,6 +158,46 @@ transcribe in fixed chunks deliver their final text on their own).
   subscriber, Captions included.
 </Warning>
 
+## Recognizing a request on the phone
+
+`onIntent()` tells you when the person says something that means one thing,
+phrased any way and in any language the phone transcribes, without keywords
+and without the cloud. Give a few ways of saying it, and sentences close to it
+that don't mean it:
+
+```typescript
+session.transcription.onIntent(
+  {
+    examples: ["Start an inspection.", "Let's begin the report.", "Empezar una inspección."],
+    counterExamples: [
+      "We'll start that one later.",  // another tense
+      "Don't start it yet.",          // negated
+      "Start the truck.",             // the same verb about something else
+      "Starting session.",            // your own spoken lines
+    ],
+  },
+  ({ text, score }) => startInspection(),
+);
+```
+
+A small language model on the phone learns the intent from your sentences, then
+scores each final on-device transcript (it listens like a `localOnly`
+listener), and calls back when the score (0 to 1) is at least 0.5. Nothing it
+hears leaves the phone. The counter-examples matter as much as the examples:
+without them it can't tell "start the inspection" from "don't start the
+inspection yet".
+
+`onIntent()` returns a function that stops watching. To recognize several
+requests, call it once for each, with its own examples. Give them the same
+counter-examples: using one request's examples as another's counter-examples
+makes both miss more.
+
+The phone downloads the model (about 135 MB) at start with its other on-device
+speech models, loads it while a miniapp watches an intent, and releases it
+after the last one. It needs the `MICROPHONE` permission and on-device speech
+in the deployment; otherwise the watch is refused and logged, and the handler is
+never called.
+
 ## Configuring
 
 `configure()` tunes the recognizer. It's fire-and-forget and applies to
