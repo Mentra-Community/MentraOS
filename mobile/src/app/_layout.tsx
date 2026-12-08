@@ -12,17 +12,21 @@ import {SentryNavigationIntegration, SentrySetup} from "@/effects/SentrySetup"
 import {initI18n} from "@/i18n"
 import {followPreferredLanguage} from "@/i18n/followPreferredLanguage"
 import {useNavigationStore} from "@/stores/navigation"
-import {engine} from "@mentra/engine"
+import {engine, SETTINGS} from "@mentra/engine"
 import {customFontsToLoad} from "@/theme"
 import {AllEffects} from "@/effects/AllEffects"
 import {AllProviders} from "@/contexts/AllProviders"
+import {applyThemePreference} from "@/contexts/ThemeContext"
 import "@/global.css"
 import {logBuffer} from "@mentra/engine-host-internal"
 
 logBuffer.startConsoleInterception()
 
-// initialize the settings store
+// initialize the settings store (its disk read is synchronous)
 engine.settings.loadAll()
+// Apply the stored theme before anything renders, so the first frame after the
+// splash is already in the final theme.
+applyThemePreference(engine.settings.get(SETTINGS.theme_preference.key))
 SentrySetup()
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
@@ -42,6 +46,8 @@ SplashScreen.setOptions({
 // Track whether a previous root tree unmounted so the next one can detect the
 // warm relaunch and re-enter the normal boot route.
 let previousRootUnmounted = false
+
+const SPLASH_FALLBACK_HIDE_MS = 4000
 
 function Root() {
   const [fontsLoaded, fontError] = useFonts(customFontsToLoad)
@@ -86,10 +92,15 @@ function Root() {
     useNavigationStore.getState().replaceAll("/")
   }, [ready])
 
+  // The native splash normally hands over when the boot screen's loading view
+  // (SplashVideo, drawn to match it) has laid out. Hiding it here, as soon as
+  // the tree could render, uncovered the bare window for a few frames before
+  // the first screen drew. This is only the fallback for a launch that never
+  // shows the loading view (a cold-start deep link straight to another route).
   useEffect(() => {
-    if (ready) {
-      SplashScreen.hideAsync()
-    }
+    if (!ready) return
+    const fallback = setTimeout(() => SplashScreen.hideAsync(), SPLASH_FALLBACK_HIDE_MS)
+    return () => clearTimeout(fallback)
   }, [ready])
 
   const ref = useNavigationContainerRef()

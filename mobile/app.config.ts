@@ -188,6 +188,10 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
     android: {
       // icon: "./assets/app-icons/ic_launcher.png",
       package: androidPackage,
+      // The native window starts in the app's default theme (light), not the
+      // OS one; ThemeProvider switches it when the theme setting is dark or
+      // system. iOS stays "automatic" so the system option can read the OS.
+      userInterfaceStyle: "light",
       // Keep the current BackHandler behavior while API 36 predictive-back
       // flows are validated on device. React Native supports the new dispatcher,
       // so this temporary opt-out can be removed after regression testing.
@@ -364,12 +368,11 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
           image: "./assets/logo/logo_light.png",
           resizeMode: "cover",
           imageWidth: 100,
+          // No dark variant: the native splash (and Android's starting window
+          // when the app resumes) is drawn from the OS theme before any JS
+          // runs, but the app's theme is its own setting, light by default.
+          // A dark splash in system dark mode flashed dark, then light.
           backgroundColor: "#fff",
-          dark: {
-            // backgroundColor: "#fff",
-            backgroundColor: "#171717",
-            image: "./assets/logo/logo_dark.png",
-          },
         },
       ],
       "expo-router",

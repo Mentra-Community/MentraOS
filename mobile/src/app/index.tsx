@@ -103,6 +103,14 @@ export default function InitScreen() {
     }, 800)
   }
 
+  // Leaving the boot screen is a cut, as on the way to Home: its loading view
+  // is the native splash's continuation, and a fade dissolved it into a blank
+  // frame before the next screen drew.
+  const leaveBootTo = (path: string) => {
+    replaceAll(path)
+    setAnimationDelayed()
+  }
+
   useEffect(() => {
     console.log("INDEX: MOUNTED")
     return () => console.log("INDEX: UNMOUNTED")
@@ -113,7 +121,7 @@ export default function InitScreen() {
     if (!user?.id) {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
       replace(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start", {
-        transition: "fade",
+        transition: "none",
       })
       return
     }
@@ -125,7 +133,7 @@ export default function InitScreen() {
 
     if (!onboardingDone && !wearable) {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
-      replace("/onboarding/welcome", {transition: "fade"})
+      replace("/onboarding/welcome", {transition: "none"})
       return
     }
 
@@ -145,7 +153,7 @@ export default function InitScreen() {
 
   const checkLoggedIn = async (): Promise<void> => {
     if (!user) {
-      replaceAll(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
+      leaveBootTo(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
       return
     }
     await handleTokenExchange()
@@ -160,7 +168,7 @@ export default function InitScreen() {
     if (!token) {
       // A cached user alone cannot start Engine. Return to login instead of
       // leaving Continue Anyway and Retry looping on the auth-error screen.
-      replaceAll(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
+      leaveBootTo(activeDeployment.kind === "workspace" ? "/auth/workspace-signin" : "/auth/start")
       return
     }
 
@@ -246,7 +254,7 @@ export default function InitScreen() {
 
     setIsRetrying(false)
     if (afterSignOut) {
-      replaceAll(deploymentSignInRoute(activeDeployment))
+      leaveBootTo(deploymentSignInRoute(activeDeployment))
       return
     }
     checkLoggedIn()
@@ -355,7 +363,7 @@ export default function InitScreen() {
     // A fresh install has not selected Mentra or a customer workspace yet.
     // Render the local selector without performing Mentra's cloud version call.
     if (!selectionResolved) {
-      replaceAll("/auth/start")
+      leaveBootTo("/auth/start")
       return
     }
 
@@ -373,7 +381,7 @@ export default function InitScreen() {
   }, [authLoading, isNavigationReady, selectionResolved])
 
   useEffect(() => {
-    setAnimation("fade")
+    setAnimation("none")
   }, [])
 
   // Render

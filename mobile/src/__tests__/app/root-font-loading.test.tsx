@@ -22,7 +22,10 @@ jest.mock("@/theme", () => ({customFontsToLoad: {redHatDisplayRegular: 1}}))
 jest.mock("@/i18n", () => ({initI18n: jest.fn().mockResolvedValue(undefined)}))
 jest.mock("@/i18n/followPreferredLanguage", () => ({followPreferredLanguage: jest.fn().mockResolvedValue(undefined)}))
 jest.mock("@/utils/formatDate", () => ({loadDateFnsLocale: jest.fn().mockResolvedValue(undefined)}))
-jest.mock("@mentra/engine", () => ({engine: {settings: {loadAll: jest.fn()}}}))
+jest.mock("@mentra/engine", () => ({
+  engine: {settings: {loadAll: jest.fn(), get: jest.fn(() => "light")}},
+  SETTINGS: {theme_preference: {key: "theme_preference"}},
+}))
 jest.mock("@mentra/engine-host-internal", () => ({logBuffer: {startConsoleInterception: jest.fn()}}))
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: jest.fn()}}))
 jest.mock("@/contexts/AllProviders", () => ({AllProviders: ({children}: {children: ReactNode}) => children}))
@@ -34,6 +37,9 @@ jest.mock("@/effects/AllEffects", () => ({
 }))
 
 it("waits for fonts before showing content or resetting navigation on a warm relaunch", async () => {
+  // The boot screen hides the native splash once its identical loading view lays out; the layout only hides it
+  // after a fallback delay, for launches that never show that view.
+  jest.useFakeTimers()
   const replaceAll = jest.fn()
   ;(useNavigationStore.getState as jest.Mock).mockReturnValue({replaceAll})
   jest.mocked(useFonts).mockReturnValue([false, null])
@@ -45,6 +51,8 @@ it("waits for fonts before showing content or resetting navigation on a warm rel
   jest.mocked(useFonts).mockReturnValue([true, null])
   cold.rerender(<Root />)
   expect(cold.getByText("App content")).toBeTruthy()
+  expect(SplashScreen.hideAsync).not.toHaveBeenCalled()
+  act(() => jest.advanceTimersByTime(4000))
   expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1)
   expect(replaceAll).not.toHaveBeenCalled()
   cold.unmount()
@@ -60,5 +68,7 @@ it("waits for fonts before showing content or resetting navigation on a warm rel
   warm.rerender(<Root />)
   expect(warm.getByText("App content")).toBeTruthy()
   expect(replaceAll).toHaveBeenCalledWith("/")
+  act(() => jest.advanceTimersByTime(4000))
   expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(2)
+  jest.useRealTimers()
 })

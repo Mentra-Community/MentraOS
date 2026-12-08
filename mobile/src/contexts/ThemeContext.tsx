@@ -1,90 +1,75 @@
-import {createContext, FC, ReactNode, useCallback, useContext, useEffect, useMemo, useState} from "react"
+import {createContext, FC, useCallback, useContext, useLayoutEffect, useMemo} from "react"
 import * as SystemUI from "expo-system-ui"
-import {ColorSchemeName, Platform, StyleProp, useColorScheme} from "react-native"
+import {Platform, StyleProp, useColorScheme} from "react-native"
 import * as NavigationBar from "expo-navigation-bar"
+import {Uniwind} from "uniwind"
 
 import {useSetting, SETTINGS} from "@mentra/engine"
 import {type Theme, type ThemeContexts, type ThemedStyle, type ThemedStyleArray, lightTheme, darkTheme} from "@/theme"
-import {setStatusBarStyle} from "expo-status-bar"
-import {BgTimer} from "@mentra/engine"
-import {Uniwind} from "uniwind"
-
-type ThemeContextType = {
-  themeScheme: ThemeContexts
-  setThemeContextOverride: (newTheme: ThemeContexts) => void
-}
-
-const ThemeContext = createContext<ThemeContextType>({
-  themeScheme: undefined,
-  setThemeContextOverride: (_newTheme: ThemeContexts) => {
-    console.error("Tried to call setThemeContextOverride before the ThemeProvider was initialized")
-  },
-})
-
-const themeNameToTheme = (name: ColorSchemeName): Theme => (name === "dark" ? darkTheme : lightTheme)
 
 export type ThemeType = "light" | "dark" | "system"
 
+const toThemeType = (preference: unknown): ThemeType =>
+  preference === "light" || preference === "dark" ? preference : "system"
+
 /**
- * The theme preference is told to the OS, so it draws the status bar, alerts, keyboards and pickers
- * for the app's theme rather than the phone's.
+ * Make Uniwind's class styles and the native night mode follow a theme
+ * preference. "light"/"dark" pin it (Uniwind passes the pin to
+ * Appearance.setColorScheme, which sets AppCompat's night mode on Android and
+ * the window style on iOS, so system bars and native views match); "system"
+ * clears the pin so it follows the OS.
  *
- * Uniwind's setTheme calls Appearance.setColorScheme: "light" and "dark" set the app's windows to
- * that style (on Android, the app's night mode), and "system" clears it so the phone's own setting
- * shows through. Light and Dark take effect at once; only System waits for the OS to report the
- * phone's scheme, since setColorScheme does not notify useColorScheme() itself.
+ * Called at boot, before the first React render, so the first frame the app
+ * draws is already in its final theme, and again when the provider mounts or
+ * the setting changes. It always reapplies: a new Android activity on a live JS
+ * runtime starts back in the native default (light, see app.config.ts).
  */
-export const ThemeProvider: FC<{children: ReactNode}> = ({children}) => {
+export function applyThemePreference(preference: unknown): void {
+  Uniwind.setTheme(toThemeType(preference))
+}
+
+const ThemeContext = createContext<ThemeContexts>(undefined)
+
+const themeNameToTheme = (name: ThemeContexts): Theme => (name === "dark" ? darkTheme : lightTheme)
+
+export const ThemeProvider: FC<{children: React.ReactNode}> = ({children}) => {
+  const [savedTheme] = useSetting(SETTINGS.theme_preference.key)
+  const preference = toThemeType(savedTheme)
+  // With "system", the pin is cleared, so this is the OS scheme; with a pinned
+  // preference it already reports the pin.
   const colorScheme = useColorScheme()
-  const [overrideTheme, setTheme] = useState<ThemeContexts>(undefined)
-  const [savedTheme] = useSetting<ThemeType>(SETTINGS.theme_preference.key)
+  const scheme: "light" | "dark" = preference === "system" ? (colorScheme === "dark" ? "dark" : "light") : preference
 
-  const setThemeContextOverride = useCallback((newTheme: ThemeContexts) => {
-    setTheme(newTheme)
-  }, [])
-
-  const preference: ThemeType = savedTheme === "light" || savedTheme === "dark" ? savedTheme : "system"
-  const systemScheme = colorScheme === "dark" ? "dark" : "light"
-  const themeScheme: ThemeContexts = overrideTheme || (preference === "system" ? systemScheme : preference)
-
-  // Uniwind does not follow the phone by itself: in "system" it reads the phone's scheme when told,
-  // so it is told again whenever the scheme changes.
-  useEffect(() => {
-    Uniwind.setTheme(preference)
+  // Layout effects run before the frame is drawn, so a changed setting never
+  // paints a frame in the old theme.
+  // Uniwind does not follow the phone by itself: in "system" it reads the
+  // phone's scheme when told, so it is told again whenever the scheme changes.
+  useLayoutEffect(() => {
+    applyThemePreference(preference)
   }, [preference, colorScheme])
 
-  useEffect(() => {
-    console.log(`THEME: ${preference} preference, ${themeScheme} in effect`)
-    // somehow this helps with getting the status bar style to update:
-    const timer = BgTimer.setTimeout(() => {
-      setStatusBarStyle(themeScheme === "dark" ? "light" : "dark", true)
-      SystemUI.setBackgroundColorAsync(themeNameToTheme(themeScheme).colors.background)
-      if (Platform.OS === "android") {
-        NavigationBar.setStyle(themeScheme)
-      }
-    }, 1000)
-    return () => BgTimer.clearTimeout(timer)
-  }, [themeScheme]) // eslint-disable-line react-hooks/exhaustive-deps -- preference is only logged
+  useLayoutEffect(() => {
+    console.log(`THEME: ${preference} preference, ${scheme} in effect`)
+    // Root view background (shown behind screens during transitions and the
+    // keyboard) and the Android navigation bar buttons. Each screen's <Screen>
+    // sets the status bar style itself.
+    SystemUI.setBackgroundColorAsync(themeNameToTheme(scheme).colors.background)
+    if (Platform.OS === "android") {
+      NavigationBar.setStyle(scheme)
+    }
+  }, [scheme]) // eslint-disable-line react-hooks/exhaustive-deps -- preference is only logged
 
-  return <ThemeContext.Provider value={{themeScheme, setThemeContextOverride}}>{children}</ThemeContext.Provider>
+  return <ThemeContext.Provider value={scheme}>{children}</ThemeContext.Provider>
 }
 
 interface UseAppThemeValue {
-  setThemeContextOverride: (newTheme: ThemeContexts) => void
   theme: Theme
   themeContext: ThemeContexts
   themed: <T>(styleOrStyleFn: ThemedStyle<T> | StyleProp<T> | ThemedStyleArray<T>) => T
 }
 
 export const useAppTheme = (): UseAppThemeValue => {
-  const context = useContext(ThemeContext)
-  if (!context) {
-    throw new Error("useTheme must be used within a ThemeProvider")
-  }
-
-  const {themeScheme: overrideTheme, setThemeContextOverride} = context
-
-  const themeContext: ThemeContexts = useMemo(() => overrideTheme || "dark", [overrideTheme])
+  const themeContext: ThemeContexts = useContext(ThemeContext) ?? "light"
   const themeVariant: Theme = useMemo(() => themeNameToTheme(themeContext), [themeContext])
 
   const themed = useCallback(
@@ -104,7 +89,6 @@ export const useAppTheme = (): UseAppThemeValue => {
   )
 
   return {
-    setThemeContextOverride,
     theme: themeVariant,
     themeContext,
     themed,
