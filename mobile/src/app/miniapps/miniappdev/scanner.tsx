@@ -12,6 +12,7 @@ import {engine} from "@mentra/engine"
 import {installMiniappFromJsonUrl, normalizeManifestPermissions} from "@mentra/engine-host-internal"
 import {startMiniappInstallFromLink} from "@/services/miniapps/miniappInstallFlow"
 import {askPermissionsUI, checkPermissionsUI, PERMISSION_CONFIG} from "@/utils/PermissionsUtils"
+import {pickQrFromPhoto, showNoQrInPhotoAlert} from "@/utils/qrFromPhoto"
 import type {AppletInterface} from "@mentra/engine"
 
 export default function MiniappDeveloperScannerScreen() {
@@ -151,6 +152,15 @@ export default function MiniappDeveloperScannerScreen() {
     if (outcome === "cancelled" || outcome === "failed") setScanned(false)
   }
 
+  // A QR that is on this phone's own screen (a screenshot, a photo someone sent)
+  // goes through the same flow as a camera scan.
+  const scanFromPhoto = async () => {
+    if (scanned) return
+    const result = await pickQrFromPhoto()
+    if ("data" in result) await handleBarcodeScanned(result)
+    else if ("notFound" in result) showNoQrInPhotoAlert()
+  }
+
   if (!permission) {
     return (
       <Screen preset="fixed">
@@ -220,7 +230,7 @@ export default function MiniappDeveloperScannerScreen() {
         <Text className="text-[13px] leading-[18px] text-muted-foreground" tx="debugSettings:miniappScanBody" />
       </View>
 
-      <View className="flex-1 mx-4 mt-4 mb-12 rounded-xl max-h-[420px] overflow-hidden bg-white">
+      <View className="flex-1 mx-4 mt-4 mb-4 rounded-xl max-h-[420px] overflow-hidden bg-white">
         <CameraView
           style={{flex: 1}}
           barcodeScannerSettings={{barcodeTypes: ["qr"]}}
@@ -252,6 +262,16 @@ export default function MiniappDeveloperScannerScreen() {
             </View>
           </View>
         )}
+      </View>
+
+      <View className="mx-4 mb-12">
+        <Button
+          tx="phoneCamera:choosePhoto"
+          onPress={scanFromPhoto}
+          disabled={scanned}
+          preset="alternate"
+          flexContainer={false}
+        />
       </View>
     </Screen>
   )

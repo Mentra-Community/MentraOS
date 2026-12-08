@@ -1028,6 +1028,9 @@ const uk: UkrainianTranslations = {
     openSettings: "Відкрити Налаштування",
     permissionDeniedTitle: "Дозвіл відхилено",
     permissionDeniedBody: "Увімкніть доступ до камери в Налаштуваннях, щоб користуватися камерою.",
+    choosePhoto: "Вибрати фото",
+    noQrInPhotoTitle: "QR-код не знайдено",
+    noQrInPhotoBody: "Виберіть фото або знімок екрана, де QR-код чіткий і займає більшу частину зображення.",
   },
   miniappDevSettings: {
     title: "Розробник мінізастосунків",

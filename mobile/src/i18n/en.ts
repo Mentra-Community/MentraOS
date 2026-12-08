@@ -1014,6 +1014,9 @@ const en = {
     openSettings: "Open Settings",
     permissionDeniedTitle: "Permission Denied",
     permissionDeniedBody: "Please enable camera access in Settings to use the camera.",
+    choosePhoto: "Choose photo",
+    noQrInPhotoTitle: "No QR code found",
+    noQrInPhotoBody: "Pick a photo or screenshot where the QR code is clear and fills most of the picture.",
   },
   miniappDevSettings: {
     title: "Miniapp Developer",
