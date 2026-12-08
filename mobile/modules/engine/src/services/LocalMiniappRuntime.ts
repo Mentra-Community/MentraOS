@@ -121,6 +121,7 @@ import type {
   TranscriptionData,
   TranslationData,
 } from "@mentra/cloud-protocol"
+import {transcriptBehindMs} from "@mentra/cloud-protocol"
 import {buildMiniappManifestSnapshot, type MiniappRuntimeDiagnosticSnapshot} from "../utils/miniappDiagnostics"
 import sttModelManager from "./STTModelManager"
 import ttsModelManager from "./TTSModelManager"
@@ -6656,6 +6657,12 @@ class LocalMiniappRuntime {
 
     cloudClientService.onTranscript((d: TranscriptionData) => {
       const receivedAt = Date.now()
+      if (d.isFinal) {
+        // Against the audio this phone has sent: the recognizer's delay plus the network both ways. The runtime logs
+        // the same against the audio it received ("final behind audio"); the difference is the network.
+        const behindMs = transcriptBehindMs(cloudClientService.getAudioPosition(), d.tokens)
+        if (behindMs !== undefined) console.log(`${LOG_TAG}: transcript final behind audio ${behindMs} ms`)
+      }
       if (TRANSCRIPT_TIMING_TELEMETRY) {
         console.log(
           `${LOG_TAG}: transcript cloud_recv t=${receivedAt} final=${d.isFinal} lang=${
