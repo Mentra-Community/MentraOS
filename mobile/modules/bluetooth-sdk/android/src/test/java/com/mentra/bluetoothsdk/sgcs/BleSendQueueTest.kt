@@ -57,4 +57,21 @@ class BleSendQueueTest {
         next.leftQueue()
         assertEquals(listOf("stale", "cleared", "current"), dequeued)
     }
+
+    /** A request's timer starts once every write queued before it has left, not at enqueue. */
+    @Test
+    fun `a request waits for the writes queued ahead of it to leave`() {
+        val queue = BleSendQueue<String>()
+        var started = 0
+        queue.afterQueuedWritesLeave { started++ }
+        assertEquals(1, started) // nothing queued: at once
+
+        queue.add(BleSendQueue.Entry("setup", sessionGeneration = 1))
+        queue.add(BleSendQueue.Entry("request", sessionGeneration = 1))
+        queue.afterQueuedWritesLeave { started++ }
+        queue.poll(currentGeneration = 1)!!.leftQueue()
+        assertEquals(1, started)
+        queue.poll(currentGeneration = 1)!!.leftQueue()
+        assertEquals(2, started)
+    }
 }

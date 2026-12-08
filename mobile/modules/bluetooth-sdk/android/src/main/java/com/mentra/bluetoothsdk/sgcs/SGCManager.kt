@@ -385,6 +385,24 @@ abstract class SGCManager {
     // Version info
     abstract fun requestVersionInfo()
 
+    /**
+     * Runs [callback] once every write queued to the glasses so far has left the transport's
+     * send queue. A request waiting for a reply starts its timeout there, so time spent queued
+     * behind other writes doesn't count. Drivers without a send queue run it at once.
+     */
+    open fun afterQueuedWritesSent(callback: () -> Unit) = callback()
+
+    /**
+     * Runs [send], then [delivered] once the message it sent was delivered (true: the glasses
+     * acknowledged it) or given up on (false). Lets a command the glasses never answer resolve
+     * when they received it rather than when it was queued. Drivers without acknowledgements run
+     * it with true at once.
+     */
+    open fun sendForDelivery(send: () -> Unit, delivered: (Boolean) -> Unit) {
+        send()
+        delivered(true)
+    }
+
     // DeviceStore-backed read-only getters for convenience
     val fullyBooted: Boolean
         get() = DeviceStore.get("glasses", "fullyBooted") as? Boolean ?: false

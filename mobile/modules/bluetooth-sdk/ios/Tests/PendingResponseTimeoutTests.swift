@@ -62,4 +62,28 @@ final class PendingResponseTimeoutTests: XCTestCase {
             XCTAssertEqual(error.code, "request_timeout")
         }
     }
+
+    /// Right after connect a request can wait seconds in the BLE send queue: its timeout starts
+    /// only once it has left the queue, so a reply within the timeout of the send succeeds.
+    func testTimeoutStartsWhenTheRequestLeavesTheSendQueue() async throws {
+        let timeouts = ManualTimeouts()
+        var leftQueue: (() -> Void)?
+        let pending = PendingResponse<String>(
+            operation: "set volume",
+            sleep: timeouts.sleep,
+            afterQueuedWritesSent: { leftQueue = $0 }
+        )
+        let waiter = Task { try await pending.wait(timeoutMs: 2000) }
+        // While queued, only the stall guard runs.
+        await timeouts.untilArmed(1)
+        leftQueue?()
+        await timeouts.untilArmed(2)
+        // The stall guard was replaced; its deadline passing changes nothing.
+        await timeouts.expire(0)
+        XCTAssertFalse(pending.isCompleted)
+        pending.resolve("answer")
+        let answer = try await waiter.value
+        XCTAssertEqual(answer, "answer")
+        await timeouts.expire(1)
+    }
 }

@@ -806,6 +806,9 @@ class MentraLive : SGCManager() {
     )
 
     private val sendQueue = BleSendQueue<QueuedBleWrite>()
+
+    override fun afterQueuedWritesSent(callback: () -> Unit) =
+            sendQueue.afterQueuedWritesLeave(callback)
     private val bleWriteTraceSequence = AtomicLong(1)
     private var inFlightBleWriteTrace: BleWriteTrace? = null
     private var inFlightBleWriteStartedAtMs = 0L
@@ -1150,6 +1153,57 @@ class MentraLive : SGCManager() {
 
     // Message tracking for reliable delivery
     private val pendingMessages = ConcurrentHashMap<Long, PendingMessage>()
+
+    // Callers waiting until a message was delivered (its msg_ack) or given up on, by mId, and the
+    // outcomes of recently finished messages, for a caller that registers after its message
+    // finished. Guarded by deliveryLock.
+    private val deliveryLock = Any()
+    private val deliveryWaiters = HashMap<Long, MutableList<(Boolean) -> Unit>>()
+    private val recentDeliveries =
+            object : LinkedHashMap<Long, Boolean>() {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>) = size > 64
+            }
+
+    // The message tracked for an ACK while sendForDelivery runs its send on this thread.
+    private class DeliveryCapture {
+        var messageId: Long? = null
+    }
+    private val deliveryCapture = ThreadLocal<DeliveryCapture?>()
+
+    /**
+     * Runs [send], then [delivered] with true once the glasses acknowledged the message it sent
+     * (`msg_ack` for its mId), or false once it was given up on: no ACK after the retries, the BLE
+     * session ended, or nothing was sent. Glasses too old to ACK run it with true at once.
+     */
+    override fun sendForDelivery(send: () -> Unit, delivered: (Boolean) -> Unit) {
+        val capture = DeliveryCapture()
+        deliveryCapture.set(capture)
+        try {
+            send()
+        } finally {
+            deliveryCapture.remove()
+        }
+        val messageId = capture.messageId ?: return delivered(buildNumberInt < 5)
+        val outcome =
+                synchronized(deliveryLock) {
+                    recentDeliveries[messageId]
+                            ?: run {
+                                deliveryWaiters.getOrPut(messageId) { mutableListOf() } += delivered
+                                null
+                            }
+                }
+        outcome?.let(delivered)
+    }
+
+    /** The message left ACK tracking: acknowledged ([delivered]) or given up on. */
+    private fun finishDelivery(messageId: Long, delivered: Boolean) {
+        val waiters =
+                synchronized(deliveryLock) {
+                    recentDeliveries[messageId] = delivered
+                    deliveryWaiters.remove(messageId)
+                }
+        waiters?.forEach { it(delivered) }
+    }
     private val messageIdCounter = AtomicLong(1)
     private val bleSessionGeneration = AtomicLong(0)
 
@@ -3716,7 +3770,9 @@ class MentraLive : SGCManager() {
                                         ackTimeout
                                 )
                             }
-                    if (!accepted) pendingMessages.remove(messageId)
+                    if (!accepted && pendingMessages.remove(messageId) != null) {
+                        finishDelivery(messageId, false)
+                    }
                     return accepted
                 }
             } catch (e: JSONException) {
@@ -3781,6 +3837,7 @@ class MentraLive : SGCManager() {
                         sessionGeneration,
                         wakeup,
                 )
+        deliveryCapture.get()?.messageId = messageId
         pendingMessages[messageId] = pendingMessage
         // The ACK timeout starts when the message's last write leaves the send queue (sendJson).
 
@@ -3806,7 +3863,9 @@ class MentraLive : SGCManager() {
     private fun resetPendingAckState() {
         val nextGeneration = bleSessionGeneration.incrementAndGet()
         val pendingCount = pendingMessages.size
-        pendingMessages.clear()
+        pendingMessages.keys.toList().forEach { id ->
+            if (pendingMessages.remove(id) != null) finishDelivery(id, false)
+        }
         if (pendingCount > 0) {
             Bridge.log(
                     "LIVE: Cleared $pendingCount pending ACK message(s); BLE session is now $nextGeneration"
@@ -3843,11 +3902,11 @@ class MentraLive : SGCManager() {
                 )
                 retryMessage(messageId, sessionGeneration)
             } else {
-                pendingMessages.remove(messageId, pendingMessage)
+                if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
                 reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             }
         } else if (pendingMessage != null && pendingMessage.sessionGeneration == sessionGeneration) {
-            pendingMessages.remove(messageId, pendingMessage)
+            if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
         }
     }
 
@@ -3861,13 +3920,13 @@ class MentraLive : SGCManager() {
         if (pendingMessage.sessionGeneration != sessionGeneration ||
                         sessionGeneration != bleSessionGeneration.get()
         ) {
-            pendingMessages.remove(messageId, pendingMessage)
+            if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
             Bridge.log("LIVE: Dropping stale ACK retry for message $messageId")
             return
         }
 
         if (pendingMessage.retryCount >= MAX_RETRY_ATTEMPTS) {
-            pendingMessages.remove(messageId, pendingMessage)
+            if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
             reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             return
         }
@@ -3888,7 +3947,7 @@ class MentraLive : SGCManager() {
             return
         }
         if (sessionGeneration != bleSessionGeneration.get()) {
-            pendingMessages.remove(messageId, retryMessage)
+            if (pendingMessages.remove(messageId, retryMessage)) finishDelivery(messageId, false)
             return
         }
 
@@ -3956,6 +4015,7 @@ class MentraLive : SGCManager() {
     private fun processAckResponse(messageId: Long) {
         val pendingMessage = pendingMessages.remove(messageId)
         if (pendingMessage != null) {
+            finishDelivery(messageId, true)
             Bridge.log(
                     "LIVE: ✅ Received ACK for message " +
                             messageId +
@@ -8891,7 +8951,9 @@ class MentraLive : SGCManager() {
         testMessageHandler.removeCallbacksAndMessages(null)
 
         // Clean up message tracking
-        pendingMessages.clear()
+        pendingMessages.keys.toList().forEach { id ->
+            if (pendingMessages.remove(id) != null) finishDelivery(id, false)
+        }
         incomingChunkReassembler.clear()
         Bridge.log("LIVE: Cleared pending message tracking")
 

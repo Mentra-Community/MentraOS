@@ -2051,7 +2051,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
     fun setWifiAdbState(enabled: Boolean) = runAction(if (enabled) "Enable Wi-Fi ADB" else "Disable Wi-Fi ADB") {
         requireConnected("toggle Wi-Fi ADB")
         val generation = glassesConnectionGeneration
-        withContext(Dispatchers.IO) { invokeSetWifiAdbState(mentraBluetoothSdk, enabled) }
+        mentraBluetoothSdk.setWifiAdbState(enabled)
         // Ignore completions from a prior BLE session after disconnect/reconnect.
         // Do not use galleryConnectionGeneration — hotspot/gallery flows bump that while BLE stays up.
         if (generation != glassesConnectionGeneration || !isGlassesConnected()) {
@@ -4548,25 +4548,6 @@ fun durationText(seconds: Int): String {
     val m = (elapsed % 3600) / 60
     val s = elapsed % 60
     return "%02d:%02d:%02d".format(h, m, s)
-}
-
-/**
- * Call [MentraBluetoothSdk.setWifiAdbState] when present. Uses reflection so the example still
- * compiles against published AARs that predate OS-1627.
- */
-private fun invokeSetWifiAdbState(sdk: MentraBluetoothSdk, enabled: Boolean) {
-    val method = try {
-        sdk.javaClass.getMethod("setWifiAdbState", Boolean::class.javaPrimitiveType)
-    } catch (_: NoSuchMethodException) {
-        throw IllegalStateException(
-            "MentraBluetoothSdk.setWifiAdbState is unavailable. Use a Mentra Bluetooth SDK build that includes OS-1627.",
-        )
-    }
-    try {
-        method.invoke(sdk, enabled)
-    } catch (error: java.lang.reflect.InvocationTargetException) {
-        throw error.cause ?: error
-    }
 }
 
 private fun ByteArrayOutputStream.writeAscii(value: String) {
