@@ -477,7 +477,7 @@ describe("what a system miniapp sees", () => {
 
 describe("what every miniapp is told", () => {
   test("each CONNECT_ACK advertises miniappInstall and telemetry, so a miniapp knows install({url}) and capture are there", () => {
-    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}\n]*\}),$/gm)]
+    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}]*\}),$/gm)]
     expect(declared).toHaveLength(1)
     const evaluate = (os: string) =>
       new Function("Platform", `return (${declared[0]![1]})`)({OS: os}) as Record<string, unknown>
@@ -486,7 +486,7 @@ describe("what every miniapp is told", () => {
   })
 
   test("video passthrough is advertised on Android only, where the native relay has the codecs", () => {
-    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}\n]*\}),$/gm)]
+    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}]*\}),$/gm)]
     const evaluate = (os: string) =>
       new Function("Platform", `return (${declared[0]![1]})`)({OS: os}) as Record<string, unknown>
     expect(evaluate("ios").videoPassthrough).toBe(false)
