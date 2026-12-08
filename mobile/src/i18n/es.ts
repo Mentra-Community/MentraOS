@@ -62,6 +62,8 @@ const es = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "Pon tus gafas en modo de emparejamiento",
+    livePairingScanInstructions:
+      "Enciende tus gafas y luego pulsa el botón de encendido tres veces para entrar en modo de emparejamiento.",
     livePairingScanBody: "Pulsa el botón de encendido 3 veces para entrar en modo de emparejamiento.",
     livePairingScanSearching: "Buscando tus gafas",
     pairingModeAlertTitle: "Tus gafas están en modo de emparejamiento",

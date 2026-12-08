@@ -242,7 +242,7 @@ const en = {
     liveChooseGlassesHintTitle: "Not on the list?",
     liveChooseGlassesHint: "Press the power button 3 times to enter pairing mode.",
     livePairingScanTitle: "Put your glasses in pairing mode",
-    livePairingScanPowerOn: "Turn your glasses on: hold the power button for 5 seconds.",
+    livePairingScanInstructions: "Turn your glasses on, then press the power button three times to enter pairing mode.",
     livePairingScanBody: "Press the power button 3 times to enter pairing mode.",
     livePairingScanSearching: "Looking for your glasses",
     pairingModeAlertTitle: "Your glasses are in pairing mode",

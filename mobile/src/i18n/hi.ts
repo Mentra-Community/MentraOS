@@ -61,6 +61,7 @@ const hi = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "अपने चश्मे को पेयरिंग मोड में रखें",
+    livePairingScanInstructions: "अपना चश्मा चालू करें, फिर पेयरिंग मोड में जाने के लिए पावर बटन को तीन बार दबाएँ।",
     livePairingScanBody: "पेयरिंग मोड में जाने के लिए पावर बटन को 3 बार दबाएँ।",
     livePairingScanSearching: "आपका चश्मा खोजा जा रहा है",
     pairingModeAlertTitle: "आपका चश्मा पेयरिंग मोड में है",
