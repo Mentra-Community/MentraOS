@@ -1,4 +1,4 @@
-import {DeviceTypes} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
 import {CameraType, CameraView, useCameraPermissions} from "expo-camera"
 import {useFocusEffect} from "expo-router"
 import {useCallback, useEffect, useRef, useState} from "react"
@@ -21,7 +21,6 @@ import GlassesDisplayMirror from "@/components/mirror/GlassesDisplayMirror"
 import {SimulatedGlassesControls} from "@/components/mirror/SimulatedGlassesControls"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
-import {SETTINGS, useSetting} from "@mentra/engine"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
 import {logPermissionAlert} from "@/utils/permissionLog"
@@ -449,7 +448,7 @@ const $exitFullscreenButton: ThemedStyle<ViewStyle> = ({colors}) => ({
 const $exitFullscreenText: ThemedStyle<TextStyle> = ({colors}) => ({
   color: colors.icon,
   fontSize: 16,
-  fontFamily: "Montserrat-Bold",
+  fontWeight: "700",
 })
 
 const $cameraToggleButton: ThemedStyle<ViewStyle> = ({colors}) => ({
@@ -496,6 +495,5 @@ const $badgeContainer: ThemedStyle<ViewStyle> = ({colors}) => ({
 const $badgeText: ThemedStyle<TextStyle> = ({colors}) => ({
   color: colors.icon,
   fontSize: 12,
-  fontFamily: "Montserrat-Bold",
   fontWeight: "bold",
 })

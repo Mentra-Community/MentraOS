@@ -38,9 +38,5 @@ export const uninstallAppUI = async (app: ClientApp): Promise<void> => {
     return
   }
 
-  await showAlert({
-    title: translate("common:success"),
-    message: translate("appSettings:uninstalledSuccess", {appName: app.name}),
-    buttons: [{text: translate("common:ok")}],
-  })
+  // Nothing to confirm: the miniapp is gone from Home, which says it.
 }

@@ -410,7 +410,6 @@ const $emptyContainer: ThemedStyle<ViewStyle> = () => ({
 
 const $emptyText: ThemedStyle<TextStyle> = ({colors}) => ({
   color: colors.textDim,
-  fontFamily: "Montserrat-Regular",
   fontSize: 20,
   opacity: 0.5,
 })

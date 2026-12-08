@@ -6,13 +6,16 @@
  * foregrounded at a time. When an app becomes foreground the Compositor:
  *   1. Mounts <LocalMiniappView /> — which spawns the JSContext (idempotent)
  *      and renders the UI WebView — inside an Animated.View overlay.
- *   2. Plays an opening animation: a horizontal slide-in from the right edge,
- *      mimicking the native OS stack push. The same slide is used for
- *      offline-hosted apps (Settings, glasses mirror) so all local apps open
- *      and close consistently.
+ *   2. Plays the miniapp zoom (stores/miniappZoom.ts): a plain surface grows
+ *      from the icon tapped to the whole screen, and the overlay shows over it
+ *      once it has. Only then is the WebView created. Closing shrinks it back
+ *      into the icon. Offline-hosted apps (Settings, glasses mirror) open and
+ *      close the same way. Opened from the app switcher's card, the card's
+ *      screenshot grows to the screen instead (SwitcherCardZoom), and the page
+ *      replaces it once it has drawn.
  *   3. Registers the global capsule (house/X button) for the active miniapp.
  *   4. Owns the iOS-style left-edge swipe-to-back gesture; on commit it
- *      clears foreground. The overlay slides/fades off and the WebView
+ *      clears foreground. The overlay slides off and the WebView
  *      unmounts — the JSContext stays alive (backgrounded, not stopped).
  *
  * The always-on JSContext is owned by MentraJSRouter; the WebView is only
@@ -23,13 +26,14 @@ import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react
 import {Keyboard, Platform, View, useWindowDimensions} from "react-native"
 import {Gesture, GestureDetector} from "react-native-gesture-handler"
 import Animated, {
+  cancelAnimation,
   Easing,
   Extrapolation,
   interpolate,
+  ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
-  withSequence,
   withSpring,
   withTiming,
 } from "react-native-reanimated"
@@ -41,9 +45,27 @@ import {captureScreenshot, captureScreenshotForLater} from "@/effects/CapsuleMen
 import {engine, useForegroundApp, SETTINGS, useSetting} from "@mentra/engine"
 import {Screen} from "@/components/ignite/Screen"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {useAppTheme} from "@/contexts/ThemeContext"
+import {useMiniappZoomContentStyle} from "@/effects/MiniappZoom"
+import {SwitcherCardZoom} from "@/effects/SwitcherCardZoom"
 import {appSwitcherProgress, OPEN_SPRING, SWIPE_DISTANCE_THRESHOLD, SWIPE_PERCENT_THRESHOLD} from "@/stores/appSwitcher"
 import {useNavigationStore} from "@/stores/navigation"
-import {consumeMiniappOpeningAnimation, useMiniappPresentationStore} from "@/stores/miniappLaunch"
+import {
+  consumeMiniappOpening,
+  peekMiniappOpening,
+  useMiniappPresentationStore,
+  type SwitcherCard,
+} from "@/stores/miniappLaunch"
+import {
+  playMiniappZoomClose,
+  playMiniappZoomOpen,
+  prepareMiniappZoom,
+  releaseMiniappZoom,
+  settleMiniappZoom,
+  takeMiniappZoomOrigin,
+  timedFrom,
+  visibleMiniappIcon,
+} from "@/stores/miniappZoom"
 import {hapticBuzz} from "@/utils/utils"
 import CrustModule from "@mentra/crust"
 const EDGE_HIT_WIDTH = 24
@@ -65,25 +87,19 @@ const SWITCHER_COMMIT_VELOCITY = -500
 // How far the overlay shrinks while the bottom swipe-up follows the finger.
 const SWIPE_UP_SCALE_TO = 0.5
 // Scale the overlay shrinks to when committing the bottom swipe-up to the app
-// switcher (a deliberate zoom-out, distinct from the open/close slide).
+// switcher (a deliberate zoom-out toward the switcher, distinct from the open/close zoom).
 const FADE_OUT_SCALE_TO = 0.4
-// Standard OS-style open/close: the overlay slides in horizontally from the
-// right edge (push) and slides back out to the right (pop), mimicking the
-// native stack transition rather than the old fade+zoom. The slide distance is
-// the full screen width (set per-render below).
-const SLIDE_DURATION_MS = Platform.OS === "ios" ? 300 : 260
-// iOS liquid-glass warm-up for offline-hosted apps: the overlay mounts fully
-// opaque (parked off-screen to the right) for this long so the glass views
-// configure under an opaque ancestor before the real slide-in plays.
-const GLASS_WARMUP_MS = 10
+// A switcher card's screenshot growing to the screen: a smooth decelerate.
+const CARD_ZOOM_DURATION_MS = 280
+const CARD_ZOOM_EASING = Easing.bezier(0.2, 0, 0, 1)
 
 export default function Compositor() {
   const foregroundApp = useForegroundApp()
   const replacementGenerations = useMiniappPresentationStore((state) => state.replacementGenerations)
   const replacementGeneration = foregroundApp ? (replacementGenerations[foregroundApp.packageName] ?? 0) : 0
   const renderedGeneration = useRef(0)
-  // A miniapp that comes to the front again mounts a new surface, also when the one it left is still sliding out.
-  // A miniapp restarted by its update can come back within that slide, and the surface it left shows the files it
+  // A miniapp that comes to the front again mounts a new surface, also when the one it left is still shrinking away.
+  // A miniapp restarted by its update can come back within that shrink, and the surface it left shows the files it
   // loaded before the update: with an unchanged version they are replaced in the same folder, so nothing else
   // would reload them.
   const leftForeground = useRef(false)
@@ -95,11 +111,17 @@ export default function Compositor() {
   const closingRequestRef = useRef<{
     packageName: string
     stop: boolean
+    keepScreenshot?: boolean
     persistScreenshot?: () => Promise<void>
   } | null>(null)
   const [isClosing, setIsClosing] = useState(false)
   const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const insets = useSaferAreaInsets()
+  const {theme} = useAppTheme()
+  // The surface every miniapp opens and closes with: one plain light grey, like a browser's blank tab.
+  const surfaceColorRef = useRef(theme.colors.primary_foreground)
+  surfaceColorRef.current = theme.colors.primary_foreground
+  const zoomStyle = useMiniappZoomContentStyle("compositor")
 
   // Keep the app mounted through the exit animation. `foregroundApp` flips to
   // null the instant clearForeground runs, but we hold `renderedApp` until the
@@ -140,9 +162,20 @@ export default function Compositor() {
       const reopened = leftForeground.current
       leftForeground.current = false
       if (reopened) setOpenings((count) => count + 1)
-      // Mount before starting the slide, and keep the same reference across store refreshes.
+      // Mount before starting the zoom, and keep the same reference across store refreshes.
       const replaced = reopened || renderedGeneration.current !== replacementGeneration
       renderedGeneration.current = replacementGeneration
+      // A new screen opening with the zoom is hidden from the frame it mounts, before the zoom starts.
+      const opening = replaced || currentPackage !== previousPackage
+      const next = opening ? peekMiniappOpening(foregroundApp.packageName) : null
+      if (next?.animation === "zoom") prepareMiniappZoom("compositor")
+      if (next?.card) {
+        // From a switcher card: the screen is hidden, and the card's screenshot is over it, from the frame it mounts.
+        fadeOpacity.value = 0
+        cardProgress.value = 0
+        cardState.current = {zoomed: false, shown: false}
+        setCardZoom({packageName: foregroundApp.packageName, card: next.card})
+      }
       setRenderedApp((prev) => (prev?.packageName === foregroundApp.packageName && !replaced ? prev : foregroundApp))
     } else {
       leftForeground.current = true
@@ -184,10 +217,23 @@ export default function Compositor() {
   const swipeTranslateY = useSharedValue(0)
   const fadeOpacity = useSharedValue(0)
   const fadeScale = useSharedValue(1)
+  // Opened from the app switcher: its card's screenshot, over the screen until the page has drawn. `zoomed`: it fills
+  // the screen; `shown`: the page has drawn (or says why not). It goes once both are true.
+  const [cardZoom, setCardZoom] = useState<{packageName: string; card: SwitcherCard} | null>(null)
+  const cardProgress = useSharedValue(0)
+  const cardState = useRef({zoomed: false, shown: false})
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: fadeOpacity.value,
     transform: [{translateX: swipeTranslateX.value}, {translateY: swipeTranslateY.value}, {scale: fadeScale.value}],
   }))
+
+  // Leaving while the switcher card's screenshot is still up: it goes, and the page under it is what leaves.
+  const dropCardZoom = useCallback(() => {
+    cancelAnimation(cardProgress)
+    if (!cardState.current.zoomed) fadeOpacity.value = 1
+    cardState.current = {zoomed: false, shown: false}
+    setCardZoom(null)
+  }, [cardProgress, fadeOpacity])
 
   const finishClose = useCallback((packageName: string) => {
     const request = closingRequestRef.current
@@ -195,6 +241,8 @@ export default function Compositor() {
     closingRequestRef.current = null
     setIsClosing(false)
     setRenderedApp((current) => (current?.packageName === packageName ? null : current))
+    // The surface stays in the icon's place until the overlay has gone.
+    settleMiniappZoom("compositor")
     if (engine.miniapps.list().some((app) => app.packageName === packageName && app.foregrounded)) {
       // The surface is already offscreen; skip the foreground effect's second slide.
       didSwipeToExit.current = true
@@ -217,18 +265,21 @@ export default function Compositor() {
     const packageName = renderedApp?.packageName
     if (!packageName || closingRequestRef.current) return
     closingRequestRef.current = {packageName, stop: true}
+    dropCardZoom()
     // Remove both tray representations before the exit animation reveals Home.
-    // Keep the runtime alive until the surface has finished sliding out.
+    // Keep the runtime alive until the surface has finished shrinking away.
     useMiniappPresentationStore.getState().setClosingPackageName(packageName)
     setIsClosing(true)
-  }, [renderedApp?.packageName])
+  }, [renderedApp?.packageName, dropCardZoom])
 
   const handleMinimize = useCallback(() => {
     const packageName = renderedApp?.packageName
     if (!packageName || closingRequestRef.current) return
-    closingRequestRef.current = {packageName, stop: false}
+    // Left before its page drew over the switcher card's screenshot: the card keeps that screenshot.
+    closingRequestRef.current = {packageName, stop: false, keepScreenshot: cardZoom !== null}
+    dropCardZoom()
     setIsClosing(true)
-  }, [renderedApp?.packageName])
+  }, [renderedApp?.packageName, dropCardZoom, cardZoom])
 
   const handleBack = useCallback(
     (capturePreview = true) => {
@@ -248,27 +299,26 @@ export default function Compositor() {
     const {packageName} = request
 
     // BEFORE: commit disabled touches, release the pressed state, and let native
-    // views draw it. Start from this effect so those changes precede the slide.
+    // views draw it. Start from this effect so those changes precede the zoom.
     let cancelled = false
     let frame: number | undefined
     frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(async () => {
         if (cancelled || closingRequestRef.current !== request) return
-        if (!request.stop) {
+        if (!request.stop && !request.keepScreenshot) {
           // Only the native pixel capture must happen before movement. Image
           // processing, disk persistence, and the switcher update wait until after.
           const persist = await captureScreenshotForLater(viewShotRef, packageName, insets.top)
           if (cancelled || closingRequestRef.current !== request) return
           request.persistScreenshot = persist
         }
-        // DURING: only animate the surface. Keep foreground and runtime intact.
-        swipeTranslateX.value = withTiming(
-          screenWidth,
-          {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)},
-          (finished) => {
-            // AFTER: update Home and either stop the runtime or persist its preview.
-            if (finished) runOnJS(finishClose)(packageName)
-          },
+        // DURING: only animate the surface, back into its icon when Home shows it. Keep foreground and runtime
+        // intact. AFTER: update Home and either stop the runtime or persist its preview.
+        playMiniappZoomClose(
+          "compositor",
+          visibleMiniappIcon(packageName, {width: screenWidth, height: screenHeight}),
+          surfaceColorRef.current,
+          () => finishClose(packageName),
         )
       })
     })
@@ -276,7 +326,7 @@ export default function Compositor() {
       cancelled = true
       if (frame !== undefined) cancelAnimationFrame(frame)
     }
-  }, [isClosing, swipeTranslateX, screenWidth, finishClose, insets.top])
+  }, [isClosing, screenWidth, screenHeight, finishClose, insets.top])
 
   const markSwipedToExit = () => {
     didSwipeToExit.current = true
@@ -373,12 +423,12 @@ export default function Compositor() {
       swipeTranslateY.value = Math.max(-screenHeight / 2, translateY)
       // Shrink toward the center following the finger.
       fadeScale.value = interpolate(-ty, [0, screenHeight * 0.3], [1, 0.5], Extrapolation.CLAMP)
-      // Reveal the switcher behind us, capped below 1 until release (matching
-      // AppSwitcherButton) so the open snap only fires on commit.
+      // Reveal the switcher behind us, capped below 1 until release so the open
+      // snap only fires on commit.
       // appSwitcherProgress.value = Math.min(0.9, -ty / SWIPE_DISTANCE_THRESHOLD)
 
-      // Reveal the switcher behind us, capped below 1 until release (matching
-      // AppSwitcherButton) so the open snap only fires on commit.
+      // Reveal the switcher behind us, capped below 1 until release so the open
+      // snap only fires on commit.
       // appSwitcherProgress.value = Math.min(0.9, -ty / SWIPE_DISTANCE_THRESHOLD)
 
       let val = Math.min(0.9, -ty / SWIPE_DISTANCE_THRESHOLD)
@@ -422,21 +472,65 @@ export default function Compositor() {
     useMiniappPresentationStore.getState().setRevealedPackageName(null)
   }, [foregroundApp?.packageName])
 
-  const finishOpening = useCallback((packageName: string) => {
-    setCapsuleVisible(true)
-    // Native hosted screens have no WebView splash; their entrance is the reveal.
-    if (isOfflineHosted(packageName)) {
-      useMiniappPresentationStore.getState().setRevealedPackageName(packageName)
-    }
+  // The page has drawn (or says why it hasn't): it replaces the switcher card's screenshot, with a hard cut, once that
+  // fills the screen.
+  const handlePageShown = useCallback(() => {
+    cardState.current.shown = true
+    if (cardState.current.zoomed) setCardZoom(null)
   }, [])
 
-  // Start after the overlay mounts so the visible surface participates in the whole slide.
+  const finishOpening = useCallback(
+    (packageName: string) => {
+      // The overlay is on screen from the zoom's last frame (useMiniappZoomContentStyle). Its WebView is created a frame
+      // later, once nothing moves, so creating it never holds a frame of the motion.
+      requestAnimationFrame(() => {
+        setCapsuleVisible(true)
+        // Native hosted screens have no WebView splash; their entrance is the reveal.
+        if (isOfflineHosted(packageName)) {
+          useMiniappPresentationStore.getState().setRevealedPackageName(packageName)
+          handlePageShown()
+        }
+        settleMiniappZoom("compositor")
+      })
+    },
+    [handlePageShown],
+  )
+
+  const finishCardZoom = useCallback(
+    (packageName: string) => {
+      cardState.current.zoomed = true
+      if (cardState.current.shown) setCardZoom(null)
+      finishOpening(packageName)
+    },
+    [finishOpening],
+  )
+
+  // The switcher card's screenshot has been drawn at the card: grow it to the screen. The page under it shows from the
+  // frame it gets there, under the screenshot, and its WebView is created then (finishOpening).
+  const startCardZoom = useCallback(
+    (packageName: string) => {
+      cardProgress.value = timedFrom(
+        0,
+        1,
+        {duration: CARD_ZOOM_DURATION_MS, easing: CARD_ZOOM_EASING, reduceMotion: ReduceMotion.System},
+        (finished) => {
+          "worklet"
+          if (!finished) return
+          fadeOpacity.value = 1
+          runOnJS(finishCardZoom)(packageName)
+        },
+      )
+    },
+    [cardProgress, fadeOpacity, finishCardZoom],
+  )
+
+  // Start after the overlay mounts, so it is there to show the moment the zoom fills the screen.
   // Key on renderedApp rather than foregroundApp, which changes before the overlay exists.
   const openedPackageRef = useRef<string | null>(null)
   useEffect(() => {
     if (!renderedApp || !isForeground) return
     const packageName = renderedApp.packageName
-    // Only play the open slide when a NEW app is foregrounded, not on unrelated
+    // Only play the open zoom when a NEW app is foregrounded, not on unrelated
     // re-renders (e.g. capsule/gesture state changes) while it's already open.
     if (openedPackageRef.current === renderedApp.packageName) return
     openedPackageRef.current = renderedApp.packageName
@@ -445,57 +539,38 @@ export default function Compositor() {
     const closingPackage = closingRequestRef.current?.packageName
     if (closingPackage && closingPackage !== renderedApp.packageName) finishClose(closingPackage)
     didSwipeToExit.current = false // reset so we can animate out again
-    setCapsuleVisible(false) // hide the capsule until the open slide finishes
-    // Opacity and scale stay at 1 for the whole slide — the OS push doesn't
-    // fade or zoom, it just translates the new surface in from the edge.
+    setCapsuleVisible(false) // the WebView waits until the zoom has finished
     fadeScale.value = 1
     swipeTranslateY.value = 0
-    fadeOpacity.value = 1
-
-    const animation = consumeMiniappOpeningAnimation(renderedApp.packageName)
-    // Opened from the splash it waited behind (MiniappOpenWait): its own splash takes that one's place.
+    swipeTranslateX.value = 0
+    const {animation, card} = consumeMiniappOpening(renderedApp.packageName)
+    // Under a switcher card's screenshot, the screen stays hidden until that fills the screen.
+    fadeOpacity.value = card ? 0 : 1
+    // A switcher card's screenshot went up with the screen (the foreground effect above); any other open has none.
+    if (!card) setCardZoom(null)
+    // Opened in place, over a screen already there (MiniappOpenWait's, or a link's): it takes that one's place.
     if (animation === "none") {
-      swipeTranslateX.value = 0
+      releaseMiniappZoom("compositor")
       finishOpening(packageName)
       return
     }
     if (animation === "expand") {
-      swipeTranslateX.value = 0
-      const warmGlass = Platform.OS === "ios" && isOfflineHosted(renderedApp.packageName)
-      fadeScale.value = warmGlass ? 0.15 : 0.4
-      const expand = withTiming(1, {duration: 280, easing: Easing.out(Easing.cubic)}, (finished) => {
-        if (finished) runOnJS(finishOpening)(packageName)
-      })
-      // Preserve the opaque glass warm-up while growing in place instead of sliding sideways.
-      fadeScale.value = warmGlass ? withSequence(withTiming(0.15, {duration: GLASS_WARMUP_MS}), expand) : expand
+      // From the app switcher's card: its screenshot grows to the screen (SwitcherCardZoom, which starts it once drawn).
+      // The page stays hidden under it until then.
+      releaseMiniappZoom("compositor")
+      fadeOpacity.value = 0
       return
     }
 
-    const slideIn = () =>
-      withTiming(0, {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)}, (finished) => {
-        // Reveal the capsule only after the open animation completes.
-        if (finished) runOnJS(finishOpening)(packageName)
-      })
-
-    // iOS offline-hosted apps: liquid-glass surfaces misrender when they're
-    // configured while an ancestor is mid-transition. Warm-up trick: mount
-    // fully OPAQUE but parked off-screen to the right for ~10ms so the glass
-    // initializes under an opaque ancestor, then slide in normally.
-    if (Platform.OS === "ios" && isOfflineHosted(renderedApp.packageName)) {
-      swipeTranslateX.value = screenWidth // park off-screen right while glass configures
-      swipeTranslateX.value = withSequence(
-        withTiming(screenWidth, {duration: GLASS_WARMUP_MS}), // hold parked while glass configures
-        slideIn(),
-      )
-    } else {
-      swipeTranslateX.value = screenWidth // start fully off-screen to the right
-      swipeTranslateX.value = slideIn()
-    }
+    // Every other open: the zoom from the icon tapped (or, with none, from the middle of the screen).
+    playMiniappZoomOpen("compositor", takeMiniappZoomOrigin(packageName), surfaceColorRef.current, () =>
+      finishOpening(packageName),
+    )
     // Depend on the package STRING, not the renderedApp object. refresh() is
     // event-driven and re-creates app objects on every poll, so depending on the
     // object re-ran this effect (and re-rendered the overlay) mid-slide — the
     // source of the open-animation hitch. The package only changes when a truly
-    // different app is foregrounded, which is the only time we want to re-slide.
+    // different app is foregrounded, which is the only time we want to re-open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     renderedApp?.packageName,
@@ -509,11 +584,12 @@ export default function Compositor() {
     finishOpening,
   ])
 
-  // Foreground-driven dismissal (including minimize). X and swipe exits drive
-  // their own animations and must not start a second slide here.
+  // Foreground-driven dismissal. X, minimize and swipe exits drive their own
+  // animations and must not start a second one here.
   useEffect(() => {
     if (isForeground) return
-    openedPackageRef.current = null // allow the next open to re-trigger the slide
+    openedPackageRef.current = null // allow the next open to zoom again
+    dropCardZoom()
     if (closingRequestRef.current) return
     if (didSwipeToExit.current) {
       // The swipe gesture already drove the overlay off-screen (edge swipe) or
@@ -526,109 +602,129 @@ export default function Compositor() {
       setRenderedApp(null)
       return
     }
-    fadeOpacity.value = 1
-    fadeScale.value = 1
-    swipeTranslateX.value = withTiming(
-      screenWidth,
-      // Move promptly on dismissal instead of lingering a few pixels from the edge.
-      {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)},
-      (finished) => {
-        // Unmount (tear down the WebView) only after the slide-out has played.
-        if (finished) runOnJS(setRenderedApp)(null)
+    const packageName = renderedApp?.packageName
+    if (!packageName) return
+    // Unmount (tear down the WebView) only after it has shrunk away.
+    playMiniappZoomClose(
+      "compositor",
+      visibleMiniappIcon(packageName, {width: screenWidth, height: screenHeight}),
+      surfaceColorRef.current,
+      () => {
+        setRenderedApp((current) => (current?.packageName === packageName ? null : current))
+        settleMiniappZoom("compositor")
       },
     )
-  }, [isForeground, swipeTranslateX, fadeOpacity, fadeScale, screenWidth])
+    // Only when it leaves the front: renderedApp changes as it goes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isForeground])
 
   if (!renderedApp) return null
 
   return (
     <Animated.View
       pointerEvents={isClosing ? "none" : isForeground ? "auto" : "box-none"}
-      style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 10}, animatedStyle]}>
-      {/* <View ref={viewShotRef} className="h-30 w-30 absolute inset-0"> */}
-      <Screen
-        preset="fixed"
-        backgroundColor="transparent"
-        // A miniapp fills the screen to its sides and gets the side insets, as it does the top one.
-        sideInsets={false}
-        // safeAreaEdges={Platform.OS === "android" ? ["top", "bottom"] : ["top"]}
-        KeyboardAvoidingViewProps={{enabled: false}}
-        className="px-0"
-        ref={viewShotRef}>
-        {isOfflineHosted(renderedApp.packageName) ? (
-          <OfflineAppHost
-            // Key by package for the same reason as LocalMiniappView below:
-            // switching between two offline-hosted apps must mount a fresh host
-            // (the internal stack only seeds from def.initialRoute on mount, so
-            // a reused instance would keep the previous app's stack).
-            key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
-            packageName={renderedApp.packageName}
-            appName={renderedApp.name}
-            iconUrl={renderedApp.logoUrl}
-            onExit={handleBack}
-            onClose={handleClose}
-            onMinimize={handleMinimize}
-            onShouldCapture={handleShouldCapture}
-            // show capsule once the open animation is complete:
-            showCapsule={capsuleVisible}
-          />
-        ) : (
-          <LocalMiniappView
-            // Key by package so switching from app A to app B mounts a FRESH
-            // WebView instead of navigating the existing one to B's URL. Reusing
-            // the instance left A's page in WKWebView's back-history, so
-            // `webViewCanGoBack` became true under B — which disabled the
-            // Compositor's minimize-swipe and made the back-swipe pop to A's
-            // page instead of returning home.
-            key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
-            openingComplete={capsuleVisible}
-            packageName={renderedApp.packageName}
-            appName={renderedApp.name}
-            version={renderedApp.version}
-            devBuild={renderedApp.isMiniappDev === true}
-            iconUrl={renderedApp.logoUrl}
-            onExit={handleBack}
-            onClose={handleClose}
-            onMinimize={handleMinimize}
-            onShouldCapture={handleShouldCapture}
-            // show capsule once the open animation is complete:
-            showCapsule={capsuleVisible}
-          />
+      // Closing, the page shrinks and fades as one GPU texture: drawn through a layer instead, a WebView costs the
+      // close whole frames.
+      renderToHardwareTextureAndroid={isClosing || !isForeground}
+      style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 10}, zoomStyle]}>
+      <Animated.View pointerEvents="box-none" style={[{flex: 1}, animatedStyle]}>
+        {/* <View ref={viewShotRef} className="h-30 w-30 absolute inset-0"> */}
+        <Screen
+          preset="fixed"
+          backgroundColor="transparent"
+          // A miniapp fills the screen to its sides and gets the side insets, as it does the top one.
+          sideInsets={false}
+          // safeAreaEdges={Platform.OS === "android" ? ["top", "bottom"] : ["top"]}
+          KeyboardAvoidingViewProps={{enabled: false}}
+          className="px-0"
+          ref={viewShotRef}>
+          {isOfflineHosted(renderedApp.packageName) ? (
+            <OfflineAppHost
+              // Key by package for the same reason as LocalMiniappView below:
+              // switching between two offline-hosted apps must mount a fresh host
+              // (the internal stack only seeds from def.initialRoute on mount, so
+              // a reused instance would keep the previous app's stack).
+              key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
+              packageName={renderedApp.packageName}
+              appName={renderedApp.name}
+              iconUrl={renderedApp.logoUrl}
+              onExit={handleBack}
+              onClose={handleClose}
+              onMinimize={handleMinimize}
+              onShouldCapture={handleShouldCapture}
+              // In its final place from the frame the screen shows over the zoom, as on a web miniapp's screen. iOS
+              // waits a frame more: its glass capsule misdraws when configured under a hidden or moving ancestor.
+              showCapsule={Platform.OS === "android" || capsuleVisible}
+            />
+          ) : (
+            <LocalMiniappView
+              // Key by package so switching from app A to app B mounts a FRESH
+              // WebView instead of navigating the existing one to B's URL. Reusing
+              // the instance left A's page in WKWebView's back-history, so
+              // `webViewCanGoBack` became true under B — which disabled the
+              // Compositor's minimize-swipe and made the back-swipe pop to A's
+              // page instead of returning home.
+              key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
+              openingComplete={capsuleVisible}
+              onPageShown={handlePageShown}
+              packageName={renderedApp.packageName}
+              appName={renderedApp.name}
+              version={renderedApp.version}
+              devBuild={renderedApp.isMiniappDev === true}
+              iconUrl={renderedApp.logoUrl}
+              onExit={handleBack}
+              onClose={handleClose}
+              onMinimize={handleMinimize}
+              onShouldCapture={handleShouldCapture}
+              // The capsule is on the screen from the frame it shows over the zoom. iOS waits a frame more for it: its
+              // glass capsule misdraws when configured under a hidden or moving ancestor.
+              showCapsule={Platform.OS === "android" || capsuleVisible}
+            />
+          )}
+        </Screen>
+        {/* </View> */}
+        {isForeground && gestureEnabled && Platform.OS === "ios" && (
+          <GestureDetector gesture={swipeGesture}>
+            <View
+              style={{
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: EDGE_HIT_WIDTH,
+                zIndex: 10,
+              }}
+            />
+          </GestureDetector>
         )}
-      </Screen>
-      {/* </View> */}
-      {isForeground && gestureEnabled && Platform.OS === "ios" && (
-        <GestureDetector gesture={swipeGesture}>
-          <View
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: 0,
-              width: EDGE_HIT_WIDTH,
-              zIndex: 10,
-            }}
-          />
-        </GestureDetector>
-      )}
-      {/* Bottom swipe-up to the app switcher — always available while
+        {/* Bottom swipe-up to the app switcher — always available while
           foregrounded (unlike the edge swipe, it doesn't defer to webview
           history via forceGestureEnabled). */}
-      {isForeground && Platform.OS === "ios" && iosAppSwitcherBottomSwipe && (
-        <GestureDetector gesture={swipeUpGesture}>
-          <View
-            style={{
-              position: "absolute",
-              bottom: 0,
-              left: 0,
-              right: 0,
-              height: Math.max(insets.bottom, 24),
-              zIndex: 11,
-            }}
-          />
-        </GestureDetector>
+        {isForeground && Platform.OS === "ios" && iosAppSwitcherBottomSwipe && (
+          <GestureDetector gesture={swipeUpGesture}>
+            <View
+              style={{
+                position: "absolute",
+                bottom: 0,
+                left: 0,
+                right: 0,
+                height: Math.max(insets.bottom, 24),
+                zIndex: 11,
+              }}
+            />
+          </GestureDetector>
+        )}
+        {/* {isForeground && <CapsuleMenu forceShow={true} />} */}
+      </Animated.View>
+      {cardZoom?.packageName === renderedApp.packageName && (
+        <SwitcherCardZoom
+          card={cardZoom.card}
+          progress={cardProgress}
+          onReady={() => startCardZoom(cardZoom.packageName)}
+          onClose={handleClose}
+          onMinimize={handleMinimize}
+        />
       )}
-      {/* {isForeground && <CapsuleMenu forceShow={true} />} */}
     </Animated.View>
   )
 }

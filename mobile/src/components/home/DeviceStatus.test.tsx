@@ -16,6 +16,12 @@ jest.mock("@/utils/AlertUtils", () => ({showAlert: jest.fn()}))
 jest.mock("@/utils/pairing/unpairSavedGlasses", () => ({unpairSavedGlasses: jest.fn(() => Promise.resolve())}))
 jest.mock("@/utils/PermissionsUtils", () => ({checkConnectivityRequirementsUI: jest.fn()}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
+jest.mock("expo-battery", () => ({
+  useBatteryLevel: () => 0.8,
+  useBatteryState: () => 1,
+  usePowerState: () => ({batteryLevel: 0.8, batteryState: 1, lowPowerMode: false}),
+  BatteryState: {UNKNOWN: 0, UNPLUGGED: 1, CHARGING: 2, FULL: 3},
+}))
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => ({theme: {colors: {foreground: "#111", background: "#fff"}}}),
 }))
@@ -25,15 +31,17 @@ jest.mock("@/components/ignite", () => {
     Button: ({
       onPress,
       tx,
+      accessibilityLabel,
       disabled,
       children,
     }: {
       onPress?: () => void
       tx?: string
+      accessibilityLabel?: string
       disabled?: boolean
       children?: ReactNode
     }) => (
-      <Pressable accessibilityLabel={tx} onPress={onPress} disabled={disabled}>
+      <Pressable accessibilityLabel={accessibilityLabel ?? tx} onPress={onPress} disabled={disabled}>
         {children}
       </Pressable>
     ),
@@ -83,7 +91,7 @@ describe("Mentra Live pairing state on Home", () => {
 
   describe("pairing_rejected", () => {
     it("says another phone has the glasses, how to take them back, and offers one Pair Again", () => {
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.getByText("Mentra Live")).toBeTruthy()
       expect(screen.getByText("home:connectedToAnotherPhone")).toBeTruthy()
       expect(screen.getByText("home:takeBackHint")).toBeTruthy()
@@ -96,9 +104,10 @@ describe("Mentra Live pairing state on Home", () => {
     })
 
     it("keeps Pair Again its own element, and the card's info opens settings when activated", () => {
-      const screen = render(<GlassesStatus />)
-      // The info is the card's one button element; Pair Again is a separate element.
-      const info = screen.getByRole("button")
+      const screen = render(<GlassesStatus defaultOpen />)
+      // The glasses' name is the card's info button; Pair Again is a separate element.
+      const [info, ...others] = screen.getAllByRole("button").filter((button) => button.props.onAccessibilityTap)
+      expect(others).toHaveLength(0)
       expect(screen.getAllByLabelText("home:pairAgain")).toHaveLength(1)
       // VoiceOver and the Mac driver activate it through accessibilityTap, not a touch.
       fireEvent(info, "accessibilityTap")
@@ -106,7 +115,7 @@ describe("Mentra Live pairing state on Home", () => {
     })
 
     it("opens Mentra Live pairing prep without a confirmation and never unpairs", async () => {
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       fireEvent.press(screen.getByLabelText("home:pairAgain"))
       expect(push).toHaveBeenCalledTimes(1)
       expect(push).toHaveBeenCalledWith("/pairing/prep", {deviceModel: "Mentra Live"})
@@ -118,7 +127,7 @@ describe("Mentra Live pairing state on Home", () => {
     })
 
     it("opens glasses settings from the card and does not start pairing", () => {
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       fireEvent.press(screen.getByText("Mentra Live"))
       expect(push).toHaveBeenCalledTimes(1)
       expect(push).toHaveBeenCalledWith("/miniapps/settings/main", {transition: "simple_push"})
@@ -127,13 +136,13 @@ describe("Mentra Live pairing state on Home", () => {
 
     it("does not show Pair Again while the glasses are connected", () => {
       setStatus({state: "pairing_rejected"}, {state: "connected", fullyBooted: true, battery: 80})
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.queryByLabelText("home:pairAgain")).toBeNull()
     })
 
     it("does not show Pair Again for another model", async () => {
       await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Even Realities G1", false)
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.queryByLabelText("home:pairAgain")).toBeNull()
     })
   })
@@ -141,7 +150,7 @@ describe("Mentra Live pairing state on Home", () => {
   describe("pairing_mode and generic disconnects", () => {
     it("offers Connect glasses right away, with no spinner and no Pair Again, while the glasses are in pairing mode", () => {
       setStatus({state: "pairing_mode", windowId: 4, endsAtMs: Date.now() + 120_000})
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.getByLabelText("home:connectGlasses")).toBeTruthy()
       expect(screen.queryByText("common:cancel")).toBeNull()
       expect(screen.queryByLabelText("home:pairAgain")).toBeNull()
@@ -154,7 +163,7 @@ describe("Mentra Live pairing state on Home", () => {
       ;(engine.glasses.connectDefault as jest.Mock).mockClear()
       ;(engine.glasses.connectInPairingMode as jest.Mock).mockClear().mockResolvedValue(undefined)
       ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       fireEvent.press(screen.getByLabelText("home:connectGlasses"))
       await waitFor(() => expect(engine.glasses.connectInPairingMode).toHaveBeenCalledTimes(1))
       expect(engine.glasses.connectDefault).not.toHaveBeenCalled()
@@ -166,7 +175,7 @@ describe("Mentra Live pairing state on Home", () => {
         setStatus({state: "pairing_mode", windowId: 4, endsAtMs: Date.now() + 120_000})
         ;(checkConnectivityRequirementsUI as jest.Mock).mockResolvedValue(true)
         ;(engine.glasses.hasDefaultDevice as jest.Mock).mockResolvedValue(true)
-        const screen = render(<GlassesStatus />)
+        const screen = render(<GlassesStatus defaultOpen />)
         fireEvent.press(screen.getByLabelText("home:connectGlasses"))
         return screen
       }
@@ -181,7 +190,7 @@ describe("Mentra Live pairing state on Home", () => {
 
       it("still offers Connect glasses in pairing mode: only the person's press connects", () => {
         setStatus({state: "pairing_mode", windowId: 4, endsAtMs: Date.now() + 120_000})
-        const screen = render(<GlassesStatus />)
+        const screen = render(<GlassesStatus defaultOpen />)
         expect(screen.getByLabelText("home:connectGlasses")).toBeTruthy()
         expect(screen.queryByText("common:cancel")).toBeNull()
       })
@@ -246,7 +255,7 @@ describe("Mentra Live pairing state on Home", () => {
           notify = listener
           return () => {}
         })
-        const screen = render(<GlassesStatus />)
+        const screen = render(<GlassesStatus defaultOpen />)
         expect(screen.getByLabelText("home:connectGlasses")).toBeTruthy()
 
         act(() => {
@@ -267,14 +276,14 @@ describe("Mentra Live pairing state on Home", () => {
 
     it("shows the normal Connect card after a generic disconnect", () => {
       setStatus({state: "normal"})
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.getByLabelText("home:connectGlasses")).toBeTruthy()
       expect(screen.queryByLabelText("home:pairAgain")).toBeNull()
     })
 
     it("tolerates a status snapshot without a pairing state", () => {
       setStatus(undefined)
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.getByLabelText("home:connectGlasses")).toBeTruthy()
     })
   })
@@ -300,7 +309,7 @@ describe("G2 arm progress on Home", () => {
         notify = listener
         return () => {}
       })
-      const screen = render(<GlassesStatus />)
+      const screen = render(<GlassesStatus defaultOpen />)
       const key = missingArm === "left" ? "pairing:g2WaitingForLeft" : "pairing:g2WaitingForRight"
       expect(screen.getByText(key)).toBeTruthy()
       act(() => {
@@ -311,4 +320,67 @@ describe("G2 arm progress on Home", () => {
       expect(screen.queryByText(key)).toBeNull()
     },
   )
+})
+
+describe("Phone Mode card on Home", () => {
+  const push = jest.fn()
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    ;(useNavigationStore.getState as jest.Mock).mockReturnValue({push})
+    engine.pairing.onScanning = jest.fn(() => () => {})
+    ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
+    ;(engine.glasses.status as jest.Mock).mockReturnValue({
+      state: "connected",
+      fullyBooted: true,
+      battery: -1,
+      charging: false,
+      case: {removed: true, battery: 0, open: false},
+    })
+    await useSettingsStore.getState().resetAllSettingsLocally()
+    await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Simulated Glasses", false)
+  })
+
+  it("opens settings from the open card's phone, as the glasses' picture does", () => {
+    const screen = render(<GlassesStatus defaultOpen />)
+    fireEvent.press(screen.getByTestId("home.phone"))
+    expect(push).toHaveBeenCalledWith("/miniapps/settings/main", {transition: "simple_push"})
+  })
+
+  it("opens settings from the open card's Phone Mode title, by touch and by accessibility", () => {
+    const screen = render(<GlassesStatus defaultOpen />)
+    fireEvent.press(screen.getByText("onboarding:phoneMode"))
+    expect(push).toHaveBeenCalledTimes(1)
+    const [info] = screen.getAllByRole("button").filter((button) => button.props.onAccessibilityTap)
+    fireEvent(info, "accessibilityTap")
+    expect(push).toHaveBeenCalledTimes(2)
+    expect(push).toHaveBeenLastCalledWith("/miniapps/settings/main", {transition: "simple_push"})
+  })
+
+  it("the closed card's phone opens the card, not settings", () => {
+    const screen = render(<GlassesStatus />)
+    fireEvent.press(screen.getByTestId("home.phone"))
+    expect(push).not.toHaveBeenCalled()
+    expect(screen.getByTestId("home.glasses.close")).toBeTruthy()
+  })
+})
+
+describe("the closed ring's touch target", () => {
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    ;(useNavigationStore.getState as jest.Mock).mockReturnValue({push: jest.fn()})
+    engine.pairing.onScanning = jest.fn(() => () => {})
+    ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
+    await useSettingsStore.getState().resetAllSettingsLocally()
+    await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Simulated Glasses", false)
+  })
+
+  it("reaches 12 past the 54 ring on every side, around where the ring is drawn", () => {
+    const screen = render(<GlassesStatus top={40} edge={24} />)
+    const target = screen.getByTestId("home.glasses.open")
+    expect(target.props.style).toMatchObject({right: 12, top: 28, width: 78, height: 78})
+    fireEvent.press(target)
+    expect(screen.getByTestId("home.glasses.close")).toBeTruthy()
+    expect(screen.queryByTestId("home.glasses.open")).toBeNull()
+  })
 })

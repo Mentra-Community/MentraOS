@@ -1,4 +1,3 @@
-import {useState} from "react"
 import {fireEvent, render, screen} from "@testing-library/react-native"
 import type {ClientApp, OrderMap} from "@mentra/engine"
 
@@ -20,6 +19,7 @@ jest.mock("@mentra/engine", () => ({
   HardwareType: {EXIST: "EXIST"},
   SETTINGS: {},
   useSetting: () => [false],
+  getLastOpenTime: () => 0,
   getAppsOrder: () =>
     mockOrder === null ? {is_ok: () => false, error: new Error("missing")} : {is_ok: () => true, value: {...mockOrder}},
   saveAppsOrder: (order: OrderMap) => {
@@ -47,7 +47,7 @@ jest.mock("@/hooks/useAppsExtras", () => ({
 }))
 jest.mock("@/hooks/useCachedRemoteImageSource", () => ({warmCachedRemoteImageSources: jest.fn()}))
 jest.mock("@/contexts/ThemeContext", () => ({
-  useAppTheme: () => ({theme: {colors: {primary_foreground: "white"}}, themed: (value: unknown) => value}),
+  useAppTheme: () => ({theme: {colors: {primary_foreground: "white"}, spacing: {s3: 12}}, themed: (value: unknown) => value}),
 }))
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({push: mockPush})}}))
 jest.mock("@/stores/miniappLaunch", () => ({setMiniappOpeningAnimation: jest.fn()}))
@@ -59,7 +59,7 @@ jest.mock("@/contexts/ModalContext", () => ({showAlert: (...args: unknown[]) => 
 jest.mock("@/components/miniapp/offlineHostedPackages", () => ({isOfflineHosted: () => false}))
 jest.mock("@/constants/miniapps", () => ({SYSTEM_APPS: ["com.mentra.settings"]}))
 jest.mock("@/utils/uninstallAppUI", () => ({uninstallAppUI: jest.fn()}))
-jest.mock("@/utils/storage", () => ({storage: {}}))
+jest.mock("@/utils/storage", () => ({storage: {load: () => ({is_ok: () => false}), save: jest.fn()}}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 jest.mock("@/components/home/AppIcon", () => () => null)
 jest.mock("@/components/home/DraggableList", () => ({DraggableList: () => null}))
@@ -77,16 +77,18 @@ jest.mock("react-native-draggable-masonry", () => ({
     data,
     renderItem,
     onDragStart,
+    onDragEnd,
     sortEnabled,
   }: {
     onDragStart: (event: {key: string; fromIndex: number}) => void
+    onDragEnd: (event: {data: ClientApp[]}) => void
     sortEnabled: boolean
     data: ClientApp[]
     renderItem: (input: {item: ClientApp}) => React.ReactNode
   }) => {
     const {View} = require("react-native")
     return (
-      <View testID={sortEnabled ? "grid.home" : "grid.drawer"} onDragStart={onDragStart}>
+      <View testID={sortEnabled ? "grid.home" : "grid.drawer"} onDragStart={onDragStart} onDragEnd={onDragEnd}>
         {data.map((item) => (
           <View key={item.packageName}>{renderItem({item})}</View>
         ))}
@@ -107,24 +109,9 @@ jest.mock("react-native/Libraries/Components/Pressable/Pressable", () => {
   }
 })
 
-function HomeAndDrawer({searchQuery}: {searchQuery?: string}) {
-  const [homePackageNames, setHomePackageNames] = useState<string[]>([])
-  return (
-    <>
-      <AppsGrid onHomeAppsChange={setHomePackageNames} />
-      <AppsGrid showAllApps homePackageNames={homePackageNames} searchQuery={searchQuery} />
-    </>
-  )
-}
-
 function app(index: number, hidden = false): ClientApp {
   const name = `App ${String(index).padStart(2, "0")}`
   return {packageName: `app.${index}`, name, hidden} as ClientApp
-}
-
-function openDrawerMenu(pkg: string) {
-  fireEvent(screen.getByTestId(`allApps.miniapp.${pkg}`), "longPress")
-  expect(screen.getByText("appInfo:start")).toBeTruthy()
 }
 
 beforeEach(() => {
@@ -134,93 +121,52 @@ beforeEach(() => {
   mockApps = [app(0), app(1, true)]
 })
 
-test("hides Add to Home for a visible miniapp without a saved position, including search", () => {
-  render(<HomeAndDrawer searchQuery="App 00" />)
-  expect(screen.getByTestId("home.miniapp.app.0")).toBeTruthy()
-  openDrawerMenu("app.0")
-  expect(screen.queryByText("appInfo:addToHome")).toBeNull()
+const homeOrder = () =>
+  screen.getAllByTestId(/^home\.miniapp\./).map((node) => String(node.props.testID).replace("home.miniapp.", ""))
+
+test("Home shows the six miniapps it picked, however many the phone has", () => {
+  mockApps = Array.from({length: 23}, (_, index) => app(index))
+  render(<AppsGrid />)
+  expect(homeOrder()).toEqual(["app.0", "app.1", "app.2", "app.3", "app.4", "app.5"])
 })
 
-test("offers Add to Home again after a miniapp is removed and hides it after re-adding", () => {
-  const view = render(<HomeAndDrawer />)
-  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
-  fireEvent.press(screen.getByText("appInfo:remove"))
-  view.rerender(<HomeAndDrawer />)
-  expect(screen.queryByTestId("home.miniapp.app.0")).toBeNull()
-  openDrawerMenu("app.0")
-  fireEvent.press(screen.getByText("appInfo:addToHome"))
-  view.rerender(<HomeAndDrawer />)
-  expect(screen.getByTestId("home.miniapp.app.0")).toBeTruthy()
-  openDrawerMenu("app.0")
-  expect(screen.queryByText("appInfo:addToHome")).toBeNull()
+test("Home's last tile is More, which asks for every miniapp", () => {
+  const onMore = jest.fn()
+  render(<AppsGrid onMore={onMore} />)
+  const tiles = screen.getAllByTestId(/^home\.(miniapp\.|apps\.more$)/).map((node) => node.props.testID)
+  expect(tiles.at(-1)).toBe("home.apps.more")
+  fireEvent.press(screen.getByTestId("home.apps.more"))
+  expect(onMore).toHaveBeenCalledTimes(1)
 })
 
-test("keeps overflow miniapps addable on a full 20-slot Home", () => {
-  mockApps = Array.from({length: 21}, (_, index) => app(index))
-  mockOrder = Object.fromEntries(mockApps.map((entry, index) => [entry.packageName, index]))
-  render(<HomeAndDrawer />)
-  expect(screen.getByTestId("home.miniapp.app.19")).toBeTruthy()
-  expect(screen.queryByTestId("home.miniapp.app.20")).toBeNull()
-  openDrawerMenu("app.20")
-  expect(screen.getByText("appInfo:addToHome")).toBeTruthy()
-})
-
-test("uses actual Home slots when a saved layout has gaps and an overflow miniapp", () => {
-  mockApps = [app(0), app(1)]
-  mockOrder = {"app.0": 3, "app.1": 20}
-  render(<HomeAndDrawer searchQuery="App 01" />)
-  expect(screen.getByTestId("home.miniapp.app.0")).toBeTruthy()
-  expect(screen.queryByTestId("home.miniapp.app.1")).toBeNull()
-  openDrawerMenu("app.1")
-  expect(screen.getByText("appInfo:addToHome")).toBeTruthy()
+test("Home has no tile for a hidden miniapp", () => {
+  render(<AppsGrid />)
+  expect(homeOrder()).toEqual(["app.0"])
 })
 
 const menuLabels = () =>
-  ["appInfo:start", "appInfo:settings", "appInfo:remove", "appInfo:addToHome", "appInfo:uninstall"].filter((label) =>
+  ["appInfo:start", "appInfo:stop", "appInfo:settings", "appInfo:addToHome", "appInfo:uninstall"].filter((label) =>
     screen.queryByText(label),
   )
 
-test("a managed miniapp's Home menu is Start miniapp, Miniapp info and Remove, with no Uninstall", () => {
-  mockManaged = new Set(["app.0"])
-  render(<HomeAndDrawer />)
-  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
-  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings", "appInfo:remove"])
-})
-
-test("a miniapp that is not managed keeps Uninstall in the Home menu", () => {
+test("holding a tile opens its menu: Open, Info and Remove", () => {
   mockManaged = new Set(["app.1"])
-  render(<HomeAndDrawer />)
-  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
-  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings", "appInfo:remove", "appInfo:uninstall"])
+  render(<AppsGrid />)
+  expect(menuLabels()).toEqual([])
+  fireEvent(screen.getByTestId("home.miniapp.app.0"), "longPress")
+  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings", "appInfo:uninstall"])
 })
 
-test("a managed miniapp has no Uninstall in the all-miniapps menu either", () => {
+test("a managed miniapp's menu has no Remove", () => {
   mockManaged = new Set(["app.0"])
-  render(<HomeAndDrawer searchQuery="App 00" />)
-  openDrawerMenu("app.0")
-  expect(screen.queryByText("appInfo:uninstall")).toBeNull()
-  expect(screen.getByText("appInfo:settings")).toBeTruthy()
+  render(<AppsGrid />)
+  fireEvent(screen.getByTestId("home.miniapp.app.0"), "longPress")
+  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings"])
 })
 
-test("Remove on a managed miniapp only takes it off Home: nothing is uninstalled", () => {
-  mockManaged = new Set(["app.0"])
-  render(<HomeAndDrawer />)
-  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
-  fireEvent.press(screen.getByText("appInfo:remove"))
-  expect(mockApps.find((entry) => entry.packageName === "app.0")?.hidden).toBe(true)
-  expect(jest.requireMock("@/utils/uninstallAppUI").uninstallAppUI).not.toHaveBeenCalled()
-})
-
-test("adds a miniapp after the existing Home apps when no Home layout was ever saved", () => {
-  mockOrder = null
-  mockApps = [app(0), app(1), app(2), app(3), app(4, true), app(5, true), app(6, true), app(7, true)]
-  const view = render(<HomeAndDrawer />)
-  expect(["app.0", "app.1", "app.2", "app.3"].every((pkg) => screen.queryByTestId(`home.miniapp.${pkg}`))).toBe(true)
-  openDrawerMenu("app.7")
-  fireEvent.press(screen.getByText("appInfo:addToHome"))
-  view.rerender(<HomeAndDrawer />)
-  for (const pkg of ["app.0", "app.1", "app.2", "app.3", "app.7"]) {
-    expect(screen.getByTestId(`home.miniapp.${pkg}`)).toBeTruthy()
-  }
-  expect(mockOrder).toEqual({"app.0": 0, "app.1": 1, "app.2": 2, "app.3": 3, "app.7": 4})
+test("a running miniapp's menu offers Stop in place of Open", () => {
+  mockApps = [{...app(0), running: true} as ClientApp]
+  render(<AppsGrid />)
+  fireEvent(screen.getByTestId("home.miniapp.app.0"), "longPress")
+  expect(menuLabels()).toEqual(["appInfo:stop", "appInfo:settings", "appInfo:uninstall"])
 })

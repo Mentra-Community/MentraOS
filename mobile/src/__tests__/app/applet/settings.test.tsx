@@ -62,19 +62,19 @@ describe("Miniapp info", () => {
     await i18n.init({lng: "en", resources: {en: en as never}, interpolation: {escapeValue: false}})
   })
 
-  it("offers Uninstall for a miniapp that no workspace assigned", () => {
+  it("offers Remove for a miniapp that no workspace assigned", () => {
     mockManaged = false
     const screen = render(<AppSettings />)
-    expect(screen.getByText("Uninstall")).toBeTruthy()
+    expect(screen.getByText("Remove")).toBeTruthy()
   })
 
-  it("shows no Uninstall, and no explanation, for a managed miniapp", () => {
+  it("shows no Remove, and no explanation, for a managed miniapp", () => {
     mockManaged = true
     const screen = render(<AppSettings />)
-    expect(screen.queryByText("Uninstall")).toBeNull()
-    expect(screen.queryByText("Cannot Uninstall")).toBeNull()
+    expect(screen.queryByText("Remove")).toBeNull()
+    expect(screen.queryByText("Can't remove")).toBeNull()
     // The rest of the page is still there.
     expect(screen.getAllByText("Notes").length).toBeGreaterThan(0)
-    expect(screen.getByText("App info")).toBeTruthy()
+    expect(screen.getByText("Info")).toBeTruthy()
   })
 })

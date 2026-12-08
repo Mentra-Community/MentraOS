@@ -4,7 +4,10 @@ import {appRegistry} from "@mentra/engine-host-internal"
 import {
   linkLingoPackageName,
   mentraCallPackageName,
+  feedbackPackageName,
   miniappDeveloperPackageName,
+  mirrorPackageName,
+  notifyPackageName,
   shouldHideMiniapp as shouldHideByPolicy,
 } from "@/constants/miniapps"
 import {isMiniappDevelopmentAllowed} from "@/services/deployment/miniappDevelopmentPolicy"
@@ -22,7 +25,14 @@ export const isSuperModeMiniappAllowed = (packageName: string): boolean =>
  * `hidden`, so that flag alone left the shortcut in the drawer.
  */
 export const isHiddenFromLaunchers = (packageName: string): boolean =>
-  packageName === miniappDeveloperPackageName && engine.settings.get(SETTINGS.miniapp_dev_mode.key) !== true
+  OFF_LAUNCHER_PACKAGES.has(packageName) ||
+  (packageName === miniappDeveloperPackageName && engine.settings.get(SETTINGS.miniapp_dev_mode.key) !== true)
+
+/**
+ * Built-ins that are never launcher entries. Mirror is off Home and All Apps; Notifications and Give Feedback stay in
+ * Settings, where forwarding is set up and feedback is sent.
+ */
+const OFF_LAUNCHER_PACKAGES = new Set([mirrorPackageName, notifyPackageName, feedbackPackageName])
 
 export function isDeploymentManagedCall(deployment: ActiveDeployment = deploymentStore.getActive()): boolean {
   return (

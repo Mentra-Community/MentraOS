@@ -98,7 +98,8 @@ export class LogoutUtils {
     // The same Unpair as Device Settings. It needs the link: disconnecting first would discard it,
     // so the glasses would never hear the unpair and would keep their owner and bonds.
     try {
-      await unpairSavedGlasses()
+      // Signing out is not choosing Phone Mode: the next account brings its own glasses.
+      await unpairSavedGlasses({phoneMode: false})
       console.log(`${this.TAG}: Unpaired glasses`)
     } catch (error) {
       console.warn(`${this.TAG}: Error unpairing glasses:`, error)

@@ -17,8 +17,9 @@ import {shouldSkipMiniappInstall} from "./miniappVisibility"
  * A workspace's manifest lists them (`miniapps.defaults`); Mentra's own deployments get the list from their Core
  * (`GET /api/client/deployment`), kept for when Core can't be reached. Each one that is missing installs in the
  * background from `<firstPartyMiniappsUrl><packageName>/`, the deployment's miniapp host, through the same installer
- * as any miniapp URL, and then updates from there (miniappUpdateScheduler). Nothing is removed: a package the list
- * drops stays. A workspace's pinned releases (`miniapps.managed`) install through deploymentManagedMiniappSync.
+ * as any miniapp URL, and then updates from there (miniappUpdateScheduler). A package the list drops stays on the phones
+ * that have it, the retired defaults below included. A workspace's pinned releases (`miniapps.managed`) install through
+ * deploymentManagedMiniappSync.
  *
  * Home shows each pending default as if it were installed, from its `miniapp.json` (read for all of them at once and
  * kept for the next launch); opening one waits for its install, which `prioritize` moves to the front.
@@ -36,6 +37,21 @@ const LISTINGS_KEY = "deployment_default_miniapp_listings:v1"
 
 const IDLE = DEFAULT_MINIAPPS_IDLE
 
+/**
+ * Mentra's former defaults: they no longer install on their own, and a Core that still lists them is not followed. Each
+ * stays in the Miniapp Store, and a phone that already has one keeps it. A workspace that names one still gets it.
+ */
+export const RETIRED_DEFAULT_PACKAGES: readonly string[] = [
+  "com.mentra.captions",
+  "com.mentra.enterprise",
+  "com.mentra.link",
+  "com.mentra.livestreamer",
+  "com.mentra.merge",
+  "com.mentra.navigation",
+  "com.mentra.recorder",
+  "com.mentra.teleprompter",
+  "com.mentra.translation",
+]
 async function fetchCoreDefaults(coreUrl: string): Promise<string[]> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
@@ -181,8 +197,13 @@ async function syncDefaults(isCurrent: () => boolean): Promise<void> {
     refused.clear()
     refusedFor = deployment
   }
-  const defaults = await defaultsFor(deployment)
+  const listed = await defaultsFor(deployment)
   if (!current()) return
+  // Mentra's own deployments: a Core that still serves a retired default is not followed.
+  const defaults =
+    listed === null || deployment.kind === "workspace"
+      ? listed
+      : listed.filter((packageName) => !RETIRED_DEFAULT_PACKAGES.includes(packageName))
   if (defaults === null) {
     useDefaultMiniappsStore.setState({status: "waiting", pending: [], listings: {}, failed: []})
     return

@@ -237,14 +237,36 @@ export function miniappGlobalsScript(
     window.MentraOS = ${JSON.stringify(globals)};
     window.receiveNativeMessage = window.receiveNativeMessage || function() {};
     (function() {
-      try {
-        var styleEl = document.createElement("style");
-        styleEl.setAttribute("data-mentra-injected", "1");
-        styleEl.textContent =
-          ":root { ${cssVarsBlock} }" +
-          "html, body { touch-action: manipulation; -ms-content-zooming: none; }";
-        (document.head || document.documentElement).appendChild(styleEl);
-      } catch (e) { /* ignore */ }
+      // The stylesheet with the CSS variables, once per document. Android runs this script before the
+      // document has its <html>; then it goes in the moment <html> appears, before the page is drawn.
+      function injectStyle() {
+        try {
+          if (document.querySelector("style[data-mentra-injected]")) return true;
+          var root = document.head || document.documentElement;
+          if (!root) return false;
+          var styleEl = document.createElement("style");
+          styleEl.setAttribute("data-mentra-injected", "1");
+          styleEl.textContent =
+            ":root { ${cssVarsBlock} }" +
+            "html, body { touch-action: manipulation; -ms-content-zooming: none; }";
+          root.appendChild(styleEl);
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      if (!injectStyle()) {
+        try {
+          var styleObserver = new MutationObserver(function() {
+            if (injectStyle()) styleObserver.disconnect();
+          });
+          styleObserver.observe(document, {childList: true, subtree: true});
+          document.addEventListener("DOMContentLoaded", function() {
+            injectStyle();
+            styleObserver.disconnect();
+          });
+        } catch (e) { /* ignore */ }
+      }
 
       function lockViewport() {
         try {

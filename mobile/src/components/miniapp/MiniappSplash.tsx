@@ -29,11 +29,13 @@ interface MiniappSplashProps {
   /** Render at full opacity immediately instead of fading in (fade out still applies). */
   disableFadeIn?: boolean
   onHidden?: () => void
+  /** How long it fades once loaded. 0 hides it at once (another splash covers it). */
+  fadeOutMs?: number
 }
 
 const FADE_IN_DURATION_MS = 50
-const FADE_OUT_DURATION_MS = 200
-const MIN_VISIBLE_MS = 700
+// The splash leaves the moment the page is ready: no minimum time on screen, which only held a ready page back.
+const FADE_OUT_DURATION_MS = 100
 
 export default function MiniappSplash({
   iconUrl,
@@ -45,6 +47,7 @@ export default function MiniappSplash({
   devApp = false,
   disableFadeIn = false,
   onHidden,
+  fadeOutMs = FADE_OUT_DURATION_MS,
 }: MiniappSplashProps) {
   const {theme} = useAppTheme()
   const size = 128
@@ -52,22 +55,19 @@ export default function MiniappSplash({
 
   const opacity = useSharedValue(disableFadeIn ? 1 : 0)
   const [hidden, setHidden] = useState(false)
-  const [minVisibleElapsed, setMinVisibleElapsed] = useState(false)
 
   useEffect(() => {
     if (!disableFadeIn) {
       opacity.value = withTiming(1, {duration: FADE_IN_DURATION_MS})
     }
-    const t = setTimeout(() => setMinVisibleElapsed(true), MIN_VISIBLE_MS)
-    return () => clearTimeout(t)
   }, [opacity, disableFadeIn])
 
   useEffect(() => {
-    if (!isLoaded || !minVisibleElapsed) return
-    opacity.value = withTiming(0, {duration: FADE_OUT_DURATION_MS}, (finished) => {
+    if (!isLoaded) return
+    opacity.value = withTiming(0, {duration: fadeOutMs}, (finished) => {
       if (finished) runOnJS(setHidden)(true)
     })
-  }, [isLoaded, minVisibleElapsed, opacity])
+  }, [isLoaded, opacity, fadeOutMs])
 
   useEffect(() => {
     if (hidden) onHidden?.()

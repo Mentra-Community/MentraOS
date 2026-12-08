@@ -3,7 +3,12 @@ import {act, renderHook} from "@testing-library/react-native"
 import {Platform} from "react-native"
 
 import {useAvailableApps} from "./useAppsExtras"
-import {linkLingoPackageName, miniappDeveloperPackageName} from "@/constants/miniapps"
+import {
+  linkLingoPackageName,
+  miniappDeveloperPackageName,
+  mirrorPackageName,
+  notifyPackageName,
+} from "@/constants/miniapps"
 
 describe("available miniapps for home and All Apps", () => {
   const originalOverride = process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS
@@ -62,21 +67,25 @@ describe("available miniapps for home and All Apps", () => {
     const packages = () => result.current.map((app) => app.packageName)
     expect(packages()).toEqual(["com.mentra.call", "com.mentra.notes"])
     await act(async () => {
-      await Engine.engine.settings.set(Engine.SETTINGS.show_notify_ios.key, true)
-    })
-    expect(packages()).toEqual(["com.mentra.call", "cloud.augmentos.notify", "com.mentra.notes"])
-    await act(async () => {
       await Engine.engine.settings.set("show_mentra_call_ios", true)
-    })
-    expect(packages()).toEqual(["com.mentra.call", "cloud.augmentos.notify", "com.mentra.notes"])
-    await act(async () => {
-      await Engine.engine.settings.set(Engine.SETTINGS.show_notify_ios.key, false)
     })
     expect(packages()).toEqual(["com.mentra.call", "com.mentra.notes"])
     await act(async () => {
       await Engine.engine.settings.set("show_mentra_call_ios", false)
     })
     expect(packages()).toEqual(["com.mentra.call", "com.mentra.notes"])
+  })
+
+  it.each(["ios", "android"] as const)("keeps Mirror and Notifications out of Home and All Apps on %s", async (os) => {
+    jest.replaceProperty(Platform, "OS", os)
+    jest.spyOn(Engine, "useApps").mockReturnValue([
+      {packageName: mirrorPackageName, hidden: false},
+      {packageName: notifyPackageName, hidden: false},
+      {packageName: "com.mentra.notes", hidden: false},
+    ] as Engine.ClientApp[])
+    await Engine.engine.settings.set(Engine.SETTINGS.show_notify_ios.key, true)
+    const {result} = renderHook(useAvailableApps)
+    expect(result.current.map((app) => app.packageName)).toEqual(["com.mentra.notes"])
   })
 
   it("keeps Miniapp Developer out of Home and All Apps while its setting is off", async () => {
@@ -102,7 +111,7 @@ describe("available miniapps for home and All Apps", () => {
 
   it("keeps Android unchanged", () => {
     jest.replaceProperty(Platform, "OS", "android")
-    expect(renderHook(useAvailableApps).result.current).toHaveLength(3)
+    expect(renderHook(useAvailableApps).result.current).toHaveLength(2)
   })
   it("keeps Call visible despite obsolete build overrides", () => {
     process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS = "true"

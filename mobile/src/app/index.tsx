@@ -23,6 +23,7 @@ import {
   switchCloudEndpoints,
 } from "@/services/deployment/switchCloudEndpoints"
 import {confirmCloudSwitch} from "@/utils/confirmCloudSwitch"
+import {enterPhoneModeIfAllowed} from "@/utils/pairing/unpairSavedGlasses"
 
 // Types
 type ScreenState = "loading" | "connection" | "outdated" | "missingVersion" | "success"
@@ -135,6 +136,11 @@ export default function InitScreen() {
       await new Promise((resolve) => setTimeout(resolve, NAVIGATION_DELAY))
       replace("/onboarding/welcome", {transition: "none"})
       return
+    }
+
+    // A phone with no glasses at all (unpaired before Unpair went to Phone Mode, or never paired) is in Phone Mode.
+    if (engine.pairing.identity().kind === "none") {
+      await enterPhoneModeIfAllowed().catch((error) => console.warn("INDEX: could not enter Phone Mode:", error))
     }
 
     const pendingRoute = getPendingRoute()

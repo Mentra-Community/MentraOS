@@ -13,6 +13,7 @@ import Animated, {
   SharedValue,
   useAnimatedReaction,
   useAnimatedProps,
+  Easing,
 } from "react-native-reanimated"
 import {Gesture, GestureDetector} from "react-native-gesture-handler"
 import {runOnJS, scheduleOnRN} from "react-native-worklets"
@@ -30,7 +31,8 @@ import AppIcon from "@/components/home/AppIcon"
 import {isOfflineHosted} from "@/components/miniapp/offlineHostedPackages"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useNavigationStore} from "@/stores/navigation"
-import {setMiniappOpeningAnimation, useMiniappPresentationStore} from "@/stores/miniappLaunch"
+import {SWITCHER_CARD_RADIUS, setMiniappOpeningAnimation, useMiniappPresentationStore} from "@/stores/miniappLaunch"
+import {miniappIconRect, setMiniappZoomOrigin} from "@/stores/miniappZoom"
 import {SETTINGS, useSetting} from "@mentra/engine"
 import {BlurView} from "expo-blur"
 import GlassView from "@/components/ui/GlassView"
@@ -40,7 +42,13 @@ import {translate} from "@/i18n"
 
 const CARD_SCALE = 0.67
 const CARD_SPACING = 0
+const CARD_RADIUS = SWITCHER_CARD_RADIUS
+/** The card's header (icon and name) above its screenshot. */
+const CARD_HEADER_HEIGHT = 48
 const DISMISS_THRESHOLD = -180
+/** A dismissed card fades out this fast; then the cards beside it close its slot (GAP_CLOSE). */
+const DISMISS_FADE_MS = 120
+const GAP_CLOSE = {duration: 160, easing: Easing.out(Easing.cubic)}
 const VELOCITY_THRESHOLD = -800
 
 interface AppCard {
@@ -50,14 +58,24 @@ interface AppCard {
   color?: string
 }
 
+/** Where a card's screenshot is on screen, relative to the cards' row. */
+interface CardFrame {
+  x: number
+  y: number
+  width: number
+  height: number
+  radius: number
+}
+
 interface AppCardItemProps {
   app: ClientApp
   onDismiss: (packageName: string) => void
-  onSelect: (packageName: string) => void
+  onSelect: (packageName: string, frame: CardFrame) => void
   translateX: SharedValue<number>
   cardOrder: SharedValue<string[]>
   gapIndex: SharedValue<number>
   gapSize: SharedValue<number>
+  gapBefore: SharedValue<number>
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable)
@@ -68,7 +86,16 @@ function useSwitcherMetrics() {
   return {SCREEN_WIDTH: width, SCREEN_HEIGHT: height, CARD_WIDTH: width * CARD_SCALE, CARD_HEIGHT: height * CARD_SCALE}
 }
 
-function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, onSelect}: AppCardItemProps) {
+function AppCardItem({
+  app,
+  translateX,
+  cardOrder,
+  gapIndex,
+  gapSize,
+  gapBefore,
+  onDismiss,
+  onSelect,
+}: AppCardItemProps) {
   const {SCREEN_WIDTH, SCREEN_HEIGHT, CARD_WIDTH, CARD_HEIGHT} = useSwitcherMetrics()
   const translateY = useSharedValue(0)
   const cardOpacity = useSharedValue(1)
@@ -96,9 +123,12 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
     onDismiss(app.packageName)
   }, [app.packageName, onDismiss])
 
-  const selectCard = useCallback(() => {
-    onSelect(app.packageName)
-  }, [app.packageName, onSelect])
+  const selectCard = useCallback(
+    (frame: CardFrame) => {
+      onSelect(app.packageName, frame)
+    },
+    [app.packageName, onSelect],
+  )
 
   const panGesture = Gesture.Pan()
     .activeOffsetY([-10, 10])
@@ -115,8 +145,9 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
 
       if (shouldDismiss) {
         scheduleOnRN(hapticBuzz)
-        translateY.value = withTiming(-SCREEN_HEIGHT, {duration: 250})
-        cardOpacity.value = withTiming(0, {duration: 200}, () => {
+        // Gone quickly, carrying on up as it fades; the cards beside it then close the gap (AppSwitcher).
+        translateY.value = withTiming(translateY.value - SCREEN_HEIGHT * 0.15, {duration: DISMISS_FADE_MS})
+        cardOpacity.value = withTiming(0, {duration: DISMISS_FADE_MS}, () => {
           scheduleOnRN(dismissCard)
         })
       } else {
@@ -126,16 +157,13 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
       }
     })
 
-  const tapGesture = Gesture.Tap().onEnd(() => {
-    scheduleOnRN(selectCard)
-  })
-
-  const composedGesture = Gesture.Exclusive(panGesture, tapGesture)
-
   let cardWidth = CARD_WIDTH + CARD_SPACING
 
-  const cardAnimatedStyle = useAnimatedStyle(() => {
-    const animIndex = Math.max(0, cardOrder.value.indexOf(app.packageName))
+  // The card's transform, from the strip's offset: where it slides to, and how much it shrinks. It takes the shared
+  // values' contents, not the shared values: a style updates only on the shared values its own closure reads.
+  const cardTransform = (stripX: number, order: string[], gapAt: number, gap: number, before: number, ty: number) => {
+    "worklet"
+    const animIndex = Math.max(0, order.indexOf(app.packageName))
 
     // let stat = -animIndex * cardWidth
     // let stat = -index * cardWidth // use real index for stat!!
@@ -144,7 +172,7 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
     // let howFar = SCREEN_WIDTH / 4
     // A dismissed card leaves a slot behind that closes over time, so the
     // cards after it slide in instead of jumping one slot.
-    let lin = translateX.value / cardWidth + animIndex + (animIndex >= gapIndex.value ? gapSize.value : 0)
+    let lin = stripX / cardWidth + animIndex + (animIndex >= gapAt ? gap : before)
     if (lin < 0) {
       lin = 0
     }
@@ -162,9 +190,52 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
     // res = res - offset * animIndex
     res = res - offset
     // scale = 1
+    return {translateY: ty, scale, translateX: res}
+  }
 
+  // Where the card's screenshot is now, relative to the row: the card is laid out at the row's left edge and moved by
+  // its transform, about its centre (translateY, then scale, then translateX, scaled).
+  const cardFrame = (): CardFrame => {
+    "worklet"
+    const t = cardTransform(
+      translateX.value,
+      cardOrder.value,
+      gapIndex.value,
+      gapSize.value,
+      gapBefore.value,
+      translateY.value,
+    )
+    const width = CARD_WIDTH - 4
+    const height = CARD_HEIGHT - 24
+    const centerX = width / 2 + t.scale * t.translateX
+    // The screenshot's centre is below the card's by the header, less half of the 24 it is shorter than the card.
+    const centerY = CARD_HEIGHT / 2 + t.translateY + t.scale * (CARD_HEADER_HEIGHT - 12)
     return {
-      transform: [{translateY: translateY.value}, {scale: scale}, {translateX: res}],
+      x: centerX - (t.scale * width) / 2,
+      y: centerY - (t.scale * height) / 2,
+      width: t.scale * width,
+      height: t.scale * height,
+      radius: t.scale * CARD_RADIUS,
+    }
+  }
+
+  const tapGesture = Gesture.Tap().onEnd(() => {
+    scheduleOnRN(selectCard, cardFrame())
+  })
+
+  const composedGesture = Gesture.Exclusive(panGesture, tapGesture)
+
+  const cardAnimatedStyle = useAnimatedStyle(() => {
+    const t = cardTransform(
+      translateX.value,
+      cardOrder.value,
+      gapIndex.value,
+      gapSize.value,
+      gapBefore.value,
+      translateY.value,
+    )
+    return {
+      transform: [{translateY: t.translateY}, {scale: t.scale}, {translateX: t.translateX}],
       opacity: cardOpacity.value,
     }
   })
@@ -173,7 +244,7 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
     const animIndex = Math.max(0, cardOrder.value.indexOf(app.packageName))
     // A dismissed card leaves a slot behind that closes over time, so the
     // cards after it slide in instead of jumping one slot.
-    let lin = translateX.value / cardWidth + animIndex + (animIndex >= gapIndex.value ? gapSize.value : 0)
+    let lin = translateX.value / cardWidth + animIndex + (animIndex >= gapIndex.value ? gapSize.value : gapBefore.value)
     if (lin < 0) {
       lin = 0
     }
@@ -211,10 +282,10 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
         accessibilityRole="button"
         accessibilityLabel={app.name}
         testID={`runningApps.miniapp.${app.packageName}`}
-        onAccessibilityTap={selectCard}
+        onAccessibilityTap={() => selectCard(cardFrame())}
         accessibilityActions={[{name: "activate"}, {name: "dismiss", label: translate("navigation:closeMiniapp")}]}
         onAccessibilityAction={({nativeEvent}) => {
-          if (nativeEvent.actionName === "activate") selectCard()
+          if (nativeEvent.actionName === "activate") selectCard(cardFrame())
           if (nativeEvent.actionName === "dismiss") dismissCard()
         }}
         className="items-start"
@@ -238,8 +309,9 @@ function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, 
           </Animated.View>
         </View>
         <View
-          className="rounded-4xl overflow-hidden w-full shadow-2xl bg-primary-foreground"
+          className="overflow-hidden w-full shadow-2xl bg-primary-foreground"
           style={{
+            borderRadius: CARD_RADIUS,
             boxShadow: "0px 8px 32px 0px rgba(0, 0, 0, 0.2)",
             // height: imageHeight,
             height: CARD_HEIGHT - 24,
@@ -299,6 +371,8 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   const cardOrder = useSharedValue<string[]>([])
   const gapIndex = useSharedValue(0)
   const gapSize = useSharedValue(0)
+  // The slot a card dismissed before the centered one leaves: the cards before it close it (-1 to 0).
+  const gapBefore = useSharedValue(0)
   const {push} = useNavigationStore.getState()
   const setForeground = useSetForeground()
   const insets = useSaferAreaInsets()
@@ -322,6 +396,8 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   // useAnimatedReaction below.
   const [isOpen, setIsOpen] = useState(false)
   const dotsPanGestureRef = useRef(Gesture.Pan())
+  // The cards' row: where a tapped card's screenshot is on screen is its frame in this row, offset by the row's place.
+  const cardRowRef = useRef<ComponentRef<typeof View>>(null)
 
   // for testing:
   //   apps = [...DUMMY_APPS, ...apps]
@@ -637,7 +713,7 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
     setDismissingPackages((pending) => new Set(pending).add(packageName))
   }, [])
 
-  const handleSelect = (packageName: string) => {
+  const handleSelect = (packageName: string, frame: CardFrame) => {
     // console.log("selecting", packageName)
 
     const applet = apps.find((app) => app.packageName === packageName)
@@ -652,7 +728,17 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
 
     if (isOfflineHosted(applet.packageName) || applet.local) {
       setSelectedPackage(applet.packageName)
-      setMiniappOpeningAnimation(applet.packageName, "expand")
+      // The card's screenshot grows to fill the screen (Compositor); without one, the open zooms from the card.
+      const row = miniappIconRect(cardRowRef.current, 0)
+      const rect = row
+        ? {x: row.x + frame.x, y: row.y + frame.y, width: frame.width, height: frame.height, radius: frame.radius}
+        : null
+      if (rect && applet.screenshot) {
+        setMiniappOpeningAnimation(applet.packageName, "expand", {screenshot: applet.screenshot, rect})
+      } else {
+        setMiniappZoomOrigin(applet.packageName, {rect})
+        setMiniappOpeningAnimation(applet.packageName, "zoom")
+      }
     }
 
     // Handle apps with custom routes (offline or online with offlineRoute override)
@@ -760,6 +846,7 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
         translateX.value = -lastTarget * (CARD_WIDTH + CARD_SPACING)
         offsetX.value = translateX.value
         gapSize.value = 0
+        gapBefore.value = 0
       } else if (packages.join("\n") !== cardOrder.value.join("\n")) {
         // Preserve the centered miniapp by identity when another card leaves.
         // If it was removed, choose the nearest surviving slot instead.
@@ -783,16 +870,25 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
           // The centered card, or one after it, was dismissed. Nothing has to
           // jump: keep the freed slot open for this frame, then close it and
           // slide the strip to the new centered card.
-          const spring = {damping: 200, stiffness: 800}
           gapIndex.value = removedIndex
+          gapBefore.value = 0
           gapSize.value = 1
-          gapSize.value = withSpring(0, spring)
-          translateX.value = withSpring(nextX, spring)
+          gapSize.value = withTiming(0, GAP_CLOSE)
+          translateX.value = withTiming(nextX, GAP_CLOSE)
+          offsetX.value = nextX
+        } else if (oneCardLeft) {
+          // A card before the centered one was dismissed: the strip's offset shifts in this frame so the cards after it
+          // stay put, and the cards before it close the slot it left, in the same one motion.
+          gapIndex.value = removedIndex
+          gapSize.value = 0
+          gapBefore.value = -1
+          gapBefore.value = withTiming(0, GAP_CLOSE)
+          translateX.value = nextX
           offsetX.value = nextX
         } else {
-          // A card before the centered one left (or the order changed): shift
-          // the offset in the same frame so the visible cards stay put.
+          // The order changed: shift the offset in the same frame so the visible cards stay put.
           gapSize.value = 0
+          gapBefore.value = 0
           translateX.value = nextX
           offsetX.value = nextX
         }
@@ -892,7 +988,11 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
               }}
             />
             {/* Absolute cards need a measured parent for the native accessibility tree. */}
-            <Animated.View pointerEvents="box-none" className="flex-row items-center" style={{height: CARD_HEIGHT}}>
+            <Animated.View
+              ref={cardRowRef}
+              pointerEvents="box-none"
+              className="flex-row items-center"
+              style={{height: CARD_HEIGHT}}>
               {apps.map((app) => (
                 <AppCardItem
                   key={app.packageName}
@@ -904,6 +1004,7 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
                   cardOrder={cardOrder}
                   gapIndex={gapIndex}
                   gapSize={gapSize}
+                  gapBefore={gapBefore}
                 />
               ))}
             </Animated.View>

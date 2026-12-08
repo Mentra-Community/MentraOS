@@ -1,7 +1,7 @@
 import {engine, type WifiSearchResult} from "@mentra/engine"
 import {useFocusEffect, useLocalSearchParams} from "expo-router"
 import {useCallback, useEffect, useMemo, useRef, useState} from "react"
-import {ActivityIndicator, ScrollView, TouchableOpacity, View} from "react-native"
+import {ActivityIndicator, BackHandler, Platform, ScrollView, TouchableOpacity, View} from "react-native"
 import Toast from "react-native-toast-message"
 
 import {WifiIcon} from "@/components/icons/WifiIcon"
@@ -22,6 +22,11 @@ import {translate} from "@/i18n"
 export default function WifiScanScreen() {
   const params = useLocalSearchParams()
   const returnToMiniapp = params.returnToMiniapp as string | undefined
+  // Where Back (and Skip) from this page returns to. `returnToMiniapp` also sends a finished connection back to that
+  // miniapp; `backToMiniapp` alone, from Settings, leaves that flow as it is and only brings Back to the miniapp
+  // instead of Home, where leaving the miniapp for this page would otherwise land it.
+  const backToMiniapp = returnToMiniapp ?? (params.backToMiniapp as string | undefined)
+  const backsToMiniappOnly = !returnToMiniapp && !!backToMiniapp
   const {theme} = useAppTheme()
 
   const [networks, setNetworks] = useState<WifiSearchResult[]>([])
@@ -47,15 +52,15 @@ export default function WifiScanScreen() {
 
   const secondLastRoute = getPreviousRoute(1)
   const showBack =
-    !!returnToMiniapp ||
+    !!backToMiniapp ||
     backableRoutes.includes(getPreviousRoute() || "") ||
     backableRoutes.includes(secondLastRoute || "")
   const showSkip = connectedWifi !== null
 
   const handleBack = useCallback(async () => {
-    if (returnToMiniapp) {
+    if (backToMiniapp) {
       clearHistoryAndGoHome({transition: "fade"})
-      await engine.miniapps.setForeground(returnToMiniapp)
+      await engine.miniapps.setForeground(backToMiniapp)
       return
     }
     if (showBack) {
@@ -63,7 +68,7 @@ export default function WifiScanScreen() {
     } else {
       pushPrevious(1)
     }
-  }, [clearHistoryAndGoHome, goBack, pushPrevious, returnToMiniapp, showBack])
+  }, [backToMiniapp, clearHistoryAndGoHome, goBack, pushPrevious, showBack])
 
   // only prevent back if the showBack flag is false:
   useFocusEffect(
@@ -82,6 +87,20 @@ export default function WifiScanScreen() {
         decPreventBack()
       }
     }, [incPreventBack, decPreventBack, showBack, refreshSavedNetworks, handleBack, setAndroidBackFn]),
+  )
+
+  // Opened to come back to a miniapp (from Settings): Android's Back takes the same way as the page's arrow. It needs a
+  // listener of its own: with no guard up the app's Back is a plain goBack(), which lands on Home because the miniapp is
+  // in the background, and the shared androidBackFn slot is overwritten by the miniapp's host as it leaves.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== "android" || !backsToMiniappOnly) return undefined
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        void handleBack()
+        return true
+      })
+      return () => subscription.remove()
+    }, [backsToMiniappOnly, handleBack]),
   )
 
   useEffect(() => {

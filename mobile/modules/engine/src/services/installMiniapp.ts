@@ -275,8 +275,10 @@ export function createMiniappInstaller(
       )
     }
 
-    if (deps.requireRegistry()) await register(deps, target.url, manifest)
-    assertCurrent()
+    // Core registers the URL while the age check and the sheet run, and while the ZIP downloads: its answer still
+    // stops the install before anything installs, without its round trip coming first.
+    const registering = deps.requireRegistry() ? register(deps, target.url, manifest) : Promise.resolve()
+    registering.catch(() => {})
 
     const preview: MiniappInstallPreview = {
       url: target.url,
@@ -311,6 +313,25 @@ export function createMiniappInstaller(
       assertCurrent()
     }
 
+    // A person's install downloads as soon as the age check and the sheet allow it, while Core may still be answering.
+    let earlyChallenged = false
+    const earlyDownload = options.confirm
+      ? deps.fetchBundle(buildUrl, {
+          packageName,
+          sha256: build.sha256,
+          onChallenge: () => {
+            earlyChallenged = true
+          },
+        })
+      : null
+    earlyDownload?.catch(() => {})
+    // Nobody waits on a headless install (a workspace's assignment), so Core answers before its ZIP downloads: a URL
+    // Core refuses downloads nothing.
+    if (!options.confirm) {
+      await registering
+      assertCurrent()
+    }
+
     // The top-level fields describe the latest build; a pinned build's are only in its ZIP, which the installer checks.
     if (!selected.pinned) assertCompatible(deps, manifest)
 
@@ -324,16 +345,26 @@ export function createMiniappInstaller(
         // The installer reads the identity after the download, so a ZIP whose server alone asked for sign-in is
         // recorded as private too.
         downloadBundle: (bundleUrl) =>
-          deps.fetchBundle(bundleUrl, {
-            packageName,
-            sha256: build.sha256,
-            onChallenge: () => {
-              identity.private = true
-            },
-          }),
+          earlyDownload && bundleUrl === buildUrl
+            ? earlyDownload.then((bytes) => {
+                if (earlyChallenged) identity.private = true
+                return bytes
+              })
+            : deps.fetchBundle(bundleUrl, {
+                packageName,
+                sha256: build.sha256,
+                onChallenge: () => {
+                  identity.private = true
+                },
+              }),
         installReason: options.assignment ? "assignment" : "explicit",
         ...(options.assignment ? {assignment: options.assignment} : {}),
         isCancelled: cancelled,
+        // Core's answer decides before anything activates: the unpacked files are discarded if it refuses the URL.
+        whenStaged: async () => {
+          await registering
+          assertCurrent()
+        },
         // A headless install never closes a running miniapp: its update waits, or asks.
         ...(headless ? {onlyIfStopped: true, askIfRunning: true, firstInstall: true} : {}),
         ...(headless && options.onAsking ? {onAsking: options.onAsking} : {}),
@@ -342,6 +373,8 @@ export function createMiniappInstaller(
       if (error instanceof MiniappRunningError) {
         return {status: "deferred", packageName, version: active?.version ?? build.version}
       }
+      // Core refused the URL (archived, not a miniapp, another domain's package) while it installed.
+      if (error instanceof InstallMiniappError) throw error
       if (error instanceof MiniappInstallCancelledError || cancelled()) {
         throw new InstallMiniappError("cancelled", `The install of ${packageName} was cancelled`, {cause: error})
       }
@@ -657,12 +690,109 @@ export function isLocalNetworkMiniappUrl(url: string): boolean {
   return normalizeMiniappUrl(url)?.kind === "local"
 }
 
+// ---- A link the person is looking at ------------------------------------------------------------------------------
+//
+// Search reads a pasted link's `miniapp.json` to show the miniapp, and starts downloading its ZIP, so that pressing it
+// only installs. Nothing here installs or runs anything: the install that follows takes these answers instead of
+// asking the network again, and still checks everything it checks (the ZIP's SHA-256 included, in fetchMiniappBundle).
+
+/** How long a read link stays warm for the install that follows it. */
+const WARM_MS = 2 * 60_000
+/** ZIPs kept in memory at most, newest first. */
+const WARM_BUNDLES = 2
+
+const warmManifests = new Map<string, {at: number; result: Promise<MiniappJsonResult>}>()
+const warmBundles = new Map<string, {at: number; bytes: Promise<Uint8Array>; challenged: boolean}>()
+
+function takeWarmManifest(url: string): Promise<MiniappJsonResult> | null {
+  const warm = warmManifests.get(url)
+  warmManifests.delete(url)
+  return warm && Date.now() - warm.at < WARM_MS ? warm.result : null
+}
+
+function takeWarmBundle(sha256: string): {bytes: Promise<Uint8Array>; challenged: boolean} | null {
+  const key = sha256.toLowerCase()
+  const warm = warmBundles.get(key)
+  warmBundles.delete(key)
+  return warm && Date.now() - warm.at < WARM_MS ? warm : null
+}
+
+/** `fetchMiniappJson`, kept warm for the install that may follow. */
+function fetchManifestWarm(url: string, {local}: {local: boolean}): Promise<MiniappJsonResult> {
+  if (local) return fetchMiniappJson(url, {})
+  const result = fetchMiniappJson(url, {packageForChallenge: true})
+  warmManifests.set(url, {at: Date.now(), result})
+  result.catch(() => warmManifests.delete(url))
+  return result
+}
+
+function warmBundle(url: string, packageName: string, sha256: string): void {
+  const key = sha256.toLowerCase()
+  if (warmBundles.has(key)) return
+  const entry: {at: number; bytes: Promise<Uint8Array>; challenged: boolean} = {
+    at: Date.now(),
+    bytes: Promise.resolve(new Uint8Array()),
+    challenged: false,
+  }
+  entry.bytes = fetchMiniappBundle(url, {
+    packageName,
+    sha256,
+    onChallenge: () => {
+      entry.challenged = true
+    },
+  })
+  entry.bytes.catch(() => warmBundles.delete(key))
+  warmBundles.set(key, entry)
+  while (warmBundles.size > WARM_BUNDLES) warmBundles.delete(warmBundles.keys().next().value as string)
+}
+
+/**
+ * Read a link the person pasted or typed: its miniapp, as {@link readMiniappListing} reads it, and start downloading the
+ * miniapp's ZIP in the background so that opening it only installs. Throws {@link InstallMiniappError}.
+ */
+export async function prepareMiniappLink(url: string): Promise<MiniappListing> {
+  const target = normalizeMiniappUrl(url)
+  if (!target || target.kind === "local") {
+    throw new InstallMiniappError("not_a_miniapp", `${url} is not an HTTPS miniapp URL`)
+  }
+  const served = await readServedManifest({fetchManifest: fetchManifestWarm}, target.url, false)
+  const {manifest} = served
+  if (
+    isPackageNameAllowedForUrl(manifest.packageName, target.url) &&
+    !appRegistry.getActiveReleaseVersion(manifest.packageName)
+  ) {
+    // Only a miniapp this person may install downloads ahead: the age check answers from what it knows, asking nothing.
+    const miniapp = {packageName: manifest.packageName, name: manifest.name, ageRating: manifest.ageRating}
+    void checkMiniappAge(miniapp, {interactive: false})
+      .then((verdict) => {
+        if (verdict === "allowed") warmBundle(served.bundleUrl, manifest.packageName, manifest.bundle.sha256)
+      })
+      .catch(() => {})
+  }
+  return {
+    packageName: manifest.packageName,
+    name: manifest.name,
+    iconUrl: served.iconUrl,
+    version: manifest.version,
+    missingHardware: engineDependencies.missingHardware(manifest),
+  }
+}
+
 // ---- The engine's installer -----------------------------------------------------------------------------------
 
 const engineDependencies: InstallMiniappDependencies = {
-  fetchManifest: (url, {local}) => fetchMiniappJson(url, local ? {} : {packageForChallenge: true}),
-  fetchBundle: (url, {packageName, sha256, onChallenge, local}) =>
-    fetchMiniappBundle(url, {packageName, sha256, onChallenge, ...(local ? {answerChallenge: false} : {})}),
+  fetchManifest: (url, {local}) =>
+    (local ? null : takeWarmManifest(url)) ?? fetchMiniappJson(url, local ? {} : {packageForChallenge: true}),
+  fetchBundle: (url, {packageName, sha256, onChallenge, local}) => {
+    const warm = local ? null : takeWarmBundle(sha256)
+    if (warm) {
+      return warm.bytes.then((bytes) => {
+        if (warm.challenged) onChallenge()
+        return bytes
+      })
+    }
+    return fetchMiniappBundle(url, {packageName, sha256, onChallenge, ...(local ? {answerChallenge: false} : {})})
+  },
   requireRegistry: () => getConfigValues().requireRegistry !== false,
   register: (request) => cloudClientService.core.registry.register(request),
   activeRelease: (packageName) => {
@@ -739,6 +869,8 @@ export interface MiniappListing {
   /** The icon `miniapp.json` names, as an absolute HTTPS URL. */
   iconUrl: string | null
   version: string
+  /** Hardware the miniapp requires that the connected glasses lack (empty when none are connected). */
+  missingHardware?: HardwareType[]
 }
 
 /**

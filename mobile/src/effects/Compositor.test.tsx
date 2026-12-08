@@ -144,15 +144,15 @@ test.each([
   ["the same version, whose new files are in the same folder", "1.0.0"],
   ["another version", "0.9.0"],
 ])(
-  "a miniapp its update restarted before its surface finished sliding out mounts a new surface: %s",
+  "a miniapp its update restarted before its surface finished shrinking away mounts a new surface: %s",
   (_name, updatedVersion) => {
-    // The slide-out never finishes: the restart brings the miniapp back to the front first.
+    // The shrink never finishes: the restart brings the miniapp back to the front first.
     jest.spyOn(reanimated, "withTiming").mockImplementation((value: unknown) => value)
     mockForegroundApp = {...mockForegroundApp!, version: "1.0.0"}
     const view = render(<Compositor />)
     expect(mockMount).toHaveBeenCalledTimes(1)
 
-    // The update stops the miniapp: it leaves the front, and its surface starts to slide out.
+    // The update stops the miniapp: it leaves the front, and its surface starts to shrink away.
     const stopped = mockForegroundApp
     mockForegroundApp = null
     view.rerender(<Compositor />)
@@ -195,6 +195,10 @@ test.each(["back-miniapp", "minimize-miniapp"])(
 
     await act(async () => {
       finishCapture(persist)
+    })
+    // The surface shrinks away from two frames on.
+    await act(async () => {
+      jest.advanceTimersByTime(100)
     })
     expect(mockForegroundApp).toBeNull()
     expect(persist).toHaveBeenCalledTimes(1)

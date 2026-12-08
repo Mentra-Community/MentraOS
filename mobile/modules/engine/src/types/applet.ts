@@ -140,6 +140,8 @@ export interface ClientApp extends AppletInterface {
   needsPcm?: boolean
   needsTranscript?: boolean
   isMiniappDev?: boolean
+  /** What the miniapp says it does: its manifest's `description`. */
+  description?: string
   /** Manifest-declared actions (for session.miniapps.list + invoke gating). */
   actions?: DeclaredAction[]
 }

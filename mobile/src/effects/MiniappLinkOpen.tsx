@@ -1,38 +1,67 @@
 /**
- * MiniappLinkOpen — the splash of a miniapp a person opens from a link. It slides in as a miniapp opens, before the
- * app knows which miniapp the link names, shows the miniapp's icon and name once its `miniapp.json` is read, and
- * stays up while it installs. The miniapp then opens in place: the Compositor's overlay, under this one with the same
- * splash, is what the person sees when this one closes. Closing it (the button, or Android back) stops the link.
+ * MiniappLinkOpen — the screen of a miniapp a person opens from a link, like a browser opening a page. It comes with
+ * the same zoom as a miniapp opened from Home (stores/miniappZoom.ts), out of the link's row in search, and is only the
+ * page's plain background: no icon, no name, no spinner, just the capsule; a page slow to draw gets a thin progress
+ * line at the top after a second. It stays while the miniapp installs and its page starts drawing underneath, then
+ * goes at once. Android back stops the link.
  */
-import {useEffect} from "react"
-import {BackHandler, Platform, Pressable, useWindowDimensions} from "react-native"
-import Animated, {Easing, useAnimatedStyle, useSharedValue, withTiming} from "react-native-reanimated"
+import {useEffect, useState} from "react"
+import {BackHandler} from "react-native"
+import Animated from "react-native-reanimated"
 
-import {Icon} from "@/components/ignite"
-import MiniappSplash from "@/components/miniapp/MiniappSplash"
-import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import SlowLoadBar from "@/components/miniapp/SlowLoadBar"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {translate} from "@/i18n"
-import {cancelMiniappLinkOpens, type MiniappLinkOpenView, useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
-
-const SLIDE_DURATION_MS = Platform.OS === "ios" ? 300 : 260
+import {CapsuleOnly} from "@/effects/CapsuleMenu"
+import {useMiniappZoomContentStyle} from "@/effects/MiniappZoom"
+import {useOpensHeldStore} from "@/stores/miniappLaunch"
+import {cancelMiniappLinkOpens, useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
+import {
+  LINK_ZOOM_KEY,
+  playMiniappZoomOpen,
+  prepareMiniappZoom,
+  settleMiniappZoom,
+  takeMiniappZoomOrigin,
+} from "@/stores/miniappZoom"
 
 export function MiniappLinkOpen() {
-  const view = useMiniappLinkOpenStore((state) => state.view)
-  if (!view) return null
-  return <OpeningSplash key={view.id} view={view} />
+  const id = useMiniappLinkOpenStore((state) => state.view?.id ?? null)
+  // The keyboard leaves first; the zoom starts once it has gone.
+  const held = useOpensHeldStore((state) => state.held)
+  if (id === null || held) return null
+  return <OpeningScreen key={id} />
 }
 
-function OpeningSplash({view}: {view: MiniappLinkOpenView}) {
-  const {theme} = useAppTheme()
-  const insets = useSaferAreaInsets()
-  const {width} = useWindowDimensions()
+function endZooming() {
+  useMiniappLinkOpenStore.setState({zooming: false})
+}
 
-  const translateX = useSharedValue(width)
+function OpeningScreen() {
+  const {theme} = useAppTheme()
+  // One plain light grey, the same for every miniapp, like a browser's blank tab; fixed as it appears.
+  const [color] = useState(() => theme.colors.primary_foreground)
+  // Hidden from its first frame, before its zoom starts.
+  useState(() => prepareMiniappZoom("link"))
+  // Where it grows from: the link's row in search.
+  const [origin] = useState(() => takeMiniappZoomOrigin(LINK_ZOOM_KEY))
+  const zoomStyle = useMiniappZoomContentStyle("link")
   useEffect(() => {
-    translateX.value = withTiming(0, {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)})
-  }, [translateX])
-  const animatedStyle = useAnimatedStyle(() => ({transform: [{translateX: translateX.value}]}))
+    useMiniappLinkOpenStore.setState({zooming: true})
+    let current = true
+    playMiniappZoomOpen("link", origin, color, () => {
+      if (!current) return
+      // The miniapp's WebView may be created from the frame after this screen took the zoom's place.
+      requestAnimationFrame(() => {
+        endZooming()
+        settleMiniappZoom("link")
+      })
+    })
+    return () => {
+      current = false
+      endZooming()
+    }
+    // Once, as it appears: the colour is fixed then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -45,26 +74,19 @@ function OpeningSplash({view}: {view: MiniappLinkOpenView}) {
   return (
     // Over the Compositor (zIndex 10): a miniapp in front stays as it is until the link's miniapp opens over it.
     <Animated.View
-      style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 11}, animatedStyle]}
-      // A screen reader stays on the splash: what is behind it isn't there for the person.
+      style={[
+        {position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 11},
+        {backgroundColor: color},
+        zoomStyle,
+      ]}
+      // Once the miniapp's page shows under it, it goes at once: the miniapp's screen under it is the same colour, with
+      // the same capsule in the same place, and its page already drawing.
+      // A screen reader stays here: what is behind it isn't there for the person.
       accessibilityViewIsModal={true}
       testID="miniapp-link-open">
-      <MiniappSplash
-        name={view.name}
-        iconUrl={view.iconUrl}
-        bgColor={theme.colors.background}
-        label={translate(view.installing ? "home:miniappInstalling" : "miniappInstall:opening")}
-        disableFadeIn={true}
-      />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={translate("common:close")}
-        testID="miniapp-link-open.close"
-        hitSlop={12}
-        onPress={cancelMiniappLinkOpens}
-        style={{position: "absolute", top: insets.top + 12, left: 16, padding: 8}}>
-        <Icon name="x" size={24} color={theme.colors.text} />
-      </Pressable>
+      <SlowLoadBar />
+      {/* The capsule shows with this screen, as the zoom ends; the miniapp's own takes its place when it opens. */}
+      <CapsuleOnly onClose={cancelMiniappLinkOpens} onMinimize={cancelMiniappLinkOpens} />
     </Animated.View>
   )
 }

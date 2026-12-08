@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState, type ComponentRef} from "react"
-import {FlatList, LayoutChangeEvent, Platform, Pressable, StyleSheet, View, useWindowDimensions} from "react-native"
+import {BackHandler, LayoutChangeEvent, PixelRatio, Pressable, View, useWindowDimensions} from "react-native"
 import Animated, {
   cancelAnimation,
   Easing,
@@ -9,11 +9,12 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated"
 import {warmCachedRemoteImageSources} from "@/hooks/useCachedRemoteImageSource"
-import {DraggableList} from "@/components/home/DraggableList"
-import {BlurView} from "expo-blur"
 
 import {Icon, Text} from "@/components/ignite"
+import {settingsPackageName, SYSTEM_APPS} from "@/constants/miniapps"
+import {homeCandidates, pickHomeApps, useHomeAppsStore} from "@/components/home/homeApps"
 import AppIcon from "@/components/home/AppIcon"
+import {SquircleView} from "expo-squircle-view"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {
   DUMMY_APPLET,
@@ -27,28 +28,32 @@ import {
   useSetForeground,
   useStart,
   useStop,
+  getLastOpenTime,
 } from "@mentra/engine"
 
 import {hasAssignmentReason} from "@mentra/engine-host-internal"
 
 import {isOfflineHosted} from "@/components/miniapp/offlineHostedPackages"
-import {SYSTEM_APPS} from "@/constants/miniapps"
 import {isPendingDefaultApp, useForegroundApps, usePendingDefaultPackages} from "@/hooks/useAppsExtras"
 import {uninstallAppUI} from "@/utils/uninstallAppUI"
 import {blockUpdatingMiniapp} from "@/utils/miniappUpdatingAlert"
 import {startMiniappOpenWait} from "@/stores/miniappOpenWait"
 import {askPermissionsUI, checkPermissionsUI} from "@/utils/PermissionsUtils"
-import {SETTINGS, useSetting} from "@mentra/engine"
-import {storage} from "@/utils/storage"
 import {useNavigationStore} from "@/stores/navigation"
 import {type MiniappOpeningAnimation, setMiniappOpeningAnimation} from "@/stores/miniappLaunch"
+import {afterMiniappZoom, miniappIconRect, registerMiniappIcon, setMiniappZoomOrigin} from "@/stores/miniappZoom"
 import {translate} from "@/i18n"
-import GlassView from "@/components/ui/GlassView"
 import {showAlert} from "@/contexts/ModalContext"
 import {DraggableMasonryList} from "react-native-draggable-masonry"
 
+/** Fills its parent, as StyleSheet.absoluteFill did. */
+const FILL = {position: "absolute", top: 0, right: 0, bottom: 0, left: 0} as const
+/** One device pixel. */
+const HAIRLINE = 1 / PixelRatio.get()
+
 const GRID_COLUMNS = 4
-const POPOVER_WIDTH = 180
+const POPOVER_WIDTH = 164
+const ROW_HEIGHT = 38
 const SCREEN_PADDING = 4 * 12
 const PLACEHOLDER_COUNT = 20
 const PRIMARY_HOME_SLOT_COUNT = PLACEHOLDER_COUNT
@@ -56,6 +61,17 @@ const PRIMARY_HOME_SLOT_COUNT = PLACEHOLDER_COUNT
 // value per cell so its rows line up exactly with the grid rows — this is the one
 // source of truth for both (see gridData and PlaceholderGrid).
 const GRID_ITEM_HEIGHT = 110
+const HOME_ITEM_HEIGHT = 81
+/** A Home tile's icon. */
+export const HOME_ICON_SIZE = 49
+/** A miniapp's name as Home shows it: without Mentra's own name in front ("Mentra Call" is "Call"). */
+export const homeAppName = (name: string): string => name.replace(/^Mentra\s+(?=\S)/, "")
+/** The soft glow under a tile's name. */
+const LABEL_SHADOW = {
+  textShadowColor: "rgba(0,0,0,0.08)",
+  textShadowOffset: {width: 0, height: 0},
+  textShadowRadius: 30,
+} as const
 // Rows of the placeholder grid × item height. Used as a minHeight so the
 // absolutely-filled skeleton cover lays out correctly before the grid underneath
 // has measured.
@@ -63,19 +79,20 @@ const SKELETON_MIN_HEIGHT = Math.ceil(PLACEHOLDER_COUNT / GRID_COLUMNS) * GRID_I
 
 type MasonryAppItem = ClientApp & {id: string; height: number}
 
-interface PopoverAction {
+export interface PopoverAction {
   label: string
   icon: string
   iconSize?: number
-  destructive?: boolean
   onPress: () => void
 }
 
-interface PopoverPosition {
+export interface PopoverPosition {
   x: number
   y: number
   screenX: number
   screenY: number
+  /** The held tile's width, where it was measured. */
+  width?: number
 }
 
 async function showCompatibilityAlert(app: ClientApp): Promise<boolean> {
@@ -101,26 +118,43 @@ async function showCompatibilityAlert(app: ClientApp): Promise<boolean> {
 
   await showAlert({
     title: translate("home:hardwareIncompatible"),
-    buttons: [{text: translate("common:ok")}],
+    // A notice with nothing to decide: marked cancel, so back, a swipe or a tap outside closes it too.
+    buttons: [{text: translate("common:ok"), style: "cancel"}],
     message: translate("home:hardwareIncompatibleMessage", {app: app.name, missing: missingHardware}),
   })
   return true
 }
 
-const AppPopover: React.FC<{
+export const AppPopover: React.FC<{
   visible: boolean
   position: PopoverPosition
   actions: PopoverAction[]
   onClose: () => void
-}> = ({visible, position, actions, onClose}) => {
+  /** Home's menu opens under its tile, whose height this is: there is always room under Home's two rows. */
+  under?: number
+  /** Laid out over the whole window instead of inside the grid: Home shows it above its blurred page. */
+  inWindow?: boolean
+}> = ({visible, position, actions, onClose, under, inWindow}) => {
   const {theme} = useAppTheme()
   const {width: screenWidth, height: screenHeight} = useWindowDimensions()
 
+  // Android's back button closes the menu.
+  useEffect(() => {
+    if (!visible) return
+    const back = BackHandler.addEventListener("hardwareBackPress", () => {
+      onClose()
+      return true
+    })
+    return () => back.remove()
+  }, [visible, onClose])
+
   if (!visible) return null
+  // White, like the search bar, lifted off the blurred page by its shadow.
+  const menuColor = theme.isDark ? "#2C2D31" : "#FFFFFF"
 
   // const popoverHeight = actions.length * 44 + 16
-  let left = position.x - POPOVER_WIDTH / 4
-  let top = position.y + 120
+  let left = (inWindow ? position.screenX : position.x) - POPOVER_WIDTH / 4
+  let top = (inWindow ? position.screenY : position.y) + (under ?? 120)
   let xOffset = 0
   // let left = position.x - POPOVER_WIDTH / 2
   // let top = position.y
@@ -131,66 +165,64 @@ const AppPopover: React.FC<{
   }
   left += xOffset
 
-  if (left < 0) {
-    xOffset = -left
-    left = 0
+  // In the grid, 0 is the grid's own edge; over the window the menu keeps the page's margin.
+  const minLeft = inWindow ? SCREEN_PADDING / 2 : 0
+  if (left < minLeft) {
+    xOffset = minLeft - left
+    left = minLeft
   }
 
   let showAbove = false
 
-  if (position.screenY > screenHeight / 2) {
+  if (under === undefined && position.screenY > screenHeight / 2) {
     showAbove = true
   }
 
   // todo: find out the actual height of the popover via a ref:
-  let popoverHeight = 8 + actions.length * 10 * 4
+  let popoverHeight = actions.length * ROW_HEIGHT
   popoverHeight += 0
   if (showAbove) {
     top = position.y - popoverHeight - 20
   }
 
   const popoverContent = (
-    <View className="py-1">
+    <View>
       {actions.map((action, index) => (
         <View key={action.label}>
           <Pressable
-            className="flex-row items-center gap-3 px-4 py-3 h-10 active:bg-foreground/10"
+            className="flex-row items-center justify-between pl-3.5 pr-3 active:bg-foreground/10"
+            style={{height: ROW_HEIGHT}}
             onPress={() => {
               onClose()
               action.onPress()
             }}>
-            <View className="w-5.5 justify-center items-center">
+            <Text className="text-[14px] leading-[18px] text-foreground" text={action.label} />
+            <View className="w-5 items-center justify-center">
               <Icon
                 name={action.icon as any}
-                size={action.iconSize ?? 22}
-                color={action.destructive ? theme.colors.destructive : theme.colors.foreground}
+                size={action.iconSize ? action.iconSize - 3 : 17}
+                color={theme.colors.foreground}
               />
             </View>
-            <Text
-              className={`text-[15px] leading-[15px] ${action.destructive ? "text-destructive" : "text-foreground"}`}
-              text={action.label}
-            />
           </Pressable>
-          {index < actions.length - 1 && <View className="h-px bg-primary-foreground/90" />}
+          {index < actions.length - 1 && (
+            <View style={{height: HAIRLINE, backgroundColor: theme.isDark ? "#FFFFFF2E" : "#00000026"}} />
+          )}
         </View>
       ))}
     </View>
   )
 
-  let arrowLeft = 0
-  let arrowTop = 0
-
-  if (showAbove) {
-    arrowTop = top + popoverHeight - 20
-  } else {
-    arrowTop = top - 10
-  }
-  arrowLeft = left + POPOVER_WIDTH / 2 - 20
-  arrowLeft -= xOffset
+  // On Home the menu's layer reaches past the grid it belongs to, over the whole screen, so a tap anywhere closes it.
+  const reach = under === undefined || inWindow ? 0 : Math.max(screenWidth, screenHeight)
+  left += reach
+  top += reach
 
   return (
-    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose}>
+    <View
+      style={{position: "absolute", left: -reach, right: -reach, top: -reach, bottom: -reach}}
+      pointerEvents="box-none">
+      <Pressable style={FILL} onPress={onClose} accessibilityLabel={translate("common:close")}>
         <View
           className="absolute"
           style={{
@@ -198,13 +230,19 @@ const AppPopover: React.FC<{
             top: top,
             width: POPOVER_WIDTH,
           }}>
-          <GlassView className="rounded-2xl overflow-hidden bg-primary-foreground/95">{popoverContent}</GlassView>
+          <View
+            className="rounded-xl overflow-hidden"
+            style={{
+              backgroundColor: menuColor,
+              shadowColor: "#000",
+              shadowOpacity: 0.18,
+              shadowRadius: 16,
+              shadowOffset: {width: 0, height: 6},
+              elevation: 12,
+            }}>
+            {popoverContent}
+          </View>
         </View>
-        <GlassView
-          disableOnAndroid={true}
-          className="absolute bg-primary-foreground/95 w-8 h-8 transform rotate-45 -z-1"
-          style={{left: arrowLeft, top: arrowTop}}
-        />
       </Pressable>
     </View>
   )
@@ -260,6 +298,16 @@ const PlaceholderGrid: React.FC<{asCover?: boolean; count?: number; pulse?: bool
   )
 }
 
+/** A long-press menu as the screen that draws it needs it. */
+export interface HomeMenu {
+  /** The held miniapp, for the screen to keep sharp above its blur. */
+  app: ClientApp | null
+  position: PopoverPosition
+  actions: PopoverAction[]
+  under: number
+  onClose: () => void
+}
+
 interface AppsGridProps {
   showAllApps?: boolean
   onOpenApp?: (app: ClientApp) => void
@@ -282,6 +330,67 @@ interface AppsGridProps {
    * at 60fps even though nothing on screen changes.
    */
   skeletonPulse?: boolean
+  /** Given the long-press menu to show, or null, by a screen that draws it itself (Home, over its blurred page). */
+  onMenu?: (menu: HomeMenu | null) => void
+  /** Home's last tile, More, was pressed: show every miniapp. */
+  onMore?: () => void
+}
+
+// The More tile's 3×3 dots, as fractions of the tile's width: each dot's diameter, and the centre-to-centre spacing.
+const MORE_DOT_SIZE_RATIO = 0.1
+const MORE_DOT_SPACING_RATIO = 0.177
+const MORE_DOT_SIZE = HOME_ICON_SIZE * MORE_DOT_SIZE_RATIO
+const MORE_DOT_GAP = HOME_ICON_SIZE * (MORE_DOT_SPACING_RATIO - MORE_DOT_SIZE_RATIO)
+
+/**
+ * Home's last tile: a grey squircle the size and shape of an app icon, with a 3×3 grid of dots, that lists every
+ * miniapp. It reads as a button rather than a miniapp, and presses like the tiles beside it.
+ */
+function MoreTile({onPress}: {onPress?: () => void}) {
+  const {theme} = useAppTheme()
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={translate("home:more")}
+      testID="home.apps.more"
+      className="flex-1 items-center justify-start pt-2"
+      onPress={onPress}
+      style={({pressed}) => ({opacity: pressed ? 0.7 : 1})}>
+      {/* Same squircle as AppIcon: its default corner radius and smoothing, at Home's icon size. */}
+      <SquircleView
+        cornerSmoothing={100}
+        preserveSmoothing={true}
+        style={{
+          width: HOME_ICON_SIZE,
+          height: HOME_ICON_SIZE,
+          borderRadius: theme.spacing.s3,
+          backgroundColor: theme.colors.primary_foreground,
+          alignItems: "center",
+          justifyContent: "center",
+          gap: MORE_DOT_GAP,
+        }}>
+        {[0, 1, 2].map((row) => (
+          <View key={row} className="flex-row" style={{gap: MORE_DOT_GAP}}>
+            {[0, 1, 2].map((dot) => (
+              <View
+                key={dot}
+                className="bg-muted-foreground"
+                style={{width: MORE_DOT_SIZE, height: MORE_DOT_SIZE, borderRadius: MORE_DOT_SIZE / 2}}
+              />
+            ))}
+          </View>
+        ))}
+      </SquircleView>
+      <View className="w-full items-center justify-start h-6 mt-0.5">
+        <Text
+          className="text-center mt-1 shrink text-muted-foreground text-[11px]"
+          style={LABEL_SHADOW}
+          numberOfLines={1}
+          tx="home:more"
+        />
+      </View>
+    </Pressable>
+  )
 }
 
 export function AppsGrid({
@@ -294,8 +403,10 @@ export function AppsGrid({
   showPlaceholders = false,
   gateOnIconsReady = false,
   skeletonPulse = true,
+  onMenu,
+  onMore,
 }: AppsGridProps) {
-  const {themed, theme} = useAppTheme()
+  const {theme} = useAppTheme()
 
   const startApplet = useStart()
   const stopApplet = useStop()
@@ -303,7 +414,20 @@ export function AppsGrid({
   const apps = useForegroundApps()
   const pendingPackages = usePendingDefaultPackages()
 
-  const [orderMap, setOrderMap] = useState<OrderMap>({})
+  const savedHomeApps = useHomeAppsStore((state) => state.saved)
+  const keepHomeApps = useHomeAppsStore((state) => state.keep)
+  const homeApps = useMemo(() => {
+    return pickHomeApps(savedHomeApps, homeCandidates(apps), getLastOpenTime)
+  }, [apps, savedHomeApps])
+  useEffect(() => {
+    // An empty list is the miniapps not having loaded yet, not a phone without any.
+    if (!showAllApps && homeApps.seen.length > 0) keepHomeApps(homeApps)
+  }, [homeApps, keepHomeApps, showAllApps])
+
+  const [orderMap, setOrderMap] = useState<OrderMap>(() => {
+    const saved = getAppsOrder()
+    return saved.is_ok() && typeof saved.value === "object" && saved.value !== null ? saved.value : {}
+  })
   const [popoverVisible, setPopoverVisible] = useState(false)
   const [popoverPosition, setPopoverPosition] = useState<PopoverPosition>({x: 0, y: 0, screenX: 0, screenY: 0})
   const [selectedApp, setSelectedApp] = useState<ClientApp | null>(null)
@@ -361,6 +485,16 @@ export function AppsGrid({
       filteredApps = filteredApps.filter(
         (app) => app.name?.toLowerCase().includes(query) || app.packageName?.toLowerCase().includes(query),
       )
+    }
+
+    if (!showAllApps) {
+      // Home shows the miniapps it picked (homeApps.ts), then Settings; More comes after them (see MoreTile).
+      const byName = new Map(filteredApps.map((app) => [app.packageName, app]))
+      const home = [...homeApps.shown, settingsPackageName].flatMap((name) => byName.get(name) ?? [])
+      return {
+        gridData: home.map((app) => ({...app, id: app.packageName, height: HOME_ITEM_HEIGHT})),
+        nextOrderMap: orderMap,
+      }
     }
 
     // Local working copy — never mutate state during memo.
@@ -461,7 +595,7 @@ export function AppsGrid({
     }))
 
     return {gridData: data, nextOrderMap: workingOrderMap}
-  }, [apps, orderMap, showAllApps, searchQuery])
+  }, [apps, orderMap, showAllApps, searchQuery, homeApps])
 
   // Commit the updated orderMap to state only when it actually differs from
   // the current one. Equality is shallow (key set + numeric values), which
@@ -484,7 +618,7 @@ export function AppsGrid({
   }, [nextOrderMap, orderMap])
 
   const visibleGridData = useMemo(
-    () => (showAllApps && !showPlaceholders ? gridData : gridData.slice(0, PRIMARY_HOME_SLOT_COUNT)),
+    () => (showAllApps && showPlaceholders ? gridData.slice(0, PRIMARY_HOME_SLOT_COUNT) : gridData),
     [gridData, showAllApps, showPlaceholders],
   )
 
@@ -634,7 +768,7 @@ export function AppsGrid({
       const openOverlay = () => {
         opened = true
         if (!engine.miniapps.list().some((a) => a.packageName === app.packageName && a.foregrounded)) {
-          setMiniappOpeningAnimation(app.packageName, showAllApps ? "expand" : "slide")
+          setMiniappOpeningAnimation(app.packageName, "zoom")
         }
         void setForeground(app.packageName)
         onOpenApp?.(app)
@@ -651,7 +785,7 @@ export function AppsGrid({
           return
         }
 
-        // Start the slide as soon as launch is accepted, before any bundle or runtime work.
+        // Start the zoom as soon as launch is accepted, before any bundle or runtime work.
         const started =
           app.running ||
           (await startApplet(app, {
@@ -659,10 +793,8 @@ export function AppsGrid({
             onAccepted: usesOverlay
               ? () => {
                   openOverlay()
-                  // Paint the slide before running-state updates and runtime startup.
-                  return new Promise<void>((resolve) =>
-                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-                  )
+                  // Running-state updates and runtime startup wait for the zoom: their commits would cost its frames.
+                  return afterMiniappZoom()
                 }
               : undefined,
           }))
@@ -741,7 +873,7 @@ export function AppsGrid({
         },
         liveSelectedApp?.running && {
           label: translate("appInfo:stop"),
-          icon: "pause",
+          icon: "square",
           iconSize: 18,
           onPress: () => {
             if (liveSelectedApp) {
@@ -751,22 +883,12 @@ export function AppsGrid({
         },
         !SYSTEM_APPS.includes(liveSelectedApp?.packageName || "") && {
           label: translate("appInfo:settings"),
-          icon: "exclamation-circle",
+          icon: "info",
           onPress: () => {
             push("/applet/settings", {
               packageName: liveSelectedApp?.packageName,
               appName: liveSelectedApp?.name,
             })
-          },
-        },
-        !showAllApps && {
-          label: translate("appInfo:remove"),
-          icon: "circle-minus",
-          onPress: () => {
-            if (liveSelectedApp) {
-              engine.miniapps.setHiddenStatus(liveSelectedApp.packageName, true)
-              // engine.miniapps.refresh()
-            }
           },
         },
         showAllApps &&
@@ -786,7 +908,6 @@ export function AppsGrid({
           !(liveSelectedApp && hasAssignmentReason(liveSelectedApp.packageName)) && {
             label: translate("appInfo:uninstall"),
             icon: "trash",
-            destructive: true,
             onPress: () => {
               if (liveSelectedApp) {
                 uninstallAppUI(liveSelectedApp)
@@ -797,10 +918,20 @@ export function AppsGrid({
     [liveSelectedApp, openApp, stopApplet, showAllApps, placeAppOnHome, push, homePackageNames],
   )
 
+  // Each tile's icon, which a miniapp's screen zooms out of and back into.
+  const iconRefs = useRef<Record<string, ComponentRef<typeof View> | null>>({})
+  const iconRadius = theme.spacing.s3
+
   const handlePressRef = useRef<(app: ClientApp, animation?: MiniappOpeningAnimation) => Promise<void>>(async () => {})
   const handlePress = useCallback(
     async (app: ClientApp, animation?: MiniappOpeningAnimation) => {
       if (app.packageName.includes("@empty")) return // ignore dummy apps
+      // Its screen grows from the icon as it is now, before anything else happens.
+      if (!animation) {
+        setMiniappZoomOrigin(app.packageName, {
+          rect: miniappIconRect(iconRefs.current[app.packageName], iconRadius),
+        })
+      }
       // A default still installing, or a miniapp that is updating, opens behind its splash once it can.
       const updating = engine.miniapps.list().some((a) => a.packageName === app.packageName && a.updating)
       if (updating || isPendingDefaultApp(app.packageName)) {
@@ -820,12 +951,12 @@ export function AppsGrid({
       }
 
       if (overlayForegrounded) {
-        setMiniappOpeningAnimation(app.packageName, animation ?? (showAllApps ? "expand" : "slide"))
+        setMiniappOpeningAnimation(app.packageName, animation ?? "zoom")
         await setForeground(app.packageName)
       }
       await openApp(app)
     },
-    [openApp, onOpenApp, setForeground, theme, showAllApps],
+    [openApp, onOpenApp, setForeground, theme, iconRadius],
   )
   handlePressRef.current = handlePress
 
@@ -868,8 +999,8 @@ export function AppsGrid({
         containerRef.current as any,
         (x, y, _cWidth, _cHeight) => {
           // console.log("x", x, "y", y, "width", width, "height", height)
-          ref.measureInWindow((screenX, screenY, _width, _height) => {
-            setPopoverPosition({x, y, screenX, screenY})
+          ref.measureInWindow((screenX, screenY, width, _height) => {
+            setPopoverPosition({x, y, screenX, screenY, width})
             setPopoverVisible(true)
           })
         },
@@ -884,7 +1015,7 @@ export function AppsGrid({
     showPopover(key)
   }
 
-  const handleDragChange = ({key, x, y, index}: {key: string; x: number; y: number; index: number}) => {
+  const handleDragChange = ({index}: {key: string; x: number; y: number; index: number}) => {
     if (!isMovingRef.current) {
       isMovingRef.current = true
       draggingIndexRef.current = index
@@ -898,7 +1029,8 @@ export function AppsGrid({
   const handleDragEnd = ({data}: {data: MasonryAppItem[]}) => {
     isMovingRef.current = false
 
-    const newOrderMap: OrderMap = showAllApps ? {} : {...orderMap}
+    // Home saves just the order it shows, packed from the first slot.
+    const newOrderMap: OrderMap = {}
     data.forEach((item, index) => {
       newOrderMap[item.packageName] = index
     })
@@ -939,7 +1071,7 @@ export function AppsGrid({
           onAccessibilityAction={(event) => {
             if (event.nativeEvent.actionName === "activate") void handlePress(item)
           }}
-          className="flex-1 items-center justify-center pt-3"
+          className={`flex-1 items-center ${showAllApps ? "justify-center pt-3" : "justify-start pt-2"}`}
           onPress={() => {
             // if (showAllApps) {
             //   showPopover(item.packageName)
@@ -947,44 +1079,96 @@ export function AppsGrid({
             // }
             handlePress(item)
           }}
-          onLongPress={() => {
-            if (showAllApps) {
-              showPopover(item.packageName)
-              return
-            }
-          }}
+          onLongPress={() => showPopover(item.packageName)}
           style={({pressed}) => ({opacity: pressed ? 0.7 : 1})}>
-          <AppIcon app={item} className="w-16 h-16" instant />
-          <View className="w-full h-9 my-1 items-center justify-start">
-            <Text
-              className={`text-foreground text-center mt-1 text-[12px] shrink ${
-                item.compatibility?.isCompatible ? "" : "opacity-15"
-              }`}
-              style={{
-                textShadowColor: "rgba(0,0,0,0.08)",
-                textShadowOffset: {width: 0, height: 0},
-                textShadowRadius: 30,
-              }}
-              numberOfLines={item.updating || item.isMiniappDev ? 1 : 2}
-              ellipsizeMode="tail"
-              text={item.name}
+          <View
+            collapsable={false}
+            ref={(view) => {
+              iconRefs.current[item.packageName] = view
+              if (!view) return
+              const unregister = registerMiniappIcon(item.packageName, {view, radius: iconRadius})
+              return () => {
+                unregister()
+                if (iconRefs.current[item.packageName] === view) iconRefs.current[item.packageName] = null
+              }
+            }}>
+            <AppIcon
+              app={item}
+              className={showAllApps ? "w-16 h-16" : undefined}
+              style={showAllApps ? undefined : {width: HOME_ICON_SIZE, height: HOME_ICON_SIZE}}
+              instant
             />
-            {item.updating && <Text className="text-muted-foreground text-[10px]" tx="home:miniappUpdating" />}
-            {!item.updating && item.isMiniappDev && (
+          </View>
+          <View className={`w-full items-center justify-start ${showAllApps ? "h-9 my-1" : "h-6 mt-0.5"}`}>
+            <Text
+              className={`text-center mt-1 shrink ${
+                showAllApps ? "text-foreground text-[12px]" : "text-muted-foreground text-[11px]"
+              } ${item.compatibility?.isCompatible ? "" : "opacity-15"}`}
+              style={LABEL_SHADOW}
+              numberOfLines={!showAllApps || item.updating || item.isMiniappDev ? 1 : 2}
+              ellipsizeMode="tail"
+              text={showAllApps ? item.name : homeAppName(item.name)}
+            />
+            {/* Home's tiles have room for one line: there the icon's dot says it's a development build or updating. */}
+            {showAllApps && item.updating && (
+              <Text className="text-muted-foreground text-[10px]" tx="home:miniappUpdating" />
+            )}
+            {showAllApps && !item.updating && item.isMiniappDev && (
               <Text className="text-muted-foreground text-[10px]" numberOfLines={1} tx="home:developmentBuild" />
             )}
           </View>
         </Pressable>
       )
     },
-    [handlePress, showAllApps, showPopover, pendingPackages],
+    [handlePress, showAllApps, showPopover, pendingPackages, iconRadius],
   )
 
   // Non-gated path (home grid): unchanged — plain skeleton while showPlaceholders,
   // then grid. (readyToReveal === !showPlaceholders here since iconsReady is true.)
+  // Home draws the menu itself, above its blurred page.
+  useEffect(() => {
+    if (!onMenu || showAllApps) return
+    onMenu(
+      popoverVisible
+        ? {
+            app: liveSelectedApp ?? null,
+            position: popoverPosition,
+            actions: popoverActions,
+            under: HOME_ITEM_HEIGHT,
+            onClose: dismissPopover,
+          }
+        : null,
+    )
+  }, [onMenu, showAllApps, popoverVisible, popoverPosition, popoverActions, dismissPopover, liveSelectedApp])
+
   if (!gateOnIconsReady) {
     if (!readyToReveal) {
       return <PlaceholderGrid count={skeletonCount || PLACEHOLDER_COUNT} />
+    }
+    if (!showAllApps) {
+      return (
+        <View className="mt-5">
+          <View ref={containerRef} className="flex-row flex-wrap" testID="home.apps">
+            {visibleGridData.map((item) => (
+              <View key={item.packageName} style={{width: `${100 / GRID_COLUMNS}%`, height: HOME_ITEM_HEIGHT}}>
+                {renderItem({item})}
+              </View>
+            ))}
+            <View style={{width: `${100 / GRID_COLUMNS}%`, height: HOME_ITEM_HEIGHT}}>
+              <MoreTile onPress={onMore} />
+            </View>
+          </View>
+          {!onMenu && (
+            <AppPopover
+              visible={popoverVisible}
+              position={popoverPosition}
+              actions={popoverActions}
+              onClose={dismissPopover}
+              under={HOME_ITEM_HEIGHT}
+            />
+          )}
+        </View>
+      )
     }
     return (
       <View className="flex-1 mt-3">
@@ -1001,7 +1185,7 @@ export function AppsGrid({
             overDrag="none"
             showDropIndicator={false}
             sortEnabled={!showAllApps}
-            swapMode={true}
+            swapMode={showAllApps}
             dropIndicatorStyle={{backgroundColor: theme.colors.primary_foreground, borderWidth: 0}}
           />
         </View>
@@ -1044,12 +1228,12 @@ export function AppsGrid({
           overDrag="none"
           showDropIndicator={false}
           sortEnabled={!showAllApps}
-          swapMode={true}
+          swapMode={showAllApps}
           dropIndicatorStyle={{backgroundColor: theme.colors.primary_foreground, borderWidth: 0}}
         />
       </View>
       {covering && (
-        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <View style={FILL} pointerEvents="none">
           <PlaceholderGrid asCover count={skeletonCount || PLACEHOLDER_COUNT} />
         </View>
       )}

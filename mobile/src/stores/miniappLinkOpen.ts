@@ -6,11 +6,13 @@ import {create} from "zustand"
  * once its `miniapp.json` is read, and stays up while it installs. The miniapp then opens in place of it.
  */
 export interface MiniappLinkOpenView {
-  /** Each splash has its own, so a new one slides in afresh. */
+  /** Each splash has its own, so a new one zooms in afresh. */
   id: number
   /** The miniapp, once the link's `miniapp.json` is read. */
   name?: string
   iconUrl?: string
+  /** The miniapp's package, when the link was read before it opened (search's link row). */
+  packageName?: string
   /** It is being installed; before that the link is still being read. */
   installing: boolean
 }
@@ -20,17 +22,21 @@ export interface MiniappLinkOpen {
   /** The person closed the splash: nothing more installs or opens for this link. */
   readonly cancelled: boolean
   /** The link names this miniapp, which installs now. */
-  show(miniapp: {name: string; iconUrl: string | null}): void
+  show(miniapp: {name: string; iconUrl: string | null; packageName?: string}): void
   /** The miniapp opened, or nothing will: the splash closes once no other link is being opened. */
   end(): void
 }
 
-export const useMiniappLinkOpenStore = create<{view: MiniappLinkOpenView | null}>(() => ({view: null}))
+/** `zooming`: the link's screen is still zooming in; the miniapp's WebView waits, so its creation can't stall that. */
+export const useMiniappLinkOpenStore = create<{view: MiniappLinkOpenView | null; zooming: boolean}>(() => ({
+  view: null,
+  zooming: false,
+}))
 
 interface Handle extends MiniappLinkOpen {
   cancelled: boolean
   /** The miniapp its link names, once known. */
-  miniapp?: {name: string; iconUrl: string | null}
+  miniapp?: {name: string; iconUrl: string | null; packageName?: string}
 }
 
 /** The links being opened now, oldest first. A second tap of a link joins the splash that is up. */
@@ -51,7 +57,13 @@ function render(): void {
   const shown = [...active].find((handle) => handle.miniapp)?.miniapp
   useMiniappLinkOpenStore.setState({
     view: shown
-      ? {id, name: shown.name, ...(shown.iconUrl ? {iconUrl: shown.iconUrl} : {}), installing: true}
+      ? {
+          id,
+          name: shown.name,
+          ...(shown.iconUrl ? {iconUrl: shown.iconUrl} : {}),
+          ...(shown.packageName ? {packageName: shown.packageName} : {}),
+          installing: true,
+        }
       : {id, installing: false},
   })
 }
@@ -62,7 +74,9 @@ export function beginMiniappLinkOpen(): MiniappLinkOpen {
     cancelled: false,
     show: (miniapp) => {
       if (!active.has(handle)) return
-      handle.miniapp = miniapp
+      // A package named earlier (search read the link first) stays when the install names the miniapp again.
+      const packageName = miniapp.packageName ?? handle.miniapp?.packageName
+      handle.miniapp = {...miniapp, ...(packageName ? {packageName} : {})}
       render()
     },
     end: () => {

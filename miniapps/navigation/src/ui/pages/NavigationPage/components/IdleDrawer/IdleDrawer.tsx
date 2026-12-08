@@ -128,7 +128,7 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
           surfaced via the sticky-top quick-access cards above, so we
           filter them out of the flat list to avoid showing them twice. */}
       <div
-        className="max-h-55 overflow-y-auto px-5 pb-8"
+        className="h-55 overflow-y-auto px-5 pb-8"
         onPointerDownCapture={(e) => e.stopPropagation()}>
         {(() => {
           const otherSaved = savedPlaces.filter((p) => p.type !== "home" && p.type !== "work")

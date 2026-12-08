@@ -771,15 +771,13 @@ describe("a miniapp whose start waits for its update check", () => {
     expect(label()).toBeUndefined()
     setStartWait("check")
     expect(label()).toBeUndefined()
-    // While it is only checked, the capsule stays under the splash, as for any open.
-    let underSplash = false
+    // The capsule is above the plain screen from the first frame, as for any open: the way out can always be pressed.
     for (let node = view.getByTestId("capsule").parent; node; node = node.parent) {
-      if (node.props.pointerEvents === "none") underSplash = true
+      expect(node.props.pointerEvents).not.toBe("none")
     }
-    expect(underSplash).toBe(true)
     setStartWait("update")
     expect(label()).toBe("home:miniappUpdating")
-    // An update can take a while: the way out is above the splash, where it can be pressed.
+    // An update can take a while: the way out is still above the splash, where it can be pressed.
     let ancestor = view.getByTestId("capsule").parent
     while (ancestor) {
       expect(ancestor.props.pointerEvents).not.toBe("none")

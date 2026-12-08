@@ -16,16 +16,8 @@ import type {AppEnv} from "../../types/hono.types"
 export const DEFAULT_MINIAPP_PACKAGES = [
   "com.mentra.ai",
   "com.mentra.call",
-  "com.mentra.enterprise",
-  "com.mentra.link",
-  "com.mentra.livestreamer",
-  "com.mentra.merge",
   "com.mentra.notes",
-  "com.mentra.captions",
-  "com.mentra.navigation",
-  "com.mentra.recorder",
-  "com.mentra.teleprompter",
-  "com.mentra.translation",
+  "com.mentra.documentation",
 ] as const
 
 const app = new Hono<AppEnv>()

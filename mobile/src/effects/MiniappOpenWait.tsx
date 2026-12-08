@@ -1,18 +1,19 @@
 /**
  * MiniappOpenWait — the splash of a miniapp the person opened before it could open: a default miniapp still
- * installing (Home shows those as if installed), or a miniapp whose update is installing. It slides in as a miniapp
- * opens, says what it waits for under the icon, and once the miniapp can open, opens it in place: the Compositor's
+ * installing (Home shows those as if installed), or a miniapp whose update is installing. It zooms out of its icon as
+ * a miniapp opens (stores/miniappZoom.ts), says what it waits for under the icon, and once the miniapp can open, opens it in place: the Compositor's
  * overlay, mounted above this one with the same splash, takes over without an animation.
  */
 import {engine, useApps} from "@mentra/engine"
-import {useEffect, useRef} from "react"
-import {BackHandler, Platform, Pressable, useWindowDimensions} from "react-native"
-import Animated, {Easing, useAnimatedStyle, useSharedValue, withTiming} from "react-native-reanimated"
+import {useEffect, useRef, useState} from "react"
+import {BackHandler, Pressable} from "react-native"
+import Animated from "react-native-reanimated"
 
 import {Icon} from "@/components/ignite"
 import MiniappSplash from "@/components/miniapp/MiniappSplash"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {useMiniappZoomContentStyle} from "@/effects/MiniappZoom"
 import {translate} from "@/i18n"
 import {defaultMiniapps} from "@/services/miniapps/defaultMiniapps"
 import {useDefaultMiniappsStore} from "@/stores/defaultMiniapps"
@@ -23,8 +24,7 @@ import {
   type MiniappOpenWaitPhase,
   useMiniappOpenWaitStore,
 } from "@/stores/miniappOpenWait"
-
-const SLIDE_DURATION_MS = Platform.OS === "ios" ? 300 : 260
+import {playMiniappZoomOpen, prepareMiniappZoom, settleMiniappZoom, takeMiniappZoomOrigin} from "@/stores/miniappZoom"
 
 export function MiniappOpenWait() {
   const wait = useMiniappOpenWaitStore((state) => state.wait)
@@ -48,7 +48,6 @@ function label(phase: MiniappOpenWaitPhase): string | undefined {
 function WaitingSplash({wait}: {wait: Wait}) {
   const {theme} = useAppTheme()
   const insets = useSaferAreaInsets()
-  const {width} = useWindowDimensions()
   const apps = useApps()
   const status = useDefaultMiniappsStore((state) => state.status)
   const pending = useDefaultMiniappsStore((state) => state.pending)
@@ -56,11 +55,16 @@ function WaitingSplash({wait}: {wait: Wait}) {
   const installed = apps.find((app) => app.packageName === wait.packageName)
   const phase = miniappOpenWaitPhase(wait.packageName, installed, {status, pending, failed})
 
-  const translateX = useSharedValue(width)
+  // Hidden from its first frame, before its zoom starts.
+  useState(() => prepareMiniappZoom("wait"))
+  const zoomStyle = useMiniappZoomContentStyle("wait")
   useEffect(() => {
-    translateX.value = withTiming(0, {duration: SLIDE_DURATION_MS, easing: Easing.out(Easing.cubic)})
-  }, [translateX])
-  const animatedStyle = useAnimatedStyle(() => ({transform: [{translateX: translateX.value}]}))
+    playMiniappZoomOpen("wait", takeMiniappZoomOrigin(wait.packageName), theme.colors.background, () =>
+      settleMiniappZoom("wait"),
+    )
+    // Once, as it appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // A default the person waits for installs next.
   useEffect(() => {
@@ -97,7 +101,7 @@ function WaitingSplash({wait}: {wait: Wait}) {
   return (
     // Under the Compositor (zIndex 10, mounted after this one), over everything before it.
     <Animated.View
-      style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 10}, animatedStyle]}
+      style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 10}, zoomStyle]}
       // A screen reader stays on the splash: Home behind it isn't there for the person.
       accessibilityViewIsModal={true}
       testID="miniapp-open-wait">

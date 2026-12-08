@@ -8,7 +8,9 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useMiniappStartWait} from "@/hooks/useMiniappStartWait"
 import {useStressTestStore} from "@/stores/stressTest"
 import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
+import {useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
 import MiniappSplash from "@/components/miniapp/MiniappSplash"
+import SlowLoadBar from "@/components/miniapp/SlowLoadBar"
 import {BgTimer, engine, SETTINGS, useSetting} from "@mentra/engine"
 import {
   MiniappView,
@@ -47,6 +49,8 @@ import {useOldWebStorageReader} from "./OldWebStorageReader"
  */
 
 const MAX_LOAD_ATTEMPTS = 10
+/** Longest the screen stays plain once its page has painted, waiting for it to say it is ready. */
+const PAINT_SETTLE_MS = 250
 
 interface LocalMiniappViewProps {
   packageName: string
@@ -62,6 +66,8 @@ interface LocalMiniappViewProps {
   onShouldCapture?: () => void
   showCapsule?: boolean
   openingComplete?: boolean
+  /** The page has drawn, or the screen says why it hasn't (a loading error, an update installing). */
+  onPageShown?: () => void
 }
 
 function LocalMiniappView({
@@ -76,6 +82,7 @@ function LocalMiniappView({
   onShouldCapture = () => undefined,
   showCapsule = false,
   openingComplete = false,
+  onPageShown,
 }: LocalMiniappViewProps) {
   const {theme} = useAppTheme()
   const insets = useSaferAreaInsets()
@@ -129,6 +136,24 @@ function LocalMiniappView({
   // Splash state, from the view's status: `ready` lifts it, a failure replaces
   // it with an error line, reload attempts label it in developer mode.
   const [ready, setReady] = useState(false)
+  // The page's document has loaded: it is on screen from here, filling in as it renders, the way a browser shows one.
+  const [painted, setPainted] = useState(false)
+  const handlePainted = useCallback(() => setPainted(true), [])
+  // Its document's first paint is often only its background, with the app drawing a few frames later; the screen
+  // waits for the page to say it is ready (or a moment more) so it goes straight from plain colour to the app.
+  const [paintSettled, setPaintSettled] = useState(false)
+  useEffect(() => {
+    if (!painted) {
+      setPaintSettled(false)
+      return
+    }
+    const timer = setTimeout(() => setPaintSettled(true), PAINT_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [painted])
+  const linkSplashUp = useMiniappLinkOpenStore((state) => state.view !== null)
+  const linkZooming = useMiniappLinkOpenStore((state) => state.zooming)
+  // Until the page draws, the screen is one plain light grey, the same for every miniapp, like a browser's blank tab.
+  const blankColor = theme.colors.primary_foreground
   const [loadAttempts, setLoadAttempts] = useState(0)
   const [errorMessage, setErrorMessage] = useState<string | undefined>(undefined)
   const [contentRevealed, setContentRevealed] = useState(false)
@@ -143,6 +168,7 @@ function LocalMiniappView({
         keeperLoadedRef.current = false
         pageReadyRef.current = false
         setReady(false)
+        setPainted(false)
         setErrorMessage(undefined)
         setLoadAttempts(status.attempt)
         return
@@ -387,6 +413,14 @@ function LocalMiniappView({
     useStressTestStore.getState().recordEvent({packageName, at: Date.now(), kind: "error"})
   }, [packageName])
 
+  // Shown: the page has drawn, or the splash explains why it hasn't (the same cases as `explained` below).
+  const pageShown = contentRevealed || !!errorMessage || updating || (loadAttempts > 0 && !!devMode)
+  const onPageShownRef = useRef(onPageShown)
+  onPageShownRef.current = onPageShown
+  useEffect(() => {
+    if (pageShown) onPageShownRef.current?.()
+  }, [pageShown])
+
   if (!packageName) {
     return <Text text="Missing required parameters" />
   }
@@ -401,12 +435,10 @@ function LocalMiniappView({
   // Before the miniapp starts, an update found as it opened installs behind the splash, which says so. The check
   // that finds it shows nothing: the splash looks as it always does.
   if (updating && !errorMessage) connectingLabel = translate("home:miniappUpdating")
-  // The capsule sits under the splash until the page shows. It comes above it for a loading error, and while an
-  // update installs, which can take a while: the person can leave either. Leaving an update cancels the open.
-  const capsuleOverSplash = (!!errorMessage || updating) && !contentRevealed
+  const explained = !!errorMessage || !!connectingLabel
 
   return (
-    <View ref={viewShotRef} collapsable={false} className="flex-1" style={{backgroundColor: theme.colors.background}}>
+    <View ref={viewShotRef} collapsable={false} className="flex-1" style={{backgroundColor: blankColor}}>
       {/* The splash uncovers the page and capsule together in the same fade. */}
       <View className="flex-1" style={{zIndex: 0}} pointerEvents={contentRevealed ? "auto" : "none"}>
         {oldWebStorageReader}
@@ -430,24 +462,31 @@ function LocalMiniappView({
           onMessage={handleMessage}
           onWebView={handleWebView}
           onLoadError={handleLoadError}
+          onPainted={handlePainted}
+          backgroundColor={blankColor}
+          // The WebView is created once the zoom has ended and nothing moves: creating it mid-zoom drops its frames.
+          holdWebView={!openingComplete || linkZooming}
         />
-        {showCapsule && !capsuleOverSplash && <CapsuleMenu forceShow={true} />}
       </View>
-      {/* Keep one splash mounted as the WebView arrives so its icon and timer do not restart. */}
+      {/* Until the page has drawn, the screen is its plain background, like a browser opening a page: no icon, no
+          name, no spinner. Only a loading error, an update installing or a developer's retry says anything there. */}
       <MiniappSplash
-        name={appName}
-        iconUrl={iconUrl}
-        bgColor={theme.colors.background}
-        isLoaded={ready && openingComplete}
+        name={explained ? appName : undefined}
+        iconUrl={explained ? iconUrl : undefined}
+        bgColor={explained ? theme.colors.background : blankColor}
+        // Gone, with no fade, as soon as the page has drawn anything: the page shows and fills in like a website's.
+        // Only a loading error or an update installing keeps it up, saying so.
+        isLoaded={explained ? ready && openingComplete : (painted && ready) || paintSettled}
         error={errorMessage}
         label={connectingLabel}
-        devApp={devBuild}
+        devApp={explained && devBuild}
         disableFadeIn={true}
+        fadeOutMs={explained ? undefined : 0}
         onHidden={handleSplashHidden}
       />
-      {/* Loading errors, and a wait for an update, need an escape route above the splash, while the WebView stays
-          untouchable. */}
-      {showCapsule && capsuleOverSplash && <CapsuleMenu forceShow={true} />}
+      {!painted && !ready && !explained && !linkSplashUp && <SlowLoadBar />}
+      {/* The capsule is on the screen from its first frame, above everything, as the way out. */}
+      {showCapsule && <CapsuleMenu forceShow={true} />}
     </View>
   )
 }

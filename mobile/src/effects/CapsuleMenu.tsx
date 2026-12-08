@@ -3,7 +3,7 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useCapsuleStore} from "@/stores/capsule"
 import {translate} from "@/i18n"
 
-import {Dimensions, PixelRatio, Platform, Share, View} from "react-native"
+import {Dimensions, PixelRatio, Platform, Share, View, Image as RNImage} from "react-native"
 import {Pressable} from "react-native-gesture-handler"
 import {
   forwardRef,
@@ -18,14 +18,12 @@ import {
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
 import {usePathname} from "expo-router"
-import {ClientApp, engine} from "@mentra/engine"
+import {ClientApp, engine, SETTINGS, useSetting} from "@mentra/engine"
 import {Directory, File, Paths} from "expo-file-system"
 import * as ImageManipulator from "expo-image-manipulator"
 import {captureMiniappPreview} from "@/utils/captureMiniappPreview"
-import {Image as RNImage} from "react-native"
 import {BottomSheetBackdrop, BottomSheetModal} from "@gorhom/bottom-sheet"
 import AppIcon from "@/components/home/AppIcon"
-import {SETTINGS, useSetting} from "@mentra/engine"
 import {useNavigationStore} from "@/stores/navigation"
 import {SYSTEM_APPS} from "@/constants/miniapps"
 import {enqueueScreenshotPersistence} from "@/effects/screenshotPersistenceQueue"
@@ -191,6 +189,23 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
         appNameOverride={active?.appNameOverride}
         iconUrlOverride={active?.iconUrlOverride}
       /> */}
+    </View>
+  )
+}
+
+/**
+ * The capsule as a screen not yet registered draws it (a link's screen, before its miniapp has one): the same place
+ * and look as CapsuleMenu, so the miniapp's own capsule takes over without anything moving.
+ */
+export function CapsuleOnly({onClose, onMinimize}: {onClose: () => void; onMinimize: () => void}) {
+  const insets = useSaferAreaInsets()
+  const {theme} = useAppTheme()
+  return (
+    <View
+      className="z-12 absolute items-center justify-end flex-row"
+      style={{top: theme.spacing.s2 + insets.top, right: theme.spacing.s4}}
+      pointerEvents="box-none">
+      <CapsuleButton onRightPress={onClose} onLeftPress={onMinimize} />
     </View>
   )
 }

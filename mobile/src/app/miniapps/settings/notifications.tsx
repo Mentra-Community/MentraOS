@@ -8,8 +8,9 @@ import {PillButton} from "@/components/ignite/PillButton"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {notifyPackageName} from "@/constants/miniapps"
-import {engine, SETTINGS, useSetting} from "@mentra/engine"
+import {engine, SETTINGS, useApps, useSetting} from "@mentra/engine"
 import {useRegisterCapsule} from "@/stores/capsule"
+import {checkAndRequestNotificationAccessSpecialPermission} from "@/utils/NotificationServiceUtils"
 import {setPackagesBlocked} from "@/utils/notificationBlocklist"
 
 interface InstalledApp {
@@ -37,6 +38,29 @@ export default function NotificationSettingsScreen() {
     viewShotRef,
     visibleOnRoutes: ["/miniapps/settings/notifications"],
   })
+
+  // Notify shows phone notifications on the glasses while it runs. It has no Home tile: this switch starts and stops
+  // it, asking for Android's notification access first.
+  const notify = useApps().find((app) => app.packageName === notifyPackageName)
+  const showOnGlasses = notify?.running === true
+  const [switching, setSwitching] = useState(false)
+  const setShowOnGlasses = useCallback(
+    async (on: boolean) => {
+      if (!notify || switching) return
+      setSwitching(true)
+      try {
+        if (!on) {
+          await engine.miniapps.stop(notifyPackageName)
+          return
+        }
+        if ((await checkAndRequestNotificationAccessSpecialPermission()) !== "granted") return
+        await engine.miniapps.start(notify)
+      } finally {
+        setSwitching(false)
+      }
+    },
+    [notify, switching],
+  )
 
   const [apps, setApps] = useState<InstalledApp[]>([])
   const [blocklist, setBlocklist] = useSetting(SETTINGS.notifications_blocklist.key)
@@ -247,6 +271,31 @@ export default function NotificationSettingsScreen() {
           {translate("settings:notificationsDescription")}
         </Text>
       </View>
+
+      {notify && (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: theme.spacing.s4,
+            paddingBottom: theme.spacing.s3,
+          }}>
+          <View style={{flex: 1, paddingRight: theme.spacing.s3}}>
+            <Text tx="settings:notificationsShowOnGlasses" style={{fontSize: 16, color: theme.colors.text}} />
+            <Text
+              tx="settings:notificationsShowOnGlassesHint"
+              style={{fontSize: 13, color: theme.colors.textDim, lineHeight: 18}}
+            />
+          </View>
+          <Switch
+            value={showOnGlasses}
+            disabled={switching}
+            onValueChange={(on) => void setShowOnGlasses(on)}
+            testID="notifications.showOnGlasses"
+          />
+        </View>
+      )}
 
       {/* Search Bar */}
       <View

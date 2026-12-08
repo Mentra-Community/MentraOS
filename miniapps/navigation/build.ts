@@ -11,7 +11,7 @@
  * backend, not in EXPO_PUBLIC_*.
  */
 
-import {rm} from "fs/promises"
+import {cp, rm} from "fs/promises"
 
 import {resolveMapboxBuildToken} from "./buildConfig"
 
@@ -95,6 +95,8 @@ const reactDedupePlugin: import("bun").BunPlugin = {
 const uiResult = await Bun.build({
   entrypoints: ["./src/ui/index.html"],
   outdir: `${distDir}/ui`,
+  // index.html preloads and declares ./fonts/*.woff2 itself; they are copied as they are, below.
+  external: ["*.woff2"],
   target: "browser",
   plugins: [reactDedupePlugin, tailwind],
   minify: true,
@@ -105,6 +107,9 @@ if (!uiResult.success) {
   for (const log of uiResult.logs) console.error(log)
   process.exit(1)
 }
+
+// The bundled Inter (see index.html), beside the UI.
+await cp("./src/ui/fonts", `${distDir}/ui/fonts`, {recursive: true})
 
 // Silence on success — failures already print via the .success
 // branches above. The dev-server's `reload →` line is the

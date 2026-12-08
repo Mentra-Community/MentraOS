@@ -141,12 +141,33 @@ package name.
 
 ## 4. Share it
 
-Anyone with the URL can install it. They can open
-`https://apps.mentraglass.com/open?url=<your miniapp URL>`, which installs your
-miniapp and opens it in the Mentra App without an install step to confirm; the
-Mentra App still asks for the permissions your miniapp requires. They can also
-paste the URL into **Add a miniapp** in the Mentra App or scan a QR code of it;
-an install sheet then shows where the miniapp comes from before it installs.
+Your miniapp URL is how you share it. Send it to someone and tell them to paste
+it into the search bar on the Mentra App's Home ("Search or type URL"): the
+miniapp opens, and it is on their Home from then on. Nothing needs approving
+first, and the link works the moment your host serves it.
+
+For a link people can tap, on a web page, in a message or as a QR code, use
+`https://apps.mentraglass.com/open?url=<your miniapp URL>`: it installs your
+miniapp and opens it in the Mentra App.
+
+The Mentra App still asks for the permissions your miniapp requires.
+
+### Get found in search
+
+People who don't have your link find miniapps by name, in the same search bar.
+To appear there, submit your miniapp URL once:
+
+1. Sign in at [console.mentraglass.com](https://console.mentraglass.com) with
+   your Mentra account and open **My miniapps**.
+2. Choose **Submit a miniapp** and paste your miniapp URL.
+3. Mentra reviews it, to keep spam and harmful content out. Once approved, it
+   shows in the Mentra App's search and on
+   [apps.mentraglass.com](https://apps.mentraglass.com).
+
+The listing is your own `name`, `description` and `icon` from `miniapp.json`;
+there is nothing else to fill in. New code needs no review: you publish, and
+phones update. A change to the name, description, icon, age rating or category
+is reviewed again, and the approved listing keeps showing until it is.
 
 Installed miniapps check for a new build when the Mentra App starts, when it
 comes to the foreground, when a miniapp opens, and every 15 minutes while it

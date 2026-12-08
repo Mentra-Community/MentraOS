@@ -54,7 +54,7 @@ beforeEach(() => {
   mockForegroundApp = null
   // The shared animation mock does not run the reaction that exposes the tray.
   configure({defaultIncludeHiddenElements: true})
-  mockApps = ["one", "two"].map((packageName) => ({packageName, name: packageName} as ClientApp))
+  mockApps = ["one", "two"].map((packageName) => ({packageName, name: packageName}) as ClientApp)
   mockStop.mockReset()
   reanimated.useAnimatedReaction.mockClear()
   reanimated.useSharedValue.mockClear()
@@ -113,7 +113,7 @@ test.each([
 ])(
   "keeps $expected centered when dismissing $dismissed from $packages",
   async ({packages, centered, dismissed, expected}) => {
-    mockApps = packages.map((packageName) => ({packageName, name: packageName} as ClientApp))
+    mockApps = packages.map((packageName) => ({packageName, name: packageName}) as ClientApp)
     mockStop.mockResolvedValue(undefined)
     render(tray())
     await act(async () => {})
@@ -142,17 +142,17 @@ test.each([
 )
 
 test.each([
-  {dismissed: "three", slides: true, gap: {index: 2, size: 0}},
-  {dismissed: "two", slides: false, gap: {index: 0, size: 0}},
-])("dismissing $dismissed with three centered slides the strip: $slides", async ({dismissed, slides, gap}) => {
+  {dismissed: "three", closes: [0, 0], gap: {index: 2, size: 0, before: 0}},
+  {dismissed: "two", closes: [0], gap: {index: 1, size: 0, before: 0}},
+])("dismissing $dismissed with three centered closes its slot in one motion", async ({dismissed, closes, gap}) => {
   const packages = ["one", "two", "three"]
   mockApps = packages.map((packageName) => ({packageName, name: packageName}) as ClientApp)
   mockStop.mockResolvedValue(undefined)
-  const withSpring = reanimated.withSpring
-  const springTargets: number[] = []
-  // The page dots spring without a config; only the strip's springs pass one.
-  reanimated.withSpring = (target: number, config?: object) => {
-    if (config) springTargets.push(target)
+  const withTiming = reanimated.withTiming
+  const closeTargets: number[] = []
+  // Only the slot's close times 160 ms; the page dots and the dismissed card's fade time otherwise.
+  reanimated.withTiming = (target: number, config?: {duration?: number}) => {
+    if (config?.duration === 160) closeTargets.push(target)
     return target
   }
   try {
@@ -161,24 +161,25 @@ test.each([
     const translateX = reanimated.useSharedValue.mock.results[0].value
     const gapIndex = reanimated.useSharedValue.mock.results[6].value
     const gapSize = reanimated.useSharedValue.mock.results[7].value
+    const gapBefore = reanimated.useSharedValue.mock.results[8].value
     const [prepare, react] = openingReaction()
     const previous = prepare()
     act(() => react(previous, null))
     const cardWidth = Dimensions.get("window").width * 0.67
     expect(translateX.value).toBe(-cardWidth)
-    springTargets.length = 0
+    closeTargets.length = 0
 
     fireEvent(screen.getByTestId(cardId(dismissed)), "accessibilityAction", {nativeEvent: {actionName: "dismiss"}})
     const [nextPrepare, nextReact] = openingReaction()
     act(() => nextReact(nextPrepare(), previous))
 
-    // Dismissing the centered card animates its neighbor in; dismissing a
-    // card before it only re-bases the offset, which must not animate.
-    expect(springTargets.map((target) => target + 0)).toEqual(slides ? [0, 0] : [])
+    // Dismissing the centered card closes its slot and slides the strip to its neighbour; dismissing one before it
+    // re-bases the offset at once and only the cards before it close the slot.
+    expect(closeTargets.map((target) => target + 0)).toEqual(closes)
     expect(translateX.value).toBeCloseTo(0)
-    expect({index: gapIndex.value, size: gapSize.value}).toEqual(gap)
+    expect({index: gapIndex.value, size: gapSize.value, before: gapBefore.value}).toEqual(gap)
   } finally {
-    reanimated.withSpring = withSpring
+    reanimated.withTiming = withTiming
   }
 })
 

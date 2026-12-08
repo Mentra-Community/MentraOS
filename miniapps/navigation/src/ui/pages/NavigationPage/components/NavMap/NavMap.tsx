@@ -406,7 +406,8 @@ export function NavMap({
     if (initialCenteredRef.current) return
     if (destination) return
     initialCenteredRef.current = true
-    mapRef.current.panTo(toLngLat(me))
+    // At once: the first fix can be far from the default centre, and a pan would sweep across it.
+    mapRef.current.jumpTo({center: toLngLat(me)})
   }, [ready, me?.lat, me?.lng, destination])
 
   // "Me" marker — Marker with a custom DOM element so the arrow rotation is

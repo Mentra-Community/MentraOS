@@ -3,7 +3,7 @@
   "packageName": "com.mentra.recorder",
   "version": "1.0.24",
   "name": "Recorder",
-  "description": "Record audio from your glasses' microphone, with a transcript of what was said. Play recordings back on your phone, search them, and share the audio or the transcript.",
+  "description": "Audio recordings using the glasses microphone.",
   "icon": "icon.png",
   "type": "background",
   "port": 3170,

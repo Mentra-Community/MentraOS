@@ -81,10 +81,10 @@ beforeEach(() => {
   mockUser = {name: "Test User", email: "user@example.test", provider: "email", createdAt: "2026-01-01"}
 })
 
-function expectBottomSpacing() {
+function expectBottomSpacing(height: number = spacing.s16) {
   const scrollView = screen.UNSAFE_getByType(ScrollView)
   const children = scrollView.props.children.filter(Boolean)
-  expect(children[children.length - 1].props.height).toBe(spacing.s16)
+  expect(children[children.length - 1].props.height).toBe(height)
 }
 
 test.each(["email", "google", "apple"])("groups the visible %s account actions with correct corners", (provider) => {
@@ -154,9 +154,22 @@ test.each([
   expect(screen.queryByRole("button", {name: "settings:miniappDeveloperSettings"}) !== null).toBe(shown)
 })
 
-test("leaves additional space below the version on the main Settings screen", () => {
+test("leaves a small margin below the version on the main Settings screen, whose Screen clears the bottom inset", () => {
   render(<MainSettingsPage />)
 
   expect(screen.getByText("Version")).toBeTruthy()
-  expectBottomSpacing()
+  expectBottomSpacing(spacing.s2)
+})
+
+test("the main Settings screen ends above the system navigation bar, and all of it can be scrolled to", () => {
+  render(<MainSettingsPage />)
+
+  // The Screen (a plain View here) takes the bottom safe-area edge as well as the top one.
+  expect(screen.UNSAFE_root.findAll((node) => node.props.safeAreaEdges?.includes("bottom"))).not.toHaveLength(0)
+  // Android leaves a ScrollView's own vertical padding out of its scroll range: with any, that much of the page's end
+  // (the version) could not be scrolled into view.
+  const scrollView = screen.UNSAFE_getByType(ScrollView)
+  expect(scrollView.props.className).not.toMatch(/(^|\s)(p|py|pt|pb)-/)
+  // The space that clears the capsule is the content's padding, which scrolls with the page.
+  expect(scrollView.props.contentContainerStyle).toEqual({paddingTop: spacing.s12})
 })

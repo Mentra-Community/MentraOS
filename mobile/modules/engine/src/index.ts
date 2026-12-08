@@ -44,6 +44,7 @@ export {
   type InstallMiniappSource,
   type MiniappInstallPreview,
   type MiniappListing,
+  prepareMiniappLink,
 } from "./services/installMiniapp"
 // engine.miniapps.installFromLink: its options and the codes of a link that names nothing to install. The link
 // reader itself is `@mentra/engine/miniapp-links`, which needs no engine runtime.

@@ -31,7 +31,7 @@ jest.mock("@/hooks/useAppsExtras", () => ({
 }))
 jest.mock("@/hooks/useCachedRemoteImageSource", () => ({warmCachedRemoteImageSources: jest.fn()}))
 jest.mock("@/contexts/ThemeContext", () => ({
-  useAppTheme: () => ({theme: {colors: {primary_foreground: "white"}}, themed: (value: unknown) => value}),
+  useAppTheme: () => ({theme: {colors: {primary_foreground: "white"}, spacing: {s3: 12}}, themed: (value: unknown) => value}),
 }))
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({push: mockPush})}}))
 jest.mock("@/stores/miniappLaunch", () => ({setMiniappOpeningAnimation: jest.fn()}))
@@ -47,7 +47,7 @@ jest.mock("@/contexts/ModalContext", () => ({showAlert: (...args: unknown[]) => 
 jest.mock("@/components/miniapp/offlineHostedPackages", () => ({isOfflineHosted: () => false}))
 jest.mock("@/constants/miniapps", () => ({SYSTEM_APPS: ["com.mentra.settings"]}))
 jest.mock("@/utils/uninstallAppUI", () => ({uninstallAppUI: jest.fn()}))
-jest.mock("@/utils/storage", () => ({storage: {}}))
+jest.mock("@/utils/storage", () => ({storage: {load: () => ({is_ok: () => false}), save: jest.fn()}}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 jest.mock("@/components/home/AppIcon", () => () => null)
 jest.mock("@/components/home/DraggableList", () => ({DraggableList: () => null}))

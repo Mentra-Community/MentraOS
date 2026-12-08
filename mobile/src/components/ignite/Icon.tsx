@@ -5,6 +5,7 @@ import {
   Building2,
   CircleUser,
   CircleX,
+  Square,
   Hammer,
   Wrench,
   Cog,
@@ -74,6 +75,7 @@ const lucideIcons = {
   "pause": PauseIcon,
   "pointer": PointerIcon,
   "circle-x": CircleX,
+  "square": Square,
   "hammer": Hammer,
   "wrench": Wrench,
   // custom icons:

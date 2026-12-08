@@ -115,7 +115,6 @@ export const ConnectDeviceButton = () => {
         <Button
           onPress={handleConnectOrDisconnect}
           flex
-          compact
           LeftAccessory={() => <ActivityIndicator size="small" color={theme.colors.foreground} />}
           tx="home:connectingGlasses"
         />
@@ -124,9 +123,7 @@ export const ConnectDeviceButton = () => {
   }
 
   if (!glassesConnected) {
-    return (
-      <Button compact preset="primary" onPress={handleConnectOrDisconnect} tx="home:connectGlasses" disabled={busy} />
-    )
+    return <Button preset="primary" onPress={handleConnectOrDisconnect} tx="home:connectGlasses" disabled={busy} />
   }
 
   return null

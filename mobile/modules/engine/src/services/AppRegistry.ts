@@ -1903,6 +1903,7 @@ class AppRegistry {
           permissions?: Array<string | {type: string; required?: boolean; description?: string}>
           hardwareRequirements?: Array<{type: string; level: string; description?: string}>
           type?: string
+          description?: unknown
           actions?: Array<{
             id?: unknown
             description?: unknown
@@ -1945,6 +1946,9 @@ class AppRegistry {
           // declared-action membership unconditionally — an app with no declared
           // actions must reject every invoke, not bypass the check.
           actions,
+          ...(typeof manifest?.description === "string" && manifest.description.trim()
+            ? {description: manifest.description.trim()}
+            : {}),
           ...(isMiniappDev ? {isMiniappDev: true} : {}),
           onStart: () => saveLocalAppRunningState(lmaInfo.packageName, true),
           onStop: () => saveLocalAppRunningState(lmaInfo.packageName, false),

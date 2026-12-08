@@ -750,6 +750,9 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
           ...(res.is_error() ? {outcome: "failed" as const, reason: "unknown" as const} : {outcome: "succeeded" as const}),
         })
         if (res.is_error()) throw res.error
+        // A copy installed again later shows on Home, whatever was chosen for the copy just removed.
+        hiddenStatusCache.delete(packageName)
+        storage.remove(`${packageName}_hidden`)
         set((s) => ({apps: s.apps.filter((a) => a.packageName !== packageName)}))
       } finally {
         uninstallingPackages.delete(packageName)

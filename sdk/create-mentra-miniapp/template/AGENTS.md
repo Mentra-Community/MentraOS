@@ -78,3 +78,16 @@ Reference: https://docs.mentraglass.com/app-devs/core-concepts/webviews/back-nav
 - Use `bun run dev:production` only to try the production build, the one
   `bun run pack` writes. Nothing is watched: each change needs another
   `bun run dev:production`, and a new scan only if the address changed.
+
+## Sharing
+
+- A published miniapp is shared by its miniapp URL, the HTTPS address its
+  `build/` folder is hosted at. When the user asks how to share it or get it to
+  someone, give them that URL and this one instruction for the other person:
+  paste it into the search bar on the Mentra App's Home. It opens there and
+  stays on their Home. There is no store upload and no approval for this.
+- To be found by name in that search, the user submits the same URL once at
+  https://console.mentraglass.com (My miniapps, Submit a miniapp). Mentra
+  reviews it; new code after that needs no review.
+
+Reference: https://docs.mentraglass.com/app-devs/getting-started/publish

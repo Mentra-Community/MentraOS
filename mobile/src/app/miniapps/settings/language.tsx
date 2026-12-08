@@ -61,7 +61,7 @@ export default function LanguageSettingsScreen() {
         {query.length > 0 && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={translate("home:clearSearch")}
+            accessibilityLabel={translate("home:searchClear")}
             testID="settings.language.clearSearch"
             onPress={() => setQuery("")}
             style={({pressed}) => ({opacity: pressed ? 0.2 : 1})}>

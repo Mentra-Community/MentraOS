@@ -13,6 +13,7 @@ import NavigationHost from "@/effects/NavigationHost"
 import CapsuleMenu from "@/effects/CapsuleMenu"
 import Compositor from "@/effects/Compositor"
 import {MiniappOpenWait} from "@/effects/MiniappOpenWait"
+import {MiniappZoomSurface} from "@/effects/MiniappZoom"
 import {MiniappLinkOpen} from "@/effects/MiniappLinkOpen"
 import {PhoneCameraOverlay} from "@/effects/PhoneCameraOverlay"
 import {PhoneWifiOverlay} from "@/effects/PhoneWifiOverlay"
@@ -46,6 +47,8 @@ export const AllEffects = () => {
           <ConsoleLogger />
           <ScreenshotFeedbackPrompt />
           <CapsuleMenu forceShow={false} />
+          {/* Under every miniapp screen: the surface they zoom in and out with. */}
+          <MiniappZoomSurface />
           {/* Below the Compositor: a miniapp that waited opens over its waiting splash. */}
           <MiniappOpenWait />
           <Compositor />

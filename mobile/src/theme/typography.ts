@@ -2,18 +2,12 @@
 // markdown file and add links from here
 
 import {
-  RedHatDisplay_300Light as redHatDisplayLight,
-  RedHatDisplay_400Regular as redHatDisplayRegular,
-  RedHatDisplay_500Medium as redHatDisplayMedium,
-  RedHatDisplay_600SemiBold as redHatDisplaySemiBold,
-  RedHatDisplay_700Bold as redHatDisplayBold,
-  RedHatDisplay_800ExtraBold as redHatDisplayExtraBold,
-  RedHatDisplay_900Black as redHatDisplayBlack,
-  RedHatDisplay_300Light_Italic as redHatDisplayLightItalic,
-  RedHatDisplay_400Regular_Italic as redHatDisplayRegularItalic,
-  // RedHatDisplay_500Medium_Italic as redHatDisplayMediumItalic,
-  // RedHatDisplay_600SemiBold_Italic as redHatDisplaySemiBoldItalic,
-} from "@expo-google-fonts/red-hat-display"
+  Inter_300Light as interLight,
+  Inter_400Regular as interRegular,
+  Inter_500Medium as interMedium,
+  Inter_600SemiBold as interSemiBold,
+  Inter_700Bold as interBold,
+} from "@expo-google-fonts/inter"
 // import {
 //   SpaceGrotesk_300Light as spaceGroteskLight,
 //   SpaceGrotesk_400Regular as spaceGroteskRegular,
@@ -31,15 +25,11 @@ export const customFontsToLoad = {
   // spaceGroteskBold,
   glassesMirror: require("@assets/fonts/glassesmirror.ttf"),
   tablerIcons: require("@assets/icons/tabler/tabler-icons.ttf"),
-  redHatDisplayLight,
-  redHatDisplayRegular,
-  redHatDisplayMedium,
-  redHatDisplaySemiBold,
-  redHatDisplayBold,
-  redHatDisplayExtraBold,
-  redHatDisplayBlack,
-  redHatDisplayLightItalic,
-  redHatDisplayRegularItalic,
+  interLight,
+  interRegular,
+  interMedium,
+  interSemiBold,
+  interBold,
 }
 
 const fonts = {
@@ -51,14 +41,6 @@ const fonts = {
   //   semibold: "spaceGroteskSemiBold",
   //   bold: "spaceGroteskBold",
   // },
-  sfProRounded: {
-    // SF Pro Rounded - the cool robot font
-    light: Platform.select({ios: "SF Pro Rounded", android: "sans-serif-light"}),
-    normal: Platform.select({ios: "SF Pro Rounded", android: "sans-serif"}),
-    medium: Platform.select({ios: "SF Pro Rounded", android: "sans-serif-medium"}),
-    semibold: Platform.select({ios: "SF Pro Rounded", android: "sans-serif-medium"}),
-    bold: Platform.select({ios: "SF Pro Rounded", android: "sans-serif"}),
-  },
   helveticaNeue: {
     // iOS only font.
     thin: "HelveticaNeue-Thin",
@@ -85,16 +67,17 @@ const fonts = {
     // Custom font for glasses display mirror
     normal: "glassesMirror",
   },
-  redHatDisplay: {
-    light: "redHatDisplayLight",
-    normal: "redHatDisplayRegular",
-    medium: "redHatDisplayMedium",
-    semibold: "redHatDisplaySemiBold",
-    bold: "redHatDisplayBold",
+  inter: {
+    light: "interLight",
+    normal: "interRegular",
+    medium: "interMedium",
+    semibold: "interSemiBold",
+    bold: "interBold",
   },
 }
 
-const primaryFonts = Platform.select({ios: fonts.sfProRounded, android: fonts.redHatDisplay}) ?? fonts.redHatDisplay
+// The same typeface on iOS and Android.
+const primaryFonts = fonts.inter
 const codeFonts = Platform.select({ios: fonts.courier, android: fonts.monospace}) ?? fonts.monospace
 
 export const typography = {

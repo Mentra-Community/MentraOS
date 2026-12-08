@@ -167,7 +167,7 @@ describe("default miniapps", () => {
 
   it("keeps a default that couldn't download pending, and drops one the installer refused", async () => {
     activate(createConsumerDeployment())
-    coreServes(["com.mentra.ai", "com.mentra.notes", "com.mentra.merge"])
+    coreServes(["com.mentra.ai", "com.mentra.notes", "com.mentra.call"])
     install.mockImplementation(async (url: string) => {
       if (url.includes("com.mentra.ai/")) throw new InstallMiniappError("network", "offline")
       if (url.includes("com.mentra.notes/")) throw new InstallMiniappError("needs_newer_app", "too new")
@@ -290,9 +290,24 @@ describe("default miniapps", () => {
     expect(useDefaultMiniappsStore.getState().listings).toEqual({})
   })
 
+  it("doesn't install a retired default that Core still lists, and keeps one the phone has", async () => {
+    activate(createConsumerDeployment())
+    coreServes(["com.mentra.ai", "com.mentra.merge"])
+    const installed = trackInstalls()
+    installed.add("com.mentra.captions")
+    const uninstall = jest.fn()
+    Object.assign(engine.miniapps, {uninstall, list: () => [], refresh: jest.fn()})
+
+    await defaultMiniapps.sync()
+
+    expect(install.mock.calls.map(([url]) => packageOf(url))).toEqual(["com.mentra.ai"])
+    expect(uninstall).not.toHaveBeenCalled()
+    expect(installed.has("com.mentra.captions")).toBe(true)
+  })
+
   it("installs the default the person waits for next", async () => {
     activate(createConsumerDeployment())
-    coreServes(["com.mentra.ai", "com.mentra.notes", "com.mentra.merge"])
+    coreServes(["com.mentra.ai", "com.mentra.notes", "com.mentra.call"])
     const installed = trackInstalls()
     let finish!: () => void
     install.mockImplementationOnce(
@@ -307,14 +322,14 @@ describe("default miniapps", () => {
 
     const pass = defaultMiniapps.sync()
     await settle()
-    defaultMiniapps.prioritize("com.mentra.merge")
+    defaultMiniapps.prioritize("com.mentra.call")
     finish()
     await pass
     await defaultMiniapps.sync()
 
     expect(install.mock.calls.map(([url]) => packageOf(url))).toEqual([
       "com.mentra.ai",
-      "com.mentra.merge",
+      "com.mentra.call",
       "com.mentra.notes",
     ])
   })

@@ -1,113 +1,113 @@
 /* Mentra Design System - Shared Theme Variables */
 
-/* Red Hat Display Font */
+/* Inter Font */
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-Light.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-Light.ttf") format("truetype");
   font-weight: 300;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-LightItalic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-LightItalic.ttf") format("truetype");
   font-weight: 300;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-Regular.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-Italic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-Italic.ttf") format("truetype");
   font-weight: 400;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-Medium.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-Medium.ttf") format("truetype");
   font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-MediumItalic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-MediumItalic.ttf") format("truetype");
   font-weight: 500;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-SemiBold.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-SemiBold.ttf") format("truetype");
   font-weight: 600;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-SemiBoldItalic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-SemiBoldItalic.ttf") format("truetype");
   font-weight: 600;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-Bold.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-BoldItalic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-BoldItalic.ttf") format("truetype");
   font-weight: 700;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-ExtraBold.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-ExtraBold.ttf") format("truetype");
   font-weight: 800;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-ExtraBoldItalic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-ExtraBoldItalic.ttf") format("truetype");
   font-weight: 800;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-Black.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-Black.ttf") format("truetype");
   font-weight: 900;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Red Hat Display";
-  src: url("../../public/fonts/RedHatDisplay-BlackItalic.ttf") format("truetype");
+  font-family: "Inter";
+  src: url("../../public/fonts/Inter-BlackItalic.ttf") format("truetype");
   font-weight: 900;
   font-style: italic;
   font-display: swap;

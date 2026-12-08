@@ -154,6 +154,8 @@ function deps(overrides: Partial<InstallMiniappDependencies> = {}): InstallMinia
       // Like the installer: download through the caller's downloader, then read the identity, then the ZIP's manifest.
       const bytes = await options.downloadBundle!(bundleUrl)
       expect(bytes.byteLength).toBeGreaterThan(0)
+      // Like the installer: the staged release waits for whenStaged, and nothing installs if it throws.
+      await options.whenStaged?.({hardwareRequirements: []})
       installs.push({bundleUrl, options, identity: {...options.releaseIdentity!}})
       if (options.isCancelled?.()) throw new CancelledError()
       const identityError = miniappInstallIdentityError(zipManifest ?? (served as never), {
@@ -346,13 +348,17 @@ describe("installing from a miniapp URL", () => {
 describe("what Fleet hears of an attempt", () => {
   test("the installer names the package and the release it replaces before anything is downloaded or asked", async () => {
     const resolved: Array<[string, string | null, string]> = []
-    await install(url, {onResolved: (packageName, previous, version) => resolved.push([packageName, previous, version])})
+    await install(url, {
+      onResolved: (packageName, previous, version) => resolved.push([packageName, previous, version]),
+    })
     expect(resolved).toEqual([[pkg, null, "1.2.0"]])
   })
 
   test("a declined install still names its package, so the attempt is reported", async () => {
     const resolved: string[] = []
-    await expect(install(url, {confirm: async () => false, onResolved: (packageName) => resolved.push(packageName)})).rejects.toMatchObject({code: "cancelled"})
+    await expect(
+      install(url, {confirm: async () => false, onResolved: (packageName) => resolved.push(packageName)}),
+    ).rejects.toMatchObject({code: "cancelled"})
     expect(resolved).toEqual([pkg])
   })
 })
@@ -373,7 +379,15 @@ describe("the report Fleet gets", () => {
     await deferring(url, {source: "link"})
     off()
     expect(events).toEqual([
-      {packageName: pkg, operation: "update", source: "url", fromVersion: "1.0.0", toVersion: "2.0.0", outcome: "deferred", reason: "unknown"},
+      {
+        packageName: pkg,
+        operation: "update",
+        source: "url",
+        fromVersion: "1.0.0",
+        toVersion: "2.0.0",
+        outcome: "deferred",
+        reason: "unknown",
+      },
     ])
   })
 
@@ -388,8 +402,22 @@ describe("the report Fleet gets", () => {
     await expect(failing("cancelled")(url, {source: "paste"})).rejects.toBeInstanceOf(InstallMiniappError)
     off()
     expect(events).toEqual([
-      {packageName: pkg, operation: "install", source: "assignment", toVersion: "1.2.0", outcome: "failed", reason: "network"},
-      {packageName: pkg, operation: "install", source: "url", toVersion: "1.2.0", outcome: "deferred", reason: "user_cancelled"},
+      {
+        packageName: pkg,
+        operation: "install",
+        source: "assignment",
+        toVersion: "1.2.0",
+        outcome: "failed",
+        reason: "network",
+      },
+      {
+        packageName: pkg,
+        operation: "install",
+        source: "url",
+        toVersion: "1.2.0",
+        outcome: "deferred",
+        reason: "user_cancelled",
+      },
     ])
   })
 })
@@ -823,7 +851,9 @@ describe("what is already installed", () => {
     development = developmentBuild
     expect(await failure(install(url, {source: "system", confirm: undefined}))).toBe("development_build")
     const assignment = {workspaceId: "ws_1", coreUrl: "https://core.example", mentraUserId: "mu_1"} as never
-    expect(await failure(install(url, {source: "assignment", assignment, confirm: undefined}))).toBe("development_build")
+    expect(await failure(install(url, {source: "assignment", assignment, confirm: undefined}))).toBe(
+      "development_build",
+    )
     // Refused before anything is registered or downloaded.
     expect(registrations).toEqual([])
     expect(installs).toEqual([])

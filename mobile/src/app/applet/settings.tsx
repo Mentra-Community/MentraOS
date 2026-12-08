@@ -7,7 +7,6 @@ import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {Header, Icon, Screen, Text} from "@/components/ignite"
 import AppIcon from "@/components/home/AppIcon"
 import LoadingOverlay from "@/components/ui/LoadingOverlay"
-import Divider from "@/components/ui/Divider"
 import InfoCardSection from "@/components/ui/InfoCard"
 import {RouteButton} from "@/components/ui/RouteButton"
 import {focusEffectPreventBack, useCaptureOnNativeBack} from "@/contexts/NavigationHistoryContext"
@@ -149,12 +148,8 @@ export default function AppSettings() {
                 throw res.error
               }
 
-              // Show success message and navigate after dismissal
-              showAlert(
-                translate("common:success"),
-                translate("appSettings:uninstalledSuccess", {appName: appInfo?.name || appName}),
-                [{text: translate("common:ok"), onPress: () => replaceAll("/home")}],
-              )
+              // Straight back to Home, where the miniapp is gone.
+              replaceAll("/home")
             } catch (error: any) {
               console.error("Error uninstalling app:", error)
               refreshApplets()
@@ -253,14 +248,12 @@ export default function AppSettings() {
             </View>
           )}
 
-          <Divider variant="full" />
-
-          {/* Description Section */}
-          <View style={themed($descriptionSection)}>
-            <Text style={themed($descriptionText)}>{translate("appSettings:noDescription")}</Text>
-          </View>
-
-          <Divider variant="full" />
+          {/* What the miniapp says it does. One that says nothing has no such section. */}
+          {!!appInfo.description && (
+            <View style={themed($descriptionSection)}>
+              <Text style={themed($descriptionText)}>{appInfo.description}</Text>
+            </View>
+          )}
 
           {/* Additional Information Section */}
           <View>
@@ -288,7 +281,6 @@ export default function AppSettings() {
           {!managed && (
             <RouteButton
               label={translate("appSettings:uninstall")}
-              preset="destructive"
               onPress={() => {
                 if (uninstallable) {
                   handleUninstallApp()
@@ -334,24 +326,20 @@ const $appIconLarge: ThemedStyle<ViewStyle> = ({spacing}) => ({
 const $appNameSmall: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 24,
   fontWeight: "600",
-  fontFamily: "Montserrat-Bold",
   color: colors.text,
 })
 
 const $versionText: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 16,
-  fontFamily: "Montserrat-Regular",
   color: colors.textDim,
 })
 
 const $descriptionSection: ThemedStyle<ViewStyle> = ({spacing}) => ({
   paddingVertical: spacing.s2,
-  paddingHorizontal: spacing.s4,
 })
 
 const $descriptionText: ThemedStyle<TextStyle> = ({colors}) => ({
   fontSize: 16,
-  fontFamily: "Montserrat-Regular",
   lineHeight: 22,
   color: colors.text,
 })

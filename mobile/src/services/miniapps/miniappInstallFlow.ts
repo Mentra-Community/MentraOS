@@ -32,7 +32,13 @@ import {showAlert, waitForAlertHost} from "@/contexts/ModalContext"
 import {translate} from "@/i18n"
 import {deploymentStore} from "@/services/deployment"
 import {beginMiniappLinkOpen, type MiniappLinkOpen} from "@/stores/miniappLinkOpen"
-import {type MiniappOpeningAnimation, setMiniappOpeningAnimation} from "@/stores/miniappLaunch"
+import {
+  type MiniappOpeningAnimation,
+  setMiniappOpeningAnimation,
+  useMiniappPresentationStore,
+  whenOpensReleased,
+} from "@/stores/miniappLaunch"
+import {afterMiniappZoom} from "@/stores/miniappZoom"
 import {useNavigationStore} from "@/stores/navigation"
 import {blockUpdatingMiniapp} from "@/utils/miniappUpdatingAlert"
 import {askPermissionsUI} from "@/utils/PermissionsUtils"
@@ -56,6 +62,12 @@ export interface MiniappInstallFlowOptions {
    * without the install sheet and opens in place of the splash.
    */
   opening?: MiniappLinkOpen
+  /**
+   * The person picked it in the Miniapp Store, whose listings Mentra staff approved: it installs with nothing more to
+   * press and the person stays in the Store, which shows it as installed. A local-network build, and an install that
+   * would replace the copy the person has, still ask.
+   */
+  fromStore?: boolean
 }
 
 /** Why an install failed, as the person is told: an engine code, or a failure before the engine ran. */
@@ -72,9 +84,16 @@ const inFlight = new Set<string>()
 export async function startMiniappInstallFromLink(
   text: string,
   source: InstallMiniappSource,
-  options: Pick<MiniappInstallFlowOptions, "onPresent"> = {},
+  options: Pick<MiniappInstallFlowOptions, "onPresent"> & {
+    /** The miniapp the link serves, when the caller has read it already (search's link row): the splash shows it at once. */
+    known?: {name: string; iconUrl: string | null; packageName?: string}
+  } = {},
 ): Promise<MiniappInstallOutcome> {
   const opening = source === "link" ? beginMiniappLinkOpen() : undefined
+  if (opening && options.known) opening.show(options.known)
+  // The link's screen mounts and starts zooming in before the install's work runs on this thread: one frame, so the
+  // zoom is never held up.
+  if (opening) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   try {
     const link = parseMiniappInstallLink(text)
     if (!link) {
@@ -179,6 +198,10 @@ export async function startMiniappInstall(
           opening.show({name: preview.name, iconUrl: preview.iconUrl})
           return !opening.cancelled
         }
+        if (options.fromStore && !preview.local && !preview.alreadyInstalled) {
+          present()
+          return true
+        }
         opening?.end()
         opening = undefined
         present()
@@ -202,6 +225,8 @@ export async function startMiniappInstall(
       // The miniapp opens in place of its splash, which closes over it. Not opened (its permissions declined, the
       // launch refused): the splash closes on where the person was; a miniapp just installed is on Home.
       const opened = await openInstalledMiniapp(result.packageName, "none", opening)
+      // The splash stays until the miniapp's page shows under it, then fades away as a whole.
+      if (opened) await pageShown(result.packageName)
       opening.end()
       if (result.status === "opened") return opened ? "opened" : "cancelled"
       return "installed"
@@ -214,7 +239,9 @@ export async function startMiniappInstall(
     // A development build from the local network (the URL `mentra-miniapp dev` prints) opens, as the developer
     // scanner opens it: a running copy of the release is still on screen otherwise.
     if (target.kind === "local" && (await openInstalledMiniapp(result.packageName))) return "opened"
-    // Installed (a sheet's install never waits for the miniapp to stop): its tile is on Home now.
+    // Installed (a sheet's install never waits for the miniapp to stop): its tile is on Home now. From the Store the
+    // person stays there, to install more, and its button turning to Open says it is installed.
+    if (options.fromStore) return "installed"
     showHome()
     Toast.show({type: "success", text1: translate("miniappInstall:installed", {name: name ?? result.packageName})})
     return "installed"
@@ -309,6 +336,22 @@ function showHome(): void {
   useNavigationStore.getState().clearHistoryAndGoHome()
 }
 
+/** Resolves once the miniapp's page has shown (its own splash gone), or after a few seconds whatever happened. */
+function pageShown(packageName: string, timeoutMs = 6000): Promise<void> {
+  return new Promise((resolve) => {
+    if (useMiniappPresentationStore.getState().revealedPackageName === packageName) return resolve()
+    const timer = setTimeout(done, timeoutMs)
+    const unsubscribe = useMiniappPresentationStore.subscribe((state) => {
+      if (state.revealedPackageName === packageName) done()
+    })
+    function done() {
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    }
+  })
+}
+
 /**
  * Open an installed miniapp as a tap on its Home tile does: required permissions first. Resolves whether it opened.
  * Its screen comes to the front as soon as the start is accepted, and only then does the app go Home: the miniapp's
@@ -317,7 +360,7 @@ function showHome(): void {
  * closes once the miniapp's own is under it. Once the person closed it nothing comes to the front, and a miniapp
  * that started meanwhile is stopped again.
  */
-async function openInstalledMiniapp(
+export async function openInstalledMiniapp(
   packageName: string,
   animation?: MiniappOpeningAnimation,
   opening?: MiniappLinkOpen,
@@ -331,10 +374,14 @@ async function openInstalledMiniapp(
   const present = async () => {
     if (presented || isStopped()) return
     presented = true
+    // Opened from search with the keyboard up: its screen comes once the keyboard has gone.
+    await whenOpensReleased()
+    if (isStopped()) return
     useNavigationStore.getState().clearHistoryAndGoHome()
     if (animation) setMiniappOpeningAnimation(packageName, animation)
     await engine.miniapps.setForeground(packageName)
-    opening?.end()
+    // The runtime's start waits for the zoom: its commits would cost the zoom frames.
+    if (animation !== "none") await afterMiniappZoom()
   }
   // Its screen came up and the start then failed, or was cancelled from that screen: it closes again.
   const dismiss = () => {

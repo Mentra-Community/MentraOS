@@ -221,6 +221,8 @@ jest.mock("react-native-reanimated", () => {
     useAnimatedStyle: (updater) => (typeof updater === "function" ? updater() : updater),
     useDerivedValue: (updater) => ({value: typeof updater === "function" ? updater() : updater}),
     useSharedValue: (value) => ({value}),
+    makeMutable: (value) => ({value}),
+    ReduceMotion: {System: "system", Always: "always", Never: "never"},
     withDelay: (_delay, animation) => animation,
     withRepeat: (animation) => animation,
     withSequence: (...animations) => animations[animations.length - 1],
@@ -228,6 +230,7 @@ jest.mock("react-native-reanimated", () => {
     withTiming: passthroughAnimation,
     cancelAnimation: jest.fn(),
     interpolate: jest.fn((value) => value),
+    interpolateColor: jest.fn((_value, _input, output) => output[0]),
     Extrapolation: {
       CLAMP: "clamp",
       EXTEND: "extend",
@@ -239,6 +242,7 @@ jest.mock("react-native-reanimated", () => {
       out: jest.fn(() => (value) => value),
       inOut: jest.fn(() => (value) => value),
       exp: jest.fn((value) => value),
+      bezier: jest.fn(() => (value) => value),
     },
     configureReanimatedLogger: jest.fn(),
     ReanimatedLogLevel: {
@@ -252,6 +256,7 @@ jest.mock("react-native-worklets", () => ({
   __esModule: true,
   runOnJS: (fn) => fn,
   scheduleOnRN: (fn, ...args) => fn(...args),
+  scheduleOnUI: (fn, ...args) => fn(...args),
 }))
 
 // Mock expo-audio
@@ -476,6 +481,8 @@ const mockIslandEntries = () => {
         isFirstPairing: jest.fn(() => false),
         controller: {
           connectDefault: jest.fn(() => Promise.resolve()),
+          status: jest.fn(() => ({connected: false, fullyBooted: false})),
+          onStatus: jest.fn(() => () => {}),
           disconnect: jest.fn(() => Promise.resolve()),
           forget: jest.fn(() => Promise.resolve()),
         },
@@ -571,6 +578,8 @@ const mockIslandEntries = () => {
         requestListenerPermission: jest.fn(() => Promise.resolve()),
       },
       pairing: {
+        scanningController: jest.fn(() => false),
+        onScanningController: jest.fn(() => () => {}),
         readiness: jest.fn(() => {
           const glassesState = realGlasses.useGlassesStore.getState()
           return {

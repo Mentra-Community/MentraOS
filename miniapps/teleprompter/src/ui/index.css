@@ -1,9 +1,13 @@
-@import url("https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@400;500;600;700;800&display=swap");
 @import "tailwindcss";
 
 /* Class-based dark mode: `dark:` utilities apply under a `.dark` ancestor
    (toggled on <html> from the host-reported color scheme in App.tsx). */
 @custom-variant dark (&:is(.dark *));
+
+/* `font-sans` (App.tsx's root) is Inter too. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
 
 :root {
   --radius: 0.75rem;
@@ -18,7 +22,7 @@
   --ring: oklch(0.708 0 0);
 
   font-family:
-    "Red Hat Display",
+    "Inter",
     ui-sans-serif,
     system-ui,
     -apple-system,
@@ -59,7 +63,7 @@ body {
   background: #f4f4f5;
   color: var(--foreground);
   overflow: hidden;
-  font-family: "Red Hat Display", -apple-system, system-ui, sans-serif;
+  font-family: "Inter", -apple-system, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 

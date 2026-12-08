@@ -35,8 +35,22 @@ mock.module("../../utils/hardware/hardware", () => ({
   declaresPhoneCamera: () => false,
 }))
 mock.module("../../types/hardware", () => ({getModelCapabilities: () => ({})}))
+const stored = new Map<string, unknown>()
 mock.module("../../utils/storage/storage", () => ({
-  storage: {load: () => ({is_ok: () => false}), save: () => ({is_ok: () => true})},
+  storage: {
+    load: (key: string) =>
+      stored.has(key)
+        ? {is_ok: () => true, is_error: () => false, value: stored.get(key)}
+        : {is_ok: () => false, is_error: () => true, error: new Error("missing")},
+    save: (key: string, value: unknown) => {
+      stored.set(key, value)
+      return {is_ok: () => true}
+    },
+    remove: (key: string) => {
+      stored.delete(key)
+      return {is_ok: () => true}
+    },
+  },
 }))
 mock.module("@mentra/bluetooth-sdk", () => ({default: {clearDisplay: () => {}}}))
 mock.module("../settings", () => ({
@@ -86,6 +100,7 @@ afterAll(resetForTests)
 beforeEach(() => {
   resetForTests()
   configure({auth: {}})
+  stored.clear()
   blocked.mockClear()
   opened.mockClear()
   ensureRunning.mockClear()
@@ -110,6 +125,12 @@ describe("miniapp update availability", () => {
     await update
     expect((await apps.getState().uninstall(target.packageName)).is_ok()).toBe(true)
     expect(uninstall).toHaveBeenCalledTimes(1)
+  })
+
+  test("uninstall forgets that the app was kept off Home: a copy installed again shows there", async () => {
+    stored.set(`${target.packageName}_hidden`, true)
+    expect((await apps.getState().uninstall(target.packageName)).is_ok()).toBe(true)
+    expect(stored.has(`${target.packageName}_hidden`)).toBe(false)
   })
 
   test("an update cannot start while uninstall is in progress", async () => {

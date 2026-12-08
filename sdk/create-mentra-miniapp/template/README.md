@@ -45,3 +45,10 @@ miniapp. Use it to try what users will get before you publish.
 
 - Replace `icon.png` with your own square icon (at least 512x512).
 - Set `name` and `description` in `miniapp.json`.
+
+## Share it
+
+Once it is [published](https://docs.mentraglass.com/app-devs/getting-started/publish),
+share your miniapp URL: anyone can paste it into the search bar on the Mentra
+App's Home to open it. To be found by name in that search, submit the URL at
+[console.mentraglass.com](https://console.mentraglass.com).

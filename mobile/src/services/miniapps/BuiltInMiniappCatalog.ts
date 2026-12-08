@@ -1,13 +1,7 @@
 import {createElement} from "react"
 import {Platform} from "react-native"
 
-import {
-  HardwareRequirementLevel,
-  HardwareType,
-  SETTINGS,
-  engine,
-  type ClientApp,
-} from "@mentra/engine"
+import {HardwareRequirementLevel, HardwareType, SETTINGS, engine, type ClientApp} from "@mentra/engine"
 import {appRegistry, installAppStoreHooks} from "@mentra/engine-host-internal"
 
 import {DevIcon} from "@/components/miniapps/DevIcons"
@@ -27,6 +21,7 @@ import {
   notifyPackageName,
   settingsPackageName,
 } from "@/constants/miniapps"
+
 import {shouldHideMiniapp} from "./miniappVisibility"
 
 /**
@@ -120,7 +115,8 @@ class BuiltInMiniappCatalog {
         .join(", ") || "required features"
     void showAlert({
       title: translate("home:hardwareIncompatible"),
-      buttons: [{text: translate("common:ok")}],
+      // A notice with nothing to decide: marked cancel, so back, a swipe or a tap outside closes it too.
+      buttons: [{text: translate("common:ok"), style: "cancel"}],
       message: translate("home:hardwareIncompatibleMessage", {app: app.name, missing: missingHardware}),
     })
   }

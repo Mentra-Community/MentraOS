@@ -105,6 +105,18 @@ export interface MiniappViewProps {
   /** The WebView instance as it mounts and unmounts. */
   onWebView?: (webView: WebView | null) => void
   onLoadError?: () => void
+  /**
+   * The page's document finished loading, so the WebView has drawn something of it: a host shows the page from here,
+   * the way a browser does, and lets it fill in as it renders. Once per document; not for a held source.
+   */
+  onPainted?: () => void
+  /** What the WebView shows before its page has drawn anything, such as the colour the page drew last time. */
+  backgroundColor?: string
+  /**
+   * Launch the miniapp and create its WebView only once this turns false: both put work on the UI thread, which a
+   * host keeps out of its screen's entrance animation.
+   */
+  holdWebView?: boolean
 }
 
 export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(function MiniappView(
@@ -122,14 +134,37 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onMessage,
     onWebView,
     onLoadError,
+    onPainted,
+    backgroundColor,
+    holdWebView = false,
   },
   ref,
 ) {
   // Callbacks are read through refs so a host re-render never relaunches the miniapp.
-  const callbacks = useRef({onStatus, onExit, onCanGoBackChange, prepareScreen, onMessage, onWebView, onLoadError})
-  callbacks.current = {onStatus, onExit, onCanGoBackChange, prepareScreen, onMessage, onWebView, onLoadError}
+  const callbacks = useRef({
+    onStatus,
+    onExit,
+    onCanGoBackChange,
+    prepareScreen,
+    onMessage,
+    onWebView,
+    onLoadError,
+    onPainted,
+  })
+  callbacks.current = {onStatus, onExit, onCanGoBackChange, prepareScreen, onMessage, onWebView, onLoadError, onPainted}
   const holdSourceRef = useRef(holdSource)
   holdSourceRef.current = holdSource
+  // The launch's own work (its state updates, a storage reader's WebView) waits while the WebView is held, too: each
+  // update commits on the UI thread, in the middle of the host's entrance animation.
+  const holdWebViewRef = useRef(holdWebView)
+  holdWebViewRef.current = holdWebView
+  const webViewReleased = useRef<Array<() => void>>([])
+  useEffect(() => {
+    if (holdWebView) return
+    const waiting = webViewReleased.current
+    webViewReleased.current = []
+    for (const resolve of waiting) resolve()
+  }, [holdWebView])
 
   const webViewRef = useRef<WebView | null>(null)
   const appStateRef = useRef(AppState.currentState)
@@ -272,6 +307,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
 
     const launch = async (): Promise<void> => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      if (holdWebViewRef.current) await new Promise<void>((resolve) => webViewReleased.current.push(resolve))
       checkpoint()
       // The launcher resolves the bundle, reads the manifest and spawns the
       // background context; it is idempotent, so a re-foreground of a live
@@ -427,7 +463,9 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   // those just re-arms the timer.
   const handleLoadEnd = useCallback(() => {
     // The placeholder document shown while the source is held is not the miniapp.
-    if (connectedRef.current || holdSourceRef.current) return
+    if (holdSourceRef.current) return
+    callbacks.current.onPainted?.()
+    if (connectedRef.current) return
     clearReadyTimer()
     readyTimerRef.current = BgTimer.setTimeout(() => {
       readyTimerRef.current = null
@@ -519,7 +557,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     [beforeContentScript, packageName, devBuild, top, bottom, left, right, colorScheme],
   )
 
-  if (!screen) return null
+  if (!screen || holdWebView) return null
 
   return (
     <WebView
@@ -579,7 +617,8 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       // development build opens, the app's other web views are inspectable too
       // until it restarts, which needs adb (or a Mac the iPhone trusts) anyway.
       webviewDebuggingEnabled={__DEV__ || devBuild}
-      style={{flex: 1}}
+      // Until the page draws, the WebView is this colour, not Android's white.
+      style={backgroundColor ? {flex: 1, backgroundColor} : {flex: 1}}
     />
   )
 })

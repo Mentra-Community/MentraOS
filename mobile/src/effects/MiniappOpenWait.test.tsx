@@ -10,6 +10,8 @@ import {MiniappOpenWait} from "./MiniappOpenWait"
 let mockApps: ClientApp[] = []
 const mockListeners = new Set<() => void>()
 const mockPrioritize = jest.fn()
+// The zoom surface draws the capsule; its glass needs native views.
+jest.mock("@/effects/CapsuleMenu", () => ({CapsuleOnly: () => null}))
 jest.mock("@mentra/engine", () => {
   const {useSyncExternalStore} = require("react")
   const subscribe = (listener: () => void) => {

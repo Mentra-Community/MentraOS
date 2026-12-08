@@ -3,7 +3,7 @@
   "packageName": "com.mentra.teleprompter",
   "version": "1.0.16",
   "name": "Teleprompter",
-  "description": "Your notes, floating in front of you while you speak. Paste a script, then read it from your glasses — scrolling follows your voice or runs at a speed you set.",
+  "description": "Any text you want, floating in front of you, scrolling automatically.",
   "icon": "icon.png",
   "type": "standard",
   "port": 3160,

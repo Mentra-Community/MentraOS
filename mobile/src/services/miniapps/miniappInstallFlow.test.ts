@@ -2,7 +2,7 @@ import i18n from "i18next"
 
 import en from "@/i18n/en"
 
-import {consumeMiniappOpeningAnimation} from "@/stores/miniappLaunch"
+import {consumeMiniappOpeningAnimation, useMiniappPresentationStore} from "@/stores/miniappLaunch"
 import {cancelMiniappLinkOpens, useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
 
 import {
@@ -29,7 +29,11 @@ jest.mock("@mentra/engine", () => ({
       install: (url: string, options: InstallOptions) => mockInstall(url, options),
       list: () => mockList(),
       start: (...args: unknown[]) => mockStart(...args),
-      setForeground: (...args: unknown[]) => mockSetForeground(...args),
+      // As the Compositor: a miniapp brought to the front draws its page, which reveals it.
+      setForeground: async (...args: unknown[]) => {
+        await mockSetForeground(...args)
+        require("@/stores/miniappLaunch").useMiniappPresentationStore.getState().setRevealedPackageName(String(args[0]))
+      },
       clearForeground: () => mockClearForeground(),
       stop: (...args: unknown[]) => mockStop(...args),
     },
@@ -101,6 +105,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  useMiniappPresentationStore.getState().setRevealedPackageName(null)
+  mockSetForeground.mockImplementation(async () => {})
   mockDirectoryUrl = "https://api.apps.example.com/"
   mockConfirm.mockResolvedValue(true)
   mockList.mockReturnValue([])
@@ -122,7 +128,7 @@ describe("startMiniappInstall", () => {
     expect(onPresent).toHaveBeenCalledTimes(1)
     expect(mockGoHome).toHaveBeenCalled()
     expect(mockToast.mock.calls).toEqual([
-      [{type: "info", text1: "Installing Notes…"}],
+      [{type: "info", text1: "Opening Notes…"}],
       [{type: "success", text1: "Notes is on your Home screen"}],
     ])
     expect(mockShowAlert).not.toHaveBeenCalled()
@@ -240,13 +246,13 @@ describe("startMiniappInstall", () => {
     ["archived", "This miniapp isn't available."],
     ["not_a_miniapp", "notes.example.com doesn't serve a miniapp."],
     ["network", "Couldn't reach notes.example.com. Check your connection and try again."],
-    ["access_denied", "notes.example.com didn't let your Mentra account install this miniapp."],
+    ["access_denied", "notes.example.com didn't let your Mentra account open this miniapp."],
     ["integrity", "This miniapp's files didn't match what its website describes. Try again later."],
-    ["signature_invalid", "This miniapp's signature couldn't be verified, so it wasn't installed."],
+    ["signature_invalid", "This miniapp's signature couldn't be verified, so it wasn't opened."],
   ])("says why when the engine answers %s", async (code, message) => {
     mockInstall.mockRejectedValue(installError(code))
     await expect(startMiniappInstall("https://notes.example.com/", "link")).resolves.toBe("failed")
-    expect(lastAlert()).toEqual({title: "Couldn't install this miniapp", message, buttons: [{text: "OK"}]})
+    expect(lastAlert()).toEqual({title: "Couldn't open this miniapp", message, buttons: [{text: "OK"}]})
   })
 
   it("names the miniapp that needs a newer Mentra App", async () => {
@@ -461,7 +467,7 @@ describe("a link opens the miniapp with nothing to press", () => {
     expect(mockSetForeground).not.toHaveBeenCalled()
   })
 
-  it("puts the miniapp's own splash under the link's as soon as its start is accepted, for the wait that follows", async () => {
+  it("brings the miniapp to the front under the link's screen as soon as its start is accepted, and keeps the screen until its page shows", async () => {
     installs("opened")
     mockList.mockReturnValue([notes])
     const seen: unknown[] = []
@@ -471,14 +477,18 @@ describe("a link opens the miniapp with nothing to press", () => {
     // As the engine: the start is accepted, then waits for the miniapp's update check before anything starts.
     mockStart.mockImplementationOnce(async (_app, options) => {
       await (options as {onAccepted: () => Promise<void>}).onAccepted()
-      // The link's splash has closed over the miniapp's own, which is what says it is updating meanwhile.
+      // The link's plain screen stays over the miniapp until its page has drawn.
       seen.push(splash())
       expect(mockGoHome).toHaveBeenCalledTimes(1)
       expect(consumeMiniappOpeningAnimation("com.example.notes")).toBe("none")
       return true
     })
     await expect(startMiniappInstallFromLink(LINK, "link")).resolves.toBe("opened")
-    expect(seen).toEqual([{id: expect.any(Number), installing: false}, null])
+    expect(seen).toEqual([
+      {id: expect.any(Number), installing: false},
+      {id: expect.any(Number), installing: false},
+    ])
+    expect(splash()).toBeNull()
     // Brought to the front once, when the start was accepted.
     expect(mockSetForeground).toHaveBeenCalledTimes(1)
     expect(mockGoHome).toHaveBeenCalledTimes(1)
