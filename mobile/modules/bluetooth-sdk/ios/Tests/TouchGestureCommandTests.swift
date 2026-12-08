@@ -10,7 +10,8 @@ private final class TouchGestureTransport: MentraLive {
         try sendTouchGestureDefaultCommand(requestId: requestId, gesture: gesture, enabled: enabled)
     }
 
-    override func queueSend(_ data: Data, id _: String) {
+    override func queueSend(_ data: Data, id _: String, trace _: BleWriteTrace?, onDequeued: (() -> Void)?) {
+        defer { onDequeued?() }
         do {
             // K900: ##, type, two-byte length, JSON payload, $$.
             let payload = data.subdata(in: 5 ..< data.count - 2)

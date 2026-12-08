@@ -43,6 +43,55 @@ final class MentraLiveCommandQueueTests: XCTestCase {
         XCTAssertEqual(queue.dequeue(currentEpoch: 2).command?.id, "18")
     }
 
+    /// Right after connect a command waits behind ~15 paced writes; its reply timer starts only
+    /// when it leaves the queue, so a reply within the timeout of the write still succeeds.
+    func testReplyTimerStartsWhenTheWriteLeavesTheQueue() {
+        let queue = MentraLive.CommandQueue()
+        let pacingMs = 160
+        let replyTimeoutMs = 2000
+        var nowMs = 0
+        var replyDeadlineMs: Int?
+        for index in 0 ..< 15 {
+            _ = queue.enqueue(write("setup-\(index)", wireEpoch: nil))
+        }
+        _ = queue.enqueue(MentraLive.PendingMessage(data: Data([1]), id: "cs_vol", retries: 0) {
+            replyDeadlineMs = nowMs + replyTimeoutMs
+        })
+
+        var sentAtMs: Int?
+        while let command = queue.dequeue(currentEpoch: 1).command {
+            if command.id == "cs_vol" { sentAtMs = nowMs }
+            command.leftQueue()
+            nowMs += pacingMs
+        }
+        XCTAssertEqual(sentAtMs, 15 * pacingMs)
+
+        // The glasses answer 1 s after the command went out: 3.4 s after it was queued.
+        let replyAtMs = sentAtMs! + 1000
+        XCTAssertGreaterThan(replyAtMs, replyTimeoutMs)
+        XCTAssertLessThan(replyAtMs, replyDeadlineMs!)
+    }
+
+    func testDroppedWritesStillStartTheirReplyTimers() {
+        let queue = MentraLive.CommandQueue()
+        var dequeued: [String] = []
+        _ = queue.enqueue(MentraLive.PendingMessage(data: Data([1]), id: "stale", retries: 0, wireEpoch: 1) {
+            dequeued.append("stale")
+        })
+        _ = queue.enqueue(MentraLive.PendingMessage(data: Data([1]), id: "cleared", retries: 0, wireEpoch: 2) {
+            dequeued.append("cleared")
+        })
+
+        XCTAssertEqual(queue.dequeue(currentEpoch: 3).command?.id, nil)
+        XCTAssertEqual(dequeued, ["stale", "cleared"])
+
+        _ = queue.enqueue(MentraLive.PendingMessage(data: Data([1]), id: "queued", retries: 0) {
+            dequeued.append("queued")
+        })
+        queue.removeAll()
+        XCTAssertEqual(dequeued, ["stale", "cleared", "queued"])
+    }
+
     private func write(_ id: String, wireEpoch: Int?) -> MentraLive.PendingMessage {
         MentraLive.PendingMessage(data: Data([1]), id: id, retries: 0, wireEpoch: wireEpoch)
     }

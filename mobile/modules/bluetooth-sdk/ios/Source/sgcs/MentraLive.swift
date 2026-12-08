@@ -2883,12 +2883,32 @@ class MentraLive: NSObject, SGCManager {
     // MARK: - Command Queue
 
     class PendingMessage {
-        init(data: Data, id: String, retries: Int, trace: BleWriteTrace? = nil, wireEpoch: Int? = nil) {
+        init(
+            data: Data,
+            id: String,
+            retries: Int,
+            trace: BleWriteTrace? = nil,
+            wireEpoch: Int? = nil,
+            onDequeued: (() -> Void)? = nil
+        ) {
             self.data = data
             self.id = id
             self.retries = retries
             self.trace = trace
             self.wireEpoch = wireEpoch
+            self.onDequeued = onDequeued
+        }
+
+        /// Runs once when this write leaves the queue: written, or dropped with its session or
+        /// epoch. A command waiting for a reply starts its timer here, so time spent queued
+        /// behind other paced writes doesn't count against it, and a dropped write still
+        /// starts it, so the wait always ends.
+        private var onDequeued: (() -> Void)?
+
+        func leftQueue() {
+            let callback = onDequeued
+            onDequeued = nil
+            callback?()
         }
 
         let data: Data
@@ -2966,13 +2986,16 @@ class MentraLive: NSObject, SGCManager {
         /// first remaining one, so stale writes never cost a drain tick each.
         func dequeue(currentEpoch: Int) -> (command: PendingMessage?, staleIds: [String]) {
             let isStale = { (command: PendingMessage) in command.wireEpoch.map { $0 != currentEpoch } ?? false }
-            let staleIds = commands.filter(isStale).map(\.id)
+            let stale = commands.filter(isStale)
             commands.removeAll(where: isStale)
-            return (commands.isEmpty ? nil : commands.removeFirst(), staleIds)
+            stale.forEach { $0.leftQueue() }
+            return (commands.isEmpty ? nil : commands.removeFirst(), stale.map(\.id))
         }
 
         func removeAll() {
+            let dropped = commands
             commands.removeAll()
+            dropped.forEach { $0.leftQueue() }
         }
     }
 
@@ -3003,6 +3026,8 @@ class MentraLive: NSObject, SGCManager {
     }
 
     private func processSendQueue(_ message: PendingMessage) async {
+        // Reply timers start once the write is out of the queue, written or dropped.
+        defer { message.leftQueue() }
         guard let peripheral = connectedPeripheral,
               let txChar = txCharacteristic
         else {
@@ -6200,18 +6225,26 @@ class MentraLive: NSObject, SGCManager {
         queueSend(data, id: id, trace: nil)
     }
 
-    func queueSend(_ data: Data, id: String, trace: BleWriteTrace?) {
-        enqueueWrite(data, id: id, trace: trace, wireEpoch: nil)
+    func queueSend(_ data: Data, id: String, trace: BleWriteTrace?, onDequeued: (() -> Void)? = nil) {
+        enqueueWrite(data, id: id, trace: trace, wireEpoch: nil, onDequeued: onDequeued)
     }
 
-    private func enqueueWrite(_ data: Data, id: String, trace: BleWriteTrace?, wireEpoch: Int?) {
+    private func enqueueWrite(
+        _ data: Data,
+        id: String,
+        trace: BleWriteTrace?,
+        wireEpoch: Int?,
+        onDequeued: (() -> Void)? = nil
+    ) {
         if let admission = wifiAdbAdmission {
-            guard currentWifiAdbAdmission(admission) else { admission.refused = true; return }
+            guard currentWifiAdbAdmission(admission) else { admission.refused = true; onDequeued?(); return }
             admission.queued += 1
         }
         let significantQueueSize = SIGNIFICANT_BLE_TRACE_QUEUE_SIZE
         // Insert synchronously on MainActor so fragments and dependent commands retain call order.
-        let queueSize = commandQueue.enqueue(PendingMessage(data: data, id: id, retries: 0, trace: trace, wireEpoch: wireEpoch))
+        let queueSize = commandQueue.enqueue(PendingMessage(
+            data: data, id: id, retries: 0, trace: trace, wireEpoch: wireEpoch, onDequeued: onDequeued
+        ))
         if trace != nil, queueSize >= significantQueueSize {
             logBleChunkTrace("queued", trace, extra: [
                 "queueSizeAfterAdd": queueSize,
@@ -8074,6 +8107,16 @@ extension MentraLive {
         glassesMediaVolumeTimeoutWorkItem = nil
     }
 
+    /// Starts the reply timeout once the volume command has left the send queue.
+    private func startGlassesMediaVolumeTimeoutOnceSent() {
+        glassesMediaVolumeLock.lock()
+        let waiting = glassesMediaVolumeGetCompletion != nil || glassesMediaVolumeSetCompletion != nil
+        glassesMediaVolumeLock.unlock()
+        if waiting {
+            scheduleGlassesMediaVolumeTimeout()
+        }
+    }
+
     private func scheduleGlassesMediaVolumeTimeout() {
         cancelGlassesMediaVolumeTimeout()
         let work = DispatchWorkItem { [weak self] in
@@ -8195,7 +8238,7 @@ extension MentraLive {
             "V": 1,
             "B": "",
         ]
-        return sendRawK900Command(command, wakeUp: true)
+        return sendRawK900Command(command, wakeUp: true, onDequeued: startGlassesMediaVolumeTimeoutOnceSent)
     }
 
     private func sendGlassesMediaVolumeSetCommand(level: Int) -> Bool {
@@ -8208,7 +8251,7 @@ extension MentraLive {
                 "V": 1,
                 "B": bodyString,
             ]
-            return sendRawK900Command(command, wakeUp: true)
+            return sendRawK900Command(command, wakeUp: true, onDequeued: startGlassesMediaVolumeTimeoutOnceSent)
         } catch {
             Bridge.log("LIVE: Error encoding cs_vol body: \(error)")
             return false
@@ -8245,7 +8288,6 @@ extension MentraLive {
             return
         }
 
-        scheduleGlassesMediaVolumeTimeout()
         if !sendGlassesMediaVolumeGetCommand() {
             failPendingGlassesVolumeGet(
                 NSError(
@@ -8287,7 +8329,6 @@ extension MentraLive {
             return
         }
 
-        scheduleGlassesMediaVolumeTimeout()
         if !sendGlassesMediaVolumeSetCommand(level: level) {
             failPendingGlassesVolumeSet(
                 NSError(
@@ -8299,7 +8340,11 @@ extension MentraLive {
         }
     }
 
-    private func sendRawK900Command(_ command: [String: Any], wakeUp: Bool = false) -> Bool {
+    private func sendRawK900Command(
+        _ command: [String: Any],
+        wakeUp: Bool = false,
+        onDequeued: (() -> Void)? = nil
+    ) -> Bool {
         do {
             var payload = command
             if wakeUp {
@@ -8316,7 +8361,7 @@ extension MentraLive {
                 Bridge.log("LIVE: Failed to pack raw K900 command")
                 return false
             }
-            queueSend(packet, id: "-1")
+            queueSend(packet, id: "-1", trace: nil, onDequeued: onDequeued)
             return true
         } catch {
             Bridge.log("LIVE: Error building raw K900 command: \(error)")

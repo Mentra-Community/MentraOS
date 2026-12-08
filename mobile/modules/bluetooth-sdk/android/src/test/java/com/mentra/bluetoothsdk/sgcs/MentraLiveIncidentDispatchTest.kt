@@ -580,7 +580,7 @@ class MentraLiveIncidentDispatchTest {
         MentraLive::class.java.getDeclaredField(name).apply { isAccessible = true }.set(live, value)
     }
 
-    private fun queuedWrites(live: MentraLive): List<ByteArray> = (get(live, "sendQueue") as Iterable<*>).map { write ->
+    private fun queuedWrites(live: MentraLive): List<ByteArray> = (get(live, "sendQueue") as BleSendQueue<*>).snapshot().map { it.payload }.map { write ->
         write!!.javaClass.getDeclaredField("data").apply { isAccessible = true }.get(write) as ByteArray
     }
 }
