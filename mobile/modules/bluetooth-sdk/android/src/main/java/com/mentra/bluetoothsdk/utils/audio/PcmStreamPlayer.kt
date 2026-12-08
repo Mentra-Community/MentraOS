@@ -495,7 +495,7 @@ object PcmStreamManager {
      * arrives, through a [PcmStreamPlayer] registered under [streamId]. Blocks the
      * calling (background) thread until the whole body has played and returns the
      * played duration in ms. Throws [PcmUrlPlaybackException]: code "aborted" after
-     * [abort], "http_error" on a non-2xx response, "unsupported_format" for
+     * [abort], "unreachable" when no response came, "http_error" on a non-2xx response, "unsupported_format" for
      * compressed audio, "network_error" when the connection fails (audio already
      * received still plays out first).
      */

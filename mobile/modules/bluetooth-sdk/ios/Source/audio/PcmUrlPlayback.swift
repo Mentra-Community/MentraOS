@@ -17,6 +17,8 @@ final class PcmUrlPlayback: @unchecked Sendable {
     fileprivate var writing = false
     fileprivate var suspended = false
     fileprivate var bodyComplete = false
+    /// The server answered with headers. A failure before that played nothing.
+    fileprivate var responded = false
     fileprivate var bodyError: Error?
     fileprivate var closing = false
     fileprivate var result: Result<Int64, Error>?
@@ -146,6 +148,12 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
 
     private static let compressedContentTypes = ["audio/mpeg", "audio/mp3", "audio/aac", "audio/ogg", "audio/opus", "audio/webm"]
 
+    /// Compressed audio, a text page (a captive portal's sign-in page) or a JSON error would play
+    /// as noise. Same rule as Android; anything else (audio/L16, audio/pcm, octet-stream) is PCM.
+    static func isNotPcm(_ mimeType: String) -> Bool {
+        compressedContentTypes.contains(mimeType) || mimeType.hasPrefix("text/") || mimeType == "application/json"
+    }
+
     let queue = DispatchQueue(label: "com.mentra.pcm-url", qos: .userInitiated)
     private let highWaterBytes: Int
     private let configuration: URLSessionConfiguration
@@ -210,11 +218,12 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
             playback.settle(.failure(PcmStreamError.native("http_error: PCM stream request failed with HTTP \(http.statusCode)")))
             return
         }
-        if let type = response.mimeType?.lowercased(), Self.compressedContentTypes.contains(type) {
+        if let type = response.mimeType?.lowercased(), Self.isNotPcm(type) {
             completionHandler(.cancel)
             playback.settle(.failure(PcmStreamError.native("unsupported_format: PCM stream URL returned \(type), not raw PCM")))
             return
         }
+        playback.responded = true
         completionHandler(.allow)
     }
 
@@ -224,7 +233,9 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
 
     func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let playback = playbacks[task.taskIdentifier] else { return }
-        let failure = error.map { PcmStreamError.native("network_error: PCM stream download failed: \($0.localizedDescription)") as Error }
+        // No answer at all (DNS, TLS, refused connection) played nothing; a drop after it did.
+        let code = playback.responded ? "network_error" : "unreachable"
+        let failure = error.map { PcmStreamError.native("\(code): PCM stream download failed: \($0.localizedDescription)") as Error }
         playback.complete(error: failure)
     }
 
