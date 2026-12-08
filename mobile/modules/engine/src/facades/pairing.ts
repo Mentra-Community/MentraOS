@@ -37,7 +37,7 @@ import {
   type AutomaticReportSubmissionStatus,
 } from "../services/AutomaticReportResult"
 import {pushAllBluetoothSettings} from "../services/GlassesSettingsSync"
-import {ControllerTypes} from "../types"
+import {ControllerTypes, DeviceTypes} from "../types"
 import {submitAutomaticReport} from "./reports"
 
 export type {IdentitySnapshot} from "../services/PairingIdentity"
@@ -395,6 +395,18 @@ export const pairing = {
    */
   abandonAttempt: async (options?: {clearPendingSelection?: boolean}): Promise<void> => {
     const selection = snapshotPendingSelection()
+    const identity = projectPairingIdentity()
+    if (identity.kind === "paired" && identity.model.includes(DeviceTypes.SIMULATED)) {
+      // Phone Mode: the scan swapped the native Simulated glasses out for the
+      // scanned model's driver, which stopped the phone mic and left no glasses
+      // (the store still reads "connected", so the branch below would only stop
+      // the scan). Put the phone back in Phone Mode.
+      console.log("PairingIdentity: abandonAttempt — Phone Mode; stopping scan and restoring the simulated glasses")
+      await BluetoothSdk.stopScan()
+      await BluetoothSdk.connectSimulated()
+      if (options?.clearPendingSelection && selection) await clearPendingSelection(selection)
+      return
+    }
     const nativeHasDefault = await hasDefaultDevice().catch((error) => {
       // Explicit cancellation must show its retry affordance when cleanup
       // cannot establish ownership; ordinary back-out still preserves pairing.

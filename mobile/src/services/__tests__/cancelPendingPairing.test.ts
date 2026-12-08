@@ -88,6 +88,35 @@ describe("explicit cancellation of unfinished pairing", () => {
     expect(pairing.identity()).toEqual({kind: "none"})
   })
 
+  it.each([{clearPendingSelection: true}, undefined])(
+    "puts Phone Mode back when its scan is abandoned (%p): the scan swapped out the simulated glasses",
+    async (options) => {
+      // Phone Mode is connected in the store, which the scan's driver swap leaves stale.
+      await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Simulated Glasses")
+      jest.mocked(hasDefaultDevice).mockResolvedValue(true)
+      useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+
+      await pairing.abandonAttempt(options)
+
+      expect(bluetoothSdkMock.stopScan).toHaveBeenCalledTimes(1)
+      expect(bluetoothSdkMock.connectSimulated).toHaveBeenCalledTimes(1)
+      expect(bluetoothSdkMock.forget).not.toHaveBeenCalled()
+      expect(bluetoothSdkMock.disconnect).not.toHaveBeenCalled()
+      expect(pendingModel()).toBe(options ? "" : MODEL)
+      expect(pairing.identity()).toEqual({kind: "paired", model: "Simulated Glasses", name: "Simulated Glasses"})
+    },
+  )
+
+  it("does not touch Phone Mode when real glasses are paired", async () => {
+    await promotePairing()
+    jest.mocked(hasDefaultDevice).mockResolvedValue(true)
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+
+    await pairing.abandonAttempt()
+
+    expect(bluetoothSdkMock.connectSimulated).not.toHaveBeenCalled()
+  })
+
   it("keeps the pending selection when an ordinary attempt is abandoned", async () => {
     await pairing.abandonAttempt()
 
