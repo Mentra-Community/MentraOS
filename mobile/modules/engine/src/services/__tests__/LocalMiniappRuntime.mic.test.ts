@@ -176,7 +176,12 @@ describe("meeting join gate", () => {
    * Read from the source rather than retyped: the whole point is that Mentra Call cannot start a
    * call without a microphone session, while other joiners keep working without one.
    */
-  const handler = source.slice(source.search(/^  private async handleMeetingJoin\(/m))
+  // As one line, with no trailing commas: the formatter may wrap a call over several.
+  const handler = source
+    .slice(source.search(/^  private async handleMeetingJoin\(/m))
+    .replace(/\(\s*\n\s*/g, "(")
+    .replace(/,?\s*\n\s*\)/g, ")")
+    .replace(/,\s*\n\s*/g, ", ")
 
   test("an allowlisted package without a session is refused", () => {
     expect(handler).toContain("micSessionManager.hasGlassesSession(packageName)")

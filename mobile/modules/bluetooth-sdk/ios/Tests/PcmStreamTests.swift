@@ -68,6 +68,8 @@ private final class StubPcmURLProtocol: URLProtocol {
         var failure: Error?
         /// Leave the response open after the chunks until the task is cancelled.
         var hang = false
+        /// Fail before any response, like a DNS, TLS or connection failure.
+        var unreachable: Error?
     }
 
     private static let lock = NSLock()
@@ -92,6 +94,10 @@ private final class StubPcmURLProtocol: URLProtocol {
         Self.lock.lock()
         let script = Self.scripts[request.url?.path ?? ""] ?? Script(status: 404)
         Self.lock.unlock()
+        if let unreachable = script.unreachable {
+            client?.urlProtocol(self, didFailWithError: unreachable)
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: script.status,
@@ -243,6 +249,30 @@ final class PcmUrlPlaybackTests: XCTestCase {
         XCTAssertTrue(sink.written.isEmpty)
     }
 
+    func testCaptivePortalPageIsRejectedInsteadOfPlayedAsNoise() async {
+        let url = StubPcmURLProtocol.serve("/portal", .init(contentType: "text/html", chunks: [Data("<html>".utf8)]))
+        let sink = RecordingSink()
+        do {
+            _ = try await makeLoader().start(url: url, sink: sink).wait()
+            XCTFail("Expected an HTML body to be rejected")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("unsupported_format"), error.localizedDescription)
+        }
+        XCTAssertTrue(sink.written.isEmpty)
+    }
+
+    func testNoResponseRejectsAsUnreachable() async {
+        let url = StubPcmURLProtocol.serve("/unreachable", .init(unreachable: URLError(.cannotConnectToHost)))
+        let sink = RecordingSink()
+        do {
+            _ = try await makeLoader().start(url: url, sink: sink).wait()
+            XCTFail("Expected the failed connection to reject")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("unreachable:"), error.localizedDescription)
+        }
+        XCTAssertTrue(sink.written.isEmpty)
+    }
+
     func testDroppedConnectionPlaysWhatArrivedThenRejects() async {
         let failure = URLError(.networkConnectionLost)
         let url = StubPcmURLProtocol.serve("/dropped", .init(chunks: [Data([1, 2, 3, 4, 5])], failure: failure))
@@ -251,7 +281,7 @@ final class PcmUrlPlaybackTests: XCTestCase {
             _ = try await makeLoader().start(url: url, sink: sink).wait()
             XCTFail("Expected the dropped connection to reject")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("download failed"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.hasPrefix("network_error:"), error.localizedDescription)
         }
         XCTAssertEqual(sink.written, Data([1, 2, 3, 4]))
         XCTAssertEqual(sink.closeCount, 1, "What arrived plays out before the error")

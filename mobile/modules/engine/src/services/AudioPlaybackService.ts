@@ -1026,7 +1026,7 @@ class AudioPlaybackService {
     } catch (error) {
       // An abort already ended the stream as interrupted; ignore its rejection.
       if (stream.ended) return
-      // Keep the native code (http_error, unsupported_format, network_error,
+      // Keep the native code (unreachable, http_error, unsupported_format, network_error,
       // "not open") so the caller can tell a refused request from a dropped one.
       const code = (error as {code?: unknown} | null)?.code
       const text = error instanceof Error ? error.message : String(error)

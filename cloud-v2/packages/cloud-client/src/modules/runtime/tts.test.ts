@@ -92,31 +92,22 @@ test("a different runtime endpoint requires a new readiness check", async () => 
   expect(source.audioUrl).toStartWith("https://second.test/");
 });
 
-test("pcm_24000 requests raw PCM and caches its readiness separately from MP3", async () => {
-  const paths: string[] = [];
+test("pcm_24000 returns the stream URL at once, with no readiness check", async () => {
+  let heads = 0;
   const tts = new Tts({
-    http: fakeHttp(async (path) => {
-      paths.push(path);
-      const pcm = path.includes("format=pcm_24000");
-      return new Response(null, {
-        headers: { "content-type": pcm ? "audio/pcm;encoding=s16le;rate=24000;channels=1" : "audio/mpeg" },
-      });
+    http: fakeHttp(async () => {
+      heads++;
+      return new Response(null, { headers: { "content-type": "audio/mpeg" } });
     }),
   });
-  const pcm = await tts.speak("Streamed", { format: "pcm_24000", reusePreflight: true });
-  expect(pcm.audioUrl).toContain("format=pcm_24000");
-  expect(pcm.contentType).toBe("audio/pcm;encoding=s16le;rate=24000;channels=1");
-  await tts.speak("Streamed again", { format: "pcm_24000", reusePreflight: true });
-  expect(paths).toHaveLength(1);
-  const mp3 = await tts.speak("Clip", { reusePreflight: true });
-  expect(paths).toHaveLength(2);
-  expect(mp3.audioUrl).not.toContain("format=");
-  expect(mp3.contentType).toBe("audio/mpeg");
-});
-
-test("refuses PCM from a runtime that answers MP3 for every format", async () => {
-  const tts = new Tts({
-    http: fakeHttp(async () => new Response(null, { headers: { "content-type": "audio/mpeg" } })),
+  const pcm = await tts.speak("Streamed", { format: "pcm_24000" });
+  expect(heads).toBe(0);
+  expect(pcm).toEqual({
+    audioUrl: "https://runtime.test/api/tts/speak?text=Streamed&format=pcm_24000",
+    contentType: "audio/pcm;encoding=s16le;rate=24000;channels=1",
+    source: "cloud",
   });
-  await expect(tts.speak("Hello", { format: "pcm_24000" })).rejects.toThrow("does not support format pcm_24000");
+  const mp3 = await tts.speak("Clip");
+  expect(heads).toBe(1);
+  expect(mp3.audioUrl).not.toContain("format=");
 });

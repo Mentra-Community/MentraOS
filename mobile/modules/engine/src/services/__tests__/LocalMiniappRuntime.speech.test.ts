@@ -102,7 +102,7 @@ describe("cloud speech streams into the PCM player", () => {
     test(`every miniapp streams raw PCM with the shared startup buffer (${appId})`, async () => {
       const {host, streams, plays, ttsSpeak} = createHost()
       await host.handleSpeak(appId, {text: "A laptop and phone on a wooden desk.", volume: 0.6}, "speech")
-      expect(ttsSpeak.mock.calls[0]?.[1]).toMatchObject({reusePreflight: true, format: "pcm_24000"})
+      expect(ttsSpeak.mock.calls[0]?.[1]).toEqual({format: "pcm_24000"})
       expect(plays).toHaveLength(0)
       expect(streams).toHaveLength(1)
       expect(streams[0].request).toEqual({
@@ -149,7 +149,13 @@ describe("cloud speech streams into the PCM player", () => {
     streams[0].complete("first", true, null, 900, "completed")
     await second
     expect(streams.map((stream) => stream.request.requestId)).toEqual(["first", "second"])
-    expect(host.sendResult).toHaveBeenCalledWith("com.example.speech", "first", true, {completed: true, duration: 900}, undefined)
+    expect(host.sendResult).toHaveBeenCalledWith(
+      "com.example.speech",
+      "first",
+      true,
+      {completed: true, duration: 900},
+      undefined,
+    )
   })
 
   test("stopOtherAudio cuts off the sentence being said and the ones queued", async () => {
@@ -160,8 +166,17 @@ describe("cloud speech streams into the PCM player", () => {
     await host.handleSpeak("com.example.speech", {text: "New answer.", stopOtherAudio: true}, "new")
     expect(audioPlaybackService.cancelPlayback).toHaveBeenCalledWith("old")
     for (const id of ["old", "queued"])
-      expect(host.sendResult).toHaveBeenCalledWith("com.example.speech", id, true, {completed: false, duration: null}, undefined)
-    expect(streams.map((stream) => stream.request)).toMatchObject([{requestId: "old"}, {requestId: "new", stopOtherAudio: true}])
+      expect(host.sendResult).toHaveBeenCalledWith(
+        "com.example.speech",
+        id,
+        true,
+        {completed: false, duration: null},
+        undefined,
+      )
+    expect(streams.map((stream) => stream.request)).toMatchObject([
+      {requestId: "old"},
+      {requestId: "new", stopOtherAudio: true},
+    ])
   })
 
   test("a connection lost mid-sentence ends speech with an error, not an offline restart", async () => {
@@ -207,8 +222,13 @@ describe("cloud speech streams into the PCM player", () => {
     expect(plays[0].request.audioUrl).toBe("file://offline.wav")
   })
 
-  test("native refusal codes and an output change before the first byte also fall back", async () => {
-    for (const error of ["http_error: HTTP 429", "unsupported_format: audio/mpeg", "pcm stream speech is not open"]) {
+  test("no response, native refusal codes and an output change before the first byte also fall back", async () => {
+    for (const error of [
+      "unreachable: PCM stream request failed: Unable to resolve host",
+      "http_error: HTTP 429",
+      "unsupported_format: audio/mpeg",
+      "pcm stream speech is not open",
+    ]) {
       const {host, streams, plays} = createHost()
       await host.handleSpeak("com.example.speech", {text: "An answer."}, "speech")
       streams[0].complete("speech", false, error, 0, "error")

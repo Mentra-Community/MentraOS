@@ -30,12 +30,17 @@ class PcmUrlPlaybackTest {
     }
 
     @Test
-    fun compressedContentTypesAreRejectedAndRawTypesPlayed() {
-        for (type in listOf("audio/mpeg", "Audio/MPEG; charset=binary", "audio/mp3", "audio/aac", "audio/ogg", "audio/opus", "audio/webm")) {
-            assertTrue(type, PcmUrlPlayback.isCompressedAudio(type))
+    fun compressedAudioTextAndJsonAreRejectedAndRawTypesPlayed() {
+        val refused = listOf(
+            "audio/mpeg", "Audio/MPEG; charset=binary", "audio/mp3", "audio/aac", "audio/ogg", "audio/opus", "audio/webm",
+            // A captive portal's page or a JSON error would otherwise play as noise.
+            "text/html; charset=utf-8", "text/plain", "application/json",
+        )
+        for (type in refused) {
+            assertTrue(type, PcmUrlPlayback.isNotPcm(type))
         }
         for (type in listOf(null, "", "audio/L16; rate=24000", "audio/pcm", "application/octet-stream")) {
-            assertFalse(type.toString(), PcmUrlPlayback.isCompressedAudio(type))
+            assertFalse(type.toString(), PcmUrlPlayback.isNotPcm(type))
         }
         assertEquals("audio/mpeg", PcmUrlPlayback.mediaType(" Audio/MPEG ; q=1"))
     }

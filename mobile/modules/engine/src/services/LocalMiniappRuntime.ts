@@ -133,11 +133,7 @@ import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./Minia
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
 import {LocalMiniappStorage} from "./LocalMiniappStorage"
 import {isLocalBuildContext} from "./miniappBuildKind"
-import {
-  configureMiniappDataPartitions,
-  miniappDataSessionOf,
-  resolveMiniappDataPartition,
-} from "./miniappDataPartition"
+import {configureMiniappDataPartitions, miniappDataSessionOf, resolveMiniappDataPartition} from "./miniappDataPartition"
 import {sameCoreUrl} from "./fleet/coreUrl"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {installMiniapp, InstallMiniappError, type InstallMiniappErrorCode} from "./installMiniapp"
@@ -351,13 +347,15 @@ const CLOUD_SPEECH_JITTER_MS = 250
 const SUPPRESS_CLOUD_UPLINK_DURING_SPEECH = false
 
 /**
- * True when cloud speech failed before any audio played: the runtime refused
- * it (an HTTP status, or a body that isn't PCM), or the audio output changed
- * before the first byte. A dropped connection mid-sentence is not one of these.
+ * True when cloud speech failed before any audio played: no response came
+ * (DNS, TLS, refused connection), the runtime refused it (an HTTP status, or a
+ * body that isn't PCM), or the audio output changed before the first byte. A
+ * dropped connection mid-sentence is not one of these.
  */
 function cloudSpeechRefused(error: string | null): boolean {
   return (
-    error !== null && /\bhttp_error\b|\bunsupported_format\b|\bnot open\b|\b(?:HTTP|status)\b|\b[45]\d\d\b/i.test(error)
+    error !== null &&
+    /\bunreachable\b|\bhttp_error\b|\bunsupported_format\b|\bnot open\b|\b(?:HTTP|status)\b|\b[45]\d\d\b/i.test(error)
   )
 }
 
@@ -1165,7 +1163,8 @@ class LocalMiniappRuntime {
     fetchFile: (sha256) => cloudClientService.core.fleet.configurationFile(sha256),
     files: {
       has: (packageName, key) => this.blobStore.hasBlob(packageName, key),
-      store: async (packageName, key, bytes, mimeType) => void this.blobStore.storeCachedBytes(packageName, key, bytes, mimeType),
+      store: async (packageName, key, bytes, mimeType) =>
+        void this.blobStore.storeCachedBytes(packageName, key, bytes, mimeType),
     },
     notify: (packageName, recovered) => this.pushConfiguration(packageName, recovered),
   })
@@ -1602,7 +1601,9 @@ class LocalMiniappRuntime {
         )
         break
       case MiniappRequestType.BLOB_COPY:
-        this.enqueueBlobRequest(packageName, requestId, () => this.blobStore.handleCopy(packageName, payload, requestId))
+        this.enqueueBlobRequest(packageName, requestId, () =>
+          this.blobStore.handleCopy(packageName, payload, requestId),
+        )
         break
       case MiniappRequestType.BLOB_SET_CACHED:
         this.enqueueBlobRequest(packageName, requestId, () =>
@@ -1884,8 +1885,7 @@ class LocalMiniappRuntime {
 
     // Read current glasses capabilities from the settings store
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      | DeviceTypes
-      | undefined
+      DeviceTypes | undefined
     const capabilities = getModelCapabilities(defaultWearable || DeviceTypes.NONE)
 
     // Build the declared-permission record for the SDK's session.permissions
@@ -1926,7 +1926,14 @@ class LocalMiniappRuntime {
         // videoPassthrough: the relay's native passthrough codecs exist on Android only.
         // Every request type this runtime implements; the SDK refuses any other with "needs a newer Mentra App".
         requestTypes: Object.values(MiniappRequestType),
-        hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true, videoPassthrough: Platform.OS === "android"},
+        hostFeatures: {
+          captureAudio: true,
+          initReady: true,
+          transcriptionListeners: true,
+          miniappInstall: true,
+          telemetry: true,
+          videoPassthrough: Platform.OS === "android",
+        },
       },
       requestId,
     )
@@ -3082,9 +3089,9 @@ class LocalMiniappRuntime {
         if (run.cancelled) return true
         let audioUrl: string
         try {
+          // PCM sends no readiness check: the native player refuses an HTTP
+          // error or a non-PCM body at once, and the offline fallback follows.
           const source = await cloudClientService.tts.speak(cloudText, {
-            // Every cloud speech request skips a repeat readiness check for 30 s.
-            reusePreflight: true,
             format: CLOUD_SPEECH_FORMAT,
             ...(voiceExplicit && voice !== "default" ? {voice_id: voice} : {}),
             ...(modelId ? {model_id: modelId} : {}),
@@ -4158,7 +4165,11 @@ class LocalMiniappRuntime {
    * that declares PHONE_CAMERA (the hardware check lets it run without a glasses camera for that). Either
    * way the miniapp gets the same PhotoTaken. The glasses' camera needs CAMERA, the phone's PHONE_CAMERA.
    */
-  private async handleTakePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
+  private async handleTakePhoto(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
     const source = payload.source
     if (source !== undefined && source !== "glasses" && source !== "phone") {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -4201,8 +4212,7 @@ class LocalMiniappRuntime {
   private glassesCameraConnected(): boolean {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) return false
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      | DeviceTypes
-      | undefined
+      DeviceTypes | undefined
     return getModelCapabilities(defaultWearable || DeviceTypes.NONE).hasCamera
   }
 
@@ -4230,7 +4240,12 @@ class LocalMiniappRuntime {
       } else if (payload.stage === "preview") {
         this.sendResult(packageName, requestId, true, await capture.preview)
       } else {
-        this.sendResult(packageName, requestId, true, await this.keepPhotoForMiniapp(packageName, await capture.photo()))
+        this.sendResult(
+          packageName,
+          requestId,
+          true,
+          await this.keepPhotoForMiniapp(packageName, await capture.photo()),
+        )
         if (requestId) fleetEvents.photo({operationId: photoId, stage: "delivered"})
       }
     } catch (err) {
@@ -4773,7 +4788,10 @@ class LocalMiniappRuntime {
     // Other joiners are not required to: without a session the BLE LC3 uplink is simply not
     // selected and the audio rides the WHIP capture path, exactly as it did before.
     const glassesSession = micSessionManager.hasGlassesSession(packageName)
-    const voiceCall = isVoiceCallPackage(packageName, this.connectedApps.get(packageName)?.installedManifest?.variant?.of)
+    const voiceCall = isVoiceCallPackage(
+      packageName,
+      this.connectedApps.get(packageName)?.installedManifest?.variant?.of,
+    )
     if (voiceCall && !glassesSession) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.MIC_SESSION_REQUIRED,
@@ -6532,7 +6550,9 @@ class LocalMiniappRuntime {
     // apply to the auto-mode TRANSCRIPTION subscription (the wire schema has
     // no hints field on specific-language sources — the language IS the hint
     // there), and are deliberately NOT attached to translation sources.
-    const hintUnion = [...new Set([...this.connectedApps.keys()].flatMap((app) => this.transcriptionHintsOf(app)))].sort()
+    const hintUnion = [
+      ...new Set([...this.connectedApps.keys()].flatMap((app) => this.transcriptionHintsOf(app))),
+    ].sort()
     const langSource = (code: string): LanguageSource =>
       code === "auto" || code === "*" ? {mode: "auto"} : {mode: "specific", code}
     for (const stream of cloudStreams) {
@@ -7379,8 +7399,7 @@ class LocalMiniappRuntime {
   /** The host's compatibility policy for installs and updates. */
   public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy {
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      | DeviceTypes
-      | undefined
+      DeviceTypes | undefined
     return {
       hostVersion: getConfigValues().hostVersion,
       hardwareCapabilities: getModelCapabilities(defaultWearable || DeviceTypes.NONE),

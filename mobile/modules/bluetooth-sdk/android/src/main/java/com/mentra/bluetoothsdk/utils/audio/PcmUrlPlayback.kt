@@ -9,7 +9,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * A URL playback failure. [code] is "aborted", "http_error" (non-2xx), "unsupported_format"
+ * A URL playback failure. [code] is "aborted", "unreachable" (no response), "http_error" (non-2xx), "unsupported_format"
  * (compressed audio instead of raw PCM) or "network_error".
  */
 class PcmUrlPlaybackException(val code: String, message: String, cause: Throwable? = null) :
@@ -61,8 +61,9 @@ internal class PcmUrlPlayback(
         private const val READ_BUFFER_BYTES = 8 * 1024
 
         /**
-         * Compressed audio would play as noise. Same list as iOS; anything else (audio/L16,
-         * audio/pcm, application/octet-stream, no type) is played as raw PCM.
+         * Compressed audio, a text page (a captive portal's sign-in page) or a JSON error would
+         * play as noise. Same rule as iOS; anything else (audio/L16, audio/pcm,
+         * application/octet-stream, no type) is played as raw PCM.
          */
         private val COMPRESSED_CONTENT_TYPES =
                 setOf("audio/mpeg", "audio/mp3", "audio/aac", "audio/ogg", "audio/opus", "audio/webm")
@@ -71,8 +72,10 @@ internal class PcmUrlPlayback(
         internal fun mediaType(contentType: String?): String? =
                 contentType?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
-        internal fun isCompressedAudio(contentType: String?): Boolean =
-                mediaType(contentType) in COMPRESSED_CONTENT_TYPES
+        internal fun isNotPcm(contentType: String?): Boolean {
+            val type = mediaType(contentType) ?: return false
+            return type in COMPRESSED_CONTENT_TYPES || type.startsWith("text/") || type == "application/json"
+        }
 
         private val client: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -136,7 +139,12 @@ internal class PcmUrlPlayback(
                     pending.execute()
                 } catch (e: IOException) {
                     if (cancelled) throw aborted()
-                    throw downloadFailed(e)
+                    // No answer at all (DNS, TLS, refused connection): nothing played.
+                    throw PcmUrlPlaybackException(
+                            "unreachable",
+                            "PCM stream request failed: ${e.message ?: e.javaClass.simpleName}",
+                            e,
+                    )
                 }
         response.use {
             if (!response.isSuccessful) {
@@ -146,7 +154,7 @@ internal class PcmUrlPlayback(
                 )
             }
             val contentType = response.header("Content-Type")
-            if (isCompressedAudio(contentType)) {
+            if (isNotPcm(contentType)) {
                 throw PcmUrlPlaybackException(
                         "unsupported_format",
                         "PCM stream URL returned ${mediaType(contentType)}, not raw PCM",
