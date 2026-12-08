@@ -53,7 +53,7 @@ changes. Adding this JS package alone cannot reroute logs in an older binary.
   `react-native-macos` host requires macOS `14+` and a matching React Native / Expo
   Modules toolchain; the iOS/Android config plugin does not generate a Mac host.
 - A physical phone for real Bluetooth testing.
-- Bluetooth permissions, plus Android location permission where BLE scanning requires it.
+- Bluetooth permissions, plus Android location permission on Android 11 and older, where BLE scanning requires it.
 
 ## Install
 
@@ -134,7 +134,7 @@ Android apps should request the permissions required by the features they use:
 }
 ```
 
-Some Android 12+ devices require Location permission and Location services before BLE scan callbacks are delivered.
+The SDK declares `BLUETOOTH_SCAN` with `neverForLocation`: on Android 12+ its scans need neither Location permission nor Location services, in the foreground or the background.
 
 ### Android Foreground Service Types
 
