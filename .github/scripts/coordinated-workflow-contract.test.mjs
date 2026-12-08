@@ -31,16 +31,6 @@ function jobBlock(source, name) {
   return next === -1 ? rest : rest.slice(0, next + 1)
 }
 
-test("the public Engine iOS consumer keeps Mapbox credentials with both Pod and SPM resolution", () => {
-  const ios = jobBlock(workflow("reusable-coordinated-engine-consumer.yml"), "ios")
-  const home = "HOME: ${{ runner.temp }}/engine-consumer-home-${{ github.run_id }}-${{ github.run_attempt }}"
-  const step = (name) => ios.split(`      - name: ${name}\n`)[1]?.split(/\n      - /)[0]
-  for (const name of ["Configure Mapbox package access", "Prebuild and resolve the autolinked iOS host", "Compile the external iOS host without signing", "Remove this job's Mapbox credentials"]) {
-    assert.ok(step(name)?.includes(home), `${name} must use the same private credential home`)
-  }
-  assert.match(step("Remove this job's Mapbox credentials"), /if: always\(\)/)
-  assert.match(step("Remove this job's Mapbox credentials"), /rm -f "\$HOME\/\.netrc"/)
-})
 
 test("every internal release-asset fetch has authenticated R2 credentials in its step scope", () => {
   const directory = new URL("../workflows/", import.meta.url)
@@ -656,7 +646,6 @@ test("coordinated docs publish only after finalization to the matching channel",
     /allocate-asg-version\.mjs \\\n[\s\S]{0,300}--build-number "\$\(jq -er \.native\.buildNumber release-intent\/release-plan\.json\)"/,
   )
   const examples = jobBlock(coordinator, "examples")
-  const engineConsumer = jobBlock(coordinator, "engine-consumer")
   const exampleTestflight = jobBlock(coordinator, "example-testflight")
   const exampleGooglePlay = jobBlock(coordinator, "example-google-play")
   const docs = jobBlock(coordinator, "docs")
@@ -669,10 +658,9 @@ test("coordinated docs publish only after finalization to the matching channel",
   // make the beta incomplete.
   assert.match(
     finalize,
-    /^    needs: \[plan, cloud-v2, runtime-image, ota, npm, sdk-native, mobile, engine-consumer\]$/m,
+    /^    needs: \[plan, cloud-v2, runtime-image, ota, npm, sdk-native, mobile\]$/m,
   )
   assert.doesNotMatch(finalize.split("\n    runs-on:")[0], /examples|example-testflight|example-google-play/)
-  assert.match(engineConsumer, /^    needs: \[plan, npm\]$/m)
   // The examples build from source in parallel with the packages and apps,
   // stamped with the release's OTA pin, and upload their own files.
   assert.match(examples, /^    needs: \[plan, ota\]$/m)
@@ -702,7 +690,6 @@ test("coordinated docs publish only after finalization to the matching channel",
   assert.equal([...plan.matchAll(/if: steps\.restore-plan\.outputs\.restored != 'true'/g)].length, 1)
   assert.doesNotMatch(plan, /source_timestamp/)
   assert.match(exampleTestflight, /reusable-coordinated-example-testflight\.yml/)
-  assert.match(finalize, /needs\.engine-consumer\.result == 'success'/)
   assert.match(docs, /^    needs: \[plan, examples, example-testflight\]$/m)
   assert.doesNotMatch(docs, /needs\.(finalize-example|example-google-play)/)
   assert.match(docs, /EXAMPLE_APK_URL: \$\{\{ needs\.examples\.outputs\.react_native_url \}\}/)
