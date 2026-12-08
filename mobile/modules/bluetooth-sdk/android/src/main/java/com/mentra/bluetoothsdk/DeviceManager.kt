@@ -59,6 +59,8 @@ import kotlin.jvm.JvmStatic
 class DeviceManager internal constructor(initializeHardware: Boolean) {
     constructor() : this(initializeHardware = true)
     companion object {
+        /** Well past a full send queue plus the 2 s reply timeout. */
+        private const val GLASSES_VOLUME_STALL_GUARD_SECONDS = 30L
 
         @Volatile
         private var _instance: DeviceManager? = null
@@ -2210,7 +2212,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                 latch.countDown()
             }
         )
-        val completed = latch.await(5, TimeUnit.SECONDS)
+        // MentraLive times out the reply itself, from when the command leaves the BLE send
+        // queue; this only guards against a send queue that never drains.
+        val completed = latch.await(GLASSES_VOLUME_STALL_GUARD_SECONDS, TimeUnit.SECONDS)
         if (!completed) {
             throw IllegalStateException("glasses_volume_timeout")
         }
@@ -2235,7 +2239,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                 latch.countDown()
             }
         )
-        val completed = latch.await(5, TimeUnit.SECONDS)
+        // MentraLive times out the reply itself, from when the command leaves the BLE send
+        // queue; this only guards against a send queue that never drains.
+        val completed = latch.await(GLASSES_VOLUME_STALL_GUARD_SECONDS, TimeUnit.SECONDS)
         if (!completed) {
             throw IllegalStateException("glasses_volume_timeout")
         }

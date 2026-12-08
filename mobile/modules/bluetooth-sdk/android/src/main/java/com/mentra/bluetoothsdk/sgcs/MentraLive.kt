@@ -782,10 +782,9 @@ class MentraLive : SGCManager() {
     private data class QueuedBleWrite(
             val data: ByteArray,
             val trace: BleWriteTrace?,
-            val sessionGeneration: Long
     )
 
-    private var sendQueue = ConcurrentLinkedQueue<QueuedBleWrite>()
+    private val sendQueue = BleSendQueue<QueuedBleWrite>()
     private val bleWriteTraceSequence = AtomicLong(1)
     private var inFlightBleWriteTrace: BleWriteTrace? = null
     private var inFlightBleWriteStartedAtMs = 0L
@@ -3411,18 +3410,17 @@ class MentraLive : SGCManager() {
 
         // Send the next item from this BLE session. A retry can race disconnect teardown and land
         // after sendQueue.clear(); the generation check is the deterministic backstop.
-        var queuedWrite = sendQueue.poll()
         val currentGeneration = bleSessionGeneration.get()
-        while (queuedWrite != null && queuedWrite.sessionGeneration != currentGeneration) {
-            Bridge.log(
-                    "LIVE: Dropping stale queued write from BLE session " +
-                            queuedWrite.sessionGeneration +
-                            " (current: " +
-                            currentGeneration +
-                            ")"
-            )
-            queuedWrite = sendQueue.poll()
-        }
+        val queuedWrite =
+                sendQueue.poll(currentGeneration) { stale ->
+                    Bridge.log(
+                            "LIVE: Dropping stale queued write from BLE session " +
+                                    stale.sessionGeneration +
+                                    " (current: " +
+                                    currentGeneration +
+                                    ")"
+                    )
+                }
         if (queuedWrite != null) {
             // Update last send time before sending
             lastSendTimeMs = currentTimeMs
@@ -3435,24 +3433,26 @@ class MentraLive : SGCManager() {
             )
             logBleWriteTrace(
                     "dequeued",
-                    queuedWrite.trace,
+                    queuedWrite.payload.trace,
                     mapOf(
                             "queueDelayMs" to
-                                    (queuedWrite.trace?.let { currentTimeMs - it.queuedAtMs }),
+                                    (queuedWrite.payload.trace?.let { currentTimeMs - it.queuedAtMs }),
                             "timeSinceLastSendMs" to timeSinceLastSendMs,
                             "queueSizeAfterPoll" to sendQueue.size
                     )
             )
-            sendDataInternal(queuedWrite)
+            sendDataInternal(queuedWrite.payload, queuedWrite.sessionGeneration)
+            // Reply timers start now that the bytes went out, not while they waited in line.
+            queuedWrite.leftQueue()
         }
     }
 
     /** Send data through BLE */
-    private fun sendDataInternal(write: QueuedBleWrite?) {
-        if (!isConnected || write == null) {
+    private fun sendDataInternal(write: QueuedBleWrite, sessionGeneration: Long) {
+        if (!isConnected) {
             return
         }
-        if (write.sessionGeneration != bleSessionGeneration.get()) {
+        if (sessionGeneration != bleSessionGeneration.get()) {
             Bridge.log("LIVE: Dropping stale BLE write before GATT transmission")
             return
         }
@@ -3501,11 +3501,15 @@ class MentraLive : SGCManager() {
         }
     }
 
-    /** Queue data to be sent */
+    /**
+     * Queue data to be sent. [onDequeued] runs once the write leaves the queue (sent, or dropped
+     * with its session): a command waiting for a reply starts its timer there.
+     */
     private fun queueData(
             data: ByteArray?,
             trace: BleWriteTrace? = null,
-            sessionGeneration: Long = bleSessionGeneration.get()
+            sessionGeneration: Long = bleSessionGeneration.get(),
+            onDequeued: (() -> Unit)? = null,
     ) {
         if (data != null) {
             val queuedTrace =
@@ -3515,7 +3519,13 @@ class MentraLive : SGCManager() {
                                             trace.queuedAtMs
                                     else System.currentTimeMillis()
                     )
-            sendQueue.add(QueuedBleWrite(data, queuedTrace, sessionGeneration))
+            sendQueue.add(
+                    BleSendQueue.Entry(
+                            QueuedBleWrite(data, queuedTrace),
+                            sessionGeneration,
+                            onDequeued,
+                    )
+            )
             logBleChunkTrace(
                     "queued",
                     queuedTrace,
@@ -3651,7 +3661,13 @@ class MentraLive : SGCManager() {
                             json,
                             jsonStr.length
                     )
-                    val accepted = sendDataToGlasses(jsonStr, wakeup, sessionGeneration, bridgeLogging)
+                    val accepted =
+                            sendDataToGlasses(jsonStr, wakeup, sessionGeneration, bridgeLogging) {
+                                handler.postDelayed(
+                                        { checkMessageAck(messageId, sessionGeneration) },
+                                        ackTimeout
+                                )
+                            }
                     if (!accepted) pendingMessages.remove(messageId)
                     return accepted
                 }
@@ -3718,9 +3734,7 @@ class MentraLive : SGCManager() {
                         wakeup,
                 )
         pendingMessages[messageId] = pendingMessage
-
-        // Schedule ACK timeout with custom timeout
-        handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, timeoutMs)
+        // The ACK timeout starts when the message's last write leaves the send queue (sendJson).
 
         transportLog(
                 "LIVE: 📋 Tracking message " + messageId + " for ACK (timeout: " + timeoutMs + "ms)",
@@ -3838,10 +3852,14 @@ class MentraLive : SGCManager() {
                         retryMessage.retryCount +
                         ")"
         )
-        sendDataToGlasses(pendingMessage.messageData, pendingMessage.wakeup, sessionGeneration)
-
-        // Schedule next ACK check
-        handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, ACK_TIMEOUT_MS)
+        // Schedule the next ACK check once the retry has left the send queue
+        sendDataToGlasses(
+                pendingMessage.messageData,
+                pendingMessage.wakeup,
+                sessionGeneration,
+        ) {
+            handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, ACK_TIMEOUT_MS)
+        }
     }
 
     /** The BLE session whose version_info has arrived; stops [requestVersionInfoUntilAnswered]. */
@@ -9383,6 +9401,15 @@ class MentraLive : SGCManager() {
         }
     }
 
+    /** Starts the reply timeout once the volume command has left the send queue. */
+    private fun startGlassesMediaVolumeTimeoutOnceSent() {
+        synchronized(glassesMediaVolumeLock) {
+            if (pendingGetGlassesVolumeSuccess != null || pendingSetGlassesVolumeSuccess != null) {
+                scheduleGlassesMediaVolumeTimeoutLocked()
+            }
+        }
+    }
+
     private fun scheduleGlassesMediaVolumeTimeoutLocked() {
         cancelGlassesMediaVolumeTimeoutLocked()
         glassesMediaVolumeTimeoutRunnable = Runnable {
@@ -9428,7 +9455,7 @@ class MentraLive : SGCManager() {
                             k900LengthEndian()
                     )
             Bridge.log("LIVE: AUDIO: Sending cs_getvol command: " + jsonStr)
-            queueData(packedData)
+            queueData(packedData, onDequeued = ::startGlassesMediaVolumeTimeoutOnceSent)
             return true
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating cs_getvol", e)
@@ -9452,7 +9479,7 @@ class MentraLive : SGCManager() {
                             K900ProtocolUtils.CMD_TYPE_STRING,
                             k900LengthEndian()
                     )
-            queueData(packedData)
+            queueData(packedData, onDequeued = ::startGlassesMediaVolumeTimeoutOnceSent)
             return true
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating cs_vol", e)
@@ -9540,7 +9567,6 @@ class MentraLive : SGCManager() {
             }
             pendingGetGlassesVolumeSuccess = onSuccess
             pendingGetGlassesVolumeError = onError
-            scheduleGlassesMediaVolumeTimeoutLocked()
         }
         if (!sendGlassesMediaVolumeGetCommand()) {
             synchronized(glassesMediaVolumeLock) {
@@ -9569,7 +9595,6 @@ class MentraLive : SGCManager() {
             }
             pendingSetGlassesVolumeSuccess = onSuccess
             pendingSetGlassesVolumeError = onError
-            scheduleGlassesMediaVolumeTimeoutLocked()
         }
         if (!sendGlassesMediaVolumeSetCommand(level)) {
             synchronized(glassesMediaVolumeLock) {
@@ -10190,11 +10215,16 @@ class MentraLive : SGCManager() {
         sendDataToGlasses(data, wakeup, bleSessionGeneration.get())
     }
 
+    /**
+     * [onSent] runs once the message's last write has left the send queue: a sender waiting for
+     * a reply starts its timer there, so time spent queued behind other writes doesn't count.
+     */
     private fun sendDataToGlasses(
             data: String?,
             wakeup: Boolean,
             sessionGeneration: Long,
             bridgeLogging: Boolean = true,
+            onSent: (() -> Unit)? = null,
     ): Boolean {
         if (data == null || data.isEmpty()) {
             Log.e(TAG, "Cannot send empty data to glasses")
@@ -10240,6 +10270,7 @@ class MentraLive : SGCManager() {
                         isPhotoRequest,
                         sessionGeneration,
                         bridgeLogging,
+                        onSent,
                 )
             }
 
@@ -10319,7 +10350,12 @@ class MentraLive : SGCManager() {
                     )
 
                     // Queue the chunk for sending
-                    queueData(packedData, trace, sessionGeneration)
+                    queueData(
+                            packedData,
+                            trace,
+                            sessionGeneration,
+                            onSent.takeIf { i == chunks.size - 1 },
+                    )
 
                     // Add small delay between chunks to avoid overwhelming the connection
                     if (i < chunks.size - 1) {
@@ -10364,7 +10400,7 @@ class MentraLive : SGCManager() {
                 )
 
                 // Queue the data for sending
-                queueData(packedData, trace, sessionGeneration)
+                queueData(packedData, trace, sessionGeneration, onSent)
                 if (isPhotoRequest) {
                     Bridge.log(
                             "LIVE: PHOTO PIPELINE BLE handoff — packedLen=" +
@@ -10387,6 +10423,7 @@ class MentraLive : SGCManager() {
             isPhotoRequest: Boolean,
             sessionGeneration: Long,
             bridgeLogging: Boolean,
+            onSent: (() -> Unit)?,
     ): Boolean {
         val payloadBytes = data.toByteArray(StandardCharsets.UTF_8)
         var messageId = 0
@@ -10439,7 +10476,12 @@ class MentraLive : SGCManager() {
                             "wireProtocol" to "v2"
                     )
             )
-            queueData(packedData, trace, sessionGeneration)
+            queueData(
+                    packedData,
+                    trace,
+                    sessionGeneration,
+                    onSent.takeIf { i == fragments.size - 1 },
+            )
 
             if (i < fragments.size - 1) {
                 try {

@@ -7,7 +7,8 @@ import XCTest
 private final class CapturingMentraLive: MentraLive {
     var writes: [Data] = []
 
-    override func queueSend(_ data: Data, id _: String, trace _: BleWriteTrace?) {
+    override func queueSend(_ data: Data, id _: String, trace _: BleWriteTrace?, onDequeued: (() -> Void)?) {
+        defer { onDequeued?() }
         writes.append(data)
     }
 }
