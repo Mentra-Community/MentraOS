@@ -896,17 +896,30 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             #endif
         }
 
-        // The intent model (Source/stt/TextEmbedder.swift): the Engine loads it while a miniapp has an intent.
+        // The intent model (Source/stt/TextEmbedder.swift): the Engine loads it while a miniapp has an intent. The Mac
+        // build has no ONNX Runtime (Source/stt is iOS-only), so a miniapp's intent watch is refused there.
         AsyncFunction("loadTextEmbedder") { (path: String) async throws in
-            try await TextEmbedder.shared.load(path: path)
+            #if !os(macOS)
+                try await TextEmbedder.shared.load(path: path)
+            #else
+                throw NSError(domain: "TextEmbedder", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "On-phone intents are not available on macOS"])
+            #endif
         }
 
         AsyncFunction("unloadTextEmbedder") { () async in
-            await TextEmbedder.shared.unload()
+            #if !os(macOS)
+                await TextEmbedder.shared.unload()
+            #endif
         }
 
         AsyncFunction("textHiddenState") { (ids: [Int]) async throws -> [Float] in
-            try await TextEmbedder.shared.hiddenState(ids: ids)
+            #if !os(macOS)
+                try await TextEmbedder.shared.hiddenState(ids: ids)
+            #else
+                throw NSError(domain: "TextEmbedder", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "On-phone intents are not available on macOS"])
+            #endif
         }
 
         AsyncFunction("isSttModelLoaded") { (path: String) async -> Bool in
