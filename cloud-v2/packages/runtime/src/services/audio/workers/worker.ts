@@ -25,7 +25,7 @@
 
 import {Redis} from "ioredis"
 import {workerData} from "node:worker_threads"
-import type {TranscriptionToken} from "@mentra/cloud-protocol"
+import {transcriptBehindMs, type AudioPosition, type TranscriptionToken} from "@mentra/cloud-protocol"
 import {createLogger} from "@mentra/cloud-shared"
 import {AUDIO_STREAM_GROUP, audioStreamKey} from "../../session/stream"
 import {CONTROL_STREAM_GROUP, controlStreamKey} from "../../session/control-stream"
@@ -191,6 +191,8 @@ const userSubs = new Map<string, AudioSubscription[]>()
  * providers without decoding. Set from the client's connection.init.
  */
 const userCodecs = new Map<string, AudioCodec>()
+/** Each user's latest audio received, its end: what a final's delay is measured against. */
+const receivedPositions = new Map<string, AudioPosition>()
 const userLc3FrameSizes = new Map<string, Lc3FrameSizeBytes>()
 let running = true
 
@@ -416,6 +418,10 @@ async function createProvider(mentraUserId: string, sub: AudioSubscription): Pro
       : undefined
 
   const onTranscript = (event: TranscriptEvent) => {
+    if (event.isFinal && event.tokens) {
+      const behindMs = transcriptBehindMs(receivedPositions.get(mentraUserId), event.tokens)
+      if (behindMs !== undefined) logger.info({mentraUserId, kind: sub.kind, behindMs}, "final behind audio")
+    }
     const out: TranscriptMessage = {
       type: "TRANSCRIPT",
       kind: sub.kind,
@@ -498,6 +504,7 @@ self.onmessage = (e: MessageEvent<WorkerInMessage>) => {
       decoders.delete(msg.mentraUserId)
       userLc3FrameSizes.delete(msg.mentraUserId)
       userSubs.delete(msg.mentraUserId)
+      receivedPositions.delete(msg.mentraUserId)
       userCodecs.delete(msg.mentraUserId)
       userProviderCreates.delete(msg.mentraUserId)
       const providers = userProviders.get(msg.mentraUserId)
@@ -809,18 +816,16 @@ async function processBatch(
       let pcmBytesLen = 0
       if (pcm) {
         pcmBytesLen = pcm.byteLength
+        const offsetMs = map.offsetMs === "" || map.offsetMs == null ? NaN : Number(map.offsetMs)
+        const sessionTag = Number(map.sessionTag)
+        const position =
+          Number.isFinite(offsetMs) && offsetMs >= 0 && Number.isInteger(sessionTag) ? {sessionTag, offsetMs} : undefined
+        if (position) receivedPositions.set(mentraUserId, {sessionTag, offsetMs: offsetMs + pcm.length / 16})
         const providers = userProviders.get(mentraUserId)
         if (providers) {
           for (const provider of providers.values()) {
             try {
-              const offsetMs = map.offsetMs === "" || map.offsetMs == null ? NaN : Number(map.offsetMs)
-              const sessionTag = Number(map.sessionTag)
-              provider.writeAudio(
-                pcm,
-                Number.isFinite(offsetMs) && offsetMs >= 0 && Number.isInteger(sessionTag)
-                  ? {sessionTag, offsetMs}
-                  : undefined,
-              )
+              provider.writeAudio(pcm, position)
             } catch (err) {
               logger.error({err}, "provider.writeAudio failed")
             }
