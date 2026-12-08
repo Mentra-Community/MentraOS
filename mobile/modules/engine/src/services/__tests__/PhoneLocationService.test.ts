@@ -39,8 +39,15 @@ mock.module("expo-location", () => ({
   stopLocationUpdatesAsync,
   startLocationUpdatesAsync,
 }))
-mock.module("expo-task-manager", () => ({defineTask: mock(() => {})}))
-mock.module("../LocalMiniappRuntime", () => ({default: {forwardEvent: mock(() => {})}}))
+type LocationTask = (body: {data?: {locations?: unknown[]}; error?: unknown}) => Promise<void>
+let locationTask: LocationTask | null = null
+mock.module("expo-task-manager", () => ({
+  defineTask: mock((_name: string, task: LocationTask) => {
+    locationTask = task
+  }),
+}))
+const forwardEvent = mock((_stream: string, _data: unknown) => {})
+mock.module("../LocalMiniappRuntime", () => ({default: {forwardEvent}}))
 
 const {setLocationTier, stopPhoneLocation} = await import("../PhoneLocationService")
 
@@ -310,6 +317,34 @@ describe("PhoneLocationService Android while-in-use location", () => {
   })
 })
 
+describe("PhoneLocationService location task", () => {
+  const fix = (timestamp: number, latitude: number) => ({
+    timestamp,
+    coords: {latitude, longitude: -122, accuracy: 5},
+  })
+  const run = (...locations: unknown[]) => locationTask!({data: {locations}})
+
+  test("forwards the newest fix of a batch, not a stale one at its start", async () => {
+    forwardEvent.mockClear()
+    const now = Date.now()
+    // A batch that starts with an hours-old fix (a replayed or merged job).
+    await run(fix(now - 3 * 60 * 60 * 1000, 1), fix(now - 1000, 2), fix(now, 3))
+
+    expect(forwardEvent).toHaveBeenCalledTimes(1)
+    expect(forwardEvent).toHaveBeenCalledWith("location_update", {lat: 3, lng: -122, accuracy: 5, timestamp: now})
+  })
+
+  test("never forwards a fix older than one already forwarded", async () => {
+    forwardEvent.mockClear()
+    const now = Date.now() + 60_000
+    await run(fix(now, 4))
+    await run(fix(now - 5000, 5))
+    await run(fix(now + 1000, 6))
+
+    expect(forwardEvent.mock.calls.map(([, data]) => (data as {lat: number}).lat)).toEqual([4, 6])
+  })
+})
+
 describe("PhoneLocationService idle resource ownership", () => {
   test.each(["", "unknown", "HIGH", "off"])("legacy tier %s stops stale iOS registration", async (tier) => {
     platform.OS = "ios"
@@ -356,7 +391,7 @@ function method(source: string, name: string): string {
   const start = source.search(new RegExp(`^  (?:private|public) (?:async )?${name}\\(`, "m"))
   if (start < 0) throw new Error(`Missing method ${name}`)
   const rest = source.slice(start)
-  const end = rest.search(/^  }$/m)
+  const end = rest.search(/^ {2}}$/m)
   if (end < 0) throw new Error(`Missing end of ${name}`)
   return rest.slice(0, end + 3)
 }

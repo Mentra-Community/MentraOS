@@ -1,7 +1,7 @@
 /**
  * Phone location service — engine-owned. Owns the background phone-GPS task: the
  * accuracy-tier control (`setLocationTier`), the accuracy mapping, and the
- * `expo-task-manager` background task that forwards the first fix in each batch
+ * `expo-task-manager` background task that forwards the newest fix in each batch
  * to subscribed local miniapps (`location_update`). Cloud upload was V1 (removed).
  *
  * This used to be the host-injected `locationTier` runtime hook + a MantleManager
@@ -35,8 +35,27 @@ const ACTIVE_LOCATION_TIERS = new Set([
 ])
 let effectiveTier = "off"
 let locationCallbackCount = 0
+/** Timestamp of the last fix forwarded to miniapps; a batch with nothing newer forwards nothing. */
+let lastForwardedFixAt = 0
 
-// Background location task — forwards the first fix from each non-empty batch.
+/**
+ * The fix to forward from one task batch: its newest one, if it is newer than the last
+ * one forwarded. A batch lists fixes oldest first, and Android's task manager can hand
+ * over batches that start with old fixes (deferred background fixes, jobs merged near
+ * the JobScheduler limit, persisted jobs replayed after a restart). Forwarding the first
+ * fix of each batch therefore sent miniapps a stale position on every update.
+ */
+export function newestFreshFix(locations: readonly Location.LocationObject[]): Location.LocationObject | null {
+  let newest: Location.LocationObject | null = null
+  for (const location of locations) {
+    if (!newest || location.timestamp > newest.timestamp) newest = location
+  }
+  if (!newest || newest.timestamp <= lastForwardedFixAt) return null
+  lastForwardedFixAt = newest.timestamp
+  return newest
+}
+
+// Background location task — forwards the newest fix from each batch.
 TaskManager.defineTask<{locations?: Location.LocationObject[]}>(LOCATION_TASK_NAME, async ({data, error}) => {
   if (error) {
     // OS-level failure (permission revoked, GPS unavailable, …) — log it so
@@ -50,14 +69,15 @@ TaskManager.defineTask<{locations?: Location.LocationObject[]}>(LOCATION_TASK_NA
     return
   }
   locationCallbackCount += 1
-  const first = locs[0]!
+  const fix = newestFreshFix(locs)
+  if (!fix) return
   // Deliver directly to local miniapps. The Cloud V1 upload that used to run
   // here was removed with the V1 ripout (issue #3392).
   localMiniappRuntime.forwardEvent("location_update", {
-    lat: first.coords.latitude,
-    lng: first.coords.longitude,
-    accuracy: first.coords.accuracy ?? undefined,
-    timestamp: first.timestamp,
+    lat: fix.coords.latitude,
+    lng: fix.coords.longitude,
+    accuracy: fix.coords.accuracy ?? undefined,
+    timestamp: fix.timestamp,
   })
 })
 
@@ -189,6 +209,7 @@ export async function getPhoneLocationSnapshot() {
     pendingTier: pendingLocationRequest?.tier ?? null,
     registered: await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME),
     locationCallbackCount,
+    lastForwardedFixAt,
   }
 }
 
