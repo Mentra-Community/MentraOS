@@ -161,8 +161,9 @@ export interface PhotoPreview {
 }
 
 /**
- * One photo, in stages ({@link CameraModule.capture}). Any number can be in flight: a capture is
- * refused (`CAMERA_BUSY`) only while another one is being taken, never because photos are being sent.
+ * One photo, in stages ({@link CameraModule.capture}). Any number can be in flight, never refused because photos
+ * are being sent. One asked for while another miniapp's is being taken is that same photo, as this miniapp's own;
+ * one asked for while this miniapp's own is being taken is refused (`CAMERA_BUSY`).
  */
 export interface PhotoCapture {
   readonly photoId: string

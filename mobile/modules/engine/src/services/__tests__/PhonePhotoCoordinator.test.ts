@@ -349,8 +349,18 @@ describe("PhonePhotoCoordinator", () => {
   describe("photos kept on the phone", () => {
     test("takes the photo with no cloud request and resolves with the file", async () => {
       const coord = new PhonePhotoCoordinator()
-      const result = await coord.takeLocalPhoto("com.a", {size: "low", saveToGallery: true, transferMethod: "direct", preview: true})
-      expect(result).toEqual({fileUri: "file:///cache/ble.jpg", mimeType: "image/jpeg", size: 99, requestId: expect.stringMatching(/^p[0-9a-z]+$/)})
+      const result = await coord.takeLocalPhoto("com.a", {
+        size: "low",
+        saveToGallery: true,
+        transferMethod: "direct",
+        preview: true,
+      })
+      expect(result).toEqual({
+        fileUri: "file:///cache/ble.jpg",
+        mimeType: "image/jpeg",
+        size: 99,
+        requestId: expect.stringMatching(/^p[0-9a-z]+$/),
+      })
       expect(startManagedPhoto).not.toHaveBeenCalled()
       const arg = capturePhotoNative.mock.calls[0]![0] as Record<string, unknown>
       // A whole photo asks for no preview.
@@ -433,9 +443,17 @@ describe("PhonePhotoCoordinator", () => {
     test("many captures are in flight at once, each with its preview", async () => {
       const coord = new PhonePhotoCoordinator()
       const opts = {preview: true}
-      const captures = [coord.capturePhoto("com.a", opts), coord.capturePhoto("com.a", opts), coord.capturePhoto("com.a", opts)]
+      const captures = [
+        coord.capturePhoto("com.a", opts),
+        coord.capturePhoto("com.a", opts),
+        coord.capturePhoto("com.a", opts),
+      ]
       const previews = await Promise.all(captures.map((capture) => capture.preview))
-      expect(capturePhotoNative.mock.calls.map((call) => (call[0] as {preview?: boolean}).preview)).toEqual([true, true, true])
+      expect(capturePhotoNative.mock.calls.map((call) => (call[0] as {preview?: boolean}).preview)).toEqual([
+        true,
+        true,
+        true,
+      ])
       expect(capturePhotoNative).toHaveBeenCalledTimes(3)
       expect(new Set(captures.map((capture) => capture.photoId)).size).toBe(3)
       expect(previews[0]).toEqual({url: "data:image/jpeg;base64,AAAA", width: 500, height: 375})
@@ -735,12 +753,12 @@ describe("PhonePhotoCoordinator", () => {
   })
 })
 
-
 describe("native upload completion fallback", () => {
   test("resolves a confirmed upload without a cloud ready push", async () => {
     awaitManagedPhotoReady.mockImplementation(() => new Promise(() => {}))
     requestPhotoNative.mockImplementation(async (request: unknown) => ({
-      state: "success", requestId: (request as {requestId: string}).requestId,
+      state: "success",
+      requestId: (request as {requestId: string}).requestId,
     }))
     const coord = new PhonePhotoCoordinator()
     const result = await coord.takePhoto("com.a", {transferMethod: "ble"})
@@ -750,30 +768,46 @@ describe("native upload completion fallback", () => {
 
   test("does not resolve an old bridge's dispatch-only acknowledgement", async () => {
     let push!: (value: {readUrl: string}) => void
-    awaitManagedPhotoReady.mockImplementation(() => new Promise(resolve => {push = resolve}))
+    awaitManagedPhotoReady.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          push = resolve
+        }),
+    )
     requestPhotoNative.mockResolvedValue(undefined)
     const coord = new PhonePhotoCoordinator()
     let settled = false
-    const pending = coord.takePhoto("com.a", {}).then(result => {settled = true; return result})
-    await new Promise(resolve => setTimeout(resolve, 10))
+    const pending = coord.takePhoto("com.a", {}).then((result) => {
+      settled = true
+      return result
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
     expect(settled).toBe(false)
     push({readUrl: PRESIGN.readUrl})
     expect((await pending).photoUrl).toBe(PRESIGN.readUrl)
   })
 })
 
-test.each(["none", "low", "medium", "high"] as const)("sends compression %s only to native, not Cloud", async (compress) => {
-  const coordinator = new PhonePhotoCoordinator()
-  await coordinator.takePhoto("com.a", {compress})
-  expect(startManagedPhoto).toHaveBeenCalledWith()
-  expect(requestPhotoNative.mock.calls[0]![0]).toMatchObject({compress})
-})
+test.each(["none", "low", "medium", "high"] as const)(
+  "sends compression %s only to native, not Cloud",
+  async (compress) => {
+    const coordinator = new PhonePhotoCoordinator()
+    await coordinator.takePhoto("com.a", {compress})
+    expect(startManagedPhoto).toHaveBeenCalledWith()
+    expect(requestPhotoNative.mock.calls[0]![0]).toMatchObject({compress})
+  },
+)
 
-test.each(["heavy", "", "HIGH", null, 1])("rejects compression %p before allocating cloud or native work", async (compress) => {
-  await expect(new PhonePhotoCoordinator().takePhoto("com.a", {compress} as never)).rejects.toThrow("Invalid photo compression")
-  expect(startManagedPhoto).not.toHaveBeenCalled()
-  expect(requestPhotoNative).not.toHaveBeenCalled()
-})
+test.each(["heavy", "", "HIGH", null, 1])(
+  "rejects compression %p before allocating cloud or native work",
+  async (compress) => {
+    await expect(new PhonePhotoCoordinator().takePhoto("com.a", {compress} as never)).rejects.toThrow(
+      "Invalid photo compression",
+    )
+    expect(startManagedPhoto).not.toHaveBeenCalled()
+    expect(requestPhotoNative).not.toHaveBeenCalled()
+  },
+)
 
 describe("Fleet photo events", () => {
   type PhotoEvent = Parameters<typeof fleetEvents.photo>[0]
@@ -909,7 +943,12 @@ describe("Fleet photo events", () => {
 })
 
 describe("a photo during a stream this phone relays", () => {
-  const FRAME = {base64: Buffer.from([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]).toString("base64"), width: 1280, height: 720, bytes: 6}
+  const FRAME = {
+    base64: Buffer.from([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]).toString("base64"),
+    width: 1280,
+    height: 720,
+    bytes: 6,
+  }
 
   function streaming(frame: typeof FRAME | null = FRAME) {
     const grab = mock(async () => frame)
@@ -1128,5 +1167,207 @@ describe("takePhonePhoto", () => {
     configure({auth})
     const missing = await expectPhotoError(new PhonePhotoCoordinator().takePhonePhoto({}))
     expect(missing.code).toBe("NOT_IMPLEMENTED")
+  })
+})
+
+describe("a photo published to every miniapp that asks", () => {
+  beforeEach(() => {
+    Object.assign(bluetoothSdk, {addListener: () => ({remove: () => {}})})
+  })
+
+  /** Files copied for each miniapp, and files deleted. */
+  function files() {
+    const copies: string[] = []
+    const discarded: string[] = []
+    let n = 0
+    return {
+      copies,
+      discarded,
+      files: {
+        copy: (uri: string) => {
+          const copy = `${uri}#copy${++n}`
+          copies.push(copy)
+          return copy
+        },
+        discard: (uri: string) => void discarded.push(uri),
+        base64: async (uri: string) => `b64(${uri})`,
+      },
+    }
+  }
+  const coordinator = (photoFiles: ReturnType<typeof files>["files"]) =>
+    new PhonePhotoCoordinator(undefined, undefined, undefined, photoFiles)
+
+  /** Captures the glasses haven't taken yet: `take()` takes them, once they reached the glasses. */
+  function slowCapture() {
+    const pending: Array<() => void> = []
+    capturePhotoNative.mockImplementation((params: unknown) => ({
+      ...goodCapture(params),
+      captured: new Promise<void>((resolve) => pending.push(resolve)),
+    }))
+    return async () => {
+      await Bun.sleep(0)
+      for (const take of pending) take()
+    }
+  }
+
+  test("two miniapps on one press share one capture, each with its own ID, file and release", async () => {
+    const take = slowCapture()
+    const {copies, discarded, files: photoFiles} = files()
+    const coord = coordinator(photoFiles)
+    const docs = coord.capturePhoto("com.docs", {}, "docs-1")
+    const notes = coord.capturePhoto("com.notes", {size: "low", saveToGallery: true}, "notes-1")
+    await take()
+    await Promise.all([docs.captured, notes.captured])
+    expect(capturePhotoNative).toHaveBeenCalledTimes(1)
+    const [a, b] = await Promise.all([docs.photo(), notes.photo()])
+    expect([a.requestId, b.requestId]).toEqual(["docs-1", "notes-1"])
+    expect(a.fileUri).not.toBe(b.fileUri)
+    expect(copies).toEqual([a.fileUri, b.fileUri])
+    // The fetched file goes once both have their copy; the glasses' once both release.
+    expect(discarded).toEqual(["file:///cache/ble.jpg"])
+    await docs.release()
+    expect(nativeReleases).toEqual([])
+    await notes.release()
+    expect(nativeReleases).toEqual(["docs-1"])
+  })
+
+  test("a photo one miniapp took alone is handed over as it is", async () => {
+    const {copies, discarded, files: photoFiles} = files()
+    const photo = await coordinator(photoFiles).capturePhoto("com.docs", {}, "docs-1").photo()
+    expect(photo.fileUri).toBe("file:///cache/ble.jpg")
+    expect(copies).toEqual([])
+    expect(discarded).toEqual([])
+  })
+
+  test("a request once the camera has taken the photo is a capture of its own", async () => {
+    const coord = coordinator(files().files)
+    await coord.capturePhoto("com.docs", {}, "docs-1").captured
+    await coord.capturePhoto("com.notes", {}, "notes-1").captured
+    expect(capturePhotoNative).toHaveBeenCalledTimes(2)
+  })
+
+  test("a holder that never takes its photo releases its share, and the last one deletes the fetched file", async () => {
+    const take = slowCapture()
+    const {discarded, files: photoFiles} = files()
+    const coord = coordinator(photoFiles)
+    const docs = coord.capturePhoto("com.docs", {}, "docs-1")
+    const notes = coord.capturePhoto("com.notes", {}, "notes-1")
+    await take()
+    await docs.photo()
+    expect(discarded).toEqual([])
+    await notes.release()
+    expect(discarded).toEqual(["file:///cache/ble.jpg"])
+    await docs.release()
+    expect(nativeReleases).toEqual(["docs-1"])
+  })
+
+  test("a session's queued captures stay its own", async () => {
+    const take = slowCapture()
+    const coord = coordinator(files().files)
+    coord.capturePhoto("com.docs", {queue: true}, "auto-1")
+    coord.capturePhoto("com.notes", {}, "notes-1")
+    await take()
+    expect(capturePhotoNative.mock.calls.map((call) => (call[0] as {requestId: string}).requestId)).toEqual([
+      "auto-1",
+      "notes-1",
+    ])
+  })
+
+  describe("a request for a preview joining a capture taken without one", () => {
+    /** Files a miniapp's store has moved away, as keeping a photo does: reading them fails. */
+    function movingFiles() {
+      const made = files()
+      const moved = new Set<string>()
+      const read: string[] = []
+      return {
+        ...made,
+        read,
+        move: (photo: {fileUri: string; thumbnail?: {fileUri: string}}) => {
+          moved.add(photo.fileUri)
+          if (photo.thumbnail) moved.add(photo.thumbnail.fileUri)
+        },
+        files: {
+          ...made.files,
+          base64: async (uri: string) => {
+            if (moved.has(uri)) throw new Error(`File missing: ${uri}`)
+            read.push(uri)
+            return `b64(${uri})`
+          },
+        },
+      }
+    }
+    // The glasses photo comes without a thumbnail here, so the phone makes one beside the miniapp's copy.
+    beforeEach(() => {
+      Object.assign(bluetoothSdk, {
+        makePhotoThumbnail: mock(async (fileUri: string) => ({
+          fileUri: `${fileUri}.thumb`,
+          width: 512,
+          height: 384,
+          mimeType: "image/jpeg",
+          size: 9,
+        })),
+      })
+    })
+
+    async function joined(photoFiles: ReturnType<typeof movingFiles>["files"]) {
+      const take = slowCapture()
+      const coord = coordinator(photoFiles)
+      const notes = coord.capturePhoto("com.notes", {}, "notes-1")
+      const docs = coord.capturePhoto("com.docs", {preview: true}, "docs-1")
+      await take()
+      expect(capturePhotoNative).toHaveBeenCalledTimes(1)
+      return {notes, docs}
+    }
+
+    test("asking for the photo first, then the preview after its files moved", async () => {
+      const f = movingFiles()
+      const {notes, docs} = await joined(f.files)
+      const own = await docs.photo()
+      expect(own.thumbnail?.fileUri).toBe(`${own.fileUri}.thumb`)
+      f.move(own)
+      expect(await docs.preview).toEqual({
+        url: `data:image/jpeg;base64,b64(${own.fileUri}.thumb)`,
+        width: 512,
+        height: 384,
+      })
+      await Promise.all([notes.release(), docs.release()])
+    })
+
+    test("asking for both at once", async () => {
+      const f = movingFiles()
+      const {notes, docs} = await joined(f.files)
+      const [preview, own] = await Promise.all([docs.preview, docs.photo()])
+      f.move(own)
+      expect(preview.url).toBe(`data:image/jpeg;base64,b64(${own.fileUri}.thumb)`)
+      expect(await docs.preview).toBe(preview)
+      expect(f.read).toEqual([`${own.fileUri}.thumb`])
+      await Promise.all([notes.release(), docs.release()])
+    })
+
+    test("asking only for the preview, its own copy goes on release", async () => {
+      const f = movingFiles()
+      const {notes, docs} = await joined(f.files)
+      await docs.preview
+      const copy = f.copies[0]
+      await docs.release()
+      expect(f.discarded).toContain(copy)
+      expect(f.discarded).toContain(`${copy}.thumb`)
+      await notes.release()
+      expect(nativeReleases).toEqual(["notes-1"])
+    })
+  })
+
+  test("while a miniapp holds the camera warm, another's photo takes its camera settings", async () => {
+    const coord = coordinator(files().files)
+    await coord.holdWarmUp("com.docs", "w1", {size: "high", zsl: true})
+    await coord.capturePhoto("com.notes", {size: "low", saveToGallery: true}, "notes-1").captured
+    await coord.capturePhoto("com.docs", {size: "medium"}, "docs-1").captured
+    const sent = capturePhotoNative.mock.calls.map((call) => call[0] as {size: string; zsl?: boolean; save: boolean})
+    expect(sent.map(({size, zsl, save}) => ({size, zsl, save}))).toEqual([
+      {size: "high", zsl: true, save: true},
+      // The holder's own photo keeps what it asked for.
+      {size: "medium", zsl: undefined, save: false},
+    ])
+    await coord.releaseWarmUp("com.docs", "w1")
   })
 })
