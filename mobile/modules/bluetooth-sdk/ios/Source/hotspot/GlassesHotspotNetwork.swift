@@ -26,6 +26,8 @@ public final class GlassesHotspotNetwork {
     private var joinReply: ((Result<String, Error>) -> Void)?
     private var leaveCompletion: HotspotLeaveCompletion?
     private var interfaceMonitors: [NWPathMonitor] = []
+    /// The last default internet path logged, so only its changes are.
+    private var loggedDefaultPath: String?
     /// Wi-Fi identity learned since this join started; replaced on every join and cleared on leave.
     private var wifiIdentity = HotspotWifiIdentity()
     private var localAccess: LocalNetworkAccessRequest?
@@ -379,9 +381,14 @@ public final class GlassesHotspotNetwork {
         let monitors = [NWPathMonitor(requiredInterfaceType: .wifi), NWPathMonitor()]
         interfaceMonitors = monitors
         wifiIdentity = HotspotWifiIdentity()
-        for monitor in monitors {
+        loggedDefaultPath = nil
+        for (index, monitor) in monitors.enumerated() {
+            let isDefaultPath = index == 1
             monitor.pathUpdateHandler = { [weak self] path in
                 guard let self, gen == self.generation else { return }
+                // Which interface iOS gives the app's internet traffic while it is on this AP:
+                // cellular as intended, or the glasses' Wi-Fi, where it has no way out.
+                if isDefaultPath { self.logDefaultPath(path) }
                 self.wifiIdentity.observe(path.availableInterfaces.map {
                     HotspotInterfaceReport(name: $0.name, index: $0.index, isWifi: $0.type == .wifi)
                 })
@@ -392,6 +399,25 @@ public final class GlassesHotspotNetwork {
                 }
             }
             monitor.start(queue: queue)
+        }
+    }
+
+    private func logDefaultPath(_ path: Network.NWPath) {
+        let interface = path.availableInterfaces.first.map { "\($0.name)(\(Self.typeName($0.type)))" } ?? "none"
+        let described = "status=\(path.status) interface=\(interface) wifi=\(path.usesInterfaceType(.wifi)) " +
+            "cellular=\(path.usesInterfaceType(.cellular))"
+        guard described != loggedDefaultPath else { return }
+        loggedDefaultPath = described
+        Bridge.log("HOTSPOT_PATH default \(described)")
+    }
+
+    private static func typeName(_ type: NWInterface.InterfaceType) -> String {
+        switch type {
+        case .wifi: "wifi"
+        case .cellular: "cellular"
+        case .wiredEthernet: "ethernet"
+        case .loopback: "loopback"
+        default: "other"
         }
     }
 
