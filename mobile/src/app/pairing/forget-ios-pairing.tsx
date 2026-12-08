@@ -9,6 +9,17 @@ import type {ForgetIosPairingThen} from "@/utils/pairing/iosStaleBond"
  * Engine's flow.
  */
 export default function ForgetIosPairingScreen() {
-  const {deviceName, then} = useLocalSearchParams<{deviceName?: string; then?: ForgetIosPairingThen}>()
-  return <MentraLivePairingFlowHost deviceName={deviceName ?? ""} initialPage="forget_ios_pairing" then={then} />
+  const {deviceName, deviceModel, then} = useLocalSearchParams<{
+    deviceName?: string
+    deviceModel?: string
+    then?: ForgetIosPairingThen
+  }>()
+  return (
+    <MentraLivePairingFlowHost
+      deviceName={deviceName ?? ""}
+      initialPage="forget_ios_pairing"
+      model={deviceModel}
+      then={then}
+    />
+  )
 }

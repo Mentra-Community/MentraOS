@@ -6,12 +6,22 @@ object DeviceTypes {
     const val NEX = "Mentra Display"
     const val MACH1 = "Mentra Mach1"
     const val LIVE = "Mentra Live"
+    const val LIVE_2 = "Mentra Live 2"
+    /**
+     * A Mentra product this app build does not implement. It is listed so the person can update
+     * the app. It is not a pairable model and it is not in [ALL].
+     */
+    const val UNSUPPORTED = "Unsupported Mentra"
     const val Z100 = "Vuzix Z100"
     const val FRAME = "Brilliant Frame"
     const val G2 = "Even Realities G2"
     const val NIMO = "NIMO"
     const val AR99 = "AR99"
-    val ALL = arrayOf(SIMULATED, G1, G2, MACH1, LIVE, Z100, FRAME, NEX, NIMO, AR99)
+    val ALL = arrayOf(SIMULATED, G1, G2, MACH1, LIVE, LIVE_2, Z100, FRAME, NEX, NIMO, AR99)
+
+    /** Mentra Live and Mentra Live 2 share MentraLive: one Bluetooth implementation for both. */
+    @JvmStatic
+    fun isMentraLive(type: String?): Boolean = type == LIVE || type == LIVE_2
 }
 
 object ControllerTypes {

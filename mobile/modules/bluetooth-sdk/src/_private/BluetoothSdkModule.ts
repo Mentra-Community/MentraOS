@@ -23,6 +23,7 @@ import {
   type ConnectOptions,
   type DashboardMenuItem,
   type Device,
+  DeviceModels,
   type DeviceModel,
   type GlassesMediaVolumeGetResult,
   type GlassesMediaVolumeSetResult,
@@ -459,7 +460,14 @@ function normalizeCameraFov(request: CameraFovRequest): CameraFovSetting {
 }
 
 function searchResultsForModel(status: Partial<PublicBluetoothStatus>, model: DeviceModel): Device[] {
-  return status.searchResults?.filter((device) => device.model === model) ?? []
+  return (
+    status.searchResults?.filter(
+      (device) =>
+        device.model === model ||
+        (device.model === DeviceModels.UnsupportedMentra &&
+          (model === DeviceModels.MentraLive || model === DeviceModels.MentraLive2)),
+    ) ?? []
+  )
 }
 
 function normalizeScanArgs(modelOrOptions: DeviceModel | ScanOptions, options?: ScanModelOptions): ScanOptions {

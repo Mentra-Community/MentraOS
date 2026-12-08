@@ -351,6 +351,7 @@ internal data class BluetoothStatus(
                     model = DeviceModel.fromDeviceType(it),
                     name = deviceName,
                     address = deviceAddress.takeIf(String::isNotBlank),
+                    productName = it,
                 )
             }
 

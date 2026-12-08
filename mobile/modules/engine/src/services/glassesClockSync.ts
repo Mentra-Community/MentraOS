@@ -7,6 +7,7 @@ import {BgTimer} from "../utils/timers"
 import {useGlassesStore} from "../stores/glasses"
 
 import {resolveOtaManifestUrl} from "./otaManifestUrl"
+import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {detectClockSkew} from "./gallerySyncClock"
 
 export const CLOCK_SETTLE_MS = 500
@@ -85,6 +86,10 @@ export async function handleOtaClockSkewFromGlasses(
       }
 
       lastOtaClockFixAt = Date.now()
+      if (currentOtaModelProfile() !== "live1_mtk") {
+        console.warn("[GlassesClockSync] OTA restart skipped because the glasses are not identified as Mentra Live")
+        return false
+      }
       const {buildNumber, otaVersionUrl} = useGlassesStore.getState()
       const manifestUrl = resolveOtaManifestUrl(otaVersionUrl, buildNumber)
       if (!manifestUrl) {

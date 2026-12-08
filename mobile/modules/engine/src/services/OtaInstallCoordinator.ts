@@ -31,6 +31,7 @@ import {isReportedWifiDirectJoinFailure} from "./WifiDirectJoinReportService"
 import {OtaArtifactError, type OtaArtifactDownloadProgress} from "./OtaArtifactDownloader"
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "./OtaDeviceSession"
 import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpdateCheckService"
+import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
 import {deriveDisplayState, type DisplayState} from "./otaDisplayState"
 import {
@@ -1722,6 +1723,9 @@ class OtaInstallCoordinator {
     const deviceRevision = otaDeviceSessionRevision()
     const isCurrentAttempt = () => this.otaStartOwnership === ownership && deviceRevision === otaDeviceSessionRevision()
     try {
+      if (currentOtaModelProfile() !== "live1_mtk") {
+        throw new Error("OTA blocked: glasses identity is not Mentra Live")
+      }
       const state = useGlassesStore.getState()
       let otaVersionUrl = resolveOtaManifestUrl(state.otaVersionUrl, state.buildNumber)
       if (this.selectedTransport === "hotspot") {

@@ -571,7 +571,7 @@ class BluetoothSdkModule : Module() {
         AsyncFunction("forgetController") { deviceManager?.forgetController() }
 
         SdkAsyncFunction("startScan") { model: String ->
-            sdk?.startScan(DeviceModel.fromDeviceType(model))
+            sdk?.startScan(model)
         }
 
         SdkAsyncFunction("getBondedGlasses") { ->

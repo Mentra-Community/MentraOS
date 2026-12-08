@@ -179,6 +179,13 @@ export function otaPresentation(
         title: 'Custom Glasses Software',
         tone: 'neutral',
       };
+    case 'unsupported_model':
+      return {
+        message: 'Updates for this glasses model are not supported in this app version yet.',
+        primary: {action: 'finish', label: 'Continue'},
+        title: 'Updates Not Supported Yet',
+        tone: 'neutral',
+      };
     case 'check_failed':
       return {
         message: "Couldn't check for updates. Please check your connection and try again.",

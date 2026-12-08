@@ -40,6 +40,7 @@ function screenLabel(screen: MentraLiveOtaScreen): string {
       return "Up to date"
     case "dev_build":
     case "unofficial_client":
+    case "unsupported_model":
       return "OTA disabled"
     case "check_failed":
     case "update_info_unavailable":

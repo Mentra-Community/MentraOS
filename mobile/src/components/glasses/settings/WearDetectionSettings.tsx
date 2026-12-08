@@ -3,7 +3,7 @@ import {View} from "react-native"
 
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
 import type {WearStateEvent, WearTuningEvent} from "@mentra/bluetooth-sdk-internal"
-import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
+import {SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 
 import {Text} from "@/components/ignite"
 import {SettingsCommandButton} from "@/components/glasses/settings/SettingsCommandButton"
@@ -68,8 +68,7 @@ export function WearDetectionSettings() {
   const [pending, setPending] = useState<PendingVote | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const isMentraLive =
-    defaultWearable === DeviceTypes.LIVE || String(defaultWearable || "").includes(DeviceTypes.LIVE)
+  const liveGlasses = isMentraLive(defaultWearable)
 
   const send = useCallback(async (label: string, fn: () => Promise<void> | void) => {
     setError(null)
@@ -82,7 +81,7 @@ export function WearDetectionSettings() {
   }, [])
 
   useEffect(() => {
-    if (!isMentraLive) return
+    if (!liveGlasses) return
     const stateSub = BluetoothSdk.addListener("wear_state", (event: WearStateEvent) => {
       setWorn(event.worn)
     })
@@ -96,7 +95,7 @@ export function WearDetectionSettings() {
       stateSub.remove()
       tuningSub.remove()
     }
-  }, [isMentraLive, send])
+  }, [liveGlasses, send])
 
   const enabled = pending?.enabled ?? applied?.enabled ?? false
   const interval = pending?.interval ?? applied?.interval ?? DEFAULTS.interval
@@ -116,7 +115,7 @@ export function WearDetectionSettings() {
     void send("setWearTuning", () => BluetoothSdk.setWearTuning(clamped.interval, clamped.count, clamped.majority))
   }
 
-  if (!isMentraLive) {
+  if (!liveGlasses) {
     return (
       <Text
         text="Connect Mentra Live to tune wear detection."

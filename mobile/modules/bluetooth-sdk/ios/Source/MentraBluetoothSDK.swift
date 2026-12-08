@@ -455,7 +455,7 @@ public final class MentraBluetoothSDK {
         defaultDeviceApplyGeneration += 1
         let generation = defaultDeviceApplyGeneration
         suppressDefaultDeviceEvents = true
-        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "default_wearable", device.model.deviceType)
+        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "default_wearable", device.productName)
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "device_name", device.name)
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "device_address", device.identifier ?? "")
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "project_name", device.projectName ?? "")
@@ -480,12 +480,23 @@ public final class MentraBluetoothSDK {
     }
 
     public func startScan(model: DeviceModel) throws {
+        try startScan(productModel: model.deviceType)
+    }
+
+    /// `productModel` is the product the person picked, including Mentra Live 2. The Bluetooth
+    /// implementation is still Mentra Live; collapsing the string here would store Live 1.
+    public func startScan(productModel: String) throws {
+        if productModel == DeviceTypes.UNSUPPORTED {
+            Bridge.log("SDK: not scanning for an unsupported Mentra product")
+            return
+        }
+        let model = DeviceModel.fromDeviceType(productModel)
         if model != .simulated {
             try BluetoothAvailability.shared.requirePoweredOn(operation: "scan for glasses")
         }
         discoveredDeviceNames.removeAll()
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "searching", true)
-        DeviceManager.shared.findCompatibleDevices(model.deviceType)
+        DeviceManager.shared.findCompatibleDevices(productModel)
     }
 
     public func stopScan() {
@@ -535,7 +546,12 @@ public final class MentraBluetoothSDK {
         do {
             emitScanResults([], forSession: id)
             try startScan(model: model)
-            emitScanResults(bluetoothStatus.searchResults.filter { $0.model == model }, forSession: id)
+            emitScanResults(
+                bluetoothStatus.searchResults.filter {
+                    $0.model == model || ($0.model == .unsupported && model == .mentraLive)
+                },
+                forSession: id
+            )
             activeSession.timeoutTask = Task { [weak self] in
                 let nanoseconds = UInt64(normalizedTimeout * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: nanoseconds)
@@ -550,6 +566,12 @@ public final class MentraBluetoothSDK {
     }
 
     public func connect(to device: Device, options: ConnectOptions = ConnectOptions()) throws {
+        if device.model == .unsupported {
+            throw BluetoothSdkError(
+                code: "unsupported_mentra_product",
+                message: "This Mentra product needs a newer app."
+            )
+        }
         clearBluetoothRestoreIntent()
         if device.model != .simulated {
             try BluetoothAvailability.shared.requirePoweredOn(operation: "connect to glasses")
@@ -580,7 +602,7 @@ public final class MentraBluetoothSDK {
                 device.securePairingCapable ?? ""
             )
         }
-        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "pending_wearable", device.model.deviceType)
+        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "pending_wearable", device.productName)
         DeviceManager.shared.connectByName(device.name, requiresAncs: options.requiresAncs)
     }
 
@@ -2627,7 +2649,8 @@ public final class MentraBluetoothSDK {
             model: DeviceModel.fromDeviceType(model),
             name: name,
             identifier: identifier,
-            projectName: projectName
+            projectName: projectName,
+            productName: model
         )
     }
 

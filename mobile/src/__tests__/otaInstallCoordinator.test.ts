@@ -41,6 +41,7 @@ import {
   otaStatusFromNormalized,
 } from "../../modules/engine/src/services/otaLegacyMapping"
 import {useGlassesStore} from "../../modules/engine/src/stores/glasses"
+import {SETTINGS, useSettingsStore} from "../../modules/engine/src/stores/settings"
 import GlobalEventEmitter from "../../modules/engine/src/utils/GlobalEventEmitter"
 
 import {startOtaDeviceSession, stopOtaDeviceSession} from "../../modules/engine/src/services/OtaDeviceSession"
@@ -156,6 +157,7 @@ beforeEach(() => {
   mockFailureReport.mockClear()
   otaInstallCoordinator.detach()
   useGlassesStore.getState().reset()
+  void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live", false)
   bluetoothSdkMock.startOtaUpdate.mockReset().mockResolvedValue(undefined)
   bluetoothSdkMock.queryOtaStatus.mockClear()
   bluetoothSdkMock.requestVersionInfo.mockClear()

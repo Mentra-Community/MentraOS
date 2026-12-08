@@ -17,6 +17,7 @@ describe("OtaUpdateCheckService", () => {
     useGlassesStore.getState().setGlassesInfo({
       connection: {state: "connected", fullyBooted: true},
       buildNumber: "10",
+      deviceModel: "Mentra Live",
       otaVersionUrl: "https://ota.example/version.json",
       mtkFirmwareVersion: "20260101",
       besFirmwareVersion: "17.26.1.14",
@@ -247,6 +248,71 @@ describe("OtaUpdateCheckService", () => {
     // Installing the manifest APK would replace a package this client is not, so the
     // manifest must not even be fetched: the prompt could never be satisfied.
     expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it("refuses an unidentified pair, and a developer manifest URL does not bypass that", async () => {
+    useGlassesStore.getState().setGlassesInfo({buildNumber: "120", deviceModel: ""})
+    await useSettingsStore.getState().setSetting("super_mode", true, false)
+    await useSettingsStore.getState().setSetting("ota_version_url", "https://ota.example/override.json", false)
+    global.fetch = jest.fn() as unknown as typeof fetch
+
+    const result = await checkCurrentGlassesForUpdate({
+      refreshVersionInfo: false,
+      fixClockBeforeCheck: false,
+      waitForBesVersionMs: 0,
+      waitForMtkVersionMs: 0,
+    })
+
+    expect(result.skippedReason).toBe("unsupported_model")
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it("refuses Mentra Live 2 before reading any manifest, so it never gets Live 1 MTK packages", async () => {
+    useGlassesStore.getState().setGlassesInfo({buildNumber: "120", deviceModel: "Mentra Live 2"})
+    global.fetch = jest.fn() as unknown as typeof fetch
+
+    const result = await checkCurrentGlassesForUpdate({
+      refreshVersionInfo: false,
+      fixClockBeforeCheck: false,
+      waitForBesVersionMs: 0,
+      waitForMtkVersionMs: 0,
+    })
+
+    expect(result.skippedReason).toBe("unsupported_model")
+    expect(result.updateAvailable).toBe(false)
+    expect(result.updates).toEqual([])
+    expect(result.mtkPatch).toBeNull()
+    expect(global.fetch).not.toHaveBeenCalled()
+    expect(useGlassesStore.getState().otaUpdateAvailable).toBeNull()
+  })
+
+  it("keeps offering Mentra Live 1 its MTK patch (unchanged path)", async () => {
+    useGlassesStore.getState().setGlassesInfo({buildNumber: "40", deviceModel: "Mentra Live"})
+    const patch = {start_firmware: "20260101", end_firmware: "20260908.10", url: "https://cdn/delta.zip"}
+    global.fetch = jest.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            apps: {"com.mentra.asg_client": {versionCode: 40}},
+            mtk_patches: [patch],
+            sw5100_images: [{version: "1", url: "https://cdn/sw.img", sha256: "a".repeat(64), size: 1}],
+          }),
+      } as unknown as Response),
+    ) as unknown as typeof fetch
+
+    const result = await checkCurrentGlassesForUpdate({
+      refreshVersionInfo: false,
+      fixClockBeforeCheck: false,
+      waitForBesVersionMs: 0,
+      waitForMtkVersionMs: 0,
+    })
+
+    expect(result.skippedReason).toBeUndefined()
+    expect(result.updates).toContain("mtk")
+    expect(result.mtkPatch?.url).toBe(patch.url)
+    // SW5100 images are reserved manifest shape only: Live 1 never reads them.
+    expect(result.updates).not.toContain("sw5100")
   })
 
   it("checks normally when the glasses report the stock client package", async () => {

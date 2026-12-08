@@ -1,6 +1,6 @@
 import {ScrollView, View} from "react-native"
 
-import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
+import {SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 import {MicrophoneGateSettings} from "@/components/glasses/settings/MicrophoneGateSettings"
 import {MicrophoneSelector} from "@/components/glasses/settings/MicrophoneSelector"
 import {Header, Screen, Text} from "@/components/ignite"
@@ -14,8 +14,7 @@ export default function MicrophoneScreen() {
   const {goBack, push} = useNavigationStore.getState()
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
   const [superMode] = useSetting<boolean>(SETTINGS.super_mode.key)
-  const isMentraLive =
-    defaultWearable === DeviceTypes.LIVE || String(defaultWearable || "").includes(DeviceTypes.LIVE)
+  const liveGlasses = isMentraLive(defaultWearable)
 
   return (
     <Screen preset="fixed">
@@ -23,8 +22,8 @@ export default function MicrophoneScreen() {
       <ScrollView style={{marginHorizontal: -theme.spacing.s4, paddingHorizontal: theme.spacing.s4}}>
         <View className="gap-6 pt-6">
           <MicrophoneSelector />
-          {isMentraLive && <MicrophoneGateSettings />}
-          {superMode && isMentraLive && (
+          {liveGlasses && <MicrophoneGateSettings />}
+          {superMode && liveGlasses && (
             <RouteButton
               label={translate("microphoneSettings:tuningTitle")}
               subtitle={translate("microphoneSettings:tuningEntrySubtitle")}

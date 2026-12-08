@@ -76,7 +76,7 @@ class MentraLivePairingTargetTest {
     }
 
     private fun advertise(callback: android.bluetooth.le.ScanCallback, device: BluetoothDevice) {
-        callback.onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, ScanResult(device, null, -50, 0))
+        callback.onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, ScanResult(device, legacyMentraLiveScanRecord(), -50, 0))
         shadowOf(Looper.getMainLooper()).idle()
     }
 }

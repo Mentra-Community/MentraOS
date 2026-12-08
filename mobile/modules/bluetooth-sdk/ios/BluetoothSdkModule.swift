@@ -243,7 +243,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("startScan") { (model: String) in
             try await MainActor.run {
-                try self.bluetoothSdk().startScan(model: DeviceModel.fromDeviceType(model))
+                try self.bluetoothSdk().startScan(productModel: model)
             }
         }
 

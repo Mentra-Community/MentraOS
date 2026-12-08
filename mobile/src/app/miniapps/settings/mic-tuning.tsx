@@ -8,7 +8,7 @@ import {useFocusEffect} from "expo-router"
 
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
 import type {MicRmsEvent, MicTuningStateEvent} from "@mentra/bluetooth-sdk-internal"
-import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
+import {SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 
 import {MicrophoneTuningSettings} from "@/components/glasses/settings/MicrophoneTuningSettings"
 import {Header, Screen, Text} from "@/components/ignite"
@@ -23,8 +23,7 @@ export default function MicTuningScreen() {
   const [rms, setRms] = useState<MicRmsEvent | null>(null)
   const [applied, setApplied] = useState<MicTuningStateEvent | null>(null)
 
-  const isMentraLive =
-    defaultWearable === DeviceTypes.LIVE || String(defaultWearable || "").includes(DeviceTypes.LIVE)
+  const liveGlasses = isMentraLive(defaultWearable)
 
   // Deep links bypass the Super Settings entry point entirely.
   useEffect(() => {
@@ -49,13 +48,13 @@ export default function MicTuningScreen() {
   // connect-time reply landed before anything was subscribed.
   useFocusEffect(
     useCallback(() => {
-      if (!superMode || !isMentraLive) return
+      if (!superMode || !liveGlasses) return
       void BluetoothSdk.requestMicTuningState()
       void BluetoothSdk.setMicRmsTelemetry(true)
       return () => {
         void BluetoothSdk.setMicRmsTelemetry(false)
       }
-    }, [superMode, isMentraLive]),
+    }, [superMode, liveGlasses]),
   )
 
   if (!superMode) return null
@@ -65,7 +64,7 @@ export default function MicTuningScreen() {
       <Header titleTx="microphoneSettings:tuningTitle" leftIcon="chevron-left" onLeftPress={() => goBack()} />
       <ScrollView style={{marginHorizontal: -theme.spacing.s4, paddingHorizontal: theme.spacing.s4}}>
         <View className="pt-6 pb-16">
-          {isMentraLive ? (
+          {liveGlasses ? (
             <MicrophoneTuningSettings rms={rms} applied={applied} />
           ) : (
             <Text

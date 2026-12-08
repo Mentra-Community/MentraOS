@@ -31,7 +31,9 @@ mock.module("react-native", () => ({
     },
   },
 }))
-mock.module("../../types", () => ({DeviceTypes: {LIVE: "Mentra Live"}}))
+mock.module("../../types", () => ({
+  DeviceTypes: {LIVE: "Mentra Live", LIVE_2: "Mentra Live 2", UNSUPPORTED: "Unsupported Mentra"},
+}))
 mock.module("../../services/GlassesStatusProjection", () => ({startGlassesStatusProjection: () => Promise.resolve()}))
 const startPairingProjection = mock(() => {})
 mock.module("../../services/PairingProjection", () => ({startPairingProjection}))

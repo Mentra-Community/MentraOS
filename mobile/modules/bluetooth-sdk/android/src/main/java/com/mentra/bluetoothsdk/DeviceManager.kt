@@ -1360,7 +1360,14 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun initSGC(wearable: String) {
         Bridge.log("Initializing manager for wearable: $wearable")
-        if (sgc != null && sgc?.type != wearable) {
+        if (wearable == DeviceTypes.UNSUPPORTED) {
+            Bridge.log("MAN: unsupported Mentra product has no manager")
+            return
+        }
+        // Live and Live 2 share MentraLive. Replacing the manager would drop a scan that
+        // already found the glasses. The stored model stays the product, not the shared type.
+        val sameLiveFamily = sgc != null && DeviceTypes.isMentraLive(sgc?.type) && DeviceTypes.isMentraLive(wearable)
+        if (sgc != null && sgc?.type != wearable && !sameLiveFamily) {
             Bridge.log("MAN: Manager already initialized, cleaning up previous sgc")
             Bridge.log("MAN: Cleaning up previous sgc type: ${sgc?.type}")
             sgc?.cleanup()
@@ -1370,6 +1377,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
 
         if (sgc != null) {
+            if (DeviceTypes.isMentraLive(wearable)) {
+                DeviceStore.apply("glasses", "deviceModel", wearable)
+            }
             Bridge.log("MAN: SGC already initialized")
             return
         }
@@ -1395,8 +1405,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         } else if (wearable.contains(DeviceTypes.FRAME)) {
             // sgc = FrameManager()
         }
-        // update device model:
-        DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
+        // MentraLive.type is "Mentra Live" for both products. Keep Live 2 when that is what was asked for.
+        val product = if (wearable == DeviceTypes.LIVE_2) DeviceTypes.LIVE_2 else (sgc?.type ?: "")
+        DeviceStore.apply("glasses", "deviceModel", product)
     }
 
     private fun createOptionalMach1Sgc(deviceType: String): SGCManager? {
@@ -1505,8 +1516,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
         // A new identity must never inherit the previous glasses' address when
         // pairing supplied only a name. Same-device reconnects retain their cache.
+        val readyName = pendingDeviceName.ifEmpty { deviceName }
+        val readyProduct = mentraProductForReady(sgc?.type, pendingWearable, readyName)
         val identityChanged = pendingDeviceName.isNotEmpty() &&
-            (pendingDeviceName != deviceName || sgc?.type != defaultWearable)
+            (pendingDeviceName != deviceName || !sameMentraFamily(sgc?.type, defaultWearable))
         if (identityChanged || pendingDeviceAddress.isNotEmpty()) {
             deviceAddress = pendingDeviceAddress
         }
@@ -1526,7 +1539,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
         Bridge.log("MAN: handleDeviceReady() ${sgc?.type}")
         resetMicHealth()
-        defaultWearable = sgc?.type ?: ""
+        defaultWearable = readyProduct
+        if (DeviceTypes.isMentraLive(readyProduct)) {
+            DeviceStore.apply("glasses", "deviceModel", readyProduct)
+        }
         synchronized(recoveryLock) {
             recoverG2Connection = defaultWearable == DeviceTypes.G2
             connectionRecovery.save(DeviceStore.store.getCategory("bluetooth"))
@@ -2499,6 +2515,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun connectDevice(deviceModel: String, deviceName: String) {
         Bridge.log("MAN: Connecting to device: $deviceModel $deviceName")
+        if (deviceModel == DeviceTypes.UNSUPPORTED) {
+            Bridge.log("MAN: refusing to connect an unsupported Mentra product")
+            return
+        }
         if (DeviceTypes.ALL.contains(deviceModel)) {
             pendingWearable = deviceModel
             initSGC(pendingWearable)
@@ -2567,6 +2587,28 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         if (clearPendingIdentity) {
             clearPendingConnection()
         }
+    }
+
+    /** Live and Live 2 share one manager. A reconnect must not look like a different product. */
+    private fun sameMentraFamily(left: String?, right: String?): Boolean {
+        if (left == right) return true
+        return DeviceTypes.isMentraLive(left) && DeviceTypes.isMentraLive(right)
+    }
+
+    /**
+     * MentraLive.type is always "Mentra Live". The saved product stays Live 2 when the scan,
+     * the glasses store, or the stored Bluetooth name already said so.
+     */
+    private fun mentraProductForReady(implementation: String?, pending: String, name: String): String {
+        if (!DeviceTypes.isMentraLive(implementation)) return implementation ?: ""
+        val reported = DeviceStore.store.get("glasses", "deviceModel") as? String
+        if (pending == DeviceTypes.LIVE_2 ||
+                        reported == DeviceTypes.LIVE_2 ||
+                        name.lowercase().startsWith("mentralive2_")
+        ) {
+            return DeviceTypes.LIVE_2
+        }
+        return DeviceTypes.LIVE
     }
 
     private fun clearPendingConnection() {
@@ -2673,13 +2715,14 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             // the selected/pending wearable is Mentra Live — forgetting G1/G2 must not
             // unpair an unrelated Live unit.
             val liveTarget =
-                    defaultWearable == DeviceTypes.LIVE || pendingWearable == DeviceTypes.LIVE
+                    DeviceTypes.isMentraLive(defaultWearable) ||
+                            DeviceTypes.isMentraLive(pendingWearable)
             if (liveTarget) {
                 val extraAddress =
                         when {
-                            defaultWearable == DeviceTypes.LIVE ->
+                            DeviceTypes.isMentraLive(defaultWearable) ->
                                     deviceAddress.takeIf { it.isNotEmpty() }
-                            pendingWearable == DeviceTypes.LIVE ->
+                            DeviceTypes.isMentraLive(pendingWearable) ->
                                     pendingDeviceAddress.takeIf { it.isNotEmpty() }
                             else -> null
                         }
@@ -2719,6 +2762,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun findCompatibleDevices(deviceModel: String) {
         Bridge.log("MAN: Searching for compatible device names for: $deviceModel")
+        if (deviceModel == DeviceTypes.UNSUPPORTED) {
+            Bridge.log("MAN: not scanning for an unsupported Mentra product")
+            return
+        }
 
         // reset the search results:
         searchResults = emptyList()

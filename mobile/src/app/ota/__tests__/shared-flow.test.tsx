@@ -101,6 +101,7 @@ describe("MentraLiveOtaFlow", () => {
     }
     useGlassesStore.getState().setGlassesInfo({
       ...legacyVersions,
+      deviceModel: "Mentra Live",
       connection: {state: "connected", fullyBooted: true},
       wifi: {state: "connected", ssid: "Test WiFi"},
     })

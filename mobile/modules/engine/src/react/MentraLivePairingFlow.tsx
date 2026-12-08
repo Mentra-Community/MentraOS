@@ -25,6 +25,7 @@ import {
   type MentraLivePairingState,
   type UseMentraLivePairingOptions,
 } from "./useMentraLivePairing"
+import {DeviceTypes} from "../types"
 
 export type MentraLivePairingFlowTheme = {
   background: string
@@ -67,6 +68,8 @@ export type MentraLivePairingPageOverrides = {
 
 export type MentraLivePairingPagesProps = {
   controller: MentraLivePairingController
+  /** The model being paired, which the pages show as their title. Defaults to "Mentra Live". */
+  modelName?: string
   pages?: MentraLivePairingPageOverrides
   theme?: Partial<MentraLivePairingFlowTheme>
   translate?: MentraLivePairingFlowTranslate
@@ -87,8 +90,6 @@ export type MentraLivePairingPagesProps = {
 }
 
 export type MentraLivePairingFlowProps = UseMentraLivePairingOptions & Omit<MentraLivePairingPagesProps, "controller">
-
-const MODEL_NAME = "Mentra Live"
 
 const DEFAULT_THEME: MentraLivePairingFlowTheme = {
   background: "#F2F4F3",
@@ -111,6 +112,8 @@ const ENGLISH_COPY: Record<string, string> = {
   "pairing:powerOn": "Power on",
   "pairing:poweredOn": "Continue",
   "pairing:liveChooseGlassesTitle": "Choose your glasses",
+  "pairing:updateRequiredTitle": "Update the Mentra App",
+  "pairing:updateRequiredSubtitle": "These glasses need a newer version of the app.",
   "pairing:liveScanHelpTitle": "Not showing up?",
   "pairing:livePairingScanTitle": "Put your glasses in pairing mode",
   "pairing:connectedOnPhoneTitle": "Glasses may be in use",
@@ -175,7 +178,7 @@ const defaultAlert = (title: string, message: string, buttons: MentraLivePairing
   Alert.alert(title, message, buttons)
 
 type PageContext = Required<
-  Pick<MentraLivePairingPagesProps, "translate" | "showAlert" | "setupRemaining" | "superMode">
+  Pick<MentraLivePairingPagesProps, "modelName" | "translate" | "showAlert" | "setupRemaining" | "superMode">
 > &
   Pick<MentraLivePairingPagesProps, "images" | "prepMedia" | "onOpenHelp" | "onShowAudioDevicePicker"> & {
     colors: MentraLivePairingFlowTheme
@@ -185,6 +188,7 @@ type PageContext = Required<
 /** The stock Mentra Live pairing flow: the Mentra App's pages over `useMentraLivePairing`. */
 export function MentraLivePairingFlow({
   initialPage,
+  model,
   deviceName,
   initializeRuntime,
   onExit,
@@ -198,6 +202,7 @@ export function MentraLivePairingFlow({
 }: MentraLivePairingFlowProps) {
   const controller = useMentraLivePairing({
     initialPage,
+    model,
     deviceName,
     initializeRuntime,
     onExit,
@@ -218,12 +223,13 @@ export function MentraLivePairingFlow({
     })
     return () => subscription.remove()
   }, [])
-  return <MentraLivePairingPages controller={controller} {...pagesProps} />
+  return <MentraLivePairingPages controller={controller} modelName={model} {...pagesProps} />
 }
 
 /** Renders the pages for a controller the host made with `useMentraLivePairing`. */
 export function MentraLivePairingPages({
   controller,
+  modelName = DeviceTypes.LIVE,
   pages,
   theme,
   translate = defaultTranslate,
@@ -242,6 +248,7 @@ export function MentraLivePairingPages({
   const context: PageContext = {
     colors,
     controller,
+    modelName,
     translate,
     images,
     prepMedia,
@@ -278,10 +285,10 @@ function StockPage({state, context}: {state: MentraLivePairingState; context: Pa
 }
 
 function PrepPage({context}: {context: PageContext}) {
-  const {colors, controller, translate, images, prepMedia} = context
+  const {modelName, colors, controller, translate, images, prepMedia} = context
   return (
     <View style={styles.page}>
-      <Header colors={colors} onBack={controller.back} title={MODEL_NAME} />
+      <Header colors={colors} onBack={controller.back} title={modelName} />
       <GuideStep
         colors={colors}
         info={translate("onboarding:livePowerOnInfo")}
@@ -295,7 +302,7 @@ function PrepPage({context}: {context: PageContext}) {
 }
 
 function ScanPage({context, state}: {context: PageContext; state: Extract<MentraLivePairingState, {page: "scan"}>}) {
-  const {colors, controller, translate, images, onOpenHelp} = context
+  const {modelName, colors, controller, translate, images, onOpenHelp} = context
   const title =
     state.status === "in_use"
       ? translate("pairing:connectedOnPhoneTitle")
@@ -312,8 +319,9 @@ function ScanPage({context, state}: {context: PageContext; state: Extract<Mentra
           colors={colors}
           key={item.id}
           onPress={() => controller.select(item)}
-          subtitle={item.label}
-          title={MODEL_NAME}
+          selectable={!item.updateRequired}
+          subtitle={item.updateRequired ? translate("pairing:updateRequiredSubtitle") : item.label}
+          title={item.updateRequired ? translate("pairing:updateRequiredTitle") : modelName}
         />
       ))}
     </ScrollView>
@@ -404,7 +412,7 @@ function ConnectingPage({
   context: PageContext
   state: Extract<MentraLivePairingState, {page: "connecting"}>
 }) {
-  const {colors, controller, translate, images, onOpenHelp, superMode} = context
+  const {modelName, colors, controller, translate, images, onOpenHelp, superMode} = context
   const progress = useRef(new Animated.Value(0)).current
   const [tipIndex, setTipIndex] = useState(0)
 
@@ -428,7 +436,7 @@ function ConnectingPage({
         <View style={[styles.card, styles.loaderCard, {backgroundColor: colors.card}]}>
           <Text style={[styles.cardTitle, {color: colors.foreground}]}>{translate("pairing:pairing")}</Text>
           <Text style={[styles.cardTitleRegular, {color: colors.foreground}]}>
-            {MODEL_NAME}
+            {modelName}
             {superMode && name && name !== "NOTREQUIREDSKIP" ? ` - ${name}` : ""}
           </Text>
           <View style={styles.loaderImage}>
@@ -545,9 +553,9 @@ function ForgetIosPairingPage({
   context: PageContext
   state: Extract<MentraLivePairingState, {page: "forget_ios_pairing"}>
 }) {
-  const {colors, controller, translate, images} = context
+  const {modelName, colors, controller, translate, images} = context
   // Underscores wrap mid-token, so `Mentra_Live_E511` was clipping to `Mentra_Live_` and hiding the code.
-  const name = state.deviceName.trim().replace(/_/g, " ") || MODEL_NAME
+  const name = state.deviceName.trim().replace(/_/g, " ") || modelName
   return (
     <View style={styles.page}>
       <Header colors={colors} onBack={controller.back} />
@@ -598,7 +606,7 @@ function FailurePage({
   context: PageContext
   state: Extract<MentraLivePairingState, {page: "failure"}>
 }) {
-  const {colors, controller, translate} = context
+  const {modelName, colors, controller, translate} = context
   const appear = useRef(new Animated.Value(0)).current
   useEffect(() => {
     Animated.timing(appear, {toValue: 1, duration: 800, useNativeDriver: true}).start()
@@ -619,7 +627,7 @@ function FailurePage({
         </View>
         <Text style={[styles.failureTitle, {color: colors.foreground}]}>{translate("pairing:pairingFailed")}</Text>
         <Text style={[styles.failureMessage, {color: colors.textDim}]}>
-          {translate(state.error, {glassesModel: MODEL_NAME})}
+          {translate(state.error, {glassesModel: modelName})}
         </Text>
         <View style={styles.failureActions}>
           <FlowButton colors={colors} label={translate("common:tryAgain")} onPress={controller.retry} />
@@ -750,14 +758,33 @@ function GlassesPicture({
 function GlassesRow({
   colors,
   onPress,
+  selectable = true,
   subtitle,
   title,
 }: {
   colors: MentraLivePairingFlowTheme
   onPress: () => void
+  selectable?: boolean
   subtitle: string
   title: string
 }) {
+  const label = (
+    <View style={styles.rowText}>
+      <Text numberOfLines={2} style={[styles.rowTitle, {color: colors.foreground}]}>
+        {title}
+      </Text>
+      <Text numberOfLines={2} style={[styles.rowSubtitle, {color: colors.mutedForeground}]}>
+        {subtitle}
+      </Text>
+    </View>
+  )
+  if (!selectable) {
+    return (
+      <View accessibilityLabel={`${title}, ${subtitle}`} accessibilityRole="text" style={[styles.row, {backgroundColor: colors.card}]}>
+        {label}
+      </View>
+    )
+  }
   return (
     <Pressable
       accessibilityLabel={`${title}, ${subtitle}`}
@@ -765,14 +792,7 @@ function GlassesRow({
       onAccessibilityTap={onPress}
       onPress={onPress}
       style={({pressed}) => [styles.row, {backgroundColor: colors.card, opacity: pressed ? 0.2 : 1}]}>
-      <View style={styles.rowText}>
-        <Text numberOfLines={2} style={[styles.rowTitle, {color: colors.foreground}]}>
-          {title}
-        </Text>
-        <Text numberOfLines={2} style={[styles.rowSubtitle, {color: colors.mutedForeground}]}>
-          {subtitle}
-        </Text>
-      </View>
+      {label}
       <View accessible={false} pointerEvents="none" testID="pairing-device-chevron">
         <Svg fill="none" height={24} stroke={colors.foreground} strokeWidth={2} viewBox="0 0 24 24" width={24}>
           <Path d="m9 18 6-6-6-6" strokeLinecap="round" strokeLinejoin="round" />

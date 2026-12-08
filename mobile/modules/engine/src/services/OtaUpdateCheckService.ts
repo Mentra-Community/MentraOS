@@ -7,6 +7,8 @@ import {maybeFixGlassesClockFromVersionInfo} from "./glassesClockSync"
 import {hasConfiguredModernOtaManifestPin, isHeldByOtaOverride, isLegacyOtaManifestSelected, resolveOtaManifestUrl} from "./otaManifestUrl"
 import {resolveOtaReleaseVersion} from "./otaReleaseVersion"
 import {selectMtkUpdate} from "./mtkUpdate"
+import {currentOtaModelProfile} from "./currentOtaModelProfile"
+import {type Sw5100Image} from "./otaModelProfile"
 import {observeManifestNativeErrors} from "./otaNativeNetworkDiagnostics"
 
 export interface VersionInfo {
@@ -53,6 +55,8 @@ export interface VersionJson {
   /** Added by this app on a downgrade: the older release's manifest predates the newer MTK. */
   mtk_downgrade_patches?: MtkPatch[]
   bes_firmware?: BesFirmware
+  /** Reserved for Mentra Live 2; no phone code consumes it yet. */
+  sw5100_images?: Sw5100Image[]
   versionCode?: number
   versionName?: string
   downloadUrl?: string
@@ -96,7 +100,12 @@ export interface OtaCheckResult {
  */
 export const STOCK_ASG_PACKAGE = "com.mentra.asg_client"
 
-export type OtaCheckSkippedReason = "disconnected" | "missing_build" | "dev_build" | "unofficial_client"
+export type OtaCheckSkippedReason =
+  | "disconnected"
+  | "missing_build"
+  | "dev_build"
+  | "unofficial_client"
+  | "unsupported_model"
 
 export interface OtaCheckCurrentGlassesResult extends OtaCheckResult {
   updateInfo: OtaUpdateInfo | null
@@ -502,6 +511,15 @@ export async function checkCurrentGlassesForUpdate(
 
   if (deviceChanged() || !glassesConnectedNow()) {
     return emptyCheckResult("disconnected")
+  }
+
+  // Only a positively identified Mentra Live may read a Live 1 manifest. Live 2, a future
+  // product, and an unknown or conflicting identity are refused before any fetch, including a
+  // developer manifest override.
+  if (currentOtaModelProfile() !== "live1_mtk") {
+    console.log("OTA: check skipped - phone OTA is not supported yet for this glasses model")
+    useGlassesStore.getState().setOtaUpdateAvailable(null)
+    return emptyCheckResult("unsupported_model")
   }
 
   if (!hasConfiguredModernOtaManifestPin()) {

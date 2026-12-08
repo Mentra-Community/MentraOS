@@ -1,4 +1,4 @@
-import {DeviceTypes} from "@mentra/engine"
+import {isMentraLive} from "@mentra/engine"
 
 /** The route of the "Forget the old pairing" screen. */
 export const FORGET_IOS_PAIRING_ROUTE = "/pairing/forget-ios-pairing"
@@ -21,7 +21,7 @@ export function askToForgetIosPairing(
   then: ForgetIosPairingThen,
   glassesKeepKeys: boolean,
 ) {
-  return platform === "ios" && model === DeviceTypes.LIVE && !glassesKeepKeys
+  return platform === "ios" && isMentraLive(model) && !glassesKeepKeys
     ? {route: FORGET_IOS_PAIRING_ROUTE, params: {deviceModel: model, deviceName, then}}
     : null
 }

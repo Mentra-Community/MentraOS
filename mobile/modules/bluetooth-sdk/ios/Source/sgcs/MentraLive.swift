@@ -833,10 +833,30 @@ extension MentraLive: CBCentralManagerDelegate {
             return
         }
 
-        // Check for compatible device names
-        if name == "Xy_A" || name.hasPrefix("XyBLE_") || name.hasPrefix("MENTRA_LIVE_BLE")
-            || name.hasPrefix("MENTRA_LIVE_BT") || name.lowercased().hasPrefix("mentra_live")
-        {
+        // Manufacturer data decides the product. A name-only packet is incomplete: the model ID
+        // is in the scan response and may arrive on the next callback.
+        let discovery = MentraDiscovery.classify(
+            name: name,
+            manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        )
+        switch discovery.kind {
+        case .incomplete, .malformed:
+            return
+        case .unsupported:
+            pairFlow("discover", "name=\(name) unsupported-model-id=\(discovery.modelId ?? -1)")
+            Bridge.sendDiscoveredDevice(
+                DeviceTypes.UNSUPPORTED,
+                name,
+                deviceAddress: peripheral.identifier.uuidString,
+                rssi: rssi?.intValue,
+                pairingMode: false
+            )
+            return
+        case .supported, .legacy:
+            break
+        }
+
+        if discovery.kind == .supported || discovery.kind == .legacy {
             let savedDeviceName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME)
             let isReconnectTarget = savedDeviceName.map {
                 ConnectedDeviceMatcher.sameSavedName(.mentraLive, saved: $0, advertised: name)
@@ -853,7 +873,9 @@ extension MentraLive: CBCentralManagerDelegate {
                 return
             }
 
-            let glassType = name == "Xy_A" ? "Standard" : "Mentra Live"
+            guard let model = discovery.model else { return }
+            discoveredModels[name] = model
+            let glassType = name == "Xy_A" ? "Standard" : model
             let trailer = parseSecurePairingTrailer(advertisementData)
             // A packet without the trailer from a peripheral that just showed it is a partial
             // advertisement, not legacy firmware. Do not publish it: the scan list would show a
@@ -2005,6 +2027,28 @@ class MentraLive: NSObject, SGCManager {
     /// connected / scan replay) must not drop these flags: omitting them makes a
     /// secure idle unit look like pairable legacy firmware.
     private var discoveredAdvPairing = [String: CachedAdvPairing]()
+    /// Mentra Live or Mentra Live 2 for each name this scan saw, from the advertisement's model ID.
+    private var discoveredModels = [String: String]()
+
+    /// Bonded-device and reconnect recovery, when no advertisement is available. Nil is not Mentra Live.
+    nonisolated static func modelForName(_ name: String?) -> String? {
+        MentraDiscovery.knownNameModel(name)
+    }
+
+    /// Model ID wins over the name. A nil ID is the no-advertisement recovery in `modelForName`,
+    /// not a scan-response packet: scan classification is `MentraDiscovery`.
+    nonisolated static func modelForAdvertisement(modelId: Int?, name: String?) -> String? {
+        guard let modelId else { return modelForName(name) }
+        switch modelId {
+        case MentraLivePairingAdvertisement.modelIdLive: return DeviceTypes.LIVE
+        case MentraLivePairingAdvertisement.modelIdLive2: return DeviceTypes.LIVE_2
+        default: return nil
+        }
+    }
+
+    private func discoveredModelName(_ name: String) -> String? {
+        discoveredModels[name] ?? Self.modelForName(name)
+    }
 
     private struct CachedAdvPairing: Equatable {
         let pairingMode: Bool
@@ -7430,7 +7474,8 @@ class MentraLive: NSObject, SGCManager {
     /// next pairable advertisement lists them again.
     private func unlistNotPairable(_ name: String) {
         if cacheAdvPairing(name, pairingMode: false, pairingCode: nil, securePairingCapable: true) {
-            Bridge.removeDiscoveredDevice("Mentra Live", name)
+            guard let model = discoveredModelName(name) else { return }
+            Bridge.removeDiscoveredDevice(model, name)
         }
     }
 
@@ -7458,8 +7503,9 @@ class MentraLive: NSObject, SGCManager {
         pairingCode: String? = nil,
         securePairingCapable: Bool? = nil
     ) {
+        guard let model = discoveredModelName(name) else { return }
         Bridge.sendDiscoveredDevice(
-            "Mentra Live",
+            model,
             name,
             deviceAddress: identifier,
             rssi: rssi,

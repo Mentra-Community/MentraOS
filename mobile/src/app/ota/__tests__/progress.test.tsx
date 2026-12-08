@@ -107,6 +107,7 @@ beforeEach(() => {
   jest.useFakeTimers()
   setSuperMode(false)
   useGlassesStore.getState().reset()
+  void useSettingsStore.getState().setSetting("default_wearable", "Mentra Live", false)
   useConnectionOverlayConfig.getState().clearConfig()
   mockReplace.mockClear()
   BluetoothSdk.queryOtaStatus.mockClear()

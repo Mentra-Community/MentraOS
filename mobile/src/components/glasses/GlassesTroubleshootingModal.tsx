@@ -78,6 +78,7 @@ export const getModelSpecificTips = (model: string, {includeResetInstructions = 
         },
       ]
     case "Mentra Live":
+    case "Mentra Live 2":
       return [
         {
           title: "Charge Your Glasses",

@@ -139,6 +139,119 @@ class MentraLivePairingAdvertisementParserTest {
         }
     }
 
+    @Test
+    fun modelIdIsReadOnlyWhenTheFirmwareFlagsIt() {
+        val live2 = securePayload(0x01).also {
+            it[7] = (0x01 or 0x08).toByte()
+            it[12] = 7
+            it[13] = 2
+        }
+        assertEquals(2, MentraLivePairingAdvertisementParser.parse(live2)?.modelId)
+
+        // Older firmware: no MODEL_ID flag, and byte 13 is an XOR'd MAC byte that happens to be 2.
+        val older = securePayload(0x01).also {
+            it[12] = 7
+            it[13] = 2
+        }
+        assertNull(MentraLivePairingAdvertisementParser.parse(older)?.modelId)
+    }
+
+    @Test
+    fun advertisementModelIdIsAuthoritative() {
+        assertEquals("Mentra Live", MentraLive.modelForAdvertisement(1, "MentraLive2_03BE"))
+        assertEquals("Mentra Live 2", MentraLive.modelForAdvertisement(2, "Mentra_Live_03BE"))
+        // A future product keeps its name from deciding the model.
+        assertNull(MentraLive.modelForAdvertisement(3, "Mentra_Live_03BE"))
+        assertNull(MentraLive.modelForAdvertisement(3, "MentraLive2_03BE"))
+        // No advertisement: a stored name can still be recovered. A scan packet is classified separately.
+        assertEquals("Mentra Live", MentraLive.modelForAdvertisement(null, "Mentra_Live_03BE"))
+        assertEquals("Mentra Live 2", MentraLive.modelForAdvertisement(null, "MentraLive2_03BE"))
+        assertNull(MentraLive.modelForAdvertisement(null, "FutureGlasses"))
+    }
+
+    @Test
+    fun manufacturerDataClassifiesBeforeTheName() {
+        assertEquals(
+                MentraDiscoveryKind.SUPPORTED,
+                MentraDiscovery.classify("FutureGlasses", withModelId(1), true).kind,
+        )
+        assertEquals("Mentra Live", MentraDiscovery.classify("MentraLive2_03BE", withModelId(1), true).model)
+        assertEquals("Mentra Live 2", MentraDiscovery.classify("Whatever", withModelId(2), true).model)
+
+        val live3 = MentraDiscovery.classify("Mentra_Live_03BE", withModelId(3), true)
+        assertEquals(MentraDiscoveryKind.UNSUPPORTED, live3.kind)
+        assertEquals(3, live3.modelId)
+        assertNull(live3.model)
+        assertEquals(MentraDiscoveryKind.UNSUPPORTED, MentraDiscovery.classify("MentraLive2_99", withModelId(99), true).kind)
+
+        assertEquals(MentraDiscoveryKind.MALFORMED, MentraDiscovery.classify("MentraLive2_03BE", withModelId(0), true).kind)
+        assertEquals(
+                MentraDiscoveryKind.MALFORMED,
+                MentraDiscovery.classify("Mentra_Live_03BE", flaggedWithoutModelByte(), true).kind,
+        )
+        // A present trailer without a model ID is legacy only for a known legacy name.
+        assertEquals(
+                MentraDiscoveryKind.LEGACY,
+                MentraDiscovery.classify("Mentra_Live_03BE", securePayload(1), true).kind,
+        )
+        assertEquals(
+                MentraDiscoveryKind.MALFORMED,
+                MentraDiscovery.classify("MentraLive2_03BE", securePayload(1), true).kind,
+        )
+        assertEquals(
+                MentraDiscoveryKind.MALFORMED,
+                MentraDiscovery.classify("FutureGlasses", securePayload(1), true).kind,
+        )
+        // The pre-marker payload is confirmed legacy only when the name is too.
+        assertEquals(
+                MentraDiscoveryKind.LEGACY,
+                MentraDiscovery.classify("XyBLE_3008", ByteArray(8), true).kind,
+        )
+        assertEquals(
+                MentraDiscoveryKind.MALFORMED,
+                MentraDiscovery.classify("FutureGlasses", ByteArray(8), true).kind,
+        )
+        // The name packet can arrive before the scan response. Do not classify it yet.
+        assertEquals(
+                MentraDiscoveryKind.INCOMPLETE,
+                MentraDiscovery.classify("Mentra_Live_03BE", null, false).kind,
+        )
+        assertEquals(
+                MentraDiscoveryKind.INCOMPLETE,
+                MentraDiscovery.classify("MentraLive2_03BE", null, false).kind,
+        )
+    }
+
+    @Test
+    fun bluetoothNameSaysWhichMentraLive() {
+        assertEquals("Mentra Live 2", MentraLive.modelForName("MentraLive2_03BE"))
+        assertEquals("Mentra Live", MentraLive.modelForName("Mentra_Live_03BE"))
+        assertEquals("Mentra Live", MentraLive.modelForName("MENTRA_LIVE_BLE_E511"))
+        assertNull(MentraLive.modelForName(null))
+        assertNull(MentraLive.modelForName("FutureGlasses"))
+    }
+
+    @Test
+    fun mentraLive2NameIsListedHereButNotByOlderApps() {
+        assertTrue(MentraLive.isMentraLiveBluetoothName("MentraLive2_03BE"))
+        assertTrue(MentraLive.isMentraLiveBluetoothName("Mentra_Live_03BE"))
+        // The rule older app versions apply: any name starting with mentra_live, any case.
+        assertFalse("MentraLive2_03BE".lowercase().startsWith("mentra_live"))
+    }
+
+    private fun withModelId(modelId: Int): ByteArray {
+        return securePayload(1).also {
+            it[7] = (0x01 or 0x08).toByte()
+            it[13] = modelId.toByte()
+        }
+    }
+
+    /** Flag set, but the buffer ends before trailer byte 7. */
+    private fun flaggedWithoutModelByte(): ByteArray {
+        val full = withModelId(2)
+        return full.copyOf(13)
+    }
+
     private fun securePayload(pairingFlag: Int): ByteArray {
         return ByteArray(27).also {
             it[5] = pairingFlag.toByte()

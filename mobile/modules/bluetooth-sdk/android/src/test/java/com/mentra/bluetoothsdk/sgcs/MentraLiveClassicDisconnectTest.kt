@@ -70,7 +70,7 @@ class MentraLiveClassicDisconnectTest {
             shadowOf(Looper.getMainLooper()).idle()
             // Connect listens for the glasses; their advertisement starts the GATT connect.
             shadowOf(adapter.bluetoothLeScanner).activeScans.single().scanCallback()!!
-                    .onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, ScanResult(target, null, -50, 0))
+                    .onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, ScanResult(target, legacyMentraLiveScanRecord(), -50, 0))
             shadowOf(Looper.getMainLooper()).idle()
             shadowOf(target).simulateGattConnectionChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
             shadowOf(Looper.getMainLooper()).idle()

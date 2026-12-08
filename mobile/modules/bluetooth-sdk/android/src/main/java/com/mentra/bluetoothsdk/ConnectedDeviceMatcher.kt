@@ -45,7 +45,7 @@ internal object ConnectedDeviceMatcher {
     /**
      * Per-model advertised/bonded-name filters, mirroring the scan filters the
      * SGCs apply: MentraLive.kt (`Xy_A`, `XyBLE_`, `MENTRA_LIVE_BLE`,
-     * `MENTRA_LIVE_BT`, lowercase `mentra_live`) and MentraNex.kt (`Nex1-`,
+     * `MENTRA_LIVE_BT`, lowercase `mentra_live`, lowercase `mentralive2_`) and MentraNex.kt (`Nex1-`,
      * `MENTRA_DISPLAY_`). Models without a Mentra-branded advertised name
      * (G1, G2, Nimo, Ar99, ...) have no prefix entry here and are detected
      * only through the saved-default match above.
@@ -60,7 +60,9 @@ internal object ConnectedDeviceMatcher {
                     name.startsWith("XyBLE_") ||
                     name.startsWith("MENTRA_LIVE_BLE") ||
                     name.startsWith("MENTRA_LIVE_BT") ||
-                    name.lowercase().startsWith("mentra_live")
+                    name.lowercase().startsWith("mentra_live") ||
+                    // Mentra Live 2 (MentraLive2_XXXX): a name older app versions don't list.
+                    name.lowercase().startsWith("mentralive2_")
             DeviceModel.MENTRA_NEX ->
                 name.startsWith("Nex1-") ||
                     name.startsWith("MENTRA_DISPLAY_")

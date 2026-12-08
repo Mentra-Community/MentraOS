@@ -1,4 +1,4 @@
-import {SETTINGS, useSetting} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
 
 import {MentraLivePairingFlowHost} from "@/components/pairing/MentraLivePairingFlowHost"
 
@@ -8,5 +8,7 @@ import {MentraLivePairingFlowHost} from "@/components/pairing/MentraLivePairingF
  */
 export default function BtClassicPairingScreen() {
   const [deviceName] = useSetting<string>(SETTINGS.device_name.key)
-  return <MentraLivePairingFlowHost deviceName={deviceName || ""} initialPage="pair_audio" />
+  const [wearable] = useSetting<string>(SETTINGS.default_wearable.key)
+  const model = wearable === DeviceTypes.LIVE || wearable === DeviceTypes.LIVE_2 ? wearable : undefined
+  return <MentraLivePairingFlowHost deviceName={deviceName || ""} initialPage="pair_audio" model={model} />
 }

@@ -3,6 +3,7 @@ import {
   decideConnectButtonAction,
   engine,
   getModelCapabilities,
+  isMentraLive,
   SETTINGS,
   useSetting,
 } from "@mentra/engine"
@@ -77,9 +78,9 @@ export function useGlassesCard() {
   const searching = useEngineSnapshot(engine.pairing.scanning, (onChange) => engine.pairing.onScanning(onChange))
   const {wasSearching, nativeLinkBusy, resetSearching} = useSearchingState(searching, pairingReadiness.nativeLinkBusy)
   const pairingState = glassesStatus.pairingState
-  const inPairingMode = pairedModel === DeviceTypes.LIVE && !glassesConnected && pairingState?.state === "pairing_mode"
+  const inPairingMode = isMentraLive(pairedModel) && !glassesConnected && pairingState?.state === "pairing_mode"
   const pairingRejected =
-    pairedModel === DeviceTypes.LIVE && !glassesConnected && pairingState?.state === "pairing_rejected"
+    isMentraLive(pairedModel) && !glassesConnected && pairingState?.state === "pairing_rejected"
   // The SDK publishes "normal" before CONNECTING when the pairing window ends.
   const holdReconnectAfterPairing = usePairingReconnectHold({
     inPairingMode,
@@ -204,6 +205,7 @@ export function useGlassesCard() {
   return {
     identity,
     simulated: pairedModel.includes(DeviceTypes.SIMULATED),
+    pairedModel,
     displayName,
     image: getCurrentGlassesImage(),
     ready,
@@ -467,7 +469,7 @@ export const GlassesStatus = ({
     let onPress: () => void
     if (card.pairingRejected) {
       label = translate("home:pairAgain")
-      onPress = () => useNavigationStore.getState().push("/pairing/prep", {deviceModel: DeviceTypes.LIVE})
+      onPress = () => useNavigationStore.getState().push("/pairing/prep", {deviceModel: card.pairedModel})
     } else if (card.isSearching) {
       label = translate("common:cancel")
       onPress = card.cancelConnect

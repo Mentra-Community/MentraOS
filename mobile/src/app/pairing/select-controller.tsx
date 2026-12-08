@@ -36,6 +36,7 @@ export default function SelectControllerScreen() {
       case DeviceTypes.G2:
         return <EvenRealitiesLogo color={theme.colors.text} />
       case DeviceTypes.LIVE:
+      case DeviceTypes.LIVE_2:
       case DeviceTypes.NEX:
       case DeviceTypes.MACH1:
         return <MentraLogo color={theme.colors.text} />

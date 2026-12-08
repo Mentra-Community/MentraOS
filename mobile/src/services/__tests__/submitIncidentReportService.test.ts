@@ -21,7 +21,10 @@ jest.mock("../../../modules/engine/src/services/PairingIdentity", () => ({projec
 jest.mock("../../../modules/engine/src/stores/settings", () => ({
   useSettingsStore: {getState: () => ({loadAllSettings: mockLoadSettings})},
 }))
-jest.mock("../../../modules/engine/src/types", () => ({DeviceTypes: {LIVE: "Mentra Live"}}))
+jest.mock("../../../modules/engine/src/types", () => ({
+  DeviceTypes: {LIVE: "Mentra Live"},
+  isMentraLive: (model: string) => model === "Mentra Live" || model === "Mentra Live 2",
+}))
 jest.mock("../../../modules/engine/src/utils/timers", () => ({
   BgTimer: {
     setTimeout: (callback: () => void, delay: number) => setTimeout(callback, delay),

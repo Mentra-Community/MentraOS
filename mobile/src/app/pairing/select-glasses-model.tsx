@@ -1,4 +1,4 @@
-import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 import {useRef} from "react"
 import {View, Pressable, Platform, ScrollView, Image} from "react-native"
 
@@ -47,6 +47,7 @@ export default function SelectGlassesModelScreen() {
       case DeviceTypes.G2:
         return <EvenRealitiesLogo color={theme.colors.text} />
       case DeviceTypes.LIVE:
+      case DeviceTypes.LIVE_2:
       case DeviceTypes.NEX:
       case DeviceTypes.MACH1:
         return <MentraLogo color={theme.colors.text} />
@@ -77,6 +78,7 @@ export default function SelectGlassesModelScreen() {
 
   const sharedOptions: GlassesOption[] = [
     {deviceModel: DeviceTypes.LIVE, key: "mentra_live", modelId: "mentra-live"},
+    {deviceModel: DeviceTypes.LIVE_2, key: "mentra_live_2", modelId: "mentra-live-2"},
     ...ar99Options,
     {deviceModel: DeviceTypes.G1, key: "evenrealities_g1", modelId: "even-realities-g1"},
     {deviceModel: DeviceTypes.G2, key: "evenrealities_g2", modelId: "even-realities-g2"},
@@ -93,7 +95,7 @@ export default function SelectGlassesModelScreen() {
   )
 
   const triggerGlassesPairingGuide = async (option: GlassesOption) => {
-    if (option.deviceModel === DeviceTypes.LIVE) {
+    if (isMentraLive(option.deviceModel)) {
       if (pairingStartPending.current) return
       pairingStartPending.current = true
       try {

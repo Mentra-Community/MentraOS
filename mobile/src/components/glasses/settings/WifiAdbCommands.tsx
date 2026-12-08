@@ -1,5 +1,5 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
-import {DeviceTypes, engine} from "@mentra/engine"
+import {engine, isMentraLive} from "@mentra/engine"
 import {useRef, useState} from "react"
 import {View} from "react-native"
 
@@ -19,7 +19,7 @@ export function WifiAdbCommands() {
   const expectedMac = info.btMac
   const available =
     status.state === "connected" &&
-    info.model === DeviceTypes.LIVE &&
+    isMentraLive(info.model) &&
     /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(expectedMac ?? "")
 
   const send = async (enabled: boolean) => {
@@ -29,7 +29,7 @@ export function WifiAdbCommands() {
     if (
       !available ||
       engine.glasses.status().state !== "connected" ||
-      current.model !== DeviceTypes.LIVE ||
+      !isMentraLive(current.model) ||
       current.btMac?.toUpperCase() !== expectedMac?.toUpperCase()
     )
       return

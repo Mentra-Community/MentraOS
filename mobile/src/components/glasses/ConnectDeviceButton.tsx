@@ -1,4 +1,4 @@
-import {DeviceTypes} from "@mentra/engine"
+import {DeviceTypes, isMentraLive} from "@mentra/engine"
 import {decideConnectButtonAction, engine} from "@mentra/engine"
 import {ActivityIndicator, View} from "react-native"
 
@@ -28,9 +28,9 @@ export const ConnectDeviceButton = () => {
     engine.pairing.onReadiness(onChange),
   )
   const inPairingMode =
-    pairedModel === DeviceTypes.LIVE && !glassesConnected && glassesStatus.pairingState?.state === "pairing_mode"
+    isMentraLive(pairedModel) && !glassesConnected && glassesStatus.pairingState?.state === "pairing_mode"
   const pairingRejected =
-    pairedModel === DeviceTypes.LIVE && !glassesConnected && glassesStatus.pairingState?.state === "pairing_rejected"
+    isMentraLive(pairedModel) && !glassesConnected && glassesStatus.pairingState?.state === "pairing_rejected"
   const holdReconnectAfterPairing = usePairingReconnectHold({
     inPairingMode,
     connected: glassesConnected,

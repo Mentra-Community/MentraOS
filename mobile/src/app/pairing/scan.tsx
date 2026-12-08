@@ -1,5 +1,5 @@
 import BluetoothSdk, {type Device, type DeviceModel, type ScanDiagnostic} from "@mentra/bluetooth-sdk"
-import {engine, DeviceTypes} from "@mentra/engine"
+import {DeviceTypes, engine, isMentraLive} from "@mentra/engine"
 import {useFocusEffect, useLocalSearchParams} from "expo-router"
 import {useCallback, useEffect, useMemo, useRef, useState} from "react"
 import {ActivityIndicator, Image, Platform, ScrollView, View} from "react-native"
@@ -30,7 +30,7 @@ const PAIRING_SCAN_TIMEOUT_MS = 15_000
 /** Mentra Live pairs through the Engine's flow; the other models scan here. */
 export default function SelectGlassesBluetoothScreen() {
   const {deviceModel} = useLocalSearchParams<{deviceModel: DeviceModel}>()
-  if (deviceModel === DeviceTypes.LIVE) return <MentraLivePairingFlowHost initialPage="scan" />
+  if (isMentraLive(deviceModel)) return <MentraLivePairingFlowHost initialPage="scan" model={deviceModel} />
   if (Platform.OS === "ios" && deviceModel === DeviceTypes.NIMO && isGlassesModelAllowedByDeployment(deviceModel)) {
     return <NimoBluetoothSetup />
   }

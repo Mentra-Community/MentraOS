@@ -25,6 +25,8 @@ enum class DeviceModel(val deviceType: String) {
     NIMO(DeviceTypes.NIMO),
     AR99(DeviceTypes.AR99),
     SIMULATED(DeviceTypes.SIMULATED),
+    /** A future Mentra product. Not pairable and not the Mentra Live implementation. */
+    UNSUPPORTED(DeviceTypes.UNSUPPORTED),
     R1(ControllerTypes.R1);
 
     companion object {
@@ -46,11 +48,17 @@ data class Device(
     val pairingMode: Boolean? = null,
     val pairingCode: String? = null,
     val securePairingCapable: Boolean? = null,
+    /**
+     * The product string discovery resolved. Mentra Live 2 shares the Mentra Live Bluetooth
+     * implementation ([model] stays [DeviceModel.MENTRA_LIVE]) but this string stays "Mentra Live 2"
+     * so pairing, reconnect and OTA do not rewrite it as Mentra Live. Defaults to [model]'s type.
+     */
+    val productName: String = model.deviceType,
 ) {
     internal fun toMap(): Map<String, Any> =
         buildMap {
             put("id", id)
-            put("model", model.deviceType)
+            put("model", productName)
             put("name", name)
             address?.takeIf { it.isNotBlank() }?.let {
                 put("address", it)
@@ -85,6 +93,7 @@ data class Device(
                 pairingMode = pairingMode,
                 pairingCode = pairingCode,
                 securePairingCapable = securePairingCapable,
+                productName = model,
             )
         }
     }

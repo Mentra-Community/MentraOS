@@ -34,6 +34,7 @@ const mockStartOta = BluetoothSdk.startOtaUpdate as jest.Mock
 jest.mock("../../../../modules/engine/src/stores/glasses", () => ({
   useGlassesStore: {
     getState: jest.fn(() => ({
+      deviceModel: "Mentra Live",
       buildNumber: "100000",
       otaVersionUrl: "https://example.com/live_version.json",
       wifi: {state: "connected"},

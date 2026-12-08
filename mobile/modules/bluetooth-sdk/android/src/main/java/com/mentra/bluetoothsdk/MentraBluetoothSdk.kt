@@ -344,7 +344,7 @@ class MentraBluetoothSdk private constructor(
         }
         suppressDefaultDeviceEvents = true
         try {
-            DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "default_wearable", device.model.deviceType)
+            DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "default_wearable", device.productName)
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "device_name", device.name)
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "device_address", device.address ?: "")
             DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "project_name", device.projectName ?: "")
@@ -374,12 +374,25 @@ class MentraBluetoothSdk private constructor(
     }
 
     fun startScan(model: DeviceModel) {
+        startScan(model.deviceType)
+    }
+
+    /**
+     * [productModel] is the product the person picked, including Mentra Live 2. The Bluetooth
+     * implementation is still Mentra Live; collapsing the string here would store Live 1.
+     */
+    fun startScan(productModel: String) {
+        if (productModel == com.mentra.bluetoothsdk.utils.DeviceTypes.UNSUPPORTED) {
+            Bridge.log("SDK: not scanning for an unsupported Mentra product")
+            return
+        }
+        val model = DeviceModel.fromDeviceType(productModel)
         if (model != DeviceModel.SIMULATED) {
             requireBluetoothReady("scan for glasses")
         }
         discoveredDeviceNames.clear()
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "searching", true)
-        deviceManager.findCompatibleDevices(model.deviceType)
+        deviceManager.findCompatibleDevices(productModel)
     }
 
     fun stopScan() {
@@ -466,7 +479,12 @@ class MentraBluetoothSdk private constructor(
         try {
             emitResults(emptyList())
             startScan(model)
-            emitResults(getRawBluetoothStatus().searchResults.filter { it.model == model })
+            emitResults(
+                    getRawBluetoothStatus().searchResults.filter {
+                        it.model == model ||
+                                (it.model == DeviceModel.UNSUPPORTED && model == DeviceModel.MENTRA_LIVE)
+                    }
+            )
             mainHandler.postDelayed(timeoutRunnable, normalizedTimeoutMs)
             return session
         } catch (error: Throwable) {
@@ -480,6 +498,12 @@ class MentraBluetoothSdk private constructor(
 
     @JvmOverloads
     fun connect(device: Device, options: ConnectOptions = ConnectOptions()) {
+        if (device.model == DeviceModel.UNSUPPORTED) {
+            throw BluetoothSdkException(
+                    "unsupported_mentra_product",
+                    "This Mentra product needs a newer app.",
+            )
+        }
         if (device.model != DeviceModel.SIMULATED) {
             requireBluetoothReady("connect to glasses")
         }
@@ -515,7 +539,7 @@ class MentraBluetoothSdk private constructor(
                 )
             }
         }
-        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_wearable", device.model.deviceType)
+        DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "pending_wearable", device.productName)
         deviceManager.connectByName(device.name)
     }
 
@@ -1851,6 +1875,7 @@ class MentraBluetoothSdk private constructor(
             name = name,
             address = address,
             projectName = projectName,
+            productName = model,
         )
     }
 

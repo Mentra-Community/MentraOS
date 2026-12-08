@@ -18,6 +18,7 @@ jest.mock("@mentra/engine", () => ({
     NIMO: "Nimo",
   },
   SETTINGS: {super_mode: {key: "super_mode"}},
+  isMentraLive: (model: string) => model === "Mentra Live" || model === "Mentra Live 2",
   useSetting: () => [mockSuperMode],
 }))
 

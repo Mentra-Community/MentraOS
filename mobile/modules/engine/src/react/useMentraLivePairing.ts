@@ -44,6 +44,8 @@ export type MentraLivePairingGlasses = {
    * later). False for older firmware: it lists without pressing the button and speaks no code.
    */
   speaksCode: boolean
+  /** A future Mentra product. Shown so the person can update the app; `select` does not connect. */
+  updateRequired?: boolean
   device: Device
 }
 
@@ -94,6 +96,8 @@ export type MentraLivePairingController = {
 
 export type UseMentraLivePairingOptions = {
   initialPage?: MentraLivePairingEntryPage
+  /** Which Mentra Live the person chose: DeviceTypes.LIVE (default) or DeviceTypes.LIVE_2. */
+  model?: DeviceTypes.LIVE | DeviceTypes.LIVE_2
   /** Bluetooth name of the glasses for a standalone `pair_audio` or `forget_ios_pairing` entry. */
   deviceName?: string
   /** Start the Engine's glasses status projection. Full Engine hosts should pass false. */
@@ -117,7 +121,6 @@ export type UseMentraLivePairingOptions = {
   unpair?: () => Promise<void>
 }
 
-const MODEL = DeviceTypes.LIVE
 const SCAN_TIMEOUT_MS = 15_000
 /** Shorter than the native scan's one minute, so the list never goes stale while it's shown. */
 const RESCAN_INTERVAL_MS = 45_000
@@ -134,6 +137,7 @@ const glassesLabel = (name: string) =>
   name
     .replace("MENTRA_LIVE_BLE_", "")
     .replace("MENTRA_LIVE_BT_", "")
+    .replace("MentraLive2_", "")
     .replace("Mentra_Live_", "")
     .replace("MENTRA_LIVE_", "")
 
@@ -148,7 +152,12 @@ type Attempt = {
 }
 
 export function useMentraLivePairing(options: UseMentraLivePairingOptions): MentraLivePairingController {
-  const {initialPage = "scan", deviceName: entryDeviceName = "", initializeRuntime = true} = options
+  const {
+    initialPage = "scan",
+    model = DeviceTypes.LIVE,
+    deviceName: entryDeviceName = "",
+    initializeRuntime = true,
+  } = options
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -207,19 +216,19 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
     try {
       // Glasses the phone is still bonded with, as after a reinstall, are listed and chosen like any others: they
       // show once their button opens pairing mode, and nothing connects them before the person chooses them.
-      await pairing.scan(MODEL)
+      await pairing.scan(model)
     } catch (error) {
       if (generation === scanGenerationRef.current) console.error("Failed to start glasses scan:", error)
     }
-  }, [])
+  }, [model])
 
   // Reaching the scan marks Mentra Live as the PENDING selection: Home offers to finish pairing
   // until the native layer promotes it on success.
   useEffect(() => {
     if (page !== "scan" || !runtimeReady || scanStartedRef.current) return
-    pairing.markPendingSelection(MODEL)
+    pairing.markPendingSelection(model)
     void startScan()
-  }, [page, runtimeReady, startScan])
+  }, [page, runtimeReady, startScan, model])
 
   // Invalidate an in-flight bond lookup when the flow goes away.
   useEffect(
@@ -231,10 +240,14 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
 
   // The native list drops glasses whose pairing window closed, so apart from carried rows it is the list.
   const visible = useMemo(() => {
-    const found = searchResults.filter((result) => result.model === MODEL && result.name !== "NOTREQUIREDSKIP")
+    const found = searchResults.filter(
+      (result) =>
+        result.name !== "NOTREQUIREDSKIP" &&
+        (result.model === model || result.model === DeviceTypes.UNSUPPORTED),
+    )
     const kept = carried.map((row) => found.find((result) => result.id === row.id) ?? row)
     return [...kept, ...found.filter((result) => !carried.some((row) => row.id === result.id))]
-  }, [searchResults, carried])
+  }, [searchResults, carried, model])
   const visibleRef = useRef(visible)
   visibleRef.current = visible
 
@@ -258,10 +271,10 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
     const timer = setInterval(() => {
       if (connectingRef.current) return
       setCarried(visibleRef.current)
-      void Promise.resolve(pairing.scan(MODEL)).catch((error) => console.warn("Failed to rescan for glasses:", error))
+      void Promise.resolve(pairing.scan(model)).catch((error) => console.warn("Failed to rescan for glasses:", error))
     }, RESCAN_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [page, scanTimedOut, listsGlasses])
+  }, [page, scanTimedOut, listsGlasses, model])
 
   // Keep scanning while the person chooses, so newly discovered units still appear.
   useEffect(() => {
@@ -271,16 +284,17 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
       if (generation !== scanGenerationRef.current || connectingRef.current) return
       setScanTimedOut(true)
       void pairing.stopScan()
-      void pairing.diagnoseEmptyScan(MODEL).then((result) => {
+      void pairing.diagnoseEmptyScan(model).then((result) => {
         if (generation === scanGenerationRef.current && !connectingRef.current && visibleCountRef.current === 0) {
           setDiagnostic(result)
         }
       })
     }, SCAN_TIMEOUT_MS)
     return () => clearTimeout(timer)
-  }, [page, scanGeneration, scanTimedOut, listsGlasses])
+  }, [page, scanGeneration, scanTimedOut, listsGlasses, model])
 
   const selectDevice = useCallback(async (device: Device) => {
+    if (device.model === DeviceTypes.UNSUPPORTED) return
     if (connectingRef.current) return
     connectingRef.current = true
     setDiagnostic(null)
@@ -602,6 +616,7 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
           id: device.id,
           label: glassesLabel(device.name),
           speaksCode: device.securePairingCapable === true,
+          updateRequired: device.model === DeviceTypes.UNSUPPORTED,
           device,
         }))
         const status: MentraLivePairingScanStatus =

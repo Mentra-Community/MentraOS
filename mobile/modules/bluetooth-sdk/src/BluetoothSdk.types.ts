@@ -749,6 +749,8 @@ export const DeviceModels = {
   G1: "Even Realities G1",
   G2: "Even Realities G2",
   MentraLive: "Mentra Live",
+  MentraLive2: "Mentra Live 2",
+  UnsupportedMentra: "Unsupported Mentra",
   MentraNex: "Mentra Display",
   Mach1: "Mentra Mach1",
   Z100: "Vuzix Z100",

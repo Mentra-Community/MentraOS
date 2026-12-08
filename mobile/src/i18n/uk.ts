@@ -252,6 +252,8 @@ const uk: UkrainianTranslations = {
     liveScanHelpInfo: "Переконайтеся, що окуляри заряджені та ввімкнені.",
     liveUpdatedGlassesHint: "Уже оновили окуляри?",
     liveChooseGlassesTitle: "Виберіть окуляри",
+    updateRequiredTitle: "Оновіть застосунок Mentra",
+    updateRequiredSubtitle: "Цим окулярам потрібна новіша версія застосунку.",
     liveChooseGlassesHintTitle: "Немає у списку?",
     liveChooseGlassesHint: "Натисніть кнопку живлення 3 рази, щоб увійти в режим сполучення.",
     livePairingScanTitle: "Переведіть окуляри в режим сполучення",
@@ -549,6 +551,8 @@ const uk: UkrainianTranslations = {
     devBuild: "Збірка для розробки",
     devBuildNoOta:
       "Цей мобільний застосунок — збірка для розробки, тому автоматичні оновлення окулярів вимкнено. Щоб оновити їх вручну, перевизначте маніфест у налаштуваннях розробника.",
+    unsupportedModel: "Оновлення ще не підтримуються",
+    unsupportedModelNoOta: "Оновлення для цієї моделі окулярів у цій версії застосунку ще не підтримуються.",
     unofficialClient: "Оновлення заблоковано",
     unofficialClientNoOta:
       "На окулярах працює встановлений вручну клієнт, тому оновлення заблоковано. Поверніть стандартний клієнт, щоб оновити їх.",

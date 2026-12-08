@@ -37,7 +37,7 @@ import {
   type AutomaticReportSubmissionStatus,
 } from "../services/AutomaticReportResult"
 import {pushAllBluetoothSettings} from "../services/GlassesSettingsSync"
-import {ControllerTypes, DeviceTypes} from "../types"
+import {ControllerTypes, DeviceTypes, mentraLiveModelForName} from "../types"
 import {submitAutomaticReport} from "./reports"
 
 export type {IdentitySnapshot} from "../services/PairingIdentity"
@@ -302,8 +302,9 @@ export const pairing = {
     try {
       const bonded = await BluetoothSdk.getBondedGlasses?.()
       // A bond says nothing about firmware: the session finds out whether they support secure pairing.
-      return bonded?.name
-        ? {id: bonded.address, model: "Mentra Live", name: bonded.name, address: bonded.address}
+      const model = bonded?.name ? mentraLiveModelForName(bonded.name) : null
+      return bonded?.name && model
+        ? {id: bonded.address, model, name: bonded.name, address: bonded.address}
         : null
     } catch {
       return null

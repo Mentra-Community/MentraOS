@@ -7,7 +7,11 @@ import en from "@/i18n/en"
 import {useNavigationStore} from "@/stores/navigation"
 import {preparePairingScan} from "@/utils/pairing/preparePairingScan"
 
-jest.mock("@mentra/engine", () => ({DeviceTypes: {NIMO: "NIMO", SIMULATED: "Simulated"}, engine: {}}))
+jest.mock("@mentra/engine", () => ({
+  DeviceTypes: {NIMO: "NIMO", SIMULATED: "Simulated"},
+  engine: {},
+  isMentraLive: (model: string) => model === "Mentra Live" || model === "Mentra Live 2",
+}))
 jest.mock("expo-router/react-navigation", () => ({useRoute: () => ({params: {deviceModel: "NIMO"}})}))
 // Mentra Live pairs through the Engine's flow, covered by the Engine's own tests.
 jest.mock("@/components/pairing/MentraLivePairingFlowHost", () => ({MentraLivePairingFlowHost: () => null}))

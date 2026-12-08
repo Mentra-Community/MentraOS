@@ -1,5 +1,5 @@
 import CrustModule from "@mentra/crust"
-import {DeviceTypes, engine, SETTINGS, useSetting} from "@mentra/engine"
+import {DeviceTypes, SETTINGS, engine, mentraLiveModelForName, useSetting} from "@mentra/engine"
 import {
   MentraLivePairingPages,
   useMentraLivePairing,
@@ -39,10 +39,13 @@ const IMAGES = {
 /** The Engine's Mentra Live pairing flow inside the Mentra App's navigation, theme and copy. */
 export function MentraLivePairingFlowHost({
   initialPage,
+  model: modelProp,
   deviceName,
   then,
 }: {
   initialPage: MentraLivePairingEntryPage
+  /** Mentra Live or Mentra Live 2. Without it, only a stored MentraLive2_ name selects Live 2. */
+  model?: string
   deviceName?: string
   /** After a standalone "Forget the old pairing": where to go. */
   then?: ForgetIosPairingThen
@@ -52,6 +55,10 @@ export function MentraLivePairingFlowHost({
   const pushPrevious = usePushPrevious()
   const [showHelp, setShowHelp] = useState(false)
   const [superMode] = useSetting<boolean>(SETTINGS.super_mode.key)
+  const model =
+    modelProp === DeviceTypes.LIVE_2 || (!modelProp && mentraLiveModelForName(deviceName ?? "") === DeviceTypes.LIVE_2)
+      ? DeviceTypes.LIVE_2
+      : DeviceTypes.LIVE
 
   const handleExit = useCallback(
     (from: MentraLivePairingPage) => {
@@ -84,6 +91,7 @@ export function MentraLivePairingFlowHost({
 
   const controller = useMentraLivePairing({
     initialPage,
+    model,
     deviceName,
     initializeRuntime: false,
     onExit: handleExit,
@@ -94,11 +102,11 @@ export function MentraLivePairingFlowHost({
       push("/pairing/select-glasses-model")
     },
     prepareScan: async () => {
-      if (!isGlassesModelAllowedByDeployment(DeviceTypes.LIVE)) {
+      if (!isGlassesModelAllowedByDeployment(model)) {
         useNavigationStore.getState().goBack()
         return false
       }
-      return preparePairingScan(DeviceTypes.LIVE)
+      return preparePairingScan(model)
     },
     prepareConnect: async () => {
       if (Platform.OS !== "android" || (await requestFeaturePermissions(PermissionFeatures.LOCATION))) return true
@@ -133,6 +141,7 @@ export function MentraLivePairingFlowHost({
     <>
       <MentraLivePairingPages
         controller={controller}
+        modelName={model}
         images={IMAGES}
         onOpenHelp={() => setShowHelp(true)}
         onShowAudioDevicePicker={() => CrustModule.showAVRoutePicker(theme.colors.text)}
@@ -154,11 +163,7 @@ export function MentraLivePairingFlowHost({
         }}
         translate={(key, options) => translate(key as never, options)}
       />
-      <GlassesTroubleshootingModal
-        deviceModel={DeviceTypes.LIVE}
-        isVisible={showHelp}
-        onClose={() => setShowHelp(false)}
-      />
+      <GlassesTroubleshootingModal deviceModel={model} isVisible={showHelp} onClose={() => setShowHelp(false)} />
     </>
   )
 }

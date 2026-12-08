@@ -19,6 +19,7 @@ import type {
 } from "@mentra/bluetooth-sdk"
 import {isGlassesConnected, isGlassesReady, useGlassesStore} from "../stores/glasses"
 import {resolveOtaManifestUrl} from "../services/otaManifestUrl"
+import {currentOtaModelProfile} from "../services/currentOtaModelProfile"
 import {otaInstallCoordinator, type OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
 import {startGlassesStatusProjection} from "../services/GlassesStatusProjection"
 import {startOtaService} from "../services/OtaService"
@@ -81,7 +82,12 @@ export const ota = {
    * host pin, or Engine release pin resolution stays with the OTA config; the stuck/retry watchdog is its own
    * resilience layer on top of this command.)
    */
-  install: (otaVersionUrl?: string | null): Promise<OtaStartAckEvent> => BluetoothSdk.startOtaUpdate(otaVersionUrl),
+  install: (otaVersionUrl?: string | null): Promise<OtaStartAckEvent> => {
+    if (currentOtaModelProfile() !== "live1_mtk") {
+      return Promise.reject(new Error("OTA blocked: glasses identity is not Mentra Live"))
+    }
+    return BluetoothSdk.startOtaUpdate(otaVersionUrl)
+  },
   // Deferred: this facade entry was intended to become the engine-owned retry/check
   // action, but BluetoothSdk.checkForOtaUpdate() only returns a boolean. Exposing it
   // here would make callers think the rich otaUpdateAvailable read model is refreshed,

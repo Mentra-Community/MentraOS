@@ -238,6 +238,8 @@ const en = {
     liveScanHelpInfo: "Make sure your glasses are charged and powered on.",
     liveUpdatedGlassesHint: "Already updated your glasses?",
     liveChooseGlassesTitle: "Choose your glasses",
+    updateRequiredTitle: "Update the Mentra App",
+    updateRequiredSubtitle: "These glasses need a newer version of the app.",
     liveChooseGlassesHintTitle: "Not on the list?",
     liveChooseGlassesHint: "Press the power button 3 times to enter pairing mode.",
     livePairingScanTitle: "Put your glasses in pairing mode",
@@ -529,6 +531,8 @@ const en = {
     devBuild: "Development Build",
     devBuildNoOta:
       "This mobile app is a development build, so automatic glasses updates are disabled. Use the developer settings manifest override to update them manually.",
+    unsupportedModel: "Updates Not Supported Yet",
+    unsupportedModelNoOta: "Updates for this glasses model are not supported in this app version yet.",
     unofficialClient: "Updates Blocked",
     unofficialClientNoOta:
       "Your glasses are running a sideloaded client, so updates are blocked. Restore the stock client to update them.",

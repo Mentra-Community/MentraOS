@@ -1,4 +1,4 @@
-import {DeviceTypes} from "@mentra/engine"
+import {DeviceTypes, isMentraLive} from "@mentra/engine"
 import {useEffect, useRef, useState} from "react"
 import {Platform, ScrollView, View} from "react-native"
 
@@ -245,7 +245,7 @@ export default function DebugSettingsScreen() {
             />
           </Group>
 
-          {defaultWearable?.includes(DeviceTypes.LIVE) && (
+          {isMentraLive(defaultWearable) && (
             <Group title="Mentra Live">
               <RouteButton
                 label="Wear Detection"

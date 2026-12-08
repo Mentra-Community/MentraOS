@@ -241,6 +241,25 @@ class MentraLive : SGCManager() {
                     true
         }
 
+        /**
+         * Bonded-device and reconnect recovery, when no advertisement is available.
+         * Null is not Mentra Live.
+         */
+        fun modelForName(name: String?): String? = MentraDiscovery.knownNameModel(name)
+
+        /**
+         * Model ID wins over the name. A null ID is the no-advertisement recovery in
+         * [modelForName], not a scan-response packet: scan classification is [MentraDiscovery].
+         */
+        fun modelForAdvertisement(modelId: Int?, name: String?): String? {
+            if (modelId == null) return modelForName(name)
+            return when (modelId) {
+                MentraLivePairingAdvertisementParser.MODEL_ID_LIVE -> DeviceTypes.LIVE
+                MentraLivePairingAdvertisementParser.MODEL_ID_LIVE_2 -> DeviceTypes.LIVE_2
+                else -> null
+            }
+        }
+
         private fun advertisesPairingFlag(result: ScanResult): Boolean {
             return MentraLivePairingAdvertisementParser.parse(manufacturerData(result)) != null
         }
@@ -267,7 +286,9 @@ class MentraLive : SGCManager() {
                     name.startsWith("XyBLE_") ||
                     name.startsWith("MENTRA_LIVE_BLE") ||
                     name.startsWith("MENTRA_LIVE_BT") ||
-                    name.lowercase().startsWith("mentra_live")
+                    name.lowercase().startsWith("mentra_live") ||
+                    // Mentra Live 2 (MentraLive2_XXXX): a name older app versions don't list.
+                    name.lowercase().startsWith("mentralive2_")
         }
 
         private fun safeBondedDeviceName(device: BluetoothDevice): String {
@@ -1626,8 +1647,9 @@ class MentraLive : SGCManager() {
         Bridge.log(
                 "LIVE: Pairing scan: recovering connected pending target $name ($address)"
         )
+        val recoveredModel = modelForName(name) ?: return
         Bridge.sendDiscoveredDevice(
-                DeviceTypes.LIVE,
+                recoveredModel,
                 name,
                 address,
                 pairingMode = true,
@@ -1684,13 +1706,37 @@ class MentraLive : SGCManager() {
                     // Context.MODE_PRIVATE);
                     // String savedDeviceName = prefs.getString(PREF_DEVICE_NAME, null);
 
+                    // Manufacturer data decides the product. A name-only packet is incomplete:
+                    // the model ID is in the scan response and may arrive on the next callback.
+                    val discovery =
+                            MentraDiscovery.classify(
+                                    deviceName,
+                                    manufacturerData(result),
+                                    result.scanRecord?.getManufacturerSpecificData(MENTRA_MANUFACTURER_ID) !=
+                                            null,
+                            )
+                    when (discovery.kind) {
+                        MentraDiscoveryKind.INCOMPLETE, MentraDiscoveryKind.MALFORMED -> return
+                        MentraDiscoveryKind.UNSUPPORTED -> {
+                            Bridge.log(
+                                    "LIVE: $deviceName advertises unsupported model ID ${discovery.modelId}"
+                            )
+                            Bridge.sendDiscoveredDevice(
+                                    DeviceTypes.UNSUPPORTED,
+                                    deviceName,
+                                    deviceAddress,
+                                    result.rssi,
+                                    pairingMode = false,
+                            )
+                            return
+                        }
+                        MentraDiscoveryKind.SUPPORTED, MentraDiscoveryKind.LEGACY -> Unit
+                    }
+
                     // Post the discovered device to the event bus ONLY
                     // Don't automatically connect - wait for explicit connect request from UI
-                    if (deviceName == "Xy_A" ||
-                                    deviceName.startsWith("XyBLE_") ||
-                                    deviceName.startsWith("MENTRA_LIVE_BLE") ||
-                                    deviceName.startsWith("MENTRA_LIVE_BT") ||
-                                    deviceName.lowercase().startsWith("mentra_live")
+                    if (discovery.kind == MentraDiscoveryKind.SUPPORTED ||
+                                    discovery.kind == MentraDiscoveryKind.LEGACY
                     ) {
                         // Only the connect scan connects. A discovery-only pairing scan must not
                         // auto-connect just because savedDeviceName still matches (spoof risk).
@@ -1713,10 +1759,12 @@ class MentraLive : SGCManager() {
                             // Only glasses that can pair now are listed; a closed window drops them.
                             // The saved glasses fall through so the pause watch scan can see
                             // the pairing flag clear and reconnect.
-                            Bridge.removeDiscoveredDevice(DeviceTypes.LIVE, deviceName)
+                            val listedModel = discovery.model ?: return
+                            Bridge.removeDiscoveredDevice(listedModel, deviceName)
                             return
                         }
-                        val glassType = if (deviceName == "Xy_A") "Standard" else "Mentra Live"
+                        val model = discovery.model ?: return
+                        val glassType = if (deviceName == "Xy_A") "Standard" else model
                         val (pairingMode, pairingCode, secureCapable) = parseSecurePairingTrailer(result)
                         Bridge.log(
                                 "LIVE: Found compatible " +
@@ -1729,10 +1777,10 @@ class MentraLive : SGCManager() {
                         // Field firmware has no pairing flag. Treat it as pairable so the new
                         // Mentra App can still find old glasses.
                         if (secureCapable && !pairingMode) {
-                            Bridge.removeDiscoveredDevice(DeviceTypes.LIVE, deviceName)
+                            Bridge.removeDiscoveredDevice(model, deviceName)
                         } else {
                             Bridge.sendDiscoveredDevice(
-                                    DeviceTypes.LIVE,
+                                    model,
                                     deviceName,
                                     deviceAddress,
                                     result.rssi,

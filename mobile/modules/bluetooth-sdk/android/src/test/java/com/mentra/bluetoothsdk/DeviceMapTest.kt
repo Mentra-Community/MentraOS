@@ -16,4 +16,16 @@ class DeviceMapTest {
         )
         assertEquals(row, Device.fromMap(row.toMap()))
     }
+
+    @Test fun `a Mentra Live 2 scan row is not rewritten as Mentra Live`() {
+        val row = Device.fromMap(mapOf("model" to "Mentra Live 2", "name" to "Anything_03BE"))
+        assertEquals(DeviceModel.MENTRA_LIVE, row?.model)
+        assertEquals("Mentra Live 2", row?.toMap()?.get("model"))
+    }
+
+    @Test fun `an unsupported Mentra product is not rewritten as Mentra Live`() {
+        val row = Device.fromMap(mapOf("model" to "Unsupported Mentra", "name" to "Future_0001"))
+        assertEquals(DeviceModel.UNSUPPORTED, row?.model)
+        assertEquals("Unsupported Mentra", row?.toMap()?.get("model"))
+    }
 }

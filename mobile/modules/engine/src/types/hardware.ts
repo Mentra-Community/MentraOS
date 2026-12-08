@@ -4,6 +4,7 @@ import { evenRealitiesG1 } from "./capabilities/even-realities-g1";
 import { evenRealitiesG2 } from "./capabilities/even-realities-g2";
 import { mentraDisplay } from "./capabilities/mentra-display";
 import { mentraLive } from "./capabilities/mentra-live";
+import { mentraLive2 } from "./capabilities/mentra-live-2";
 import { nimo } from "./capabilities/nimo";
 import { simulatedGlasses } from "./capabilities/simulated-glasses";
 import { vuzixZ100 } from "./capabilities/vuzix-z100";
@@ -188,6 +189,7 @@ export const HARDWARE_CAPABILITIES: Record<string, Capabilities> = {
   [evenRealitiesG2.modelName]: evenRealitiesG2,
   [mentraDisplay.modelName]: mentraDisplay,
   [mentraLive.modelName]: mentraLive,
+  [mentraLive2.modelName]: mentraLive2,
   [simulatedGlasses.modelName]: simulatedGlasses,
   [vuzixZ100.modelName]: vuzixZ100,
   [nimo.modelName]: nimo,
@@ -226,4 +228,4 @@ export const getModelCapabilities = (deviceType: DeviceTypes): Capabilities => {
 };
 
 // export * from "./capabilities"
-export { simulatedGlasses, evenRealitiesG1, evenRealitiesG2, mentraLive, nimo, vuzixZ100, mentraDisplay };
+export { simulatedGlasses, evenRealitiesG1, evenRealitiesG2, mentraLive, mentraLive2, nimo, vuzixZ100, mentraDisplay };

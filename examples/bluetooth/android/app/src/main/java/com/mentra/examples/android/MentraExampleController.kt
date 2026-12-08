@@ -4291,7 +4291,7 @@ fun supportsDisplay(status: GlassesRuntimeState?): Boolean =
     when (connectedGlassesInfo(status)?.deviceModel) {
         DeviceModel.G1, DeviceModel.G2, DeviceModel.MENTRA_NEX, DeviceModel.MACH1, DeviceModel.Z100,
         DeviceModel.FRAME, DeviceModel.NIMO, DeviceModel.AR99, DeviceModel.SIMULATED -> true
-        DeviceModel.MENTRA_LIVE, DeviceModel.R1, null -> false
+        DeviceModel.MENTRA_LIVE, DeviceModel.R1, DeviceModel.UNSUPPORTED, null -> false
     }
 
 fun modelLabel(status: GlassesRuntimeState?): String =
@@ -4508,6 +4508,7 @@ fun deviceModelLabel(model: DeviceModel): String =
         DeviceModel.AR99 -> "AR99"
         DeviceModel.R1 -> "R1"
         DeviceModel.SIMULATED -> "Simulated"
+        DeviceModel.UNSUPPORTED -> "Unsupported Mentra glasses"
     }
 
 fun targetDeviceDetail(device: Device): String =

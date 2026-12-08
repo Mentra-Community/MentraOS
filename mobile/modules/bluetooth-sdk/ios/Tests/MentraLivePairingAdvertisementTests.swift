@@ -138,6 +138,65 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         XCTAssertEqual(result?.pairingMode, true)
     }
 
+    func testModelIdIsReadOnlyWhenTheFirmwareFlagsIt() {
+        var live2 = securePayload(pairingFlag: 1)
+        live2[2 + 7] = 0x01 | 0x08
+        live2[2 + 12] = 7
+        live2[2 + 13] = 2
+        XCTAssertEqual(MentraLivePairingAdvertisement.parse(coreBluetoothManufacturerData: live2)?.modelId, 2)
+
+        // Older firmware: no MODEL_ID flag, and byte 13 is an XOR'd MAC byte that happens to be 2.
+        var older = securePayload(pairingFlag: 1)
+        older[2 + 12] = 7
+        older[2 + 13] = 2
+        XCTAssertNil(MentraLivePairingAdvertisement.parse(coreBluetoothManufacturerData: older)?.modelId)
+    }
+
+    func testAdvertisementModelIdIsAuthoritative() {
+        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: 1, name: "MentraLive2_03BE"), "Mentra Live")
+        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: 2, name: "Mentra_Live_03BE"), "Mentra Live 2")
+        XCTAssertNil(MentraLive.modelForAdvertisement(modelId: 3, name: "Mentra_Live_03BE"))
+        XCTAssertNil(MentraLive.modelForAdvertisement(modelId: 3, name: "MentraLive2_03BE"))
+        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: nil, name: "Mentra_Live_03BE"), "Mentra Live")
+        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: nil, name: "MentraLive2_03BE"), "Mentra Live 2")
+        XCTAssertNil(MentraLive.modelForAdvertisement(modelId: nil, name: "FutureGlasses"))
+    }
+
+    func testManufacturerDataClassifiesBeforeTheName() {
+        XCTAssertEqual(MentraDiscovery.classify(name: "FutureGlasses", manufacturerData: withModelId(1)).kind, .supported)
+        XCTAssertEqual(MentraDiscovery.classify(name: "MentraLive2_03BE", manufacturerData: withModelId(1)).model, "Mentra Live")
+        XCTAssertEqual(MentraDiscovery.classify(name: "Whatever", manufacturerData: withModelId(2)).model, "Mentra Live 2")
+
+        let live3 = MentraDiscovery.classify(name: "Mentra_Live_03BE", manufacturerData: withModelId(3))
+        XCTAssertEqual(live3.kind, .unsupported)
+        XCTAssertEqual(live3.modelId, 3)
+        XCTAssertNil(live3.model)
+        XCTAssertEqual(MentraDiscovery.classify(name: "MentraLive2_99", manufacturerData: withModelId(99)).kind, .unsupported)
+
+        XCTAssertEqual(MentraDiscovery.classify(name: "MentraLive2_03BE", manufacturerData: withModelId(0)).kind, .malformed)
+        XCTAssertEqual(
+            MentraDiscovery.classify(name: "Mentra_Live_03BE", manufacturerData: flaggedWithoutModelByte()).kind,
+            .malformed
+        )
+        XCTAssertEqual(MentraDiscovery.classify(name: "Mentra_Live_03BE", manufacturerData: securePayload(pairingFlag: 1)).kind, .legacy)
+        XCTAssertEqual(MentraDiscovery.classify(name: "MentraLive2_03BE", manufacturerData: securePayload(pairingFlag: 1)).kind, .malformed)
+        XCTAssertEqual(MentraDiscovery.classify(name: "FutureGlasses", manufacturerData: securePayload(pairingFlag: 1)).kind, .malformed)
+        XCTAssertEqual(MentraDiscovery.classify(name: "XyBLE_3008", manufacturerData: Data(count: 8)).kind, .legacy)
+        XCTAssertEqual(MentraDiscovery.classify(name: "FutureGlasses", manufacturerData: Data(count: 8)).kind, .malformed)
+        XCTAssertEqual(MentraDiscovery.classify(name: "Mentra_Live_03BE", manufacturerData: nil).kind, .incomplete)
+        XCTAssertEqual(MentraDiscovery.classify(name: "MentraLive2_03BE", manufacturerData: nil).kind, .incomplete)
+    }
+
+    func testBluetoothNameSaysWhichMentraLive() {
+        XCTAssertEqual(MentraLive.modelForName("MentraLive2_03BE"), "Mentra Live 2")
+        XCTAssertEqual(MentraLive.modelForName("Mentra_Live_03BE"), "Mentra Live")
+        XCTAssertEqual(MentraLive.modelForName("MENTRA_LIVE_BLE_E511"), "Mentra Live")
+        XCTAssertNil(MentraLive.modelForName(nil))
+        XCTAssertNil(MentraLive.modelForName("FutureGlasses"))
+        // The rule older app versions apply: any name starting with mentra_live, any case.
+        XCTAssertFalse("MentraLive2_03BE".lowercased().hasPrefix("mentra_live"))
+    }
+
     func testParsesMarkedOwnedAdvertisement() {
         let result = MentraLivePairingAdvertisement.parse(
             coreBluetoothManufacturerData: securePayload(pairingFlag: 0)
@@ -384,6 +443,18 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         data[0] = 0x22
         data[1] = 0xB8
         return data
+    }
+
+    private func withModelId(_ modelId: Int) -> Data {
+        var data = securePayload(pairingFlag: 1)
+        data[2 + 7] = 0x01 | 0x08
+        data[2 + 13] = UInt8(modelId)
+        return data
+    }
+
+    /// Flag set, but the buffer ends before trailer byte 7.
+    private func flaggedWithoutModelByte() -> Data {
+        Data(withModelId(2).prefix(15))
     }
 
     private func securePayload(pairingFlag: UInt8) -> Data {

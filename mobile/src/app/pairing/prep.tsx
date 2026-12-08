@@ -1,4 +1,4 @@
-import {DeviceTypes, engine} from "@mentra/engine"
+import {DeviceTypes, engine, isMentraLive} from "@mentra/engine"
 import {useRoute} from "expo-router/react-navigation"
 import {Image, ScrollView, View} from "react-native"
 import type {ImageStyle, ViewStyle} from "react-native"
@@ -21,7 +21,7 @@ import {isGlassesModelAllowedByDeployment} from "@/services/deployment/glassesPo
 export default function PairingPrepScreen() {
   const route = useRoute()
   const {deviceModel} = route.params as {deviceModel: string}
-  if (deviceModel === DeviceTypes.LIVE) return <MentraLivePairingFlowHost initialPage="prep" />
+  if (isMentraLive(deviceModel)) return <MentraLivePairingFlowHost initialPage="prep" model={deviceModel} />
   return <OtherGlassesPrepScreen />
 }
 

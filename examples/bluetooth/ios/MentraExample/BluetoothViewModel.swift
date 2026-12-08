@@ -315,6 +315,8 @@ func deviceModelLabel(_ model: DeviceModel) -> String {
         return "R1"
     case .simulated:
         return "Simulated"
+    case .unsupported:
+        return "Unsupported Mentra glasses"
     @unknown default:
         return model.rawValue
     }
@@ -3573,7 +3575,7 @@ func deviceLabel(_ status: GlassesRuntimeState?) -> String {
 func supportsDisplay(_ status: GlassesRuntimeState?) -> Bool {
     switch connectedGlassesInfo(status)?.deviceModel {
     case .ar99, .g1, .g2, .mentraNex, .mach1, .z100, .frame, .nimo, .simulated: return true
-    case .mentraLive, .r1, nil: return false
+    case .mentraLive, .r1, .unsupported, nil: return false
     }
 }
 

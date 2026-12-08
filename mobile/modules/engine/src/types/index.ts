@@ -2,7 +2,14 @@
  * are re-exported from @mentra/miniapp, their canonical owner. */
 
 // Enums (runtime values)
-export {HardwareType, HardwareRequirementLevel, DeviceTypes, ControllerTypes} from "./enums"
+export {
+  HardwareType,
+  HardwareRequirementLevel,
+  DeviceTypes,
+  ControllerTypes,
+  isMentraLive,
+  mentraLiveModelForName,
+} from "./enums"
 
 // Hardware types
 export type {
@@ -25,6 +32,7 @@ export {
   evenRealitiesG1,
   evenRealitiesG2,
   mentraLive,
+  mentraLive2,
   nimo,
   vuzixZ100,
   mentraDisplay,

@@ -17,7 +17,9 @@ enum ConnectedDeviceMatcher {
         guard let name else { return false }
         switch model {
         case .mentraLive:
+            // Mentra Live 2 advertises MentraLive2_XXXX, a name older app versions don't list.
             return name == "Xy_A" || name.hasPrefix("XyBLE_") || name.lowercased().hasPrefix("mentra_live")
+                || name.lowercased().hasPrefix("mentralive2_")
         case .mentraNex:
             return name.hasPrefix("Nex1-") || name.hasPrefix("MENTRA_DISPLAY_")
         default:

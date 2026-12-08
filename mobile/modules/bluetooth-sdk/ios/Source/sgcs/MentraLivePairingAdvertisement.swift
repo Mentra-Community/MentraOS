@@ -9,13 +9,29 @@ struct MentraLivePairingAdvertisement: Equatable {
     /// Trailer flag `OWNER_CHANGED`: the window `pairingGeneration` committed a different phone.
     /// Unauthenticated, so it only triggers one verification reconnect.
     let ownerChanged: Bool
+    /// Trailer byte 7 when the `MODEL_ID` flag is set: 1 Mentra Live, 2 Mentra Live 2. Nil on older firmware.
+    let modelId: Int?
+    /// True when the firmware set the MODEL_ID flag, including a truncated trailer with no byte.
+    let modelIdAdvertised: Bool
 
-    init(pairingMode: Bool, pairingCode: String, pairingGeneration: Int? = nil, ownerChanged: Bool = false) {
+    init(
+        pairingMode: Bool,
+        pairingCode: String,
+        pairingGeneration: Int? = nil,
+        ownerChanged: Bool = false,
+        modelId: Int? = nil,
+        modelIdAdvertised: Bool = false
+    ) {
         self.pairingMode = pairingMode
         self.pairingCode = pairingCode
         self.pairingGeneration = pairingGeneration
         self.ownerChanged = ownerChanged
+        self.modelId = modelId
+        self.modelIdAdvertised = modelIdAdvertised
     }
+
+    static let modelIdLive = 1
+    static let modelIdLive2 = 2
 
     private static let manufacturerId: UInt16 = 0xB822
     private static let companyIdLength = 2
@@ -30,6 +46,8 @@ struct MentraLivePairingAdvertisement: Equatable {
     private static let protocolVersionRange = 2 ... 15
     private static let securePairingCapability = 0x01
     private static let ownerChangedFlag = 0x04
+    /// Firmware sets this when trailer byte 7 is the model ID; older firmware has a MAC byte there.
+    private static let modelIdFlag = 0x08
     private static let magicFirst: UInt8 = 0x4D // M
     private static let magicSecond: UInt8 = 0x50 // P
 
@@ -63,12 +81,88 @@ struct MentraLivePairingAdvertisement: Equatable {
         let codeHigh = Int(data[payloadBase + codeHighOffset])
         let generationIndex = payloadBase + magicSecondOffset + 1
         let pairingGeneration = data.count > generationIndex ? Int(data[generationIndex]) : nil
+        let modelIdIndex = generationIndex + 1
+        let modelIdAdvertised = capability & modelIdFlag != 0
+        let modelId = modelIdAdvertised && data.count > modelIdIndex ? Int(data[modelIdIndex]) : nil
         return MentraLivePairingAdvertisement(
             pairingMode: data[payloadBase + pairingFlagOffset] == pairingDiscoverable,
             pairingCode: String(format: "%02X%02X", codeHigh, codeLow),
             pairingGeneration: pairingGeneration,
-            ownerChanged: capability & ownerChangedFlag != 0
+            ownerChanged: capability & ownerChangedFlag != 0,
+            modelId: modelId,
+            modelIdAdvertised: modelIdAdvertised
         )
+    }
+}
+
+/// What one advertisement says about which Mentra product this is.
+///
+/// Manufacturer data decides. The Bluetooth name is used only for confirmed legacy hardware,
+/// and only once that data has arrived and does not carry a model ID. A name-only packet is
+/// `.incomplete`: the model ID travels in the scan response. See `mentra_live/bes/docs/mentra-discovery.md`.
+enum MentraDiscoveryKind {
+    /// Model ID 1 or 2. The name is irrelevant.
+    case supported
+    /// A model ID this app does not implement. Show it; do not pair it or send it firmware.
+    case unsupported
+    /// Pre-model-ID firmware whose name is a known Mentra Live name.
+    case legacy
+    /// No Mentra manufacturer data yet. Do not classify, and do not drop a previous decision.
+    case incomplete
+    /// Mentra bytes that do not identify a product. Do not fall back to the name.
+    case malformed
+}
+
+struct MentraDiscovery {
+    let kind: MentraDiscoveryKind
+    let model: String?
+    let modelId: Int?
+
+    static func isLegacyName(_ name: String?) -> Bool {
+        guard let name, !name.isEmpty else { return false }
+        return name == "Xy_A" || name.hasPrefix("XyBLE_") || name.hasPrefix("XyBT_")
+            || name.hasPrefix("MENTRA_LIVE_BLE") || name.hasPrefix("MENTRA_LIVE_BT")
+            || name.lowercased().hasPrefix("mentra_live_")
+    }
+
+    /// A paired device recovered with no advertisement. `MentraLive2_` is the name this app stored
+    /// for Live 2; legacy prefixes are Live 1. Any other name is not a product.
+    static func knownNameModel(_ name: String?) -> String? {
+        guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if name.lowercased().hasPrefix("mentralive2_") { return DeviceTypes.LIVE_2 }
+        if isLegacyName(name) { return DeviceTypes.LIVE }
+        return nil
+    }
+
+    static func classify(name: String?, manufacturerData: Data?) -> MentraDiscovery {
+        guard let manufacturerData else {
+            return MentraDiscovery(kind: .incomplete, model: nil, modelId: nil)
+        }
+        guard let parsed = MentraLivePairingAdvertisement.parse(coreBluetoothManufacturerData: manufacturerData) else {
+            if isLegacyName(name) {
+                return MentraDiscovery(kind: .legacy, model: DeviceTypes.LIVE, modelId: nil)
+            }
+            return MentraDiscovery(kind: .malformed, model: nil, modelId: nil)
+        }
+        if !parsed.modelIdAdvertised {
+            if isLegacyName(name) {
+                return MentraDiscovery(kind: .legacy, model: DeviceTypes.LIVE, modelId: nil)
+            }
+            return MentraDiscovery(kind: .malformed, model: nil, modelId: nil)
+        }
+        guard let modelId = parsed.modelId else {
+            return MentraDiscovery(kind: .malformed, model: nil, modelId: nil)
+        }
+        switch modelId {
+        case MentraLivePairingAdvertisement.modelIdLive:
+            return MentraDiscovery(kind: .supported, model: DeviceTypes.LIVE, modelId: modelId)
+        case MentraLivePairingAdvertisement.modelIdLive2:
+            return MentraDiscovery(kind: .supported, model: DeviceTypes.LIVE_2, modelId: modelId)
+        case 0:
+            return MentraDiscovery(kind: .malformed, model: nil, modelId: 0)
+        default:
+            return MentraDiscovery(kind: .unsupported, model: nil, modelId: modelId)
+        }
     }
 }
 

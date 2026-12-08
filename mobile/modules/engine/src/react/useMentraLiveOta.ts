@@ -39,6 +39,7 @@ export type MentraLiveOtaScreen =
   | "up_to_date"
   | "dev_build"
   | "unofficial_client"
+  | "unsupported_model"
   | "check_failed"
   | "update_info_unavailable"
   | "starting"
@@ -155,7 +156,14 @@ export type MentraLiveOtaController = {
   openWifiSetup: () => void
 }
 
-type CheckState = "checking" | "update_available" | "no_update" | "dev_build" | "unofficial_client" | "error"
+type CheckState =
+  | "checking"
+  | "update_available"
+  | "no_update"
+  | "dev_build"
+  | "unofficial_client"
+  | "unsupported_model"
+  | "error"
 
 const AUTO_CHAIN_NETWORK_RETRY_DELAY_MS = 5000
 const AUTO_CHAIN_COMPLETE_DELAY_MS = 750
@@ -478,6 +486,13 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
           setCheckState("unofficial_client")
           return
         }
+        if (result.skippedReason === "unsupported_model") {
+          stopOtaAutoChain()
+          checkCompletedRef.current = true
+          ota.clearUpdateAvailable()
+          setCheckState("unsupported_model")
+          return
+        }
         if (!result.hasCheckCompleted) {
           // A failed device verification is not a completed chain. Retain its
           // approval so Retry still verifies the release pin after legacy rescue.
@@ -774,6 +789,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       } else if (checkState === "no_update") screen = "up_to_date"
       else if (checkState === "dev_build") screen = "dev_build"
       else if (checkState === "unofficial_client") screen = "unofficial_client"
+      else if (checkState === "unsupported_model") screen = "unsupported_model"
       else screen = errorKind === "pin_unavailable" ? "update_info_unavailable" : "check_failed"
 
       let error: MentraLiveOtaError | null = null
@@ -824,6 +840,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
           screen === "up_to_date" ||
           screen === "dev_build" ||
           screen === "unofficial_client" ||
+          screen === "unsupported_model" ||
           screen === "update_info_unavailable",
         canDismiss:
           (screen === "update_available" || screen === "wifi_required" || screen === "battery_required") &&

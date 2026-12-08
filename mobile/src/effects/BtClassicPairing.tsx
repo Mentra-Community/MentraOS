@@ -1,7 +1,7 @@
 import {useEffect, useRef} from "react"
 
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
-import {SETTINGS, useSetting} from "@mentra/engine"
+import {SETTINGS, isMentraLive, useSetting} from "@mentra/engine"
 import {usePathname} from "expo-router"
 import {DeviceTypes} from "@mentra/engine"
 import showAlert, {dismissAlert} from "@/utils/AlertUtils"
@@ -34,7 +34,7 @@ export function BtClassicPairing() {
 
     if (ignoreRef.current || alertShownRef.current) return
     if (pathname !== "/home") return // only run on the home screen
-    if (defaultWearable !== DeviceTypes.LIVE) return
+    if (!isMentraLive(defaultWearable)) return
     if (!needsUser) return
 
     alertShownRef.current = true

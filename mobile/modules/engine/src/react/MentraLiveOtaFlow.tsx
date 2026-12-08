@@ -120,6 +120,8 @@ const ENGLISH_COPY: Record<string, string> = {
   "ota:devBuild": "Development Build",
   "ota:devBuildNoOta":
     "This mobile app is a development build, so automatic glasses updates are disabled. Use the developer settings manifest override to update them manually.",
+  "ota:unsupportedModel": "Updates Not Supported Yet",
+  "ota:unsupportedModelNoOta": "Updates for this glasses model are not supported in this app version yet.",
   "ota:unofficialClient": "Updates Blocked",
   "ota:unofficialClientNoOta":
     "Your glasses are running a sideloaded client, so updates are blocked. Restore the stock client to update them.",
@@ -385,6 +387,18 @@ function OtaFlowContent({
         icon="settings"
         title={translate("ota:devBuild")}>
         <BodyText colors={colors}>{translate("ota:devBuildNoOta")}</BodyText>
+      </FlowPage>
+    )
+  }
+
+  if (state.screen === "unsupported_model") {
+    return (
+      <FlowPage
+        actions={<FlowButton colors={colors} label={translate("common:continue")} onPress={controller.finish} />}
+        colors={colors}
+        icon="settings"
+        title={translate("ota:unsupportedModel")}>
+        <BodyText colors={colors}>{translate("ota:unsupportedModelNoOta")}</BodyText>
       </FlowPage>
     )
   }

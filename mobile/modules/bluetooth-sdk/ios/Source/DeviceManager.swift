@@ -753,7 +753,14 @@ struct ViewState {
 
     func initSGC(_ wearable: String) {
         Bridge.log("Initializing manager for wearable: \(wearable)")
-        if sgc != nil && sgc?.type != wearable {
+        if wearable == DeviceTypes.UNSUPPORTED {
+            Bridge.log("MAN: unsupported Mentra product has no manager")
+            return
+        }
+        // Live and Live 2 share MentraLive. Replacing the manager would drop a scan that
+        // already found the glasses. The stored model stays the product, not the shared type.
+        let sameLiveFamily = sgc != nil && DeviceTypes.isMentraLive(sgc?.type) && DeviceTypes.isMentraLive(wearable)
+        if sgc != nil && sgc?.type != wearable && !sameLiveFamily {
             Bridge.log("MAN: Manager already initialized, cleaning up previous sgc")
             sgc?.cleanup()
             sgc = nil
@@ -762,6 +769,9 @@ struct ViewState {
         }
 
         if sgc != nil {
+            if DeviceTypes.isMentraLive(wearable) {
+                DeviceStore.shared.apply("glasses", "deviceModel", wearable)
+            }
             Bridge.log("MAN: SGC already initialized")
             return
         }
@@ -795,8 +805,9 @@ struct ViewState {
             }
         }
 #endif
-        // update device model:
-        DeviceStore.shared.apply("glasses", "deviceModel", sgc?.type ?? "")
+        // MentraLive.type is "Mentra Live" for both products. Keep Live 2 when that is what was asked for.
+        let product = wearable == DeviceTypes.LIVE_2 ? DeviceTypes.LIVE_2 : (sgc?.type ?? "")
+        DeviceStore.shared.apply("glasses", "deviceModel", product)
     }
 
     func initController(_ controllerModel: String) {
@@ -1055,8 +1066,10 @@ struct ViewState {
 
         // A new identity must never inherit the previous glasses' address when
         // pairing supplied only a name. Same-device reconnects retain their cache.
+        let readyName = pendingDeviceName.isEmpty ? deviceName : pendingDeviceName
+        let readyProduct = mentraProductForReady(sgc.type, pending: pendingWearable, name: readyName)
         let identityChanged = !pendingDeviceName.isEmpty &&
-            (pendingDeviceName != deviceName || sgc.type != defaultWearable)
+            (pendingDeviceName != deviceName || !sameMentraFamily(sgc.type, defaultWearable))
         if identityChanged || !pendingDeviceAddress.isEmpty {
             deviceAddress = pendingDeviceAddress
         }
@@ -1064,7 +1077,10 @@ struct ViewState {
             deviceName = pendingDeviceName
         }
         clearPendingConnection()
-        defaultWearable = sgc.type
+        defaultWearable = readyProduct
+        if DeviceTypes.isMentraLive(readyProduct) {
+            DeviceStore.shared.apply("glasses", "deviceModel", readyProduct)
+        }
         searching = false
 
         let connectionKey = "\(sgc.type):\(deviceName)"
@@ -2029,6 +2045,10 @@ struct ViewState {
 
     func connectDevice(_ deviceModel: String, _ deviceName: String) {
         Bridge.log("MAN: Connecting to device: \(deviceModel) \(deviceName)")
+        if deviceModel == DeviceTypes.UNSUPPORTED {
+            Bridge.log("MAN: refusing to connect an unsupported Mentra product")
+            return
+        }
         if DeviceTypes.ALL.contains(deviceModel) {
             pendingWearable = deviceModel
             initSGC(pendingWearable)
@@ -2094,6 +2114,23 @@ struct ViewState {
         if clearPendingConnection {
             self.clearPendingConnection()
         }
+    }
+
+    /// Live and Live 2 share one manager. A reconnect must not look like a different product.
+    private func sameMentraFamily(_ left: String?, _ right: String?) -> Bool {
+        if left == right { return true }
+        return DeviceTypes.isMentraLive(left) && DeviceTypes.isMentraLive(right)
+    }
+
+    /// MentraLive.type is always "Mentra Live". The saved product stays Live 2 when the scan,
+    /// the glasses store, or the stored Bluetooth name already said so.
+    private func mentraProductForReady(_ implementation: String, pending: String, name: String) -> String {
+        guard DeviceTypes.isMentraLive(implementation) else { return implementation }
+        let reported = DeviceStore.shared.get("glasses", "deviceModel") as? String
+        if pending == DeviceTypes.LIVE_2 || reported == DeviceTypes.LIVE_2 || name.lowercased().hasPrefix("mentralive2_") {
+            return DeviceTypes.LIVE_2
+        }
+        return DeviceTypes.LIVE
     }
 
     private func clearPendingConnection() {
@@ -2174,6 +2211,10 @@ struct ViewState {
 
     func findCompatibleDevices(_ deviceModel: String) {
         Bridge.log("MAN: Searching for compatible device names for: \(deviceModel)")
+        if deviceModel == DeviceTypes.UNSUPPORTED {
+            Bridge.log("MAN: not scanning for an unsupported Mentra product")
+            return
+        }
 
         // reset the search results:
         searchResults = []

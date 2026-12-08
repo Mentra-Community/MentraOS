@@ -52,6 +52,13 @@ describe('custom OTA presentation', () => {
     expect(presentation.secondary).toBeUndefined();
   });
 
+  test('says plainly that updates for this model are not supported yet', () => {
+    const presentation = otaPresentation(otaState({screen: 'unsupported_model'}));
+
+    expect(presentation.title).toBe('Updates Not Supported Yet');
+    expect(presentation.primary).toEqual({action: 'finish', label: 'Continue'});
+  });
+
   test('matches the Mentra App checking page copy', () => {
     const presentation = otaPresentation(otaState({screen: 'checking'}));
 

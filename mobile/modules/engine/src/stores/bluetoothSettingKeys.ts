@@ -1,4 +1,4 @@
-import {DeviceTypes} from "../types"
+import {isMentraLive} from "../types"
 
 /** Mentra Live has no display — omit dashboard/brightness keys from BLE sync. */
 export const MENTRA_LIVE_SETTING_KEYS: string[] = [
@@ -33,13 +33,9 @@ export const MENTRA_LIVE_SETTING_KEYS: string[] = [
   "controller_address",
 ]
 
-function isMentraLiveDevice(model: string | undefined): boolean {
-  return model === DeviceTypes.LIVE || model === "Mentra Live"
-}
-
 export function getBluetoothSettingKeysForDevice(
   deviceModel: string | undefined,
   fullKeys: string[],
 ): string[] {
-  return isMentraLiveDevice(deviceModel) ? MENTRA_LIVE_SETTING_KEYS : fullKeys
+  return isMentraLive(deviceModel) ? MENTRA_LIVE_SETTING_KEYS : fullKeys
 }
