@@ -1123,7 +1123,7 @@ export type WsBinEvent = {
 export type MicPcmEvent = {
   type: "mic_pcm"
   pcm: ArrayBuffer
-  sampleRate: 16000
+  sampleRate: number
   bitsPerSample: 16
   channels: 1
   encoding: "pcm_s16le"
@@ -1139,10 +1139,10 @@ export type MicPcmEvent = {
 export type MicLc3Event = {
   type: "mic_lc3"
   lc3: ArrayBuffer
-  sampleRate: 16000
+  sampleRate: number
   channels: 1
   encoding: "lc3"
-  frameDurationMs: 10
+  frameDurationMs: number
   frameSizeBytes: number
   bitrate: number
   packetizedFromGlasses: boolean

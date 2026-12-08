@@ -353,6 +353,8 @@ class BluetoothSdkModule : Module() {
             "CompassHeadingEvent",
             "CompassCalibrationEvent",
             "head_up",
+            "simulated_error",
+            "simulated_disconnect",
             "voice_activity_detection_status",
             "speaking_status",
             "battery_status",
@@ -556,7 +558,10 @@ class BluetoothSdkModule : Module() {
             )
         }
 
-        SdkAsyncFunction("connectSimulated") { -> sdk?.connectSimulated() }
+        SdkAsyncFunction("connectSimulated") { ->
+            sdk?.connectSimulated()
+            Unit
+        }
 
         SdkAsyncFunction("disconnect") { -> sdk?.disconnect() }
 

@@ -3,6 +3,8 @@ package com.mentra.bluetoothsdk
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
 import org.assertj.core.api.Assertions.assertThat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -101,6 +103,66 @@ class BluetoothSdkUpdateCheckTest {
         BluetoothSdkUpdateCheck.awaitIdle()
         assertThat(notices).isEmpty()
         assertThat(called).isFalse()
+    }
+
+    @Test
+    fun `a stopped check can restart and a stale response is suppressed`() {
+        val notices = mutableListOf<String>()
+        val firstRequest = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        var calls = 0
+        val check =
+            BluetoothSdkUpdateCheck(
+                context,
+                "android",
+                sdkVersion = "3.1.0",
+                transport = {
+                    calls += 1
+                    if (calls == 1) {
+                        firstRequest.countDown()
+                        releaseFirst.await(5, TimeUnit.SECONDS)
+                    }
+                    """{"status":"update_available","latestVersion":"3.2.1"}"""
+                },
+            ) { banner, _ -> notices += banner }
+
+        check.start()
+        assertThat(firstRequest.await(5, TimeUnit.SECONDS)).isTrue()
+        check.stop()
+        check.start()
+        releaseFirst.countDown()
+        BluetoothSdkUpdateCheck.awaitIdle()
+
+        assertThat(calls).isEqualTo(2)
+        assertThat(notices).hasSize(1)
+        check.stop()
+        check.start()
+        BluetoothSdkUpdateCheck.awaitIdle()
+        assertThat(calls).isEqualTo(3)
+        assertThat(notices).hasSize(2)
+        check.stop()
+    }
+
+    @Test
+    fun `starting an active check twice sends only one request`() {
+        var calls = 0
+        val check =
+            BluetoothSdkUpdateCheck(
+                context,
+                "android",
+                sdkVersion = "3.1.0",
+                transport = {
+                    calls += 1
+                    """{"status":"current"}"""
+                },
+            ) { _, _ -> }
+
+        check.start()
+        check.start()
+        BluetoothSdkUpdateCheck.awaitIdle()
+
+        assertThat(calls).isEqualTo(1)
+        check.stop()
     }
 
     @Test

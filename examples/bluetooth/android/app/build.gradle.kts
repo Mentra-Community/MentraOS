@@ -11,10 +11,18 @@ val gstreamerRoot = providers.gradleProperty("gstreamerRootAndroid")
     .orElse(providers.environmentVariable("GSTREAMER_ROOT_ANDROID"))
     .orElse(providers.provider { defaultGstreamerRoot.absolutePath })
 val gstreamerRootFile = File(gstreamerRoot.get())
+val exampleAbi = (project.findProperty("exampleAbi") as String?) ?: System.getenv("EXAMPLE_ABI") ?: "arm64-v8a"
+val gstreamerAbi =
+    when (exampleAbi) {
+        "x86_64" -> "x86_64"
+        "x86" -> "x86"
+        "armeabi-v7a" -> "armv7"
+        else -> "arm64"
+    }
 val gstreamerArchRootFile = File(gstreamerRootFile, "share/gst-android/ndk-build/gstreamer-1.0.mk")
     .takeIf { it.isFile }
     ?.let { gstreamerRootFile }
-    ?: File(gstreamerRootFile, "arm64")
+    ?: File(gstreamerRootFile, gstreamerAbi)
 val gstreamerSdkMarker = File(gstreamerArchRootFile, "share/gst-android/ndk-build/gstreamer-1.0.mk")
 val gstreamerGeneratedJavaDir = layout.buildDirectory.dir("generated/gstreamer/java").get().asFile
 
@@ -50,7 +58,7 @@ android {
                     "GSTREAMER_INCLUDE_FONTS=no",
                     "GSTREAMER_INCLUDE_CA_CERTIFICATES=no",
                 )
-                abiFilters += listOf("arm64-v8a")
+                abiFilters += listOf(exampleAbi)
                 targets += listOf("mentra_android_webrtc_receiver")
             }
         }
