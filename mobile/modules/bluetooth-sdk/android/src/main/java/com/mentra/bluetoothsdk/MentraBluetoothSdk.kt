@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -125,6 +126,12 @@ class MentraBluetoothSdk private constructor(
         private val SCAN_STATE_KEYS = setOf("searching", "searchingController", "searchResults")
         private const val DEFAULT_SCAN_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+        // A request's timeout runs from when it leaves the BLE send queue; this bounds the wait
+        // for a queue that never drains.
+        private const val SEND_STALL_GUARD_MS = 30_000L
+        // The transport settles every delivery: ACK, no ACK after its retries, or disconnect.
+        // This only bounds the wait for a send queue that never drains.
+        private const val DELIVERY_STALL_GUARD_MS = 40_000L
         // The service app answers glasses_ready's request_version within a second or two.
         private const val CAPABILITIES_WAIT_MS = 10_000L
         private const val UPDATE_LOG_TAG = "MentraBluetoothSDK"
@@ -281,15 +288,33 @@ class MentraBluetoothSdk private constructor(
         // Monotonic, so a clock change during a request can't move its deadline.
         private fun monotonicMs() = System.nanoTime() / 1_000_000
 
+        /**
+         * Waits for the glasses' reply. The timeout runs from when the request has left the BLE
+         * send queue, not from now: right after connect a request can wait seconds behind other
+         * paced writes. If the queue never drains, [SEND_STALL_GUARD_MS] more ends the wait.
+         */
         suspend fun await(timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS): T {
-            val startedAtMs = monotonicMs()
+            val calledAtMs = monotonicMs()
+            val sentAtMs = CompletableDeferred<Long>()
+            val sgc = deviceManager.sgc
+            if (sgc == null) sentAtMs.complete(calledAtMs)
+            else sgc.afterQueuedWritesSent { sentAtMs.complete(monotonicMs()) }
             while (true) {
-                val remainingMs = maxOf(startedAtMs, restartedAtMs) + timeoutMs - monotonicMs()
+                val sent = sentAtMs.isCompleted
+                val deadlineMs =
+                    if (sent) maxOf(sentAtMs.await(), restartedAtMs) + timeoutMs
+                    else calledAtMs + timeoutMs + SEND_STALL_GUARD_MS
+                val remainingMs = deadlineMs - monotonicMs()
                 if (remainingMs <= 0) break
-                // All response types are non-null, so a null from withTimeoutOrNull
-                // can only mean the deadline elapsed. A rejected deferred rethrows
-                // its error from await() and propagates out unchanged.
-                withTimeoutOrNull(remainingMs) { deferred.await() }?.let { return it }
+                // All response types are non-null, so a null means the deadline elapsed or the
+                // request just left the queue; the loop then recomputes the deadline. A rejected
+                // deferred rethrows its error from await() and propagates out unchanged.
+                withTimeoutOrNull(remainingMs) {
+                    select<T?> {
+                        deferred.onAwait { it }
+                        if (!sent) sentAtMs.onAwait { null }
+                    }
+                }?.let { return it }
             }
             analytics.recordUsage { requestTimedOut(telemetryOperation) }
             throw BluetoothSdkException(
@@ -1139,13 +1164,30 @@ class MentraBluetoothSdk private constructor(
         }
     }
 
-    @JvmOverloads
-    fun setWifiAdbState(enabled: Boolean, expectedBluetoothMac: String? = null) {
-        deviceManager.setWifiAdbState(enabled, expectedBluetoothMac)
-    }
+    /** Returns once the glasses received it; they send no other answer. */
+    suspend fun setWifiAdbState(enabled: Boolean, expectedBluetoothMac: String? = null) =
+        sendDelivered("set Wi-Fi debugging") { deviceManager.setWifiAdbState(enabled, expectedBluetoothMac) }
 
-    fun setSystemTime(timestampMs: Long) {
-        deviceManager.setSystemTime(timestampMs)
+    /** Returns once the glasses received it; they send no other answer. */
+    suspend fun setSystemTime(timestampMs: Long) =
+        sendDelivered("set the glasses' clock") { deviceManager.setSystemTime(timestampMs) }
+
+    /**
+     * For a command the glasses never answer: returns once they acknowledged receiving it
+     * (`msg_ack`), not when it was queued, and throws if it was never delivered.
+     */
+    private suspend fun sendDelivered(operation: String, send: () -> Unit) {
+        val delivered = CompletableDeferred<Boolean>()
+        val sgc = deviceManager.sgc
+        if (sgc == null) {
+            send()
+            delivered.complete(true)
+        } else {
+            sgc.sendForDelivery(send) { delivered.complete(it) }
+        }
+        if (withTimeoutOrNull(DELIVERY_STALL_GUARD_MS) { delivered.await() } != true) {
+            throw BluetoothSdkException("not_delivered", "Could not $operation: the glasses didn't receive it.")
+        }
     }
 
     /**
@@ -1283,10 +1325,11 @@ class MentraBluetoothSdk private constructor(
             ?: throw BluetoothSdkException("glasses_not_ready", "The glasses haven't said what they support yet: check they're connected and try again.")
     }
 
-    fun stopCameraWarmUp(requestId: String) {
+    /** Returns once the glasses received it. */
+    suspend fun stopCameraWarmUp(requestId: String) {
         val effectiveRequestId = nonBlankRequestId(requestId)
             ?: throw BluetoothSdkException("invalid_request", "A warm-up request ID is required.")
-        deviceManager.stopCameraWarmUp(effectiveRequestId)
+        sendDelivered("stop the camera warm-up") { deviceManager.stopCameraWarmUp(effectiveRequestId) }
     }
 
     suspend fun queryGalleryStatus(): GalleryStatusEvent {
@@ -1756,17 +1799,12 @@ class MentraBluetoothSdk private constructor(
         return parsed != null && parsed < 39
     }
 
-    internal fun sendShutdown() {
-        deviceManager.sendShutdown()
-    }
+    internal suspend fun sendShutdown() = sendDelivered("shut down the glasses") { deviceManager.sendShutdown() }
 
-    internal fun sendReboot() {
-        deviceManager.sendReboot()
-    }
+    internal suspend fun sendReboot() = sendDelivered("restart the glasses") { deviceManager.sendReboot() }
 
-    internal fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null) {
-        deviceManager.sendIncidentId(incidentId, apiBaseUrl)
-    }
+    internal suspend fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null) =
+        sendDelivered("ask the glasses for their logs") { deviceManager.sendIncidentId(incidentId, apiBaseUrl) }
 
     /** Resolves on the glasses' matching `ok:true` ack; throws on `ok:false`, disconnect or timeout. */
     internal suspend fun sendBesCrashReported(incidentKey: String, reportId: String) {
@@ -2775,16 +2813,32 @@ class MentraBluetoothSdk private constructor(
                 return
             }
             request.sid = wifiSessionCapabilities.sessionId
-            request.commandSent = deviceManager.forgetWifiNetwork(
-                request.ssid,
-                request.requestId.takeIf { request.mode == WifiRequestMode.MODERN },
-                request.sid.takeIf { request.mode == WifiRequestMode.MODERN },
-            )
+            val legacy = request.mode == WifiRequestMode.LEGACY
+            val forget = {
+                request.commandSent = deviceManager.forgetWifiNetwork(
+                    request.ssid,
+                    request.requestId.takeIf { request.mode == WifiRequestMode.MODERN },
+                    request.sid.takeIf { request.mode == WifiRequestMode.MODERN },
+                )
+            }
+            // Legacy glasses send no result: resolve once they received it.
+            val settleLegacy = { delivered: Boolean ->
+                if (delivered) request.pending.resolve(legacyWifiForgetResult(request.ssid))
+                else request.pending.reject(
+                    BluetoothSdkException("not_delivered", "The glasses didn't receive the WiFi forget request."),
+                )
+            }
+            val sgc = deviceManager.sgc
+            if (legacy && sgc != null) {
+                sgc.sendForDelivery(forget) { delivered -> if (request.commandSent) settleLegacy(delivered) }
+            } else {
+                forget()
+            }
             if (!request.commandSent) {
                 request.pending.reject(BluetoothSdkException("dispatch_failed", "No active glasses transport accepted WiFi forget."))
-            } else if (request.mode == WifiRequestMode.LEGACY) {
+            } else if (legacy) {
                 pendingWifiForget = null
-                request.pending.resolve(legacyWifiForgetResult(request.ssid))
+                if (sgc == null) settleLegacy(true)
             }
         }
     }

@@ -176,17 +176,26 @@ final class PendingResponse<T> {
     private var completed = false
     /// Waits out a timeout; throws once its task is cancelled, as Task.sleep does.
     private let sleep: @MainActor (UInt64) async throws -> Void
+    /// Runs its callback once the writes queued so far have left the BLE send queue.
+    private let afterQueuedWritesSent: @MainActor (@escaping () -> Void) -> Void
+    /// A request's timeout runs from when it leaves the BLE send queue; this bounds the wait
+    /// for a queue that never drains.
+    static var sendStallGuardMs: Int { 30000 }
 
     init(
         operation: String,
         telemetryOperation: String? = nil,
         onTimeout: ((String) -> Void)? = nil,
-        sleep: @escaping @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
+        sleep: @escaping @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
+        afterQueuedWritesSent: @escaping @MainActor (@escaping () -> Void) -> Void = { callback in
+            if let sgc = DeviceManager.shared.sgc { sgc.afterQueuedWritesSent(callback) } else { callback() }
+        }
     ) {
         self.operation = operation
         self.telemetryOperation = telemetryOperation ?? operation
         self.onTimeout = onTimeout
         self.sleep = sleep
+        self.afterQueuedWritesSent = afterQueuedWritesSent
     }
 
     var isCompleted: Bool { completed }
@@ -215,13 +224,13 @@ final class PendingResponse<T> {
         armTimeout()
     }
 
-    private func armTimeout() {
+    private func armTimeout(extraMs: Int = 0) {
         timeoutTask?.cancel()
         guard let timeoutMs else { return }
         let sleep = sleep
         timeoutTask = Task { @MainActor [weak self] in
             do {
-                try await sleep(UInt64(timeoutMs) * 1_000_000)
+                try await sleep(UInt64(timeoutMs + extraMs) * 1_000_000)
             } catch {
                 return
             }
@@ -247,7 +256,16 @@ final class PendingResponse<T> {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 self.timeoutMs = timeoutMs
-                armTimeout()
+                // The timeout runs from when the request has left the BLE send queue: right
+                // after connect it can wait seconds behind other paced writes. Until then only
+                // a queue that never drains ends the wait.
+                var sent = false
+                afterQueuedWritesSent { [weak self] in
+                    sent = true
+                    guard let self, !self.completed, self.continuation != nil else { return }
+                    self.armTimeout()
+                }
+                if !sent { armTimeout(extraMs: Self.sendStallGuardMs) }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -1213,19 +1231,42 @@ public final class MentraBluetoothSDK {
         return try await task.value
     }
 
-    /// Fire-and-forget Mentra Live Wi-Fi ADB toggle. Glasses do not ack this
-    /// command, so there is no pending-response wait (unlike hotspot / Wi-Fi forget).
+    /// Mentra Live Wi-Fi ADB toggle. Returns once the glasses received it; they send no other answer.
     public func setWifiAdbState(enabled: Bool) async throws {
         try await setWifiAdbState(enabled: enabled, expectedBluetoothMac: nil)
     }
 
     public func setWifiAdbState(enabled: Bool, expectedBluetoothMac: String?) async throws {
         try requireGlassesConnected(operation: "toggle Wi-Fi ADB")
-        try DeviceManager.shared.setWifiAdbState(enabled, expectedBluetoothMac: expectedBluetoothMac)
+        try await sendDelivered("set Wi-Fi debugging") {
+            try DeviceManager.shared.setWifiAdbState(enabled, expectedBluetoothMac: expectedBluetoothMac)
+        }
     }
 
-    func setSystemTime(timestampMs: Int64) {
-        DeviceManager.shared.setSystemTime(timestampMs)
+    /// Returns once the glasses received it; they send no other answer.
+    func setSystemTime(timestampMs: Int64) async throws {
+        try await sendDelivered("set the glasses' clock") { DeviceManager.shared.setSystemTime(timestampMs) }
+    }
+
+    /// The transport settles every delivery: ACK, no ACK after its retries, or disconnect. This
+    /// only bounds the wait for a send queue that never drains.
+    private static let deliveryStallGuardMs = 40000
+
+    /// For a command the glasses never answer: returns once they acknowledged receiving it
+    /// (`msg_ack`), not when it was queued, and throws if it was never delivered.
+    private func sendDelivered(_ operation: String, send: () throws -> Void) async throws {
+        try send()
+        let delivered = PendingResponse<Bool>(operation: operation)
+        if let sgc = DeviceManager.shared.sgc {
+            sgc.afterQueuedMessagesDelivered { delivered.resolve($0) }
+        } else {
+            delivered.resolve(true)
+        }
+        guard try await delivered.wait(timeoutMs: Self.deliveryStallGuardMs) else {
+            throw BluetoothSdkError(
+                code: "not_delivered", message: "Could not \(operation): the glasses didn't receive it."
+            )
+        }
     }
 
     /// A photo sent to `webhookUrl`: uploaded by the glasses over their own Wi-Fi, or relayed by the
@@ -1354,13 +1395,16 @@ public final class MentraBluetoothSDK {
         }
     }
 
-    public func stopCameraWarmUp(requestId: String) throws {
+    /// Returns once the glasses received it.
+    public func stopCameraWarmUp(requestId: String) async throws {
         guard let effectiveRequestId = nonBlankRequestId(requestId) else {
             throw BluetoothSdkError(
                 code: "invalid_request", message: "A warm-up request ID is required."
             )
         }
-        try DeviceManager.shared.stopCameraWarmUp(requestId: effectiveRequestId)
+        try await sendDelivered("stop the camera warm-up") {
+            try DeviceManager.shared.stopCameraWarmUp(requestId: effectiveRequestId)
+        }
     }
 
     public func queryGalleryStatus() async throws -> GalleryStatusEvent {
@@ -1871,16 +1915,18 @@ public final class MentraBluetoothSDK {
         return parsed < 39
     }
 
-    func sendShutdown() {
-        DeviceManager.shared.sendShutdown()
+    func sendShutdown() async throws {
+        try await sendDelivered("shut down the glasses") { DeviceManager.shared.sendShutdown() }
     }
 
-    func sendReboot() {
-        DeviceManager.shared.sendReboot()
+    func sendReboot() async throws {
+        try await sendDelivered("restart the glasses") { DeviceManager.shared.sendReboot() }
     }
 
-    func sendIncidentId(_ incidentId: String, apiBaseUrl: String? = nil) throws {
-        try DeviceManager.shared.sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
+    func sendIncidentId(_ incidentId: String, apiBaseUrl: String? = nil) async throws {
+        try await sendDelivered("ask the glasses for their logs") {
+            try DeviceManager.shared.sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
+        }
     }
 
     /// Resolves on the glasses' matching `ok:true` ack; throws on `ok:false`, disconnect or timeout.
@@ -2408,7 +2454,18 @@ public final class MentraBluetoothSDK {
             request.pending.reject(BluetoothSdkError(code: "dispatch_failed", message: "No active glasses transport accepted WiFi forget."))
         } else if request.mode == .legacy {
             pendingWifiForget = nil
-            request.pending.resolve(legacyWifiForgetResult(ssid: request.ssid))
+            // Legacy glasses send no result: resolve once they received it.
+            let result = legacyWifiForgetResult(ssid: request.ssid)
+            let settle = { (delivered: Bool) in
+                if delivered {
+                    request.pending.resolve(result)
+                } else {
+                    request.pending.reject(
+                        BluetoothSdkError(code: "not_delivered", message: "The glasses didn't receive the WiFi forget request.")
+                    )
+                }
+            }
+            if let sgc = DeviceManager.shared.sgc { sgc.afterQueuedMessagesDelivered(settle) } else { settle(true) }
         }
     }
 

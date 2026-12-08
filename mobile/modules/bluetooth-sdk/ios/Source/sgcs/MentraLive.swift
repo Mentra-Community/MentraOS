@@ -1544,6 +1544,7 @@ class MentraLive: NSObject, SGCManager {
             // (e.g. a stale handshake whose reply activates v2 before the new session
             // negotiated) is the bug class this clear removes.
             commandQueue.removeAll()
+            failQueuedDeliveries()
             stopSignalStrengthPolling()
             DeviceStore.shared.apply("glasses", "signalStrength", -1)
             DeviceStore.shared.apply("glasses", "signalStrengthUpdatedAt", 0)
@@ -2852,19 +2853,27 @@ class MentraLive: NSObject, SGCManager {
             self.retries = retries
             self.trace = trace
             self.wireEpoch = wireEpoch
-            self.onDequeued = onDequeued
+            if let onDequeued { self.onDequeued = [onDequeued] }
         }
 
-        /// Runs once when this write leaves the queue: written, or dropped with its session or
+        /// Run once when this write leaves the queue: written, or dropped with its session or
         /// epoch. A command waiting for a reply starts its timer here, so time spent queued
         /// behind other paced writes doesn't count against it, and a dropped write still
         /// starts it, so the wait always ends.
-        private var onDequeued: (() -> Void)?
+        private var onDequeued: [() -> Void] = []
+        private var dequeued = false
+
+        /// Runs `callback` when this write leaves the queue, or now if it already has.
+        func whenDequeued(_ callback: @escaping () -> Void) {
+            if dequeued { callback() } else { onDequeued.append(callback) }
+        }
 
         func leftQueue() {
-            let callback = onDequeued
-            onDequeued = nil
-            callback?()
+            guard !dequeued else { return }
+            dequeued = true
+            let callbacks = onDequeued
+            onDequeued = []
+            callbacks.forEach { $0() }
         }
 
         let data: Data
@@ -2906,6 +2915,35 @@ class MentraLive: NSObject, SGCManager {
     private var pending: PendingMessage?
     private var pendingMessageTimer: Timer?
 
+    // Callers waiting until a message was delivered (its msg_ack) or given up on, by mId, with
+    // the outcome of the last message sent for an ACK.
+    private var deliveryWaiters: [String: [(Bool) -> Void]] = [:]
+    private var lastTrackedMessageId: String?
+    private var lastTrackedDelivered: Bool?
+
+    /// Runs `callback` with true once the glasses acknowledged the last message sent for an ACK
+    /// (`msg_ack` for its mId), or false once it was given up on: no ACK after the retries, or the
+    /// BLE session ended. Glasses too old to ACK, or no message sent yet, run it with true at once.
+    func afterQueuedMessagesDelivered(_ callback: @escaping (Bool) -> Void) {
+        guard let id = lastTrackedMessageId else { return callback(true) }
+        if let delivered = lastTrackedDelivered { return callback(delivered) }
+        deliveryWaiters[id, default: []].append(callback)
+    }
+
+    /// The message left ACK tracking: acknowledged (`delivered`) or given up on.
+    private func finishDelivery(_ messageId: String, delivered: Bool) {
+        if messageId == lastTrackedMessageId { lastTrackedDelivered = delivered }
+        deliveryWaiters.removeValue(forKey: messageId)?.forEach { $0(delivered) }
+    }
+
+    /// The session ended: no queued or pending message will be acknowledged now.
+    private func failQueuedDeliveries() {
+        if lastTrackedMessageId != nil, lastTrackedDelivered == nil { lastTrackedDelivered = false }
+        let waiters = deliveryWaiters
+        deliveryWaiters = [:]
+        waiters.values.forEach { $0.forEach { $0(false) } }
+    }
+
     /// ACK state belongs to the BLE session that sent the message. If the link drops while an ACK
     /// is outstanding, keeping `pending` set permanently blocks the command queue because the
     /// timeout timer is stopped during disconnect. Release both together before reconnecting.
@@ -2915,6 +2953,7 @@ class MentraLive: NSObject, SGCManager {
 
         guard let pendingMessage = pending else { return }
         pending = nil
+        finishDelivery(pendingMessage.id, delivered: false)
         Bridge.log("LIVE: Cleared pending ACK mId \(pendingMessage.id) because \(reason)")
     }
 
@@ -2938,6 +2977,12 @@ class MentraLive: NSObject, SGCManager {
 
         var count: Int { commands.count }
 
+        /// Runs `callback` once every write queued so far has left the queue, or now if it is
+        /// empty. The queue is first in, first out, so that is when the last of them leaves.
+        func afterQueuedWritesLeave(_ callback: @escaping () -> Void) {
+            if let last = commands.last { last.whenDequeued(callback) } else { callback() }
+        }
+
         /// Discards every write bound to an earlier wire epoch in one pass and dequeues the
         /// first remaining one, so stale writes never cost a drain tick each.
         func dequeue(currentEpoch: Int) -> (command: PendingMessage?, staleIds: [String]) {
@@ -2956,6 +3001,10 @@ class MentraLive: NSObject, SGCManager {
     }
 
     var pendingBleCommandCount: Int { commandQueue.count }
+
+    func afterQueuedWritesSent(_ callback: @escaping () -> Void) {
+        commandQueue.afterQueuedWritesLeave(callback)
+    }
 
     private func setupCommandQueue() {
         Task.detached { [weak self] in
@@ -2990,6 +3039,7 @@ class MentraLive: NSObject, SGCManager {
             logBleWriteTrace("write_dropped", message.trace, extra: [
                 "errorMessage": "missing peripheral or TX characteristic",
             ])
+            if message.id != "-1" { finishDelivery(message.id, delivered: false) }
             reportDeliveryFailed(
                 commandType: message.trace?.commandType ?? "unknown",
                 messageId: message.trace?.messageId,
@@ -3071,6 +3121,7 @@ class MentraLive: NSObject, SGCManager {
                 "🔄 Retrying message mId: \(pendingMessage.id) (attempt \(retryMessage.retries)/3)"
             )
         } else {
+            finishDelivery(pendingMessage.id, delivered: false)
             reportDeliveryFailed(
                 commandType: pendingMessage.trace?.commandType ?? "unknown",
                 messageId: Int64(pendingMessage.id),
@@ -3551,6 +3602,7 @@ class MentraLive: NSObject, SGCManager {
         if type == "msg_ack" {
             if let mId = json["mId"] as? Int {
                 Bridge.log("LIVE: Received msg_ack for mId: \(mId)")
+                finishDelivery(String(mId), delivered: true)
                 if String(mId) == pending?.id {
                     Bridge.log("LIVE: Received expected ACK! clearing pending")
                     pending = nil
@@ -4601,6 +4653,7 @@ class MentraLive: NSObject, SGCManager {
         incomingChunkReassembler.clear()
         resetWireNegotiationState()
         commandQueue.removeAll()
+        failQueuedDeliveries()
         return notificationIngress.begin(source)
     }
 
@@ -4609,6 +4662,7 @@ class MentraLive: NSObject, SGCManager {
         incomingChunkReassembler.clear()
         resetWireNegotiationState()
         commandQueue.removeAll()
+        failQueuedDeliveries()
         _ = notificationIngress.begin(nil)
     }
 
@@ -6615,6 +6669,21 @@ class MentraLive: NSObject, SGCManager {
         requireAck: Bool,
         bridgeLogging: Bool
     ) -> Bool {
+        let trackedBefore = lastTrackedMessageId
+        let queued = enqueueJson(jsonOriginal, wakeUp: wakeRequested, requireAck: requireAck, bridgeLogging: bridgeLogging)
+        // A message that never reached the queue won't be acknowledged.
+        if !queued, let id = lastTrackedMessageId, id != trackedBefore {
+            finishDelivery(id, delivered: false)
+        }
+        return queued
+    }
+
+    private func enqueueJson(
+        _ jsonOriginal: [String: Any],
+        wakeUp wakeRequested: Bool,
+        requireAck: Bool,
+        bridgeLogging: Bool
+    ) -> Bool {
         let wakeUp = wakeRequested && GlassesWakeRule.wakes(jsonOriginal)
         do {
             var json = jsonOriginal
@@ -6626,6 +6695,8 @@ class MentraLive: NSObject, SGCManager {
                 json["mId"] = globalMessageId
                 trackingId = String(globalMessageId)
                 globalMessageId += 1
+                lastTrackedMessageId = trackingId
+                lastTrackedDelivered = nil
             }
 
             let jsonData = try JSONSerialization.data(withJSONObject: compactWireJson(json))
@@ -7613,6 +7684,7 @@ class MentraLive: NSObject, SGCManager {
         resetWireNegotiationState()
         resetReadinessExchange()
         commandQueue.removeAll() // stale writes die with the session
+        failQueuedDeliveries()
         closeL2capFileChannel()
 
         // Disconnect BLE

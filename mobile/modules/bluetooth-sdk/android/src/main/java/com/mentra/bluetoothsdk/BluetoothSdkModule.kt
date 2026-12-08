@@ -635,7 +635,7 @@ class BluetoothSdkModule : Module() {
 
         // MARK: - Incident Reporting
 
-        SdkAsyncFunction("sendIncidentId") { incidentId: String, apiBaseUrl: String? ->
+        SdkCoroutineFunction("sendIncidentId") { incidentId: String, apiBaseUrl: String? ->
             requireSdk().sendIncidentId(incidentId, apiBaseUrl)
         }
 
@@ -674,12 +674,12 @@ class BluetoothSdkModule : Module() {
             requireSdk().setHotspotState(enabled).values
         }
 
-        SdkAsyncFunction("setWifiAdbState") { enabled: Boolean, expectedBluetoothMac: String? ->
+        SdkCoroutineFunction("setWifiAdbState") { enabled: Boolean, expectedBluetoothMac: String? ->
             val current = sdk ?: throw BluetoothSdkException("glasses_not_connected", "Bluetooth SDK is unavailable.")
             current.setWifiAdbState(enabled, expectedBluetoothMac)
         }
 
-        SdkAsyncFunction("setSystemTime") { timestampMs: Double ->
+        SdkCoroutineFunction("setSystemTime") { timestampMs: Double ->
             sdk?.setSystemTime(timestampMs.toLong())
         }
 
@@ -787,7 +787,7 @@ class BluetoothSdkModule : Module() {
             requireSdk().warmUpCamera(requestId, size, mode, exposureTimeNs, durationMs, zsl, mfnr).values
         }
 
-        SdkAsyncFunction("stopCameraWarmUp") { requestId: String ->
+        SdkCoroutineFunction("stopCameraWarmUp") { requestId: String ->
             requireSdk().stopCameraWarmUp(requestId)
         }
 
@@ -862,9 +862,9 @@ class BluetoothSdkModule : Module() {
 
         // MARK: - Power Control Commands
 
-        SdkAsyncFunction("sendShutdown") { -> sdk?.sendShutdown() }
+        SdkCoroutineFunction("sendShutdown") { -> sdk?.sendShutdown() }
 
-        SdkAsyncFunction("sendReboot") { -> sdk?.sendReboot() }
+        SdkCoroutineFunction("sendReboot") { -> sdk?.sendReboot() }
 
         // MARK: - Video Recording Commands
 

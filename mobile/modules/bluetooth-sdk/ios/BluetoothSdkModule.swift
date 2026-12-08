@@ -370,9 +370,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // MARK: - Incident Reporting
 
         AsyncFunction("sendIncidentId") { (incidentId: String, apiBaseUrl: String?) in
-            try await MainActor.run {
-                try self.bluetoothSdk().sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
         }
 
         AsyncFunction("sendBesCrashReported") { (incidentKey: String, reportId: String) in
@@ -452,9 +451,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                 )
             }
             let timestamp = Int64(timestampMs)
-            await MainActor.run {
-                self.bluetoothSdk().setSystemTime(timestampMs: timestamp)
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.setSystemTime(timestampMs: timestamp)
         }
 
         // MARK: - Gallery Commands
@@ -608,7 +606,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("stopCameraWarmUp") { (requestId: String) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            try sdk.stopCameraWarmUp(requestId: requestId)
+            try await sdk.stopCameraWarmUp(requestId: requestId)
         }
 
         // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
@@ -718,15 +716,13 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // MARK: - Power Control Commands
 
         AsyncFunction("sendShutdown") {
-            await MainActor.run {
-                self.bluetoothSdk().sendShutdown()
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.sendShutdown()
         }
 
         AsyncFunction("sendReboot") {
-            await MainActor.run {
-                self.bluetoothSdk().sendReboot()
-            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.sendReboot()
         }
 
         // MARK: - Video Recording Commands
