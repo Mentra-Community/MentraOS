@@ -275,12 +275,18 @@ export class TranscriptionModule {
    * A watch the phone refuses or can't set up (for example with no on-device speech) is logged, and never calls back.
    */
   onIntent(options: IntentOptions, handler: (match: IntentMatch) => void): UnsubscribeFn {
-    const failed = (error: Error) => console.warn("[transcription] onIntent:", error.message)
     const intentId = `intent-${++nextIntentId}`
     let ended = false
-    // The first watch may wait for the model's download (about 135 MB).
-    const watch = () =>
-      this.session.sendRequest<void>(
+    let unlisten = () => {}
+    const end = () => {
+      if (ended) return
+      ended = true
+      unlisten()
+    }
+    // The first watch may wait for the model's download (about 135 MB). One the phone refuses (an older Mentra App,
+    // the model unavailable) stops listening: the microphone stays off for an intent that can never match.
+    const watch = () => {
+      const watched = this.session.sendRequest<void>(
         {
           type: MiniappRequestType.INTENT_WATCH,
           intentId,
@@ -289,9 +295,14 @@ export class TranscriptionModule {
         },
         {timeoutMs: 0},
       )
+      watched.catch((error: Error) => {
+        console.warn("[transcription] onIntent:", error.message)
+        end()
+      })
+      return watched
+    }
     let watching = watch()
-    watching.catch(failed)
-    const unlisten = this.on(
+    unlisten = this.on(
       (data) => {
         if (!data.isFinal || !data.text.trim()) return
         void watching
@@ -301,18 +312,15 @@ export class TranscriptionModule {
           .then((score) => {
             if (ended) return
             // The phone forgot the intent (it restarted): learn it again for the next sentence.
-            if (score === null) {
-              watching = watch()
-              watching.catch(failed)
-            } else if (score >= INTENT_MATCH) handler({text: data.text, score, language: data.language})
+            if (score === null) watching = watch()
+            else if (score >= INTENT_MATCH) handler({text: data.text, score, language: data.language})
           })
           .catch(() => undefined)
       },
       {processing: "localOnly"},
     )
     return this.track(() => {
-      ended = true
-      unlisten()
+      end()
       void this.session.sendRequest<void>({type: MiniappRequestType.INTENT_UNWATCH, intentId}).catch(() => undefined)
     })
   }
