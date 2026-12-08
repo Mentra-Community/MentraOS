@@ -264,7 +264,7 @@ class JSCRuntime private constructor(private val appContext: Context) {
             executor.submit<QuickJs> {
                 QuickJsNativeLifecycle.withNative {
                     QuickJs.create(Dispatchers.Unconfined).apply {
-                        memoryLimit = 32L * 1024 * 1024     // 32 MB heap per miniapp
+                        memoryLimit = 128L * 1024 * 1024    // 128 MB heap per miniapp: a ceiling against a runaway one; a miniapp sending photos builds several MB copies
                         maxStackSize = 512L * 1024          // 512 KB stack
                     }
                 }

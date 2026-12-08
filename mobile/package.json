@@ -44,6 +44,7 @@
     "pull:glasses-photos": "bash ./scripts/pull-glasses-photos.sh",
     "wipe:glasses-photos": "bash ./scripts/wipe-glasses-photos.sh",
     "compile": "tsc --noEmit -p . --pretty",
+    "i18n:translate": "bun ./scripts/i18n-translate.ts",
     "lint": "eslint . --fix",
     "lint:check": "eslint .",
     "patch": "patch-package",

@@ -386,7 +386,7 @@ const en = {
     r1Connected: "Even Realities R1 connected",
     nimoConnected: "NIMO connected",
     osWelcomeTitle: "Welcome to Mentra",
-    osWelcomeSubtitle: "Learn how to use apps on your glasses",
+    osWelcomeSubtitle: "Learn how to use miniapps on your glasses",
     osEndTitle: "You're all set",
     osEndSubtitle: "Enjoy MentraOS on your smart glasses",
     osStartStopApps: "Start and stop apps",
@@ -401,12 +401,6 @@ const en = {
     osForegroundAndBackgroundApps: "Foreground and Background Apps",
     osForegroundAndBackgroundAppsBullet1: "Foreground apps take over your screen and show info most of the time.",
     osForegroundAndBackgroundAppsBullet2: "Background apps run in the background and only show info when needed.",
-    osMentraAi: "Mentra AI",
-    osMentraAiBullet1: "TODO1",
-    osMentraAiBullet2: "TODO2",
-    osEnd: "End",
-    osEndBullet1: "TODO1",
-    osEndBullet2: "TODO2",
     osEndOnboardingTitle: "Skip onboarding tutorials?",
     osEndOnboardingMessage: "Are you sure you want to skip the onboarding tutorial?",
     osStartMiniappTitle: "Start using a miniapp",
@@ -950,7 +944,6 @@ const en = {
       "Automatically attempt to reconnect to glasses when the app comes back to the foreground.",
     powerSavingMode: "Power Saving Mode",
     powerSavingModeSubtitle: 'Allows the display to fully turn off. May briefly show "Even AI Listening".',
-    powerSavingModeSubtitle2: "TODO",
     newUi: "New UI",
     newUiSubtitle: "Enable the new home screen UI. Requires restarting the app.",
     loggingOutMessage: "We're logging you out…",
@@ -1696,6 +1689,8 @@ const en = {
 export default en
 export type Translations = typeof en
 export type TranslationResource = DeepPartial<Translations> & Record<string, unknown>
+/** A whole translation, as scripts/i18n-translate.ts writes it: every English key, plus the plural forms its language adds. */
+export type LocaleTranslations = {[Section in keyof Translations]: Translations[Section] & Record<string, unknown>}
 
 type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K]

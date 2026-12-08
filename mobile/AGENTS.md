@@ -172,8 +172,18 @@ push("/settings/profile")
 ## Internationalization
 
 - Do not hard-code user-facing copy when it belongs in the translation system.
-- Add source keys to `src/i18n/en.ts`. Locale files inherit English and can
-  override a key when a translation is available.
+- Add source keys to `src/i18n/en.ts`, and only there. The languages in
+  `src/i18n/translations.lock.json` (Ukrainian and Spanish) are written from it
+  by `bun run i18n:translate` (`scripts/i18n-translate.ts`, OpenAI, needs
+  `OPENAI_API_KEY`), which translates what is new or changed. On a pull request
+  that changes `en.ts`, the `Mentra App translations` workflow runs it and
+  commits the result to the branch; `src/i18n/translations.test.ts` fails while
+  a language is behind. A fix to a translation stays until its English changes;
+  consistent terms go in `src/i18n/glossary.json`. `bun run i18n:translate --lang fr`
+  adds a language. The other locale files are partial and inherit English.
+- The screens show only the languages in `SCREEN_LANGUAGES`
+  (`src/i18n/i18n.ts`) and English for every other: translating a language
+  doesn't turn it on.
 - Use the typed `tx` prop on Ignite components for declarative text:
 
   ```tsx

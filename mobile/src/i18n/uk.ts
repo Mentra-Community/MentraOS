@@ -1,17 +1,8 @@
-import {type Translations} from "./en"
+// Written by scripts/i18n-translate.ts from en.ts: change the English there, then run `bun run i18n:translate`.
+// A fix made here stays until the English it translates changes.
+import type {LocaleTranslations} from "./en"
 
-/** Ukrainian adds the plural forms i18next uses for it (`_few`, `_many`) beside the English `_one`/`_other`. */
-type UkrainianTranslations = Translations & {
-  home: {appsCount_few: string; appsCount_many: string}
-  glasses: {
-    galleryPhotoCount_few: string
-    galleryPhotoCount_many: string
-    galleryVideoCount_few: string
-    galleryVideoCount_many: string
-  }
-}
-
-const uk: UkrainianTranslations = {
+const uk: LocaleTranslations = {
   deviceSettings: {
     title: "Налаштування пристрою",
     microphone: "Мікрофон",
@@ -252,12 +243,13 @@ const uk: UkrainianTranslations = {
     liveScanHelpInfo: "Переконайтеся, що окуляри заряджені та ввімкнені.",
     liveUpdatedGlassesHint: "Уже оновили окуляри?",
     liveChooseGlassesTitle: "Виберіть окуляри",
-    updateRequiredTitle: "Оновіть застосунок Mentra",
-    updateRequiredSubtitle: "Цим окулярам потрібна новіша версія застосунку.",
+    updateRequiredTitle: "Оновіть Mentra App",
+    updateRequiredSubtitle: "Для цих окулярів потрібна новіша версія застосунку.",
     liveChooseGlassesHintTitle: "Немає у списку?",
     liveChooseGlassesHint: "Натисніть кнопку живлення 3 рази, щоб увійти в режим сполучення.",
     livePairingScanTitle: "Переведіть окуляри в режим сполучення",
-    livePairingScanInstructions: "Увімкніть окуляри, потім натисніть кнопку живлення тричі, щоб увійти в режим сполучення.",
+    livePairingScanInstructions:
+      "Увімкніть окуляри, а потім тричі натисніть кнопку живлення, щоб перейти в режим сполучення.",
     livePairingScanBody: "Натисніть кнопку живлення 3 рази, щоб увійти в режим сполучення.",
     livePairingScanSearching: "Шукаємо ваші окуляри",
     pairingModeAlertTitle: "Окуляри в режимі сполучення",
@@ -402,7 +394,7 @@ const uk: UkrainianTranslations = {
     r1Connected: "Even Realities R1 підключено",
     nimoConnected: "NIMO підключено",
     osWelcomeTitle: "Вітаємо в Mentra",
-    osWelcomeSubtitle: "Дізнайтеся, як користуватися застосунками на окулярах",
+    osWelcomeSubtitle: "Дізнайтеся, як користуватися мінізастосунками на окулярах",
     osEndTitle: "Усе готово",
     osEndSubtitle: "Користуйтеся MentraOS на своїх розумних окулярах",
     osStartStopApps: "Запуск і зупинка застосунків",
@@ -418,12 +410,6 @@ const uk: UkrainianTranslations = {
     osForegroundAndBackgroundApps: "Активні та фонові застосунки",
     osForegroundAndBackgroundAppsBullet1: "Активні застосунки займають екран і майже весь час показують інформацію.",
     osForegroundAndBackgroundAppsBullet2: "Фонові застосунки працюють у фоні й показують інформацію лише за потреби.",
-    osMentraAi: "Mentra AI",
-    osMentraAiBullet1: "TODO1",
-    osMentraAiBullet2: "TODO2",
-    osEnd: "Кінець",
-    osEndBullet1: "TODO1",
-    osEndBullet2: "TODO2",
     osEndOnboardingTitle: "Пропустити посібники?",
     osEndOnboardingMessage: "Ви впевнені, що хочете пропустити посібник?",
     osStartMiniappTitle: "Почніть користуватися мінізастосунком",
@@ -552,7 +538,7 @@ const uk: UkrainianTranslations = {
     devBuildNoOta:
       "Цей мобільний застосунок — збірка для розробки, тому автоматичні оновлення окулярів вимкнено. Щоб оновити їх вручну, перевизначте маніфест у налаштуваннях розробника.",
     unsupportedModel: "Оновлення ще не підтримуються",
-    unsupportedModelNoOta: "Оновлення для цієї моделі окулярів у цій версії застосунку ще не підтримуються.",
+    unsupportedModelNoOta: "Ця версія застосунку ще не підтримує оновлення для цієї моделі окулярів.",
     unofficialClient: "Оновлення заблоковано",
     unofficialClientNoOta:
       "На окулярах працює встановлений вручну клієнт, тому оновлення заблоковано. Поверніть стандартний клієнт, щоб оновити їх.",
@@ -566,7 +552,6 @@ const uk: UkrainianTranslations = {
     updateInfoUnavailableMessage:
       "Відомості про оновлення для цієї версії застосунку недоступні. Пошукайте новішу версію Mentra App у магазині застосунків.",
     startingUpdate: "Початок оновлення",
-    /** Legacy multi-step OTA: shown while reconnecting / advancing past the first sequence step (not first launch). */
     preparingNextUpdate: "Підготовка наступного оновлення…",
     downloading: "Завантаження оновлення",
     installing: "Встановлення оновлення",
@@ -591,8 +576,6 @@ const uk: UkrainianTranslations = {
     whatsNew: "Що нового",
     updateFailed: "Не вдалося оновити",
     updateFailedMessage: "Не вдалося завершити оновлення. Ви можете спробувати пізніше в Налаштуваннях.",
-    // Glasses-reported OTA failure codes. Keys mirror OTA_ERROR_ENGLISH_COPY in the engine's
-    // OtaErrorMapping; raw codes remain in private incident evidence.
     errorDnsFailed: "Не вдалося знайти сервер оновлень — повторіть або перевірте Wi-Fi окулярів, якщо це повториться",
     errorConnectionFailed: "Не вдалося підключитися до сервера оновлень — спробуйте ще раз",
     errorConnectTimeout: "Сервер оновлень надто довго не відповідав — спробуйте ще раз",
@@ -661,21 +644,20 @@ const uk: UkrainianTranslations = {
   home: {
     title: "MentraOS",
     glasses: "Окуляри",
-    noGlasses: "Окуляри не сполучено",
+    noGlasses: "Немає сполучених окулярів",
     glassesSettings: "Налаштування окулярів",
-    searchPlaceholder: "Пошук або URL",
-    // Home's last tile, which lists every miniapp.
-    more: "Ще",
+    searchPlaceholder: "Пошук або введення URL",
+    more: "Більше",
     searchClear: "Очистити пошук",
-    searchNothingFound: "Нічого не знайдено за запитом «{{query}}»",
+    searchNothingFound: "За запитом «{{query}}» нічого не знайдено",
     searchUnreachable: "Зараз неможливо шукати нові мінізастосунки. Перевірте з’єднання.",
     developmentBuild: "Збірка для розробки",
     miniappUpdating: "Оновлення…",
-    miniappInstalling: "Встановлення…",
-    miniappInstallingLabel: "{{app}}, встановлення",
+    miniappInstalling: "Відкриваємо…",
+    miniappInstallingLabel: "{{app}}, відкриття",
     miniappWaitingForConnection: "Очікування з’єднання…",
-    miniappInstallFailed: "Не вдалося встановити {{app}}.",
-    miniappsWaitingForConnection: "Ваші мінізастосунки встановляться, коли ви знову будете онлайн.",
+    miniappInstallFailed: "Не вдалося відкрити {{app}}.",
+    miniappsWaitingForConnection: "Ваші мінізастосунки з’являться, коли ви знову будете онлайн.",
     miniappUpdatingLabel: "{{app}} оновлюється",
     miniappUpdatingTitle: "Мінізастосунок оновлюється",
     miniappUpdatingMessage: "Цей мінізастосунок оновлюється. Спробуйте трохи згодом.",
@@ -751,9 +733,9 @@ const uk: UkrainianTranslations = {
     stopTrying: "Припинити спроби",
     appsCount: "Застосунків: {{count}}",
     appsCount_one: "{{count}} застосунок",
+    appsCount_other: "{{count}} застосунку",
     appsCount_few: "{{count}} застосунки",
     appsCount_many: "{{count}} застосунків",
-    appsCount_other: "{{count}} застосунку",
   },
   permissions: {
     phoneMicrophoneDeniedMessage:
@@ -770,16 +752,16 @@ const uk: UkrainianTranslations = {
     tooHot: "Окуляри надто гарячі. Камеру призупинено, доки вони не охолонуть.",
     gallery: "Галерея",
     glassesGallery: "Галерея окулярів",
-    galleryPhotoCount: "Фото: {{count}}",
+    galleryPhotoCount: "{{count}} фото",
     galleryPhotoCount_one: "{{count}} фото",
+    galleryPhotoCount_other: "{{count}} фото",
     galleryPhotoCount_few: "{{count}} фото",
     galleryPhotoCount_many: "{{count}} фото",
-    galleryPhotoCount_other: "{{count}} фото",
-    galleryVideoCount: "Відео: {{count}}",
+    galleryVideoCount: "{{count}} відео",
     galleryVideoCount_one: "{{count}} відео",
+    galleryVideoCount_other: "{{count}} відео",
     galleryVideoCount_few: "{{count}} відео",
     galleryVideoCount_many: "{{count}} відео",
-    galleryVideoCount_other: "{{count}} відео",
     galleryDescription: "Перегляньте записані відео та фото.",
     capturing: "Знімання…",
     takePicture: "Зробити фото",
@@ -827,7 +809,6 @@ const uk: UkrainianTranslations = {
     wifiSetupNeedsGlassesTitle: "Повторно підключіть окуляри",
     wifiSetupNeedsGlassesMessage:
       "Для налаштування Wi-Fi окуляри мають бути підключені через Bluetooth. Увімкніть їх, зачекайте на повторне підключення й спробуйте ще раз.",
-    // Gallery sync WiFi explanation
     connectToGlassesTitle: "Підключіться до окулярів",
     wifiJoinExplanationIos: "Коли з’явиться запит, торкніться «Приєднатися», щоб підключитися до «{{ssid}}».",
     wifiJoinExplanationAndroid: "Коли з’явиться запит, торкніться «Підключитися», щоб підключитися до «{{ssid}}».",
@@ -879,7 +860,7 @@ const uk: UkrainianTranslations = {
       "Мінізастосунки, які слухають «Hey Mentra», завантажать її знову, коли вона знадобиться.",
     notificationsSettings: "Сповіщення",
     notificationsShowOnGlasses: "Показувати на окулярах",
-    notificationsShowOnGlassesHint: "Сповіщення телефона від застосунків нижче з’являтимуться на ваших окулярах.",
+    notificationsShowOnGlassesHint: "Сповіщення з телефона від наведених нижче застосунків з’являються на окулярах.",
     notificationsDescription:
       "Виберіть, які застосунки можуть надсилати сповіщення в Mentra. Якщо ввімкнено, сповіщення з цих застосунків будуть доступні Mentra.",
     notificationsLoadingApps: "Завантаження застосунків…",
@@ -973,7 +954,6 @@ const uk: UkrainianTranslations = {
       "Автоматично пробувати підключитися до окулярів, коли застосунок повертається на передній план.",
     powerSavingMode: "Режим енергозбереження",
     powerSavingModeSubtitle: "Дозволяє дисплею повністю вимикатися. Може ненадовго показувати «Even AI Listening».",
-    powerSavingModeSubtitle2: "TODO",
     newUi: "Новий інтерфейс",
     newUiSubtitle: "Увімкнути новий головний екран. Потрібно перезапустити застосунок.",
     loggingOutMessage: "Виходимо з облікового запису…",
@@ -1141,7 +1121,6 @@ const uk: UkrainianTranslations = {
     passwordsDoNotMatch: "Паролі не збігаються",
     passwordTooShort: "Пароль має містити щонайменше 6 символів",
     passwordUpdatedSuccess: "Пароль успішно оновлено",
-    // Change email
     changeEmail: "Змінити електронну пошту",
     changeEmailSubtitle:
       "Введіть нову адресу електронної пошти та пароль. Ми надішлемо код на нову адресу, щоб підтвердити зміну.",
@@ -1210,55 +1189,41 @@ const uk: UkrainianTranslations = {
     passwordResetSuccess: "Пароль скинуто",
     redirectingToLogin: "Перехід до входу…",
     loggingYouIn: "Виконуємо вхід…",
-    // Error messages - user-friendly versions of API errors
     errors: {
-      // Credentials errors
       invalidCredentials: "Неправильна адреса пошти або пароль",
       enterCredentials: "Введіть адресу електронної пошти та пароль",
       emailRequired: "Введіть адресу електронної пошти",
       passwordRequired: "Введіть пароль",
-      // Password errors
       passwordTooShort: "Пароль має містити щонайменше 6 символів",
       passwordsMismatch: "Паролі не збігаються",
       passwordSameAsOld: "Новий пароль має відрізнятися від поточного.",
       weakPassword: "Пароль надто слабкий. Використайте надійніший пароль.",
-      // Email errors
       emailAlreadyRegistered: "Цю адресу вже зареєстровано",
       emailNotConfirmed: "Підтвердьте адресу електронної пошти, перш ніж увійти.",
       emailSameAsCurrent: "Нова адреса має відрізнятися від поточної.",
       invalidEmailDomain: "Використайте дійсну адресу електронної пошти.",
-      // Phone errors
       phoneAlreadyRegistered: "Цей номер телефону вже зареєстровано.",
       phoneNotConfirmed: "Підтвердьте номер телефону, перш ніж увійти.",
-      // Account status errors
       userBanned: "Цей обліковий запис заблоковано.",
       userNotFound: "Обліковий запис не знайдено.",
       signupDisabled: "Створення облікових записів зараз вимкнено.",
-      // Verification errors
       alreadySentEmail: "Ми вже надіслали вам лист підтвердження. Перевірте вхідні (і папку «Спам»).",
       otpExpired: "Термін дії коду підтвердження минув. Запитайте новий.",
       invalidOtp: "Неправильний код підтвердження. Спробуйте ще раз.",
       invalidResetLink: "Це посилання для скидання пароля недійсне або застаріле. Запитайте нове.",
-      // Session errors
       sessionExpired: "Сеанс завершився. Увійдіть ще раз.",
       refreshTokenExpired: "Сеанс завершився. Увійдіть ще раз.",
-      // Rate limiting
       tooManyAttempts: "Забагато спроб. Зачекайте трохи й спробуйте ще раз.",
       tooManyEmails: "Надіслано забагато листів. Зачекайте, перш ніж пробувати знову.",
       tooManySms: "Надіслано забагато SMS. Зачекайте, перш ніж пробувати знову.",
-      // OAuth/SSO errors
       oauthError: "Не вдалося увійти через цього постачальника. Спробуйте ще раз.",
       providerDisabled: "Цей спосіб входу недоступний.",
-      // MFA errors
       mfaRequired: "Потрібна додаткова перевірка.",
       mfaFailed: "Перевірка не вдалася. Спробуйте ще раз.",
-      // Network errors
       networkError: "Не вдалося підключитися. Перевірте інтернет і спробуйте ще раз.",
       requestTimeout: "Час очікування запиту минув. Спробуйте ще раз.",
-      // Generic fallback
       genericError: "Щось пішло не так. Спробуйте ще раз.",
     },
-    // Signup flow
     signup: {
       title: "Реєстрація",
       subtitle: "Введіть адресу електронної пошти, щоб зареєструватися",
@@ -1526,13 +1491,11 @@ const uk: UkrainianTranslations = {
     appSettings: "Налаштування застосунку",
   },
   fleet: {
-    // Words from the Fleet design board (round 2, UPDATE-2026-10-20.md): the invitation, the notice, Settings.
     invitationTitle: "{{workspace}} запрошує вас приєднатися до свого робочого простору",
     invitationTerms:
       "Якщо ви приєднаєтеся, вони керуватимуть вашим пристроєм і зможуть встановлювати мінізастосунки на ваш телефон.",
     invitationJoin: "Приєднатися",
     invitationDecline: "Відхилити",
-    // Not drawn on the board: a person may belong to several workspaces, and only the first real one manages the phone.
     invitationTermsKept:
       "Ви залишитеся в {{current}}, і цей простір і далі керуватиме цим телефоном. {{workspace}} не бачитиме його, поки ним керує {{current}}.",
     joinedKept: "Ви приєдналися до {{workspace}}.",
@@ -1544,9 +1507,6 @@ const uk: UkrainianTranslations = {
     cantSeeSpeech: "Що ви говорите й чуєте",
     cantSeePasswords: "Ваші паролі",
     leaveConfirmTitle: "Вийти з {{workspace}}?",
-    // The leave confirm names the miniapps the workspace installed here (not drawn on the board, which says only
-    // "Its miniapps come off this phone."): the list follows the first, the second stands alone, and the third is
-    // for when the phone could not read what is installed.
     leaveConfirmMiniapps: "З цього телефона буде видалено такі мінізастосунки:",
     leaveConfirmNoMiniapps: "З цього телефона не буде видалено жодного мінізастосунку.",
     leaveConfirmMessage: "Його мінізастосунки буде видалено з цього телефона.",
@@ -1562,49 +1522,40 @@ const uk: UkrainianTranslations = {
     pageTitle: "Робочий простір",
     leaveWorkspace: "Вийти з робочого простору",
     roleMember: "Учасник",
-    // Not drawn on the board; recorded in the Fleet Phase 11 plan ("Engineering choices recorded").
     lastOwner:
       "Ви єдиний Власник цього робочого простору. Спочатку передайте права власника або видаліть робочий простір у Mentra Portal.",
     somethingWentWrong: "Щось пішло не так. Спробуйте ще раз.",
-    // Not drawn on the board: what a member sees when their workspace's Owners turned off leaving, or joining
-    // other workspaces (the workspace's member settings in Mentra Portal).
     leaveNotAllowed: "Власники цього робочого простору не дозволяють учасникам виходити. Зверніться до Власника.",
     joinNotAllowed: "Один із ваших робочих просторів не дозволяє учасникам приєднуватися до інших робочих просторів.",
-    // The update prompt for a running miniapp (UPDATE-2026-10-20.md); the Fleet Phase 11 plan fixes the wording.
     updatePromptTitle: "Оновити {{name}}?",
     updatePromptMessage: "{{name}} перезапуститься.",
     updatePromptNotNow: "Не зараз",
     updatePromptUpdate: "Оновити",
-    // The toast after an accepted update fails (provisioning spec, "Running miniapps and update UI").
     updateFailed: "Не вдалося оновити {{name}}. У вас досі версія {{version}}.",
-    // Not worded by the spec or the board. The phone shows the roles with the words of Mentra Portal
-    // (`ROLE_LABELS` in `cloud-v2/packages/workspace-ui/src/roles.ts`), so a person sees one name for their role.
     roleDeveloper: "Розробник",
     roleAdmin: "Адміністратор",
     roleOwner: "Власник",
-    // Not worded by the spec or the board (Mentra Portal says "Invitation no longer valid"): an open decision.
     invitationExpired: "Термін дії цього запрошення минув.",
-    // Not worded by the spec or the board: an open decision.
     accessRevoked: "У вас більше немає доступу до {{name}}.",
   },
   appSettings: {
     noDescription: "Немає опису.",
     noSettings: "Цей застосунок не має налаштувань",
     aboutThisApp: "Про цей застосунок",
-    appInfo: "Про застосунок",
+    appInfo: "Інформація",
     company: "Компанія",
     website: "Вебсайт",
     contact: "Контакт",
-    appType: "Тип застосунку",
+    appType: "Тип",
     packageName: "Назва пакета",
     foreground: "Активний",
     background: "Фоновий",
     uninstall: "Видалити",
-    uninstallApp: "Видалити застосунок",
-    uninstallConfirm: "Ви впевнені, що хочете видалити {{appName}}?",
+    uninstallApp: "Видалити",
+    uninstallConfirm: "Видалити {{appName}}?",
     cannotUninstall: "Неможливо видалити",
-    cannotUninstallMessage: "Цей застосунок не можна видалити.",
-    uninstallError: "Помилка видалення застосунку: {{error}}",
+    cannotUninstallMessage: "Цей мінізастосунок неможливо видалити.",
+    uninstallError: "Не вдалося видалити: {{error}}",
     appDownForMaintenance: "Застосунок на технічному обслуговуванні",
     appOfflineMessage:
       "{{appName}}, схоже, не в мережі. Усе одно спробувати?\n\nРозробник{{developerName}}має знову запустити свій сервер. Зверніться до нього, щоб дізнатися більше.",
@@ -1645,8 +1596,8 @@ const uk: UkrainianTranslations = {
     nameWithRating: "{{name}} · {{rating}}",
     replaces: "Він замінить ваш поточний {{name}}.",
     installed: "{{name}} є на вашому головному екрані",
-    installing: "Встановлення {{name}}…",
-    failedTitle: "Не вдалося встановити цей мінізастосунок",
+    installing: "Відкриваємо {{name}}…",
+    failedTitle: "Не вдалося відкрити цей мінізастосунок",
     notALink: "Це не посилання на мінізастосунок.",
     notAMiniapp: "{{host}} не надає мінізастосунку.",
     domainMismatch: "Назва цього мінізастосунку не відповідає його вебсайту.",
@@ -1663,10 +1614,10 @@ const uk: UkrainianTranslations = {
     featureButton: "кнопкою",
     featureLight: "підсвіткою",
     featureWifi: "Wi-Fi",
-    accessDenied: "{{host}} не дозволив вашому обліковому запису Mentra встановити цей мінізастосунок.",
+    accessDenied: "{{host}} не дозволив вашому обліковому запису Mentra відкрити цей мінізастосунок.",
     network: "Не вдалося зв’язатися з {{host}}. Перевірте з’єднання та спробуйте ще раз.",
     integrity: "Файли цього мінізастосунку не відповідають опису на його вебсайті. Спробуйте пізніше.",
-    signatureInvalid: "Не вдалося перевірити підпис цього мінізастосунку, тому його не встановлено.",
+    signatureInvalid: "Не вдалося перевірити підпис цього мінізастосунку, тому його не відкрито.",
     directoryUnavailable: "Не вдалося зв’язатися з Mentra Miniapp Store. Перевірте з’єднання та спробуйте ще раз.",
     failed: "Щось пішло не так. Спробуйте ще раз.",
   },
@@ -1676,11 +1627,11 @@ const uk: UkrainianTranslations = {
     addToHome: "Додати на головний екран",
     removeFromHome: "Прибрати з головного екрана",
     open: "Відкрити",
-    start: "Запустити мінізастосунок",
-    stop: "Зупинити мінізастосунок",
+    start: "Відкрити",
+    stop: "Зупинити",
     uninstall: "Видалити",
     remove: "Прибрати",
-    settings: "Про мінізастосунок",
+    settings: "Інформація",
     feedback: "Відгук",
     shareMessage: "Поділитися {{appName}}",
   },
