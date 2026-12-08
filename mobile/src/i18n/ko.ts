@@ -60,6 +60,7 @@ const ko = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "안경을 페어링 모드로 전환하세요",
+    livePairingScanInstructions: "안경을 켠 다음 전원 버튼을 3번 눌러 페어링 모드로 전환하세요.",
     livePairingScanBody: "전원 버튼을 3번 눌러 페어링 모드로 전환하세요.",
     livePairingScanSearching: "안경을 찾는 중",
     pairingModeAlertTitle: "안경이 페어링 모드입니다",

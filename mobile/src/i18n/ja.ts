@@ -60,6 +60,7 @@ const ja = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "グラスをペアリングモードにしてください",
+    livePairingScanInstructions: "グラスの電源を入れてから、電源ボタンを3回押してペアリングモードにします。",
     livePairingScanBody: "電源ボタンを3回押して、ペアリングモードにします。",
     livePairingScanSearching: "グラスを探しています",
     pairingModeAlertTitle: "グラスはペアリングモードです",

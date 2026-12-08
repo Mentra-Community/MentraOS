@@ -37,8 +37,7 @@ If your app also uses Firebase with static frameworks, Firebase modular header c
 ## Bluetooth Permission Problems
 
 - Android 12+ requires runtime Bluetooth scan/connect permissions.
-- Android scanning may require location permission or Location services depending on OS version and device policy.
-- On some Android 12+ devices, scans can start successfully but return zero callbacks until `ACCESS_FINE_LOCATION` is granted.
+- On Android 11 and older, scanning needs location permission and Location services. On Android 12+ the SDK scans with `neverForLocation` and needs neither; if your app declares `BLUETOOTH_SCAN` itself, don't override that flag.
 - iOS requires `NSBluetoothAlwaysUsageDescription`.
 - Microphone/audio features require `RECORD_AUDIO` on Android and `NSMicrophoneUsageDescription` on iOS.
 
@@ -50,7 +49,7 @@ If your app also uses Firebase with static frameworks, Firebase modular header c
 - If another phone completes pairing, the previous phone's `pairingState` becomes `pairing_rejected`. Reconnect stops. Show Pair Again. That state clears only after a successful explicit pair or `forget()`. The Mentra App shows a Pair Again card and does not keep reconnecting. `owner_replaced` is deprecated and is never emitted.
 - An explicit pair that fails because iOS still holds a stale Bluetooth pairing emits `pair_failure` with `code: "ios_forget_pairing"`. Open Settings > Bluetooth, tap Forget This Device next to the glasses, then pair again. The Mentra App shows that forget-pairing screen for this code.
 - Confirm OS Bluetooth permissions are granted.
-- On Android, confirm location permission is granted and device Location services are enabled.
+- On Android 11 and older, confirm location permission is granted and device Location services are enabled.
 - Confirm the selected `DeviceModel` matches the target glasses family.
 - Stop and restart scanning from the UI instead of scanning indefinitely.
 - Try pairing from a clean Bluetooth state after forgetting the device.

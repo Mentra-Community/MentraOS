@@ -9,7 +9,7 @@ jest.mock("@/services/miniapps/miniappInstallFlow", () => ({
 const mockScan = jest.fn(
   async (..._args: unknown[]): Promise<{data: string} | {cancelled: true}> => ({cancelled: true}),
 )
-jest.mock("@/services/codeScanRequest", () => ({requestPhoneCodeScan: (...args: unknown[]) => mockScan(...args)}))
+jest.mock("@/services/phoneCameraRequest", () => ({requestPhoneCodeScan: (...args: unknown[]) => mockScan(...args)}))
 const mockGoBack = jest.fn()
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({goBack: mockGoBack})}}))
 jest.mock("@/contexts/ThemeContext", () => ({

@@ -62,6 +62,8 @@ const fr = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "Mettez vos lunettes en mode d'appairage",
+    livePairingScanInstructions:
+      "Allumez vos lunettes, puis appuyez trois fois sur le bouton d'alimentation pour passer en mode d'appairage.",
     livePairingScanBody: "Appuyez 3 fois sur le bouton d'alimentation pour passer en mode d'appairage.",
     livePairingScanSearching: "Recherche de vos lunettes",
     pairingModeAlertTitle: "Vos lunettes sont en mode d'appairage",

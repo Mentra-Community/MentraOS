@@ -152,9 +152,10 @@ export interface IslandUiSeams {
    */
   scanCode?: (options: ScanCodeOptions) => Promise<ScanCodeResult>
   /**
-   * A photo with the phone's camera (`camera.takePhoto` from the phone): the host opens the phone's
-   * own camera app and resolves with the photo's JPEG file in the app's cache folder, upright, or
-   * `{cancelled: true}`. Absent ⇒ phone photos fail with NOT_IMPLEMENTED.
+   * A photo with the phone's camera (`camera.takePhoto` from the phone): the host shows the camera
+   * full screen over the miniapp, one tap on its shutter takes the photo, and it resolves with the
+   * photo's JPEG file in the app's cache folder, upright, or `{cancelled: true}` when the camera is
+   * closed. No review step: retaking is the miniapp's. Absent ⇒ phone photos fail with NOT_IMPLEMENTED.
    */
   takePhonePhoto?: (options: PhonePhotoOptions) => Promise<PhonePhotoResult>
   /**

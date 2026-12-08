@@ -69,6 +69,11 @@ function utf8Bytes(value: string): number {
 // -- Form templates -------------------------------------------------------------------------------------------
 
 
+/**
+ * A form template's objects drop keys they don't know rather than refuse them: a Mentra App checks a workspace's
+ * saved template with the schema it was built with, so a key a newer template adds must not cost an older app the
+ * whole setting.
+ */
 const FormFieldSchema = z
   .object({
     id: z.string().regex(FORM_ID),
@@ -84,20 +89,18 @@ const FormFieldSchema = z
         z
           .object({
             when: z
-              .array(z.object({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(100)}).strict())
+              .array(z.object({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(100)}))
               .min(1)
               .max(3),
             options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
             required: z.boolean().optional(),
             hidden: z.boolean().optional(),
           })
-          .strict(),
       )
       .min(1)
       .max(20)
       .optional(),
   })
-  .strict()
   .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
   // Only some accounts have a name (one signed in with Google): a form that required it couldn't be completed.
   .refine(
@@ -215,7 +218,6 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
                 "a location, session date, user email or user name column is once per session (perSession)",
               ),
           })
-          .strict(),
       )
       .max(CONFIGURATION_LIMITS.maxFormTables),
     file: ConfigurationFileSchema.optional(),
@@ -224,7 +226,6 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
       .refine((text) => utf8Bytes(text) <= CONFIGURATION_LIMITS.maxFormInstructionsBytes, "instructions are too long")
       .optional(),
   })
-  .strict()
   .refine(
     (template) => unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
     "field and table ids are unique in the template",

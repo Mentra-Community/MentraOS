@@ -2,69 +2,85 @@ import {afterEach, describe, expect, test} from "bun:test"
 
 import {
   codeRead,
-  completeCodeScan,
-  getCodeScanRequest,
+  completePhoneCamera,
+  getPhoneCameraRequest,
   requestPhoneCodeScan,
-  subscribeCodeScan,
-} from "./codeScanRequest"
+  requestPhonePhoto,
+  subscribePhoneCamera,
+} from "./phoneCameraRequest"
 
-describe("codeScanRequest", () => {
+describe("phoneCameraRequest", () => {
   afterEach(() => {
-    completeCodeScan({cancelled: true})
+    completePhoneCamera({cancelled: true})
   })
 
   test("exposes a stable snapshot for the pending overlay", async () => {
     const seen: Array<number | null> = []
-    const unsubscribe = subscribeCodeScan(() => {
-      seen.push(getCodeScanRequest()?.id ?? null)
+    const unsubscribe = subscribePhoneCamera(() => {
+      seen.push(getPhoneCameraRequest()?.id ?? null)
     })
 
     const pending = requestPhoneCodeScan({types: ["qr"], title: "Scan meeting QR"})
-    const first = getCodeScanRequest()
-    expect(getCodeScanRequest()).toBe(first)
+    const first = getPhoneCameraRequest()
+    expect(getPhoneCameraRequest()).toBe(first)
     expect(first).toMatchObject({options: {types: ["qr"], title: "Scan meeting QR"}})
 
-    completeCodeScan({data: "https://meet.google.com/abc-defg-hij", type: "qr"})
+    completePhoneCamera({data: "https://meet.google.com/abc-defg-hij", type: "qr"})
     await expect(pending).resolves.toEqual({data: "https://meet.google.com/abc-defg-hij", type: "qr"})
-    expect(getCodeScanRequest()).toBeNull()
+    expect(getPhoneCameraRequest()).toBeNull()
     expect(seen).toEqual([first!.id, null])
     unsubscribe()
+  })
+
+  test("a photo request answers with the photo's file, and a newer request of either kind cancels it", async () => {
+    const pending = requestPhonePhoto({maxLongSide: 2560})
+    expect(getPhoneCameraRequest()).toMatchObject({kind: "photo", options: {maxLongSide: 2560}})
+    const photo = {fileUri: "file:///cache/Camera/1.jpg", width: 2560, height: 1920, size: 812_000}
+    completePhoneCamera(photo)
+    await expect(pending).resolves.toEqual(photo)
+
+    const earlier = requestPhonePhoto({})
+    const scan = requestPhoneCodeScan({types: ["qr"]})
+    await expect(earlier).resolves.toEqual({cancelled: true})
+    expect(getPhoneCameraRequest()?.kind).toBe("scan")
+    completePhoneCamera({cancelled: true})
+    await expect(scan).resolves.toEqual({cancelled: true})
   })
 
   test("a newer scan cancels the older one", async () => {
     const first = requestPhoneCodeScan({types: ["qr"]})
     const second = requestPhoneCodeScan({types: ["ean13"]})
     await expect(first).resolves.toEqual({cancelled: true})
-    completeCodeScan({cancelled: true})
+    completePhoneCamera({cancelled: true})
     await expect(second).resolves.toEqual({cancelled: true})
   })
 
-  test("completeCodeScan is a no-op when nothing is pending", () => {
-    expect(() => completeCodeScan({data: "late", type: "qr"})).not.toThrow()
-    expect(getCodeScanRequest()).toBeNull()
+  test("completePhoneCamera is a no-op when nothing is pending", () => {
+    expect(() => completePhoneCamera({data: "late", type: "qr"})).not.toThrow()
+    expect(getPhoneCameraRequest()).toBeNull()
   })
 
   test("a stale request ID cannot answer the current scan", async () => {
     const first = requestPhoneCodeScan({types: ["qr"]})
-    const firstId = getCodeScanRequest()!.id
+    const firstId = getPhoneCameraRequest()!.id
     const second = requestPhoneCodeScan({types: ["ean13"]})
-    const secondId = getCodeScanRequest()!.id
+    const secondId = getPhoneCameraRequest()!.id
     await expect(first).resolves.toEqual({cancelled: true})
 
-    completeCodeScan({data: "stale", type: "qr"}, firstId)
-    expect(getCodeScanRequest()?.id).toBe(secondId)
+    completePhoneCamera({data: "stale", type: "qr"}, firstId)
+    expect(getPhoneCameraRequest()?.id).toBe(secondId)
 
-    completeCodeScan({data: "4006381333931", type: "ean13"}, secondId)
+    completePhoneCamera({data: "4006381333931", type: "ean13"}, secondId)
     await expect(second).resolves.toEqual({data: "4006381333931", type: "ean13"})
   })
 
   test("a throwing subscriber cannot leave a scan pending", async () => {
-    const unsubscribe = subscribeCodeScan(() => {
+    const unsubscribe = subscribePhoneCamera(() => {
       throw new Error("overlay exploded")
     })
     try {
       const pending = requestPhoneCodeScan({types: ["qr"]})
-      expect(() => completeCodeScan({data: "ok", type: "qr"})).not.toThrow()
+      expect(() => completePhoneCamera({data: "ok", type: "qr"})).not.toThrow()
       await expect(pending).resolves.toEqual({data: "ok", type: "qr"})
     } finally {
       unsubscribe()

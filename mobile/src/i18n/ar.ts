@@ -59,6 +59,7 @@ const ar = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "ضع نظارتك في وضع الاقتران",
+    livePairingScanInstructions: "شغّل نظارتك، ثم اضغط على زر التشغيل ثلاث مرات للدخول إلى وضع الاقتران.",
     livePairingScanBody: "اضغط على زر التشغيل 3 مرات للدخول إلى وضع الاقتران.",
     livePairingScanSearching: "جارٍ البحث عن نظارتك",
     pairingModeAlertTitle: "نظارتك في وضع الاقتران",
