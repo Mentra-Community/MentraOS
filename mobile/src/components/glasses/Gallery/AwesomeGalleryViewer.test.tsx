@@ -89,10 +89,12 @@ jest.mock("react-native-video", () => {
     return null
   })
 })
-jest.mock("@react-native-community/slider", () => (props: Record<string, unknown>) => {
-  mockSliderProps = props
-  return null
-})
+jest.mock("./VideoScrubber", () => ({
+  VideoScrubber: (props: Record<string, unknown>) => {
+    mockSliderProps = props
+    return null
+  },
+}))
 
 describe("CustomOverlay", () => {
   it("exposes visible toolbar actions for closing, details, and sharing", () => {
@@ -229,6 +231,29 @@ describe("CustomOverlay", () => {
     expect(videoView.getByTestId("video-thumbnail-overlay")).toHaveStyle({backgroundColor: "#f7f7f7"})
     expect(mockVideoProps.style).toMatchObject({backgroundColor: "#f7f7f7"})
   })
+
+  it("shows the thumbnail, not a dimmed loading overlay, while a video buffers", () => {
+    const video = {
+      name: "video.mp4",
+      url: "file:///gallery/video.mp4",
+      thumbnailPath: "file:///gallery/video-thumbnail.jpg",
+      is_video: true,
+    } as PhotoInfo
+
+    render(<AwesomeGalleryViewer visible photos={[video]} initialIndex={0} onClose={jest.fn()} />)
+    const renderItem = mockGalleryProps.renderItem as (info: {
+      item: PhotoInfo
+      index: number
+      setImageDimensions: jest.Mock
+    }) => React.ReactElement
+
+    const videoView = render(renderItem({item: video, index: 0, setImageDimensions: jest.fn()}))
+
+    expect(videoView.queryByText("Loading...")).toBeNull()
+    expect(mockVideoProps.onBuffer).toBeUndefined()
+    expect(mockVideoProps.shutterColor).toBe("transparent")
+    expect(videoView.getByTestId("video-thumbnail-overlay")).toBeTruthy()
+  })
 })
 
 describe("gallery video playback", () => {
@@ -295,6 +320,21 @@ describe("gallery video playback", () => {
     expect(mockGalleryProps.swipeEnabled).toBe(true)
     emitVideo("onSeek", {currentTime: duration - 0.1, seekTime: duration - 0.1})
     expect(mockVideoProps.paused).toBe(false)
+  })
+
+  it.each([0.5, 1, 1.5])("on a 2 s video, a tap on the track seeks exactly to %p s and keeps the controls", (time) => {
+    renderVideo(false)
+    emitVideo("onLoad", {duration: 2})
+    // A tap: the pan begins as the finger goes down, and the tap seeks when it lifts.
+    emitSlider("onSlidingStart")
+    emitSlider("onSlidingComplete", time)
+    expect(mockSeek).toHaveBeenCalledTimes(1)
+    expect(mockSeek).toHaveBeenLastCalledWith(time)
+    expect(mockSliderProps.value).toBe(time)
+    emitVideo("onSeek", {currentTime: time, seekTime: time})
+    expect(mockSliderProps.value).toBe(time)
+    expect(mockVideoProps.paused).toBe(false)
+    expect(mockGalleryProps.swipeEnabled).toBe(true)
   })
 
   it("preserves playback intent if an old end event arrives while dragging", () => {

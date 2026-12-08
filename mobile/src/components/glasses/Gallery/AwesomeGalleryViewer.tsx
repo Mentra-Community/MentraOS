@@ -3,7 +3,6 @@
  * Uses react-native-awesome-gallery for buttery-smooth 60fps swiping
  */
 
-import Slider from "@react-native-community/slider"
 import BottomSheet from "@gorhom/bottom-sheet"
 import {Image} from "expo-image"
 import {useState, useRef, useEffect, useCallback, useMemo, memo, type ElementRef} from "react"
@@ -21,6 +20,7 @@ import {ThemedStyle} from "@/theme"
 import {PhotoInfo} from "@/types/asg"
 
 import {MediaMetadataSheet} from "./MediaMetadataSheet"
+import {VideoScrubber} from "./VideoScrubber"
 import {MediaDimensions} from "./mediaMetadata"
 import {getVideoSeekTime, isVideoAtEnd, isVideoAtSeekTarget} from "./videoSeek"
 
@@ -74,9 +74,10 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
   const [isNativeSeeking, setIsNativeSeeking] = useState(false)
   const [duration, setDuration] = useState(0)
   const [isSeeking, setIsSeeking] = useState(false)
+  // Where the finger is on the scrubber, while it is down: the time beside the scrubber shows it.
+  const [scrubTime, setScrubTime] = useState<number | null>(null)
   const [hasError, setHasError] = useState(false)
   const [errorMessage, setErrorMessage] = useState("")
-  const [isBuffering, setIsBuffering] = useState(true)
   const [showThumbnail, setShowThumbnail] = useState(true)
   const [videoAspectRatio, setVideoAspectRatio] = useState(4 / 3)
   const wasInactiveRef = useRef(false)
@@ -178,6 +179,8 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
         posterResizeMode="contain"
         style={{width: "100%", aspectRatio: videoAspectRatio, backgroundColor: theme.colors.background}}
         resizeMode="contain"
+        // No black shutter before the first frame: the thumbnail, or the page behind, shows instead.
+        shutterColor="transparent"
         paused={!isPlaying || !isActive || isSeeking || isNativeSeeking || hasError}
         controls={false}
         repeat={false}
@@ -214,13 +217,8 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
             onDimensions({width: naturalSize.width, height: naturalSize.height})
           }
         }}
-        onBuffer={({isBuffering: buffering}) => {
-          console.log("🎥 [VideoPlayerItem] Buffering state:", buffering)
-          setIsBuffering(buffering)
-        }}
         onReadyForDisplay={() => {
           console.log("🎥 [VideoPlayerItem] Video ready for display, hiding thumbnail:", photo.name)
-          setIsBuffering(false)
           setShowThumbnail(false)
         }}
         onError={(error) => {
@@ -232,7 +230,6 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
           setHasError(true)
           setErrorMessage(isCorrupted ? "Video file corrupted or unsupported format" : "Failed to play video")
           setIsPlaying(false)
-          setIsBuffering(false)
           setIsSeeking(false)
           pendingSeekRef.current = null
           setIsNativeSeeking(false)
@@ -256,15 +253,6 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
         }}
       />
 
-      {/* Buffering indicator */}
-      {isBuffering && !hasError && (
-        <View style={themed($bufferingOverlay)} pointerEvents="none">
-          <View style={themed($bufferingSpinner)}>
-            <Text style={themed($bufferingText)}>Loading...</Text>
-          </View>
-        </View>
-      )}
-
       {/* Tap area to toggle controls */}
       <TouchableOpacity
         activeOpacity={1}
@@ -275,9 +263,13 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
         }}
       />
 
-      {/* Thumbnail placeholder while video loads - instant display */}
+      {/* The thumbnail stands in, at full brightness and no spinner, until the first frame
+          paints. Same top padding as the player so the swap to video doesn't shift it. */}
       {showThumbnail && posterUrl && !hasError && (
-        <View testID="video-thumbnail-overlay" style={themed($thumbnailOverlay)} pointerEvents="none">
+        <View
+          testID="video-thumbnail-overlay"
+          style={[themed($thumbnailOverlay), {paddingTop: screenHeight * 0.05}]}
+          pointerEvents="none">
           <Image
             source={{uri: posterUrl}}
             style={{width: "100%", aspectRatio: videoAspectRatio}}
@@ -348,27 +340,31 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
               </TouchableOpacity>
 
               {/* Time display */}
-              <Text style={themed($timeText)}>{formatTime(currentTime)}</Text>
+              <Text style={themed($timeText)}>{formatTime(scrubTime ?? currentTime)}</Text>
 
-              {/* Seek slider */}
-              <Slider
+              {/* The scrubber: dragged or tapped, it seeks when the finger lifts. */}
+              <VideoScrubber
                 disabled={duration <= 0}
                 style={themed($seekBar)}
                 value={currentTime}
                 minimumValue={0}
                 maximumValue={duration}
-                minimumTrackTintColor="#FFFFFF"
-                maximumTrackTintColor="rgba(255,255,255,0.3)"
-                thumbTintColor="#FFFFFF"
                 onSlidingStart={() => {
                   setIsSeeking(true)
                   onSeekingChange?.(true)
                 }}
+                onValueChange={setScrubTime}
                 onSlidingComplete={(value) => {
                   const seekTime = getVideoSeekTime(value, duration)
                   seekTo(seekTime)
+                  setScrubTime(null)
                   setIsSeeking(false)
                   setShowControls(true)
+                  onSeekingChange?.(false)
+                }}
+                onSlidingCancel={() => {
+                  setScrubTime(null)
+                  setIsSeeking(false)
                   onSeekingChange?.(false)
                 }}
               />
@@ -823,29 +819,4 @@ const $thumbnailOverlay: ThemedStyle<any> = ({colors}) => ({
   justifyContent: "center",
   alignItems: "center",
   zIndex: 5,
-})
-
-const $bufferingOverlay: ThemedStyle<any> = () => ({
-  position: "absolute",
-  top: 0,
-  left: 0,
-  bottom: 0,
-  right: 0,
-  backgroundColor: "rgba(0,0,0,0.3)",
-  justifyContent: "center",
-  alignItems: "center",
-  zIndex: 10,
-})
-
-const $bufferingSpinner: ThemedStyle<any> = ({spacing}) => ({
-  backgroundColor: "rgba(0,0,0,0.7)",
-  borderRadius: 12,
-  paddingVertical: spacing.s4,
-  paddingHorizontal: spacing.s6,
-})
-
-const $bufferingText: ThemedStyle<any> = () => ({
-  color: "white",
-  fontSize: 14,
-  fontWeight: "500",
 })

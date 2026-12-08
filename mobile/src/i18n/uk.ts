@@ -3,6 +3,12 @@ import {type Translations} from "./en"
 /** Ukrainian adds the plural forms i18next uses for it (`_few`, `_many`) beside the English `_one`/`_other`. */
 type UkrainianTranslations = Translations & {
   home: {appsCount_few: string; appsCount_many: string}
+  glasses: {
+    galleryPhotoCount_few: string
+    galleryPhotoCount_many: string
+    galleryVideoCount_few: string
+    galleryVideoCount_many: string
+  }
 }
 
 const uk: UkrainianTranslations = {
@@ -757,6 +763,17 @@ const uk: UkrainianTranslations = {
     title: "Окуляри",
     tooHot: "Окуляри надто гарячі. Камеру призупинено, доки вони не охолонуть.",
     gallery: "Галерея",
+    glassesGallery: "Галерея окулярів",
+    galleryPhotoCount: "Фото: {{count}}",
+    galleryPhotoCount_one: "{{count}} фото",
+    galleryPhotoCount_few: "{{count}} фото",
+    galleryPhotoCount_many: "{{count}} фото",
+    galleryPhotoCount_other: "{{count}} фото",
+    galleryVideoCount: "Відео: {{count}}",
+    galleryVideoCount_one: "{{count}} відео",
+    galleryVideoCount_few: "{{count}} відео",
+    galleryVideoCount_many: "{{count}} відео",
+    galleryVideoCount_other: "{{count}} відео",
     galleryDescription: "Перегляньте записані відео та фото.",
     capturing: "Знімання…",
     takePicture: "Зробити фото",
@@ -786,8 +803,10 @@ const uk: UkrainianTranslations = {
     photoInfo: "Розмір: {{size}} • Дата: {{date}}",
     connectToTakePicture: "Підключіться, щоб фотографувати",
     gallerySettings: "Налаштування галереї",
+    gallerySettingsTitle: "Налаштування",
+    gallerySettingsSync: "Синхронізація",
+    gallerySettingsStorage: "Сховище",
     saveToLibrary: "Зберігати у Фотоплівку",
-    saveToLibraryDescription: "Автоматично зберігати синхронізовані фото й відео у фотоплівку",
     deleteAllPhotos: "Видалити всі фото",
     deleteAllPhotosDescription: "Видалити всі фото зі сховища пристрою (фото у фотоплівці не зачіпаються)",
     galleryStats: "Статистика галереї",
@@ -796,9 +815,7 @@ const uk: UkrainianTranslations = {
     photosOnGlasses: "Фото на {{glassesName}}",
     videosOnGlasses: "Відео на {{glassesName}}",
     storageUsed: "Використано пам’яті телефона",
-    automaticSync: "Автоматична синхронізація",
     saveToCameraRoll: "Зберігати у Фотоплівку",
-    storageInfo: "Відомості про сховище",
     glassesAreReconnecting: "Повторне підключення…",
     glassesAreReconnectingMessage: "Переконайтеся, що окуляри ввімкнені.",
     wifiSetupNeedsGlassesTitle: "Повторно підключіть окуляри",

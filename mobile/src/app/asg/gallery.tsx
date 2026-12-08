@@ -13,8 +13,16 @@ export default function AsgGallery() {
     viewShotRef,
     visibleOnRoutes: ["/asg/gallery"],
   })
+  // No insets or side padding: the photos fill the screen, and GalleryScreen keeps its own controls clear of the
+  // system's bars. Gallery has nothing to type in, and on Android the keyboard-avoiding view would otherwise cut the
+  // screen short by the height of the system's bars once any keyboard had been hidden.
   return (
-    <Screen preset="fixed" safeAreaEdges={["top"]} ref={viewShotRef}>
+    <Screen
+      preset="fixed"
+      safeAreaEdges={[]}
+      className="px-0"
+      KeyboardAvoidingViewProps={{enabled: false}}
+      ref={viewShotRef}>
       <GalleryScreen />
     </Screen>
   )

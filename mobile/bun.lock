@@ -121,7 +121,7 @@
         "react-native-toast-message": "^2.3.3",
         "react-native-udp": "^4.1.7",
         "react-native-vector-icons": "^10.3.0",
-        "react-native-video": "^6.19.0",
+        "react-native-video": "^6.20.0",
         "react-native-view-shot": "6.1.1",
         "react-native-webview": "14.0.1",
         "react-native-wifi-reborn": "4.14.1",
@@ -2592,7 +2592,7 @@
 
     "react-native-vector-icons": ["react-native-vector-icons@10.3.0", "", { "dependencies": { "prop-types": "^15.7.2", "yargs": "^16.1.1" }, "bin": { "fa5-upgrade": "bin/fa5-upgrade.sh", "fa6-upgrade": "bin/fa6-upgrade.sh", "fa-upgrade.sh": "bin/fa-upgrade.sh", "generate-icon": "bin/generate-icon.js" } }, "sha512-IFQ0RE57819hOUdFvgK4FowM5aMXg7C7XKsuGLevqXkkIJatc3QopN0wYrb2IrzUgmdpfP+QVIbI3S6h7M0btw=="],
 
-    "react-native-video": ["react-native-video@6.19.2", "", { "peerDependencies": { "react": "*", "react-native": "*" } }, "sha512-gh5dBMGSHywKr8+p4azRXrFQgT+QTmS1tI4sz6kVRjSENORfsrGGLQzmyo/7S9m+ZOTLWQJ3h8ONaXxR4F2Fcw=="],
+    "react-native-video": ["react-native-video@6.20.0", "", { "peerDependencies": { "react": "*", "react-native": "*" } }, "sha512-jzZM8j6swpHx+17xgBf7L3mBQt2+DEoZ4rRA3q00r7FL7GIdKoLDUtYAAJm+Rygdffyne4rW/NChd4jzCYHiBg=="],
 
     "react-native-view-shot": ["react-native-view-shot@6.1.1", "", { "peerDependencies": { "html2canvas-pro": "^2.0.0", "react": ">=18.0.0", "react-native": ">=0.80.0" }, "optionalPeers": ["html2canvas-pro", "react-native"] }, "sha512-eMoNXNgADlcMT5mbquHqueE55bUuJA6vpUj650ZiresuorgdRrhDCfaxI2QGL6TN1UT+76EgQMjDO6Vx/H0ZLA=="],
 

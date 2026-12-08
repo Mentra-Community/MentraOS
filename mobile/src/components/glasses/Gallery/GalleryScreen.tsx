@@ -6,15 +6,15 @@
 import {getModelCapabilities} from "@mentra/engine"
 import {MaterialCommunityIcons} from "@expo/vector-icons"
 import {FlashList} from "@shopify/flash-list"
-import LinearGradient from "expo-linear-gradient"
+import {LinearGradient} from "expo-linear-gradient"
 import {useFocusEffect} from "expo-router"
+import {StatusBar} from "expo-status-bar"
 import {useCallback, useEffect, useMemo, useRef, useState} from "react"
 import {
   ActivityIndicator,
   Animated,
   BackHandler,
   FlatList,
-  ImageStyle,
   Platform,
   Pressable,
   TextStyle,
@@ -22,19 +22,24 @@ import {
   View,
   ViewStyle,
   useWindowDimensions,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native"
 import * as RNFS from "@dr.pogodin/react-native-fs"
 import {createShimmerPlaceholder} from "react-native-shimmer-placeholder"
 
 import {createMediaViewerSnapshot, MediaViewer} from "@/components/glasses/Gallery/MediaViewer"
+import {FLOATING_TOUCH_INSET, FloatingRoundButton, FloatingSurface} from "@/components/glasses/Gallery/FloatingControls"
+import {justifyRows, type JustifiedRow} from "@/components/glasses/Gallery/galleryLayout"
 import {
   createGalleryLoadCoordinator,
   type GalleryLoadOptions,
 } from "@/components/glasses/Gallery/galleryLoadCoordinator"
+import {GALLERY} from "@/components/glasses/Gallery/galleryMetrics"
 import {PhotoImage} from "@/components/glasses/Gallery/PhotoImage"
 import {ProgressRing} from "@/components/glasses/Gallery/ProgressRing"
 import {validateGalleryFiles} from "@/components/glasses/Gallery/validateGalleryFiles"
-import {Header, Icon, Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {useNavigationStore} from "@/stores/navigation"
@@ -51,7 +56,6 @@ import {SettingsNavigationUtils} from "@/utils/SettingsNavigationUtils"
 import {ENABLE_TEST_GALLERY_DATA, TEST_GALLERY_ITEMS} from "@/utils/testGalleryData"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 
-// @ts-ignore
 const ShimmerPlaceholder = createShimmerPlaceholder(LinearGradient)
 
 // Gallery timing constants
@@ -59,7 +63,10 @@ const TIMING = {
   PROGRESS_RING_DISPLAY_MS: 3000, // How long to show completed/failed progress rings
   ALERT_DELAY_MS: 100, // Delay before showing alerts to allow UI to settle
 } as const
-const ITEM_SPACING = 2
+// The shape of each picture as it loaded, by media name. The media's records carry no pixel size, so a tile starts
+// in the camera's shape, and takes its picture's own the next time the wall is laid out. Kept for the app's run.
+const loadedAspectRatios = new Map<string, number>()
+const aspectRatioOf = (photo: PhotoInfo) => loadedAspectRatios.get(photo.name) ?? GALLERY.photoAspectRatio
 
 /** Format video duration in milliseconds to m:ss display string */
 function formatDuration(ms: number): string {
@@ -77,19 +84,17 @@ interface GalleryItem {
   isOnServer?: boolean
 }
 
-const getGalleryItemType = (item: GalleryItem) => item.type
-const getGalleryItemKey = (item: GalleryItem) => item.id
+/** One item of the wall's list: a justified row of tiles. */
+type WallRow = JustifiedRow<GalleryItem>
+
+const getWallRowKey = (row: WallRow) => row.tiles[0].item.id
 
 export function GalleryScreen() {
   const {push} = useNavigationStore.getState()
   const {theme, themed} = useAppTheme()
   const insets = useSaferAreaInsets()
 
-  // Column calculation - 3 per row like Google Photos / Apple Photos
-  const {width: screenWidth} = useWindowDimensions()
-  const HORIZONTAL_PADDING = spacing.s3 * 2 // Padding on left and right edges (12px * 2 = 24px)
-  const numColumns = screenWidth < 320 ? 2 : 3 // 2 columns for very small screens, otherwise 3
-  const itemWidth = (screenWidth - HORIZONTAL_PADDING - ITEM_SPACING * (numColumns - 1)) / numColumns
+  const {width: screenWidth, height: screenHeight} = useWindowDimensions()
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
   const features = getModelCapabilities(defaultWearable)
   const glassesConnected =
@@ -1015,8 +1020,7 @@ export function GalleryScreen() {
     // Detect transition from placeholders to real photos
     if (wasShowingPlaceholders.current && !isShowingPlaceholders && allPhotos.length > 0) {
       console.log("[GalleryScreen] 🎬 Animating fade-in from placeholders to photos")
-      // Start from 0 opacity
-      fadeAnim.setValue(0)
+      // The wall stays visible: fading it in from nothing blanked the whole screen, header included, for a frame.
       // Fade in over 300ms
       Animated.timing(fadeAnim, {
         toValue: 1,
@@ -1070,37 +1074,40 @@ export function GalleryScreen() {
     syncState === "complete" ||
     syncState === "error"
 
+  // The Sync button is the card it has always been: the width of the screen less its margins, well above the
+  // bottom edge. The wall ends with the room it takes, whatever its height is at the moment.
+  const syncButtonBottom = insets.bottom + spacing.s12
+  const [syncButtonHeight, setSyncButtonHeight] = useState<number>(GALLERY.syncButton.height)
+
   const renderStatusBar = () => {
     if (!shouldShowSyncButton) return null
+    // While photos are being selected the offer to sync steps aside, so it never covers a tile's selection mark. A
+    // sync that is running stays in view.
+    if (isSelectionMode && syncState === "idle") return null
+
+    // What the idle pill offers, as its text and as its name: the icon beside the text is not part of the name.
+    const syncOffer = `Sync ${glassesGalleryStatus.total} ${
+      glassesGalleryStatus.photos > 0 && glassesGalleryStatus.videos > 0
+        ? glassesGalleryStatus.total === 1
+          ? "item"
+          : "items"
+        : glassesGalleryStatus.photos > 0
+          ? glassesGalleryStatus.photos === 1
+            ? "photo"
+            : "photos"
+          : glassesGalleryStatus.videos === 1
+            ? "video"
+            : "videos"
+    }`
 
     const statusContent = () => {
       switch (syncState) {
         case "idle":
           if (!glassesGalleryStatus.hasContent) return null
           return (
-            <View>
-              <View style={themed($syncButtonRow)}>
-                <Icon
-                  name="download-circle-outline"
-                  size={20}
-                  color={theme.colors.text}
-                  style={{marginRight: spacing.s2}}
-                />
-                <Text style={themed($syncButtonText)}>
-                  Sync {glassesGalleryStatus.total}{" "}
-                  {glassesGalleryStatus.photos > 0 && glassesGalleryStatus.videos > 0
-                    ? glassesGalleryStatus.total === 1
-                      ? "item"
-                      : "items"
-                    : glassesGalleryStatus.photos > 0
-                      ? glassesGalleryStatus.photos === 1
-                        ? "photo"
-                        : "photos"
-                      : glassesGalleryStatus.videos === 1
-                        ? "video"
-                        : "videos"}
-                </Text>
-              </View>
+            <View style={themed($syncButtonRow)}>
+              <Icon name="download" size={20} color={theme.colors.text} containerStyle={{marginRight: spacing.s2}} />
+              <Text style={themed($syncButtonText)}>{syncOffer}</Text>
             </View>
           )
 
@@ -1203,30 +1210,58 @@ export function GalleryScreen() {
 
     return (
       <TouchableOpacity
-        style={[themed($syncButtonFixed), {bottom: insets.bottom + spacing.s12}]}
+        testID="gallery.syncControl"
+        style={[themed($syncButtonFixed), {bottom: syncButtonBottom}]}
+        onLayout={(event) => setSyncButtonHeight(event.nativeEvent.layout.height)}
         onPress={isTappable ? handleSyncPress : undefined}
         activeOpacity={isTappable ? 0.8 : 1}
-        disabled={!isTappable}>
+        disabled={!isTappable}
+        accessibilityLabel={syncState === "idle" && glassesGalleryStatus.hasContent ? syncOffer : undefined}>
         <View style={themed($syncButtonContent)}>{statusContent()}</View>
       </TouchableOpacity>
     )
   }
 
-  // Memoize renderPhotoItem so recycled cells only update when their UI state changes.
+  // A picture reports its own shape once it has loaded. The shape is kept for the next time the wall is laid out
+  // (when its media change, or Gallery is opened again): rows already on screen are not moved under the finger.
+  const handleDimensions = useCallback((photo: PhotoInfo, width: number, height: number) => {
+    if (width > 0 && height > 0) loadedAspectRatios.set(photo.name, width / height)
+  }, [])
+
+  // While a sync is being prepared there is nothing to list yet: the wall shows a placeholder for each item the
+  // glasses reported, so the screen is not blank.
+  const wallItems = useMemo<GalleryItem[]>(() => {
+    if (displayItems.length > 0 || !(isLoading || isSyncing) || isInitialLoading) return displayItems
+    return Array.from({length: glassesGalleryStatus.total || 6}, (_, index) => ({
+      id: `preparing-${index}`,
+      type: "placeholder" as const,
+      index,
+    }))
+  }, [displayItems, isLoading, isSyncing, isInitialLoading, glassesGalleryStatus.total])
+
+  // The wall: one unbroken run of rows that fill the screen's width. Loading placeholders take the camera's shape.
+  const wallRows = useMemo(
+    () =>
+      justifyRows(wallItems, (item) => (item.photo ? aspectRatioOf(item.photo) : GALLERY.photoAspectRatio), {
+        width: screenWidth,
+        gap: GALLERY.gap,
+        targetRowHeight: screenWidth * GALLERY.targetRowHeight,
+        maxRowHeight: screenWidth * GALLERY.maxRowHeight,
+      }),
+    [wallItems, screenWidth],
+  )
+
+  // Memoize the tile so recycled rows only update when their UI state changes.
   // CRITICAL: Without useCallback, this function is recreated on every render,
-  // causing the virtualized grid to lose scroll momentum.
-  const renderPhotoItem = useCallback(
-    ({item}: {item: GalleryItem}) => {
+  // causing the virtualized wall to lose scroll momentum.
+  const renderTile = useCallback(
+    (item: GalleryItem, width: number, height: number) => {
       if (!item.photo) {
         return (
-          <View style={[themed($photoItem), {width: itemWidth}]}>
+          <View key={item.id} style={[themed($tile), {width, height}]}>
             <ShimmerPlaceholder
-              shimmerColors={[theme.colors.border, theme.colors.background, theme.colors.border]}
-              shimmerStyle={{
-                width: itemWidth,
-                height: itemWidth, // Square aspect ratio like Google/Apple Photos
-                borderRadius: 0,
-              }}
+              shimmerColors={[theme.colors.primary_foreground, theme.colors.border, theme.colors.primary_foreground]}
+              shimmerStyle={{width, height, borderRadius: 0}}
               duration={1500}
             />
           </View>
@@ -1241,7 +1276,8 @@ export function GalleryScreen() {
 
       return (
         <Pressable
-          style={[themed($photoItem), {width: itemWidth}, isDownloading && themed($photoItemDisabled)]}
+          key={item.id}
+          style={[themed($tile), {width, height}]}
           onPress={() => handlePhotoPress(item)}
           onLongPress={() => {
             if (item.photo && !isDownloading) {
@@ -1249,22 +1285,18 @@ export function GalleryScreen() {
             }
           }}
           disabled={isDownloading}>
-          <View style={{position: "relative"}}>
-            <PhotoImage photo={item.photo} style={{...themed($photoImage), width: itemWidth, height: itemWidth}} />
-            {isDownloading && <View style={themed($photoDimmingOverlay)} />}
-          </View>
+          <PhotoImage photo={item.photo} style={{width, height}} onDimensions={handleDimensions} large />
+          {isDownloading && <View style={themed($photoDimmingOverlay)} />}
+          {isSelected && <View testID="gallery.selectedTile" style={themed($selectedOverlay)} />}
           {item.isOnServer && !isSelectionMode && (
             <View style={themed($serverBadge)}>
               <Icon name="glasses" size={14} color="white" />
             </View>
           )}
-          {item.photo.is_video && !isSelectionMode && (
+          {item.photo.is_video && (
             <View style={themed($videoIndicator)}>
-              {item.photo.duration ? (
-                <Text style={$videoDurationText}>{formatDuration(item.photo.duration)}</Text>
-              ) : (
-                <Icon name="video" size={14} color="white" />
-              )}
+              <Icon name="player-play-filled" size={10} color="white" />
+              {!!item.photo.duration && <Text style={$videoDurationText}>{formatDuration(item.photo.duration)}</Text>}
             </View>
           )}
           {isSelectionMode &&
@@ -1274,7 +1306,7 @@ export function GalleryScreen() {
               </View>
             ) : (
               <View style={themed($unselectedCheckbox)}>
-                <Icon name={"checkbox-blank-circle-outline"} size={24} color={"white"} />
+                <Icon name={"circle"} size={24} color={"white"} />
               </View>
             ))}
           {(() => {
@@ -1335,7 +1367,6 @@ export function GalleryScreen() {
       )
     },
     [
-      itemWidth,
       theme.colors,
       photoSyncStates,
       selectedPhotos,
@@ -1343,173 +1374,316 @@ export function GalleryScreen() {
       themed,
       handlePhotoPress,
       enterSelectionMode,
+      handleDimensions,
     ],
   )
 
+  const renderWallRow = useCallback(
+    ({item: row}: {item: WallRow}) => (
+      <View style={[$wallRow, {height: row.height}]}>
+        {row.tiles.map((tile) => renderTile(tile.item, tile.width, row.height))}
+      </View>
+    ),
+    [renderTile],
+  )
+
+  // The wall scrolls under everything. Opened afresh it starts at the top, with nothing behind the floating
+  // controls, even where the screen was kept with its old scroll position; coming back from Gallery Settings it
+  // stays where it was left. (The photo viewer is a modal over this screen, so it never takes the focus away.)
+  const wall = useRef<{scrollToOffset: (to: {offset: number; animated?: boolean}) => void} | null>(null)
+  const isReturningFromSettings = useRef(false)
+  useFocusEffect(
+    useCallback(() => {
+      if (isReturningFromSettings.current) {
+        isReturningFromSettings.current = false
+        return
+      }
+      wall.current?.scrollToOffset({offset: 0, animated: false})
+      setPhotosUnderStatusBar(false)
+      coverShift.setValue(0)
+    }, []),
+  )
+  // At rest the title starts a margin below the row of floating controls. The header is plain content: it scrolls
+  // with the wall, one for one, and nothing about it changes with the offset. So that its text never shows under
+  // the controls or the clock, the page's own background covers the status bar and the row of controls wherever
+  // the header is behind them; the text slides up out of sight under that cover, as under a toolbar. The cover
+  // never reaches below the header: as the header's lower edge comes up through it the cover rides up with that
+  // edge, so the photos run under the controls uncovered. The status bar keeps its dark icons over the header, and
+  // turns light over a shade once photos are under it.
+  const coverHeight = insets.top + GALLERY.capsule.top + GALLERY.capsule.height + spacing.s2
+  const coverShift = useRef(new Animated.Value(0)).current
+  const [photosUnderStatusBar, setPhotosUnderStatusBar] = useState(false)
+  const headerHeight = useRef(0)
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const y = event.nativeEvent.contentOffset.y
+      if (headerHeight.current > 0) {
+        // How far the header's lower edge has come up past the cover's own (its soft edge included).
+        coverShift.setValue(Math.min(0, headerHeight.current - y - (coverHeight + spacing.s2)))
+      }
+      // As soon as the first row's top edge passes the bottom of the status bar.
+      setPhotosUnderStatusBar(headerHeight.current > 0 && y > headerHeight.current - insets.top)
+    },
+    [insets.top, coverHeight, coverShift],
+  )
+  // The shade fades in and out with the status bar's switch.
+  const shadeOpacity = useRef(new Animated.Value(0)).current
+  useEffect(() => {
+    Animated.timing(shadeOpacity, {
+      toValue: photosUnderStatusBar ? 1 : 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start()
+  }, [photosUnderStatusBar, shadeOpacity])
+
+  // The header is the first of the wall's content, so it scrolls away and leaves the photos the whole screen. It
+  // starts below the status bar and the row of floating controls: the screen itself has no top inset.
+  const photoCount = allPhotos.filter((item) => item.photo && !item.photo.is_video).length
+  const videoCount = allPhotos.length - photoCount
+  const counts = [
+    photoCount > 0 && translate("glasses:galleryPhotoCount", {count: photoCount}),
+    videoCount > 0 && translate("glasses:galleryVideoCount", {count: videoCount}),
+  ].filter(Boolean)
+  const header = (
+    <View
+      testID="gallery.header"
+      onLayout={(event) => {
+        headerHeight.current = event.nativeEvent.layout.height
+      }}
+      style={[themed($header), {paddingTop: insets.top + GALLERY.capsule.top + GALLERY.capsule.height + spacing.s4}]}>
+      <View testID="gallery.headerText">
+        <Text
+          accessibilityRole="header"
+          // The home screen's tile is also called Gallery: this names the open screen apart from it.
+          accessibilityLabel={translate("glasses:glassesGallery")}
+          weight="bold"
+          text={translate("glasses:gallery")}
+          style={themed($title)}
+        />
+        {/* The count's line is laid out from the first frame, with a space until the count arrives, so the header
+            is the same height before and after and the wall does not move. */}
+        <Text testID="gallery.counts" text={counts.join(" · ") || " "} style={themed($counts)} />
+      </View>
+    </View>
+  )
+  // The floating controls are drawn at the capsule's height inside taller touch targets.
+  const touchInset = FLOATING_TOUCH_INSET
+  // The wall runs to the bottom edge under the Sync button, and ends with exactly the space the button takes, so
+  // its last row can be scrolled clear of it and no further. With no button it ends at the navigation bar.
+  const wallEnd = (
+    <View
+      testID="gallery.wallEnd"
+      style={{height: shouldShowSyncButton ? syncButtonBottom + syncButtonHeight + spacing.s2 : insets.bottom}}
+    />
+  )
+
   return (
-    <>
-      <Header
-        title={isSelectionMode ? "" : "Glasses Gallery"}
-        safeAreaEdges={[]}
-        LeftActionComponent={
-          isSelectionMode ? (
-            <View style={{flexDirection: "row", alignItems: "center", gap: 16}}>
-              <TouchableOpacity onPress={() => exitSelectionMode()}>
-                <View style={themed($selectionHeader)}>
-                  <Icon name="x" size={20} color={theme.colors.text} />
-                  <Text style={themed($selectionCountText)}>{selectedPhotos.size}</Text>
-                </View>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  if (selectedPhotos.size > 0) {
-                    handleDeleteSelectedPhotos()
-                  }
-                }}
-                disabled={selectedPhotos.size === 0}
-                hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}>
-                <Icon name="trash" size={22} color={theme.colors.text} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  if (selectedPhotos.size > 0) {
-                    handleShareSelectedPhotos()
-                  }
-                }}
-                disabled={selectedPhotos.size === 0}
-                hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}>
-                <MaterialCommunityIcons name="share-variant" size={22} color={theme.colors.text} />
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <TouchableOpacity
-              onPress={() => push("/asg/gallery-settings")}
-              style={themed($settingsButton)}
-              accessibilityRole="button"
-              accessibilityLabel={translate("glasses:gallerySettings")}>
-              <Icon name="settings" size={24} color={theme.colors.text} />
-            </TouchableOpacity>
+    <View style={themed($screenContainer)}>
+      {photosUnderStatusBar && <StatusBar style="light" />}
+      {(() => {
+        const showEmpty = allPhotos.length === 0 && !isLoading && !isSyncing
+        const showSpinner = isInitialLoading && !showLoadingPlaceholders && displayItems.length === 0
+
+        // Show spinner during initial load before placeholders appear
+        if (showSpinner) {
+          return (
+            <>
+              {header}
+              <View style={themed($loadingSpinnerContainer)}>
+                <ActivityIndicator size="large" color={theme.colors.foreground} />
+                <Text style={themed($loadingSpinnerText)}>Loading gallery...</Text>
+              </View>
+            </>
           )
         }
-        RightActionComponent={undefined}
-      />
-      <View style={themed($screenContainer)}>
-        <View style={themed($galleryContainer)}>
-          {(() => {
-            const showEmpty = allPhotos.length === 0 && !isLoading && !isSyncing
-            const showSpinner = isInitialLoading && !showLoadingPlaceholders && displayItems.length === 0
 
-            // Show spinner during initial load before placeholders appear
-            if (showSpinner) {
-              return (
-                <View style={themed($loadingSpinnerContainer)}>
-                  <ActivityIndicator size="large" color={theme.colors.foreground} />
-                  <Text style={themed($loadingSpinnerText)}>Loading gallery...</Text>
-                </View>
-              )
-            }
+        if (showEmpty) {
+          return (
+            <>
+              {header}
+              <View style={themed($emptyContainer)}>
+                <Icon name="photo" size={64} color={theme.colors.textDim} containerStyle={{marginBottom: spacing.s6}} />
+                <Text style={themed($emptyText)}>{translate("glasses:noPhotos")}</Text>
+                <Text style={themed($emptySubtext)}>{translate("glasses:takePhotoWithButton")}</Text>
+              </View>
+            </>
+          )
+        }
 
-            if (showEmpty) {
-              return (
-                <View style={themed($emptyContainer)}>
-                  <Icon
-                    name="image-outline"
-                    size={64}
-                    color={theme.colors.textDim}
-                    style={{marginBottom: spacing.s6}}
-                  />
-                  <Text style={themed($emptyText)}>{translate("glasses:noPhotos")}</Text>
-                  <Text style={themed($emptySubtext)}>{translate("glasses:takePhotoWithButton")}</Text>
-                </View>
-              )
-            } else {
-              return (
-                <Animated.View style={{flex: 1, opacity: fadeAnim}}>
-                  {isRTL ? (
-                    <FlatList
-                      data={displayItems}
-                      numColumns={numColumns}
-                      key={numColumns}
-                      renderItem={renderPhotoItem}
-                      keyExtractor={getGalleryItemKey}
-                      contentContainerStyle={[
-                        themed($photoGridContent),
-                        {
-                          paddingBottom: shouldShowSyncButton
-                            ? 100 + insets.bottom + spacing.s6
-                            : spacing.s6 + insets.bottom,
-                        },
-                      ]}
-                      initialNumToRender={12}
-                      maxToRenderPerBatch={12}
-                      windowSize={5}
-                      removeClippedSubviews={Platform.OS === "android"}
-                      scrollEventThrottle={16}
-                      bounces={false}
-                      overScrollMode="never"
-                      decelerationRate="fast"
-                    />
-                  ) : (
-                    <FlashList
-                      data={displayItems}
-                      numColumns={numColumns}
-                      key={numColumns}
-                      renderItem={renderPhotoItem}
-                      keyExtractor={getGalleryItemKey}
-                      getItemType={getGalleryItemType}
-                      drawDistance={itemWidth * 2}
-                      maxItemsInRecyclePool={numColumns * 4}
-                      maintainVisibleContentPosition={{disabled: true}}
-                      contentContainerStyle={[
-                        themed($photoGridContent),
-                        {
-                          paddingBottom: shouldShowSyncButton
-                            ? 100 + insets.bottom + spacing.s6
-                            : spacing.s6 + insets.bottom,
-                        },
-                      ]}
-                      scrollEventThrottle={16}
-                      bounces={false}
-                      overScrollMode="never"
-                      decelerationRate="fast"
-                    />
-                  )}
-                </Animated.View>
-              )
-            }
-          })()}
-        </View>
+        const wallProps = {
+          data: wallRows,
+          renderItem: renderWallRow,
+          keyExtractor: getWallRowKey,
+          ListHeaderComponent: header,
+          ListFooterComponent: wallEnd,
+          onScroll: handleScroll,
+          scrollEventThrottle: 16,
+          showsVerticalScrollIndicator: false,
+          bounces: false,
+          overScrollMode: "never" as const,
+          decelerationRate: "fast" as const,
+        }
+        return (
+          <Animated.View testID="gallery.wall" style={[themed($wall), {opacity: fadeAnim}]}>
+            {isRTL ? (
+              <FlatList
+                {...wallProps}
+                ref={wall as never}
+                initialNumToRender={6}
+                maxToRenderPerBatch={6}
+                windowSize={5}
+                removeClippedSubviews={Platform.OS === "android"}
+              />
+            ) : (
+              <FlashList
+                {...wallProps}
+                ref={wall as never}
+                drawDistance={screenHeight / 2}
+                maintainVisibleContentPosition={{disabled: true}}
+              />
+            )}
+          </Animated.View>
+        )
+      })()}
 
-        {renderStatusBar()}
-
-        {/* Gallery viewer - direct open (no floating transition) */}
-        {selectedPhoto && viewerPhotos.length > 0 && (
-          <MediaViewer
-            visible
-            photo={selectedPhoto}
-            photos={viewerPhotos}
-            initialIndex={viewerInitialIndex}
-            onClose={handleCloseMediaViewer}
-            onShare={handleSharePhoto}
+      <Animated.View
+        testID="gallery.headerCover"
+        pointerEvents="none"
+        style={[themed($headerCover), {transform: [{translateY: coverShift}]}]}>
+        <View style={[themed($headerCoverFill), {height: coverHeight}]} />
+        {/* A soft lower edge, so the title slides out of sight rather than being cut by a line. */}
+        <LinearGradient colors={[theme.colors.background, `${theme.colors.background}00`]} style={$coverEdge} />
+      </Animated.View>
+      {/* Light status-bar icons need something darker than a bright photo behind them: a soft shade, darkest
+          behind the icons and gone just below the status bar. */}
+      <Animated.View
+        testID="gallery.statusBarShade"
+        pointerEvents="none"
+        style={[themed($statusBarShade), {height: insets.top + spacing.s3, opacity: shadeOpacity}]}>
+        <LinearGradient
+          // Behind the icons a white photo comes out no lighter than a mid grey, which white icons read on.
+          colors={["rgba(0, 0, 0, 0.62)", "rgba(0, 0, 0, 0.58)", "rgba(0, 0, 0, 0.2)", "rgba(0, 0, 0, 0)"]}
+          locations={[0, 0.58, 0.86, 1]}
+          style={$fill}
+        />
+      </Animated.View>
+      {/* Floating over the photos at the top left, on the line of the host's capsule at the top right. The space
+          immediately left of the capsule stays empty: a search button can go there. */}
+      <View
+        testID="gallery.topLeftControls"
+        style={[
+          themed($topLeftControls),
+          {top: insets.top + GALLERY.capsule.top - touchInset, left: GALLERY.capsule.side - touchInset},
+        ]}
+        pointerEvents="box-none">
+        {isSelectionMode ? (
+          <View style={[themed($selectionBar), {marginLeft: touchInset}]}>
+            <FloatingSurface testID="gallery.selectionSurface" style={themed($selectionBarSurface)} />
+            <TouchableOpacity onPress={() => exitSelectionMode()} style={themed($selectionAction)}>
+              <Icon name="x" size={GALLERY.selectionIcon} color={theme.colors.foreground} />
+              <Text style={themed($selectionCountText)}>{selectedPhotos.size}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                if (selectedPhotos.size > 0) {
+                  handleDeleteSelectedPhotos()
+                }
+              }}
+              disabled={selectedPhotos.size === 0}
+              style={themed($selectionAction)}>
+              <Icon name="trash" size={GALLERY.selectionIcon} color={theme.colors.foreground} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                if (selectedPhotos.size > 0) {
+                  handleShareSelectedPhotos()
+                }
+              }}
+              disabled={selectedPhotos.size === 0}
+              style={themed($selectionAction)}>
+              <MaterialCommunityIcons
+                name="share-variant"
+                size={GALLERY.selectionIcon}
+                color={theme.colors.foreground}
+              />
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <FloatingRoundButton
+            icon="settings"
+            onPress={() => {
+              isReturningFromSettings.current = true
+              push("/asg/gallery-settings")
+            }}
+            accessibilityLabel={translate("glasses:gallerySettings")}
           />
         )}
       </View>
-    </>
+
+      {renderStatusBar()}
+
+      {/* Gallery viewer - direct open (no floating transition) */}
+      {selectedPhoto && viewerPhotos.length > 0 && (
+        <MediaViewer
+          visible
+          photo={selectedPhoto}
+          photos={viewerPhotos}
+          initialIndex={viewerInitialIndex}
+          onClose={handleCloseMediaViewer}
+          onShare={handleSharePhoto}
+        />
+      )}
+    </View>
   )
 }
 
 // Styles
-const $screenContainer: ThemedStyle<ViewStyle> = ({spacing}) => ({
+const $screenContainer: ThemedStyle<ViewStyle> = () => ({
   flex: 1,
-  marginHorizontal: -spacing.s6,
 })
 
-const $photoGridContent: ThemedStyle<ViewStyle> = ({spacing}) => ({
-  // Cell margins provide the inner half of the edge padding and both column gutters.
-  paddingHorizontal: spacing.s3 - ITEM_SPACING / 2,
-  paddingTop: 0,
+// The wall fills the screen, edge to edge and under the status bar and every control.
+const $wall: ThemedStyle<ViewStyle> = () => ({
+  flex: 1,
 })
 
+const $wallRow: ViewStyle = {
+  flexDirection: "row",
+  gap: GALLERY.gap,
+  marginBottom: GALLERY.gap,
+}
+
+const $tile: ThemedStyle<ViewStyle> = ({colors}) => ({
+  overflow: "hidden",
+  backgroundColor: colors.primary_foreground,
+})
+
+const $header: ThemedStyle<ViewStyle> = ({spacing}) => ({
+  paddingHorizontal: spacing.s4,
+  paddingBottom: spacing.s4,
+})
+
+const $title: ThemedStyle<TextStyle> = ({colors}) => ({
+  color: colors.text,
+  fontSize: GALLERY.title.fontSize,
+  lineHeight: GALLERY.title.lineHeight,
+})
+
+const $counts: ThemedStyle<TextStyle> = ({colors}) => ({
+  color: colors.muted_foreground,
+  fontSize: 14,
+  lineHeight: 20,
+  fontVariant: ["tabular-nums"],
+})
+
+const $topLeftControls: ThemedStyle<ViewStyle> = () => ({
+  position: "absolute",
+  height: GALLERY.touchTarget,
+  flexDirection: "row",
+  alignItems: "center",
+})
+
+// Centred at the bottom, above the system's bar: the Sync pill, and the way back to the top above it.
 const $loadingSpinnerContainer: ThemedStyle<ViewStyle> = () => ({
   flex: 1,
   justifyContent: "center",
@@ -1527,7 +1701,7 @@ const $emptyContainer: ThemedStyle<ViewStyle> = ({spacing}) => ({
   justifyContent: "flex-start",
   alignItems: "center",
   padding: spacing.s8,
-  paddingTop: spacing.s12 * 2,
+  paddingTop: spacing.s12,
 })
 
 const $emptyText: ThemedStyle<TextStyle> = ({colors, spacing}) => ({
@@ -1545,37 +1719,23 @@ const $emptySubtext: ThemedStyle<TextStyle> = ({colors, spacing}) => ({
   paddingHorizontal: spacing.s6,
 })
 
-const $photoItem: ThemedStyle<ViewStyle> = () => ({
-  borderRadius: 0,
-  overflow: "hidden",
-  backgroundColor: "rgba(0,0,0,0.05)",
-  marginHorizontal: ITEM_SPACING / 2,
-  marginBottom: ITEM_SPACING,
-})
-
-const $photoImage: ThemedStyle<ImageStyle> = () => ({
-  width: "100%",
-  borderRadius: 0,
-})
-
 const $videoIndicator: ThemedStyle<ViewStyle> = ({spacing}) => ({
   position: "absolute",
-  top: spacing.s2,
-  left: spacing.s2,
+  top: spacing.s1_5,
+  left: spacing.s1_5,
+  flexDirection: "row",
+  alignItems: "center",
+  gap: spacing.s1,
   backgroundColor: "rgba(0,0,0,0.7)",
   borderRadius: 12,
-  paddingHorizontal: 6,
+  paddingHorizontal: 7,
   paddingVertical: 3,
-  shadowColor: "#000",
-  shadowOffset: {width: 0, height: 1},
-  shadowOpacity: 0.3,
-  shadowRadius: 2,
-  elevation: 3,
 })
 
 const $videoDurationText: TextStyle = {
   color: "white",
   fontSize: 11,
+  lineHeight: 14,
   fontWeight: "600",
   fontVariant: ["tabular-nums"],
 }
@@ -1591,17 +1751,11 @@ const $progressRingOverlay: ThemedStyle<ViewStyle> = () => ({
   borderRadius: 0,
 })
 
-const $galleryContainer: ThemedStyle<ViewStyle> = () => ({
-  flex: 1,
-})
-
 const $syncButtonFixed: ThemedStyle<ViewStyle> = ({colors, spacing, isDark}) => ({
   position: "absolute",
-  bottom: spacing.s8,
   left: spacing.s6,
   right: spacing.s6,
   backgroundColor: colors.primary_foreground,
-  color: colors.text,
   borderRadius: spacing.s4,
   borderWidth: 1,
   borderColor: colors.border,
@@ -1637,19 +1791,14 @@ const $syncButtonText: ThemedStyle<TextStyle> = ({colors}) => ({
 
 const $serverBadge: ThemedStyle<ViewStyle> = ({spacing}) => ({
   position: "absolute",
-  top: spacing.s2,
-  right: spacing.s2,
+  top: spacing.s1_5,
+  right: spacing.s1_5,
+  width: 22,
+  height: 22,
+  borderRadius: 11,
   backgroundColor: "rgba(0,0,0,0.7)",
-  borderRadius: 12,
-  paddingHorizontal: 6,
-  paddingVertical: 3,
   justifyContent: "center",
   alignItems: "center",
-  shadowColor: "#000",
-  shadowOffset: {width: 0, height: 1},
-  shadowOpacity: 0.3,
-  shadowRadius: 2,
-  elevation: 3,
 })
 
 const $syncButtonProgressBar: ThemedStyle<ViewStyle> = ({colors, spacing}) => ({
@@ -1677,24 +1826,45 @@ const $photoDimmingOverlay: ThemedStyle<ViewStyle> = () => ({
   borderRadius: 0,
 })
 
-const $photoItemDisabled: ThemedStyle<ViewStyle> = () => ({
-  // Removed opacity to prevent greyed out appearance during sync
+// The selection's marks are at the bottom left of a tile. A tile's top corners sit under the floating controls
+// while most of the tile is still in view; its bottom corner only passes under them as the tile leaves the screen.
+// A selected tile is dimmed a little inside a frame in the accent colour.
+const $headerCover: ThemedStyle<ViewStyle> = () => ({
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
 })
 
-const $settingsButton: ThemedStyle<ViewStyle> = ({spacing}) => ({
-  marginLeft: spacing.s2,
-  paddingHorizontal: spacing.s3,
-  paddingVertical: spacing.s2,
-  borderRadius: spacing.s3,
-  justifyContent: "center",
-  alignItems: "center",
-  minWidth: 44,
-  minHeight: 44,
+const $headerCoverFill: ThemedStyle<ViewStyle> = ({colors}) => ({
+  backgroundColor: colors.background,
+})
+
+const $coverEdge: ViewStyle = {height: spacing.s2}
+
+const $statusBarShade: ThemedStyle<ViewStyle> = () => ({
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+})
+
+const $fill: ViewStyle = {flex: 1}
+
+const $selectedOverlay: ThemedStyle<ViewStyle> = ({colors}) => ({
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  backgroundColor: "rgba(0,0,0,0.25)",
+  borderWidth: 3,
+  borderColor: colors.primary,
 })
 
 const $selectionCheckbox: ThemedStyle<ViewStyle> = ({colors, spacing}) => ({
   position: "absolute",
-  top: spacing.s1,
+  bottom: spacing.s1,
   left: spacing.s1,
   backgroundColor: colors.primary,
   borderRadius: 20,
@@ -1704,25 +1874,47 @@ const $selectionCheckbox: ThemedStyle<ViewStyle> = ({colors, spacing}) => ({
 
 const $unselectedCheckbox: ThemedStyle<ViewStyle> = ({spacing}) => ({
   position: "absolute",
-  top: spacing.s1,
+  bottom: spacing.s1,
   left: spacing.s1,
   backgroundColor: "rgba(0, 0, 0, 0.3)",
   borderRadius: 20,
   padding: 2,
 })
 
-const $selectionHeader: ThemedStyle<ViewStyle> = ({colors}) => ({
+// The selection's count, delete and share share one surface at the capsule's height; each has a full-height touch
+// target over it.
+const $selectionBar: ThemedStyle<ViewStyle> = ({spacing}) => ({
   flexDirection: "row",
   alignItems: "center",
-  backgroundColor: colors.primary_foreground,
-  padding: 8,
-  borderRadius: 32,
-  gap: 6,
+  height: GALLERY.touchTarget,
+  paddingHorizontal: spacing.s1,
+  gap: spacing.s1,
+})
+
+// The pill is the full height of its row, taller than the capsule and centred on the same line.
+const $selectionBarSurface: ThemedStyle<ViewStyle> = () => ({
+  position: "absolute",
+  top: 0,
+  bottom: 0,
+  left: 0,
+  right: 0,
+  borderRadius: GALLERY.touchTarget / 2,
+})
+
+// Each action is at least a touch target wide and the full height of the pill.
+const $selectionAction: ThemedStyle<ViewStyle> = ({spacing}) => ({
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: spacing.s2,
+  height: GALLERY.touchTarget,
+  minWidth: GALLERY.touchTarget + spacing.s2,
+  paddingHorizontal: spacing.s3,
 })
 
 const $selectionCountText: ThemedStyle<TextStyle> = ({colors}) => ({
-  color: colors.text,
-  fontSize: 16,
+  color: colors.foreground,
+  fontSize: 18,
   lineHeight: 24,
   fontWeight: "600",
 })

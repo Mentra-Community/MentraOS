@@ -2,7 +2,7 @@ import {useEffect, useState} from "react"
 import {Pressable, TextStyle, View, ViewStyle} from "react-native"
 
 import {Text} from "@/components/ignite"
-import ToggleSetting from "@/components/settings/ToggleSetting"
+import {SettingsSwitchRow} from "@/components/settings/SettingsList"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {ThemedStyle} from "@/theme"
@@ -130,35 +130,40 @@ export function GalleryCameraRollSetting() {
 
   return (
     <View>
-      <ToggleSetting
+      <SettingsSwitchRow
         label={translate("glasses:saveToCameraRoll")}
-        subtitle={translate("glasses:saveToLibraryDescription")}
         value={enabled}
         disabled={busy}
         onValueChange={(value) => void handleToggle(value)}
       />
-      <View style={themed($statusRow)}>
-        <Text text={status} style={themed($statusText)} />
-        {needsAction && (
-          <Pressable
-            onPress={() => {
-              if (summary.blockedPermission > 0) void SettingsNavigationUtils.openAppSettings()
-              else {
-                void cameraRollExportCoordinator.retryNow().catch((error) => {
-                  console.warn("[GallerySettings] Failed to retry camera-roll exports:", error)
-                })
-              }
-            }}>
-            <Text text={summary.blockedPermission > 0 ? "Open Settings" : "Retry"} style={themed($actionText)} />
-          </Pressable>
-        )}
-      </View>
+      {(status !== null || needsAction) && (
+        <View style={themed($statusRow)}>
+          <Text text={status ?? ""} style={themed($statusText)} />
+          {needsAction && (
+            <Pressable
+              onPress={() => {
+                if (summary.blockedPermission > 0) void SettingsNavigationUtils.openAppSettings()
+                else {
+                  void cameraRollExportCoordinator.retryNow().catch((error) => {
+                    console.warn("[GallerySettings] Failed to retry camera-roll exports:", error)
+                  })
+                }
+              }}>
+              <Text text={summary.blockedPermission > 0 ? "Open Settings" : "Retry"} style={themed($actionText)} />
+            </Pressable>
+          )}
+        </View>
+      )}
     </View>
   )
 }
 
-function getStatusText(summary: CameraRollExportSummary, enabled: boolean): string {
-  if (!enabled) return "Automatic saving is off. Unsaved items will remain in the Mentra App."
+/**
+ * Saving that is under way or needs the person, in a sentence. There is nothing to say while automatic saving is off
+ * or has saved everything.
+ */
+function getStatusText(summary: CameraRollExportSummary, enabled: boolean): string | null {
+  if (!enabled) return null
   if (summary.fullAccessRequired > 0) {
     return `${summary.fullAccessRequired} legacy ${
       summary.fullAccessRequired === 1 ? "item needs" : "items need"
@@ -180,8 +185,7 @@ function getStatusText(summary: CameraRollExportSummary, enabled: boolean): stri
   if (summary.missing > 0) {
     return `${summary.missing} ${summary.missing === 1 ? "item is" : "items are"} no longer available to save.`
   }
-  if (summary.total > 0) return `All ${summary.exported} items are saved to your camera roll.`
-  return "New photos and videos will also be saved to your camera roll."
+  return null
 }
 
 const $statusRow: ThemedStyle<ViewStyle> = ({spacing}) => ({
@@ -189,19 +193,18 @@ const $statusRow: ThemedStyle<ViewStyle> = ({spacing}) => ({
   alignItems: "center",
   justifyContent: "space-between",
   gap: spacing.s3,
-  marginTop: spacing.s2,
-  paddingHorizontal: spacing.s2,
+  marginTop: spacing.s1,
 })
 
 const $statusText: ThemedStyle<TextStyle> = ({colors}) => ({
-  color: colors.textDim,
+  color: colors.muted_foreground,
   flex: 1,
   fontSize: 12,
   lineHeight: 17,
 })
 
 const $actionText: ThemedStyle<TextStyle> = ({colors}) => ({
-  color: colors.tint,
+  color: colors.primary,
   fontSize: 12,
   fontWeight: "600",
 })

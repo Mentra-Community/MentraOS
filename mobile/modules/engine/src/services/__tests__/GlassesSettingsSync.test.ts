@@ -12,6 +12,8 @@ import {bluetoothSdk} from "./bluetoothSdkTestMock"
  * connect mid-call.
  */
 let connection: {state: string; fullyBooted?: boolean} = {state: "disconnected"}
+const SAVED_SETTINGS: Record<string, unknown> = {camera_fov: 118, default_wearable: "Mentra Live"}
+let bluetoothSettings = SAVED_SETTINGS
 const glassesListeners = new Set<() => void>()
 
 // The real predicate reaches @mentra/bluetooth-sdk/types, which pulls in
@@ -25,7 +27,7 @@ mock.module("../../stores/settings", () => ({
   useSettingsStore: {
     subscribe: () => () => {},
     getState: () => ({
-      getBluetoothSettings: () => ({camera_fov: 118, default_wearable: "Mentra Live"}),
+      getBluetoothSettings: () => bluetoothSettings,
     }),
   },
 }))
@@ -61,6 +63,7 @@ beforeEach(() => {
   glassesListeners.clear()
   order.length = 0
   connection = {state: "disconnected"}
+  bluetoothSettings = SAVED_SETTINGS
   bluetoothSdk.updateBluetoothSettings = updateBluetoothSettings
   updateBluetoothSettings.mockReset()
   updateBluetoothSettings.mockImplementation(async () => {
@@ -138,5 +141,32 @@ describe("GlassesSettingsSync on-connect camera FOV re-apply", () => {
     await settle()
 
     expect(order).toEqual(["push", "reapply"])
+  })
+})
+
+describe("GlassesSettingsSync camera settings chosen while the glasses are away", () => {
+  test("every camera setting saved while disconnected is sent when the glasses connect", async () => {
+    startGlassesSettingsSync()
+    // Chosen on the camera settings page with the glasses disconnected: saved, with nothing to send them to.
+    bluetoothSettings = {
+      ...SAVED_SETTINGS,
+      button_photo_size: "low",
+      button_video_settings: {width: 1280, height: 720, fps: 15},
+      button_max_recording_time: 3,
+      camera_fov: {fov: 90, roi_position: 2},
+    }
+    await settle()
+    expect(updateBluetoothSettings).not.toHaveBeenCalled()
+
+    setConnection("connected")
+    await settle()
+
+    expect(updateBluetoothSettings).toHaveBeenCalledTimes(1)
+    expect(updateBluetoothSettings.mock.calls[0]![0]).toMatchObject({
+      button_photo_size: "low",
+      button_video_settings: {width: 1280, height: 720, fps: 15},
+      button_max_recording_time: 3,
+      camera_fov: {fov: 90, roi_position: 2},
+    })
   })
 })
