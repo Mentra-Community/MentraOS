@@ -7,8 +7,8 @@ import type {MiniappSession} from "../session"
 import type {TranscriptionData} from "./events"
 import {TranscriptionModule} from "./transcription"
 
-/** A session whose phone scores each sentence `scores[text]`, or forgets the intent (null). */
-function phone(scores: Record<string, number | null>) {
+/** A session whose phone scores each sentence `scores[text]`, or forgets the intent (null); `refuse` fails watches. */
+function phone(scores: Record<string, number | null>, refuse = false) {
   const requests: Record<string, unknown>[] = []
   const listeners: {stream: string; handler: (data: TranscriptionData) => void; processing: unknown}[] = []
   const session = {
@@ -19,6 +19,7 @@ function phone(scores: Record<string, number | null>) {
     },
     sendRequest: async (payload: Record<string, unknown>) => {
       requests.push(payload)
+      if (refuse && payload.type === MiniappRequestType.INTENT_WATCH) throw new Error("Unknown request")
       return payload.type === MiniappRequestType.INTENT_SCORE ? scores[payload.text as string] : undefined
     },
   } as unknown as MiniappSession
@@ -62,4 +63,11 @@ test("stopping unwatches and stops listening", async () => {
   stop()
   expect(listeners).toEqual([])
   expect(requests.at(-1)).toMatchObject({type: MiniappRequestType.INTENT_UNWATCH})
+})
+
+test("a watch the phone refuses stops listening", async () => {
+  const {session, listeners, hear} = phone({}, true)
+  new TranscriptionModule(session).onIntent(options, () => {})
+  await hear("let's start one")
+  expect(listeners).toEqual([])
 })
