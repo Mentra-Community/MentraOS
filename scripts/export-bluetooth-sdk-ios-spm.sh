@@ -290,12 +290,26 @@ if [[ "$verify" -eq 1 ]]; then
     cd "$target_root"
     xcrun swift package describe >/dev/null
     xcrun swift build >/dev/null
-    xcodebuild \
+    # Quiet on success; on failure, show the compiler errors and the end of
+    # the log, which "The following build commands failed" alone doesn't say.
+    build_log=$(mktemp)
+    # Its own DerivedData: the default folder is keyed by this path, which is
+    # the same for every run on a CI Mac, so builds with another Xcode (dev and
+    # staging pin different ones) leave precompiled modules this one can't use.
+    derived_data=$(mktemp -d)
+    if ! xcodebuild \
       -scheme MentraBluetoothSDK \
+      -derivedDataPath "$derived_data" \
       -destination 'generic/platform=iOS' \
       -sdk iphoneos \
       CODE_SIGNING_ALLOWED=NO \
-      build >/dev/null
+      build >"$build_log" 2>&1; then
+      grep -E ' error: |fatal error' "$build_log" | sort -u | head -n 40 >&2 || true
+      tail -n 60 "$build_log" >&2
+      rm -rf "$build_log" "$derived_data"
+      exit 1
+    fi
+    rm -rf "$build_log" "$derived_data"
   )
 fi
 
