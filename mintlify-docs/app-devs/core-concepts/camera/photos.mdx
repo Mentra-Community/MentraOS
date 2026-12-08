@@ -148,8 +148,15 @@ const photo = await capture.photo();         // the full photo, as takePhoto giv
 await capture.release();                     // or skip photo(): the glasses delete it
 ```
 
-Photos are never refused because others are being sent; only a capture
-requested while another is being taken rejects with `CAMERA_BUSY`. `preview.url`
+Photos are never refused because others are being sent. The glasses take one
+photo at a time, and every miniapp gets it: a photo another miniapp asks for
+while one is being taken (both on the same button press, say) is that same
+photo, under its own ID, as its own file, with its own `release()`. While a
+miniapp has its camera open, the others' photos take that camera's settings, so
+it stays warm. If you ask for a preview and the photo under way was taken
+without one, yours is made from the photo once it arrives. A capture of your own
+while yours is still being taken, or a queued one, rejects with `CAMERA_BUSY`
+instead. `preview.url`
 is a `data:image/jpeg;base64,` URL. The full photo stays on the glasses for 30
 minutes at most; `photo()` asks for it the first time and returns the same photo
 after that. For a preview only, await `preview` and `release()` without calling
@@ -309,7 +316,7 @@ Wrap calls in `try`/`catch` and read `code`.
 |---|---|
 | `PERMISSION_NOT_DECLARED` | The miniapp didn't declare the `CAMERA` permission. |
 | `REQUEST_ABORTED` | The request timed out, or the session was torn down before it completed. |
-| `CAMERA_BUSY` | The glasses are streaming in a way the phone can't take a frame from, or another photo is in progress. See [Photos during a stream](#photos-during-a-stream). |
+| `CAMERA_BUSY` | The glasses are streaming in a way the phone can't take a frame from, or another photo of this miniapp is in progress. See [Photos during a stream](#photos-during-a-stream). |
 | `GLASSES_TOO_HOT` | The glasses are too hot for camera work. They refuse photos until they cool down; try again later. |
 | `INTERNAL` | The phone-side handler threw. The glasses have no camera, capture or transfer failed, or another device error occurred. Read `message`. |
 

@@ -65,7 +65,9 @@ function normalizePhotoSize(value: unknown): PhotoSize {
     case "full":
       return "max"
     default:
-      return (["auto", "low", "medium", "high", "max"] as const).includes(value as PhotoSize) ? (value as PhotoSize) : "medium"
+      return (["auto", "low", "medium", "high", "max"] as const).includes(value as PhotoSize)
+        ? (value as PhotoSize)
+        : "medium"
   }
 }
 
@@ -141,6 +143,9 @@ export interface PhoneCapture {
   photo(): Promise<LocalPhotoTaken>
   release(): Promise<void>
 }
+
+/** The camera settings a held warm-up keeps the glasses camera configured with. */
+type WarmSettings = Pick<PhotoOpts, "size" | "mode" | "exposureTimeNs" | "zsl" | "mfnr">
 
 /** Pipeline stage a photo request failed at — surfaced to the miniapp so a dev
  *  sees exactly where it broke, not just a flattened message. */
@@ -224,6 +229,62 @@ const saveStreamFrameFile: StreamFrameSave = (requestId, jpeg) => {
   return file.uri
 }
 
+/** A shared photo's files: each miniapp that took it gets its own copy, and the glasses' one goes once all have theirs. */
+export interface PhotoFiles {
+  /** A copy of the file beside it, in the app's cache folder; returns its URI. */
+  copy(uri: string): string
+  /** Delete the file, if it is still there. */
+  discard(uri: string): void
+  /** The file's bytes, base64. */
+  base64(uri: string): Promise<string>
+}
+
+let photoCopyCounter = 0
+
+const cacheFiles: PhotoFiles = {
+  copy: (uri) => {
+    const {File, Paths} = require("expo-file-system") as typeof import("expo-file-system")
+    const copy = new File(Paths.cache, `photo-copy-${Date.now().toString(36)}-${++photoCopyCounter}.jpg`)
+    new File(uri).copy(copy)
+    return copy.uri
+  },
+  base64: (uri) => {
+    const {File} = require("expo-file-system") as typeof import("expo-file-system")
+    return new File(uri).base64()
+  },
+  discard: (uri) => {
+    try {
+      const {File} = require("expo-file-system") as typeof import("expo-file-system")
+      const file = new File(uri)
+      if (file.exists) file.delete()
+    } catch {
+      /* already gone */
+    }
+  },
+}
+
+/**
+ * One capture on the glasses, which every miniapp asking for a photo while it is being taken shares: the glasses
+ * take one photo at a time, so a second request would only come back `CAMERA_BUSY`.
+ */
+interface Shot {
+  /** The miniapps holding it. */
+  readonly packages: Set<string>
+  readonly preview: boolean
+  /** Settles once the camera has taken it (or refused it). Until then, another miniapp's request joins it. */
+  readonly captured: Promise<void>
+  readonly previewOf: () => Promise<PhotoPreview>
+  /** The photo, fetched from the glasses once, whoever asks first. */
+  readonly fetch: () => Promise<LocalPhotoTaken>
+  /** The fetch, if one started. */
+  readonly fetching: () => Promise<LocalPhotoTaken> | undefined
+  /** Holders that haven't released it: the glasses copy is deleted once none is left. */
+  holders: number
+  /** Holders that haven't taken their photo or released it: the fetched file is deleted once none is left. */
+  fileUsers: number
+  readonly releaseGlasses: () => Promise<void>
+}
+
 let bleRequestCounter = 0
 
 /** A phone photo's long side for each size; none is the phone camera's full size. */
@@ -238,6 +299,34 @@ const PHONE_PHOTO_LONG_SIDE: Record<PhotoSize, number | undefined> = {
 /** The Bluetooth SDK's thumbnail as a local photo carries it. */
 function thumbnailOf(t: PhotoThumbnail): LocalPhotoThumbnail {
   return {fileUri: t.fileUri, width: t.width, height: t.height, mimeType: t.mimeType}
+}
+
+/**
+ * A photo's preview made on the phone from its thumbnail (or one made now, which joins the photo), for a capture the
+ * glasses sent none for. Read before the photo is handed over: the miniapp's store moves its files.
+ */
+async function previewFromPhoto(
+  photo: LocalPhotoTaken,
+  files: PhotoFiles,
+): Promise<{photo: LocalPhotoTaken; preview: Promise<PhotoPreview>}> {
+  const thumbnail =
+    photo.thumbnail ??
+    (await BluetoothSdk.makePhotoThumbnail(photo.fileUri).then(
+      (t) => (t ? thumbnailOf(t) : undefined),
+      () => undefined,
+    ))
+  if (!thumbnail) {
+    const missing = new PhotoError("PREVIEW_UNAVAILABLE", "No preview could be made from this photo", "capture")
+    return {photo, preview: quiet(Promise.reject(missing))}
+  }
+  const url = await files.base64(thumbnail.fileUri).then(
+    (b64) => `data:image/jpeg;base64,${b64}`,
+    () => undefined,
+  )
+  const preview = url
+    ? Promise.resolve({url, width: thumbnail.width, height: thumbnail.height})
+    : quiet(Promise.reject(new PhotoError("PREVIEW_UNAVAILABLE", "Could not read the photo's thumbnail", "capture")))
+  return {photo: {...photo, thumbnail}, preview}
 }
 
 /** A stage the caller may never await is not an unhandled rejection. */
@@ -291,12 +380,18 @@ export class PhonePhotoCoordinator {
     {requestId: string; durationMs: number; expiryTimer?: ReturnType<typeof setTimeout>}
   >()
   /** Each miniapp's held warm-up (`camera.warmUp()`), by package: one at a time, until it releases it or closes. */
-  private readonly heldWarmUps = new Map<string, {warmUpId: string; hold: Promise<CameraWarmHold | null>}>()
+  private readonly heldWarmUps = new Map<
+    string,
+    {warmUpId: string; hold: Promise<CameraWarmHold | null>; settings: WarmSettings}
+  >()
+  /** The capture the glasses are taking, which another miniapp's request joins; none once it is taken. */
+  private shot?: Shot
 
   constructor(
     private readonly streamFrames: StreamFrameSource = nativeStreamFrames,
     private readonly uploadStreamFrame: StreamFrameUpload = putStreamFrame,
     private readonly saveStreamFrame: StreamFrameSave = saveStreamFrameFile,
+    private readonly files: PhotoFiles = cacheFiles,
   ) {}
 
   /** The relayed stream's next frame, or null when no stream passes through this phone. */
@@ -428,22 +523,24 @@ export class PhonePhotoCoordinator {
         webhookUrl: uploadUrl,
         authToken: null,
         ...(isLoopbackUpload ? {transferMethod: "ble" as const} : transferMethod ? {transferMethod} : {}),
-      }).then((response) => {
-        // Native success is emitted only after the direct/phone-relayed upload
-        // completes. It is an independent completion signal when photo.ready
-        // cannot reach this phone (for example, a cross-pod WS routing gap).
-        // Older native bridges may resolve at dispatch with no response: those
-        // must still wait for the cloud push, never return an unuploaded image.
-        if (response?.state !== "success" || response.requestId !== bleRequestId) return
-        const e = this.activeRequests.get(requestId)
-        if (!e || e.abort.signal.aborted) return
-        e.resolve({photoUrl: readUrl, mimeType: "image/jpeg", size: -1})
-      }).catch((err) => {
-        const e = this.activeRequests.get(requestId)
-        if (!e) return
-        e.abort.abort()
-        e.reject(this.toPhotoError(err, "BLE_SEND_FAILED", "command", "ble"))
       })
+        .then((response) => {
+          // Native success is emitted only after the direct/phone-relayed upload
+          // completes. It is an independent completion signal when photo.ready
+          // cannot reach this phone (for example, a cross-pod WS routing gap).
+          // Older native bridges may resolve at dispatch with no response: those
+          // must still wait for the cloud push, never return an unuploaded image.
+          if (response?.state !== "success" || response.requestId !== bleRequestId) return
+          const e = this.activeRequests.get(requestId)
+          if (!e || e.abort.signal.aborted) return
+          e.resolve({photoUrl: readUrl, mimeType: "image/jpeg", size: -1})
+        })
+        .catch((err) => {
+          const e = this.activeRequests.get(requestId)
+          if (!e) return
+          e.abort.abort()
+          e.reject(this.toPhotoError(err, "BLE_SEND_FAILED", "command", "ble"))
+        })
     } catch (err) {
       this.activeRequests.delete(requestId)
       this.bleIdToCloud.delete(bleRequestId)
@@ -527,8 +624,15 @@ export class PhonePhotoCoordinator {
 
   /**
    * Take a photo that stays on the phone, in stages: no cloud request and no upload. Any number can
-   * be in flight; the glasses refuse a capture only while another is being taken (`CAMERA_BUSY`).
-   * The full photo comes over the glasses Wi-Fi link when it is up, else over Bluetooth.
+   * be in flight. The full photo comes over the glasses Wi-Fi link when it is up, else over Bluetooth.
+   *
+   * Photos are published to every miniapp that asks: a request from another miniapp while the glasses
+   * are taking one (the same button press, say) joins that capture instead of being refused
+   * `CAMERA_BUSY`, and each miniapp gets the photo under its own ID, its own file, and its own release.
+   * A queued capture (a camera session's back-to-back photos) is its miniapp's alone. One asking for a
+   * preview the capture under way has none of joins it too, and its preview is made from its photo.
+   * While a miniapp holds the camera warm, the others' photos take its camera settings, so the camera
+   * stays warm for it.
    */
   capturePhoto(
     packageName: string,
@@ -542,9 +646,18 @@ export class PhonePhotoCoordinator {
     const forget = () => {
       if (owned.delete(photoId)) onReleased?.()
     }
-    const capture = this.startCapture(packageName, opts, photoId, forget)
+    const capture = this.startCapture(packageName, this.withWarmSettings(packageName, opts), photoId, forget)
     owned.set(photoId, capture)
     return capture
+  }
+
+  /** Another miniapp's held warm camera keeps its settings: this photo takes them, unless its miniapp holds one. */
+  private withWarmSettings(packageName: string, opts: PhotoOpts): PhotoOpts {
+    if (this.heldWarmUps.has(packageName)) return opts
+    const held = this.heldWarmUps.values().next().value
+    if (!held) return opts
+    const settings = Object.fromEntries(Object.entries(held.settings).filter(([, value]) => value !== undefined))
+    return {...opts, ...settings}
   }
 
   /** A miniapp's own capture by its photo ID. */
@@ -607,10 +720,111 @@ export class PhonePhotoCoordinator {
   }
 
   private startCapture(packageName: string, opts: PhotoOpts, photoId: string, forget: () => void): PhoneCapture {
-    const failed = (err: unknown) => {
-      fleetEvents.photo({operationId: photoId, stage: "failed", failedStage: "requested"})
-      throw this.toPhotoError(err, "BLE_SEND_FAILED", "capture", "ble")
+    const joinable = this.shot && !opts.queue && !this.shot.packages.has(packageName)
+    const shot = joinable ? this.shot! : this.shoot(packageName, opts, photoId)
+    if (joinable) console.log(`[PhonePhotoCoordinator] ${packageName}'s photo ${photoId} joins the capture under way`)
+    shot.packages.add(packageName)
+    shot.holders++
+    shot.fileUsers++
+    fleetEvents.photo({operationId: photoId, stage: "requested"})
+    const captured = shot.captured.then(
+      () => fleetEvents.photo({operationId: photoId, stage: "captured"}),
+      (err: unknown) => {
+        fleetEvents.photo({operationId: photoId, stage: "failed", failedStage: "requested"})
+        throw err
+      },
+    )
+    let fileDone = false
+    const doneWithFile = (fetched?: LocalPhotoTaken) => {
+      if (fileDone) return
+      fileDone = true
+      // A photo only one miniapp took is handed over as it is; a shared one's own file goes once every copy is made.
+      if (--shot.fileUsers === 0 && fetched && shot.packages.size > 1) {
+        this.files.discard(fetched.fileUri)
+        if (fetched.thumbnail) this.files.discard(fetched.thumbnail.fileUri)
+      }
     }
+    let photo: Promise<LocalPhotoTaken> | undefined
+    let preview: Promise<PhotoPreview> | undefined
+    let released = false
+    const files = this.files
+    // Joining a capture taken without a preview, its preview is made from its own photo's thumbnail.
+    const previewFromOwnPhoto = !shot.preview && opts.preview === true
+    let madePreview: Promise<PhotoPreview> | undefined
+    let handedOver = false
+    const ownPhoto = () =>
+      (photo ??= quiet(
+        shot.fetch().then(
+          async (fetched) => {
+            const shared = shot.packages.size > 1
+            const own: LocalPhotoTaken = shared
+              ? {
+                  ...fetched,
+                  fileUri: this.files.copy(fetched.fileUri),
+                  ...(fetched.thumbnail
+                    ? {thumbnail: {...fetched.thumbnail, fileUri: this.files.copy(fetched.thumbnail.fileUri)}}
+                    : {}),
+                }
+              : fetched
+            doneWithFile(fetched)
+            const taken = {...own, requestId: photoId}
+            if (!previewFromOwnPhoto) return taken
+            const made = await previewFromPhoto(taken, files)
+            madePreview = made.preview
+            return made.photo
+          },
+          (err: unknown) => {
+            doneWithFile()
+            throw err
+          },
+        ),
+      ))
+    return {
+      photoId,
+      captured: quiet(captured),
+      get preview() {
+        if (!previewFromOwnPhoto) return shot.previewOf()
+        // Made with the photo, while its files are still the coordinator's.
+        return (preview ??= quiet(ownPhoto().then(() => madePreview!)))
+      },
+      photo: () => {
+        handedOver = true
+        return ownPhoto()
+      },
+      release: async () => {
+        forget()
+        if (released) return
+        released = true
+        // Fetched only for its preview: its own copy was never handed over, so it goes here.
+        if (photo && !handedOver && previewFromOwnPhoto) {
+          await photo.then(
+            (own) => {
+              files.discard(own.fileUri)
+              if (own.thumbnail) files.discard(own.thumbnail.fileUri)
+            },
+            () => undefined,
+          )
+        }
+        if (!photo) {
+          doneWithFile()
+          // The last holder without the photo leaves a shared file another fetched behind: delete it.
+          if (shot.fileUsers === 0 && shot.packages.size > 1) {
+            await shot.fetching()?.then(
+              (fetched) => {
+                this.files.discard(fetched.fileUri)
+                if (fetched.thumbnail) this.files.discard(fetched.thumbnail.fileUri)
+              },
+              () => undefined,
+            )
+          }
+        }
+        if (--shot.holders === 0) await shot.releaseGlasses()
+      },
+    }
+  }
+
+  /** Start one capture on the glasses (or from the stream this phone relays), open to other miniapps until it is taken. */
+  private shoot(packageName: string, opts: PhotoOpts, photoId: string): Shot {
     const started = (async () => {
       if (!isGlassesConnected(useGlassesStore.getState().connection)) {
         throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
@@ -618,7 +832,6 @@ export class PhonePhotoCoordinator {
       // A stream this phone relays holds the glasses camera, and its next frame is the photo.
       return (await this.grabStreamFrame(opts)) ?? null
     })()
-    fleetEvents.photo({operationId: photoId, stage: "requested"})
     const glasses = started.then((frame) =>
       frame
         ? null
@@ -637,16 +850,21 @@ export class PhonePhotoCoordinator {
     const captured = stage(
       (c) => c.captured,
       () => undefined,
-    ).then(() => fleetEvents.photo({operationId: photoId, stage: "captured"}), failed)
+    ).catch((err: unknown) => {
+      throw this.toPhotoError(err, "BLE_SEND_FAILED", "capture", "ble")
+    })
     let preview: Promise<PhotoPreview> | undefined
-    let photo: Promise<LocalPhotoTaken> | undefined
-    return {
-      photoId,
+    let fetched: Promise<LocalPhotoTaken> | undefined
+    const shot: Shot = {
+      packages: new Set(),
+      preview: opts.preview === true,
       captured: quiet(captured),
-      get preview() {
+      previewOf: () => {
         if (!opts.preview) {
           return (preview ??= quiet(
-            Promise.reject(new PhotoError("PREVIEW_NOT_REQUESTED", "Ask for a preview with preview: true when capturing", "command")),
+            Promise.reject(
+              new PhotoError("PREVIEW_NOT_REQUESTED", "Ask for a preview with preview: true when capturing", "command"),
+            ),
           ))
         }
         return (preview ??= stage(
@@ -654,8 +872,8 @@ export class PhonePhotoCoordinator {
           (f) => ({url: `data:image/jpeg;base64,${f.base64}`, width: f.width, height: f.height}),
         ))
       },
-      photo: () =>
-        (photo ??= stage(
+      fetch: () =>
+        (fetched ??= stage(
           // The Bluetooth SDK fetches it over the glasses Wi-Fi link when that is up.
           (c) =>
             c.photo().then((p) => ({
@@ -667,11 +885,22 @@ export class PhonePhotoCoordinator {
             })),
           (f) => this.saveStreamFramePhoto(photoId, f),
         )),
-      release: async () => {
-        forget()
+      fetching: () => fetched,
+      holders: 0,
+      fileUsers: 0,
+      releaseGlasses: async () => {
         await (await glasses.catch(() => null))?.release()
       },
     }
+    // A queued capture is its session's own; any other is open to other miniapps until the camera has taken it.
+    if (!opts.queue) {
+      this.shot = shot
+      const close = () => {
+        if (this.shot === shot) this.shot = undefined
+      }
+      captured.then(close, close)
+    }
+    return shot
   }
 
   /** A frame taken from the stream, saved as this photo's file, with its thumbnail as a glasses photo has. */
@@ -681,7 +910,11 @@ export class PhonePhotoCoordinator {
       fileUri = this.saveStreamFrame(requestId, Buffer.from(frame.base64, "base64"))
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err)
-      throw new PhotoError("LOCAL_PHOTO_UNAVAILABLE", `Could not save the photo taken from the stream: ${detail}`, "save")
+      throw new PhotoError(
+        "LOCAL_PHOTO_UNAVAILABLE",
+        `Could not save the photo taken from the stream: ${detail}`,
+        "save",
+      )
     }
     const thumbnail = await BluetoothSdk.makePhotoThumbnail(fileUri).catch((err: unknown) => {
       console.warn(`[PhonePhotoCoordinator] No thumbnail for stream photo ${requestId}:`, err)
@@ -789,7 +1022,11 @@ export class PhonePhotoCoordinator {
       throw new PhotoError("GLASSES_NOT_CONNECTED", "Glasses are not connected", "command", "ble")
     }
     const previous = this.heldWarmUps.get(packageName)
-    const entry: {warmUpId: string; hold: Promise<CameraWarmHold | null>} = {warmUpId, hold: Promise.resolve(null)}
+    const entry: {warmUpId: string; hold: Promise<CameraWarmHold | null>; settings: WarmSettings} = {
+      warmUpId,
+      hold: Promise.resolve(null),
+      settings: {size: opts.size, mode: opts.mode, exposureTimeNs: opts.exposureTimeNs, zsl: opts.zsl, mfnr: opts.mfnr},
+    }
     // Registered before any wait: a warm-up asked for meanwhile replaces this one instead of missing it.
     this.heldWarmUps.set(packageName, entry)
     const current = () => this.heldWarmUps.get(packageName) === entry

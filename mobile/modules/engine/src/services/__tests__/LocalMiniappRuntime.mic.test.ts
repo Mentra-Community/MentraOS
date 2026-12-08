@@ -185,7 +185,10 @@ describe("meeting join gate", () => {
 
   test("an allowlisted package without a session is refused", () => {
     expect(handler).toContain("micSessionManager.hasGlassesSession(packageName)")
-    expect(handler).toContain("isVoiceCallPackage(packageName, this.connectedApps.get(packageName)?.installedManifest?.variant?.of)")
+    // Layout aside: the formatter wraps the call, with a trailing comma, when its line grows.
+    expect(handler.replace(/\s+/g, "").replace(/,\)/g, ")")).toContain(
+      "isVoiceCallPackage(packageName,this.connectedApps.get(packageName)?.installedManifest?.variant?.of)",
+    )
     expect(handler).toContain("if (voiceCall && !glassesSession)")
     expect(handler).toContain("MiniappErrorCode.MIC_SESSION_REQUIRED")
   })
