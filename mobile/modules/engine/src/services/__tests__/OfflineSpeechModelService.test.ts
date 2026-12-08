@@ -48,6 +48,12 @@ const wakeWord = {
   downloadModel: mock(async () => {}),
 }
 mock.module("../WakeWordModelManager", () => ({default: wakeWord}))
+const intentModel = {
+  code: "intent-e5-small",
+  isModelAvailable: mock(async () => true),
+  downloadModel: mock(async () => {}),
+}
+mock.module("../intent/IntentModelManager", () => ({default: intentModel}))
 const {OfflineSpeechModelService} = await import("../OfflineSpeechModelService")
 
 function service() {
@@ -64,6 +70,8 @@ beforeEach(() => {
   tts.activateLanguage.mockClear()
   wakeWord.isModelAvailable.mockImplementation(async () => true)
   wakeWord.downloadModel.mockClear()
+  intentModel.isModelAvailable.mockImplementation(async () => true)
+  intentModel.downloadModel.mockClear()
 })
 
 test("an old English selection keeps working until Kroko is downloaded, then moves and frees it", async () => {
@@ -138,15 +146,18 @@ test("the on-device voice speaks the person's language", async () => {
   expect(tts.activateLanguage).toHaveBeenCalledWith("es")
 })
 
-test("the startup download includes the wake-word model", async () => {
+test("the startup download includes the wake-word and intent models", async () => {
   saved = "fr"
   available.add("fr")
   wakeWord.isModelAvailable.mockImplementation(async () => false)
+  intentModel.isModelAvailable.mockImplementation(async () => false)
   const statuses: string[] = []
   const svc = service()
   svc.subscribe((status) => status && statuses.push(`${status.kind}:${status.stage}`))
   await svc.ensureDefaultModels()
   expect(wakeWord.downloadModel).toHaveBeenCalledTimes(1)
-  expect(statuses).toContain("wakeword:downloading")
-  expect(statuses.at(-1)).toBe("wakeword:complete")
+  expect(intentModel.downloadModel).toHaveBeenCalledTimes(1)
+  expect(statuses).toContain("wakeword:complete")
+  expect(statuses).toContain("intent:downloading")
+  expect(statuses.at(-1)).toBe("intent:complete")
 })

@@ -134,6 +134,7 @@
     "@types/semver": "^7.7.1",
     "expo-module-scripts": "56.0.8",
     "expo-modules-core": "58.2.1",
+    "onnxruntime-node": "1.24.3",
     "react-native-nitro-modules": "^0.37.2",
     "typescript": "~5.9.2"
   },

@@ -10,4 +10,7 @@
 // sherpa-onnx C API - direct file path
 #import "sherpa-onnx/c-api/c-api.h"
 
+// The intent model's ONNX Runtime calls (stt/TextEmbedder.swift)
+#import "stt/TextEmbedderC.h"
+
 #import <bzlib.h>

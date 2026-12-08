@@ -370,6 +370,9 @@ dependencies {
   // libs/maven/ (see top of file) and consume it as a Maven coord — AGP rejects
   // raw files() .aar deps in library modules.
   dependencies.add(optionalMentraOsIntegrationDependency, "${sherpaOnnxGroup}:${sherpaOnnxArtifact}:${sherpaOnnxVersion}@aar")
+  // ONNX Runtime's Java API for the intent model (stt/TextEmbedder.kt). The same version as the
+  // libonnxruntime.so inside the Sherpa AAR, so whichever copy packaging picks serves both.
+  dependencies.add(optionalMentraOsIntegrationDependency, "com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
 
   if (!publicMavenSdk) {
     // Vuzix Z100

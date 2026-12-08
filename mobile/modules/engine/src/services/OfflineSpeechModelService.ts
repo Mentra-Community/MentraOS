@@ -1,5 +1,6 @@
 // import NetInfo from "@react-native-community/netinfo"
 
+import intentModelManager from "./intent/IntentModelManager"
 import {onPreferredLanguageChange, preferredLanguage} from "./preferredLanguage"
 import STTModelManager from "./STTModelManager"
 import TTSModelManager from "./TTSModelManager"
@@ -8,7 +9,7 @@ import WakeWordModelManager from "./WakeWordModelManager"
 export type DownloadStage = "idle" | "downloading" | "extracting" | "complete" | "failed"
 
 export interface DownloadStatus {
-  kind: "stt" | "tts" | "wakeword"
+  kind: "stt" | "tts" | "wakeword" | "intent"
   languageCode: string
   stage: DownloadStage
   /** 0–100, only meaningful while stage is "downloading" or "extracting". */
@@ -90,7 +91,7 @@ class OfflineSpeechModelService {
   }
 
   async ensureDefaultModels(): Promise<void> {
-    // Sequence STT, TTS, then the wake word so the Speech page shows one
+    // Sequence STT, TTS, the wake word, then the intent model so the Speech page shows one
     // coherent progress at a time. STT first because it's the primary use case.
     try {
       await this.ensureSttModel()
@@ -106,6 +107,11 @@ class OfflineSpeechModelService {
       await this.downloadWakeWordModel()
     } catch (error) {
       console.warn("OFFLINE_MODELS: wake-word model setup failed:", error)
+    }
+    try {
+      await this.downloadIntentModel()
+    } catch (error) {
+      console.warn("OFFLINE_MODELS: intent model setup failed:", error)
     }
   }
 
@@ -187,6 +193,14 @@ class OfflineSpeechModelService {
     if (await WakeWordModelManager.isModelAvailable()) return
     await this.track("wakeword", WakeWordModelManager.code, onProgress, (progress, extraction) =>
       WakeWordModelManager.downloadModel(progress, extraction),
+    )
+  }
+
+  /** Download the intent model (miniapp `transcription.onIntent`) with its progress on the Speech page. */
+  async downloadIntentModel(): Promise<void> {
+    if (await intentModelManager.isModelAvailable()) return
+    await this.track("intent", intentModelManager.code, undefined, (progress) =>
+      intentModelManager.downloadModel(progress),
     )
   }
 

@@ -896,6 +896,19 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             #endif
         }
 
+        // The intent model (Source/stt/TextEmbedder.swift): the Engine loads it while a miniapp has an intent.
+        AsyncFunction("loadTextEmbedder") { (path: String) async throws in
+            try await TextEmbedder.shared.load(path: path)
+        }
+
+        AsyncFunction("unloadTextEmbedder") { () async in
+            await TextEmbedder.shared.unload()
+        }
+
+        AsyncFunction("textHiddenState") { (ids: [Int]) async throws -> [Float] in
+            try await TextEmbedder.shared.hiddenState(ids: ids)
+        }
+
         AsyncFunction("isSttModelLoaded") { (path: String) async -> Bool in
             await DeviceManager.shared.isSttModelLoaded(path)
         }

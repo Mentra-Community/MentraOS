@@ -174,6 +174,7 @@ import {
   type SoftapProgress,
   type SoftapTeardownMode,
 } from "./SoftapCallTransport"
+import textIntents from "./intent/TextIntents"
 import {awaitCleanupBarrier} from "./SoftapCleanupBarrier"
 import {softapTrace, softapTraceFailure} from "../utils/softapTrace"
 import {PermissionFeatures, permissions} from "../facades/permissions"
@@ -1339,6 +1340,7 @@ class LocalMiniappRuntime {
     // core app's saved frame).
     localDisplayManager.onUnmount(packageName)
 
+    void textIntents.unwatchAll(packageName)
     this.connectedApps.delete(packageName)
     this.recomputeMicRequirements()
     if (releasedMicGateOverride) {
@@ -1826,6 +1828,12 @@ class LocalMiniappRuntime {
         break
       }
 
+      case MiniappRequestType.INTENT_WATCH:
+      case MiniappRequestType.INTENT_SCORE:
+      case MiniappRequestType.INTENT_UNWATCH:
+        this.handleIntent(packageName, requestType, payload, requestId)
+        break
+
       case MiniappRequestType.TRANSCRIPTION_CONFIG:
         this.handleTranscriptionConfig(packageName, payload, requestId)
         break
@@ -2162,6 +2170,44 @@ class LocalMiniappRuntime {
    * carries them. Replies with a REQUEST_RESULT so the SDK's configure()
    * promise settles: unknown hint values are an error, not a silent drop.
    */
+  /**
+   * A miniapp's on-phone intents (`transcription.onIntent`). They listen to on-device transcripts, so they need
+   * the microphone and on-device speech, like a `localOnly` listener.
+   */
+  private handleIntent(
+    packageName: string,
+    type: MiniappRequestType.INTENT_WATCH | MiniappRequestType.INTENT_SCORE | MiniappRequestType.INTENT_UNWATCH,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): void {
+    const refuse = (code: MiniappErrorCode, message: string) =>
+      this.sendResult(packageName, requestId, false, undefined, {code, message})
+    const id = payload.intentId
+    if (typeof id !== "string") return refuse(MiniappErrorCode.INVALID_ARGUMENT, "An intent needs an intentId")
+    let work: Promise<unknown>
+    if (type === MiniappRequestType.INTENT_WATCH) {
+      if (!this.connectedApps.get(packageName)?.installedManifest?.permissions?.some((p) => p.type === "MICROPHONE")) {
+        return refuse(MiniappErrorCode.PERMISSION_NOT_DECLARED, "onIntent needs the MICROPHONE permission")
+      }
+      const disabled = speechProcessingDisabled("localOnly")
+      if (disabled) return refuse(MiniappErrorCode.PERMISSION_DENIED, disabled)
+      const strings = (value: unknown) =>
+        Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+      work = textIntents.watch(packageName, id, {
+        examples: strings(payload.examples),
+        counterExamples: strings(payload.counterExamples),
+      })
+    } else if (type === MiniappRequestType.INTENT_SCORE) {
+      work = textIntents.score(packageName, id, typeof payload.text === "string" ? payload.text : "")
+    } else {
+      work = textIntents.unwatch(packageName, id)
+    }
+    work.then(
+      (result) => this.sendResult(packageName, requestId, true, result ?? null),
+      (error) => refuse(MiniappErrorCode.INTERNAL, error instanceof Error ? error.message : String(error)),
+    )
+  }
+
   private handleTranscriptionConfig(packageName: string, payload: Record<string, unknown>, requestId?: string): void {
     const app = this.connectedApps.get(packageName)
     if (!app) return
