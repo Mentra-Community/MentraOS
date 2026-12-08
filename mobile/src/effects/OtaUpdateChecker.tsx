@@ -109,10 +109,29 @@ export function OtaUpdateChecker() {
   }, [])
   // The offer this checker put on the sheet. A later check can find nothing to install, as when the
   // glasses reported their BES version only after the first check assumed an update: then it closes.
+  // It also closes when the glasses disconnect.
   const shownOfferRef = useRef<{title: string; message: string} | null>(null)
   const offer = (title: string, message: string, buttons: AlertButton[]) => {
-    const offered = offerUpdateOnSheet(mountedRef.current, title, message, buttons)
-    if (offered) shownOfferRef.current = {title, message}
+    const shown = {title, message}
+    // A button pressed after the offer went stale (closed for a disconnect, or replaced by a newer
+    // offer) does nothing: the update it offered may no longer apply to the glasses.
+    const guardedButtons = buttons.map((button) => ({
+      ...button,
+      onPress: () => {
+        if (shownOfferRef.current !== shown) {
+          console.log("OTA: button pressed on a stale update offer - ignoring it")
+          return
+        }
+        shownOfferRef.current = null
+        if (!areGlassesConnectedNow()) {
+          console.log("OTA: button pressed on the update offer after the glasses disconnected - ignoring it")
+          return
+        }
+        button.onPress?.()
+      },
+    }))
+    const offered = offerUpdateOnSheet(mountedRef.current, title, message, guardedButtons)
+    if (offered) shownOfferRef.current = shown
     return offered
   }
 
@@ -135,6 +154,14 @@ export function OtaUpdateChecker() {
       }
       hasPromptedOta.current = false
       hasPromptedOtaWifiSetup.current = false
+      // The offer on the sheet was for the glasses that just left: close it. The check on the next
+      // connection offers the update again if it still applies.
+      const shown = shownOfferRef.current
+      if (shown) {
+        console.log("OTA: Glasses disconnected - closing the update offer")
+        dismissAlert(shown.title, shown.message)
+        shownOfferRef.current = null
+      }
       // Clear MTK session flag on disconnect (glasses rebooted, new version now active)
       const mtkWasUpdated = engine.ota.snapshot().mtkUpdatedThisSession
       if (mtkWasUpdated) {

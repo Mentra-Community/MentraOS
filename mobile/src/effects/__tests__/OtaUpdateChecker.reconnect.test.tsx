@@ -55,6 +55,8 @@ jest.mock("expo-router", () => ({usePathname: () => "/home"}))
 jest.mock("@/utils/AlertUtils", () => ({__esModule: true, default: jest.fn(), dismissAlert: jest.fn()}))
 jest.mock("@/contexts/ModalContext", () => ({hasAlertHost: jest.fn(() => true)}))
 jest.mock("@/i18n/translate", () => ({translate: (key: string) => key}))
+const mockPush = jest.fn()
+jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({push: mockPush})}}))
 
 const besUpdate: CheckResult = {
   updateAvailable: true,
@@ -89,6 +91,7 @@ describe("OtaUpdateChecker on reconnect", () => {
     jest.mocked(hasAlertHost).mockReturnValue(true)
     mockSnapshot.connected = true
     mockSnapshot.mtkFirmwareVersion = "MentraLive_20260923.0"
+    mockSnapshot.besFirmwareVersion = "26.11.7.48"
   })
 
   it("asks the glasses for their complete versions as soon as they connect", async () => {
@@ -145,9 +148,8 @@ describe("OtaUpdateChecker on reconnect", () => {
     expect(showAlert).toHaveBeenCalledTimes(1)
     const [title, message] = jest.mocked(showAlert).mock.calls[0]!
 
-    mockSnapshot.connected = false
-    view.rerender(<OtaUpdateChecker />)
-    mockSnapshot.connected = true
+    // The glasses report their real BES version, which runs the check again.
+    mockSnapshot.besFirmwareVersion = "26.11.7.49"
     view.rerender(<OtaUpdateChecker />)
     await settle()
     await resolveCheck(1, upToDate)
@@ -177,12 +179,49 @@ describe("OtaUpdateChecker on reconnect", () => {
     const view = render(<OtaUpdateChecker />)
     await settle()
     await resolveCheck(0, besUpdate)
-    mockSnapshot.connected = false
-    view.rerender(<OtaUpdateChecker />)
-    mockSnapshot.connected = true
+    mockSnapshot.besFirmwareVersion = "26.11.7.49"
     view.rerender(<OtaUpdateChecker />)
     await settle()
     await resolveCheck(1, {...upToDate, hasCheckCompleted: false})
     expect(dismissAlert).not.toHaveBeenCalled()
+  })
+
+  it("closes its offer when the glasses disconnect, and offers it again when they reconnect", async () => {
+    // As in rep_01M97E7H2W4Q8QEX79WR58KPC6: the glasses dropped while the version change offer was
+    // up, and the sheet stayed over Home with nothing to install.
+    const view = render(<OtaUpdateChecker />)
+    await settle()
+    await resolveCheck(0, besUpdate)
+    expect(showAlert).toHaveBeenCalledTimes(1)
+    const [title, message] = jest.mocked(showAlert).mock.calls[0]!
+
+    mockSnapshot.connected = false
+    view.rerender(<OtaUpdateChecker />)
+    expect(dismissAlert).toHaveBeenCalledTimes(1)
+    expect(dismissAlert).toHaveBeenCalledWith(title, message)
+
+    mockSnapshot.connected = true
+    view.rerender(<OtaUpdateChecker />)
+    await settle()
+    await resolveCheck(1, besUpdate)
+    expect(showAlert).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(showAlert).mock.calls[1]!.slice(0, 2)).toEqual([title, message])
+
+    // The new offer is the live one: its install button opens the update screen.
+    const buttons = jest.mocked(showAlert).mock.calls[1]![2]!
+    buttons.find((button) => button.text === "ota:install")!.onPress!()
+    expect(mockPush).toHaveBeenCalledWith("/ota/check-for-updates")
+  })
+
+  it("ignores a button pressed on an offer the disconnect closed", async () => {
+    const view = render(<OtaUpdateChecker />)
+    await settle()
+    await resolveCheck(0, besUpdate)
+    const buttons = jest.mocked(showAlert).mock.calls[0]![2]!
+
+    mockSnapshot.connected = false
+    view.rerender(<OtaUpdateChecker />)
+    buttons.find((button) => button.text === "ota:install")!.onPress!()
+    expect(mockPush).not.toHaveBeenCalled()
   })
 })
