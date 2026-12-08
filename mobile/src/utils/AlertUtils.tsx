@@ -32,9 +32,9 @@ const sheetStyle = (button: AlertButton): ButtonStyle => {
   return "default"
 }
 
-function AlertIcon({name, size, color}: {name: string; size?: number; color?: string}) {
+function AlertIcon({name, size, color}: {name: IconTypes; size?: number; color?: string}) {
   const {theme} = useAppTheme()
-  return <Icon name={name as IconTypes} size={size ?? 32} color={color ?? theme.colors.secondary_foreground} />
+  return <Icon name={name} size={size ?? 32} color={color ?? theme.colors.secondary_foreground} />
 }
 
 export interface AlertButton {
@@ -45,7 +45,7 @@ export interface AlertButton {
 
 export interface AlertOptions {
   cancelable?: boolean
-  iconName?: string
+  iconName?: IconTypes
   iconColor?: string
   iconSize?: number
 }
@@ -184,7 +184,7 @@ const showBluetoothAlert = (title: string, message: string, options?: Connectivi
  */
 const showLocationAlert = (title: string, message: string, options?: ConnectivityAlertOptions) => {
   showAlert(title, message, turnOnButtons("location", "Turn On Location", options), {
-    iconName: "map-marker",
+    iconName: "map-pin",
     iconColor: "#34C759",
     iconSize: 32,
     ...options,

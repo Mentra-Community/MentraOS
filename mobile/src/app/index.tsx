@@ -3,7 +3,7 @@ import {useState, useEffect, useRef, useCallback} from "react"
 import {View, ActivityIndicator, Platform, Linking} from "react-native"
 import semver from "semver"
 
-import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
+import {Button, Header, Icon, type IconTypes, Screen, Text} from "@/components/ignite"
 import {MentraLogoStandalone} from "@/components/brands/MentraLogoStandalone"
 import {useAuth} from "@/contexts/AuthContext"
 import {useDeeplink} from "@/contexts/DeeplinkContext"
@@ -29,7 +29,7 @@ import {enterPhoneModeIfAllowed} from "@/utils/pairing/unpairSavedGlasses"
 type ScreenState = "loading" | "connection" | "outdated" | "missingVersion" | "success"
 
 interface StatusConfig {
-  icon: string
+  icon: IconTypes
   iconColor: string
   title: string
   description: string
@@ -331,7 +331,7 @@ export default function InitScreen() {
 
       case "outdated":
         return {
-          icon: "update",
+          icon: "download",
           iconColor: theme.colors.destructive,
           title: translate(canSkipUpdate ? "versionCheck:updateAvailableTitle" : "versionCheck:updateRequiredTitle"),
           description: translate(
@@ -351,7 +351,7 @@ export default function InitScreen() {
 
       default:
         return {
-          icon: "check-circle",
+          icon: "circle-check",
           iconColor: theme.colors.primary,
           title: translate("versionCheck:upToDateTitle"),
           description: translate("versionCheck:upToDateDescription"),
@@ -410,7 +410,7 @@ export default function InitScreen() {
         {state === "outdated" ? (
           <MentraLogoStandalone width={100} height={48} />
         ) : (
-          <Icon name={statusConfig.icon as any} size={64} color={statusConfig.iconColor} />
+          <Icon name={statusConfig.icon} size={64} color={statusConfig.iconColor} />
         )}
         <View className="h-6" />
         <Text text={statusConfig.title} className="font-semibold text-xl text-center" />

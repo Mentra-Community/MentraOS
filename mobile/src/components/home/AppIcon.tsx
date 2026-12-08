@@ -163,7 +163,7 @@ const AppIcon = ({app, onClick, style, disableLoader, instant, resolveCachedSour
       </WrapperComponent>
       {!app.healthy && (
         <View className="absolute -right-1 -top-1 bg-primary-foreground border-primary-foreground border-1 rounded-full">
-          <Icon name="alert" size={theme.spacing.s4} color={theme.colors.error} />
+          <Icon name="alert-triangle" size={theme.spacing.s4} color={theme.colors.error} />
         </View>
       )}
       {app.isMiniappDev && <DevMiniappBadge />}

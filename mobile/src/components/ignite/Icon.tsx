@@ -33,7 +33,6 @@ import {
 import {MinimizeIcon, CloseIcon} from "@/components/icons"
 
 import {
-  Image,
   ImageStyle,
   StyleProp,
   TextStyle,
@@ -88,62 +87,20 @@ const lucideIcons = {
   "close": CloseIcon,
 }
 
-const tablerIcons = {
-  "settings": 1,
-  "bluetooth": 1,
-  "bluetooth-connected": 1,
-  "bluetooth-off": 1,
-  "battery-3": 1,
-  "battery-2": 1,
-  "battery-1": 1,
-  "battery-0": 1,
-  "arrow-left": 1,
-  "arrow-right": 1,
-  "x": 1,
-  "message-2-star": 1,
-  "shield-lock": 1,
-  "user-code": 1,
-  "user": 1,
-  "user-filled": 1,
-  "sun": 1,
-  "microphone": 1,
-  "device-ipad": 1,
-  "device-airpods-case": 1,
-  "brightness-half": 1,
-  "battery-charging": 1,
-  "alert": 1,
-  "exclamation-circle": 1,
-  "chevron-left": 1,
-  "chevron-right": 1,
-  "info-circle": 1,
-  "trash": 1,
-  "trash-x": 1,
-  "check": 1,
-  "world-download": 1,
-  "repeat": 1,
-  "mail": 1,
-  "chevron-down": 1,
-  "chevron-up": 1,
-  "alert-triangle": 1,
-  "plus": 1,
-  "search": 1,
-} as const
-
 export const iconRegistry = {
-  ...tablerIcons,
   ...lucideIcons,
 }
 
 type TablerIconName = keyof typeof glyphMap
 type LucideIconName = keyof typeof lucideIcons
-type LegacyIconName = keyof typeof tablerIcons
-export type IconTypes = TablerIconName | LucideIconName | LegacyIconName | (string & {})
+/** A Tabler glyph or one of the app's own icon components: any other name would draw nothing. */
+export type IconTypes = TablerIconName | LucideIconName
 
 type BaseIconProps = {
   /** The name of the icon. */
   name?: IconTypes
   /** Legacy prop accepted by existing call sites. It is intentionally ignored here to preserve runtime behavior. */
-  icon?: IconTypes
+  icon?: string
   /** An optional tint color for the icon. */
   color?: string
   /** An optional background color for the icon. */
@@ -203,11 +160,22 @@ export function Icon(props: IconProps) {
     size !== undefined && {fontSize: size, lineHeight: size, width: size, height: size},
   ]
 
+  // A glyph is a character, mostly a private-use one, but Tabler puts 512 of its icons among CJK compatibility
+  // ideographs: Feedback's is U+F96A, 索. Android builds an unlabeled row's description from its children's text, so
+  // without this a screen reader says the row's icon as that character, or as nothing, before its label.
+  const container = {
+    ...viewProps,
+    accessible: false,
+    importantForAccessibility: "no-hide-descendants" as const,
+    accessibilityElementsHidden: true,
+    style: [$containerStyleOverride, $iconCenterStyle],
+  }
+
   if (name && isLucideIconName(name)) {
     const IconComponent = lucideIcons[name] as any
 
     return (
-      <View {...viewProps} style={[$containerStyleOverride, $iconCenterStyle]}>
+      <View {...container}>
         <IconComponent style={$imageStyle} size={size} color={color} fill={backgroundColor ?? "transparent"} />
       </View>
     )
@@ -215,15 +183,17 @@ export function Icon(props: IconProps) {
 
   if (name && isTablerIconName(name)) {
     return (
-      <View {...viewProps} style={[$containerStyleOverride, $iconCenterStyle]}>
+      <View {...container}>
         <TablerIcon style={$textStyle} name={name} size={size} color={color} />
       </View>
     )
   }
 
+  // No icon (only the legacy `icon` prop), or a name from outside the app's code, which its type can't check: the
+  // space the icon takes.
   return (
-    <View {...viewProps} style={[$containerStyleOverride, $iconCenterStyle]}>
-      <Image style={$imageStyle} source={(iconRegistry as Record<string, any>)[name as string]} />
+    <View {...container}>
+      <View style={size !== undefined && {width: size, height: size}} />
     </View>
   )
 }

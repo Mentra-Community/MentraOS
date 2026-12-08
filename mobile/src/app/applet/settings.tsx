@@ -243,7 +243,7 @@ export default function AppSettings() {
                 paddingHorizontal: theme.spacing.s3,
                 paddingVertical: theme.spacing.s2,
               }}>
-              <Icon name="alert" size={16} color={theme.colors.error} />
+              <Icon name="alert-triangle" size={16} color={theme.colors.error} />
               <Text style={{color: theme.colors.error, flex: 1}}>{translate("appSettings:appOfflineWarning")}</Text>
             </View>
           )}

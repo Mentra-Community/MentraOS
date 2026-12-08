@@ -192,7 +192,7 @@ export default function GlassesMirrorFullscreen() {
   const _startRecording = async () => {
     if (!isCameraOn) {
       showAlert("Camera Off", "Turn on the camera to start recording", undefined, {
-        iconName: "videocam-off",
+        iconName: "video-off",
         iconColor: "#FF3B30",
       })
       return
@@ -207,7 +207,7 @@ export default function GlassesMirrorFullscreen() {
           "mirror_camera_permission",
         )
         showAlert("Permission Required", "Camera permission is needed for recording", undefined, {
-          iconName: "videocam-off",
+          iconName: "video-off",
           iconColor: "#FF3B30",
         })
         return
@@ -219,7 +219,7 @@ export default function GlassesMirrorFullscreen() {
       if (!hasPermission) {
         logPermissionAlert("microphone", "requestMicrophonePermission=false", "mirror_microphone_permission")
         showAlert("Permission Required", "Microphone permission is needed for recording", undefined, {
-          iconName: "mic-off",
+          iconName: "microphone-off",
           iconColor: "#FF3B30",
         })
         return
@@ -283,7 +283,7 @@ export default function GlassesMirrorFullscreen() {
                 {text: "Continue Recording"},
               ],
               {
-                iconName: "check-circle",
+                iconName: "circle-check",
                 iconColor: "#4CAF50",
               },
             )
@@ -292,7 +292,7 @@ export default function GlassesMirrorFullscreen() {
       } catch (error) {
         console.error("Error recording video:", error)
         showAlert("Recording Error", "Failed to record video", undefined, {
-          iconName: "error",
+          iconName: "alert-circle",
           iconColor: "#FF3B30",
         })
       } finally {

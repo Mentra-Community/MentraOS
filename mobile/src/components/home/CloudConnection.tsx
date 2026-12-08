@@ -55,13 +55,13 @@ export default function CloudConnection() {
     switch (connectionStatus) {
       case "connected":
         return {
-          name: "check-circle",
+          name: "circle-check",
           color: "#4CAF50",
           label: translate("connection:connected"),
         }
       case "connecting":
         return {
-          name: "spinner",
+          name: "loader-2",
           color: "#FB8C00",
           label: translate("connection:connecting"),
         }
