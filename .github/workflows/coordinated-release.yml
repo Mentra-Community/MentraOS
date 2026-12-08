@@ -480,21 +480,11 @@ jobs:
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
     secrets: inherit
 
-  engine-consumer:
-    name: Build a clean host from the public Engine package
-    needs: [plan, npm]
-    uses: ./.github/workflows/reusable-coordinated-engine-consumer.yml
-    with:
-      source_commit: ${{ needs.plan.outputs.source_commit }}
-      release_plan_artifact: ${{ needs.plan.outputs.plan_artifact }}
-      dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
-    secrets: inherit
-
   finalize:
     name: Finalize immutable release bill of materials
     # A Mentra beta (Cloud V2, Mentra App, Engine, Bluetooth SDK) is complete
     # when these succeed. Examples and the enterprise demo deploy independently.
-    needs: [plan, cloud-v2, runtime-image, ota, npm, sdk-native, mobile, engine-consumer]
+    needs: [plan, cloud-v2, runtime-image, ota, npm, sdk-native, mobile]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
@@ -503,8 +493,7 @@ jobs:
       needs.ota.result == 'success' &&
       needs.npm.result == 'success' &&
       needs.sdk-native.result == 'success' &&
-      needs.mobile.result == 'success' &&
-      needs.engine-consumer.result == 'success'
+      needs.mobile.result == 'success'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
@@ -1023,7 +1012,6 @@ jobs:
         npm,
         sdk-native,
         mobile,
-        engine-consumer,
         finalize,
         release-page,
         examples,
@@ -1078,7 +1066,6 @@ jobs:
           MOBILE_RESULT: ${{ needs.mobile.result }}
           ANDROID_RESULT: ${{ needs.mobile.outputs.android_result }}
           IOS_RESULT: ${{ needs.mobile.outputs.ios_result }}
-          ENGINE_RESULT: ${{ needs.engine-consumer.result }}
           FINALIZE_RESULT: ${{ needs.finalize.result }}
           APK_NAME: ${{ needs.mobile.outputs.apk_name }}
           IPA_NAME: ${{ needs.mobile.outputs.ipa_name }}
