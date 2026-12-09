@@ -29,7 +29,6 @@ jest.mock("@/utils/auth/authErrors", () => ({mapAuthError: (error: Error) => err
 jest.mock("@/components/brands/MentraLogoStandalone", () => ({MentraLogoStandalone: () => null}))
 jest.mock("assets/icons/component/AppleIcon", () => () => null, {virtual: true})
 jest.mock("assets/icons/component/GoogleIcon", () => () => null, {virtual: true})
-jest.mock("@expo/vector-icons", () => ({FontAwesome: () => null}))
 jest.mock("@/components/ignite", () => {
   const {Text} = require("react-native")
   return {

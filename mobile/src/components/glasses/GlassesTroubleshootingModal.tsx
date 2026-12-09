@@ -1,8 +1,7 @@
 import {useState, useRef, useEffect} from "react"
 import {View, TouchableOpacity, Modal, Image, ImageStyle, Animated, ScrollView} from "react-native"
-import MaterialIcons from "react-native-vector-icons/MaterialIcons"
 
-import {Button, Text} from "@/components/ignite"
+import {Button, Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {ThemedStyle} from "@/theme"
@@ -183,8 +182,12 @@ const GlassesTroubleshootingModal: React.FC<TroubleshootingModalProps> = ({isVis
       <View style={themed($overlay)}>
         <View style={themed($modalContainer)} className="max-h-[90%]">
           {/* Close button */}
-          <TouchableOpacity onPress={onClose} style={themed($closeButton)}>
-            <MaterialIcons name="close" size={24} color={theme.colors.text} />
+          <TouchableOpacity
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel={translate("common:close")}
+            style={themed($closeButton)}>
+            <Icon name="x" size={24} color={theme.colors.text} />
           </TouchableOpacity>
 
           <ScrollView className="shrink">

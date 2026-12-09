@@ -1,19 +1,9 @@
-import {FontAwesome} from "@expo/vector-icons"
 import {useLocalSearchParams} from "expo-router"
 import {useState} from "react"
-import {
-  ActivityIndicator,
-  Keyboard,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from "react-native"
+import {ActivityIndicator, Keyboard, Modal, Platform, Pressable, ScrollView, TextInput, View} from "react-native"
 
 import {Button, Header, Icon, Screen, Text} from "@/components/ignite"
+import {PasswordToggle} from "@/components/ui/PasswordToggle"
 import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useDeeplink} from "@/contexts/DeeplinkContext"
@@ -143,11 +133,11 @@ export default function EmailLoginScreen() {
                   onSubmitEditing={handleEmailSignIn}
                   returnKeyType="go"
                 />
-                <TouchableOpacity
-                  hitSlop={{top: 16, bottom: 16, left: 16, right: 16}}
-                  onPress={() => setShowPassword(!showPassword)}>
-                  <FontAwesome name={showPassword ? "eye" : "eye-slash"} size={18} color={theme.colors.textDim} />
-                </TouchableOpacity>
+                <PasswordToggle
+                  shown={showPassword}
+                  onToggle={() => setShowPassword(!showPassword)}
+                  color={theme.colors.textDim}
+                />
               </View>
             </View>
 

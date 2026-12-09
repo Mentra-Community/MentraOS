@@ -4,7 +4,6 @@
  */
 
 import {getModelCapabilities} from "@mentra/engine"
-import {MaterialCommunityIcons} from "@expo/vector-icons"
 import {FlashList} from "@shopify/flash-list"
 import {LinearGradient} from "expo-linear-gradient"
 import {useFocusEffect} from "expo-router"
@@ -1600,12 +1599,10 @@ export function GalleryScreen() {
                 }
               }}
               disabled={selectedPhotos.size === 0}
+              accessibilityRole="button"
+              accessibilityLabel={translate("common:share")}
               style={themed($selectionAction)}>
-              <MaterialCommunityIcons
-                name="share-variant"
-                size={GALLERY.selectionIcon}
-                color={theme.colors.foreground}
-              />
+              <Icon name="share" size={GALLERY.selectionIcon} color={theme.colors.foreground} />
             </TouchableOpacity>
           </View>
         ) : (

@@ -1,9 +1,8 @@
 import BottomSheet, {BottomSheetBackdrop, BottomSheetScrollView} from "@gorhom/bottom-sheet"
 import {useCallback, useEffect, useMemo, useState} from "react"
 import {ActivityIndicator, View} from "react-native"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 
-import {Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {PhotoInfo} from "@/types/asg"
@@ -128,11 +127,7 @@ export function MediaMetadataSheet({bottomSheetRef, photo, dimensions, topInset,
               justifyContent: "center",
               backgroundColor: theme.colors.primary_foreground,
             }}>
-            <MaterialCommunityIcons
-              name={photo.is_video ? "video-outline" : "image-outline"}
-              size={22}
-              color={theme.colors.foreground}
-            />
+            <Icon name={photo.is_video ? "video" : "photo"} size={22} color={theme.colors.foreground} />
           </View>
           <View style={{flex: 1}}>
             <Text style={{color: theme.colors.foreground, fontSize: 20, fontWeight: "700"}}>Media details</Text>

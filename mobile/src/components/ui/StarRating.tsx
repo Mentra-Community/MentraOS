@@ -1,6 +1,6 @@
-import {MaterialCommunityIcons} from "@expo/vector-icons"
 import {View, TouchableOpacity, ViewStyle} from "react-native"
 
+import {Icon} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
 import {ThemedStyle} from "@/theme"
@@ -32,12 +32,10 @@ export function StarRating({value, onValueChange, max = 5, style, testID = "star
             accessibilityState={{selected: value === star}}
             onPress={() => onValueChange(star)}
             activeOpacity={0.7}>
-            <MaterialCommunityIcons
-              name={filled ? "star" : "star-outline"}
+            <Icon
+              name={filled ? "star-filled" : "star"}
               size={44}
               color={filled ? theme.colors.primary : theme.colors.border}
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
             />
           </TouchableOpacity>
         )

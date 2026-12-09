@@ -5,10 +5,14 @@ import {initI18n} from "@/i18n"
 
 import {StarRating} from "./StarRating"
 
-// Like the real icon set: a glyph Text that receives the caller's props.
+// The app's Icon draws its glyph as a Text; here the Text says the glyph's name.
 jest.mock("@expo/vector-icons", () => {
   const {Text} = require("react-native")
-  return {MaterialCommunityIcons: ({name, ...props}: {name: string}) => <Text {...props}>{name}</Text>}
+  return {
+    createIconSet:
+      () =>
+      ({name, ...props}: {name: string}) => <Text {...props}>{name}</Text>,
+  }
 })
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => ({theme: {colors: {primary: "gold", border: "gray"}}, themed: () => ({})}),
@@ -60,7 +64,7 @@ test("exposes one distinctly labelled rating control per star with no initial se
   expect(selectedRatings()).toEqual([])
   // Star glyphs are decoration inside each control, not separate announcements.
   expect(screen.queryAllByText(/star/).map((glyph) => glyph.props.children)).toEqual([])
-  expect(screen.getAllByText("star-outline", {includeHiddenElements: true})).toHaveLength(5)
+  expect(screen.getAllByText("star", {includeHiddenElements: true})).toHaveLength(5)
 })
 
 test.each([1, 3, 5])("choosing %i reports it and marks only that rating selected", (rating) => {
@@ -108,6 +112,6 @@ test("a caller-supplied test ID prefixes each star", () => {
   expect(screen.getByTestId("feedback.experienceRating.2").props.accessibilityState).toEqual({selected: true})
   expect(screen.getByTestId("feedback.experienceRating.1").props.accessibilityState).toEqual({selected: false})
   // Filled appearance still covers every star up to the value; only the value itself is selected.
-  expect(screen.getAllByText("star", {includeHiddenElements: true})).toHaveLength(2)
-  expect(screen.getAllByText("star-outline", {includeHiddenElements: true})).toHaveLength(3)
+  expect(screen.getAllByText("star-filled", {includeHiddenElements: true})).toHaveLength(2)
+  expect(screen.getAllByText("star", {includeHiddenElements: true})).toHaveLength(3)
 })

@@ -1,4 +1,3 @@
-import {FontAwesome} from "@expo/vector-icons"
 import {useState} from "react"
 import {
   ActivityIndicator,
@@ -13,6 +12,7 @@ import {
 } from "react-native"
 
 import {Button, Header, Screen, Text} from "@/components/ignite"
+import {PasswordToggle} from "@/components/ui/PasswordToggle"
 import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
@@ -198,11 +198,11 @@ export default function SignupScreen() {
                       placeholderTextColor={theme.colors.textDim}
                       autoFocus={true}
                     />
-                    <TouchableOpacity
-                      hitSlop={{top: 16, bottom: 16, left: 16, right: 16}}
-                      onPress={() => setShowPassword(!showPassword)}>
-                      <FontAwesome name={showPassword ? "eye" : "eye-slash"} size={18} color={theme.colors.textDim} />
-                    </TouchableOpacity>
+                    <PasswordToggle
+                      shown={showPassword}
+                      onToggle={() => setShowPassword(!showPassword)}
+                      color={theme.colors.textDim}
+                    />
                   </View>
                 </View>
 
@@ -219,15 +219,11 @@ export default function SignupScreen() {
                       secureTextEntry={!showConfirmPassword}
                       placeholderTextColor={theme.colors.textDim}
                     />
-                    <TouchableOpacity
-                      hitSlop={{top: 16, bottom: 16, left: 16, right: 16}}
-                      onPress={() => setShowConfirmPassword(!showConfirmPassword)}>
-                      <FontAwesome
-                        name={showConfirmPassword ? "eye" : "eye-slash"}
-                        size={18}
-                        color={theme.colors.textDim}
-                      />
-                    </TouchableOpacity>
+                    <PasswordToggle
+                      shown={showConfirmPassword}
+                      onToggle={() => setShowConfirmPassword(!showConfirmPassword)}
+                      color={theme.colors.textDim}
+                    />
                   </View>
                 </View>
 

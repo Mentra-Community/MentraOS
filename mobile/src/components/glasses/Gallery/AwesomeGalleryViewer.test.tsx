@@ -70,13 +70,6 @@ jest.mock("react-native-awesome-gallery", () => {
     default: MockGallery,
   }
 })
-jest.mock("react-native-vector-icons/MaterialCommunityIcons", () => {
-  const React = require("react")
-  const {Text} = require("react-native")
-  return function MockMaterialCommunityIcon({name}: {name: string}) {
-    return React.createElement(Text, null, name)
-  }
-})
 jest.mock("react-native-video", () => {
   const React = require("react")
   return React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
@@ -108,7 +101,7 @@ describe("CustomOverlay", () => {
     expect(getByText("3 / 8")).toBeTruthy()
     expect(getByText("chevron-left")).toBeTruthy()
     expect(getByText("info")).toBeTruthy()
-    expect(getByText("share-variant")).toBeTruthy()
+    expect(getByText("share")).toBeTruthy()
     fireEvent.press(getByLabelText("Close media viewer"))
     fireEvent.press(getByLabelText("Show media details"))
     fireEvent.press(getByLabelText("Share media"))
@@ -359,12 +352,12 @@ describe("gallery video playback", () => {
 
   it("preserves a user pause when seeking near the end and resumes without replaying", () => {
     const {view} = renderVideo()
-    fireEvent.press(view.getByText("pause"))
+    fireEvent.press(view.getByText("player-pause-filled"))
     emitSlider("onSlidingStart")
     emitSlider("onSlidingComplete", duration)
     emitVideo("onProgress", {currentTime: duration - 0.1})
     expect(mockVideoProps.paused).toBe(true)
-    fireEvent.press(view.getByText("play"))
+    fireEvent.press(view.getByText("player-play-filled"))
     expect(mockVideoProps.paused).toBe(false)
     expect(mockSeek).toHaveBeenCalledTimes(1)
   })
@@ -376,7 +369,7 @@ describe("gallery video playback", () => {
     emitVideo("onProgress", {currentTime: duration - 1})
     expect(mockSliderProps.value).toBe(duration)
     expect(mockVideoProps.paused).toBe(true)
-    fireEvent.press(view.getByText("replay"))
+    fireEvent.press(view.getByText("rotate"))
     expect(mockSeek).toHaveBeenLastCalledWith(0)
     expect(mockSliderProps.value).toBe(0)
     emitVideo("onSeek", {currentTime: 0, seekTime: 0})
@@ -388,7 +381,7 @@ describe("gallery video playback", () => {
     emitVideo("onProgress", {currentTime: duration - 0.033})
     emitVideo("onEnd")
     expect(mockVideoProps.paused).toBe(true)
-    expect(view.getByText("replay")).toBeTruthy()
+    expect(view.getByText("rotate")).toBeTruthy()
     expect(mockSliderProps.value).toBe(duration)
   })
 
@@ -399,7 +392,7 @@ describe("gallery video playback", () => {
     emitSlider("onSlidingComplete", 30)
     expect(mockVideoProps.paused).toBe(true)
     emitVideo("onSeek", {currentTime: 30, seekTime: 30})
-    fireEvent.press(view.getByText("play"))
+    fireEvent.press(view.getByText("player-play-filled"))
     expect(mockSeek).toHaveBeenCalledTimes(1)
     expect(mockSeek).toHaveBeenLastCalledWith(30)
     expect(mockVideoProps.paused).toBe(false)
@@ -412,9 +405,9 @@ describe("gallery video playback", () => {
     emitSlider("onSlidingComplete", 30)
     emitVideo("onEnd")
     expect(mockSliderProps.value).toBe(30)
-    expect(view.queryByText("replay")).toBeNull()
+    expect(view.queryByText("rotate")).toBeNull()
     emitVideo("onSeek", {currentTime: 30, seekTime: 30})
-    fireEvent.press(view.getByText("play"))
+    fireEvent.press(view.getByText("player-play-filled"))
     expect(mockSeek).toHaveBeenCalledTimes(1)
     expect(mockSeek).toHaveBeenLastCalledWith(30)
     expect(mockVideoProps.paused).toBe(false)
@@ -423,12 +416,12 @@ describe("gallery video playback", () => {
   it.each([false, true])("ignores queued final progress/end after a backward seek (paused=%s)", (paused) => {
     const {view} = renderVideo()
     emitVideo("onProgress", {currentTime: duration - 0.01})
-    if (paused) fireEvent.press(view.getByText("pause"))
+    if (paused) fireEvent.press(view.getByText("player-pause-filled"))
     emitSlider("onSlidingStart")
     emitSlider("onSlidingComplete", 30)
     finishVideo()
     expect(mockSliderProps.value).toBe(30)
-    expect(view.queryByText("replay")).toBeNull()
+    expect(view.queryByText("rotate")).toBeNull()
     expect(mockVideoProps.paused).toBe(true)
     emitVideo("onSeek", {currentTime: 30, seekTime: 30})
     emitVideo("onProgress", {currentTime: 30.25})
@@ -439,7 +432,7 @@ describe("gallery video playback", () => {
   it("ignores queued final progress/end after replay and still completes the replay", () => {
     const {view} = renderVideo()
     finishVideo()
-    fireEvent.press(view.getByText("replay"))
+    fireEvent.press(view.getByText("rotate"))
     finishVideo()
     expect(mockSliderProps.value).toBe(0)
     expect(mockVideoProps.paused).toBe(true)
@@ -448,7 +441,7 @@ describe("gallery video playback", () => {
     emitVideo("onProgress", {currentTime: 1})
     expect(mockSliderProps.value).toBe(1)
     finishVideo()
-    expect(view.getByText("replay")).toBeTruthy()
+    expect(view.getByText("rotate")).toBeTruthy()
   })
 
   it("settles from progress at the seek target when onSeek is absent", () => {
@@ -471,7 +464,7 @@ describe("gallery video playback", () => {
     emitSlider("onSlidingStart")
     await act(async () => emitSlider("onSlidingComplete", time))
     finishVideo()
-    expect(view.getByText("replay")).toBeTruthy()
+    expect(view.getByText("rotate")).toBeTruthy()
     expect(mockVideoProps.paused).toBe(true)
   })
 
@@ -493,7 +486,7 @@ describe("gallery video playback", () => {
     expect(mockVideoProps.paused).toBe(false)
     expect(mockGalleryProps.swipeEnabled).toBe(true)
     finishVideo()
-    expect(view.getByText("replay")).toBeTruthy()
+    expect(view.getByText("rotate")).toBeTruthy()
   })
 
   it("does not stay paused if the optional native position read rejects", async () => {
@@ -538,12 +531,12 @@ describe("gallery video playback", () => {
   it("ignores a late end event after replay starts", () => {
     const {view} = renderVideo()
     finishVideo()
-    fireEvent.press(view.getByText("replay"))
+    fireEvent.press(view.getByText("rotate"))
     emitVideo("onEnd")
     emitVideo("onSeek", {currentTime: 0, seekTime: 0})
     expect(mockVideoProps.paused).toBe(false)
     expect(mockSliderProps.value).toBe(0)
-    expect(view.queryByText("replay")).toBeNull()
+    expect(view.queryByText("rotate")).toBeNull()
   })
 
   it("restarts when returning to a video after swiping away", () => {
@@ -555,7 +548,7 @@ describe("gallery video playback", () => {
     expect(mockSeek).toHaveBeenLastCalledWith(0)
     emitVideo("onSeek", {currentTime: 0, seekTime: 0})
     expect(mockVideoProps.paused).toBe(false)
-    expect(view.queryByText("replay")).toBeNull()
+    expect(view.queryByText("rotate")).toBeNull()
   })
 
   it("does not let an inactive video's error unlock another video's scrub", () => {

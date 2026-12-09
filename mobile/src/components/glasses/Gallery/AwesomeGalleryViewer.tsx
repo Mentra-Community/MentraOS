@@ -11,11 +11,11 @@ import {View, TouchableOpacity, Modal, StatusBar, Text, useWindowDimensions} fro
 import Gallery, {GalleryRef} from "react-native-awesome-gallery"
 import {GestureHandlerRootView} from "react-native-gesture-handler"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 import Video from "react-native-video"
 
 import {Icon} from "@/components/ignite/Icon"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {translate} from "@/i18n"
 import {ThemedStyle} from "@/theme"
 import {PhotoInfo} from "@/types/asg"
 
@@ -282,7 +282,7 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
       {hasError && (
         <View style={themed($errorContainer)} pointerEvents="none">
           <View style={themed($errorBadge)}>
-            <MaterialCommunityIcons name="alert-circle" size={60} color="#FF6B6B" />
+            <Icon name="alert-circle" size={60} color="#FF6B6B" />
             <Text style={themed($errorTitle)}>Playback Error</Text>
             <Text style={themed($errorMessage)}>{errorMessage}</Text>
             <Text style={themed($errorSubtext)}>This video may be corrupted or in an unsupported format.</Text>
@@ -331,9 +331,11 @@ const VideoPlayerItem = memo(function VideoPlayerItem({
                   }
                 }}
                 style={themed($playButtonInline)}
+                accessibilityRole="button"
+                accessibilityLabel={translate(isPlaying ? "common:pause" : hasEnded ? "common:replay" : "common:play")}
                 hitSlop={{top: 10, bottom: 10, left: 10, right: 10}}>
-                <MaterialCommunityIcons
-                  name={isPlaying ? "pause" : hasEnded ? "replay" : "play"}
+                <Icon
+                  name={isPlaying ? "player-pause-filled" : hasEnded ? "rotate" : "player-play-filled"}
                   size={28}
                   color="white"
                 />
@@ -504,7 +506,7 @@ export function CustomOverlay({onClose, currentIndex, total, onDetails, onShare,
             accessibilityRole="button"
             onPress={onShare}
             style={themed($actionButton)}>
-            <MaterialCommunityIcons name="share-variant" size={24} color={theme.colors.foreground} />
+            <Icon name="share" size={24} color={theme.colors.foreground} />
           </TouchableOpacity>
         )}
       </View>

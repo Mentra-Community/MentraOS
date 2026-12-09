@@ -26,7 +26,6 @@ jest.mock("@gorhom/bottom-sheet", () => {
 jest.mock("./loadMediaMetadata", () => ({
   loadMediaMetadata: jest.fn(),
 }))
-jest.mock("react-native-vector-icons/MaterialCommunityIcons", () => () => null)
 
 describe("MediaMetadataSheet", () => {
   it("mounts closed without animation and enables Android pan-to-dismiss gestures", () => {

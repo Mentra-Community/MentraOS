@@ -12,7 +12,6 @@ import {
   Platform,
   TouchableWithoutFeedback,
 } from "react-native"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 
 import {Icon, Text} from "@/components/ignite"
 import GlassView from "@/components/ui/GlassView"
@@ -86,7 +85,7 @@ const SelectSetting: React.FC<SelectSettingProps> = ({
           <Text text={label} style={[themed($label), isVertical && themed($labelVertical)]} />
           <View style={[themed($valueContainer), isVertical && themed($valueContainerVertical)]}>
             <Text text={selectedLabel} style={themed($valueText)} />
-            <Icon icon="caretRight" size={16} color={theme.colors.textDim} />
+            <Icon name="chevron-right" size={16} color={theme.colors.textDim} />
           </View>
         </TouchableOpacity>
       </GlassView>
@@ -113,12 +112,14 @@ const SelectSetting: React.FC<SelectSettingProps> = ({
                     renderItem={({item}) => (
                       <Pressable
                         style={themed($optionItem)}
+                        accessibilityRole="button"
+                        accessibilityState={{selected: item.value === value}}
                         onPress={() => {
                           onValueChange(item.value)
                           setModalVisible(false)
                         }}>
                         {item.value === value ? (
-                          <MaterialCommunityIcons name="check" size={24} color={theme.colors.primary} />
+                          <Icon name="check" size={24} color={theme.colors.primary} />
                         ) : (
                           <View style={{width: 24, height: 24}} />
                         )}

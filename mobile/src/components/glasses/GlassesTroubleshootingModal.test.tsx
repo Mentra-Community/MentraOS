@@ -4,7 +4,6 @@ import type {ReactNode} from "react"
 import en from "@/i18n/en"
 import GlassesTroubleshootingModal, {getModelSpecificTips} from "./GlassesTroubleshootingModal"
 
-jest.mock("react-native-vector-icons/MaterialIcons", () => () => null)
 jest.mock("@/utils/getGlassesImage", () => ({getGlassesImage: () => 1}))
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => {
@@ -21,6 +20,7 @@ jest.mock("@/i18n", () => ({
 jest.mock("@/components/ignite", () => {
   const {Text, TouchableOpacity} = require("react-native")
   return {
+    Icon: () => null,
     Text: ({text, children}: {text?: string; children?: ReactNode}) => <Text>{text ?? children}</Text>,
     Button: ({text, onPress, disabled}: {text: string; onPress: () => void; disabled?: boolean}) => (
       <TouchableOpacity onPress={onPress} disabled={disabled}>

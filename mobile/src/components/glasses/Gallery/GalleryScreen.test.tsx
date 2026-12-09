@@ -78,7 +78,6 @@ jest.mock("react-native-shimmer-placeholder", () => {
   }
 })
 jest.mock("react-native-share", () => ({__esModule: true, default: {open: jest.fn()}}))
-jest.mock("@expo/vector-icons", () => ({MaterialCommunityIcons: () => null}))
 jest.mock("@/components/ignite", () => {
   const {Text} = require("react-native")
   return {
@@ -471,6 +470,7 @@ test("every icon the screen draws is in the app's icon font", async () => {
     "download",
     "photo",
     "player-play-filled",
+    "share",
     "trash",
     "x",
   ])

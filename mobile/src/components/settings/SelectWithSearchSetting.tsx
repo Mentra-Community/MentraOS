@@ -13,7 +13,6 @@ import {
   Platform,
   TouchableWithoutFeedback,
 } from "react-native"
-import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons"
 
 import {Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -90,7 +89,7 @@ const SelectWithSearchSetting = ({
         <Text text={label} style={themed($label)} />
         <View style={themed($valueContainer)}>
           <Text text={selectedLabel} style={themed($valueText)} />
-          <Icon icon="caretRight" size={16} color={theme.colors.textDim} />
+          <Icon name="chevron-right" size={16} color={theme.colors.textDim} />
         </View>
       </TouchableOpacity>
 
@@ -120,8 +119,10 @@ const SelectWithSearchSetting = ({
                     {search.length > 0 && (
                       <TouchableOpacity
                         onPress={() => setSearch("")}
+                        accessibilityRole="button"
+                        accessibilityLabel={translate("home:searchClear")}
                         hitSlop={{top: 10, bottom: 10, left: 10, right: 10}}>
-                        <MaterialCommunityIcons name="close" size={20} color={theme.colors.textDim} />
+                        <Icon name="x" size={20} color={theme.colors.textDim} />
                       </TouchableOpacity>
                     )}
                   </View>
@@ -133,13 +134,15 @@ const SelectWithSearchSetting = ({
                     renderItem={({item}) => (
                       <Pressable
                         style={themed($optionItem)}
+                        accessibilityRole="button"
+                        accessibilityState={{selected: item.value === value}}
                         onPress={() => {
                           onValueChange(item.value)
                           setModalVisible(false)
                           setSearch("")
                         }}>
                         {item.value === value ? (
-                          <MaterialCommunityIcons name="check" size={24} color={theme.colors.primary} />
+                          <Icon name="check" size={24} color={theme.colors.primary} />
                         ) : (
                           <View style={{width: 24, height: 24}} />
                         )}

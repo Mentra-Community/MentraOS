@@ -14,12 +14,12 @@ import {
 } from "react-native"
 import * as RNFS from "@dr.pogodin/react-native-fs"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
-import Icon from "react-native-vector-icons/MaterialIcons"
 
-import {Text} from "@/components/ignite"
+import {Icon, Text} from "@/components/ignite"
 import GlassesDisplayMirror from "@/components/mirror/GlassesDisplayMirror"
 import {SimulatedGlassesControls} from "@/components/mirror/SimulatedGlassesControls"
 import {useAppTheme} from "@/contexts/ThemeContext"
+import {translate} from "@/i18n"
 import {useNavigationStore} from "@/stores/navigation"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
@@ -335,14 +335,22 @@ export default function GlassesMirrorFullscreen() {
         </TouchableOpacity>
 
         {/* Camera toggle on/off button */}
-        <TouchableOpacity style={[themed($cameraToggleButton), {top: insets.top + 20}]} onPress={toggleCameraOnOff}>
-          <Icon name={isCameraOn ? "videocam" : "videocam-off"} size={28} color={theme.colors.icon} />
+        <TouchableOpacity
+          style={[themed($cameraToggleButton), {top: insets.top + 20}]}
+          accessibilityRole="button"
+          accessibilityLabel={translate(isCameraOn ? "mirror:cameraOff" : "mirror:cameraOn")}
+          onPress={toggleCameraOnOff}>
+          <Icon name={isCameraOn ? "video" : "video-off"} size={28} color={theme.colors.icon} />
         </TouchableOpacity>
 
         {/* Camera flip button - only show when camera is on */}
         {isCameraOn && (
-          <TouchableOpacity style={[themed($flipCameraButton), {top: insets.top + 20}]} onPress={toggleCamera}>
-            <Icon name="flip-camera-ios" size={28} color={theme.colors.icon} />
+          <TouchableOpacity
+            style={[themed($flipCameraButton), {top: insets.top + 20}]}
+            accessibilityRole="button"
+            accessibilityLabel={translate("mirror:switchCamera")}
+            onPress={toggleCamera}>
+            <Icon name="camera-rotate" size={28} color={theme.colors.icon} />
           </TouchableOpacity>
         )}
 
@@ -358,7 +366,7 @@ export default function GlassesMirrorFullscreen() {
               onPress={toggleRecording}
             >
               {isRecording ? (
-                <Icon name="stop" size={36} color="white" />
+                <Icon name="player-stop-filled" size={36} color="white" />
               ) : (
                 <View style={$recordButtonInner} />
               )}
@@ -374,8 +382,12 @@ export default function GlassesMirrorFullscreen() {
 
         {/* Gallery button - goes back to main screen to view gallery */}
         {!isRecording && (
-          <TouchableOpacity style={[themed($videosButton), {bottom: insets.bottom + 40}]} onPress={() => goBack()}>
-            <Icon name="photo-library" size={24} color={theme.colors.icon} />
+          <TouchableOpacity
+            style={[themed($videosButton), {bottom: insets.bottom + 40}]}
+            accessibilityRole="button"
+            accessibilityLabel={translate("mirror:gallery")}
+            onPress={() => goBack()}>
+            <Icon name="photo" size={24} color={theme.colors.icon} />
             {recordingCount > 0 && (
               <View style={themed($badgeContainer)}>
                 <Text style={themed($badgeText)}>{recordingCount}</Text>

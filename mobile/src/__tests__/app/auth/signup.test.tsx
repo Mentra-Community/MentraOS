@@ -20,7 +20,6 @@ jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => ({theme: {colors: {textDim: "gray"}, spacing: {s4: 16}}, themed: () => ({})}),
 }))
-jest.mock("@expo/vector-icons", () => ({FontAwesome: () => null}))
 jest.mock("@/components/ignite", () => {
   const {Pressable, Text} = require("react-native")
   return {
@@ -30,6 +29,7 @@ jest.mock("@/components/ignite", () => {
       </Pressable>
     ),
     Header: () => null,
+    Icon: () => null,
     Screen: ({children}: {children: ReactNode}) => children,
     Text: ({tx, children}: {tx?: string; children?: ReactNode}) => <Text>{tx ?? children}</Text>,
   }
