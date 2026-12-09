@@ -32,13 +32,6 @@ export const setCameraFovOverride = mock(async (request: Record<string, unknown>
   timestamp: 1,
 }))
 export const releaseCameraFovOverride = mock(async (_leaseId: string) => ({ready: true}))
-export const restoreLegacyCameraFov = mock(async () => {})
-export const setLegacyCameraFov = mock(async (request: Record<string, unknown>) => ({
-  requestId: "legacy",
-  fov: request.fov,
-  roiPosition: request.roiPosition ?? "center",
-  timestamp: 1,
-}))
 export const updateBluetoothSettings = mock(async (_patch: Record<string, unknown>) => {})
 
 export function emitLc3Frame(lc3: number[]): void {
@@ -55,10 +48,8 @@ function installAudioBluetoothSdk(): void {
     pcmStreamPlayUrl,
     pcmStreamWrite,
     releaseCameraFovOverride,
-    restoreLegacyCameraFov,
     setCameraFovOverride,
     setGlassesMediaVolume,
-    setLegacyCameraFov,
     setOwnAppAudioPlaying,
     updateBluetoothSettings,
   })
@@ -92,7 +83,5 @@ export function resetAudioTestMocks(): void {
   sendAudioFrame.mockClear()
   setCameraFovOverride.mockClear()
   releaseCameraFovOverride.mockClear()
-  restoreLegacyCameraFov.mockClear()
-  setLegacyCameraFov.mockClear()
   updateBluetoothSettings.mockClear()
 }

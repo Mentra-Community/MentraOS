@@ -2,7 +2,7 @@
 
 import {beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
 
-import {releaseCameraFovOverride, resetAudioTestMocks, setCameraFovOverride, setLegacyCameraFov} from "./audioTestMocks"
+import {releaseCameraFovOverride, resetAudioTestMocks, setCameraFovOverride} from "./audioTestMocks"
 
 // The real glasses store drags react-native, which bun can't parse.
 let glassesState = {connection: {state: "connected"}}
@@ -29,12 +29,10 @@ describe("PhoneCameraFovCoordinator", () => {
     const result = await coordinator.setOverride("com.docs", {fov: 102, roiPosition: "center"})
     expect(result).toMatchObject({fov: 102, roiPosition: "center"})
     expect(setCameraFovOverride).not.toHaveBeenCalled()
-    expect(setLegacyCameraFov).not.toHaveBeenCalled()
 
     setGlassesConnected(true)
     await coordinator.reapplyEffectiveOverride()
     expect(setCameraFovOverride).toHaveBeenCalledWith(expect.objectContaining({fov: 102, roiPosition: "center"}))
-    expect(setLegacyCameraFov).not.toHaveBeenCalled()
   })
 
   test("waits for capture teardown and reserves cleanup ahead of a respawn's new crop", async () => {
@@ -257,6 +255,5 @@ describe("PhoneCameraFovCoordinator", () => {
     const coordinator = new PhoneCameraFovCoordinator()
 
     await expect(coordinator.setOverride("com.a", {fov: 62})).rejects.toThrow("timed out")
-    expect(setLegacyCameraFov).not.toHaveBeenCalled()
   })
 })
