@@ -342,17 +342,17 @@ describe("MiniappLauncher", () => {
     expect(mockRouter.spawnCalls[1].hostTrustedSystem).toBe(false)
   })
 
-  test("a local build connects to its console as it spawns, and disconnects when it stops", async () => {
+  test("a dev app connects to its console as it spawns, and disconnects when it stops", async () => {
     activeVersion = "dev-1234"
     releaseSource = "local"
     releaseReloadUrl = "ws://192.168.1.20:8081/__mentra_dev"
-    await miniappLauncher.ensureRunning("com.x")
+    await miniappLauncher.ensureRunning("com.x@dev")
     // Before the context runs its first line, so none of its logs are lost.
-    expect(bridgeCalls).toEqual(["connect com.x ws://192.168.1.20:8081/__mentra_dev"])
-    await miniappLauncher.stop("com.x")
-    expect(bridgeCalls.at(-1)).toBe("disconnect com.x")
+    expect(bridgeCalls).toEqual(["connect com.x@dev ws://192.168.1.20:8081/__mentra_dev"])
+    await miniappLauncher.stop("com.x@dev")
+    expect(bridgeCalls.at(-1)).toBe("disconnect com.x@dev")
 
-    // Any other build has no console: a connection a local build left is closed.
+    // A release has no console.
     bridgeCalls = []
     activeVersion = "1.0.0"
     releaseSource = "url"
@@ -431,8 +431,6 @@ describe("MiniappLauncher", () => {
       uiOriginName: "com.x",
       devBuild: false,
     })
-    // A release: its data and tokens are the package's own.
-    expect(mockRouter.spawnCalls[0].developmentBuild).toBe(false)
     expect(miniappLauncher.isRunning("com.x")).toBe(true)
   })
 
@@ -441,23 +439,22 @@ describe("MiniappLauncher", () => {
     await miniappLauncher.ensureRunning("com.x")
     expect(miniappFileUrl("com.x", "photo-1.jpg")).toBe("https://com.x.miniapp.invalid/.mentra/files/photo-1.jpg")
 
-    // A development build's screen is on its development origin, and so are its files.
-    await miniappLauncher.stop("com.x")
+    // The package's dev app's screen is on the package's development origin, and so are its files.
     activeVersion = "dev-1234-a"
-    await miniappLauncher.ensureRunning("com.x")
-    expect(miniappFileUrl("com.x", "photo-1.jpg")).toBe(
+    await miniappLauncher.ensureRunning("com.x@dev")
+    expect(miniappFileUrl("com.x@dev", "photo-1.jpg")).toBe(
       "https://invalid.dev.com.x.miniapp.invalid/.mentra/files/photo-1.jpg",
     )
   })
 
-  test("a development build's screen origin serves the package's files, as an installed one does", async () => {
+  test("a dev app's screen origin serves its files, as an installed one does", async () => {
     const {miniappFileUrl, resetMiniappScreenOriginsForTests} = await import("../miniappScreenOrigin")
     resetMiniappScreenOriginsForTests()
     activeVersion = "dev-1234"
     releaseSource = "local"
-    const result = await miniappLauncher.ensureRunning("com.mentra.notes")
+    const result = await miniappLauncher.ensureRunning("com.mentra.notes@dev")
     expect(result.uiOrigin).toBe("https://invalid.dev.com.mentra.notes.miniapp.invalid")
-    expect(miniappFileUrl("com.mentra.notes", "photo-1.jpg")).toBe(`${result.uiOrigin}/.mentra/files/photo-1.jpg`)
+    expect(miniappFileUrl("com.mentra.notes@dev", "photo-1.jpg")).toBe(`${result.uiOrigin}/.mentra/files/photo-1.jpg`)
   })
 
   test("loads an installed screen from the package's own origin on iOS", async () => {
@@ -506,9 +503,10 @@ describe("MiniappLauncher", () => {
     }
   })
 
-  test("a development build loads from its development origin, never the package's, and is marked a development build", async () => {
+  test("a dev or local app loads from its package's development origin, never the package's, marked a dev build", async () => {
     activeVersion = "dev-1234-a"
-    const resolved = await miniappLauncher.resolveBundle("com.x")
+    expect((await miniappLauncher.resolveBundle("com.x@local"))?.uiOriginName).toBe("invalid.dev.com.x")
+    const resolved = await miniappLauncher.resolveBundle("com.x@dev")
     expect(resolved?.uiUri).toBe("https://invalid.dev.com.x.miniapp.invalid/ui/index.html")
     expect(resolved?.uiOrigin).toBe("https://invalid.dev.com.x.miniapp.invalid")
     expect(resolved?.uiOriginName).toBe("invalid.dev.com.x")
@@ -516,15 +514,15 @@ describe("MiniappLauncher", () => {
     expect(resolved?.devBuild).toBe(true)
   })
 
-  test("a development build of a system package spawns as a development build, with no system trust", async () => {
+  test("a system package's dev app spawns with no system trust", async () => {
     ;(reactNative.Platform as {OS: string}).OS = "ios"
     activeVersion = "dev-1234-a"
     // Even under an identity that would be trusted for a release of the name.
     releaseSource = "bundled_asset"
-    const result = await miniappLauncher.ensureRunning("com.mentra.notes")
+    const result = await miniappLauncher.ensureRunning("com.mentra.notes@dev")
     expect(result.uiUri).toBe("miniapp://invalid.dev.com.mentra.notes/ui/index.html")
     expect(result.uiOriginName).toBe("invalid.dev.com.mentra.notes")
-    expect(mockRouter.spawnCalls[0]).toMatchObject({developmentBuild: true, hostTrustedSystem: false})
+    expect(mockRouter.spawnCalls[0]).toMatchObject({packageName: "com.mentra.notes@dev", hostTrustedSystem: false})
   })
 
   test("ensureRunning is idempotent — no second spawn for a live context", async () => {

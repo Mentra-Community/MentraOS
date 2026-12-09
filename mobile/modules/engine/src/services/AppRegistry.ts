@@ -1,10 +1,12 @@
 /**
  * AppRegistry — on-disk install/uninstall registry for local miniapps.
  *
- * Owns the `Documents/lmas/<packageName>/<version>/` filesystem layout, the
+ * Owns the `Documents/lmas/<appId>/<version>/` filesystem layout, the
  * one installer every source uses (QR/manual releases, bundled ZIPs,
  * deployment-managed releases, development builds), and the active-version pointer
- * in MMKV. It does NOT touch the apps store directly — instead it notifies
+ * in MMKV. Every installed app is keyed by its app id (`miniappAppId.ts`): a release by its package name, a
+ * package's dev and local-network apps by `<pkg>@dev` and `<pkg>@local`, each installed beside the release with its
+ * own versions, pointer and metadata. Where a method below says `packageName`, it takes an app id. It does NOT touch the apps store directly — instead it notifies
  * subscribers when the install set changes, so the host (mobile manager, OEM
  * app) can refresh its own state.
  *
@@ -21,7 +23,6 @@
  *   - getInstalledMiniapps()                ClientApp[] derived from disk
  *   - getActiveVersion(packageName)         active version string for a package
  *   - getPublisherKeyFingerprint(pkg)       recorded publisher signer, if any
- *   - isDevelopmentBuild(pkg)               a build installed from a local address runs for the package
  *   - getBundleDir / getMiniappManifest     filesystem helpers used by hosts
  *   - subscribe(fn)                         register a refresh listener
  */
@@ -65,11 +66,8 @@ import {checkMiniappRunsOnPhone} from "./miniappInstallCompatibility"
 import {normalizeManifestActions} from "./manifestActions"
 import {normalizeManifestPermissions} from "./manifestPermissions"
 import {isFileUriInside} from "./miniappPaths"
-import {
-  DevelopmentBuildInstalledError,
-  miniappInstallIdentityError,
-  type MiniappInstallExpectations,
-} from "./miniappInstallIdentity"
+import {miniappInstallIdentityError, type MiniappInstallExpectations} from "./miniappInstallIdentity"
+import {isDevelopmentApp, miniappAppId, packageNameOfApp, type MiniappAppOrigin} from "./miniappAppId"
 import {isAssignedByCurrentWorkspace, takeLegacyDevelopmentSelections} from "./miniappDataPartition"
 import {miniappRunningRegistry} from "./MiniappRunningRegistry"
 import {assertPublisherIdentityPolicy} from "./publisherIdentityPolicy"
@@ -151,11 +149,11 @@ interface InstalledLma {
  * Where an installed release came from. `url`: installed from the miniapp's own URL (`sourceUrl`).
  * `direct_download`: a release Fleet installed from a resolved URL, or a release QR on an earlier Mentra App.
  * `bundled_asset`: the ZIP this build ships.
- * `deployment_manifest`: a workspace's deployment manifest. `local`: a development build, installed from a local
- * address (`sourceUrl`), such as the URL `mentra dev` prints, or a release QR. It is always a `dev-*` directory, updates
- * from that address only, never gets system privileges, keeps its data apart and gets tokens marked as a local build;
- * only the person replaces it ({@link AppRegistry.isDevelopmentBuild}). `dev_snapshot`: a development build an earlier
- * Mentra App installed without recording its address; read, never written.
+ * `deployment_manifest`: a workspace's deployment manifest. `local`: a build of a package's dev or local app
+ * (`<pkg>@dev`, `<pkg>@local`), installed from a local address (`sourceUrl`), such as the URL `mentra dev` prints, or a
+ * release QR. It is always a `dev-*` directory, updates from that address only, never gets system privileges, keeps its
+ * data apart and gets tokens marked as a local build. `dev_snapshot`: a development build an earlier Mentra App
+ * installed without recording its address; read, never written.
  */
 export type MiniappReleaseSource =
   | "direct_download"
@@ -236,10 +234,15 @@ interface StoredInstallReasons {
 /** Options shared by every install entry point. */
 export interface InstallBundleOptions {
   /**
-   * Install under this version instead of `manifest.version`. The dev caching
-   * path uses `dev-<ms>` so snapshots coexist with semver-installed versions.
+   * Install under this version instead of `manifest.version`: a dev or local app's builds are `dev-<ms>`, which sort
+   * by install time.
    */
   versionOverride?: string
+  /**
+   * Install the package's dev or local app (`<pkg>@dev`, `<pkg>@local`) instead of its release. Its version must be a
+   * `dev-*` override, and only such an install may have one.
+   */
+  developmentApp?: Exclude<MiniappAppOrigin, "release">
   /** Recorded with the release. Installs write only current sources. */
   releaseIdentity?: InstallableReleaseIdentity
   /** The archive's manifest must name this package. */
@@ -596,6 +599,8 @@ interface InstalledBundle {
 interface UnpackOptions {
   onProgress?: InstallBundleOptions["onProgress"]
   whenStaged?: () => Promise<void>
+  /** The app the bundle installs as: its package's release, or its dev or local app. */
+  origin?: MiniappAppOrigin
 }
 
 /**
@@ -636,7 +641,7 @@ async function unpackMiniApp(
       () =>
         withExtractedMiniApp(zipPath, expected, options.onProgress, (extracted) =>
           activateExtractedMiniApp(
-            extracted,
+            asApp(extracted, options.origin),
             versionOverride,
             expected,
             beforeActivate,
@@ -654,7 +659,7 @@ async function unpackMiniApp(
     return completeInstallFilesystemTransaction(
       () =>
         activateExtractedMiniApp(
-          extracted,
+          asApp(extracted, options.origin),
           versionOverride,
           expected,
           beforeActivate,
@@ -670,8 +675,14 @@ async function unpackMiniApp(
 interface ExtractedMiniApp {
   directory: Directory
   operationId: string
+  /** The manifest's package name, until {@link asApp} names the app it installs as. */
   packageName: string
   manifestVersion: string
+}
+
+/** Once its manifest checked out, the bundle installs as its package's app of `origin`: under that app id. */
+function asApp(extracted: ExtractedMiniApp, origin: MiniappAppOrigin = "release"): ExtractedMiniApp {
+  return {...extracted, packageName: miniappAppId(extracted.packageName, origin)}
 }
 
 /** Unzip into a private cache directory, run `run`, and always remove the directory afterwards. */
@@ -934,11 +945,11 @@ class AppRegistry {
   }
 
   /**
-   * The installed release (not a `dev-*` snapshot) that stands for the package: the stored active version when it
-   * is a release on disk, else the newest release. Null when only development builds are on disk. Reads only.
+   * The installed release that stands for the package: the stored active version when it is on disk, else the newest
+   * release. Null when no release is installed. Reads only.
    */
   public getActiveReleaseVersion(packageName: string): string | null {
-    const versions = this.getInstalledVersions(packageName).filter((version) => !version.startsWith("dev-"))
+    const versions = this.getInstalledVersions(packageName)
     if (versions.length === 0) return null
     const active = storage.load<string>(activeVersionKey(packageName))
     if (active.is_ok() && versions.includes(active.value)) return active.value
@@ -960,17 +971,6 @@ class AppRegistry {
     return this.getPackageNames().filter((packageName) =>
       readStoredInstallReasons(packageName)?.reasons.includes("assignment"),
     )
-  }
-
-  /**
-   * A development build is installed for the package: a `dev-*` build from a local address, such as the URL `mentra
-   * dev` prints. It runs in place of any release of the name while the deployment allows development, and only the
-   * person replaces it, by uninstalling the package or installing a release themselves. An automatic update from
-   * another URL, a workspace's deployment manifest, a default miniapp and a Fleet assignment never do: the installer
-   * refuses them ({@link DevelopmentBuildInstalledError}), and they leave the package alone.
-   */
-  public isDevelopmentBuild(packageName: string): boolean {
-    return this.getInstalledVersions(packageName).some((version) => version.startsWith("dev-"))
   }
 
   /** Add the `assignment` reason (or replace its assignment), keeping every other reason. */
@@ -1059,6 +1059,7 @@ class AppRegistry {
     this.cleanupInterruptedInstallCache()
     this.recoverInterruptedActivations()
     migrateDevelopmentRecords(this)
+    migrateDevelopmentApps(this)
   }
 
   /**
@@ -1324,7 +1325,6 @@ class AppRegistry {
    */
   public installFromUrl(url: string, opts?: InstallBundleOptions): AsyncResult<void, Error> {
     return Res.try_async(async () => {
-      if (opts?.expectedPackageName) this.assertMayReplaceDevelopmentBuild(opts.expectedPackageName, opts.versionOverride, opts)
       const bytes = opts?.downloadBundle
         ? await downloadWith(opts.downloadBundle, url, opts)
         : await downloadMiniAppZip(url, {
@@ -1349,7 +1349,6 @@ class AppRegistry {
     opts?: LocalZipInstallOptions,
   ): AsyncResult<{packageName: string; version: string}, Error> {
     return Res.try_async(async () => {
-      if (opts?.expectedPackageName) this.assertMayReplaceDevelopmentBuild(opts.expectedPackageName, opts.versionOverride, opts)
       if (
         opts?.adoptIdenticalInstalledVersion &&
         (opts.releaseIdentity?.source !== "deployment_manifest" ||
@@ -1384,21 +1383,6 @@ class AppRegistry {
   }
 
   /**
-   * Only the person replaces a development build ({@link isDevelopmentBuild}): a release installs over one only as
-   * their own install (`installReason` `explicit`). An automatic update, a deployment manifest's install and a Fleet
-   * assignment are refused with {@link DevelopmentBuildInstalledError}. Checked before the download, inside the
-   * serialized install, and at commit, so a development build installed meanwhile is not replaced either.
-   */
-  private assertMayReplaceDevelopmentBuild(
-    packageName: string,
-    version: string | undefined,
-    opts: Pick<InstallBundleOptions, "installReason"> | undefined,
-  ): void {
-    if (version?.startsWith("dev-") || opts?.installReason === "explicit") return
-    if (this.isDevelopmentBuild(packageName)) throw new DevelopmentBuildInstalledError(packageName)
-  }
-
-  /**
    * The one installer. Validates the archive bytes, then extracts and
    * activates them in the serialized filesystem transaction. The signer rule
    * is checked before extraction and again inside the queue immediately
@@ -1425,18 +1409,21 @@ class AppRegistry {
     // not the catalog that offered it. Hardware is the glasses' business, and never refuses an install.
     assertInstallCompatibility(manifest)
     const version = opts?.versionOverride ?? manifest.version
+    const origin = opts?.developmentApp ?? "release"
+    if ((origin !== "release") !== version.startsWith("dev-")) {
+      throw new Error("Only a dev or local app installs a dev-* version, and it installs no other")
+    }
+    // The signer rule holds within one app: a dev app's builds follow it among themselves, apart from the release.
+    const appId = miniappAppId(manifest.packageName, origin)
     // The publisher fingerprint only ever comes from signature verification.
     const {publisherKeyFingerprint: _callerFingerprint, ...callerIdentity} = opts?.releaseIdentity ?? {
-      source: version.startsWith("dev-") ? "local" : localZip ? "bundled_asset" : "direct_download",
+      source: origin !== "release" ? "local" : localZip ? "bundled_asset" : "direct_download",
     }
     const releaseIdentity: MiniappReleaseIdentity = {
       ...(await withReleaseDigest(callerIdentity, bytes)),
       ...(manifest.publisherKeyFingerprint ? {publisherKeyFingerprint: manifest.publisherKeyFingerprint} : {}),
     }
-    const validateTrust = () => {
-      this.assertMayReplaceDevelopmentBuild(manifest.packageName, version, opts)
-      assertPublisherContinuity(manifest.packageName, manifest.publisherKeyFingerprint)
-    }
+    const validateTrust = () => assertPublisherContinuity(appId, manifest.publisherKeyFingerprint)
     // Fail fast before extraction; the transaction checks again under the queue.
     validateTrust()
     // Extract exactly the bytes that were validated.
@@ -1467,6 +1454,7 @@ class AppRegistry {
         adoptExisting,
         {
           onProgress: opts?.onProgress,
+          origin,
           whenStaged:
             opts?.whenStaged &&
             (() =>
@@ -1486,8 +1474,7 @@ class AppRegistry {
    * Registry metadata for an activation, applied before the atomic commit:
    * the verified publisher (recorded the first time a signed bundle installs),
    * the release identity and the active-version pointer. A rollback journal is
-   * written first so a crash before commit restores all of it. A release the
-   * person installs over a development build removes that build once it commits.
+   * written first so a crash before commit restores all of it.
    */
   private finalizeInstall(
     packageName: string,
@@ -1500,7 +1487,6 @@ class AppRegistry {
     const publisherKey = publisherIdentityKey(packageName)
     const releaseKey = releaseIdentityKey(packageName, version)
     const activeKey = activeVersionKey(packageName)
-    const releaseInstall = !version.startsWith("dev-")
     const publisherBefore = snapshotInstallationMetadata<string>(publisherKey)
     const previousRelease = this.getReleaseIdentity(packageName, version)
     const releaseBefore: StorageSnapshot<MiniappReleaseIdentity> = previousRelease
@@ -1545,12 +1531,9 @@ class AppRegistry {
 
     return {
       apply: () => {
-        // The commit point: apply and the commit rename run without yielding,
-        // so a development build installed after the queue's checks is still not replaced.
-        this.assertMayReplaceDevelopmentBuild(packageName, version, {installReason})
-        // Every signed install records its publisher, development builds
+        // Every signed install records its publisher, a dev app's builds
         // included: from here on only bundles signed with the same key replace
-        // this package, until an uninstall clears the record.
+        // this app, until an uninstall clears the record.
         if (releaseIdentity.publisherKeyFingerprint) {
           getInstallationMetadata().set(publisherKey, JSON.stringify(releaseIdentity.publisherKeyFingerprint))
         }
@@ -1565,9 +1548,6 @@ class AppRegistry {
       },
       rollback: rollbackMetadata,
       afterCommit: () => {
-        // The person's release replaced their development build: the active pointer already names the release, so
-        // an interruption here can't select the development build again, and only its files remain to remove.
-        if (releaseInstall) this.gcDevVersions(packageName, 0)
         this.refreshNeeded = true
         this.notify()
       },
@@ -1762,9 +1742,9 @@ class AppRegistry {
     }
   }
 
-  /** A `dev-*` snapshot or a release a developer installed from a release QR. */
+  /** A dev or local app's build, or a release a developer installed from a release QR. */
   private isDeveloperVersion(packageName: string, version: string): boolean {
-    return version.startsWith("dev-") || this.getReleaseIdentity(packageName, version)?.source === "direct_download"
+    return isDevelopmentApp(packageName) || this.getReleaseIdentity(packageName, version)?.source === "direct_download"
   }
 
   public async getActiveVersion(packageName: string): Promise<string | undefined> {
@@ -1778,13 +1758,13 @@ class AppRegistry {
     return this.chooseActiveVersion(packageName).version
   }
 
-  /** The version a launch runs, by launch precedence, and the active pointer to store for it (null to leave it). */
+  /** The version a launch of the app runs, and the active pointer to store for it (null to leave it). */
   private chooseActiveVersion(packageName: string): {version: string | undefined; remember: string | null} {
     let versions = this.getInstalledVersions(packageName)
-    // A developer build only stands in while the deployment allows development.
-    // A stored dev build pointer is left alone so re-allowing it brings that
-    // build back; until then a released version stays on screen.
+    // A developer's build only runs while the deployment allows development. A dev or local app has no other: it
+    // isn't there until development is allowed again.
     const devAllowed = isDevMiniappAllowed(packageName)
+    if (isDevelopmentApp(packageName) && !devAllowed) return {version: undefined, remember: null}
     // Treat MMKV as a hint, not authority. A stored version may have been
     // GC'd off disk without this pointer being updated.
     const res = storage.load<string>(`${packageName}_active_version`)
@@ -1795,13 +1775,10 @@ class AppRegistry {
     ) {
       return {version: res.value, remember: null}
     }
-    // Dev versions take precedence over semver-installed versions.
-    if (devAllowed) {
-      const devVersions = versions
-        .filter((v) => v.startsWith("dev-"))
-        .sort()
-        .reverse()
-      if (devVersions.length > 0) return {version: devVersions[0], remember: devVersions[0]}
+    // A dev or local app runs its newest build.
+    if (isDevelopmentApp(packageName)) {
+      const newest = versions.filter((v) => v.startsWith("dev-")).sort().reverse()[0]
+      return {version: newest, remember: newest ?? null}
     }
     versions = versions.filter((v) => semver.valid(v))
     versions.sort((a, b) => semver.rcompare(a, b))
@@ -1809,7 +1786,7 @@ class AppRegistry {
     // The newest release the deployment allows, e.g. a workspace's managed
     // release over a newer release-QR or Store install that it does not.
     const active = versions.find((v) => this.isReleaseAllowed(packageName, v)) ?? versions[0]
-    return {version: active, remember: res.is_ok() && res.value.startsWith("dev-") ? null : active}
+    return {version: active, remember: active}
   }
 
   public setActiveVersion(packageName: string, version: string): Result<void, Error> {
@@ -1865,7 +1842,7 @@ class AppRegistry {
     const offlinePackages = new Set(offline.map((app) => app.packageName))
     const installed = diskApps.filter(
       (app) =>
-        (app.version?.startsWith("dev-")
+        (isDevelopmentApp(app.packageName)
           ? isDevMiniappAllowed(app.packageName)
           : this.isReleaseAllowed(app.packageName, app.version)) && !offlinePackages.has(app.packageName),
     )
@@ -1921,9 +1898,8 @@ class AppRegistry {
         // Declared actions (for session.miniapps.list + invoke gating).
         const actions = normalizeManifestActions(manifest?.actions)
 
-        // Development builds live in the same lmas/ tree as installed ones, but
-        // their version directory name starts with "dev-".
-        const isMiniappDev = versionString.startsWith("dev-")
+        // A package's dev and local apps (`<pkg>@dev`) are apps of their own, beside its release.
+        const isMiniappDev = isDevelopmentApp(lmaInfo.packageName)
 
         out.push({
           packageName: lmaInfo.packageName,
@@ -2131,6 +2107,70 @@ export function migrateDevelopmentRecords(registry: AppRegistry): void {
   } catch (error) {
     // Tried again at the next start.
     console.warn("APP_REGISTRY: could not migrate the development records", error)
+  }
+}
+
+// ---- Development builds that stood in for their release -----------------------------------------------------------
+
+/** Set once the builds below have become apps of their own, in the installation metadata store. */
+const DEVELOPMENT_APPS_MIGRATED_KEY = "miniapp_development_apps_migrated:v1"
+
+/**
+ * Once, at startup: an earlier Mentra App kept a package's development builds (`dev-*`) in the release's directory,
+ * where the newest stood in for the release. Each becomes a build of the package's dev app (`<pkg>@dev`, when it
+ * recorded a development server's console) or local app (`<pkg>@local`), with its release identity, beside the release.
+ * The release's active pointer stops naming it, so the release runs its newest allowed release again. A package left
+ * with no release hands its publisher record and running state to its dev or local app. Data stays where it is: a
+ * development build's data already lives in its account's `.local` partition under the package's name. The registry
+ * runs this as it is created; it is exported for its tests.
+ */
+export function migrateDevelopmentApps(registry: AppRegistry): void {
+  try {
+    const metadata = getInstallationMetadata()
+    if (metadata.getString(DEVELOPMENT_APPS_MIGRATED_KEY)) return
+    const moved: string[] = []
+    for (const packageName of registry.getPackageNames()) {
+      if (isDevelopmentApp(packageName)) continue
+      const builds = registry.getInstalledVersions(packageName).filter((version) => version.startsWith("dev-"))
+      if (builds.length === 0) continue
+      const active = storage.load<string>(activeVersionKey(packageName))
+      let newestApp: string | null = null
+      const apps = new Set<string>()
+      for (const version of builds.sort()) {
+        const identity = registry.getReleaseIdentity(packageName, version)
+        const appId = miniappAppId(packageName, identity?.reloadUrl ? "dev" : "local")
+        const appDir = new Directory(Paths.document, "lmas", appId)
+        if (!appDir.exists) appDir.create({intermediates: true})
+        const target = new Directory(appDir, version)
+        const source = new Directory(Paths.document, "lmas", packageName, version)
+        if (target.exists) source.delete()
+        else source.move(target)
+        if (identity) metadata.set(releaseIdentityKey(appId, version), JSON.stringify(identity))
+        metadata.remove(releaseIdentityKey(packageName, version))
+        storage.remove(releaseIdentityKey(packageName, version))
+        storage.save(activeVersionKey(appId), version)
+        apps.add(appId)
+        newestApp = appId
+      }
+      if (active.is_ok() && active.value.startsWith("dev-")) storage.remove(activeVersionKey(packageName))
+      // Each app keeps the signer its builds were installed under: the package's.
+      const publisher = metadata.getString(publisherIdentityKey(packageName))
+      if (publisher) for (const appId of apps) metadata.set(publisherIdentityKey(appId), publisher)
+      if (newestApp && registry.getInstalledVersions(packageName).length === 0) {
+        metadata.remove(publisherIdentityKey(packageName))
+        metadata.remove(installReasonsKey(packageName))
+        if (getLocalAppRunningState(packageName)) saveLocalAppRunningState(newestApp, true)
+        storage.remove(`${packageName}_running`)
+        const packageDir = new Directory(Paths.document, "lmas", packageName)
+        if (packageDir.exists) packageDir.delete()
+      }
+      moved.push(packageNameOfApp(newestApp ?? packageName))
+    }
+    if (moved.length > 0) console.log(`APP_REGISTRY: development builds are now apps beside their release: ${moved}`)
+    metadata.set(DEVELOPMENT_APPS_MIGRATED_KEY, "1")
+  } catch (error) {
+    // Tried again at the next start; a build already moved is not found in the release's directory again.
+    console.warn("APP_REGISTRY: could not move the development builds beside their releases", error)
   }
 }
 

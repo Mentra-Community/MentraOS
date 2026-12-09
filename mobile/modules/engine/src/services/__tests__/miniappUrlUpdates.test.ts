@@ -12,6 +12,7 @@ import {normalizeMiniappUrl} from "@mentra/cloud-protocol/miniapp-url"
 
 import type {MiniappReleaseIdentity} from "../AppRegistry"
 import type {LocalBuildInstall} from "../localBuildInstall"
+import {miniappAppId} from "../miniappAppId"
 import type {ReleaseInstallOptions} from "../miniappReleaseInstall"
 import {
   BASE_BACKOFF_MS,
@@ -59,7 +60,6 @@ let fetched: Array<{url: string; etag?: string}>
 let installs: Install[]
 let installError: unknown
 let kept: Array<{packageName: string; versions: string[]}>
-let developmentBuilds: Set<string>
 let developmentAllowed: boolean
 let localInstalls: Array<{bundleUrl: string; install: LocalBuildInstall}>
 let localInstallError: unknown
@@ -105,7 +105,6 @@ function updaterDeps(): ConstructorParameters<typeof MiniappUrlUpdater>[0] {
     releaseIdentity: (packageName) => identities[packageName] ?? null,
     isSystemPackage: (packageName) => packageName.startsWith("com.mentra."),
     firstPartyUrl: (packageName) => `${host}${packageName}/`,
-    isDevelopmentBuild: (packageName) => developmentBuilds.has(packageName),
     developmentAllowed: () => developmentAllowed,
     pinFor: (packageName) => pins.get(packageName) ?? null,
     compatibilityPolicy: () => ({
@@ -138,10 +137,11 @@ function updaterDeps(): ConstructorParameters<typeof MiniappUrlUpdater>[0] {
       localInstalls.push({bundleUrl, install})
       if (install.isCancelled?.()) throw new Error("cancelled")
       if (localInstallError) throw localInstallError
-      // As the installer: a new development build, recorded with its address and hash.
+      // As the installer: a new build of the package's dev or local app, recorded with its address and hash.
       const version = `dev-${now + localInstalls.length}`
-      active[install.packageName] = version
-      identities[install.packageName] = {
+      const appId = miniappAppId(install.packageName, install.app)
+      active[appId] = version
+      identities[appId] = {
         source: "local",
         sourceUrl: install.sourceUrl,
         bundleSha256: install.sha256,
@@ -198,7 +198,6 @@ beforeEach(() => {
   installs = []
   installError = undefined
   kept = []
-  developmentBuilds = new Set()
   developmentAllowed = true
   localInstalls = []
   localInstallError = undefined
@@ -371,7 +370,6 @@ describe("a check before a miniapp starts", () => {
 
   test.each([
     ["a miniapp with no URL to update from", () => ({firstPartyUrl: () => undefined})],
-    ["a release while the person's development build of it is installed", () => ({isDevelopmentBuild: () => true})],
     [
       "a miniapp whose release a deployment manifest manages",
       () => ({
@@ -830,20 +828,19 @@ describe("updates from a miniapp's own URL", () => {
     expect(installs).toHaveLength(0)
   })
 
-  test("leaves development builds, manual installs and workspace pins alone", async () => {
+  test("leaves dev apps, manual installs and workspace pins alone", async () => {
     active = {
-      [pkg]: "1.0.0",
+      [`${pkg}@local`]: "dev-1000",
       "com.mentra.notes": "1.0.0",
       "com.mentra.call": "1.0.0",
       "com.acme.tool": "1.0.0",
     }
     identities = {
-      [pkg]: {source: "bundled_asset"},
+      [`${pkg}@local`]: {source: "local"},
       "com.mentra.notes": {source: "direct_download"},
       "com.mentra.call": {source: "deployment_manifest"},
       "com.acme.tool": {source: "bundled_asset"},
     }
-    developmentBuilds.add(pkg)
     await updater().checkAll()
     expect(fetched).toEqual([])
   })
@@ -1761,15 +1758,15 @@ describe("sign-in challenges", () => {
   })
 })
 
-describe("a development build from a local address", () => {
-  const dev = "com.acme.notes"
+describe("a dev app from a local address", () => {
+  const dev = "com.acme.notes@dev"
   const address = "http://192.168.1.50:3000/"
   const devSha = "c".repeat(64)
   const nextSha = "d".repeat(64)
 
   function localManifest(sha256: string, overrides: Record<string, unknown> = {}) {
     return {
-      packageName: dev,
+      packageName: "com.acme.notes",
       version: "0.1.0",
       name: "Notes",
       bundle: {url: `bundle-${sha256.slice(0, 8)}.zip`, sha256},
@@ -1785,7 +1782,6 @@ describe("a development build from a local address", () => {
   beforeEach(() => {
     active = {[dev]: "dev-1000"}
     identities = {[dev]: {source: "local", sourceUrl: address, bundleSha256: devSha}}
-    developmentBuilds = new Set([dev])
   })
 
   test("installs a build with another hash from its address, over HTTP, without asking or asking Core", async () => {
@@ -1799,7 +1795,8 @@ describe("a development build from a local address", () => {
     const [{bundleUrl, install}] = localInstalls
     expect(bundleUrl).toBe(`${address}bundle-dddddddd.zip`)
     expect(install).toMatchObject({
-      packageName: dev,
+      packageName: "com.acme.notes",
+      app: "dev",
       version: "0.1.0",
       sourceUrl: address,
       sha256: nextSha,
@@ -1918,24 +1915,22 @@ describe("a development build from a local address", () => {
 
   test("is never replaced by an update from another URL: it checks only its own address", async () => {
     // A system package's name: its release would update from Mentra's host.
-    active = {[pkg]: "dev-1000"}
-    identities = {[pkg]: {source: "local", sourceUrl: address, bundleSha256: devSha}}
-    developmentBuilds = new Set([pkg])
+    active = {[`${pkg}@dev`]: "dev-1000"}
+    identities = {[`${pkg}@dev`]: {source: "local", sourceUrl: address, bundleSha256: devSha}}
     responses = [servedLocally(localManifest(nextSha, {packageName: pkg}))]
-    await updater().checkNow(pkg)
+    await updater().checkNow(`${pkg}@dev`)
     expect(fetched.map((request) => request.url)).toEqual([`${address}miniapp.json`])
     expect(installs).toEqual([])
     expect(localInstalls).toHaveLength(1)
   })
 
-  test("leaves a release alone while the person's development build of it is installed", async () => {
-    // Development is off in this deployment, so the release runs; the development build still holds the package.
-    active = {[pkg]: "1.0.0"}
-    identities = {[pkg]: {source: "bundled_asset"}}
-    developmentBuilds = new Set([pkg])
-    await updater().checkAll()
+  test("updates its package's release from the release's own URL, beside it", async () => {
+    active[pkg] = "1.0.0"
+    identities[pkg] = {source: "bundled_asset"}
+    responses = [served(manifest("1.1.0"))]
     await updater().checkNow(pkg)
-    expect(fetched).toEqual([])
+    expect(fetched.map((request) => request.url)).toEqual([`${sourceUrl}miniapp.json`])
+    expect(active[dev]).toBe("dev-1000")
   })
 
   test("doesn't check where the deployment doesn't allow development", async () => {

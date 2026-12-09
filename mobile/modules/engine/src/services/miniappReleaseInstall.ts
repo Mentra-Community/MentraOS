@@ -7,7 +7,6 @@ import appRegistry, {
   type MiniappInstallReason,
 } from "./AppRegistry"
 import {markMiniappUpdateDeferred} from "./deferredMiniappUpdates"
-import {DevelopmentBuildInstalledError} from "./miniappInstallIdentity"
 import {miniappLauncher} from "./MiniappLauncher"
 import {
   canShowRunningUpdatePrompt,
@@ -315,8 +314,6 @@ export type ManagedInstallFailure = FleetAssignmentReason | "running" | "cancell
 export function classifyManagedInstallError(error: unknown): {kind: ManagedInstallFailure; retryable: boolean} {
   if (error instanceof MiniappRunningError) return {kind: "running", retryable: true}
   if (error instanceof MiniappInstallCancelledError) return {kind: "cancelled", retryable: true}
-  // The person's development build holds the package: only they replace it.
-  if (error instanceof DevelopmentBuildInstalledError) return {kind: "development_build", retryable: false}
   const message = error instanceof Error ? error.message : String(error)
   if (/ENOSPC|no space|not enough space|disk is full|storage (is )?full|quota/i.test(message))
     return {kind: "storage_full", retryable: true}

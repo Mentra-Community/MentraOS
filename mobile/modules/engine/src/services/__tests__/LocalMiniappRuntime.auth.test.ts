@@ -3,6 +3,7 @@
 import {describe, expect, test} from "bun:test"
 import {readFileSync} from "node:fs"
 
+import {isDevelopmentApp, packageNameOfApp} from "../miniappAppId"
 import {variantConfiguration} from "../miniappVariant"
 
 // A miniapp's token carries what Core knew about the user when it was minted (the features they hold), so the
@@ -78,7 +79,7 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
 
-function fixture() {
+function fixture(app = CALL) {
   let now = 1_800_000_000_000
   let timerSeq = 0
   const timers = new Map<number, {at: number; delay: number; callback: () => void}>()
@@ -117,12 +118,11 @@ function fixture() {
   }
 
   const warnings: string[] = []
-  /** Packages whose context started as a local or development build (the router records it at the spawn). */
-  const localBuilds = new Set<string>()
   const Host = new Function(
     "BgTimer",
     "cloudClientService",
-    "isLocalBuildContext",
+    "isDevelopmentApp",
+    "packageNameOfApp",
     "useSettingsStore",
     "ISLAND_SETTINGS_KEYS",
     "DeviceTypes",
@@ -142,7 +142,8 @@ function fixture() {
   )(
     bgTimer,
     cloudClientService,
-    (packageName: string) => localBuilds.has(packageName),
+    isDevelopmentApp,
+    packageNameOfApp,
     {getState: () => ({getSetting: () => undefined})},
     {defaultWearable: "default_wearable"},
     {NONE: "none"},
@@ -189,7 +190,7 @@ function fixture() {
   host.flushConnectWaiters = () => {}
 
   /** registerApp: a respawned miniapp replaces the old entry and drops its timers. */
-  const register = (packageName = CALL, installedManifest?: {variant?: {of: string; backendUrl?: string}}) => {
+  const register = (packageName = app, installedManifest?: {variant?: {of: string; backendUrl?: string}}) => {
     const existing = host.connectedApps.get(packageName)
     if (existing?.authRefreshTimerId != null) bgTimer.clearTimeout(existing.authRefreshTimerId)
     if (existing?.authRetryTimerId != null) bgTimer.clearTimeout(existing.authRetryTimerId)
@@ -224,7 +225,6 @@ function fixture() {
     host,
     requests,
     warnings,
-    localBuilds,
     visibility,
     /** Tokens the miniapp was handed, in order (CONNECT's delivery and every AUTH_UPDATE after it). */
     /** The results the miniapp was sent for its own AUTH_REFRESH requests. */
@@ -246,17 +246,17 @@ function fixture() {
     /** The miniapp's WebView connects. */
     async connect() {
       register()
-      host.handleConnect(CALL, {}, "req-1")
+      host.handleConnect(app, {}, "req-1")
       await flush()
     },
     /** The miniapp asks for a refreshed token itself. */
     async askForRefresh(minTtlMs?: number) {
-      host.handleAuthRefresh(CALL, minTtlMs ? {minTtlMs} : {}, "req-refresh")
+      host.handleAuthRefresh(app, minTtlMs ? {minTtlMs} : {}, "req-refresh")
       await flush()
     },
     /** The same WebView sends CONNECT again without being respawned. */
     async connectAgain() {
-      host.handleConnect(CALL, {}, "req-2")
+      host.handleConnect(app, {}, "req-2")
       await flush()
     },
     /** The cloud client (re)connects: apps still missing their first token retry at once. */
@@ -333,9 +333,8 @@ describe("a miniapp that connects", () => {
     expect(f.armed()).toEqual([HOUR_MS - HEADROOM_MS])
   })
 
-  test("asks for a token marked as a local build's when it runs a local or development build", async () => {
-    const f = fixture()
-    f.localBuilds.add(CALL)
+  test("asks for its package's token, marked as a local build's, when it is the package's dev app", async () => {
+    const f = fixture(`${CALL}@dev`)
     await f.connect()
     await f.askForRefresh(60_000)
 
@@ -347,7 +346,6 @@ describe("a miniapp that connects", () => {
 
   test("asks for its package's ordinary token otherwise", async () => {
     const f = fixture()
-    f.localBuilds.add("com.example.other")
     await f.connect()
 
     expect(f.requests).toEqual([{packageName: CALL, opts: {fresh: true}}])

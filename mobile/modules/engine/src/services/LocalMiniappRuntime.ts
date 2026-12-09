@@ -132,7 +132,7 @@ import {resolveForegroundLocationPermission} from "./ForegroundLocationPermissio
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./MiniappLiveness"
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
 import {LocalMiniappStorage} from "./LocalMiniappStorage"
-import {isLocalBuildContext} from "./miniappBuildKind"
+import {isDevelopmentApp, packageNameOfApp} from "./miniappAppId"
 import {configureMiniappDataPartitions, miniappDataSessionOf, resolveMiniappDataPartition} from "./miniappDataPartition"
 import {sameCoreUrl} from "./fleet/coreUrl"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
@@ -1922,7 +1922,8 @@ class LocalMiniappRuntime {
       {
         type: MiniappResponseType.CONNECT_ACK,
         userId: "",
-        packageName,
+        // The miniapp sees its package name, whichever of its apps runs.
+        packageName: packageNameOfApp(packageName),
         capabilities,
         permissions: declaredPermissions,
         visibility: this.currentVisiblePackage() === packageName ? "foreground" : "background",
@@ -1961,12 +1962,12 @@ class LocalMiniappRuntime {
     // Core owns miniapp-backend token minting. A Runtime-only deployment has
     // no such capability, so fail once instead of entering the retry loop.
     if (!cloudClientService.hasCore()) return null
-    // A local or development build may claim any package name, so its token says it is a local build: a backend
-    // accepts it only where it allows local builds, and it never names a workspace. Every other context gets its
+    // A dev or local app may claim any package name, so its token, for that package, says it is a local build: a
+    // backend accepts it only where it allows local builds, and it never names a workspace. A release gets its
     // package's ordinary token.
     return cloudClientService.getMiniappAuthToken(
-      packageName,
-      isLocalBuildContext(packageName) ? {...opts, localBuild: true} : opts,
+      packageNameOfApp(packageName),
+      isDevelopmentApp(packageName) ? {...opts, localBuild: true} : opts,
     )
   }
 
@@ -7223,8 +7224,8 @@ class LocalMiniappRuntime {
   }
 
   private isSystemPackage(packageName: string): boolean {
-    // A local or development build never gets system privileges, whatever name it claims.
-    if (isLocalBuildContext(packageName) || !SYSTEM_MINIAPP_PACKAGE_SET.has(packageName)) return false
+    // A dev or local app (`<pkg>@dev`) is never a system package, whatever name it claims.
+    if (!SYSTEM_MINIAPP_PACKAGE_SET.has(packageName)) return false
     const app = this.interopApps().find((candidate) => candidate.packageName === packageName)
     if (app?.offline) return true
     if (!app?.local || !app.version) return false
@@ -7524,8 +7525,8 @@ class LocalMiniappRuntime {
   /**
    * Why a system miniapp may not uninstall `target`, or null. It may uninstall a miniapp installed from a miniapp URL,
    * by the person or a system miniapp. A miniapp this build bundles, one a workspace manages (its deployment manifest
-   * or a Fleet assignment), a release QR's and a development build stay: they belong to the build, the workspace or
-   * the person.
+   * or a Fleet assignment), a release QR's and a dev or local app (`<pkg>@dev`, installed from a local address) stay:
+   * they belong to the build, the workspace or the person.
    */
   private uninstallRefusal(target: string): {code: MiniappErrorCode; message: string} | null {
     if (isSystemMiniappPackage(target)) {
@@ -7535,7 +7536,7 @@ class LocalMiniappRuntime {
     if (!version) return {code: MiniappErrorCode.APP_NOT_FOUND, message: `${target} is not installed`}
     const identity = appRegistry.getReleaseIdentity(target, version)
     const fromUrlOnly = appRegistry.getInstallReasons(target).every((reason) => reason === "explicit")
-    if (identity?.source !== "url" || !fromUrlOnly || appRegistry.isDevelopmentBuild(target)) {
+    if (identity?.source !== "url" || !fromUrlOnly) {
       return {code: MiniappErrorCode.NOT_PERMITTED, message: `${target} wasn't installed from a miniapp URL`}
     }
     return null

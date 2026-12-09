@@ -131,9 +131,6 @@ export function classifyAssignmentInstallError(error: unknown): {kind: ManagedIn
     case "pin_unlisted":
     case "pin_hash_changed":
       return {kind: error.code, retryable: false}
-    // The person installed a development build meanwhile: only they replace it.
-    case "development_build":
-      return {kind: "development_build", retryable: false}
     case "integrity":
       return {kind: "download_failed", retryable: true}
     case "cancelled":
@@ -161,7 +158,6 @@ const miniapps: ManagedMiniappPort = {
   hasOtherReason: (packageName) => appRegistry.getInstallReasons(packageName).some((reason) => reason !== "assignment"),
   assignment: (packageName) => appRegistry.getMiniappAssignment(packageName),
   assignedPackages: () => appRegistry.getAssignedPackages(),
-  isDevelopmentBuild: (packageName) => appRegistry.isDevelopmentBuild(packageName),
   allowsRelease,
   install: installAssignment,
   classify: classifyAssignmentInstallError,

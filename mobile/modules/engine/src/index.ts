@@ -220,6 +220,13 @@ export {
 export {HardwareCompatibility, type CompatibilityResult} from "./utils/hardware"
 export {getAppBuildInfo} from "./utils/appBuildInfo"
 export {deleteMiniappDataOfAccount, isMiniappKeyKeptAtSignOut} from "./services/miniappAccountData"
+export {
+  isDevelopmentApp,
+  miniappAppId,
+  miniappAppOrigin,
+  packageNameOfApp,
+  type MiniappAppOrigin,
+} from "./services/miniappAppId"
 export {BgTimer, throttle, debounce} from "./utils/timers"
 export {default as glassesMicProbe, parseMicProbeParams} from "./services/GlassesMicProbe"
 export type {MicProbeA2dpMode, MicProbeOptions, MicProbeSample} from "./services/GlassesMicProbe"

@@ -25,12 +25,12 @@ afterAll(() => {
   globalThis.fetch = originalFetch
 })
 
-test("a release QR installs the build it shows as a local build of its package, a fixed one with no address", async () => {
+test("a release QR installs the build it shows as its package's local app, a fixed one with no address", async () => {
   const result = await installMiniappFromJsonUrl("http://192.168.1.20:6789/")
-  expect(result.is_ok() && result.value).toEqual({packageName: "com.mentra.notes", version: "2.0.0", name: "Notes"})
+  expect(result.is_ok() && result.value).toEqual({packageName: "com.mentra.notes@local", version: "2.0.0", name: "Notes"})
   // Its server names no build to update to, so the build records no address to update from.
   expect(installs).toEqual([
-    {bundleUrl: "http://192.168.1.20:6789/bundle.zip", install: {packageName: "com.mentra.notes", version: "2.0.0"}},
+    {bundleUrl: "http://192.168.1.20:6789/bundle.zip", install: {packageName: "com.mentra.notes", version: "2.0.0", app: "local"}},
   ])
 })
 

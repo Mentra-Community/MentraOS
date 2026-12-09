@@ -5,7 +5,6 @@ import {fakeCreateMMKV, resetFakeMmkv} from "../fleet/__tests__/fakeMmkv"
 
 mock.module("react-native-mmkv", () => ({createMMKV: fakeCreateMMKV}))
 const partitions = await import("../miniappDataPartition")
-const builds = await import("../miniappBuildKind")
 const {miniappContextRegistry, miniappRunningRegistry} = await import("../MiniappRunningRegistry")
 
 const CORE = "https://core.mentra.glass"
@@ -167,29 +166,23 @@ describe("development selections an earlier Mentra App kept", () => {
   })
 })
 
-describe("a local or development build's data", () => {
-  /** The router starts the package's context, recording which kind of build it runs first. */
-  function startBuild(packageName: string, localBuild: boolean): void {
-    builds.recordMiniappBuild(packageName, {localBuild})
-    startRunning(packageName)
-  }
+describe("a dev or local app's data", () => {
+  const devApp = `${pkg}@dev`
 
-  test("is its account's personal partition plus .local, with none of the data from before partitions", () => {
+  test("is its account's personal partition plus .local, under the package's name, with none of the data from before partitions", () => {
     const own = partitions.resolveMiniappDataPartition(pkg)
-    startBuild(pkg, true)
-    const local = partitions.resolveMiniappDataPartition(pkg)
-    expect(local).toEqual({id: `${own.id}.local`, personalUserId: null})
-    expect(builds.isLocalBuildContext(pkg)).toBe(true)
+    startRunning(devApp)
+    expect(partitions.resolveMiniappDataPartition(devApp)).toEqual({id: `${own.id}.local`, dataName: pkg, personalUserId: null})
   })
 
   test("is never a workspace's, even for a package that workspace assigned", () => {
     assignIn("ws_A")
     const inA = partitions.resolveMiniappDataPartition(pkg).id
-    startBuild(pkg, true)
-    const local = partitions.resolveMiniappDataPartition(pkg)
+    startRunning(devApp)
+    const local = partitions.resolveMiniappDataPartition(devApp)
     expect(local.id).not.toBe(inA)
     expect(local.id.endsWith(".p.local")).toBe(true)
-    expect(partitions.miniappDataContext(pkg)).toEqual({
+    expect(partitions.miniappDataContext(devApp)).toEqual({
       coreUrl: CORE,
       mentraUserId: "mu_1",
       workspaceId: null,
@@ -197,31 +190,10 @@ describe("a local or development build's data", () => {
     })
   })
 
-  test("is apart from every other install of the name, and the installed release's comes back after it", () => {
-    startBuild(pkg, false)
-    const release = partitions.resolveMiniappDataPartition(pkg).id
-    stopRunning(pkg)
-    startBuild(pkg, true)
-    const local = partitions.resolveMiniappDataPartition(pkg).id
-    expect(local).not.toBe(release)
-    stopRunning(pkg)
-    // The real one, installed again.
-    startBuild(pkg, false)
-    expect(partitions.resolveMiniappDataPartition(pkg).id).toBe(release)
-    expect(builds.isLocalBuildContext(pkg)).toBe(false)
-  })
-
-  test("follows a context that starts again as another kind of build without stopping", () => {
-    startBuild(pkg, false)
-    const release = partitions.resolveMiniappDataPartition(pkg).id
-    // A respawn re-registers the context in place.
-    builds.recordMiniappBuild(pkg, {localBuild: true})
-    expect(partitions.resolveMiniappDataPartition(pkg).id).toBe(`${release}.local`)
-  })
-
-  test("of one package leaves another package's alone", () => {
-    startBuild(pkg, true)
-    expect(builds.isLocalBuildContext("com.acme.other")).toBe(false)
-    expect(partitions.resolveMiniappDataPartition("com.acme.other").personalUserId).toBe("mu_1")
+  test("is apart from the release's, which runs beside it", () => {
+    startRunning(pkg)
+    startRunning(devApp)
+    expect(partitions.resolveMiniappDataPartition(devApp).id).toBe(`${partitions.resolveMiniappDataPartition(pkg).id}.local`)
+    expect(partitions.resolveMiniappDataPartition(pkg).personalUserId).toBe("mu_1")
   })
 })

@@ -76,7 +76,7 @@ const {BlobStore} = await import("../BlobStore")
 
 const pkg = "com.acme.recorder"
 const fileName = "mywpiww0-take.wav"
-const partition = {id: "core.mu_5f1.p", personalUserId: "mu_1"}
+const partition = {id: "core.mu_5f1.p", dataName: "com.acme.recorder", personalUserId: "mu_1"}
 let results: Array<{ok: boolean; result: unknown}>
 let store: InstanceType<typeof BlobStore>
 const legacyFile = () => path.join(Paths.document, "mentra_blobs", "mu_1", pkg, fileName)
@@ -122,7 +122,7 @@ describe("blobs from before partitions", () => {
   })
 
   it("are never a local build's: one claiming the package finds nothing, and they stay the package's", () => {
-    const localPartition = {id: `${partition.id}.local`, personalUserId: null}
+    const localPartition = {id: `${partition.id}.local`, dataName: pkg, personalUserId: null}
     const claimant = new BlobStore({
       sendResult: (_pkg, _id, success, result) => results.push({ok: success, result}),
       getPartition: () => localPartition,

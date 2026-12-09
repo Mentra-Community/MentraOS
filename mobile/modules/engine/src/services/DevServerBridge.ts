@@ -19,6 +19,8 @@
  * miss when re-launching the dev server.
  */
 
+import {packageNameOfApp} from "./miniappAppId"
+
 const LOG_TAG = "DEV_SERVER_BRIDGE"
 const PROTOCOL_VERSION = "mentra-dev/1"
 const HELLO_TIMEOUT_MS = 1_000
@@ -54,6 +56,33 @@ interface BridgeEntry {
 class DevServerBridge {
   private entries = new Map<string, BridgeEntry>()
   private checkHandler: DevCheckHandler | null = null
+  private readonly serverListeners = new Set<() => void>()
+
+  /**
+   * The dev app's development server stopped answering: it runs its last build, the snapshot of what the server
+   * served (the "last snapshot" its header shows). False while it connects or is connected, and for any other app.
+   */
+  public isServerAway(appId: string): boolean {
+    return this.entries.get(appId)?.state === "disconnected"
+  }
+
+  /** Called whenever {@link isServerAway} may have changed for any app. Returns an unsubscribe. */
+  public onServerChanged(listener: () => void): () => void {
+    this.serverListeners.add(listener)
+    return () => {
+      this.serverListeners.delete(listener)
+    }
+  }
+
+  private notifyServerChanged(): void {
+    for (const listener of [...this.serverListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        console.warn(`${LOG_TAG}: a server listener threw`, error)
+      }
+    }
+  }
 
   /** Register what runs when a server asks for a check (see the module comment). Null clears it. */
   public onCheck(handler: DevCheckHandler | null): void {
@@ -88,6 +117,7 @@ class DevServerBridge {
     entry.state = "closed"
     this.teardownEntry(entry)
     this.entries.delete(packageName)
+    this.notifyServerChanged()
   }
 
   /**
@@ -109,7 +139,8 @@ class DevServerBridge {
   ): void {
     const entry = this.entries.get(packageName)
     if (!entry) return
-    const message = JSON.stringify({type: "log", level, args, packageName, timestamp, source})
+    // The developer's console knows the miniapp by its package name, whichever of its apps logs.
+    const message = JSON.stringify({type: "log", level, args, packageName: packageNameOfApp(packageName), timestamp, source})
     if (entry.state === "connected" && entry.ws) {
       try {
         entry.ws.send(message)
@@ -156,6 +187,7 @@ class DevServerBridge {
       entry.state = "disconnected"
       entry.ws = null
       entry.attempts++
+      this.notifyServerChanged()
       console.log(
         `${LOG_TAG}: ${packageName} disconnected (${reason}); reconnect in ${this.backoffMs(entry.attempts)}ms`,
       )
@@ -202,6 +234,7 @@ class DevServerBridge {
         }
         entry.state = "connected"
         entry.attempts = 0
+        this.notifyServerChanged()
         console.log(`${LOG_TAG}: ${packageName} connected to ${entry.url}`)
         this.flushRingBuffer(packageName, entry)
         this.requestCheck(packageName, "connected")

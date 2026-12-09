@@ -7,6 +7,7 @@
  */
 
 import {isTrustedSystemMiniappRelease} from "../services/systemMiniappTrust"
+import {packageNameOfApp} from "../services/miniappAppId"
 
 export type SubjectTokenType = "supabase" | "authing" | (string & {})
 
@@ -220,9 +221,14 @@ export interface IslandConfigureOptions {
   ui?: IslandUiSeams
 }
 
+/*
+ * The deployment's policy is about packages. Each check below takes an app id (`miniappAppId.ts`) or a package name and
+ * decides for the package: a dev app (`<pkg>@dev`) runs where its package may, while development is allowed.
+ */
+
 /** Whether the host currently offers this miniapp for user launches or invisible maintenance. */
-export function isMiniappAvailable(packageName: string, mode: MiniappAvailabilityMode = "interactive"): boolean {
-  return options?.config?.isMiniappAvailable?.(packageName, mode) ?? true
+export function isMiniappAvailable(appId: string, mode: MiniappAvailabilityMode = "interactive"): boolean {
+  return options?.config?.isMiniappAvailable?.(packageNameOfApp(appId), mode) ?? true
 }
 
 /** What, besides a release's provenance, decides whether a package or release may run. */
@@ -239,7 +245,8 @@ export interface InstalledMiniappContext {
  * package its system list or its manifest names, or one the account's current workspace assigned through Fleet that
  * isn't one of this build's system packages (a system package follows the system list).
  */
-export function isLocalMiniappPackageAllowed(packageName: string, context: InstalledMiniappContext = {}): boolean {
+export function isLocalMiniappPackageAllowed(appId: string, context: InstalledMiniappContext = {}): boolean {
+  const packageName = packageNameOfApp(appId)
   if (options?.config?.isLocalMiniappAllowed?.(packageName) === false) return false
   const policy = options?.config?.localMiniappPolicy
   if (policy) {
@@ -254,7 +261,8 @@ export function isLocalMiniappPackageAllowed(packageName: string, context: Insta
   return allowlist == null || allowlist.includes(packageName)
 }
 
-export function isOfflineSystemMiniappAllowed(packageName: string): boolean {
+export function isOfflineSystemMiniappAllowed(appId: string): boolean {
+  const packageName = packageNameOfApp(appId)
   if (options?.config?.isLocalMiniappAllowed?.(packageName) === false) return false
   const policy = options?.config?.localMiniappPolicy
   if (!policy) return isLocalMiniappPackageAllowed(packageName)
@@ -338,18 +346,17 @@ export function isDeploymentManagedRelease(
 }
 
 /**
- * A development build (`dev-*`, from a local address) under `packageName`.
- * Where development is allowed it may add a package or stand in for an
- * installed one, managed or not.
+ * A dev or local app of a package (`<pkg>@dev`, `<pkg>@local`), from a local address: where development is allowed, it
+ * installs and runs beside any release of the package, managed or not.
  */
-export function isDevMiniappAllowed(packageName: string): boolean {
-  if (options?.config?.isLocalMiniappAllowed?.(packageName) === false) return false
+export function isDevMiniappAllowed(appId: string): boolean {
+  if (options?.config?.isLocalMiniappAllowed?.(packageNameOfApp(appId)) === false) return false
   return isMiniappDevelopmentAllowed()
 }
 
 /** Read a defensive package-scoped configuration snapshot. */
-export function getMiniappConfiguration(packageName: string): Record<string, unknown> {
-  const configuration = options?.config?.miniappConfiguration?.[packageName]
+export function getMiniappConfiguration(appId: string): Record<string, unknown> {
+  const configuration = options?.config?.miniappConfiguration?.[packageNameOfApp(appId)]
   return configuration ? {...configuration} : {}
 }
 

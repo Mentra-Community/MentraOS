@@ -1,6 +1,8 @@
 /**
- * Publisher identity follows the Android signing model. The package name is the
- * identity, and the recorded publisher key decides which bundles may replace it.
+ * Publisher identity follows the Android signing model. The app id is the
+ * identity (a release's package name, or a package's dev or local app, `<pkg>@dev`,
+ * which has a record of its own), and the recorded publisher key decides which
+ * bundles may replace it. A signed release never blocks a dev build of its package.
  *
  * A package with no recorded publisher accepts any bundle, signed or not, so a
  * developer carries a signing key only once they have somewhere durable to keep

@@ -69,11 +69,10 @@ Keep the CLI and computer running to get your changes. The phone keeps the
 build it installed, so the miniapp still opens from it while the computer is
 away, after a check of at most 5 seconds; start `dev` again and save, and the
 phone takes the change. You scan again only when the URL changes. A dev build
-is the package named in its `miniapp.json`, one tile per package, so you can
-scan several miniapps side by side. It stands in for an installed copy of its
-package until you uninstall it or install the release yourself: updates from
-another URL, a workspace and Fleet never replace it. Use `dev --production` to
-try the build users will get.
+is the dev app of the package named in its `miniapp.json`, one tile per package,
+so you can scan several miniapps side by side. It installs beside the package's
+release, and both can run at once; updates to the release never touch it. Use
+`dev --production` to try the build users will get.
 </Warning>
 
 ### Production build

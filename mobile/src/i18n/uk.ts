@@ -1398,6 +1398,8 @@ const uk: LocaleTranslations = {
   navigation: {
     minimizeMiniapp: "Згорнути мінізастосунок",
     closeMiniapp: "Закрити мінізастосунок",
+    devBuild: "Dev",
+    devBuildLastSnapshot: "Dev · останній знімок",
     home: "Головна",
     glasses: "Окуляри",
     mirror: "Дзеркало",

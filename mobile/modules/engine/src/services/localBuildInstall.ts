@@ -1,21 +1,21 @@
 /**
- * Local builds: a miniapp a developer serves from their own computer, at a local address (spec, "Miniapps served from
- * a developer's computer").
+ * Local builds: a miniapp a developer serves from their own computer, at a local address (spec, "A miniapp's identity
+ * is its origin").
  *
- * A local address has no domain, so nothing proves the package name such a build claims. It installs as a
- * development build (`dev-*`) of that name, recorded `source: "local"` with its address, beside any installed release
- * of the name, which it stands in for until the person installs a release or uninstalls the package. Like every
- * development build:
+ * A local address has no domain, so nothing proves the package name such a build claims. It installs as a build
+ * (`dev-*`) of the package's dev app (`<pkg>@dev`, from `mentra dev`) or local-network app (`<pkg>@local`), recorded
+ * `source: "local"` with its address: an app of its own beside any release of the name, which it never replaces and
+ * which runs beside it. Like every development build:
  *
  * - it is never registered, and updates from its own address only (`miniappUrlUpdates.ts`);
- * - its data is apart from every other install of the name, and its tokens are marked as a local build's
+ * - its data is apart from the release's, and its tokens are marked as a local build's
  *   (`miniappDataPartition.ts`, `LocalMiniappRuntime.requestMiniappAuth`);
  * - its screen never shares an origin with a release of the name (`MiniappLauncher`);
  * - it never gets system privileges;
- * - the signing rule applies to its ZIP;
- * - only the person replaces it (`AppRegistry.isDevelopmentBuild`).
+ * - the signing rule applies to its ZIP, among the app's own builds.
  */
 import {isDevMiniappAllowed} from "../runtime/bootstrap"
+import {miniappAppId, type MiniappAppOrigin} from "./miniappAppId"
 import {useAppStatusStore} from "../stores/apps"
 import appRegistry, {type InstallBundleOptions} from "./AppRegistry"
 import {miniappLauncher} from "./MiniappLauncher"
@@ -23,6 +23,8 @@ import {MiniappInstallCancelledError} from "./miniappReleaseInstall"
 
 export interface LocalBuildInstall {
   packageName: string
+  /** The package's app it installs as: its dev app (`<pkg>@dev`) or its local-network app (`<pkg>@local`). */
+  app: Exclude<MiniappAppOrigin, "release">
   /** The version its `miniapp.json` names; its ZIP must name it too. It installs as a `dev-*` build. */
   version: string
   /**
@@ -46,13 +48,14 @@ function developmentVersion(): string {
 }
 
 /**
- * Install a local build of `install.packageName` from its ZIP at `bundleUrl` (see the module comment), never asking.
- * The build is downloaded, verified and unpacked first; only then does a running copy of the package stop, so a
- * download that fails leaves it running what it ran. Once the files commit it starts again, background and screen, on
- * the new build. Launches wait while it stops and commits.
+ * Install a build of `install.packageName`'s dev or local app from its ZIP at `bundleUrl` (see the module comment),
+ * never asking. The build is downloaded, verified and unpacked first; only then does a running copy of that app stop,
+ * so a download that fails leaves it running what it ran. Once the files commit it starts again, background and
+ * screen, on the new build. Launches of the app wait while it stops and commits; the release never stops.
  */
 export async function installLocalBuild(bundleUrl: string, install: LocalBuildInstall): Promise<void> {
-  const {packageName} = install
+  const {packageName: manifestPackageName} = install
+  const packageName = miniappAppId(manifestPackageName, install.app)
   if (!isDevMiniappAllowed(packageName)) throw new Error("This deployment does not allow miniapp development")
   const assertCurrent = () => {
     if (install.isCancelled?.()) throw new MiniappInstallCancelledError(packageName)
@@ -62,7 +65,8 @@ export async function installLocalBuild(bundleUrl: string, install: LocalBuildIn
   let restart = false
   try {
     const installed = await appRegistry.installFromUrl(bundleUrl, {
-      expectedPackageName: packageName,
+      expectedPackageName: manifestPackageName,
+      developmentApp: install.app,
       expectedVersion: install.version,
       ...(install.sha256 ? {expectedBundleSha256: install.sha256} : {}),
       versionOverride: developmentVersion(),

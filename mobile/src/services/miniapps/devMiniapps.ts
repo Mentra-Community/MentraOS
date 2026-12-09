@@ -1,4 +1,4 @@
-import {engine} from "@mentra/engine"
+import {engine, miniappAppId} from "@mentra/engine"
 import {appRegistry} from "@mentra/engine-host-internal"
 
 import {devMachineHost} from "@/utils/cloudClient/devHost"
@@ -20,20 +20,22 @@ function servedDevMiniapps(): {packageName: string; url: string}[] {
 }
 
 /**
- * Whether the package's build is the one its dev server serves, as a debug build installs it: a local build installed
- * from that server's address, which updates from it on every open and every save (`miniappUrlUpdates.ts`).
+ * Whether the package's dev app (`<pkg>@dev`) runs what its dev server serves, as a debug build installs it: installed
+ * from that server's address, it updates from it on every open and every save (`miniappUrlUpdates.ts`). The release,
+ * from the deployment's miniapp host, stays beside it.
  */
 export function runsDevMiniapp(packageName: string): boolean {
   const served = servedDevMiniapps().find((app) => app.packageName === packageName)
   if (!served) return false
-  const version = engine.miniapps.list().find((app) => app.packageName === packageName)?.version
-  const identity = version?.startsWith("dev-") ? appRegistry.getReleaseIdentity(packageName, version) : null
+  const appId = miniappAppId(packageName, "dev")
+  const version = engine.miniapps.list().find((app) => app.packageName === appId)?.version
+  const identity = version ? appRegistry.getReleaseIdentity(appId, version) : null
   return identity?.source === "local" && !!identity.sourceUrl && withoutSlash(identity.sourceUrl) === withoutSlash(served.url)
 }
 
 /**
- * Install the package from its dev server, as a local build that updates on every save, unless it runs from there
- * already. False when this build serves no such miniapp, or it didn't install.
+ * Install the package's dev app from its dev server, which updates on every save, unless it runs from there already.
+ * False when this build serves no such miniapp, or it didn't install.
  */
 export async function installDevMiniapp(packageName: string, isCurrent: () => boolean = () => true): Promise<boolean> {
   const served = servedDevMiniapps().find((app) => app.packageName === packageName)

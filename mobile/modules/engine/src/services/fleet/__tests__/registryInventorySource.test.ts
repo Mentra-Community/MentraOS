@@ -28,9 +28,8 @@ const registry: InventoryRegistry = {
   },
   getActiveReleaseVersion: (packageName) => {
     const app = packages[packageName]
-    const releases = app.versions.filter((version) => !version.startsWith("dev-"))
-    if (releases.length === 0) return null
-    return app.active && releases.includes(app.active) ? app.active : releases[releases.length - 1]
+    if (app.versions.length === 0) return null
+    return app.active && app.versions.includes(app.active) ? app.active : app.versions[app.versions.length - 1]
   },
   getReleaseIdentity: (packageName, version) => packages[packageName]?.identities[version] ?? null,
   getInstallReasons: (packageName) => packages[packageName]?.reasons ?? [],
@@ -57,7 +56,7 @@ beforeEach(() => {
       identities: {"1.0.0": {source: "store", bundleSha256: SHA_A}, "1.1.0": {source: "store", bundleSha256: SHA_B}},
       reasons: ["explicit", "assignment"],
     },
-    "com.acme.devonly": {versions: ["dev-1700000000000"], identities: {}, reasons: []},
+    "com.acme.notes@dev": {versions: ["dev-1700000000000"], identities: {}, reasons: []},
     "com.mentra.captions": {
       versions: ["2.0.0"],
       identities: {"2.0.0": {source: "bundled_asset"}},
@@ -73,7 +72,7 @@ describe("the registry inventory source", () => {
     expect(scans.count).toBe(0)
   })
 
-  test("lists each package's active release with its digest and reasons, and leaves development builds out", () => {
+  test("lists each package's active release with its digest and reasons, and leaves dev apps out", () => {
     expect(createRegistryInventorySource(registry).list()).toEqual([
       {packageName: "com.acme.notes", versionName: "1.1.0", digest: SHA_B, reasons: ["explicit", "assignment"]},
       // Installed before digests were recorded: still listed, with the unrecorded digest.
@@ -81,12 +80,9 @@ describe("the registry inventory source", () => {
     ])
   })
 
-  test("follows the stored active version, and skips a release recorded as a development snapshot", () => {
+  test("follows the stored active version", () => {
     packages["com.acme.notes"].active = "1.0.0"
-    packages["com.mentra.captions"].identities["2.0.0"] = {source: "dev_snapshot"}
-    expect(createRegistryInventorySource(registry).list()).toEqual([
-      {packageName: "com.acme.notes", versionName: "1.0.0", digest: SHA_A, reasons: ["explicit", "assignment"]},
-    ])
+    expect(createRegistryInventorySource(registry).list()?.[0]).toMatchObject({versionName: "1.0.0", digest: SHA_A})
   })
 
   test("notifies on every registry change and lists what changed, reading the disk once per change", () => {

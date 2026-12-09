@@ -57,6 +57,7 @@ import localMiniappRuntime, {type InstalledMiniappManifest} from "./LocalMiniapp
 import {checkManifestVersions} from "./manifestVersionGate"
 import type {MentraJSRouter} from "./MentraJSRouter"
 import {checkMiniappAge, type AgeGateVerdict, type AgeRatedMiniapp} from "./miniappAgeGate"
+import {isDevelopmentApp, packageNameOfApp} from "./miniappAppId"
 import {developmentOriginName, miniappOrigin, miniappOriginUrl, type MiniappOriginPlatform} from "./miniappOrigin"
 import {recordMiniappScreenOrigin} from "./miniappScreenOrigin"
 import {isHostTrustedSystemMiniapp} from "./SystemMiniappPolicy"
@@ -537,12 +538,13 @@ class MiniappLauncher {
     }
 
     // The screen loads from the package's own origin, which serves only this
-    // version's bundle and never grants file access. A development build
-    // claims its name without proof, so it loads from a development origin of
-    // that name instead and never sees a release's web storage. A package name
-    // that can't have an origin gets no screen rather than a file:// page.
-    const devBuild = version.startsWith("dev-")
-    const originName = devBuild ? developmentOriginName(packageName) : packageName
+    // version's bundle and never grants file access. A dev or local app
+    // claims its package's name without proof, so it loads from the package's
+    // development origin instead, which both share, and never sees a release's
+    // web storage. A package name that can't have an origin gets no screen
+    // rather than a file:// page.
+    const devBuild = isDevelopmentApp(packageName)
+    const originName = devBuild ? developmentOriginName(packageNameOfApp(packageName)) : packageName
     const platform = originPlatform()
     const uiUri = entryPaths.uiPath ? miniappOriginUrl(originName, entryPaths.uiPath, platform) : null
     if (entryPaths.uiPath && !uiUri) {
@@ -559,7 +561,7 @@ class MiniappLauncher {
       declaredPermissions,
       installedManifest,
       ageRating: manifest?.ageRating ?? null,
-      // A development build never runs with the build's privileges, whatever name it claims.
+      // A dev or local app never runs with the build's privileges, whatever name it claims.
       hostTrustedSystem: !devBuild && isHostTrustedSystemMiniapp(packageName, releaseIdentity),
       version,
       reloadUrl: devBuild && releaseIdentity?.source === "local" ? releaseIdentity.reloadUrl ?? null : null,
@@ -728,7 +730,6 @@ class MiniappLauncher {
         installedManifest: resolved.installedManifest,
         hostTrustedSystem: resolved.hostTrustedSystem,
         projectRunning,
-        developmentBuild: resolved.devBuild,
       })
       if (!ok) {
         devServerBridge.disconnect(packageName)

@@ -20,7 +20,7 @@ export const useAvailableApps = () => {
       apps.filter(
         (app) =>
           !isHiddenFromLaunchers(app.packageName) &&
-          !shouldHideMiniapp(app.packageName, app.version, {dev: app.isMiniappDev}),
+          !shouldHideMiniapp(app.packageName, app.version),
       ),
     [apps, showIosNotify, superMode, miniappDevMode, deployment],
   )

@@ -15,10 +15,10 @@
  *    serves replaces what is installed, whatever the two versions are.
  *
  * A local address (spec, "Miniapps served from a developer's computer") has no domain to own a package name, so it
- * installs as a development build of the name it serves, over HTTP or HTTPS: never registered, updated from that
- * address only, with its own data, tokens marked as a local build's, and no system privileges
- * ({@link installLocalBuild}). Only the person replaces a development build: a system miniapp or a Fleet assignment
- * never installs over one.
+ * installs as the package's dev or local app (`<pkg>@dev`, `<pkg>@local`), beside any release of the name, over HTTP
+ * or HTTPS: never registered, updated from that address only, with its own data, tokens marked as a local build's,
+ * and no system privileges ({@link installLocalBuild}). A miniapp URL, a system miniapp and a Fleet assignment install
+ * the release, and never touch it.
  */
 import type {FleetInstallFailureReason, RegistryRegisterRequest, RegistryRegisterResponse} from "@mentra/cloud-protocol"
 import {
@@ -48,7 +48,7 @@ import {installLocalBuild, type LocalBuildInstall} from "./localBuildInstall"
 import {selectInstallTarget} from "./miniappInstallTarget"
 import {miniappPins, type MiniappPinReader} from "./miniappPins"
 import {installMiniappRelease, MiniappInstallCancelledError, type ReleaseInstallOptions} from "./miniappReleaseInstall"
-import {DevelopmentBuildInstalledError} from "./miniappInstallIdentity"
+import {miniappAppId, type MiniappAppOrigin} from "./miniappAppId"
 import {developmentReloadUrl, miniappUpdateUrl, servedReload} from "./miniappUrlUpdates"
 import {isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "./systemMiniappTrust"
@@ -111,6 +111,7 @@ export interface InstallMiniappResult {
    * it to stop, or for the person's answer to the update prompt.
    */
   status: "installed" | "opened" | "deferred"
+  /** The app to open: the release's package name, or a dev or local app's id (`<pkg>@dev`). */
   packageName: string
   /** The installed version: the new release, or the one that stays. */
   version: string
@@ -135,7 +136,6 @@ export type InstallMiniappErrorCode =
   | "signature_invalid"
   | "pin_unlisted"
   | "pin_hash_changed"
-  | "development_build"
 
 export class InstallMiniappError extends Error {
   readonly code: InstallMiniappErrorCode
@@ -165,13 +165,8 @@ export interface InstallMiniappDependencies {
   requireRegistry(): boolean
   /** Core's answer (`POST /api/client/registry/register`). Rejects when Core can't be reached or refuses the call. */
   register(request: RegistryRegisterRequest): Promise<RegistryRegisterResponse>
-  /** The active installed release (not a development build), or null. */
-  activeRelease(packageName: string): {version: string; identity: MiniappReleaseIdentity | null} | null
-  /**
-   * The package's development build (the newest `dev-*` on the phone; `AppRegistry.isDevelopmentBuild`), which only
-   * the person replaces, or null.
-   */
-  developmentBuild(packageName: string): {version: string; identity: MiniappReleaseIdentity | null} | null
+  /** The active installed release of an app (a release's package name, or `<pkg>@dev`), or null. */
+  activeRelease(appId: string): {version: string; identity: MiniappReleaseIdentity | null} | null
   /** The pin that holds the package to one version, or null for latest (`miniappPins`). */
   pinFor: MiniappPinReader
   /** The deployment allows development builds of the package, local-network builds included. */
@@ -235,19 +230,11 @@ export function createMiniappInstaller(
     // The build to install: `bundle`, or the version a pin holds the package to.
     const selected = selectInstallTarget(packageName, manifest, deps.pinFor)
 
-    // A miniapp installed from this URL opens, unless a development build of its name is installed: the person
-    // installing it again replaces that build. Fleet's reconciler decides for itself what an assignment installs.
+    // A miniapp installed from this URL opens. Fleet's reconciler decides for itself what an assignment installs. A
+    // dev or local app of the package is another app, which this never touches.
     const active = deps.activeRelease(packageName)
-    const development = deps.developmentBuild(packageName)
     options.onResolved?.(packageName, active?.version ?? null, selected.ok ? selected.build.version : manifest.version)
-    // Only the person replaces a development build: a system miniapp's install, or Fleet's, leaves it alone.
-    if (development && (options.source === "assignment" || options.source === "system")) {
-      throw new InstallMiniappError(
-        "development_build",
-        `${packageName} has a development build, which only the person replaces`,
-      )
-    }
-    if (options.source !== "assignment" && active && !development) {
+    if (options.source !== "assignment" && active) {
       const installedFrom = deps.updateUrl(packageName, active.identity)
       if (installedFrom && normalizeMiniappUrl(installedFrom)?.url === target.url) {
         return {status: "opened", packageName, version: active.version}
@@ -287,12 +274,12 @@ export function createMiniappInstaller(
       iconUrl: served.iconUrl,
       ageRating: manifest.ageRating ?? null,
       private: Boolean(served.challenge),
-      alreadyInstalled: active !== null || development !== null,
+      alreadyInstalled: active !== null,
       missingHardware: deps.missingHardware(manifest),
     }
 
-    // What the URL serves replaces a release installed from elsewhere, and a development build of its name, whatever
-    // version is installed: versions are never compared.
+    // What the URL serves replaces a release installed from elsewhere, whatever version is installed: versions are
+    // never compared.
     const identity: InstallableReleaseIdentity = {
       source: "url",
       sourceUrl: target.url,
@@ -356,11 +343,11 @@ export function createMiniappInstaller(
 }
 
 /**
- * A miniapp at a local address: a development build of the name it serves. Only the person installs one (never Fleet
- * or a system miniapp), and nothing registers it or checks its name against a domain. It installs beside any release
- * of that name, which it stands in for until the person installs that release again or uninstalls the package; the
- * signing rule still applies. The development build it replaces is installed from this address already, with the
- * build it serves now: it opens.
+ * A miniapp at a local address: the dev app (`<pkg>@dev`) of the package it serves when its server names a console
+ * (`mentra dev`), else its local-network app (`<pkg>@local`). Only the person installs one (never Fleet or a system
+ * miniapp), and nothing registers it or checks its name against a domain. It installs beside any release of that
+ * name, and both run; the signing rule applies within the app. When the app is installed from this address already,
+ * with the build it serves now, it opens.
  */
 async function installFromLocalNetwork(
   deps: InstallMiniappDependencies,
@@ -379,12 +366,12 @@ async function installFromLocalNetwork(
   assertCurrent()
   const {manifest} = served
   const packageName = manifest.packageName
-  const development = deps.developmentBuild(packageName)
-  options.onResolved?.(
-    packageName,
-    development?.version ?? deps.activeRelease(packageName)?.version ?? null,
-    manifest.version,
-  )
+  // A server that names its console (`mentra dev`) is the package's dev app; a bare ZIP its local-network app.
+  const reloadUrl = developmentReloadUrl(servedReload(manifest), served.url)
+  const origin: Exclude<MiniappAppOrigin, "release"> = reloadUrl ? "dev" : "local"
+  const appId = miniappAppId(packageName, origin)
+  const installed = deps.activeRelease(appId)
+  options.onResolved?.(appId, installed?.version ?? null, manifest.version)
   if (!deps.developmentAllowed(packageName)) {
     throw new InstallMiniappError(
       "access_denied",
@@ -392,11 +379,11 @@ async function installFromLocalNetwork(
     )
   }
   if (
-    development?.identity?.source === "local" &&
-    development.identity.sourceUrl === target.url &&
-    development.identity.bundleSha256 === manifest.bundle.sha256
+    installed?.identity?.source === "local" &&
+    installed.identity.sourceUrl === target.url &&
+    installed.identity.bundleSha256 === manifest.bundle.sha256
   ) {
-    return {status: "opened", packageName, version: development.version}
+    return {status: "opened", packageName: appId, version: installed.version}
   }
 
   if (options.confirm) {
@@ -412,7 +399,7 @@ async function installFromLocalNetwork(
         iconUrl: served.iconUrl,
         ageRating: manifest.ageRating ?? null,
         private: false,
-        alreadyInstalled: deps.activeRelease(packageName) !== null || development !== null,
+        alreadyInstalled: installed !== null,
         missingHardware: deps.missingHardware(manifest),
       },
       assertCurrent,
@@ -421,10 +408,10 @@ async function installFromLocalNetwork(
   }
 
   assertCompatible(deps, manifest)
-  const reloadUrl = developmentReloadUrl(servedReload(manifest), served.url)
   try {
     await deps.installLocal(served.bundleUrl, {
       packageName,
+      app: origin,
       version: manifest.version,
       sourceUrl: target.url,
       sha256: manifest.bundle.sha256,
@@ -439,7 +426,7 @@ async function installFromLocalNetwork(
     }
     throw installError(error, packageName)
   }
-  return {status: "installed", packageName, version: manifest.version}
+  return {status: "installed", packageName: appId, version: manifest.version}
 }
 
 /**
@@ -620,8 +607,6 @@ function installError(error: unknown, packageName: string): InstallMiniappError 
   const message = error instanceof Error ? error.message : String(error)
   const fail = (code: InstallMiniappErrorCode) =>
     new InstallMiniappError(code, `${packageName} did not install: ${message}`, {cause: error})
-  // A development build of the package was installed while this one downloaded: only the person replaces it.
-  if (error instanceof DevelopmentBuildInstalledError) return fail("development_build")
   if (error instanceof MiniappFetchError) {
     switch (error.code) {
       case "integrity":
@@ -669,14 +654,6 @@ const engineDependencies: InstallMiniappDependencies = {
     const version = appRegistry.getActiveReleaseVersion(packageName)
     return version ? {version, identity: appRegistry.getReleaseIdentity(packageName, version)} : null
   },
-  developmentBuild: (packageName) => {
-    const version = appRegistry
-      .getInstalledVersions(packageName)
-      .filter((candidate) => candidate.startsWith("dev-"))
-      .sort()
-      .at(-1)
-    return version ? {version, identity: appRegistry.getReleaseIdentity(packageName, version)} : null
-  },
   pinFor: miniappPins.pinFor,
   developmentAllowed: (packageName) => isDevMiniappAllowed(packageName),
   updateUrl: (packageName, identity) =>
@@ -716,7 +693,6 @@ const FLEET_INSTALL_REASON: Record<InstallMiniappErrorCode, FleetInstallFailureR
   signature_invalid: "signature_invalid",
   pin_unlisted: "pin_unlisted",
   pin_hash_changed: "pin_hash_changed",
-  development_build: "development_build",
 }
 
 /**

@@ -216,13 +216,11 @@ describe("installation reasons", () => {
   })
 
   test("the active release is the stored active version when it is a release on disk, else the newest release", () => {
-    installed = ["1.0.0", "1.2.0", "dev-1700000000000"]
+    installed = ["1.0.0", "1.2.0"]
     expect(registry.getActiveReleaseVersion(packageName)).toBe("1.2.0")
     values.set(`${packageName}_active_version`, "1.0.0")
     expect(registry.getActiveReleaseVersion(packageName)).toBe("1.0.0")
-    values.set(`${packageName}_active_version`, "dev-1700000000000")
-    expect(registry.getActiveReleaseVersion(packageName)).toBe("1.2.0")
-    installed = ["dev-1700000000000"]
+    installed = []
     expect(registry.getActiveReleaseVersion(packageName)).toBeNull()
   })
 
@@ -307,68 +305,18 @@ describe("release digests", () => {
   })
 })
 
-describe("a development build", () => {
-  const packageDir = `file:///test-documents/lmas/${packageName}`
-  const local: MiniappReleaseIdentity = {source: "local", sourceUrl: "http://192.168.1.20:3000/"}
-
-  test("is installed while a development build of the package is on disk, whichever runs", async () => {
+describe("a dev app", () => {
+  test("installs under its own app id, and the release it stands beside keeps its version", () => {
+    const devApp = `${packageName}@dev`
+    const local: MiniappReleaseIdentity = {source: "local", sourceUrl: "http://192.168.1.20:3000/"}
     installed = ["1.0.0"]
-    expect(registry.isDevelopmentBuild(packageName)).toBe(false)
-    installed = ["1.0.0", "dev-1000"]
-    values.set(`${packageName}_active_version`, "dev-1000")
-    expect(registry.isDevelopmentBuild(packageName)).toBe(true)
-    expect(await registry.getActiveVersion(packageName)).toBe("dev-1000")
-    // Where the deployment doesn't allow development, the release runs; the development build still holds the package.
-    devAllowed = false
-    expect(await registry.getActiveVersion(packageName)).toBe("1.0.0")
-    expect(registry.isDevelopmentBuild(packageName)).toBe(true)
-    devAllowed = true
-    // Without an active pointer, the development build runs.
-    values.delete(`${packageName}_active_version`)
-    expect(await registry.getActiveVersion(packageName)).toBe("dev-1000")
-  })
-
-  test("is what the Fleet reconciler asks about, and asking changes nothing", () => {
-    installed = ["1.0.0", "dev-1000"]
-    values.set(`${packageName}_active_version`, "dev-1000")
-    expect(registry.isDevelopmentBuild(packageName)).toBe(true)
-    expect(values.get(`${packageName}_active_version`)).toBe("dev-1000")
-    expect(deletedDirs).toEqual([])
-    installed = ["1.0.0"]
-    expect(registry.isDevelopmentBuild(packageName)).toBe(false)
-  })
-
-  test("is never replaced by a Fleet assignment, a deployment manifest or an automatic update, even at commit", () => {
-    installed = ["1.0.0", "dev-1000"]
-    values.set(`${packageName}_active_version`, "dev-1000")
-    for (const reason of ["assignment", undefined] as const) {
-      const install = finalize("2.0.0", {source: "direct_download"}, reason)
-      expect(() => install.apply()).toThrow("runs a development build, which only the person replaces")
-      install.rollback()
-      expect(values.get(`${packageName}_active_version`)).toBe("dev-1000")
-    }
-    expect(deletedDirs).toEqual([])
-  })
-
-  test("is replaced by the person's own release install, which removes it once it commits", async () => {
-    installed = ["1.0.0", "dev-1000"]
-    fakeDirs.set(packageDir, ["1.0.0", "dev-1000"])
-    values.set(`${packageName}_active_version`, "dev-1000")
-    const install = finalize("2.0.0", {source: "url", sourceUrl: "https://notes.acme.example/"}, "explicit")
-    install.apply()
-    expect(values.get(`${packageName}_active_version`)).toBe("2.0.0")
-    install.afterCommit?.()
-    expect(deletedDirs).toEqual([`${packageDir}/dev-1000`])
-  })
-
-  test("installs beside the package's release and its other development builds", () => {
-    installed = ["1.0.0", "dev-1000"]
-    fakeDirs.set(packageDir, ["1.0.0", "dev-1000"])
-    const install = finalize("dev-2000", local)
+    values.set(`${packageName}_active_version`, "1.0.0")
+    const install = registry["finalizeInstall"](devApp, "dev-2000", local, () => {})
     install.apply()
     install.afterCommit?.()
-    expect(values.get(`${packageName}_active_version`)).toBe("dev-2000")
-    expect(registry.getReleaseIdentity(packageName, "dev-2000")).toEqual(local)
+    expect(values.get(`${devApp}_active_version`)).toBe("dev-2000")
+    expect(registry.getReleaseIdentity(devApp, "dev-2000")).toEqual(local)
+    expect(values.get(`${packageName}_active_version`)).toBe("1.0.0")
     expect(deletedDirs).toEqual([])
   })
 })

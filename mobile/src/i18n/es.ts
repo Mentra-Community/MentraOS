@@ -1444,6 +1444,8 @@ const es: LocaleTranslations = {
   navigation: {
     minimizeMiniapp: "Minimizar miniapp",
     closeMiniapp: "Cerrar miniapp",
+    devBuild: "Dev",
+    devBuildLastSnapshot: "Dev · última instantánea",
     home: "Inicio",
     glasses: "Gafas",
     mirror: "Espejo",

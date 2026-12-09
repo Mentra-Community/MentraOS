@@ -32,6 +32,7 @@ import {recordMiniappScreenOrigin} from "../services/miniappScreenOrigin"
 import {getMiniappEngine} from "../services/MiniappEngine"
 import {buildMiniappGlobalsScript, type MiniappColorScheme, type MiniappSafeArea} from "../utils/miniappGlobals"
 import {BgTimer} from "../utils/timers"
+import {packageNameOfApp} from "../services/miniappAppId"
 import {miniappHistoryBridge} from "./historyBridge"
 import {decideMiniappNavigation, miniappOriginWhitelist} from "./miniappNavigation"
 import {getWebViewLoadErrorDiagnostics} from "./webViewLoadErrorDiagnostics"
@@ -506,7 +507,8 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         // First, so the host's script (such as kept localStorage) runs before anything else.
         beforeContentScript,
         buildMiniappGlobalsScript({
-          packageName,
+          // The miniapp sees its package name, whichever of its apps (`<pkg>@dev`) this screen is.
+          packageName: packageNameOfApp(packageName),
           miniappLocal: true,
           miniappDeveloperMode: devBuild,
           safeAreaInsets: {top, bottom, left, right},

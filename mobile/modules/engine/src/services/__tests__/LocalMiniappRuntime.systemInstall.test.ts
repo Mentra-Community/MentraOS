@@ -72,10 +72,8 @@ interface Host {
 
 let identities: Record<string, {source: string; storePackageName?: string; sourceUrl?: string} | null>
 /** Packages whose context started as a local or development build. */
-const localBuilds = new Set<string>()
 let reasons: Record<string, string[]>
 /** Packages a development build of is installed for. */
-let developmentBuilds: Set<string>
 let installs: Array<{url: string; options: InstallMiniappOptions}>
 let installImplementation: (url: string, options: InstallMiniappOptions) => Promise<InstallMiniappResult>
 let uninstalled: string[]
@@ -98,7 +96,6 @@ const HostClass = new Function(
   "isSystemMiniappPackage",
   "isHostTrustedSystemMiniapp",
   "projectSystemActions",
-  "isLocalBuildContext",
   `${compiled}; return Host`,
 )(
   SYSTEM_MINIAPP_PACKAGE_SET,
@@ -107,7 +104,6 @@ const HostClass = new Function(
     getActiveReleaseVersion: (pkg: string) => (identities[pkg] ? "1.0.0" : null),
     getReleaseIdentity: (pkg: string) => identities[pkg] ?? null,
     getInstallReasons: (pkg: string) => reasons[pkg] ?? (identities[pkg] ? ["explicit"] : []),
-    isDevelopmentBuild: (pkg: string) => developmentBuilds.has(pkg),
   },
   async (target: string, options: InstallMiniappOptions) => {
     installs.push({url: target, options})
@@ -137,7 +133,6 @@ const HostClass = new Function(
   isSystemMiniappPackage,
   isHostTrustedSystemMiniapp,
   projectSystemActions,
-  (packageName: string) => localBuilds.has(packageName),
 ) as new () => Host
 
 function app(packageName: string, overrides: Partial<ClientApp> = {}): ClientApp {
@@ -190,8 +185,6 @@ beforeEach(() => {
   })
   identities = {[ai]: {source: "bundled_asset"}, [notes]: {source: "bundled_asset"}}
   reasons = {}
-  localBuilds.clear()
-  developmentBuilds = new Set()
   installs = []
   installImplementation = async () => ({status: "installed", packageName: weather, version: "1.2.0"})
   uninstalled = []
@@ -404,15 +397,6 @@ describe("uninstalling from a system miniapp", () => {
     expect(uninstalled).toEqual([])
   })
 
-  test("a development build of a URL install stays", async () => {
-    identities[weather] = {source: "url", sourceUrl: url}
-    developmentBuilds = new Set([weather])
-    const h = harness([app(ai), app(weather)])
-    await h.host.handleMiniappsUninstall(ai, {packageName: weather}, "r1")
-    expect(h.results[0].error?.code).toBe(MiniappErrorCode.NOT_PERMITTED)
-    expect(uninstalled).toEqual([])
-  })
-
   test("a package that isn't installed is APP_NOT_FOUND, and a missing name INVALID_ARGUMENT", async () => {
     const h = harness()
     await h.host.handleMiniappsUninstall(ai, {packageName: weather}, "r1")
@@ -455,15 +439,11 @@ describe("what a system miniapp sees", () => {
     expect(host.buildMiniappInfo(app(weather))).not.toHaveProperty("storeOwnerPackageName")
   })
 
-  test("a local or development build never gets system privileges, whatever name it claims", async () => {
-    const h = harness([app(ai), app(weather, {isMiniappDev: true})])
+  test("a dev or local app never gets system privileges, whatever package it builds", async () => {
+    const h = harness([app(ai), app(`${ai}@dev`, {isMiniappDev: true})])
     expect(h.host.isSystemPackage(ai)).toBe(true)
-    // A dev build of an ordinary package is an ordinary caller.
-    expect(h.host.isSystemPackage(weather)).toBe(false)
-    // A local build claiming a system package's name, even over its bundled release and a trusted context.
-    localBuilds.add(ai)
-    expect(h.host.isSystemPackage(ai)).toBe(false)
-    await h.host.handleMiniappsInstall(ai, {url}, "r1")
+    expect(h.host.isSystemPackage(`${ai}@dev`)).toBe(false)
+    await h.host.handleMiniappsInstall(`${ai}@dev`, {url}, "r1")
     expect(h.results[0].error?.code).toBe(MiniappErrorCode.NOT_PERMITTED)
     expect(installs).toEqual([])
   })
