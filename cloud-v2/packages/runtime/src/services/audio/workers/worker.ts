@@ -32,6 +32,7 @@ import {CONTROL_STREAM_GROUP, controlStreamKey} from "../../session/control-stre
 import type {SubscriptionRecord} from "../../session/subscriptions-store"
 import {resolveWorkerIdentity} from "./identity"
 import {LC3Decoder} from "./lc3"
+import {Lc3Decoders} from "./decoders"
 import {createMockProvider} from "../providers/mock"
 import {createSonioxProvider} from "../providers/soniox"
 import type {TranscriptionProvider, TranscriptEvent} from "../providers/provider"
@@ -171,8 +172,11 @@ export type WorkerOutMessage = TranscriptStubMessage | TranscriptMessage | UdpLi
 // === Worker state ===
 
 const ownedUsers = new Set<string>()
-/** Per-user LC3 decoder. Created on ATTACH_USER, disposed on DETACH_USER. */
-const decoders = new Map<string, LC3Decoder>()
+/** Per-user LC3 decoder, for the frame size SET_CODEC names. Built on ATTACH_USER, dropped on DETACH_USER. */
+const decoders = new Lc3Decoders<LC3Decoder>(
+  (frameBytes) => LC3Decoder.create(frameBytes),
+  (err) => logger.error({err}, "LC3Decoder.create failed"),
+)
 /**
  * Per-user transcription providers, keyed by subscription identity. A user
  * can have multiple active subscriptions; we keep one provider instance per
@@ -193,7 +197,6 @@ const userSubs = new Map<string, AudioSubscription[]>()
 const userCodecs = new Map<string, AudioCodec>()
 /** Each user's latest audio received, its end: what a final's delay is measured against. */
 const receivedPositions = new Map<string, AudioPosition>()
-const userLc3FrameSizes = new Map<string, Lc3FrameSizeBytes>()
 let running = true
 
 /**
@@ -268,13 +271,7 @@ async function handleAttach(mentraUserId: string): Promise<void> {
   // first packet has somewhere to land. Providers are NOT created until the
   // subscription set names one (or never, if the session only wants raw audio
   // routing).
-  if (!decoders.has(mentraUserId)) {
-    try {
-      decoders.set(mentraUserId, await LC3Decoder.create(userLc3FrameSizes.get(mentraUserId) ?? 20))
-    } catch (err) {
-      logger.error({err}, "LC3Decoder.create failed")
-    }
-  }
+  await decoders.attach(mentraUserId)
   const ok = await ensureConsumerGroup(mentraUserId)
   // Control-stream group too, so subscription-change nudges for this user land
   // in our consumer once we own them. Independent of the audio group result;
@@ -483,26 +480,13 @@ self.onmessage = (e: MessageEvent<WorkerInMessage>) => {
       break
     case "SET_CODEC":
       userCodecs.set(msg.mentraUserId, msg.codec)
-      if (msg.frameSizeBytes) {
-        userLc3FrameSizes.set(msg.mentraUserId, msg.frameSizeBytes)
-        const existing = decoders.get(msg.mentraUserId)
-        if (existing && existing.frameBytes !== msg.frameSizeBytes) {
-          void LC3Decoder.create(msg.frameSizeBytes)
-            .then((decoder) => {
-              decoders.set(msg.mentraUserId, decoder)
-            })
-            .catch((err) => {
-              logger.error({err}, "LC3Decoder.create failed")
-            })
-        }
-      }
+      if (msg.frameSizeBytes) void decoders.setFrameBytes(msg.mentraUserId, msg.frameSizeBytes)
       break
     case "DETACH_USER": {
       ownedUsers.delete(msg.mentraUserId)
       readyUsers.delete(msg.mentraUserId)
       controlReadyUsers.delete(msg.mentraUserId)
-      decoders.delete(msg.mentraUserId)
-      userLc3FrameSizes.delete(msg.mentraUserId)
+      decoders.detach(msg.mentraUserId)
       userSubs.delete(msg.mentraUserId)
       receivedPositions.delete(msg.mentraUserId)
       userCodecs.delete(msg.mentraUserId)
@@ -843,7 +827,7 @@ async function processBatch(
             seq,
             payloadBytes: payloadLen,
             codec,
-            hasDecoder: decoders.has(mentraUserId),
+            frameBytes: decoders.get(mentraUserId)?.frameBytes,
             pcmBytes: pcmBytesLen,
             providers: userProviders.get(mentraUserId)?.size ?? 0,
           },
