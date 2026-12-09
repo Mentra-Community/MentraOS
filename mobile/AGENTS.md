@@ -45,7 +45,10 @@ derives `X.Y.Z-dev.N` or `X.Y.Z-beta.N` identities without source edits.
   recompiling. A local build has no `mentraBuild` and uses its `.env`
   (`EXPO_PUBLIC_ASG_OTA_VERSION_URL`, `EXPO_PUBLIC_MENTRAOS_VERSION`). Builds
   without a pin fail closed; a Super Mode manifest override remains available
-  for deliberate local OTA testing.
+  for deliberate local OTA testing. `MENTRAOS_OTA_CHANNEL=dev` (or
+  `bun android-release --ota dev`) sets that pin to the newest finalized dev
+  release's own manifest at build time (`scripts/ota-channel-pin.mjs`); a
+  newer release needs a new build.
 - Pull request Android APKs and signed iPhone/Mac apps are pinned to
   `ota-pr-<n>-<head sha>.json` in the `pr-builds` artifact CDN release, published by the `MentraOS ASG Client Build`
   workflow for the same PR head. It points at the coordinated ASG artifact

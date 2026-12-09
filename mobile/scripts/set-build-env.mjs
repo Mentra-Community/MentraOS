@@ -6,6 +6,7 @@ import {homedir} from "os"
 import {join} from "path"
 import {readFileSync} from "fs"
 import {syncAutolinkingCache} from "./clear-autolinking-cache.mjs"
+import {familyBaseVersion} from "./build-number.mjs"
 
 /**
  * When the Mapbox Downloads:Read secret token (sk.…) is present in the
@@ -161,6 +162,21 @@ export async function setBuildEnv({syncAutolinking = true} = {}) {
   // straight from the environment (Android Gradle via System.getenv) and from
   // ~/.netrc (iOS SPM, written by syncMapboxNetrc above). Persisting it to .env
   // would write a live secret to disk and echo it in the build log below.
+
+  // MENTRAOS_OTA_CHANNEL=dev pins the newest finalized dev release's own OTA
+  // manifest (ota-channel-pin.mjs): the same explicit, immutable opt-in as
+  // EXPO_PUBLIC_ASG_OTA_VERSION_URL, looked up for the developer. A failed
+  // lookup stops the build rather than leave it unpinned.
+  const otaChannel = process.env.MENTRAOS_OTA_CHANNEL?.trim()
+  if (otaChannel) {
+    if (process.env.EXPO_PUBLIC_ASG_OTA_VERSION_URL?.trim()) {
+      throw new Error("Set MENTRAOS_OTA_CHANNEL or EXPO_PUBLIC_ASG_OTA_VERSION_URL, not both")
+    }
+    const {latestChannelOtaPin} = await import("./ota-channel-pin.mjs")
+    const pin = await latestChannelOtaPin({channel: otaChannel, baseVersion: familyBaseVersion()})
+    envOverrides.EXPO_PUBLIC_ASG_OTA_VERSION_URL = pin.url
+    console.log(`  OTA: newest ${otaChannel} release ${pin.releaseIdentity}, ${pin.url} (sha256 ${pin.sha256})`)
+  }
 
   const stale = existingEnv.EXPO_PUBLIC_MENTRAOS_VERSION
   const appVersion = localAppVersion({dotenvVersion: stale})
