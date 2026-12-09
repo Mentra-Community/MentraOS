@@ -141,8 +141,8 @@ export interface FakeSession<TChannels extends object = any> {
   emitEvent(event: Parameters<MiniappSession["on"]>[0], ...data: unknown[]): void
   /** From now on, this session function answers with `impl` (the script's route, location, meeting, …). */
   answer<F extends Fn>(fn: F, impl: F): void
-  /** One transcription event: a final one unless `isFinal` is false. */
-  hear(text: string, isFinal?: boolean): void
+  /** One transcription event: a final one unless `isFinal` is false, its speech begun at `startedAt` (now). */
+  hear(text: string, isFinal?: boolean, startedAt?: number): void
   /**
    * Something said, as speech recognition delivers it: lines of more than four words are heard half-said first (a
    * partial), then whole (the final). `partial: false` sends the final only.
@@ -756,8 +756,8 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     },
     emitEvent: (event, ...data) => fireEvent(event, ...data),
     answer: (fn, impl) => void answers.set(fn, impl),
-    hear: (text, isFinal = true) => {
-      const data: TranscriptionData = {text, isFinal, source: "cloud"}
+    hear: (text, isFinal = true, startedAt = Date.now()) => {
+      const data: TranscriptionData = {text, isFinal, source: "cloud", startedAt}
       fire(session.transcription.on, data)
       fire(session.transcription.forLanguage, data)
     },

@@ -153,6 +153,23 @@ describe("utterance tracking", () => {
     expect(tracker.busy("cloud", "transcription:auto", 200 + SOURCE_QUIET_MS)).toBe(false)
   })
 
+  test("every transcript of an utterance opened when its first one came, per source", () => {
+    const tracker = new UtteranceTracker()
+    const stream = "transcription:en-US"
+    expect(tracker.openedAt("cloud", stream, 100)).toBe(100)
+    tracker.note("cloud", stream, false, 100)
+    expect(tracker.openedAt("cloud", stream, 900)).toBe(100)
+    tracker.note("cloud", stream, false, 900)
+    expect(tracker.openedAt("cloud", stream, 1500)).toBe(100)
+    tracker.note("cloud", stream, true, 1500)
+    // The other recognizer's utterances are its own; after a final, the next transcript opens one.
+    expect(tracker.openedAt("local", stream, 1600)).toBe(1600)
+    expect(tracker.openedAt("cloud", stream, 2000)).toBe(2000)
+    // An open utterance that went stale is over too.
+    tracker.note("cloud", stream, false, 2000)
+    expect(tracker.openedAt("cloud", stream, 2000 + UTTERANCE_STALE_MS)).toBe(2000 + UTTERANCE_STALE_MS)
+  })
+
   test("an utterance whose final never comes ends after the stale window", () => {
     const tracker = new UtteranceTracker()
     tracker.note("local", "transcription:en-US", false, 0)

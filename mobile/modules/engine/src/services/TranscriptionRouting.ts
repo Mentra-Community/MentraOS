@@ -154,8 +154,11 @@ export function needsLocal(
 
 /** When each source last produced a transcript on each stream, to tell when it has settled. */
 export class UtteranceTracker {
-  /** `${source} ${stream}` -> its last transcript; stream "*" marks a source start, for every stream. */
-  private readonly last = new Map<string, {at: number; final: boolean}>()
+  /**
+   * `${source} ${stream}` -> its last transcript, and when the utterance it belongs to opened; stream "*" marks a
+   * source start, for every stream.
+   */
+  private readonly last = new Map<string, {at: number; final: boolean; since: number}>()
 
   constructor(
     private readonly quietMs = SOURCE_QUIET_MS,
@@ -164,7 +167,16 @@ export class UtteranceTracker {
 
   /** Records a transcript: an interim opens (or continues) an utterance, a final ends it. */
   note(source: TranscriptionSource, stream: string, isFinal: boolean, now: number): void {
-    this.last.set(`${source} ${stream}`, {at: now, final: isFinal})
+    this.last.set(`${source} ${stream}`, {at: now, final: isFinal, since: this.openedAt(source, stream, now)})
+  }
+
+  /**
+   * When the utterance a transcript from `source` on `stream` belongs to reached the phone: its first transcript's
+   * time, or `now` when this transcript opens one (after a final, or after the open one went stale).
+   */
+  openedAt(source: TranscriptionSource, stream: string, now: number): number {
+    const last = this.last.get(`${source} ${stream}`)
+    return !last || last.final || now - last.at >= this.staleMs ? now : last.since
   }
 
   /**

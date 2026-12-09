@@ -33,6 +33,7 @@ Each event is a `TranscriptionData`:
 | `isFinal`  | `boolean`            | `false` for interim results that keep updating, `true` once the utterance is settled. |
 | `language` | `string?`            | The detected language (when auto-detecting).                                          |
 | `source`   | `"cloud" \| "local"` | Where the text was transcribed: in the cloud, or on the phone (`"local"`).            |
+| `startedAt` | `number`           | When the utterance's first words reached the phone (`Date.now()` ms), the same for its interims and final. Speech with a `startedAt` before a moment began before it. |
 
 Interim results stream as the user speaks and get replaced; wait for `isFinal` if
 you only want settled text.

@@ -56,6 +56,12 @@ export interface TranscriptionData {
   language?: string
   /** Where the text was transcribed: `"cloud"`, or `"local"` for the phone's on-device model. */
   source: "cloud" | "local"
+  /**
+   * When this utterance's first words reached the phone, in ms since the epoch (`Date.now()`): the same for every
+   * interim and the final of one utterance. A transcript whose `startedAt` is before a moment is speech that began
+   * before it.
+   */
+  startedAt: number
 }
 
 export interface TranslationData {
