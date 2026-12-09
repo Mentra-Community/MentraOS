@@ -40,7 +40,16 @@ jest.mock("@/contexts/ThemeContext", () => ({
 }))
 
 jest.mock("@/utils/getGlassesImage", () => ({
-  AR99_MODEL_OPTIONS: [],
+  AR99_MODEL_OPTIONS: [
+    {
+      key: "xingyi_ar99",
+      deviceModel: "AR99",
+      projectName: "AR99",
+      manufacturerName: "Xingyi Intelligent",
+      displayName: "Xingyi AR99",
+      imageSource: 1,
+    },
+  ],
   getGlassesImage: jest.fn(() => 1),
 }))
 
@@ -106,11 +115,11 @@ describe("glasses model selection", () => {
   it("keeps the existing prep flow for other glasses", () => {
     const {getByTestId} = render(<SelectGlassesModelScreen />)
 
-    fireEvent.press(getByTestId("pairing-model-evenrealities_g1"))
+    fireEvent.press(getByTestId("pairing-model-evenrealities_g2"))
 
     expect(preparePairingScan).not.toHaveBeenCalled()
     expect(push).toHaveBeenCalledWith("/pairing/prep", {
-      deviceModel: "Even Realities G1",
+      deviceModel: "Even Realities G2",
       ar99ProjectName: undefined,
     })
   })
@@ -144,12 +153,12 @@ describe("glasses model selection", () => {
   it("preserves other models' preparation through accessibility activation", () => {
     const {getByRole} = render(<SelectGlassesModelScreen />)
 
-    fireEvent(getByRole("button", {name: "Even Realities G1"}), "accessibilityTap")
+    fireEvent(getByRole("button", {name: "Even Realities G2"}), "accessibilityTap")
 
     expect(preparePairingScan).not.toHaveBeenCalled()
     expect(push).toHaveBeenCalledTimes(1)
     expect(push).toHaveBeenCalledWith("/pairing/prep", {
-      deviceModel: "Even Realities G1",
+      deviceModel: "Even Realities G2",
       ar99ProjectName: undefined,
     })
   })
@@ -190,12 +199,25 @@ describe("glasses model selection", () => {
     expect(push).not.toHaveBeenCalled()
   })
 
-  it("hides NIMO without Super Mode", () => {
+  const SUPER_MODE_ONLY_KEYS = ["evenrealities_g1", "xingyi_ar99", "vuzix-z100", "mentra_mach1", "mentra_nex", "nimo"]
+
+  it("hides Super Mode only models without Super Mode", () => {
     const {getByTestId, queryByTestId} = render(<SelectGlassesModelScreen />)
 
     expect(getByTestId("pairing-model-mentra_live")).toBeTruthy()
-    expect(queryByTestId("pairing-model-nimo")).toBeNull()
-    expect(queryByTestId("pairing-model-mentra_nex")).toBeNull()
+    expect(getByTestId("pairing-model-evenrealities_g2")).toBeTruthy()
+    for (const key of SUPER_MODE_ONLY_KEYS) {
+      expect(queryByTestId(`pairing-model-${key}`)).toBeNull()
+    }
+  })
+
+  it("offers every model in Super Mode", () => {
+    mockSuperMode = true
+    const {getByTestId} = render(<SelectGlassesModelScreen />)
+
+    for (const key of ["mentra_live", "evenrealities_g2", ...SUPER_MODE_ONLY_KEYS]) {
+      expect(getByTestId(`pairing-model-${key}`)).toBeTruthy()
+    }
   })
 
   it("offers NIMO in Super Mode and preserves its pairing preparation", () => {
