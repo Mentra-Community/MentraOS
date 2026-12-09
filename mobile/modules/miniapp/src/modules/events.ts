@@ -59,9 +59,9 @@ export interface TranscriptionData {
   /**
    * When this utterance's first words reached the phone, in ms since the epoch (`Date.now()`): the same for every
    * interim and the final of one utterance. A transcript whose `startedAt` is before a moment is speech that began
-   * before it.
+   * before it. Absent from a Mentra App that doesn't stamp it (before 3.5).
    */
-  startedAt: number
+  startedAt?: number
 }
 
 export interface TranslationData {
