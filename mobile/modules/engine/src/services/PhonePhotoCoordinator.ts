@@ -145,7 +145,7 @@ export interface PhoneCapture {
 }
 
 /** The camera settings a held warm-up keeps the glasses camera configured with. */
-type WarmSettings = Pick<PhotoOpts, "size" | "mode" | "exposureTimeNs" | "zsl" | "mfnr">
+type WarmSettings = Pick<PhotoOpts, "size" | "mode" | "exposureTimeNs" | "zsl" | "mfnr" | "compress">
 
 /** Pipeline stage a photo request failed at — surfaced to the miniapp so a dev
  *  sees exactly where it broke, not just a flattened message. */
@@ -1014,6 +1014,8 @@ export class PhonePhotoCoordinator {
       exposureTimeNs?: number
       zsl?: boolean
       mfnr?: boolean
+      /** An open camera's compression: another miniapp's photo taken while it's open gets it too. */
+      compress?: PhotoOpts["compress"]
       /** False when the caller paused the stream to give the camera to its photo. Default true. */
       streamFrame?: boolean
     },
@@ -1025,7 +1027,14 @@ export class PhonePhotoCoordinator {
     const entry: {warmUpId: string; hold: Promise<CameraWarmHold | null>; settings: WarmSettings} = {
       warmUpId,
       hold: Promise.resolve(null),
-      settings: {size: opts.size, mode: opts.mode, exposureTimeNs: opts.exposureTimeNs, zsl: opts.zsl, mfnr: opts.mfnr},
+      settings: {
+        size: opts.size,
+        mode: opts.mode,
+        exposureTimeNs: opts.exposureTimeNs,
+        zsl: opts.zsl,
+        mfnr: opts.mfnr,
+        compress: opts.compress,
+      },
     }
     // Registered before any wait: a warm-up asked for meanwhile replaces this one instead of missing it.
     this.heldWarmUps.set(packageName, entry)
