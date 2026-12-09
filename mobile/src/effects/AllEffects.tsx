@@ -2,6 +2,7 @@ import {GalleryModeSync} from "@/effects/GalleryModeSync"
 import {GlassesHeatNotice} from "@/effects/GlassesHeatNotice"
 import {MemoryWarningMonitor} from "@/effects/MemoryWarningMonitor"
 import {MtkUpdateAlert} from "@/effects/MtkUpdateAlert"
+import {NetworkStatusLog} from "@/effects/NetworkStatusLog"
 import {Reconnect} from "@/effects/Reconnect"
 import {ConsoleLogger} from "@/utils/dev/console"
 import {FirebaseAnalyticsSetup} from "@/effects/FirebaseAnalyticsSetup"
@@ -31,6 +32,7 @@ export const AllEffects = () => {
     <>
       <NavigationHost />
       <FirebaseAnalyticsSetup />
+      <NetworkStatusLog />
       {selectionResolved && (
         <>
           <Reconnect />
