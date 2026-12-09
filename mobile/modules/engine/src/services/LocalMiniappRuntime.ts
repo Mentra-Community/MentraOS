@@ -89,7 +89,6 @@ import {miniappLauncher} from "./MiniappLauncher"
 import {
   ISLAND_SETTINGS_KEYS,
   type CameraFovPreset,
-  type CameraFovRequest,
   type CameraRoiPosition,
   type CloudClientStatusSnapshot,
   type InteropAuditEvent,
@@ -491,10 +490,10 @@ function normalizeRgbLedColor(value: unknown): RgbLedColor | null {
   return typeof value === "string" && RGB_LED_COLORS.has(value as RgbLedColor) ? (value as RgbLedColor) : null
 }
 
-function normalizeCameraFovPayload(payload: Record<string, unknown>): CameraFovRequest {
+function normalizeCameraFovPayload(payload: Record<string, unknown>): {fov: number; roiPosition: CameraRoiPosition} {
   if (typeof payload.preset === "string") {
     const preset = payload.preset in CAMERA_FOV_PRESETS ? (payload.preset as CameraFovPreset) : "standard"
-    return {preset}
+    return {fov: CAMERA_FOV_PRESETS[preset], roiPosition: "center"}
   }
 
   const rawFov = typeof payload.fov === "number" && Number.isFinite(payload.fov) ? payload.fov : CAMERA_FOV_DEFAULT
@@ -3732,9 +3731,7 @@ class LocalMiniappRuntime {
 
     try {
       const request = normalizeCameraFovPayload(payload)
-      const description =
-        "preset" in request ? `preset=${request.preset}` : `fov=${request.fov} roi=${request.roiPosition ?? "center"}`
-      console.log(`${LOG_TAG}: camera_fov_set ${description}`)
+      console.log(`${LOG_TAG}: camera_fov_set fov=${request.fov} roi=${request.roiPosition}`)
 
       const result = await phoneCameraFovCoordinator.setOverride(packageName, request)
       this.sendResult(packageName, requestId, true, result)

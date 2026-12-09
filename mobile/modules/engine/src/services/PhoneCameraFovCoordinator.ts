@@ -1,11 +1,16 @@
 import BluetoothSdk, {type CameraFovRequest, type CameraFovResult} from "@mentra/bluetooth-sdk/internal"
 
+import {useGlassesStore} from "../stores/glasses"
+
+import {isGlassesConnected} from "./GlassesReadiness"
+
 export const CAMERA_FOV_OVERRIDE_TTL_MS = 300_000
 export const CAMERA_FOV_OVERRIDE_REFRESH_MS = 120_000
 // Legacy ASG clients restart the camera HAL for an FOV update but cannot acknowledge
-// when it is usable again. The ASG cooldown is 5s; retain a small settling margin so
-// miniapps cannot submit a photo against the stale camera service.
-const LEGACY_CAMERA_RESTART_SETTLE_MS = 7_000
+// when it is usable again. The ASG refuses captures for a 5 s cooldown, then rewrites the
+// camera tuning at 5.5 s, which starts another 5 s cooldown; a small margin on top keeps
+// miniapps from submitting a photo against the restarting camera.
+const LEGACY_CAMERA_RESTART_SETTLE_MS = 11_000
 
 interface OverrideEntry {
   leaseId: string
@@ -62,11 +67,23 @@ export class PhoneCameraFovCoordinator {
     }
   }
 
-  setOverride(packageName: string, request: CameraFovRequest): Promise<CameraFovResult> {
+  /**
+   * Make this miniapp's crop the effective one. While the glasses are disconnected it is only
+   * recorded: the on-connect [reapplyEffectiveOverride] sends it. Sending it then would never
+   * arrive, and the timeout would wrongly put current glasses in legacy mode, whose FOV command
+   * restarts the camera.
+   */
+  setOverride(packageName: string, request: Extract<CameraFovRequest, {fov: number}>): Promise<CameraFovResult> {
     return this.enqueue(async () => {
       const previous = this.overrides.get(packageName)
       const leaseId = previous?.leaseId ?? mintLeaseId()
       const order = ++this.sequence
+      if (!isGlassesConnected(useGlassesStore.getState().connection)) {
+        const roiPosition = request.roiPosition ?? "center"
+        this.overrides.set(packageName, {leaseId, fov: request.fov, roiPosition, order})
+        this.effectiveLeaseId = leaseId
+        return {requestId: leaseId, fov: request.fov, roiPosition, timestamp: Date.now()}
+      }
       try {
         if (this.legacyMode) return this.setLegacyOverride(packageName, request, leaseId, order)
         const result = await BluetoothSdk.setCameraFovOverride({
