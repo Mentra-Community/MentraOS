@@ -47,6 +47,8 @@ export type Step =
   // ── the screen ──
   /** The screen opens (or goes) at this route (`#` path); `""` its first page. */
   | {open: string}
+  /** The screen closes and opens again, a new page at the same route, while the background runs on: a back out of the miniapp and in again. */
+  | {reopen: true}
   /** Tap the button, link or text with this name. */
   | {tap: Text}
   /** Hold a finger on it (`LONG_PRESS_MS`), then lift it: a long press, which selects or opens a menu. */
@@ -327,6 +329,10 @@ async function play<S extends Scenario>(
               window.location.hash = hash
             }, step.open)
           }
+        } else if ("reopen" in step) {
+          if (!screen) throw new Error("the screen isn't open: add an {open} step first")
+          await screen.page.reload()
+          await screen.page.waitForLoadState("load")
         } else if ("wait" in step) await new Promise((resolve) => setTimeout(resolve, step.wait))
         else {
           if (!screen) throw new Error("the screen isn't open: add an {open} step first")
