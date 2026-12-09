@@ -1359,14 +1359,17 @@ describe("a photo published to every miniapp that asks", () => {
 
   test("while a miniapp holds the camera warm, another's photo takes its camera settings", async () => {
     const coord = coordinator(files().files)
-    await coord.holdWarmUp("com.docs", "w1", {size: "high", zsl: true})
-    await coord.capturePhoto("com.notes", {size: "low", saveToGallery: true}, "notes-1").captured
-    await coord.capturePhoto("com.docs", {size: "medium"}, "docs-1").captured
-    const sent = capturePhotoNative.mock.calls.map((call) => call[0] as {size: string; zsl?: boolean; save: boolean})
-    expect(sent.map(({size, zsl, save}) => ({size, zsl, save}))).toEqual([
-      {size: "high", zsl: true, save: true},
+    await coord.holdWarmUp("com.docs", "w1", {size: "high", zsl: true, compress: "none"})
+    await coord.capturePhoto("com.notes", {size: "low", saveToGallery: true, compress: "high"}, "notes-1").captured
+    await coord.capturePhoto("com.docs", {size: "medium", compress: "medium"}, "docs-1").captured
+    const sent = capturePhotoNative.mock.calls.map(
+      (call) => call[0] as {size: string; zsl?: boolean; save: boolean; compress: string},
+    )
+    expect(sent.map(({size, zsl, save, compress}) => ({size, zsl, save, compress}))).toEqual([
+      // Its compression too: a shared photo the open camera's miniapp also gets must not be shrunk for another.
+      {size: "high", zsl: true, save: true, compress: "none"},
       // The holder's own photo keeps what it asked for.
-      {size: "medium", zsl: undefined, save: false},
+      {size: "medium", zsl: undefined, save: false, compress: "medium"},
     ])
     await coord.releaseWarmUp("com.docs", "w1")
   })

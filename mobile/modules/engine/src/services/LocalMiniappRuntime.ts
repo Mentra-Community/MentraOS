@@ -4334,6 +4334,7 @@ class LocalMiniappRuntime {
               exposureTimeNs: defaults.exposureTimeNs,
               zsl: defaults.zsl,
               mfnr: defaults.mfnr,
+              compress: defaults.compress,
               streamFrame: defaults.streamFrame,
             })
             return {release: () => phonePhotoCoordinator.releaseWarmUp(packageName, warmUpId)}
