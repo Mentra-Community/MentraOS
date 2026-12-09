@@ -1067,8 +1067,8 @@ counter race that caused the false conservation failures.
 
 ## iOS
 
-Same contract, fewer knobs. `AcsMeetingModule.swift` exposes the same Expo surface;
-`WhepVideoSource` and `LocalWhipIngestSource.swift` deliver `CVPixelBuffer`;
+Same contract, fewer knobs. `AcsMeetingModule.swift` exposes the same Expo surface,
+`pushOutgoingPcm` and `audioDelayMs` included; `WhepVideoSource` and `LocalWhipIngestSource.swift` deliver `CVPixelBuffer`;
 `AcsFrameSender.swift` sends on the virtual stream behind a `VideoSendGate` with a simple fps
 throttle. `GlassesHotspotNetwork`, in the Bluetooth SDK, uses the same persistent `NEHotspotConfiguration` join as
 gallery transfers, verifies the joined SSID and the address of the one interface Network framework
@@ -1076,13 +1076,37 @@ reports as Wi-Fi (never a fixed `en0`), and waits for DHCP against the gateway t
 advertised before resolving. Join and SoftAP rebind use that same verified interface and address. Audio policy logic is shared through the
 `PolicyKit` Swift package.
 
+The audio uplink is Android's chain, and its pieces are shared rather than copied:
+
+```
+pushOutgoingPcm / WHEP onPcm / PhoneMicCapturer
+        │  (any thread, never the session queue)
+        ▼
+UplinkGate ─▶ PcmUplinkChain (DelayLine ─▶ PcmResampler) ─▶ UplinkPacer
+                                                                 │
+                             UplinkSender (20 ms deadline) ◀─────┘
+                                         │
+                             AcsUplinkTransport ─▶ RawOutgoingAudioStream
+```
+
+- `PcmUplinkChain`, `PcmResampler`, `UplinkPacer` and `AvSyncProbe` live in
+  `glasses-media/ios/CoreKit` (`GlassesMediaCore`), because the managed relay paces BLE LC3
+  with the same pacer. `UplinkSender`, `GlassesPcmRouting` and `AcsTimestamp` live in
+  `PolicyKit`. Constants, state machine and `P8 audio-up` / `AVSYNC clap` log lines match
+  Android's.
+- `AcsUplink.swift` holds `AcsUplinkTransport` and `UplinkGate`: the few flags the producers
+  read (join generation, outgoing stream started, host PCM routed here, call live, muted). The
+  session queue can be blocked for seconds by an ACS mute round trip, and `pushOutgoingPcm`
+  runs on the JavaScript thread about fifty times a second, so PCM never waits on that queue.
+- `PcmBridge.swift` is only the 30 s WAV dump and the 1 Hz `P4 pcm` level line now.
+
 Screen-off and background operation already work in the Mentra App through its existing
 Bluetooth background modes, and bulk gallery transfers over SoftAP already run in the
 background. Treat those as established; what needs device validation is this media pipeline
 on top of them.
 
-Differences from Android today: no `RemoteRoster` (`participants` is never emitted), no
-telemetry ladder, and `maxBitrateBps` is not applied to the outgoing stream.
+Differences from Android today: no telemetry ladder, and `maxBitrateBps` is not applied to
+the outgoing stream.
 
 ## Known gaps
 
@@ -1091,7 +1115,10 @@ telemetry ladder, and `maxBitrateBps` is not applied to the outgoing stream.
   glasses are producing the requested rate.
 - **iOS media qualification needs device coverage** — sustained local WebRTC reception, ACS
   publishing, thermal behaviour and screen-off operation on the new pipeline.
-- **iOS lacks the roster, the ladder and the bitrate cap** (above).
+- **iOS lacks the ladder and the bitrate cap** (above).
+- **The iPhone A/V offset is Android's.** A SoftAP call on BLE LC3 holds the wearer's voice
+  `SOFTAP_LC3_AUDIO_DELAY_MS` (170 ms), measured on Android. Re-measure with
+  `AVSYNC clap audioLeadMs` on an iPhone and make it per-platform if it differs.
 - **Raw-audio lip-sync is unverified.** We stamp outgoing audio with 100 ns ticks, but whether
   ACS honours them for raw audio needs a receiver-side Teams recording with
   `acsAudioTimestamps` on and off.

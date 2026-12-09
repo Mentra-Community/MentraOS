@@ -579,7 +579,9 @@ struct ViewState {
 
         // allow the sgc to make changes to the micRanking:
         micRanking = sgc?.sortMicRanking(list: micRanking) ?? micRanking
-        // Bridge.log("MAN: updateMicState() micRanking: \(micRanking)")
+        let pin = micSourcePin
+        let ranking = MicSourcePin.selectionOrder(micRanking, pin: pin)
+        // Bridge.log("MAN: updateMicState() micRanking: \(micRanking) pin: \(pin ?? "none")")
 
         var phoneMicUnavailable = systemMicUnavailable
 
@@ -592,7 +594,7 @@ struct ViewState {
         #endif
 
         if micEnabled {
-            for micMode in micRanking {
+            for micMode in ranking {
                 if micMode == MicTypes.PHONE_INTERNAL || micMode == MicTypes.BLUETOOTH_CLASSIC
                     || micMode == MicTypes.BLUETOOTH
                 {
@@ -643,9 +645,46 @@ struct ViewState {
         // log if no mic was found:
         if micUsed == "" && micEnabled {
             Bridge.log("MAN: No available mic found!")
+            guard let pin else { return }
+            // A pin taken while another microphone was already recording must still close it:
+            // leaving it open would keep feeding PCM that the pinned consumer will reject, with
+            // the phone's indicator lit for audio nobody uses.
+            stopMicsExcept(micUsed)
+            reportPinnedSourceUnavailable(pin)
             return
         }
 
+        stopMicsExcept(micUsed)
+    }
+
+    /// Call-scoped microphone source lock, or nil for the normal ranking.
+    ///
+    /// Only `MicTypes.GLASSES_CUSTOM` is supported today: it exists so an ACS call or a managed
+    /// stream can promise that the wearer's own microphone, and nothing else, is what reaches the
+    /// far end.
+    private var micSourcePin: String?
+
+    /// Restrict microphone selection to one source for the duration of a call, or release it.
+    ///
+    /// Releasing re-runs selection so every other consumer (cloud LC3, miniapp `audio_chunk`,
+    /// on-device STT) gets the source its own preference asks for back. A `preferred_mic` change
+    /// made while the pin is held is stored but not applied until this releases.
+    func setMicSourcePin(_ source: String?) throws {
+        let normalized = try MicSourcePin.normalize(source)
+        guard micSourcePin != normalized else { return }
+        micSourcePin = normalized
+        Bridge.log("MAN: setMicSourcePin(\(normalized ?? "nil"))")
+        updateMicState()
+    }
+
+    /// Report a pinned source that cannot be opened. Emitted rather than silently fixed, because
+    /// the fix, opening a different microphone, is the thing the pin exists to forbid.
+    private func reportPinnedSourceUnavailable(_ pin: String) {
+        Bridge.log("MAN: pinned mic source '\(pin)' is unavailable; no fallback will be started")
+        Bridge.sendMicHealth(micHealth(), reason: "pinned-source-unavailable")
+    }
+
+    private func stopMicsExcept(_ micUsed: String) {
         // go through and disable all mics after the first used one:
         var allMics = micRanking
         // add any missing mics to the list:

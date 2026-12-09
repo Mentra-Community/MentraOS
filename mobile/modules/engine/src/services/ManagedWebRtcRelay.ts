@@ -344,7 +344,6 @@ export function createManagedWebRtcRelay(
   const {requireNativeModule} = require("expo-modules-core") as typeof import("expo-modules-core")
   const {BgTimer} = require("../utils/timers") as typeof import("../utils/timers")
   const native = requireNativeModule<NativeRelay>("MentraGlassesMediaRelay")
-  const {Platform} = require("react-native") as typeof import("react-native")
   const {default: micSessionManager} = require("./MicSessionManager") as typeof import("./MicSessionManager")
   return new ManagedWebRtcRelay(options, onStatus, onFailure, {
     native,
@@ -355,7 +354,7 @@ export function createManagedWebRtcRelay(
     deferredStop,
     now: Date.now,
     sleep: (ms) => new Promise((resolve) => BgTimer.setTimeout(resolve, ms)),
-    ...(Platform.OS === "android" && typeof BluetoothSdk.setMicSourcePin === "function"
+    ...(typeof BluetoothSdk.setMicSourcePin === "function"
       ? {
           microphone: {
             acquire: () =>

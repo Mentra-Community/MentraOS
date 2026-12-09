@@ -2,9 +2,10 @@ import AudioToolbox
 import Foundation
 import WebRTC
 
-/// WebRTC recording device driven by decoded glasses PCM. No phone mic or AVAudioSession capture.
+/// WebRTC recording device driven by the glasses' microphone (their decoded WHIP track, or BLE
+/// LC3 from the host). No phone mic or AVAudioSession capture.
 final class RelayAudioDevice: NSObject, RTCAudioDevice {
-    let pcm = RelayPcmBuffer()
+    private let source: RelayPcmSource
     let deviceInputSampleRate: Double = 48000
     let inputIOBufferDuration: TimeInterval = 0.01
     let inputNumberOfChannels = 1
@@ -20,11 +21,16 @@ final class RelayAudioDevice: NSObject, RTCAudioDevice {
     let isPlaying = false
     private let clock = RelayAudioClock()
 
+    init(source: RelayPcmSource) {
+        self.source = source
+        super.init()
+    }
+
     func initialize(with delegate: RTCAudioDeviceDelegate) -> Bool {
         let storage = UnsafeMutablePointer<Int16>.allocate(capacity: 480)
-        let pcm = pcm
+        let source = source
         clock.start(render: { sampleTime in
-            pcm.read(into: UnsafeMutableBufferPointer(start: storage, count: 480))
+            source.read(into: UnsafeMutableBufferPointer(start: storage, count: 480))
             var flags = AudioUnitRenderActionFlags()
             var stamp = AudioTimeStamp()
             stamp.mSampleTime = sampleTime

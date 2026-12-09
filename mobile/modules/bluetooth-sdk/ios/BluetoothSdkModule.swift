@@ -870,13 +870,12 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         }
 
         /**
-         * Android-only today. Present so a host that pins the microphone for a call does not have
-         * to branch on platform, and so a caller cannot mistake a missing function for a pin that
-         * was taken: the ACS capability gate excludes iOS precisely because this cannot honour it.
+         * Lock microphone selection to the glasses for a call or a managed stream, or release it
+         * with null. Rejects any other source rather than pinning something no consumer asked for.
          */
         AsyncFunction("setMicSourcePin") { (source: String?) in
-            if source != nil {
-                Bridge.log("BluetoothSdkModule: setMicSourcePin(\(source ?? "")) is not implemented on iOS; ignoring")
+            try await MainActor.run {
+                try self.bluetoothSdk().setMicSourcePin(source)
             }
         }
 

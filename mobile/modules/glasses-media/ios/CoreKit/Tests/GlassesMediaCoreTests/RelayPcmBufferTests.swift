@@ -16,7 +16,7 @@ final class RelayPcmBufferTests: XCTestCase {
     func testStereoDownmixAndSilentUnderrun() {
         let buffer = RelayPcmBuffer()
         buffer.push(pcm([1000, 3000, -1000, 1000, 2000, 2000]), sampleRate: 48000, channels: 2)
-        XCTAssertEqual(read(buffer, 4), [2000, 0, 0, 0])
+        XCTAssertEqual(read(buffer, 4), [2000, 0, 2000, 0])
     }
 
     func testResamplingContinuesAcrossPackets() {
@@ -30,6 +30,6 @@ final class RelayPcmBufferTests: XCTestCase {
     func testOverflowDropsOldestAudio() {
         let buffer = RelayPcmBuffer(capacity: 3)
         buffer.push(pcm([1, 2, 3, 4, 5, 6]), sampleRate: 48000, channels: 1)
-        XCTAssertEqual(read(buffer, 4), [3, 4, 5, 0])
+        XCTAssertEqual(read(buffer, 4), [4, 5, 6, 0])
     }
 }

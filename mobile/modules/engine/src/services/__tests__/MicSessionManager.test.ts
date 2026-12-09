@@ -151,7 +151,7 @@ describe("MicSessionManager", () => {
   test("without a glasses PCM uplink the lease holds but claims nothing", () => {
     micSessionManager.setPlatformCaps({glassesPcmUplink: false})
     micSessionManager.acquire({owner: "com.mentra.call", source: "glasses", useCase: "voice_call"})
-    // Ownership is what the meeting gate reads, so it still answers yes on iOS.
+    // Ownership is what the meeting gate reads, so it still answers yes without the pin.
     expect(micSessionManager.hasGlassesSession("com.mentra.call")).toBe(true)
     expect(setMicSourcePin).not.toHaveBeenCalled()
     expect(setSessionRequirement).toHaveBeenLastCalledWith(false)

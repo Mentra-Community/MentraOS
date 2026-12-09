@@ -11,8 +11,9 @@ import {
   type MicSessionSpec,
 } from "../micPolicy"
 
-const ANDROID = {glassesPcmUplink: true}
-const IOS = {glassesPcmUplink: false}
+/** A host whose Bluetooth SDK can pin the glasses microphone, and one (an older build) that cannot. */
+const PINNED = {glassesPcmUplink: true}
+const UNPINNED = {glassesPcmUplink: false}
 
 /** The call profile, restated here so a silent change to the index is visible in the diff. */
 const CALL_TUNING = {gain: 13, open: 537, close: 376, sp_open: 1155, sp_close: 637}
@@ -51,7 +52,7 @@ describe("scaleMicTuningToGain", () => {
 
 describe("resolveMicPolicy", () => {
   test("livestreams pin continuous glasses PCM without call echo gating or a gain override", () => {
-    expect(resolveMicPolicy([session("livestream", "glasses")], ANDROID)).toEqual({
+    expect(resolveMicPolicy([session("livestream", "glasses")], PINNED)).toEqual({
       rawPcm: true,
       pinGlasses: true,
       micTuning: null,
@@ -59,7 +60,7 @@ describe("resolveMicPolicy", () => {
     })
   })
   test("no sessions claims nothing", () => {
-    expect(resolveMicPolicy([], ANDROID)).toEqual({
+    expect(resolveMicPolicy([], PINNED)).toEqual({
       rawPcm: false,
       pinGlasses: false,
       micTuning: null,
@@ -68,7 +69,7 @@ describe("resolveMicPolicy", () => {
   })
 
   test("a glasses voice call claims PCM, pins, applies the call gain and runs Barrier", () => {
-    expect(resolveMicPolicy([session("voice_call", "glasses")], ANDROID)).toEqual({
+    expect(resolveMicPolicy([session("voice_call", "glasses")], PINNED)).toEqual({
       rawPcm: true,
       pinGlasses: true,
       micTuning: CALL_TUNING,
@@ -77,7 +78,7 @@ describe("resolveMicPolicy", () => {
   })
 
   test("a phone session claims PCM but never pins and carries no glasses tuning", () => {
-    expect(resolveMicPolicy([session("diagnostic", "phone")], ANDROID)).toEqual({
+    expect(resolveMicPolicy([session("diagnostic", "phone")], PINNED)).toEqual({
       rawPcm: true,
       pinGlasses: false,
       micTuning: null,
@@ -86,7 +87,7 @@ describe("resolveMicPolicy", () => {
   })
 
   test("a diagnostic run measures the gain users actually get, ungated", () => {
-    expect(resolveMicPolicy([session("diagnostic", "glasses")], ANDROID)).toEqual({
+    expect(resolveMicPolicy([session("diagnostic", "glasses")], PINNED)).toEqual({
       rawPcm: true,
       pinGlasses: true,
       micTuning: null,
@@ -98,7 +99,7 @@ describe("resolveMicPolicy", () => {
     expect(MIC_USE_CASE_PROFILES.voice_call.gain).toBe(13)
     const resolved = resolveMicPolicy(
       [session("voice_call", "glasses"), session("transcription", "glasses")],
-      ANDROID,
+      PINNED,
     )
     expect(resolved.micTuning).toEqual(CALL_TUNING)
   })
@@ -107,7 +108,7 @@ describe("resolveMicPolicy", () => {
   test("a captions subscriber alongside a call still runs at the call's gain", () => {
     const resolved = resolveMicPolicy(
       [session("transcription", "glasses"), session("voice_call", "glasses")],
-      ANDROID,
+      PINNED,
     )
     expect(resolved).toEqual({
       rawPcm: true,
@@ -118,9 +119,9 @@ describe("resolveMicPolicy", () => {
   })
 
   test("without a glasses PCM uplink a glasses lease has no hardware effect", () => {
-    // iOS: the wearer's voice does not reach the call through the BES BLE path, so switching on
-    // an LC3 stream nobody consumes would cost battery for nothing.
-    expect(resolveMicPolicy([session("voice_call", "glasses")], IOS)).toEqual({
+    // Without the pin the wearer's voice does not reach the call through the BES BLE path, so
+    // switching on an LC3 stream nobody consumes would cost battery for nothing.
+    expect(resolveMicPolicy([session("voice_call", "glasses")], UNPINNED)).toEqual({
       rawPcm: false,
       pinGlasses: false,
       micTuning: null,
@@ -129,7 +130,7 @@ describe("resolveMicPolicy", () => {
   })
 
   test("a phone session still works where the glasses uplink does not", () => {
-    expect(resolveMicPolicy([session("diagnostic", "phone")], IOS)).toEqual({
+    expect(resolveMicPolicy([session("diagnostic", "phone")], UNPINNED)).toEqual({
       rawPcm: true,
       pinGlasses: false,
       micTuning: null,

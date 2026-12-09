@@ -2,90 +2,63 @@ import AVFoundation
 import Foundation
 import GlassesMedia
 
-/// Downmix/resample PCM16 to 48 kHz mono ~20 ms blocks for ACS raw outgoing audio.
+/// Observes the uplink's raw input: an optional 30 s WAV dump and a once-a-second level line.
+/// Resampling and framing live in `PcmUplinkChain` and `UplinkPacer`, shared with the managed relay.
 final class PcmBridge {
+  /// Mean-abs below which the level line says SILENCE. Android's threshold, so the lines compare.
+  private static let silenceMeanAbs = 50
+  private let lock = NSLock()
   private var dump = Data()
   private var dumpRate = 0
   private var dumpChannels = 0
   private var dumped = false
-  private var pending = Data()
   private let dumpWav: Bool
   private var lastRmsLog = Date.distantPast
+  private var meanAbs = -1
 
   init(dumpWav: Bool) {
     self.dumpWav = dumpWav
   }
 
-  func ingest(pcm16Le: Data, sampleRate: Int, channels: Int) -> [Data] {
+  /// Latest 16-bit mean-abs of the input, -1 before any. Read by the sender's 1 Hz log line.
+  var lastMeanAbs: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return meanAbs
+  }
+
+  func observe(pcm16Le: Data, sampleRate: Int, channels: Int) {
+    lock.lock()
+    defer { lock.unlock() }
     if dumpWav, !dumped {
       dump.append(pcm16Le)
       dumpRate = sampleRate
       dumpChannels = channels
       if dump.count >= 30 * sampleRate * channels * 2 {
-        finishDump()
+        finishDumpLocked()
       }
     }
-    logLevel(pcm16Le, sampleRate: sampleRate, channels: channels)
-    let mono = Self.toMono(pcm16Le, sampleRate: sampleRate, channels: channels)
-    pending.append(mono)
-    let frameBytes = Self.targetRate * 2 / 50
-    var frames: [Data] = []
-    while pending.count >= frameBytes {
-      frames.append(pending.prefix(frameBytes))
-      pending.removeFirst(frameBytes)
-    }
-    return frames
+    meanAbs = AvSyncProbe.meanAbs16(pcm16Le)
+    let now = Date()
+    guard now.timeIntervalSince(lastRmsLog) >= 1 else { return }
+    lastRmsLog = now
+    let verdict = meanAbs < Self.silenceMeanAbs ? "SILENCE" : "voice"
+    MediaLog.log("ACS-SPIKE P4 pcm rate=\(sampleRate) ch=\(channels) meanAbs=\(meanAbs) bytes=\(pcm16Le.count) \(verdict)")
   }
 
   func finishDump() {
+    lock.lock()
+    defer { lock.unlock() }
+    finishDumpLocked()
+  }
+
+  private func finishDumpLocked() {
     guard dumpWav, !dumped else { return }
     dumped = true
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("acs-whep-p4.wav")
     try? Self.wav(pcm: dump, sampleRate: dumpRate, channels: dumpChannels).write(to: url)
     MediaLog.log("ACS-SPIKE P4 wrote \(url.path) bytes=\(dump.count) rate=\(dumpRate) ch=\(dumpChannels)")
     dump.removeAll()
-  }
-
-  private func logLevel(_ pcm: Data, sampleRate: Int, channels: Int) {
-    let now = Date()
-    guard now.timeIntervalSince(lastRmsLog) >= 1 else { return }
-    lastRmsLog = now
-    var acc: Int64 = 0
-    var count = 0
-    pcm.withUnsafeBytes { raw in
-      let samples = raw.bindMemory(to: Int16.self)
-      for sample in samples {
-        acc += Int64(abs(Int32(sample)))
-        count += 1
-      }
-    }
-    let mean = count == 0 ? 0 : acc / Int64(count)
-    MediaLog.log("ACS-SPIKE P4 pcm rate=\(sampleRate) ch=\(channels) meanAbs=\(mean) bytes=\(pcm.count)")
-  }
-
-  static let targetRate = 48_000
-
-  static func audioBuffer(pcm16Le data: Data, sampleRate: Int, channels: Int) -> AVAudioPCMBuffer? {
-    guard channels > 0, data.count >= channels * MemoryLayout<Int16>.size else { return nil }
-    guard let format = AVAudioFormat(
-      commonFormat: .pcmFormatInt16,
-      sampleRate: Double(sampleRate),
-      channels: AVAudioChannelCount(channels),
-      interleaved: false
-    ) else { return nil }
-    let frameCount = data.count / (channels * MemoryLayout<Int16>.size)
-    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)),
-          let destinations = buffer.int16ChannelData else { return nil }
-    buffer.frameLength = AVAudioFrameCount(frameCount)
-    data.withUnsafeBytes { raw in
-      let samples = raw.bindMemory(to: Int16.self)
-      for frame in 0 ..< frameCount {
-        for channel in 0 ..< channels {
-          destinations[channel][frame] = samples[frame * channels + channel]
-        }
-      }
-    }
-    return buffer
   }
 
   static func pcm16Data(from buffer: AVAudioPCMBuffer) -> Data? {
@@ -111,32 +84,6 @@ final class PcmBridge {
       return nil
     }
     return output.withUnsafeBufferPointer { Data(buffer: $0) }
-  }
-
-  static func toMono(_ pcm16Le: Data, sampleRate: Int, channels: Int) -> Data {
-    let samples = pcm16Le.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
-    let mono: [Int16]
-    if channels <= 1 {
-      mono = samples
-    } else {
-      mono = stride(from: 0, to: samples.count, by: channels).map { index in
-        var acc = 0
-        for channel in 0 ..< channels where index + channel < samples.count {
-          acc += Int(samples[index + channel])
-        }
-        return Int16(acc / channels)
-      }
-    }
-    if sampleRate == targetRate {
-      return mono.withUnsafeBufferPointer { Data(buffer: $0) }
-    }
-    let outCount = max(1, mono.count * targetRate / sampleRate)
-    var resampled = [Int16](repeating: 0, count: outCount)
-    for i in 0 ..< outCount {
-      let src = min(mono.count - 1, i * sampleRate / targetRate)
-      resampled[i] = mono[src]
-    }
-    return resampled.withUnsafeBufferPointer { Data(buffer: $0) }
   }
 
   static func wav(pcm: Data, sampleRate: Int, channels: Int) -> Data {

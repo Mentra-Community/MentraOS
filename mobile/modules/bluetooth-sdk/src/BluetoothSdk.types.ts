@@ -1149,10 +1149,14 @@ export type MicLc3Event = {
   voiceActivityDetectionEnabled: boolean
 }
 
-/** Native glasses-microphone diagnostics emitted when the SDK detects a transport or decode issue. */
+/**
+ * Native glasses-microphone diagnostics emitted when the SDK detects a transport or decode issue,
+ * or when a microphone pinned with `setMicSourcePin` cannot be opened (`pinned-source-unavailable`:
+ * the pin forbids falling back to another microphone, so no PCM arrives until it can).
+ */
 export type MicHealthEvent = {
   type: "mic_health"
-  reason: "sequence_gap" | "decode_failure"
+  reason: "sequence_gap" | "decode_failure" | "pinned-source-unavailable"
   sequenceGapEvents: number
   decodeFailures: number
   lastLc3ReceivedAt?: number

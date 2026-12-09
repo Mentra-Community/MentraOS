@@ -11,7 +11,6 @@
  * must not reach past it to the coordinator or the Bluetooth SDK.
  */
 
-import {Platform} from "react-native"
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 
 import {getCallGainSweep} from "./CallGainSweep"
@@ -52,10 +51,9 @@ interface LiveSession extends MicSessionSpec {
 
 function defaultCaps(): MicPlatformCaps {
   return {
-    // iOS has no `setMicSourcePin`, so it cannot promise the phone microphone
-    // stays shut, and `glassesLc3UplinkSupported` never selects the BLE LC3
-    // uplink there.
-    glassesPcmUplink: Platform.OS === "android" && typeof BluetoothSdk.setMicSourcePin === "function",
+    // Without `setMicSourcePin` nothing can promise the phone microphone stays
+    // shut, so `glassesLc3UplinkSupported` never selects the BLE LC3 uplink.
+    glassesPcmUplink: typeof BluetoothSdk.setMicSourcePin === "function",
   }
 }
 

@@ -89,9 +89,10 @@ export type ResolvedMicPolicy = {
 /** Platform facts the policy cannot infer from the sessions alone. */
 export type MicPlatformCaps = {
   /**
-   * Whether this platform can take the wearer's voice off the glasses as raw
-   * PCM over BLE LC3. False on iOS, which has no `setMicSourcePin` and never
-   * selects the `ble-lc3` uplink.
+   * Whether this host can take the wearer's voice off the glasses as raw PCM
+   * over BLE LC3: its Bluetooth SDK can pin the microphone to the glasses
+   * (`setMicSourcePin`). False on a host without the pin, which never selects
+   * the `ble-lc3` uplink.
    */
   glassesPcmUplink: boolean
 }

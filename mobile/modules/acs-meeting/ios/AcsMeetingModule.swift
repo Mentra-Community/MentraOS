@@ -46,13 +46,17 @@ public class AcsMeetingModule: Module {
             let meetingUrl = try requireString(options, "meetingUrl")
             let source = try parseMediaSource(options)
             let video = try parseAcsOutgoingVideo(options["video"])
+            // How long to hold the wearer's voice for A/V alignment. The host sends it for a SoftAP
+            // call on BLE LC3; absent means none.
+            let audioDelayMs = (options["audioDelayMs"] as? NSNumber)?.intValue
             let session = self.meetingSession()
             let join = {
                 session.join(
                     token: token, identityMode: options["identityMode"] as? String ?? "guest", meetingUrl: meetingUrl, sourceConfig: source,
                     displayName: options["displayName"] as? String,
                     dumpWav: options["dumpPcmWav"] as? Bool ?? false,
-                    audioSource: options["audioSource"] as? String ?? "glasses", video: video
+                    audioSource: options["audioSource"] as? String ?? "glasses", video: video,
+                    audioDelayMs: audioDelayMs
                 ) { result in
                     switch result {
                     case let .success(state): promise.resolve(state)
@@ -128,6 +132,13 @@ public class AcsMeetingModule: Module {
 
         AsyncFunction("scopedNetworkInfo") { (promise: Promise) in
             self.hotspot.info { promise.resolve($0) }
+        }
+
+        // Synchronous on the JavaScript thread, like Android: the BLE LC3 microphone arrives about
+        // fifty times a second, and a promise per buffer would cost more than the work. The session
+        // never blocks here (no session queue hop); see AcsMeetingSession.pushOutgoingPcm.
+        Function("pushOutgoingPcm") { (base64: String, sampleRate: Int, channels: Int) -> Bool in
+            self.session?.pushOutgoingPcm(base64, sampleRate: sampleRate, channels: channels) ?? false
         }
 
         AsyncFunction("setMuted") { (muted: Bool, promise: Promise) in
@@ -252,15 +263,22 @@ final class AcsMeetingSession {
     private var pendingPrepare: ((Result<[String: Any], Error>) -> Void)?
     private var cancelPendingCallJoin: (() -> Void)?
     private let cleanup = DispatchGroup()
-    private let pcmSlots = DispatchSemaphore(value: 8)
     private var frameSender = AcsFrameSender()
     private var pcmBridge: PcmBridge?
+    // Clock-domain adapter: microphone producers only ever fill the pacer, and the sender's
+    // monotonic-deadline thread drains it into ACS. Mirrors Android's AcsMeetingSession.
+    private let pacer = UplinkPacer(log: { MediaLog.log("ACS-SPIKE \($0)") })
+    private var uplinkSender: UplinkSender?
+    private var configuredAudioDelayMs = 0
+    private let avSync = AvSyncProbe(log: { MediaLog.log("ACS-SPIKE \($0)") })
+    /// What the microphone producers read off the session queue, which can be blocked for seconds
+    /// by an ACS mute round trip. PCM never waits on it.
+    private let uplink = UplinkGate()
     private var audioDiagnostics: AcsAudioDiagnostics?
     private var audioOut: RawOutgoingAudioStream?
     private var audioIn: RawIncomingAudioStream?
     private var localOut: LocalOutgoingAudioStream?
     private let phoneMic = PhoneMicCapturer()
-    private var outgoingReady = false
     private var audioSource = "glasses"
     private var lastSafety: AudioSafety = .degraded
     // Health of the glasses WHEP feed, reported alongside the ACS phase so the host
@@ -394,7 +412,7 @@ final class AcsMeetingSession {
     }
 
     func join(token: String, identityMode: String = "guest", meetingUrl: String, sourceConfig: SourceConfig, displayName: String?, dumpWav: Bool,
-              audioSource: String = "glasses", video: AcsOutgoingVideo = .hd,
+              audioSource: String = "glasses", video: AcsOutgoingVideo = .hd, audioDelayMs: Int? = nil,
               completion: @escaping (Result<[String: Any], Error>) -> Void)
     {
         queue.async {
@@ -415,7 +433,8 @@ final class AcsMeetingSession {
             self.emit("connecting")
             let useAgent: (CommonCallAgent) -> Void = { agent in
                 do { try self.joinWithAgentLocked(agent, generation: generation, meetingUrl: meetingUrl,
-                                                  sourceConfig: sourceConfig, dumpWav: dumpWav, video: video) } catch { self.failJoinLocked(error, generation: generation) }
+                                                  sourceConfig: sourceConfig, dumpWav: dumpWav, video: video,
+                                                  audioDelayMs: audioDelayMs) } catch { self.failJoinLocked(error, generation: generation) }
             }
             if let prepared {
                 MediaLog.log("ACS-SPIKE iOS agent reused generation=\(generation)")
@@ -458,11 +477,19 @@ final class AcsMeetingSession {
         meetingUrl: String,
         sourceConfig: SourceConfig,
         dumpWav: Bool,
-        video: AcsOutgoingVideo
+        video: AcsOutgoingVideo,
+        audioDelayMs: Int?
     ) throws {
         callAgent = agent
         let diagnostics = AcsAudioDiagnostics()
         audioDiagnostics = diagnostics
+        buildUplinkLocked(
+            generation: generation,
+            softap: sourceConfig.kind == .softap,
+            dumpWav: dumpWav,
+            audioDelayMs: audioDelayMs,
+            diagnostics: diagnostics
+        )
 
         let videoFormat = VideoStreamFormat()
         videoFormat.pixelFormat = .nv12
@@ -586,8 +613,6 @@ final class AcsMeetingSession {
         refreshRosterLocked(call)
         attachCapabilities(call)
 
-        let bridge = PcmBridge(dumpWav: dumpWav)
-        pcmBridge = bridge
         phoneMic.onPcm = { [weak self] pcm, rate, channels in
             self?.feedOutgoingPcm(pcm, sampleRate: rate, channels: channels, generation: generation)
         }
@@ -596,6 +621,7 @@ final class AcsMeetingSession {
             guard let self else { return }
             // A photo card or still owns the tile. Glasses frames stay off it until that hold ends.
             if self.holdingOutgoing { return }
+            if let luma = AcsFrameSender.meanLuma(buffer) { self.avSync.onVideoLuma(luma) }
             DecodedFrameTap.shared.offer(buffer, from: .acs)
             if self.frameSender.send(buffer) { DecodedFrameTap.shared.recordAcsSend() }
         }
@@ -727,6 +753,9 @@ final class AcsMeetingSession {
     }
 
     func setMuted(_ next: Bool, completion: @escaping ([String: Any]) -> Void) {
+        // Before the queue hop, not after it. Muting is the one audio operation whose latency the
+        // wearer can hear as a mistake, and the queue can be several ACS round trips deep.
+        uplink.setMuted(next)
         queue.async {
             self.muted = next
             self.applyAudioPolicyOnQueue("set-muted")
@@ -997,40 +1026,87 @@ final class AcsMeetingSession {
         onState(snapshotLocked())
     }
 
-    private func feedOutgoingPcm(_ pcm: Data, sampleRate: Int, channels: Int, generation: UInt64) {
-        guard pcmSlots.wait(timeout: .now()) == .success else { return }
-        queue.async {
-            defer { self.pcmSlots.signal() }
-            guard self.joinGeneration == generation else { return }
-            self.feedOutgoingPcmLocked(pcm, sampleRate: sampleRate, channels: channels)
-        }
+    /// Build this call's uplink: the chain that delays and resamples, sized for its producer.
+    private func buildUplinkLocked(generation: UInt64, softap: Bool, dumpWav: Bool, audioDelayMs: Int?, diagnostics: AcsAudioDiagnostics) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let bridge = PcmBridge(dumpWav: dumpWav)
+        pcmBridge = bridge
+        let delayMs = min(max(audioDelayMs ?? 0, 0), PcmUplinkChain.maxDelayMs)
+        configuredAudioDelayMs = delayMs
+        // BLE LC3 arrives in 90–130 ms bursts; WHEP and the phone microphone do not.
+        let headroom = softap && audioSource != "phone" ? UplinkPacer.lc3TargetMs : UplinkPacer.targetMs
+        pacer.configureTarget(headroom)
+        // Move delay into a jitter buffer that can absorb BLE bursts, rather than adding latency.
+        let chainDelayMs = max(0, delayMs - (headroom - UplinkPacer.targetMs))
+        avSync.reset()
+        let avSync = avSync
+        let chain = PcmUplinkChain(
+            pacer: pacer,
+            delayMs: chainDelayMs,
+            onIngest: { pcm, rate, channels in
+                bridge.observe(pcm16Le: pcm, sampleRate: rate, channels: channels)
+                avSync.onAudio(pcm)
+            }
+        )
+        uplink.attach(chain: chain, generation: generation, diagnostics: diagnostics)
+        MediaLog.log("ACS-SPIKE uplink targetMs=\(headroom) audioDelayMs=\(delayMs) chainDelayMs=\(chainDelayMs)")
     }
 
-    private func feedOutgoingPcmLocked(_ pcm: Data, sampleRate: Int, channels: Int) {
-        let diagnostics = audioDiagnostics
-        diagnostics?.record("source_pcm", pcm: pcm)
-        guard !muted else { diagnostics?.record("user_muted"); return }
-        guard outgoingReady, let stream = audioOut else { diagnostics?.record("outgoing_not_ready"); return }
-        for frame in pcmBridge?.ingest(pcm16Le: pcm, sampleRate: sampleRate, channels: channels) ?? [] {
-            guard let pcmBuffer = PcmBridge.audioBuffer(pcm16Le: frame, sampleRate: PcmBridge.targetRate, channels: 1) else {
-                MediaLog.log("ACS-SPIKE could not create outgoing AVAudioPCMBuffer")
-                break
-            }
-            let buffer = RawAudioBuffer()
-            buffer.buffer = pcmBuffer
-            diagnostics?.record("submitted_pcm", pcm: frame)
-            stream.send(buffer: buffer) { error in
-                diagnostics?.record(error == nil ? "send_completed" : "send_failed")
-                if let error {
-                    MediaLog.log("ACS-SPIKE sendRawAudioBuffer failed: \(error)")
-                }
-                buffer.dispose()
-            }
+    /// Accept one buffer of microphone PCM from the host: the BLE LC3 path, where the glasses
+    /// encode their microphone, the Bluetooth SDK decodes it on the phone, and the host forwards it
+    /// here instead of the wearer's voice riding the WHIP track. A hard drop rather than a buffer
+    /// when there is no call to feed: a frame kept for a session that is going away is a frame
+    /// played into the next call. Runs on the JavaScript thread and never touches `queue`.
+    ///
+    /// - Returns: true when the buffer entered the uplink
+    func pushOutgoingPcm(_ base64: String, sampleRate: Int, channels: Int) -> Bool {
+        guard let generation = uplink.acceptingExternalPcm() else { return false }
+        guard let pcm = Data(base64Encoded: base64), !pcm.isEmpty else {
+            MediaLog.log("ACS-SPIKE pushOutgoingPcm got undecodable base64 len=\(base64.count)")
+            return false
         }
+        feedOutgoingPcm(pcm, sampleRate: sampleRate, channels: channels, generation: generation)
+        return true
+    }
+
+    /// Resample here, but do not touch ACS: sending from the producer's thread hands ACS the
+    /// glasses' audio clock in bursts. The pacer decides when.
+    private func feedOutgoingPcm(_ pcm: Data, sampleRate: Int, channels: Int, generation: UInt64) {
+        uplink.ingest(pcm, sampleRate: sampleRate, channels: channels, generation: generation)
+    }
+
+    private func startUplinkLocked(_ stream: RawOutgoingAudioStream) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard uplinkSender == nil else { return }
+        pacer.reset()
+        let uplink = uplink
+        let bridge = pcmBridge
+        let sender = UplinkSender(
+            pacer: pacer,
+            transport: AcsUplinkTransport(stream: stream, diagnostics: audioDiagnostics),
+            muted: { uplink.isMuted },
+            pcmMeanAbs: { bridge?.lastMeanAbs ?? -1 },
+            log: { MediaLog.log("ACS-SPIKE \($0)") },
+            logError: { message, error in MediaLog.log("ACS-SPIKE \(message): \(error.map { "\($0)" } ?? "-")") }
+        )
+        uplinkSender = sender
+        sender.start()
+        // The A/V configuration this call ran with, stated once so a receiver recording can be
+        // attributed to it. The measured ingest offset is the separate `AVSYNC clap audioLeadMs`
+        // line: a delay that is configured is not an offset that was observed.
+        MediaLog.log("ACS-SPIKE P8 audio-up config configuredDelayMs=\(configuredAudioDelayMs) audioTimestamps=true")
+    }
+
+    private func stopUplinkLocked() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        uplinkSender?.stop()
+        uplinkSender = nil
+        pacer.reset()
     }
 
     private func emit(_ next: String) {
         phase = next
+        uplink.setCallLive(!["idle", "disconnected", "error"].contains(next))
         onState(snapshotLocked())
     }
 
@@ -1052,8 +1128,12 @@ final class AcsMeetingSession {
         preparedToken = nil
         phoneMic.setEnabled(false)
         phoneMic.onPcm = nil
+        stopUplinkLocked()
         applier.reset()
         scheduler.cancelPending()
+        // Drop buffered voice before the dump: whatever is still in the chain belongs to a call
+        // that is over, and the next call builds its own chain rather than inheriting this one.
+        uplink.detach()
         pcmBridge?.finishDump()
         // Detach before stop so the teardown's own idle transition does not emit a
         // snapshot (or schedule a rebuild) for a call that is going away.
@@ -1101,8 +1181,8 @@ final class AcsMeetingSession {
         audioIn = nil
         localOut = nil
         pcmBridge = nil
-        outgoingReady = false
         muted = false
+        uplink.setMuted(false)
         videoEnabled = true
         videoStream = nil
         audioSource = "glasses"
@@ -1122,12 +1202,17 @@ final class AcsMeetingSession {
         call
     }
 
-    fileprivate func currentWhep() -> DecodedGlassesMediaSource? {
-        media
-    }
-
     fileprivate func setPhonePcmEnabled(_ enabled: Bool) {
         phoneMic.setEnabled(enabled)
+    }
+
+    /// Route the wearer's voice from exactly one place: BLE LC3 pushed by the host on a SoftAP
+    /// call, the relay's decoded track otherwise.
+    fileprivate func setGlassesPcmEnabled(_ enabled: Bool) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let routing = GlassesPcmRouting.decide(softap: sourceConfig.kind == .softap, enabled: enabled)
+        uplink.setExternalPcmEnabled(routing.externalPcm)
+        media?.setPcmDeliveryEnabled(routing.relayPcm)
     }
 
     private func handleCallStateChange(_ changedCall: CommonCall) {
@@ -1166,8 +1251,10 @@ final class AcsMeetingSession {
     private func handleOutgoingAudioStateChange(_ stream: RawOutgoingAudioStream) {
         queue.async {
             guard self.audioOut === stream else { return }
-            self.outgoingReady = stream.state == .started
+            let ready = stream.state == .started
+            self.uplink.setOutgoingReady(ready)
             MediaLog.log("ACS-SPIKE iOS raw outgoing audio state=\(stream.state)")
+            if ready { self.startUplinkLocked(stream) } else { self.stopUplinkLocked() }
             self.applyAudioPolicyOnQueue("virtual-stream-state")
         }
     }
@@ -1270,7 +1357,7 @@ final class SessionAudioController: AudioStreamController {
     }
 
     func setGlassesPcmEnabled(_ enabled: Bool) {
-        session?.currentWhep()?.setPcmDeliveryEnabled(enabled)
+        session?.setGlassesPcmEnabled(enabled)
     }
 
     func setPhonePcmEnabled(_ enabled: Bool) {
@@ -1400,7 +1487,7 @@ private final class AcsCapabilitiesDelegateProxy: NSObject, CapabilitiesCallFeat
     }
 }
 
-private struct AcsMeetingError: LocalizedError {
+struct AcsMeetingError: LocalizedError {
     let message: String
 
     init(_ message: String) {

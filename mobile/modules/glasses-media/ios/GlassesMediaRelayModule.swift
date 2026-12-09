@@ -8,6 +8,8 @@ private let permissionLog = Logger(subsystem: "com.mentra.mentra", category: "Pe
 public final class GlassesMediaRelayModule: Module {
     private let queue = DispatchQueue(label: "com.mentra.glassesmedia.relay")
     private var session: ManagedRelaySession?
+    /// BLE LC3 from the host, gated by attempt so a late push cannot reach a replacement relay.
+    private let pcmInput = RelayPcmInput()
     /// The glasses network the Bluetooth SDK's `MentraLocalNetwork` module joined; the relay only reads it.
     private let localHotspot = GlassesHotspotNetwork.shared
 
@@ -31,12 +33,16 @@ public final class GlassesMediaRelayModule: Module {
             else {
                 throw LocalMediaError("Invalid relay options")
             }
+            let captureAudio = options["captureAudio"] as? Bool ?? true
+            let audioTransport = RelayAudioTransport.parse(options["audioTransport"] as? String)
             self.queue.async {
                 guard self.session == nil else { promise.reject(LocalMediaError("Previous relay has not stopped")); return }
-                let session = ManagedRelaySession(id: id, queue: self.queue, hotspot: self.localHotspot)
+                let session = ManagedRelaySession(id: id, queue: self.queue, hotspot: self.localHotspot, pcmInput: self.pcmInput)
                 self.session = session
+                MediaLog.log("ManagedRelay Audio transport=\(captureAudio ? audioTransport.rawValue : "none") attempt=\(id)")
                 session.start(address: address, endpoint: url,
-                              captureAudio: options["captureAudio"] as? Bool ?? true,
+                              captureAudio: captureAudio,
+                              audioTransport: audioTransport,
                               bitrate: options["bitrate"] as? Int ?? 2_000_000,
                               onState: { [weak self] state, reason in
                                   self?.sendEvent("onRelayState", ["attemptId": id, "state": state, "reason": reason])
@@ -47,6 +53,13 @@ public final class GlassesMediaRelayModule: Module {
                     }
                 }
             }
+        }
+
+        // Synchronous on the JavaScript thread, like Android: about fifty BLE LC3 buffers a second,
+        // and the input never waits behind the relay's network work on `queue`.
+        Function("pushOutgoingPcm") { (attemptId: String, base64: String, sampleRate: Int, channels: Int) -> Bool in
+            guard let pcm = Data(base64Encoded: base64) else { return false }
+            return self.pcmInput.push(attemptId, pcm: pcm, sampleRate: sampleRate, channels: channels)
         }
 
         // Milliseconds since this phone last decoded a glasses frame, or -1. Covers ACS calls
@@ -109,12 +122,13 @@ private final class ManagedRelaySession {
     private var stopFinished = false
     private var stopReplies: [(Result<Void, Error>) -> Void] = []
     private var ready: ((Result<String, Error>) -> Void)?
+    private let pcmInput: RelayPcmInput
 
-    init(id: String, queue: DispatchQueue, hotspot: GlassesHotspotNetwork) {
-        self.id = id; self.queue = queue; self.hotspot = hotspot
+    init(id: String, queue: DispatchQueue, hotspot: GlassesHotspotNetwork, pcmInput: RelayPcmInput) {
+        self.id = id; self.queue = queue; self.hotspot = hotspot; self.pcmInput = pcmInput
     }
 
-    func start(address: String, endpoint: URL, captureAudio: Bool, bitrate: Int,
+    func start(address: String, endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int,
                onState: @escaping (String, String) -> Void, completion: @escaping (Result<String, Error>) -> Void)
     {
         ready = completion
@@ -125,8 +139,15 @@ private final class ManagedRelaySession {
                     self.finish(.failure(LocalMediaError("The glasses hotspot address changed before the relay started"))); return
                 }
                 // Internet traffic uses the phone's default network, whatever it is.
-                let publisher = PhoneWhipPublisher(endpoint: endpoint, captureAudio: captureAudio, bitrate: bitrate, onState: onState)
+                let publisher = PhoneWhipPublisher(endpoint: endpoint, captureAudio: captureAudio,
+                                                   audioTransport: audioTransport, bitrate: bitrate, onState: onState)
                 self.publisher = publisher
+                // The wearer's voice comes from exactly one place: BLE LC3 the host pushes, or the
+                // glasses' WHIP track, which they then publish with audio.
+                let bleAudio = captureAudio && audioTransport == .bleLc3
+                if bleAudio {
+                    self.pcmInput.attach(self.id) { [weak publisher] in publisher?.onPcm($0, rate: $1, channels: $2) }
+                }
                 let receiver = LocalWhipIngestSource()
                 self.receiver = receiver
                 // The publisher takes the frame first. The phone's own preview of the
@@ -137,7 +158,7 @@ private final class ManagedRelaySession {
                 }
                 receiver.onPcm = { [weak publisher] in publisher?.onPcm($0, rate: $1, channels: $2) }
                 receiver.onStateChange = { state, reason in if state == .failed { onState("failed", "Glasses receiver: \(reason)") } }
-                receiver.setPcmDeliveryEnabled(captureAudio)
+                receiver.setPcmDeliveryEnabled(captureAudio && !bleAudio)
                 receiver.prepare(config: SourceConfig(url: "", kind: .softap, bindAddress: address)) { result in
                     self.queue.async {
                         guard !self.stopped else { return }
@@ -159,6 +180,8 @@ private final class ManagedRelaySession {
         stopReplies.append(completion)
         guard !stopping else { return }
         stopped = true
+        // Before the publisher closes: waits out a push already in progress.
+        pcmInput.detach()
         finish(.failure(LocalMediaError("Relay cancelled")))
         let group = DispatchGroup()
         if let receiver {

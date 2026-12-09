@@ -13,7 +13,8 @@ final class PhoneWhipPublisher: NSObject {
     private let captureAudio: Bool
     private let bitrate: Int
     private let onState: (String, String) -> Void
-    private let audioDevice = RelayAudioDevice()
+    private let audio: RelayAudioPipeline
+    private let audioDevice: RelayAudioDevice
     private var factory: RTCPeerConnectionFactory?
     private var peer: RTCPeerConnection?
     private var videoSource: RTCVideoSource?
@@ -29,8 +30,10 @@ final class PhoneWhipPublisher: NSObject {
     private var lastTimestamp: Int64 = 0
     private let http: URLSession
 
-    init(endpoint: URL, captureAudio: Bool, bitrate: Int, onState: @escaping (String, String) -> Void) {
+    init(endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int, onState: @escaping (String, String) -> Void) {
         self.endpoint = endpoint; self.captureAudio = captureAudio; self.bitrate = bitrate; self.onState = onState
+        audio = RelayAudioPipeline(transport: audioTransport, log: { MediaLog.log("ManagedRelay \($0)") })
+        audioDevice = RelayAudioDevice(source: audio.source)
         let config = URLSessionConfiguration.ephemeral
         config.allowsCellularAccess = true
         config.timeoutIntervalForRequest = 20
@@ -110,8 +113,9 @@ final class PhoneWhipPublisher: NSObject {
         }
     }
 
+    /// The wearer's voice: the decoded WHIP track, or BLE LC3 the host pushes, per `audioTransport`.
     func onPcm(_ data: Data, rate: Int, channels: Int) {
-        if captureAudio { audioDevice.pcm.push(data, sampleRate: rate, channels: channels) }
+        if captureAudio { audio.ingest(data, sampleRate: rate, channels: channels) }
     }
 
     private func post() {

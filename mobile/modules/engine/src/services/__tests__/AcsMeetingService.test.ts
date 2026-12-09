@@ -960,18 +960,18 @@ describe("glasses LC3 microphone uplink", () => {
     bluetoothSdk.setMicSourcePin = previousSdk.setMicSourcePin
   })
 
-  test("the gate needs Android, SoftAP, the glasses mic, a native that can take PCM, and a session", () => {
+  test("the gate needs a mic pin, SoftAP, the glasses mic, a native that can take PCM, and a session", () => {
     const softap = {type: "softap"} as const
     const supported = {
       videoSource: softap,
       audioSource: "glasses" as const,
       hasPushOutgoingPcm: true,
-      platform: "android",
+      hasMicSourcePin: true,
       glassesSession: true,
     }
     expect(glassesLc3UplinkSupported(supported)).toBe(true)
-    // iOS has no mic pin, so it cannot promise the phone microphone stays shut.
-    expect(glassesLc3UplinkSupported({...supported, platform: "ios"})).toBe(false)
+    // Without the mic pin nothing promises the phone microphone stays shut.
+    expect(glassesLc3UplinkSupported({...supported, hasMicSourcePin: false})).toBe(false)
     // WHEP audio arrives already mixed into the subscribed track; there is nothing to turn off.
     expect(glassesLc3UplinkSupported({...supported, videoSource: {type: "whep", url: "https://x/whep"}})).toBe(false)
     expect(glassesLc3UplinkSupported({...supported, audioSource: "phone"})).toBe(false)
@@ -1200,6 +1200,28 @@ describe("glasses LC3 microphone uplink", () => {
     expect(pushOutgoingPcm).not.toHaveBeenCalled()
   })
 
+  /**
+   * A pinned mic that goes away sends nothing at all, so no stray frame ever trips the check
+   * above. The SDK reports it instead, and the call says so at once: no grace, no phone fallback.
+   */
+  test("the SDK reporting the pinned mic unavailable marks the call without wearer audio", async () => {
+    const native = lc3Native()
+    await joinedOnSoftap(native)
+    emitMic({pcm: pcm(0x05), sampleRate: 16000, source: "glasses"})
+    const original = console.error
+    console.error = () => {}
+    try {
+      micListeners.get("mic_health")?.({type: "mic_health", reason: "sequence_gap"})
+      expect(acsMeetingService.getState().micTransport).toBe("ble-lc3")
+      micListeners.get("mic_health")?.({type: "mic_health", reason: "pinned-source-unavailable"})
+    } finally {
+      console.error = original
+    }
+
+    expect(acsMeetingService.getState().micTransport).toBe("none")
+    expect(acsMeetingService.getState().error).toBe(GLASSES_MIC_UNAVAILABLE)
+  })
+
   test("leave drops the listener, and late frames go nowhere", async () => {
     const native = lc3Native()
     await joinedOnSoftap(native)
@@ -1404,7 +1426,7 @@ describe("SoftAP microphone transport (production default)", () => {
       videoSource: {type: "softap"} as const,
       audioSource: "glasses" as const,
       hasPushOutgoingPcm: true,
-      platform: "android",
+      hasMicSourcePin: true,
       glassesSession: true,
     }
     expect(glassesLc3UplinkSupported(supported)).toBe(true)
@@ -1422,6 +1444,27 @@ describe("SoftAP microphone transport (production default)", () => {
     expect(acsMeetingService.glassesLc3UplinkActive()).toBe(true)
   })
 
+  // The gate is a capability check, not a platform one: an iPhone whose natives pin the mic and
+  // take pushed PCM gets the same uplink as Android.
+  test("an iPhone with the mic pin and pushOutgoingPcm takes BLE LC3 too", async () => {
+    setSoftapBleLc3UplinkForTests(null)
+    const os = reactNative.Platform.OS
+    reactNative.Platform.OS = "ios"
+    try {
+      const native = {...fakeNative(), pushOutgoingPcm: mock(() => true)}
+      setAcsMeetingNativeForTests(native)
+      const state = await acsMeetingService.join("com.mentra.call", {
+        meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+        token: "tok",
+        videoSource: {type: "softap"},
+        glassesSession: true,
+      })
+      expect(state.micTransport).toBe("ble-lc3")
+    } finally {
+      reactNative.Platform.OS = os
+    }
+  })
+
   test("the seam can still turn it off for a soak comparison", () => {
     setSoftapBleLc3UplinkForTests(false)
     expect(
@@ -1429,7 +1472,7 @@ describe("SoftAP microphone transport (production default)", () => {
         videoSource: {type: "softap"},
         audioSource: "glasses",
         hasPushOutgoingPcm: true,
-        platform: "android",
+        hasMicSourcePin: true,
         glassesSession: true,
       }),
     ).toBe(false)

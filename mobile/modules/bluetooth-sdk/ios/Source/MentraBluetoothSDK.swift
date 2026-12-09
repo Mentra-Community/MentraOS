@@ -1049,6 +1049,21 @@ public final class MentraBluetoothSDK {
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "preferred_mic", preferredMic.rawValue)
     }
 
+    /// Lock microphone selection to one source until it is released with `nil`.
+    ///
+    /// Distinct from `setPreferredMic`: a preference is a ranking the SDK may fall through, while a
+    /// pin forbids the fallback and reports `mic_health` with `reason: "pinned-source-unavailable"`
+    /// instead. It exists for consumers that told a remote party which microphone they are
+    /// hearing, such as an ACS call, where quietly substituting the phone microphone is worse than
+    /// no audio at all. Only `"glasses"` is supported; anything else throws.
+    public func setMicSourcePin(_ source: String?) throws {
+        do {
+            try DeviceManager.shared.setMicSourcePin(source)
+        } catch let error as MicSourcePin.UnsupportedSource {
+            throw BluetoothSdkError(code: "unsupported_mic_source_pin", message: error.localizedDescription)
+        }
+    }
+
     public func setOwnAppAudioPlaying(_ playing: Bool) {
         PhoneAudioMonitor.getInstance().setOwnAppAudioPlaying(playing)
     }

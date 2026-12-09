@@ -21,6 +21,31 @@ final class AcsFrameSender: NSObject {
         stream.delegate = self
     }
 
+    /// Average of 64 evenly spaced luma bytes, Android's `ChromaProbe` for the Y plane. What the
+    /// A/V probe compares against the microphone level to see a clap in frame.
+    static func meanLuma(_ pixelBuffer: CVPixelBuffer) -> Int? {
+        let samples = 64
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(pixelBuffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) : CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let rowBytes = planar ? CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0) : CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let height = planar ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) : CVPixelBufferGetHeight(pixelBuffer)
+        let size = rowBytes * height
+        guard size > 0 else { return nil }
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        let step = max(1, size / samples)
+        var sum = 0
+        var count = 0
+        var index = 0
+        while index < size, count < samples {
+            sum += Int(bytes[index])
+            index += step
+            count += 1
+        }
+        return count == 0 ? nil : sum / count
+    }
+
     /// True when the frame was handed to ACS; false when readiness, pacing or the send gate dropped it.
     @discardableResult
     func send(_ pixelBuffer: CVPixelBuffer) -> Bool {

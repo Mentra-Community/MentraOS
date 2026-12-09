@@ -220,7 +220,12 @@ export function glassesLc3UplinkSupported(args: {
   videoSource: AcsVideoSource
   audioSource: AcsAudioSource
   hasPushOutgoingPcm: boolean
-  platform: string
+  /**
+   * The Bluetooth SDK can pin the microphone to the glasses (`setMicSourcePin`). Without the pin a
+   * glasses microphone that drops falls back to the phone's, which would put the phone's room on
+   * the call instead of the wearer.
+   */
+  hasMicSourcePin: boolean
   /** Somebody holds a glasses microphone session through MicSessionManager. */
   glassesSession: boolean
 }): boolean {
@@ -228,8 +233,7 @@ export function glassesLc3UplinkSupported(args: {
   // The microphone belongs to whoever leased it. Without a lease nothing has pinned the glasses
   // or claimed raw PCM, so this call has no wearer audio to read off them.
   if (!args.glassesSession) return false
-  // iOS has no `setMicSourcePin` yet, so it cannot promise the phone microphone stays shut.
-  if (args.platform !== "android") return false
+  if (!args.hasMicSourcePin) return false
   // WHEP audio comes back from Cloudflare already mixed into the subscribed track; there is no
   // captureAudio flag on that path to turn off.
   if (args.videoSource.type !== "softap") return false
@@ -649,6 +653,8 @@ class AcsMeetingService {
   private callOrigin: AcsCallOrigin = "unknown"
   private micTransport: MicTransport = "whip"
   private micSub: {remove: () => void} | null = null
+  /** The SDK's word that the pinned glasses microphone cannot be opened at all. */
+  private micHealthSub: {remove: () => void} | null = null
   /** Backstop lease, held only while this call is actually reading the glasses mic. */
   private micSession: MicSession | null = null
   private micTuningSub: {remove: () => void} | null = null
@@ -989,7 +995,7 @@ class AcsMeetingService {
       videoSource: args.videoSource,
       audioSource: resolved.source,
       hasPushOutgoingPcm: typeof native.pushOutgoingPcm === "function",
-      platform: Platform.OS,
+      hasMicSourcePin: typeof BluetoothSdk.setMicSourcePin === "function",
       glassesSession: args.glassesSession ?? false,
     })
     this.micTransport = lc3Uplink ? "ble-lc3" : resolved.source === "phone" ? "phone" : "whip"
@@ -1448,6 +1454,12 @@ class AcsMeetingService {
         }
         this.logMicUplink()
       })
+      // A pinned microphone that goes away sends no frames at all, from the glasses or anything
+      // else, so the frame check above never sees it. The SDK says so instead.
+      this.micHealthSub = BluetoothSdk.addListener("mic_health", (event: {reason?: string}) => {
+        if (generation !== this.callGeneration) return
+        if (event.reason === "pinned-source-unavailable") this.reportGlassesMicUnavailable(undefined, {confirmed: true})
+      })
       console.log("[AcsMeeting] phase=glasses-mic-uplink-start", {generation, micTransport: this.micTransport})
     } catch (error) {
       // A host that cannot subscribe has no wearer audio at all, and that is worth saying loudly,
@@ -1468,6 +1480,8 @@ class AcsMeetingService {
   private stopGlassesMicUplink(): void {
     this.micSub?.remove()
     this.micSub = null
+    this.micHealthSub?.remove()
+    this.micHealthSub = null
     this.releaseMicSession()
     if (this.micUplinkActive) {
       this.micUplinkActive = false
@@ -1588,9 +1602,12 @@ class AcsMeetingService {
    * Report a call whose pinned microphone stopped delivering. There is deliberately no fallback:
    * the wearer agreed to be heard from the glasses, and quietly switching to the phone in the
    * middle of a meeting puts the room they are standing in on the call.
+   *
+   * `confirmed` is the SDK reporting the pinned source unavailable, which needs no grace: the
+   * grace is for a stray frame while the glasses microphone may still be opening.
    */
-  private reportGlassesMicUnavailable(source: string | undefined): void {
-    if (Date.now() - this.lastGlassesFrameAt < GLASSES_MIC_GRACE_MS) return
+  private reportGlassesMicUnavailable(source: string | undefined, options: {confirmed?: boolean} = {}): void {
+    if (!options.confirmed && Date.now() - this.lastGlassesFrameAt < GLASSES_MIC_GRACE_MS) return
     if (this.micTransport === "none") return
     console.error("[AcsMeeting] phase=glasses-mic-unavailable", {source, dropsNonGlasses: this.micDropsNonGlasses})
     this.markMicTransportNone()

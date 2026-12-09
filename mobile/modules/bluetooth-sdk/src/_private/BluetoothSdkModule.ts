@@ -273,8 +273,7 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
    *
    * Stronger than [setPreferredMic]: a preference is a ranking the SDK falls through when a source
    * is unavailable, while a pin has no fallback and reports `mic_health` with
-   * `reason: "pinned-source-unavailable"` instead. Android only; the iOS implementation is a no-op,
-   * so a caller that depends on the guarantee must gate on platform.
+   * `reason: "pinned-source-unavailable"` instead. Any source other than `"glasses"` rejects.
    */
   setMicSourcePin(source: string | null): Promise<void>
   /** See the public `setWakeWordDetection`. `modelDir` is required when enabling. */
