@@ -47,6 +47,20 @@ test("applied twice, it claims the links once", () => {
   assert.deepEqual(config.ios.associatedDomains, DOMAINS)
 })
 
+test("miniappLinkPrefix claims the same links under that path only", () => {
+  const config = withMentraEngine({name: "Host", slug: "host"}, {miniappLinkPrefix: "/dev"})
+  assert.deepEqual(config.android.intentFilters, [
+    {
+      ...FILTER,
+      data: FILTER.data.map(({path, pathPrefix, ...data}) =>
+        path ? {...data, path: `/dev${path}`} : {...data, pathPrefix: `/dev${pathPrefix}`},
+      ),
+    },
+  ])
+  assert.deepEqual(config.ios.associatedDomains, DOMAINS)
+  assert.throws(() => withMentraEngine({name: "Host", slug: "host"}, {miniappLinkPrefix: "dev/"}))
+})
+
 test("miniappLinks: false claims nothing", () => {
   const input = {name: "Host", slug: "host"}
   assert.equal(withMentraEngine(input, {miniappLinks: false}), input)

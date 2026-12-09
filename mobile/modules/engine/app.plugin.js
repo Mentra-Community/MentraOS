@@ -11,24 +11,31 @@
  *
  * The links open the app only once Mentra lists it on those hosts: see the engine docs, "Miniapp links".
  *
+ * `miniappLinkPrefix` claims the same links under a path prefix instead (`/dev/open`, `/dev/package/…` for
+ * `"/dev"`), so a second app on the same phone, such as Mentra Dev, never claims the links the first one does.
+ *
  * It only edits the Expo config, which Expo's own prebuild steps write into the entitlements and the manifest, so it
  * needs no build step and no `@expo/config-plugins`.
  *
  *   plugins: ["@mentra/engine"]                             // claim the links
+ *   plugins: [["@mentra/engine", {miniappLinkPrefix: "/dev"}]] // claim /dev/open and /dev/package/
  *   plugins: [["@mentra/engine", {miniappLinks: false}]]    // claim nothing
  */
 
 /** The hosts miniapp links live on, as `src/miniapp-links` names them (scripts/app-plugin.test.mjs keeps them equal). */
 const MINIAPP_LINK_HOSTS = ["apps.mentra.glass", "apps.mentraglass.com"]
 
-/** The Android intent filter for the open link and the package link on each host. */
-function miniappLinkIntentFilter() {
+/**
+ * The Android intent filter for the open link and the package link on each host.
+ * @param {string} [prefix] A path prefix the links live under, such as `/dev`. None by default.
+ */
+function miniappLinkIntentFilter(prefix = "") {
   return {
     action: "VIEW",
     autoVerify: true,
     data: MINIAPP_LINK_HOSTS.flatMap((host) => [
-      {scheme: "https", host, path: "/open"},
-      {scheme: "https", host, pathPrefix: "/package/"},
+      {scheme: "https", host, path: `${prefix}/open`},
+      {scheme: "https", host, pathPrefix: `${prefix}/package/`},
     ]),
     category: ["DEFAULT", "BROWSABLE"],
   }
@@ -41,17 +48,21 @@ function miniappLinkAssociatedDomains() {
 
 /**
  * @param {import("expo/config").ExpoConfig} config
- * @param {{miniappLinks?: boolean} | void} props
+ * @param {{miniappLinks?: boolean, miniappLinkPrefix?: string} | void} props
  */
 function withMentraEngine(config, props) {
   if (props && props.miniappLinks === false) return config
+  const prefix = (props && props.miniappLinkPrefix) || ""
+  if (prefix && !/^(\/[a-z0-9-]+)+$/.test(prefix)) {
+    throw new Error(`@mentra/engine: miniappLinkPrefix must be a path such as "/dev", not ${JSON.stringify(prefix)}`)
+  }
 
   const domains = [...(config.ios?.associatedDomains ?? [])]
   for (const domain of miniappLinkAssociatedDomains()) {
     if (!domains.includes(domain)) domains.push(domain)
   }
 
-  const filter = miniappLinkIntentFilter()
+  const filter = miniappLinkIntentFilter(prefix)
   const filters = [...(config.android?.intentFilters ?? [])]
   // Applying the plugin twice claims the links once.
   if (!filters.some((existing) => JSON.stringify(existing) === JSON.stringify(filter))) filters.push(filter)
