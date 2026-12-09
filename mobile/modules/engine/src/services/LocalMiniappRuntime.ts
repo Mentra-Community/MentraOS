@@ -7050,11 +7050,18 @@ class LocalMiniappRuntime {
     tokens: TranscriptionData["tokens"] | undefined,
     packageNames: Set<string>,
   ): void {
-    const transcript = (data ?? {}) as {text?: string; isFinal?: boolean; __hostReceivedAt?: number}
+    const transcript = (data ?? {}) as {
+      text?: string
+      isFinal?: boolean
+      utteranceId?: string
+      __hostReceivedAt?: number
+    }
     const isFinal = transcript.isFinal === true
     // A switch that waited only on an utterance that went stale happens before this transcript.
     let moved = this.refreshTranscriptionRouting()
     const audioPosition = cloudClientService.getAudioPosition()
+    // One time for the whole utterance: a miniapp tells speech that began before a moment by it.
+    const startedAt = this.utterances.openedAt(source, Date.now(), transcript.utteranceId)
     for (const packageName of packageNames) {
       const app = this.connectedApps.get(packageName)
       if (!app) continue
@@ -7077,7 +7084,7 @@ class LocalMiniappRuntime {
         this.sendToMiniapp(packageName, {
           type: MiniappResponseType.EVENT,
           streamType: stream,
-          data: {...transcript, text: delivery.text, source},
+          data: {...transcript, text: delivery.text, source, startedAt},
           transcriptionRoute: delivery.route,
           ...(delivery.listenerId ? {listenerId: delivery.listenerId} : {}),
         })
@@ -7087,7 +7094,7 @@ class LocalMiniappRuntime {
       this.localFinalWatermark = audioPosition ?? this.localFinalWatermark
       this.noteLocalFinalDelivered()
     }
-    this.utterances.note(source, stream, isFinal, Date.now())
+    this.utterances.note(source, stream, isFinal, Date.now(), transcript.utteranceId)
     if (this.refreshTranscriptionRouting()) moved = true
     if (moved) this.updateCloudSubscriptions()
   }

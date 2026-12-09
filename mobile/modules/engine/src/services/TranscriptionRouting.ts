@@ -152,10 +152,19 @@ export function needsLocal(
   )
 }
 
+function utteranceKey(source: TranscriptionSource, utteranceId: string | undefined): string {
+  return `${source} ${utteranceId ?? ""}`
+}
+
 /** When each source last produced a transcript on each stream, to tell when it has settled. */
 export class UtteranceTracker {
   /** `${source} ${stream}` -> its last transcript; stream "*" marks a source start, for every stream. */
   private readonly last = new Map<string, {at: number; final: boolean}>()
+  /**
+   * Each open utterance -> when its first transcript came, and its latest: by the cloud's utterance id (one utterance
+   * across a language change), or by source when it has none (the phone runs one on-device recognizer).
+   */
+  private readonly open = new Map<string, {since: number; at: number}>()
 
   constructor(
     private readonly quietMs = SOURCE_QUIET_MS,
@@ -163,8 +172,20 @@ export class UtteranceTracker {
   ) {}
 
   /** Records a transcript: an interim opens (or continues) an utterance, a final ends it. */
-  note(source: TranscriptionSource, stream: string, isFinal: boolean, now: number): void {
+  note(source: TranscriptionSource, stream: string, isFinal: boolean, now: number, utteranceId?: string): void {
     this.last.set(`${source} ${stream}`, {at: now, final: isFinal})
+    const key = utteranceKey(source, utteranceId)
+    if (isFinal) this.open.delete(key)
+    else this.open.set(key, {since: this.openedAt(source, now, utteranceId), at: now})
+  }
+
+  /**
+   * When the utterance a transcript from `source` belongs to reached the phone: its first transcript's time, or `now`
+   * when this transcript opens one (after a final, or after the open one went stale).
+   */
+  openedAt(source: TranscriptionSource, now: number, utteranceId?: string): number {
+    const open = this.open.get(utteranceKey(source, utteranceId))
+    return open && now - open.at < this.staleMs ? open.since : now
   }
 
   /**
@@ -179,8 +200,10 @@ export class UtteranceTracker {
 
   /** Forgets a source that stopped: it never reports anything more. */
   clear(source: TranscriptionSource): void {
-    for (const key of [...this.last.keys()]) {
-      if (key.startsWith(`${source} `)) this.last.delete(key)
+    for (const map of [this.last, this.open]) {
+      for (const key of [...map.keys()]) {
+        if (key.startsWith(`${source} `)) map.delete(key)
+      }
     }
   }
 
