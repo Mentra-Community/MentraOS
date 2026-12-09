@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import {beforeEach, describe, expect, spyOn, test} from "bun:test"
+import {beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
 
 import {
   releaseCameraFovOverride,
@@ -10,13 +10,40 @@ import {
   setLegacyCameraFov,
 } from "./audioTestMocks"
 
+// The real glasses store drags react-native, which bun can't parse.
+let glassesState = {connection: {state: "connected"}}
+mock.module("../../stores/glasses", () => ({useGlassesStore: {getState: () => glassesState}}))
+mock.module("../GlassesReadiness", () => ({
+  isGlassesConnected: (connection: {state?: string} | undefined) => connection?.state === "connected",
+}))
+
 const {PhoneCameraFovCoordinator} = await import("../PhoneCameraFovCoordinator")
+
+function setGlassesConnected(connected: boolean) {
+  glassesState = {connection: {state: connected ? "connected" : "disconnected"}}
+}
 
 beforeEach(() => {
   resetAudioTestMocks()
+  setGlassesConnected(true)
 })
 
 describe("PhoneCameraFovCoordinator", () => {
+  test("a crop set while the glasses are disconnected is sent on connect, never as a legacy restart", async () => {
+    setGlassesConnected(false)
+    const coordinator = new PhoneCameraFovCoordinator(0)
+    const result = await coordinator.setOverride("com.docs", {fov: 102, roiPosition: "center"})
+    expect(result).toMatchObject({fov: 102, roiPosition: "center"})
+    expect(setCameraFovOverride).not.toHaveBeenCalled()
+    expect(setLegacyCameraFov).not.toHaveBeenCalled()
+
+    setGlassesConnected(true)
+    await coordinator.reapplyEffectiveOverride()
+    expect(setCameraFovOverride).toHaveBeenCalledWith(expect.objectContaining({fov: 102, roiPosition: "center"}))
+    expect(setLegacyCameraFov).not.toHaveBeenCalled()
+    expect(coordinator.getDiagnosticSnapshot()).toMatchObject({legacyMode: false})
+  })
+
   test("waits for capture teardown and reserves cleanup ahead of a respawn's new crop", async () => {
     const coordinator = new PhoneCameraFovCoordinator()
     await coordinator.setOverride("com.a", {fov: 82})
