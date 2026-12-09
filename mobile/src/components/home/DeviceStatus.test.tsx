@@ -384,3 +384,62 @@ describe("the closed ring's touch target", () => {
     expect(screen.queryByTestId("home.glasses.open")).toBeNull()
   })
 })
+
+describe("the closed ring's spoken value", () => {
+  const status = (overrides: Record<string, unknown>) => ({
+    state: "connected",
+    fullyBooted: true,
+    battery: 99,
+    charging: false,
+    case: {removed: true, battery: 0, open: false},
+    pairingState: {state: "normal"},
+    ...overrides,
+  })
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    ;(useNavigationStore.getState as jest.Mock).mockReturnValue({push: jest.fn()})
+    engine.pairing.onScanning = jest.fn(() => () => {})
+    ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
+    await useSettingsStore.getState().resetAllSettingsLocally()
+    await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live", false)
+    await useSettingsStore.getState().setSetting(SETTINGS.device_name.key, "Mentra_Live_ABCD", false)
+  })
+
+  // Android rewrites the ring's spoken "Glasses, …" only when its value has a text, so the battery must be replaced
+  // by another word when the glasses go, never just dropped.
+  it("says the battery while the glasses are connected, and Disconnected once they go", () => {
+    let notify = () => {}
+    ;(engine.glasses.onStatus as jest.Mock).mockImplementation((listener) => {
+      notify = listener
+      return () => {}
+    })
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({}))
+    const screen = render(<GlassesStatus />)
+    expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({text: "99%"})
+    act(() => {
+      ;(engine.glasses.status as jest.Mock).mockReturnValue(status({state: "disconnected", fullyBooted: false}))
+      notify()
+    })
+    expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({
+      text: "connection:disconnected",
+    })
+  })
+
+  it("says Connected while the glasses' battery is not known yet", () => {
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({battery: -1}))
+    const screen = render(<GlassesStatus />)
+    expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({
+      text: "connection:connected",
+    })
+  })
+
+  it("says Connecting while the phone looks for them", () => {
+    ;(engine.pairing.scanning as jest.Mock).mockReturnValue(true)
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({state: "disconnected", fullyBooted: false}))
+    const screen = render(<GlassesStatus />)
+    expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({
+      text: "connection:connecting",
+    })
+  })
+})

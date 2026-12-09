@@ -458,6 +458,17 @@ export const GlassesStatus = ({
   const phoneLevel = useBatteryLevel()
   const level = card.simulated ? (phoneLevel >= 0 ? Math.round(phoneLevel * 100) : -1) : card.battery
   const showLevel = (card.ready || card.simulated) && level !== -1
+  // What the closed ring says after "Glasses". Always a text: Android only rewrites the spoken label when the value
+  // has one, so a value that went away would leave "Glasses, 99%" read out after the glasses disconnect.
+  const ringValue = showLevel
+    ? `${level}%`
+    : translate(
+        card.ready || card.simulated
+          ? "connection:connected"
+          : card.isSearching
+            ? "connection:connecting"
+            : "connection:disconnected",
+      )
   const muted = theme.colors.muted_foreground
 
   // The glasses' row keeps one layout in every state, so nothing in it moves as they connect and disconnect: the same
@@ -712,7 +723,7 @@ export const GlassesStatus = ({
           }}
           accessibilityRole="button"
           accessibilityLabel={translate("home:glasses")}
-          accessibilityValue={showLevel ? {text: `${level}%`} : undefined}
+          accessibilityValue={{text: ringValue}}
           testID="home.glasses.open"
           onPress={show}
         />
