@@ -163,13 +163,16 @@ private final class PendingStreamStart {
     }
 }
 
+/// One answer from the glasses, which any number of callers may wait for: each gets it, or the
+/// same error once it fails or times out.
 @MainActor
 final class PendingResponse<T> {
     private let operation: String
     /// The operation without per-request ids, so timeouts group in analytics.
     private let telemetryOperation: String
     private let onTimeout: ((String) -> Void)?
-    private var continuation: CheckedContinuation<T, Error>?
+    /// Everyone waiting for the answer, by wait.
+    private var waiters: [UUID: CheckedContinuation<T, Error>] = [:]
     private var timeoutTask: Task<Void, Never>?
     private var timeoutMs: Int?
     private var result: Result<T, Error>?
@@ -205,8 +208,8 @@ final class PendingResponse<T> {
         completed = true
         result = .success(value)
         timeoutTask?.cancel()
-        continuation?.resume(returning: value)
-        continuation = nil
+        for waiter in waiters.values { waiter.resume(returning: value) }
+        waiters = [:]
     }
 
     func reject(_ error: Error) {
@@ -214,13 +217,13 @@ final class PendingResponse<T> {
         completed = true
         result = .failure(error)
         timeoutTask?.cancel()
-        continuation?.resume(throwing: error)
-        continuation = nil
+        for waiter in waiters.values { waiter.resume(throwing: error) }
+        waiters = [:]
     }
 
     /// Give the request its whole timeout again from now, for a request asked anew.
     func restartTimeout() {
-        guard !completed, continuation != nil else { return }
+        guard !completed, !waiters.isEmpty else { return }
         armTimeout()
     }
 
@@ -252,9 +255,13 @@ final class PendingResponse<T> {
         if let result {
             return try result.get()
         }
+        let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                self.continuation = continuation
+                let joining = !self.waiters.isEmpty
+                self.waiters[id] = continuation
+                // A later waiter joins the wait under way, and its timeout.
+                if joining { return }
                 self.timeoutMs = timeoutMs
                 // The timeout runs from when the request has left the BLE send queue: right
                 // after connect it can wait seconds behind other paced writes. Until then only
@@ -262,7 +269,7 @@ final class PendingResponse<T> {
                 var sent = false
                 afterQueuedWritesSent { [weak self] in
                     sent = true
-                    guard let self, !self.completed, self.continuation != nil else { return }
+                    guard let self, !self.completed, !self.waiters.isEmpty else { return }
                     self.armTimeout()
                 }
                 if !sent { armTimeout(extraMs: Self.sendStallGuardMs) }
@@ -270,12 +277,10 @@ final class PendingResponse<T> {
         } onCancel: {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                reject(
-                    BluetoothSdkError(
-                        code: "request_cancelled",
-                        message: "\(operation) was cancelled."
-                    )
-                )
+                let cancelled = BluetoothSdkError(code: "request_cancelled", message: "\(operation) was cancelled.")
+                // The last waiter cancels the request; one of several stops waiting, and the others still get the answer.
+                guard waiters.count > 1 else { return reject(cancelled) }
+                waiters.removeValue(forKey: id)?.resume(throwing: cancelled)
             }
         }
     }

@@ -172,13 +172,20 @@ export function openCameraSession<
       }
       asked.shift()
       let settled = false
-      const capture = take(next.options, () => {
-        if (settled) return
-        settled = true
-        pending--
-        changed()
-        if (pending === 0) drained.splice(0).forEach((resolve) => resolve())
-      })
+      let capture: C
+      try {
+        capture = take(next.options, () => {
+          if (settled) return
+          settled = true
+          pending--
+          changed()
+          if (pending === 0) drained.splice(0).forEach((resolve) => resolve())
+        })
+      } catch (error) {
+        // A capture that could not start fails alone: the next one still gets the camera.
+        next.reject(error instanceof Error ? error : new Error(String(error)))
+        continue
+      }
       pending++
       next.resolve(capture)
       // A capture the glasses refused leaves the camera free at once: wait a little before the next.
