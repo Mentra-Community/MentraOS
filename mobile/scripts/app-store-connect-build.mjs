@@ -519,9 +519,13 @@ export async function assignBuildToGroup(client, {appId, buildId, groupName, exp
   // build itself, and App Store Connect refuses adding one to it (422): right
   // after processing, the build may not be listed there yet.
   if (group.attributes?.hasAccessToAllBuilds === true) return {group, reused: true}
-  await client.request(relationship, {
+  // Added from the build's side: since 2026-12-09 App Store Connect answers
+  // the group's side (POST /v1/betaGroups/{id}/relationships/builds) with 404
+  // "no resource of type 'builds'" for every new build, hours after it is
+  // VALID, while this request adds the same build to the same group.
+  await client.request(`/v1/builds/${buildId}/relationships/betaGroups`, {
     method: "POST",
-    body: JSON.stringify({data: [{type: "builds", id: buildId}]}),
+    body: JSON.stringify({data: [{type: "betaGroups", id: group.id}]}),
   })
   const confirmed = await collectPaginatedData(client, query(relationship, {limit: "200"}))
   if (!confirmed.some((build) => build.id === buildId)) {

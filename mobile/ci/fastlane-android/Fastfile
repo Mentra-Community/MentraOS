@@ -2,11 +2,33 @@ require "json"
 
 default_platform(:android)
 
+# Google Play keeps one open edit per app: opening an edit deletes the one
+# already open. Releases overlap (a later release reads its track's version
+# codes while an earlier one uploads), so an edit can be replaced under a lane
+# by another release's read or upload. Play then refuses the edit, nothing of it
+# having been committed, and the lane starts over with a new edit.
+PLAY_EDIT_ATTEMPTS = 4
+
+def with_play_edit(what)
+  attempt = 1
+  begin
+    yield
+  rescue StandardError => error
+    raise unless attempt < PLAY_EDIT_ATTEMPTS && error.message.match?(/\bedit has (expired|been deleted)\b/i)
+    UI.important("Google Play replaced the edit of the #{what} (#{error.message.strip}); retrying with a new edit")
+    attempt += 1
+    sleep(30)
+    retry
+  end
+end
+
 platform :android do
   desc "Read version codes from the selected Google Play track"
   lane :track_version_codes do
     output = ENV.fetch("GOOGLE_PLAY_VERSION_CODES_OUTPUT")
-    codes = google_play_track_version_codes(track: ENV.fetch("GOOGLE_PLAY_TRACK", "internal"))
+    codes = with_play_edit("track read") do
+      google_play_track_version_codes(track: ENV.fetch("GOOGLE_PLAY_TRACK", "internal"))
+    end
     File.write(output, JSON.generate(codes))
   end
 
@@ -21,12 +43,15 @@ platform :android do
       Supply::Options.available_options,
       { package_name: package_name },
     )
-    client = Supply::Client.make_from_config
-    client.begin_edit(package_name: package_name)
-    begin
-      codes = (client.apks_version_codes + client.aab_version_codes).map(&:to_i).uniq.sort
-    ensure
-      client.abort_current_edit
+    codes = with_play_edit("version code read") do
+      # A new client each attempt: one whose edit Play deleted still holds it.
+      client = Supply::Client.make_from_config
+      client.begin_edit(package_name: package_name)
+      begin
+        (client.apks_version_codes + client.aab_version_codes).map(&:to_i).uniq.sort
+      ensure
+        client.abort_current_edit
+      end
     end
     File.write(output, JSON.generate(codes))
   end
@@ -91,19 +116,21 @@ platform :android do
 
   desc "Upload AAB to the selected Google Play track"
   lane :google_play do
-    upload_to_play_store(
-      track: ENV.fetch("GOOGLE_PLAY_TRACK", "internal"),
-      aab: ENV.fetch("GOOGLE_PLAY_AAB", "app/build/outputs/bundle/release/app-release.aab"),
-      version_name: ENV["GOOGLE_PLAY_RELEASE_NAME"],
-      release_status: ENV.fetch("GOOGLE_PLAY_RELEASE_STATUS", "completed"),
-      changes_not_sent_for_review: ENV["GOOGLE_PLAY_HOLD_REVIEW"] == "true",
-      # An upload Play refuses fails with its error: fastlane would retry it
-      # with the opposite review setting and report a success that isn't one.
-      rescue_changes_not_sent_for_review: false,
-      skip_upload_apk: true,
-      skip_upload_metadata: true,
-      skip_upload_images: true,
-      skip_upload_screenshots: true,
-    )
+    with_play_edit("upload") do
+      upload_to_play_store(
+        track: ENV.fetch("GOOGLE_PLAY_TRACK", "internal"),
+        aab: ENV.fetch("GOOGLE_PLAY_AAB", "app/build/outputs/bundle/release/app-release.aab"),
+        version_name: ENV["GOOGLE_PLAY_RELEASE_NAME"],
+        release_status: ENV.fetch("GOOGLE_PLAY_RELEASE_STATUS", "completed"),
+        changes_not_sent_for_review: ENV["GOOGLE_PLAY_HOLD_REVIEW"] == "true",
+        # An upload Play refuses fails with its error: fastlane would retry it
+        # with the opposite review setting and report a success that isn't one.
+        rescue_changes_not_sent_for_review: false,
+        skip_upload_apk: true,
+        skip_upload_metadata: true,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+      )
+    end
   end
 end
