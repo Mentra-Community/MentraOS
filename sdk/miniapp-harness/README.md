@@ -1,6 +1,20 @@
 # Miniapp harness
 
-A miniapp's screen and background on a fake phone, in headless Chrome (the installed Google Chrome, `CHROME_PATH`, or
+To watch a scenario, from the miniapp's folder (`miniapps/documentation`):
+
+```bash
+bun run scenarios --only session-offline
+```
+
+When a person is watching (on a Mac, in a terminal or Claude Code; not CI or SSH), each scenario's large phone in light
+opens in a Chrome window that is its screen and nothing else (no tabs or address bar) and plays its steps a moment
+apart, while the other three variants play headless alongside, as without a window. The window opens behind the app
+you're in, which keeps your typing. In a terminal the windows stay open once their
+scenario ends: look around, tap, and close them to finish. Elsewhere, as in an agent's run, each closes when its
+scenario ends. `--headless` opens no window, as CI runs it; a lab run's page takes the same flag (`bun lab run`). It
+needs Google Chrome (or `CHROME_PATH`) for its windows. `bun run scenarios --list` names the scenarios.
+
+A miniapp's screen and background on a fake phone, in Chrome (the installed Google Chrome, `CHROME_PATH`, or
 Playwright's headless Chromium after `bunx playwright-core install --only-shell chromium` here): no Mentra App build, no glasses, no lab. Each
 scenario is data — what the phone holds, what the glasses do, what the backend answers — and the harness plays it on
 the miniapp's real background, opens its built screen in light and dark on a small and a large phone, checks what it
@@ -11,6 +25,7 @@ bun run scenarios                        # from the miniapp's folder (miniapps/d
 bun run scenarios --only vin-misheard    # some scenarios
 bun run scenarios --quick                # the small phone in light only
 bun run scenarios --list
+bun run scenarios --headless             # no windows, as CI runs it
 bun run scenarios --compare <base out>   # before/after images for each screenshot that changed
 bun run scenarios --video <file>         # the screens as they play, as JPEGs ten a second (MJPEG)
 ```

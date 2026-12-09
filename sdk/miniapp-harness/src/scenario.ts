@@ -168,6 +168,14 @@ export interface RunOptions {
    * (MJPEG): a lab run's live video of its scenarios.
    */
   video?: string
+  /**
+   * For a person to watch: each scenario's large phone in light (or the one variant played) in a Chrome window of its
+   * own, the phone's screen and nothing else, a moment between its steps, while the other variants play headless
+   * alongside as ever. Needs Google Chrome (or `CHROME_PATH`): Playwright's own headless shell has no window.
+   */
+  headed?: boolean
+  /** With `headed`, the windows stay open once their scenario ends, to look around and tap, until they're closed. */
+  keepOpen?: boolean
 }
 
 const DEFAULT_NOW = new Date("2026-06-01T17:30:00Z")
@@ -191,6 +199,8 @@ function setClock(now: Date): void {
   globalThis.Date = ScenarioDate as DateConstructor
 }
 const SEE_TIMEOUT_MS = 5000
+/** In a headed run, the pause after each step once the screen is open: time for a person to see what it did. */
+const HEADED_STEP_MS = 700
 /** How long a `longPress` step holds: past the half second iOS and Android take for a long press. */
 export const LONG_PRESS_MS = 800
 
@@ -257,6 +267,8 @@ async function play<S extends Scenario>(
   server: ScreenServer,
   out: string,
   stream?: FrameStream,
+  /** A headed run: the screen in a window of its own, kept open with what closes it when `kept`. */
+  headed?: Headed,
 ): Promise<ScenarioResult> {
   const started = performance.now()
   const name = variantName(variant)
@@ -309,6 +321,7 @@ async function play<S extends Scenario>(
             screen = await openScreen(
               {
                 browser,
+                ...(headed ? {window: {executablePath: headed.executablePath}} : {}),
                 server,
                 packageName: miniapp.packageName,
                 phone: variant.phone,
@@ -374,13 +387,14 @@ async function play<S extends Scenario>(
           } else if ("shot" in step) {
             const file = join(scenario.name, `${step.shot}-${name}.png`)
             mkdirSync(join(out, scenario.name), {recursive: true})
-            await page.screenshot({path: join(out, file), animations: "disabled", caret: "hide"})
+            await screen.screenshot(join(out, file))
             shots.push(file)
           }
         }
         await settle(fake, screen)
         // After every step: a control the screen shows under the capsule menu fails the scenario.
         await screen?.checkCapsule()
+        if (headed && screen) await screen.page.waitForTimeout(HEADED_STEP_MS)
       } catch (error) {
         const message = error instanceof Error ? error.message.split("\n")[0]! : String(error)
         checks.push({step: what, ok: false, detail: message})
@@ -388,7 +402,7 @@ async function play<S extends Scenario>(
           // What the screen showed when it failed, to see why.
           const file = join(scenario.name, `failed-${name}.png`)
           mkdirSync(join(out, scenario.name), {recursive: true})
-          await screen.page.screenshot({path: join(out, file)}).catch(() => undefined)
+          await screen.screenshot(join(out, file)).catch(() => undefined)
           shots.push(file)
         }
         break
@@ -407,10 +421,15 @@ async function play<S extends Scenario>(
       }
       // An error on the page, or a request it made off its origin, fails the scenario whatever its steps saw.
       for (const problem of screen.problems) checks.push({step: "the page", ok: false, detail: problem})
-      await unwatch?.()
-      await screen.close()
     }
-    blobs.end()
+    const open = screen
+    const end = async () => {
+      await unwatch?.()
+      await open?.close()
+      blobs.end()
+    }
+    if (headed?.kept && open) headed.kept.push({page: open.page, end})
+    else await end()
   }
   return {
     name: scenario.name,
@@ -421,6 +440,11 @@ async function play<S extends Scenario>(
     shots,
     ms: Math.round(performance.now() - started),
   }
+}
+
+interface Headed {
+  executablePath?: string
+  kept?: {page: Page; end: () => Promise<void>}[]
 }
 
 /**
@@ -468,13 +492,29 @@ export async function runScenarios<S extends Scenario>(
   const results: ScenarioResult[] = []
   const stream = options.video ? FrameStream.open(options.video) : undefined
   const variants = options.variants ?? VARIANTS
+  const headed: Headed | undefined = options.headed
+    ? {executablePath: options.executablePath ?? process.env.CHROME_PATH, ...(options.keepOpen ? {kept: []} : {})}
+    : undefined
+  const kept = headed?.kept
+  // The one variant a person sees: the large phone in light, when it plays.
+  const shown =
+    variants.find(({phone, colorScheme}) => phone === PHONES.large && colorScheme === "light") ?? variants[0]
   try {
     // One scenario at a time, its variants together: what a miniapp's glue keeps for the scenario playing (its
     // backend's outside answers, the clock) is the same for each.
     for (const scenario of chosen) {
       const played = await Promise.all(
         variants.map((variant, index) =>
-          play(miniapp, scenario, variant, browser, server, options.out, index === 0 ? stream : undefined),
+          play(
+            miniapp,
+            scenario,
+            variant,
+            browser,
+            server,
+            options.out,
+            index === 0 ? stream : undefined,
+            variant === shown ? headed : undefined,
+          ),
         ),
       )
       for (const result of played) {
@@ -488,7 +528,14 @@ export async function runScenarios<S extends Scenario>(
       }
     }
     await contactSheet(browser, results, options.out)
+    if (kept?.length) {
+      console.log("\nThe screens stay open to look around and tap: close their windows to finish.")
+      await Promise.all(
+        kept.map(({page}) => new Promise((closed) => (page.isClosed() ? closed(null) : page.once("close", closed)))),
+      )
+    }
   } finally {
+    for (const {end} of kept ?? []) await end().catch(() => undefined)
     await stream?.end()
     server.close()
     if (!options.browser) await browser.close()

@@ -6,6 +6,7 @@
 export {openScreen, PHONES, ScreenHost, ScreenServer} from "./host"
 export type {ColorScheme, OpenScreenOptions, Phone, Screen, SocketConnection} from "./host"
 export {launchChrome, runScenarios, summary, VARIANTS, variantName} from "./scenario"
+export {personWatching} from "./watching"
 export type {Check, Miniapp, RouteAnswer, RunOptions, Scenario, ScenarioResult, Step, Text, Variant} from "./scenario"
 export {main} from "./cli"
 export {compare} from "./compare"
