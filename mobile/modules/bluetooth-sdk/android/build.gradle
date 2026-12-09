@@ -282,11 +282,12 @@ android {
     }
   }
   // The SDK's hardware tests are the lab's routines' native code, in the Mentra monorepo: each
-  // routine's android/ folder, with the helpers in routines/shared/android/. Outside the
-  // monorepo there are none.
+  // routine's android/ folder, manual routines' (routines/manual/) included, with the helpers in
+  // routines/shared/android/. Outside the monorepo there are none.
   def routines = file("../../../../../../testing/routines")
   if (routines.isDirectory()) {
-    sourceSets.androidTest.java.srcDirs += routines.listFiles().collect { new File(it, "android") }.findAll { it.isDirectory() }
+    def folders = (routines.listFiles() as List) + ((new File(routines, "manual").listFiles() ?: []) as List)
+    sourceSets.androidTest.java.srcDirs += folders.collect { new File(it, "android") }.findAll { it.isDirectory() }
     sourceSets.androidTest.manifest.srcFile new File(routines, "shared/android/AndroidManifest.xml")
   }
   packagingOptions {
