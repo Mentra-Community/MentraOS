@@ -65,6 +65,11 @@ The example bundles `@mentra/miniapp` from the SDK's compiled `dist/` (it is
 bundled *in*, not externalised — see `examples/miniapp/build.ts`). So when you
 change SDK source, you must recompile `dist/` for the example to pick it up.
 
+Code that Bun runs rather than bundles needs no rebuild: under Bun, the
+package's `bun` export condition resolves `@mentra/miniapp` to `src/`. So
+`bun test`, a miniapp's backend and the harness's scenarios (the background and
+`fakeSession`) always run the current SDK source.
+
 **The normal loop — rebuild after a change:**
 
 ```bash

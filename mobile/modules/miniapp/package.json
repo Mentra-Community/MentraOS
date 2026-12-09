@@ -11,30 +11,37 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "bun": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./background": {
       "types": "./dist/background/index.d.ts",
+      "bun": "./src/background/index.ts",
       "default": "./dist/background/index.js"
     },
     "./ui": {
       "types": "./dist/ui/index.d.ts",
+      "bun": "./src/ui/index.ts",
       "default": "./dist/ui/index.js"
     },
     "./react": {
       "types": "./dist/react/index.d.ts",
+      "bun": "./src/react/index.ts",
       "default": "./dist/react/index.js"
     },
     "./protocol": {
       "types": "./dist/protocol.d.ts",
+      "bun": "./src/protocol.ts",
       "default": "./dist/protocol.js"
     },
     "./hardware": {
       "types": "./dist/hardware.d.ts",
+      "bun": "./src/hardware.ts",
       "default": "./dist/hardware.js"
     },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
+      "bun": "./src/testing/index.ts",
       "default": "./dist/testing/index.js"
     },
     "./package.json": "./package.json"

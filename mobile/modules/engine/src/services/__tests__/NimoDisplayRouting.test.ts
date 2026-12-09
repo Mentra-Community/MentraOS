@@ -18,8 +18,6 @@ mock.module("@mentra/bluetooth-sdk/internal", () => ({
     },
   },
 }))
-// Resolve the pure source contract even before workspace packages are built.
-mock.module("@mentra/miniapp/hardware", () => require("../../../../miniapp/src/hardware"))
 mock.module("../../stores/settings", () => ({
   SETTINGS: {default_wearable: {key: "default_wearable"}},
   useSettingsStore: {getState: () => ({getSetting: () => selectedModel})},
