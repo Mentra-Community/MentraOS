@@ -873,7 +873,7 @@ NativeBluetoothSdkModule.capturePhoto = function (params: CapturePhotoParams): P
     await started
     const status = await NativeBluetoothSdkModule.getGlassesStatus().catch(() => null)
     if ((status?.deferredPhotosVersion ?? 0) < DEFERRED_PHOTOS_VERSION) return overBluetooth()
-    await stage("captured")
+    await capture.captured
     const overWifi = await fetchGlassesFileOverWifi(requestId)
     if (!overWifi) return overBluetooth()
     const thumbnail = await thumbnailFor(overWifi.uri)

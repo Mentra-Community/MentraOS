@@ -86,4 +86,60 @@ final class PendingResponseTimeoutTests: XCTestCase {
         XCTAssertEqual(answer, "answer")
         await timeouts.expire(1)
     }
+
+    /// Two miniapps share one capture: each waits for its `captured` stage, and each gets it.
+    func testEveryWaiterGetsTheAnswer() async throws {
+        let timeouts = ManualTimeouts()
+        let pending = PendingResponse<String>(operation: "photo capture", sleep: timeouts.sleep)
+        let first = Task { try await pending.wait(timeoutMs: 45000) }
+        await timeouts.untilArmed(1)
+        let second = Task { try await pending.wait(timeoutMs: 45000) }
+        await Task.yield()
+        pending.resolve("captured")
+        let answers = try await [first.value, second.value]
+        XCTAssertEqual(answers, ["captured", "captured"])
+        await timeouts.expire(0)
+    }
+
+    /// A second waiter joins the first one's timeout: when it fires, both fail.
+    func testEveryWaiterGetsTheTimeout() async {
+        let timeouts = ManualTimeouts()
+        let pending = PendingResponse<String>(operation: "photo capture", sleep: timeouts.sleep)
+        let first = Task { try await pending.wait(timeoutMs: 45000) }
+        await timeouts.untilArmed(1)
+        let second = Task { try await pending.wait(timeoutMs: 45000) }
+        await Task.yield()
+        XCTAssertEqual(timeouts.armed, 1)
+        await timeouts.expire(0)
+        for waiter in [first, second] {
+            do {
+                _ = try await waiter.value
+                XCTFail("expected a timeout")
+            } catch {
+                XCTAssertEqual((error as? BluetoothSdkError)?.code, "request_timeout")
+            }
+        }
+    }
+
+    /// One of two waiters cancelled stops waiting; the other still gets the answer.
+    func testCancellingOneWaiterLeavesTheOthers() async throws {
+        let timeouts = ManualTimeouts()
+        let pending = PendingResponse<String>(operation: "photo capture", sleep: timeouts.sleep)
+        let first = Task { try await pending.wait(timeoutMs: 45000) }
+        await timeouts.untilArmed(1)
+        let second = Task { try await pending.wait(timeoutMs: 45000) }
+        await Task.yield()
+        second.cancel()
+        do {
+            _ = try await second.value
+            XCTFail("expected a cancellation")
+        } catch {
+            XCTAssertEqual((error as? BluetoothSdkError)?.code, "request_cancelled")
+        }
+        XCTAssertFalse(pending.isCompleted)
+        pending.resolve("captured")
+        let answer = try await first.value
+        XCTAssertEqual(answer, "captured")
+        await timeouts.expire(0)
+    }
 }

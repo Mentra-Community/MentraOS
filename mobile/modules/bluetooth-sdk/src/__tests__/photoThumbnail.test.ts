@@ -101,6 +101,16 @@ describe("a photo's thumbnail", () => {
     })
   })
 
+  it("comes from a capture that asks the native capture for its captured stage once", async () => {
+    // iOS answered only the last of two waits on a stage: a shared capture never settled for the first.
+    mockWifi.file = {uri: "file:///cache/glasses-file-p1", bytes: 1_500_000}
+    const sdk = load(2)
+    const capture = sdk.capturePhoto({requestId: "p1", size: "medium"})
+    await Promise.all([capture.captured, capture.photo()])
+    const asked = mockNative.photoCaptureStage!.mock.calls.filter(([, stage]) => stage === "captured")
+    expect(asked).toHaveLength(1)
+  })
+
   it("is null from makePhotoThumbnail for a file that isn't an image", async () => {
     const sdk = load(2)
     nativeThumbnail.mockResolvedValueOnce(null)

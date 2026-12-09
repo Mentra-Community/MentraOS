@@ -307,4 +307,24 @@ describe("camera session", () => {
     await expect(session.capture()).rejects.toThrow("closed")
     await expect(session.ready()).rejects.toThrow("closed")
   })
+
+  it("a capture that cannot start fails alone, and the next one still gets the camera", async () => {
+    const {taken, take} = camera()
+    let refuse = true
+    const session = openCameraSession(
+      (options: {sound?: boolean; size?: string}, released: () => void) => {
+        if (refuse) throw new Error("no camera")
+        return take(options, released)
+      },
+      {sound: false},
+      "test",
+    )
+    await settle()
+    await expect(session.capture()).rejects.toThrow("no camera")
+    refuse = false
+    const asked = await session.capture()
+    expect(taken).toHaveLength(1)
+    asked.release()
+    await session.close()
+  })
 })
