@@ -230,6 +230,24 @@ photos: a photo with other settings reconfigures the camera. The phone keeps the
 camera warm until you release it, however long. A miniapp holds one warm-up at a
 time; a new `warmUp()` replaces the previous one.
 
+### Keep the camera light on
+
+The glasses' camera light is on whenever the camera is in use. A miniapp that
+captures continuously, with gaps between photos, can hold it on for the whole
+time, so people around know it is recording:
+
+```typescript
+const light = await session.camera.light.hold(); // the light stays on, photos or not
+// ... take photos
+await light.release();                          // or close the miniapp
+```
+
+The light is on while any miniapp holds it or the camera is in use, so releasing
+your hold never turns off a light another miniapp or a photo needs. The hold
+doesn't open the camera. It resolves once the phone has it, and the glasses show
+the light as soon as they're connected. It needs the `CAMERA` permission. On a
+Mentra App too old for it, `hold()` rejects with `NEEDS_NEWER_APP`.
+
 ## Use the photo
 
 The photo is a [cached](/app-devs/core-concepts/blob#cache) `session.blob`

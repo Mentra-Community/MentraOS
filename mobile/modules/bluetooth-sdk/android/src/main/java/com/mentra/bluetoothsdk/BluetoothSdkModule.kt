@@ -778,6 +778,14 @@ class BluetoothSdkModule : Module() {
             requireSdk().stopCameraWarmUp(requestId)
         }
 
+        SdkCoroutineFunction("holdCameraLightLease") { requestId: String, durationMs: Int ->
+            requireSdk().holdCameraLightLease(requestId, durationMs)
+        }
+
+        SdkCoroutineFunction("releaseCameraLight") { requestId: String ->
+            requireSdk().releaseCameraLight(requestId)
+        }
+
         // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
         SdkCoroutineFunction("capturePhoto") { params: Map<String, Any?> ->
             val capture = requireSdk().capturePhoto(PhotoRequest.fromMap(params))

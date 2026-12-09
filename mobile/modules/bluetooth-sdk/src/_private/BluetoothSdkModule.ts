@@ -224,6 +224,10 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   makePhotoThumbnail(fileUri: string): Promise<PhotoThumbnail | null>
   warmUpCamera(params: WarmUpCameraParams): Promise<CameraStatusEvent>
   stopCameraWarmUp(requestId: string): Promise<void>
+  /** Hold or renew `requestId`'s camera-light lease for `durationMs` (`camera_light_hold`). Returns once delivered. */
+  holdCameraLightLease(requestId: string, durationMs: number): Promise<void>
+  /** End `requestId`'s camera-light lease (`camera_light_release`). Returns once delivered. */
+  releaseCameraLight(requestId: string): Promise<void>
 
   // OTA Commands
   setOtaVersionUrl(otaVersionUrl: string): void

@@ -7603,6 +7603,25 @@ class MentraLive : SGCManager() {
         sendJson(json, true)
     }
 
+    /** The camera light stays on for [requestId] for [durationMs] unless held again (`camera_light_hold`). */
+    fun holdCameraLight(requestId: String, durationMs: Int) {
+        if (!isConnected) throw IllegalStateException("not_connected")
+        val json = JSONObject()
+        json.put("type", "camera_light_hold")
+        json.put("requestId", requestId)
+        json.put("durationMs", durationMs)
+        sendJson(json, true)
+    }
+
+    /** Ends [requestId]'s hold on the camera light (`camera_light_release`). */
+    fun releaseCameraLight(requestId: String) {
+        if (!isConnected) throw IllegalStateException("not_connected")
+        val json = JSONObject()
+        json.put("type", "camera_light_release")
+        json.put("requestId", requestId)
+        sendJson(json, true)
+    }
+
     override fun replayStreamControlReady() {
         val sid = glassesSessionId ?: return
         if (streamControlVersion != 1) return

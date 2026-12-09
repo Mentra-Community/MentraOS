@@ -14,6 +14,7 @@ import type {
   VideoRecordingDefaults,
 } from "./BluetoothSdk.types"
 import {holdCameraWarm} from "./camera-warm"
+import {holdCameraLight} from "./camera-light"
 import {delay} from "./glasses-wifi/native"
 import {getReleaseChangelogs} from "./changelogs"
 import {openCameraSession} from "./glasses-wifi/camera-session"
@@ -205,6 +206,7 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   stopCameraWarmUp: bindPublicMethod("stopCameraWarmUp"),
   // Renewals wait natively, so they keep running while Android has the app in the background.
   holdCameraWarm: (params: HoldCameraWarmParams) => holdCameraWarm(BluetoothSdk, params, delay),
+  holdCameraLight: () => holdCameraLight(PrivateBluetoothSdkModule, delay),
   startVideoRecording: bindPublicMethod("startVideoRecording"),
   stopVideoRecording: bindPublicMethod("stopVideoRecording"),
   queryVideoRecordingStatus: bindPublicMethod("queryVideoRecordingStatus"),
@@ -282,6 +284,7 @@ export type {
   ButtonPressEvent,
   CameraFovPreset,
   CameraWarmHold,
+  CameraLightHold,
   HoldCameraWarmParams,
   CameraFovRequest,
   CameraFovResult,
