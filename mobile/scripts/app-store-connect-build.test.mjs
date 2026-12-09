@@ -482,7 +482,8 @@ test("idempotently adds a build to exactly one TestFlight group", async () => {
   })
   assert.equal(result.reused, false)
   assert.equal(api.calls[2].options.method, "POST")
-  assert.deepEqual(JSON.parse(api.calls[2].options.body), {data: [{type: "builds", id: "build-1"}]})
+  assert.equal(api.calls[2].resource, "/v1/builds/build-1/relationships/betaGroups")
+  assert.deepEqual(JSON.parse(api.calls[2].options.body), {data: [{type: "betaGroups", id: "group-1"}]})
 })
 
 test("does not post when the group already contains the build", async () => {
