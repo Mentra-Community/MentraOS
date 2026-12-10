@@ -1,3 +1,4 @@
+import {useFocusEffect} from "expo-router"
 import {RefObject, useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {View, Pressable, Platform, BackHandler, useWindowDimensions} from "react-native"
 import {Image, useImage} from "expo-image"
@@ -387,14 +388,13 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
       app.packageName !== closingPackageName &&
       directApps.some((active) => active.packageName === app.packageName),
   )
-  const [blurPointerEvents, setBlurPointerEvents] = useState<"auto" | "none">("none")
   const [_androidBlur] = useSetting(SETTINGS.android_blur.key)
   const [showNoAppsMessage, setShowNoAppsMessage] = useState(true)
-  // JS-thread mirror of swipeProgress open-ness, so the Android hardware back
-  // gesture can dismiss the switcher (the switcher is an overlay, not a route,
-  // so navigation's back handler never sees it). Synced from the swipeProgress
-  // useAnimatedReaction below.
+  // Whether the switcher is fully open: the only state in which it takes touches, so a closed
+  // or closing switcher, invisible over Home, can never hold them. Synced from swipeProgress by
+  // the useAnimatedReaction below on every change, whatever it saw before.
   const [isOpen, setIsOpen] = useState(false)
+  const shownOpen = useSharedValue<boolean | null>(null)
   const dotsPanGestureRef = useRef(Gesture.Pan())
   // The cards' row: where a tapped card's screenshot is on screen is its frame in this row, offset by the row's place.
   const cardRowRef = useRef<ComponentRef<typeof View>>(null)
@@ -482,11 +482,22 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   useEffect(() => {
     if (swipeProgress.value > 0.5) {
       openX.value = 0
-      setBlurPointerEvents("auto")
       setShowNoAppsMessage(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // The switcher belongs to the Home it opened on. Leaving Home for another screen, as Install on
+  // an update offer over it does, closes it: otherwise the Home that comes back after that screen
+  // would show it again, open by itself.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        swipeProgress.value = 0
+      },
+      [swipeProgress],
+    ),
+  )
 
   // Derive animations from swipeProgress
   const backdropStyle = useAnimatedStyle(() => ({
@@ -507,22 +518,6 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   const openXAnimatedStyle = useAnimatedStyle(() => {
     return {
       transform: [{translateX: openX.value * SCREEN_WIDTH}],
-    }
-  })
-
-  // fix for android because it doesn't handle pointer events correctly
-  const parentContainerStyle = useAnimatedStyle(() => {
-    if (Platform.OS === "android") {
-      return {
-        pointerEvents: swipeProgress.value > 0.98 ? "auto" : "none",
-      }
-    }
-    return {}
-  })
-
-  const blurStyle = useAnimatedStyle(() => {
-    return {
-      pointerEvents: swipeProgress.value > 0.98 ? "auto" : "none",
     }
   })
 
@@ -905,17 +900,17 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
         // scheduleOnRN(() => {setIsOpen(false)})
       }
       if (previous !== null && current > 0 && previous == 0) {
-        runOnJS(setBlurPointerEvents)("auto")
-        runOnJS(setIsOpen)(true)
         if (apps.length > 0) {
           runOnJS(setShowNoAppsMessage)(false)
         }
       }
       if (previous !== null && current == 0 && previous > 0) {
-        // console.log("just closed")
-        runOnJS(setBlurPointerEvents)("none")
         runOnJS(setShowNoAppsMessage)(true)
-        runOnJS(setIsOpen)(false)
+      }
+      const open = current > 0.98
+      if (shownOpen.value !== open) {
+        shownOpen.value = open
+        runOnJS(setIsOpen)(open)
       }
     },
   )
@@ -932,10 +927,7 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
     return (
       <AnimatedBlurView
         animatedProps={blurAnimatedProps}
-        // pointerEvents={blurPointerEvents}
-        pointerEvents={blurPointerEvents}
         className="absolute inset-0"
-        style={blurStyle}
         blurMethod="dimezisBlurViewSdk31Plus"
         blurReductionFactor={7}
         // blurTarget={blurTargetRef}// doesn't work yet on android for some reason :(
@@ -951,12 +943,9 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
       accessibilityElementsHidden={!isOpen}
       importantForAccessibility={isOpen ? "auto" : "no-hide-descendants"}
       className="absolute inset-0"
-      pointerEvents="box-none"
-      style={[{paddingBottom: insets.bottom}, parentContainerStyle]}>
+      pointerEvents={isOpen ? "box-none" : "none"}
+      style={{paddingBottom: insets.bottom}}>
       {/* Blurred Backdrop */}
-      {/* <Animated.View className="absolute inset-0 bg-black/70" style={backdropStyle}> */}
-      {/* <AnimatedBlurView animatedProps={blurAnimatedProps} className="absolute inset-0" style={[{pointerEvents: blurPointerEvents}]}> */}
-      {/* <AnimatedBlurView animatedProps={blurAnimatedProps} className="absolute inset-0" style={[blurStyle, {pointerEvents: blurPointerEvents}]}> */}
       {renderBackground()}
 
       {/* Main Container */}
