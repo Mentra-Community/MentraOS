@@ -116,7 +116,7 @@ const unique = (ids: string[]) => new Set(ids).size === ids.length
  * or null. Each condition names a controller that exists, has a plain type, and is required when what depends on it
  * can be; controllers may depend on others in turn, never in a loop. A controller is a single value for the session, or, for a column, another column of its
  * table, read row by row. No two cases can both hold: they share a controller whose values they don't share. A choice
- * controller's values are its options. Each case changes something, options on choices only, and nothing is both
+ * controller's values are its options, its own and its cases'. Each case changes something, options on choices only, and nothing is both
  * hidden and required.
  */
 export function variantProblem(template: FormTemplate): string | null {
@@ -144,8 +144,10 @@ export function variantProblem(template: FormTemplate): string | null {
         // A row's value: only another column of the same table, row by row, can depend on it.
         if (found.table && !controller.perSession && (found.table !== table || field.perSession))
           return `${name} can't depend on ${controller.label}, which has a value per row of another place`
+        // A choice's values are its options in any of its cases (Toyota's own "00 - No Exceptions").
+        const values = [...(controller.options ?? []), ...(controller.variants ?? []).flatMap((one) => one.options ?? [])]
         for (const value of condition.is)
-          if (controller.type === "choice" && !controller.options?.some((option) => matchKey(option) === matchKey(value)))
+          if (controller.type === "choice" && !values.some((option) => matchKey(option) === matchKey(value)))
             return `${value} isn't one of ${controller.label}'s options`
         controllers.set(condition.place, controller)
       }

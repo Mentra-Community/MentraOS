@@ -312,6 +312,10 @@ describe("form template variants", () => {
     expect(problem(dvi({grid: {required: true}}))).toContain("both hidden and required")
     expect(problem(dvi({grid: {variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false}]}}))).toContain("says whether it's required")
     expect(problem(dvi({make: {type: "choice", options: ["Ford", "Hyundai"]}}))).toContain("isn't one of Make's options")
+    // A choice's values include those of its cases: the grid for an area only Hyundai and Kia have.
+    const glovisOnly = (area: string) => dvi({grid: {variants: [{when: [{place: "damages.area", is: [area]}], hidden: false, required: false}]}})
+    expect(problem(glovisOnly("01 - GLOVIS Antenna"))).toBeNull()
+    expect(problem(glovisOnly("01 - Other Antenna"))).toContain("isn't one of Area's options")
   })
 
   test("a case can also depend on the row's own value: a grid by make and area, standing per row", () => {
