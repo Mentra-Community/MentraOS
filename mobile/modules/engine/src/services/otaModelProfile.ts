@@ -5,8 +5,8 @@ import {DeviceTypes} from "../types/enums"
  * release's OTA index names (otaManifestUrl.ts). Live 1 takes the ASG APK, MTK packages
  * (`mtk_full_ota`/`mtk_patches`) and BES firmware. Live 2 (SW5100 + BES2700) takes a firmware-only
  * manifest: the SW5100 system in `sw5100_full_ota`/`sw5100_patches`, versioned by the build's
- * incremental (such as 37863) rather than a date, and BES in `bes_firmware`. Its ASG client is part
- * of the system image, so the phone never offers it an APK.
+ * incremental (such as 37863) rather than a date, and BES in `bes_firmware`. The system image
+ * preloads its ASG client, which then takes the manifest's ASG APK when it is newer.
  */
 export type OtaModelProfile = "live1_mtk" | "live2_sw5100" | "unsupported"
 

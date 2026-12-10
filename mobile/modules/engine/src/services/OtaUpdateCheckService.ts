@@ -44,7 +44,6 @@ export interface MtkFullOta {
 
 export type MtkUpdate = MtkPatch | MtkFullOta
 
-
 export interface BesFirmware {
   version: string
   url: string
@@ -64,6 +63,14 @@ export interface VersionJson {
   /** Mentra Live 2's SW5100 system (live2-ota-manifest.mjs), in place of Live 1's mtk_* keys. */
   sw5100_patches?: MtkPatch[]
   sw5100_full_ota?: MtkFullOta
+  /**
+   * Mentra Live 2's ASG APK, keyed like `apps`. Not in `apps`, which its manifest keeps empty: a
+   * client from before Live 2 could install APKs takes an `apps` APK before the system, and
+   * never gets to the system that brings the installer.
+   */
+  sw5100_apps?: {
+    [packageName: string]: VersionInfo
+  }
   versionCode?: number
   versionName?: string
   downloadUrl?: string
@@ -261,7 +268,7 @@ export function getApkUpdateDirection(
   let serverVersion: number | undefined
   let exactPin = false
 
-  const appEntry = versionJson.apps?.[STOCK_ASG_PACKAGE]
+  const appEntry = asgAppEntry(versionJson)
   if (appEntry) {
     serverVersion = appEntry.versionCode
     exactPin = true
@@ -283,13 +290,19 @@ export function getApkUpdateDirection(
   return null
 }
 
+/** The manifest's stock ASG client entry: in `apps`, or `sw5100_apps` for Mentra Live 2. */
+export function asgAppEntry(versionJson: VersionJson): VersionInfo | undefined {
+  return versionJson.apps?.[STOCK_ASG_PACKAGE] ?? versionJson.sw5100_apps?.[STOCK_ASG_PACKAGE]
+}
+
 export function getLatestVersionInfo(versionJson: VersionJson | null): VersionInfo | null {
   if (!versionJson) {
     return null
   }
 
-  if (versionJson.apps?.[STOCK_ASG_PACKAGE]) {
-    return versionJson.apps[STOCK_ASG_PACKAGE]
+  const appEntry = asgAppEntry(versionJson)
+  if (appEntry) {
+    return appEntry
   }
 
   if (versionJson.versionCode) {
@@ -323,9 +336,12 @@ export function checkBesUpdate(besFirmware: BesFirmware | undefined, currentVers
 }
 
 /**
- * Compare a manifest with the glasses. For Live 2 (`live2_sw5100`) the manifest is firmware-only:
- * the ASG client ships in the system image, so no APK is offered and no ASG pin is required, and
- * the system update follows the Live 2 build-incremental rules (selectLive2SystemUpdate).
+ * Compare a manifest with the glasses. For Live 2 (`live2_sw5100`) the system update follows the
+ * Live 2 build-incremental rules (selectLive2SystemUpdate). Its ASG client is part of the system
+ * image, so an update that changes the system installs no APK: the APK alone is the update when
+ * the system is current, and only to move up. No ASG pin is required, and a lower one (a system
+ * preloading a newer client) is not a downgrade, since Live 2 has no recovery worker. The phone
+ * installs Live 2's BES first, then the glasses the system or the APK.
  */
 export async function checkForOtaUpdate(
   otaVersionUrl: string,
@@ -361,7 +377,7 @@ export async function checkForOtaUpdate(
     // than silently completing as "up to date" — an unverifiable state must never
     // present as a verified one.
     const currentVersionNumber = parseInt(currentBuildNumber, 10)
-    const pinnedEntry = versionJson?.apps?.[STOCK_ASG_PACKAGE]
+    const pinnedEntry = versionJson ? asgAppEntry(versionJson) : undefined
     const pinnedVersion = pinnedEntry?.versionCode ?? versionJson?.versionCode
     if (
       !live2 &&
@@ -389,14 +405,6 @@ export async function checkForOtaUpdate(
       }
     }
 
-    const apkDirection = live2 ? null : getApkUpdateDirection(currentBuildNumber, versionJson)
-    const apkUpdateAvailable = apkDirection !== null
-    console.log(
-      `OTA: APK update available: ${apkUpdateAvailable} (current: ${currentBuildNumber}, direction: ${
-        apkDirection ?? "none"
-      })`,
-    )
-
     const mtkPatch = live2
       ? selectLive2SystemUpdate(versionJson, currentMtkVersion)
       : await selectMtkUpdate(versionJson, currentMtkVersion)
@@ -406,6 +414,18 @@ export async function checkForOtaUpdate(
     }
     console.log(
       `OTA: MTK patch available: ${mtkUpdateAvailable ? "yes" : "no"} (current MTK: ${currentMtkVersion || "unknown"})`,
+    )
+
+    const direction = getApkUpdateDirection(currentBuildNumber, versionJson)
+    const apkDirection =
+      live2 && (direction !== "upgrade" || !versionJson.sw5100_apps?.[STOCK_ASG_PACKAGE] || mtkUpdateAvailable)
+        ? null
+        : direction
+    const apkUpdateAvailable = apkDirection !== null
+    console.log(
+      `OTA: APK update available: ${apkUpdateAvailable} (current: ${currentBuildNumber}, direction: ${
+        apkDirection ?? "none"
+      })`,
     )
 
     const besUpdateAvailable = checkBesUpdate(versionJson?.bes_firmware, currentBesVersion)
@@ -576,10 +596,11 @@ export async function checkCurrentGlassesForUpdate(
   // manifest APK would replace the stock package while the sideloaded client keeps holding the
   // link and reporting its own unchanged version — an update prompt that can never be satisfied.
   // Absent means the glasses predate the field: assume stock, preserving existing behavior.
-  // Live 2's ASG client is the system image's own `.thirdparty` build and is never replaced by an
-  // APK, so the check does not apply to it.
+  // Live 2 glasses on Thundercomm's image run its `.thirdparty` build: they still take the system
+  // update, which brings the stock client, but no APK.
   const packageName = useGlassesStore.getState().packageName
-  if (!live2 && packageName && packageName !== STOCK_ASG_PACKAGE) {
+  const otherClient = !!packageName && packageName !== STOCK_ASG_PACKAGE
+  if (!live2 && otherClient) {
     console.log(`OTA: check skipped - glasses run an unofficial client (${packageName})`)
     return emptyCheckResult("unofficial_client", {buildNumber, packageName})
   }
@@ -671,6 +692,10 @@ export async function checkCurrentGlassesForUpdate(
 
   const mtkUpdatedThisSession = useGlassesStore.getState().mtkUpdatedThisSession
   let filteredUpdates = result.updates
+  if (otherClient && filteredUpdates.includes("apk")) {
+    console.log(`OTA: no APK for the glasses' own client (${packageName})`)
+    filteredUpdates = filteredUpdates.filter((update) => update !== "apk")
+  }
   if (mtkUpdatedThisSession && filteredUpdates.includes("mtk")) {
     console.log("OTA: Filtering out MTK - already updated this session (pending reboot)")
     filteredUpdates = filteredUpdates.filter((update) => update !== "mtk")
@@ -681,8 +706,8 @@ export async function checkCurrentGlassesForUpdate(
   // bes_firmware with no APK entry) is therefore dropped here — same as the
   // legacy host check. Loud-log it so the case is visible in the field;
   // surfacing firmware-only updates is a deliberate behavior change to make
-  // separately, not silently inside the boundary migration. Live 2 manifests are
-  // firmware-only by design (its ASG client is in the system image).
+  // separately, not silently inside the boundary migration. Live 2 surfaces a
+  // firmware-only manifest: its system image carries an ASG client.
   if (!live2 && filteredUpdates.length > 0 && !result.latestVersionInfo) {
     console.warn(
       `OTA: manifest lists updates [${filteredUpdates.join(", ")}] but has no APK version metadata - ` +

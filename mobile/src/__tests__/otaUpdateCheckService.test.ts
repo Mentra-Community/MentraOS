@@ -287,7 +287,12 @@ describe("OtaUpdateCheckService", () => {
       post_timestamp: 1796725470,
     }
     const besFirmware = {version: "3.6.0.4912", url: "http://192.168.1.2:8080/update_ota.bin", sha256: "7".repeat(64)}
-    const options = {refreshVersionInfo: false, fixClockBeforeCheck: false, waitForBesVersionMs: 0, waitForMtkVersionMs: 0}
+    const options = {
+      refreshVersionInfo: false,
+      fixClockBeforeCheck: false,
+      waitForBesVersionMs: 0,
+      waitForMtkVersionMs: 0,
+    }
     const serve = (manifest: unknown) =>
       jest.fn(() => Promise.resolve({ok: true, json: () => Promise.resolve(manifest)} as unknown as Response))
 
@@ -339,7 +344,7 @@ describe("OtaUpdateCheckService", () => {
       expect(result.mtkPatch).toEqual(fullOta)
     })
 
-    it("offers the system and BES from a firmware-only developer manifest, and never an APK", async () => {
+    it("offers the system and BES from a developer manifest, and no APK to Thundercomm's client", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
       await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = serve({
@@ -365,11 +370,48 @@ describe("OtaUpdateCheckService", () => {
       expect(useGlassesStore.getState().otaUpdateAvailable?.updates).toEqual(["mtk", "bes"])
     })
 
+    it("offers the stock client a newer ASG APK only when the system is current, never a lower one", async () => {
+      await useSettingsStore.getState().setSetting("super_mode", true, false)
+      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      const manifest = (versionCode: number, system: string, bes: string) =>
+        serve({
+          product: "mentra-live-2",
+          apps: {},
+          sw5100_apps: {
+            "com.mentra.asg_client": {versionCode, apkUrl: "http://192.168.1.2:8080/asg.apk", sha256: "a".repeat(64)},
+          },
+          sw5100_full_ota: {...fullOta, end_firmware: system},
+          bes_firmware: {...besFirmware, version: bes},
+        }) as unknown as typeof fetch
+      useGlassesStore.getState().setGlassesInfo({buildNumber: "306000900", packageName: "com.mentra.asg_client"})
+
+      // BES and system: the system carries its own client, so there is no APK step.
+      global.fetch = manifest(306000950, "37863", "3.6.0.4912")
+      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["mtk", "bes"])
+
+      // BES and client: the phone installs the BES first, then the glasses the APK alone.
+      global.fetch = manifest(306000950, "37814", "3.6.0.4912")
+      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk", "bes"])
+
+      // Client only.
+      global.fetch = manifest(306000950, "37814", "3.5.0.3036")
+      expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk"])
+
+      global.fetch = manifest(306000800, "37814", "3.5.0.3036")
+      const lower = await checkCurrentGlassesForUpdate(options)
+      expect(lower.hasCheckCompleted).toBe(true)
+      expect(lower.updates).toEqual([])
+    })
+
     it("offers nothing once the glasses run the pinned build and BES", async () => {
       useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: "37863", besFirmwareVersion: "3.6.0.4912"})
       await useSettingsStore.getState().setSetting("super_mode", true, false)
       await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
-      global.fetch = serve({product: "mentra-live-2", sw5100_full_ota: fullOta, bes_firmware: besFirmware}) as unknown as typeof fetch
+      global.fetch = serve({
+        product: "mentra-live-2",
+        sw5100_full_ota: fullOta,
+        bes_firmware: besFirmware,
+      }) as unknown as typeof fetch
 
       const result = await checkCurrentGlassesForUpdate(options)
 

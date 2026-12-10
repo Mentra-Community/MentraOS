@@ -153,7 +153,12 @@ describe("planArtifacts", () => {
       sha256: hashes.mtk,
       size: 15179481,
     }
-    const full = {end_firmware: "MentraLive_20260709", url: "https://cdn.example.com/old-full.zip", sha256: "1".repeat(64), size: 1}
+    const full = {
+      end_firmware: "MentraLive_20260709",
+      url: "https://cdn.example.com/old-full.zip",
+      sha256: "1".repeat(64),
+      size: 1,
+    }
     const body = JSON.stringify({mtk_full_ota: full, mtk_downgrade_patches: [downgrade]})
     const plan = planArtifacts(checkResult({updates: ["mtk"], mtkPatch: downgrade, manifestBody: body}))
     expect(plan).toEqual([{kind: "mtk", url: MTK_URL, sha256: hashes.mtk}])
@@ -162,6 +167,16 @@ describe("planArtifacts", () => {
     )
     expect(rewritten.mtk_downgrade_patches).toEqual([{...downgrade, url: `http://phone:8791/artifacts/${hashes.mtk}`}])
     expect(rewritten.mtk_full_ota).toEqual(full)
+  })
+  test("plans and rewrites Mentra Live 2's APK, kept in sw5100_apps, for hotspot serving", () => {
+    const apk = {versionCode: 306000950, apkUrl: APK_URL, sha256: hashes.apk}
+    const body = JSON.stringify({apps: {}, sw5100_apps: {"com.mentra.asg_client": apk}})
+    const plan = planArtifacts(checkResult({updates: ["apk"], manifestBody: body}))
+    expect(plan).toEqual([{kind: "apk", url: APK_URL, sha256: hashes.apk}])
+    const rewritten = JSON.parse(
+      rewriteManifestForLocalServer(body, [{...plan[0], filePath: "/asg.apk"}], "http://phone:8791"),
+    )
+    expect(rewritten.sw5100_apps["com.mentra.asg_client"].apkUrl).toBe(`http://phone:8791/artifacts/${hashes.apk}`)
   })
   test("plans every pending artifact from the raw manifest", () => {
     const plan = planArtifacts(checkResult())

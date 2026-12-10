@@ -66,8 +66,8 @@ function artifactPreparationError(
     error instanceof OtaArtifactError
       ? error.code
       : context.stage === "verify"
-      ? "artifact_verify_failed"
-      : "artifact_download_failed",
+        ? "artifact_verify_failed"
+        : "artifact_download_failed",
     error instanceof OtaArtifactError ? error.message : "Preparing the update artifact failed",
     otaArtifactFailure(error, context),
     error,
@@ -99,7 +99,9 @@ export function planArtifacts(result: OtaCheckCurrentGlassesResult): OtaArtifact
   const entries: OtaArtifactPlanEntry[] = []
 
   if (result.updates.includes("apk")) {
-    const app = manifest.apps?.[ASG_PACKAGE] as unknown as Record<string, unknown> | undefined
+    const app = (manifest.apps?.[ASG_PACKAGE] ?? manifest.sw5100_apps?.[ASG_PACKAGE]) as unknown as
+      | Record<string, unknown>
+      | undefined
     const url = typeof app?.apkUrl === "string" ? app.apkUrl : null
     if (!url) {
       throw new OtaArtifactError("manifest_invalid", "Manifest has no apkUrl for the pending APK update")
@@ -386,7 +388,7 @@ export function rewriteManifestForLocalServer(
   const byUrl = new Map(artifacts.map((artifact) => [artifact.url, artifact]))
   const localUrl = (artifact: PreparedOtaArtifact) => `${baseUrl}/artifacts/${artifact.sha256}`
 
-  for (const app of Object.values(manifest.apps ?? {})) {
+  for (const app of [...Object.values(manifest.apps ?? {}), ...Object.values(manifest.sw5100_apps ?? {})]) {
     const record = app as unknown as Record<string, unknown>
     const artifact = typeof record.apkUrl === "string" ? byUrl.get(record.apkUrl) : undefined
     if (artifact) {

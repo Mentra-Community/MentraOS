@@ -44,9 +44,7 @@ mock.module("../OtaArtifactDownloader", () => ({
 }))
 
 const {besBleProgressToStatus, installBesOverPhoneBle, phoneBesStepPlan, routesBesOverPhoneBle, PhoneBesBleOtaError} =
-  await import(
-  "../phoneBesBleOta"
-)
+  await import("../phoneBesBleOta")
 
 const result = {updates: ["bes", "mtk"], manifestBody: "{}"} as never
 
@@ -85,8 +83,9 @@ describe("besBleProgressToStatus", () => {
 })
 
 describe("phoneBesStepPlan", () => {
-  test("BES is step 1 of 2 when a system update follows, else 1 of 1", () => {
-    expect(phoneBesStepPlan({updates: ["bes", "mtk"]} as never)).toEqual({currentStep: 1, totalSteps: 2})
+  test("BES is step 1 of 2 when a system update or the APK alone follows, else 1 of 1", () => {
+    expect(phoneBesStepPlan({updates: ["mtk", "bes"]} as never)).toEqual({currentStep: 1, totalSteps: 2})
+    expect(phoneBesStepPlan({updates: ["apk", "bes"]} as never)).toEqual({currentStep: 1, totalSteps: 2})
     expect(phoneBesStepPlan({updates: ["bes"]} as never)).toEqual({currentStep: 1, totalSteps: 1})
   })
 

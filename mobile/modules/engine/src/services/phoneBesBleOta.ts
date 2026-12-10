@@ -48,13 +48,14 @@ export type PhoneBesStepPlan = {currentStep: number; totalSteps: number}
 const SINGLE_STEP: PhoneBesStepPlan = {currentStep: 1, totalSteps: 1}
 
 /**
- * Live 2 runs the BES first, over the phone's BLE, and the system update after the glasses
- * reconnect. When the check found both, the BES is step 1 of 2, so the screen does not say
- * "Update 1 of 1" while a system update is still to come.
+ * Live 2 runs the BES first, over the phone's BLE, and after the glasses reconnect either the
+ * system update or, when the system is current, the ASG APK alone (the check never offers both).
+ * When one follows, the BES is step 1 of 2, so the screen does not say "Update 1 of 1" while
+ * another update is still to come.
  */
 export function phoneBesStepPlan(result: Pick<OtaCheckResult, "updates"> | null | undefined): PhoneBesStepPlan {
-  const systemFollows = !!result?.updates.includes("mtk")
-  return {currentStep: 1, totalSteps: systemFollows ? 2 : 1}
+  const glassesStepFollows = !!result?.updates.some((update) => update === "mtk" || update === "apk")
+  return {currentStep: 1, totalSteps: glassesStepFollows ? 2 : 1}
 }
 
 function status(
@@ -90,20 +91,20 @@ export function besBleProgressToStatus(event: BesBleOtaProgressEvent, plan: Phon
   switch (event.phase) {
     case "transferring":
       // Below 100 until the whole-image check and Apply, which come after the last segment.
-      return status("install", event.total > 0 ? Math.min(99, (event.sent * 100) / event.total) : 0, undefined, undefined, plan)
+      return status(
+        "install",
+        event.total > 0 ? Math.min(99, (event.sent * 100) / event.total) : 0,
+        undefined,
+        undefined,
+        plan,
+      )
     case "applying":
       return status("install", 99, undefined, undefined, plan)
     case "rebooting":
     case "done":
       return status("install", 100, "step_complete", undefined, plan)
     case "failed":
-      return status(
-        "install",
-        event.total > 0 ? (event.sent * 100) / event.total : 0,
-        "failed",
-        event.message,
-        plan,
-      )
+      return status("install", event.total > 0 ? (event.sent * 100) / event.total : 0, "failed", event.message, plan)
     default:
       return status("install", 0, undefined, undefined, plan)
   }
@@ -120,7 +121,10 @@ export async function installBesOverPhoneBle(
 ): Promise<{filePath: string; applyConfirmed: boolean}> {
   const ble = besBleOta
   if (!ble) {
-    throw new PhoneBesBleOtaError("unsupported_platform", "BES updates for Mentra Live 2 need the Mentra app on Android or iOS")
+    throw new PhoneBesBleOtaError(
+      "unsupported_platform",
+      "BES updates for Mentra Live 2 need the Mentra app on Android or iOS",
+    )
   }
   const plan = planArtifacts(result).filter((entry) => entry.kind === "bes")
   if (plan.length !== 1) {
