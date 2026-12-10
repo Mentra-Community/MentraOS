@@ -61,7 +61,6 @@ import {listChanges} from "../packages/core/src/services/workspaces/audit.servic
 import {
   createOperatorKey,
   createWorkspaceCredential,
-  mintServiceCredential,
   validateCredentialToken,
 } from "../packages/core/src/services/workspaces/credential.service"
 import {
@@ -178,11 +177,19 @@ async function scenario() {
   const otherMembershipId = await addMember(team.workspaceId, {mentraUserId: "mu_other", role: "developer"})
   const teamKey = await createWorkspaceCredential(self, team.workspaceId, {name: "CI"})
   const othersKey = await createWorkspaceCredential(actor("mu_other"), team.workspaceId, {name: "Their CI"})
-  const storeKey = await mintServiceCredential("store", {
+  // A key no member created (one the Store importer once copied in) that names the person only by address.
+  const importedKeyId = "01IMP0RTEDKEY0000000000000"
+  await AccessCredentialModel.create({
+    credentialId: importedKeyId,
+    prefix: "msk",
+    credentialKind: "workspace",
     workspaceId: team.workspaceId,
-    name: "Store package key",
-    packageNames: ["com.team.app"],
-    actorEmail: email,
+    name: "Imported key",
+    env: "local",
+    hash: "0".repeat(64),
+    last4: "abcd",
+    scopes: ["read"],
+    createdByEmail: email,
   })
 
   const soloKey = await createWorkspaceCredential(self, solo.workspaceId, {name: "Solo CI"})
@@ -203,7 +210,7 @@ async function scenario() {
     otherMembershipId,
     teamKey,
     othersKey,
-    storeKey,
+    importedKeyId,
     solo,
     soloMembershipId,
     soloKey,
@@ -296,11 +303,10 @@ describe("confirmAccountDeletion", () => {
       expect(row.revokedAt).toBeInstanceOf(Date)
       expect(await validateCredentialToken(key.token)).toBeNull()
     }
-    // Another member's key and the Store's key for the workspace are not the user's to lose.
-    for (const key of [s.othersKey, s.storeKey]) {
-      expect((await AccessCredentialModel.findOne({credentialId: key.credential.credentialId}).lean())!.revokedAt).toBeNull()
-      expect(await validateCredentialToken(key.token)).toMatchObject({credentialId: key.credential.credentialId})
-    }
+    // Another member's key, and a key no member created, are not the user's to lose.
+    expect((await AccessCredentialModel.findOne({credentialId: s.othersKey.credential.credentialId}).lean())!.revokedAt).toBeNull()
+    expect(await validateCredentialToken(s.othersKey.token)).toMatchObject({credentialId: s.othersKey.credential.credentialId})
+    expect((await AccessCredentialModel.findOne({credentialId: s.importedKeyId}).lean())!.revokedAt).toBeNull()
 
     // Each workspace's revision moved on, so cached authorization is invalidated.
     for (const previous of revisions) {
@@ -509,14 +515,9 @@ describe("confirmAccountDeletion", () => {
         email: null,
       })
     }
-    // The Store's key stays the workspace's and keeps working, without the person's address.
-    const storeKey = (await AccessCredentialModel.findOne({credentialId: s.storeKey.credential.credentialId}).lean())!
-    expect({revokedAt: storeKey.revokedAt, email: storeKey.createdByEmail, service: storeKey.issuedByService}).toEqual({
-      revokedAt: null,
-      email: null,
-      service: "store",
-    })
-    expect(await validateCredentialToken(s.storeKey.token)).toMatchObject({credentialId: s.storeKey.credential.credentialId})
+    // A key no member created stays the workspace's, without the person's address.
+    const imported = (await AccessCredentialModel.findOne({credentialId: s.importedKeyId}).lean())!
+    expect({revokedAt: imported.revokedAt, email: imported.createdByEmail}).toEqual({revokedAt: null, email: null})
     // Another member's key keeps its creator.
     expect(await AccessCredentialModel.findOne({credentialId: s.othersKey.credential.credentialId}).lean()).toMatchObject({
       createdByMentraUserId: "mu_other",

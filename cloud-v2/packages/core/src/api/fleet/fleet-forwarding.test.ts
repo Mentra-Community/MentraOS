@@ -150,7 +150,6 @@ function key(credentialKind: "organization" | "workspace", scopes: string[]): Co
     credentialKind,
     workspaceId: credentialKind === "workspace" ? "ws_1" : null,
     scopes,
-    packageNames: ["com.example.app"],
     label: "ci key",
   }
 }
@@ -2145,7 +2144,7 @@ describe("Fleet UI assets", () => {
   test("the admin gates apply to ui/*: a person or key without the capability, a workspace key, a phone token and nobody are refused before Fleet", async () => {
     configure()
     const member = as("member", person(false))
-    const workspaceKey = as("workspace-key", key("workspace", ["miniapps.publish"]))
+    const workspaceKey = as("workspace-key", key("workspace", ["fleet.read", "miniapps.assign", "tools.read", "tools.write"]))
     const unscopedKey = as("unscoped-key", key("organization", OPERATOR_KEY_SCOPES.filter(scope => scope !== "organization.fleet.administer")))
     // A workspace's key that claims the Fleet scope holds no organization capability at all.
     const claimingKey = as("claiming-key", key("workspace", ["organization.fleet.administer"]))
@@ -2818,7 +2817,7 @@ describe("the admin surface", () => {
 
   test("a workspace key, and an operator key without the Fleet scope, are refused with 403 and never reach Fleet", async () => {
     configure()
-    const workspaceKey = as("workspace-key", key("workspace", ["miniapps.publish"]))
+    const workspaceKey = as("workspace-key", key("workspace", ["fleet.read", "miniapps.assign", "tools.read", "tools.write"]))
     const unscopedKey = as("unscoped-key", key("organization", OPERATOR_KEY_SCOPES.filter(scope => scope !== "organization.fleet.administer")))
     // A workspace's key that claims the Fleet scope: a workspace key holds no organization capability.
     const claimingKey = as("claiming-key", key("workspace", ["organization.fleet.administer"]))

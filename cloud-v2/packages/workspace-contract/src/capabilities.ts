@@ -17,7 +17,6 @@ export const WORKSPACE_CAPABILITIES = [
   "workspace.memberPolicy.manage",
   "workspace.delete",
   "fleet.read",
-  "fleet.devices.manage",
   "miniapps.assign",
   "workspace.licenses.read",
   "workspace.licenses.assign",
@@ -60,7 +59,6 @@ const ROLE_ADDITIONS: Record<WorkspaceRole, readonly WorkspaceCapability[]> = {
     "workspace.audit.read",
     "workspace.credentials.revoke",
     "fleet.read",
-    "fleet.devices.manage",
     "miniapps.assign",
     "workspace.licenses.read",
     "workspace.licenses.assign",
@@ -81,6 +79,55 @@ const CAPABILITIES_BY_ROLE = (() => {
 
 export function capabilitiesForRole(role: WorkspaceRole): ReadonlySet<WorkspaceCapability> {
   return CAPABILITIES_BY_ROLE[role]
+}
+
+/**
+ * What a workspace key may be given: `read`, always, and `write` on top of it. A key's stored scopes are
+ * exactly `["read"]` or `["read", "write"]`.
+ */
+export const WORKSPACE_KEY_ACCESS = ["read", "write"] as const
+export type WorkspaceKeyAccess = (typeof WORKSPACE_KEY_ACCESS)[number]
+
+/**
+ * Which access each capability a key can exercise needs: the one mapping from key access to capabilities. Every
+ * other capability (managing members, licenses, keys...) is never a key's, whatever its creator's role.
+ */
+const KEY_ACCESS_BY_CAPABILITY: Partial<Record<WorkspaceCapability, WorkspaceKeyAccess>> = {
+  // The workspace's miniapps' read tools (the Mentra MCP and /api/tools).
+  "tools.read": "read",
+  // Every Fleet read of the workspace: overview, members, devices, phones, usage, miniapps and their settings.
+  "fleet.read": "read",
+  // The workspace's miniapps' write tools.
+  "tools.write": "write",
+  // Every Fleet change: assign, withdraw and pin miniapps, save their settings, process a form setting.
+  "miniapps.assign": "write",
+}
+
+/** The access a key needs to exercise `capability`, or null when no key ever may. */
+export function keyAccessFor(capability: string): WorkspaceKeyAccess | null {
+  return KEY_ACCESS_BY_CAPABILITY[capability as WorkspaceCapability] ?? null
+}
+
+/**
+ * What a workspace key may do now: each capability its creator's role holds now whose access the key was given. A
+ * key acts as its creator, so it never exceeds their role: a Developer's Write key adds tool writes only, since a
+ * Developer's role lacks `miniapps.assign`. Fleet forwarding, the Mentra MCP and `/api/tools` all read a key's
+ * capabilities from here (Core resolves them when it validates the key), never from its stored scopes.
+ */
+export function keyCapabilities(access: readonly string[], creatorRole: WorkspaceRole): WorkspaceCapability[] {
+  // Anything but Read or Read/Write as stored (an old capability list, Write alone) grants nothing.
+  if (!isWorkspaceKeyAccess(access)) return []
+  const held = capabilitiesForRole(creatorRole)
+  return WORKSPACE_CAPABILITIES.filter(capability => {
+    const needed = keyAccessFor(capability)
+    return needed !== null && access.includes(needed) && held.has(capability)
+  })
+}
+
+/** Whether `value` is a key's access as stored: `["read"]` or `["read", "write"]`, in that order. */
+export function isWorkspaceKeyAccess(value: unknown): value is WorkspaceKeyAccess[] {
+  if (!Array.isArray(value)) return false
+  return (value.length === 1 && value[0] === "read") || (value.length === 2 && value[0] === "read" && value[1] === "write")
 }
 
 export function roleAtLeast(role: WorkspaceRole, min: WorkspaceRole): boolean {

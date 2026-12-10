@@ -140,7 +140,6 @@ export function wirePrincipal(principal: ContractPrincipal): ContractPrincipal {
     credentialKind: principal.credentialKind,
     workspaceId: principal.workspaceId,
     scopes: [...principal.scopes],
-    packageNames: [...principal.packageNames],
     label: principal.label,
   }
 }

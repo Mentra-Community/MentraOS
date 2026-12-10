@@ -1028,14 +1028,14 @@ describe("memberships imported from the Store, pending their person's first sign
       env: "local",
       hash: createHash("sha256").update(secret).digest("hex"),
       last4: secret.slice(-4),
-      scopes: ["miniapps.publish"],
+      scopes: ["read"],
       createdByMembershipId: pending,
     })
     const token = `msk_local_${credentialId}.${secret}`
     const saved = process.env.CLOUD_CORE_CREDENTIAL_ENVIRONMENTS
     process.env.CLOUD_CORE_CREDENTIAL_ENVIRONMENTS = "local"
     try {
-      expect(await validateCredentialToken(token)).toMatchObject({workspaceId: ws, scopes: ["miniapps.publish"]})
+      expect(await validateCredentialToken(token)).toMatchObject({workspaceId: ws, scopes: ["tools.read"]})
       await removeMember(orgAdmin, ws, pending, await revisionOf(ws))
       expect(await validateCredentialToken(token)).toBeNull()
     } finally {

@@ -49,7 +49,7 @@ export interface McpCaller {
   granted: GrantedPackages
   /**
    * Set for a workspace key (`workspace-key.ts`): the key's own workspace, its creator's role there now, and which
-   * tools its scopes reach (`tools.read`: read tools, `tools.write`: write tools). Its tools are the workspace's
+   * tools its capabilities reach (`tools.read`: read tools, `tools.write`: write tools). Its tools are the workspace's
    * assigned miniapps' tools that role is shown, and each call's token names the workspace and the role.
    */
   workspace?: {workspaceId: string; role: WorkspaceRole; credentialId: string; read: boolean; write: boolean}

@@ -25,7 +25,7 @@ import type {
   WorkspaceSummary,
   WorkspaceToolsResponse,
 } from "@mentra/workspace-contract";
-import { isWorkspaceDeletionHold, WORKSPACE_HAS_HOLDS_ERROR, type WorkspaceDeletionHold } from "@mentra/workspace-contract";
+import { isWorkspaceDeletionHold, WORKSPACE_HAS_HOLDS_ERROR, type WorkspaceDeletionHold, type WorkspaceKeyAccess } from "@mentra/workspace-contract";
 import { WorkspaceApiError } from "./errors";
 
 /** One row of the caller's workspace list: the workspace, their membership and what they may do there. */
@@ -48,10 +48,11 @@ export interface AcceptedInvitation {
 
 export interface CreateCredentialInput {
   name: string;
-  /** `miniapps.publish` (the default), `fleet.read`, `miniapps.assign`, `tools.read` and `tools.write`, each held by the creator's role. */
-  scopes?: string[];
-  /** Restricts the credential to these packages. Omit for every package of the workspace. */
-  packageNames?: string[];
+  /**
+   * `["read"]` (the default) or `["read", "write"]`. The key acts as its creator: what it may do is also capped by
+   * the creator's role, now and on every later use.
+   */
+  access?: WorkspaceKeyAccess[];
   /** An ISO 8601 date-time (`Date.toISOString()`). Omit or null for a credential that never expires. */
   expiresAt?: string | null;
 }
@@ -231,8 +232,7 @@ export function createWorkspaceApi(opts: {
     createCredential: (workspaceId, input) => {
       // Absent optional fields stay out of the body: the server reads a missing field as "none".
       const body: Record<string, unknown> = { name: input.name };
-      if (input.scopes !== undefined) body.scopes = input.scopes;
-      if (input.packageNames !== undefined) body.packageNames = input.packageNames;
+      if (input.access !== undefined) body.access = input.access;
       if (input.expiresAt !== undefined) body.expiresAt = input.expiresAt;
       return json("POST", `${workspace(workspaceId)}/credentials`, body);
     },

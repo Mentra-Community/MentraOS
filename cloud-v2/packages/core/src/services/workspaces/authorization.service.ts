@@ -12,7 +12,9 @@
  *    acts as owner anywhere (as `workspace.service` does for every mutation), an
  *    operator key holding `organization.workspaces.administer` acts as owner
  *    anywhere too (and without it has no workspace capabilities), and a
- *    workspace credential has its scopes in its own workspace only.
+ *    workspace key has, in its own workspace only, the capabilities Core
+ *    resolved for it when it validated it (`keyCapabilities`: its Read or
+ *    Write access, capped by its creator's role now).
  *
  * `authorize` answers with a full `AuthorizeResponse` and never throws for a
  * denial: the reason says why. Only a database failure throws.
@@ -77,20 +79,19 @@ function workspaceCreation(p: CorePrincipal): OrganizationView["workspaceCreatio
  * Without a `workspaceId` there is nothing workspace-scoped to grant: any
  * principal is allowed and has no capabilities, and asking for a `capability`
  * is a denial. With one, the workspace must exist and be active, then the
- * principal's standing decides (see the file header), then `packageName` (a
- * workspace credential restricted to certain packages) and `capability`.
+ * principal's standing decides (see the file header), then `capability`.
  *
  * A `capability` is asked for whenever it is present, whatever its value: an
  * empty or unknown string is never "no capability" and is never granted
  * (`capability_missing`). The service API refuses a blank one as a malformed
  * request before it gets here.
  *
- * A principal with no standing in the workspace (`not_a_member`,
- * `package_out_of_scope`) gets no workspace details back.
+ * A principal with no standing in the workspace (`not_a_member`) gets no
+ * workspace details back.
  */
 export async function authorize(
   p: CorePrincipal | null,
-  req: {workspaceId?: string; capability?: WorkspaceCapability; packageName?: string},
+  req: {workspaceId?: string; capability?: WorkspaceCapability},
 ): Promise<AuthorizeResponse> {
   if (!p) return {allowed: false, reason: "unauthenticated", principal: null, capabilities: []}
   const deny = (reason: DenyReason, extra: Partial<AuthorizeResponse> = {}): AuthorizeResponse => ({
@@ -101,7 +102,7 @@ export async function authorize(
     ...extra,
   })
 
-  const {workspaceId, capability, packageName} = req
+  const {workspaceId, capability} = req
   const capabilityAsked = capability !== undefined && capability !== null
   if (workspaceId === undefined || workspaceId === null) {
     if (capabilityAsked) return deny("capability_missing")
@@ -124,10 +125,7 @@ export async function authorize(
     else if (role) granted = capabilitiesForRole(role)
     else return deny("not_a_member")
   } else if (p.credentialKind === "workspace" && p.workspaceId === workspaceId) {
-    if (packageName !== undefined && packageName !== null && p.packageNames.length > 0) {
-      if (!p.packageNames.includes(packageName)) return deny("package_out_of_scope")
-    }
-    // Scopes are already what the key may do right now (credential.service).
+    // Scopes are already what the key may do right now (credential.service, `keyCapabilities`).
     granted = new Set(p.scopes.filter(isWorkspaceCapability))
   } else if (
     p.credentialKind === "organization" &&

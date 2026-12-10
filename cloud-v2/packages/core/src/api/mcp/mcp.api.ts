@@ -9,7 +9,7 @@
  * doesn't own goes on to Core's later routes, so a Private Cloud's admin portal still serves its homepage at `/`.
  *
  *   POST <path>   one JSON-RPC message (`services/mcp/server.ts`), with an AI client's access token as the bearer
- *               (`services/mcp/access-token.ts`), or a workspace key with `tools.read` (`services/mcp/workspace-key.ts`). The answer is one JSON response; a notification is 202.
+ *               (`services/mcp/access-token.ts`), or a workspace key (`services/mcp/workspace-key.ts`). The answer is one JSON response; a notification is 202.
  *   GET|DELETE <path>   405: Core opens no event stream and keeps no session.
  *   GET  /.well-known/oauth-protected-resource, and with `/mcp` after it when that is the path
  *               the protected resource metadata (RFC 9728): the resource, and Core's sign-in server as the

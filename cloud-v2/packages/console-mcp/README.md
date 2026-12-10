@@ -15,7 +15,7 @@ This replaces the incident tools of the legacy server at `cloud/packages/console
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `MENTRA_ADMIN_TOKEN` | Yes (for report tools) | Bearer token for the admin API: an operator key with the incident read scope (`organization.incidents.read`): a `mak_...` key created in the admin portal under **Operator keys**, or an `msk_...` admin key whose `api-key@<keyId>.local` address is on `CLOUD_CORE_ADMIN_EMAILS` |
-| `MENTRA_WORKSPACE_KEY` | Yes (for workspace settings tools) | A workspace key (`msk_...`) created in Mentra Portal under **Keys** with **Can read and change miniapp settings** (offered to workspace Admins and Owners), with no package restriction |
+| `MENTRA_WORKSPACE_KEY` | Yes (for workspace settings tools) | A workspace key (`msk_...`) created in Mentra Portal under **Integrations → Keys** by a workspace Admin or Owner: **Read** to read miniapp settings, **Write** too to change them |
 | `MENTRA_WORKSPACE_ID` | Yes (for workspace settings tools) | The ID of the workspace the key belongs to (`ws_...`, in the Portal's URL) |
 | `MENTRA_CORE_URL` | No | Core API base URL; overrides `MENTRA_ENV`. Local dev: `http://localhost:3000` |
 | `MENTRA_ENV` | No | `prod` (default) \| `staging` \| `dev` — picks the matching core deployment |
@@ -24,7 +24,7 @@ Core hosts: prod `https://core.mentraglass.com`, staging `https://core.staging.u
 
 **Note:** An operator key belongs to one Core deployment (organization) — a key created on prod will not authenticate against staging or dev. Match the key to `MENTRA_ENV`/`MENTRA_CORE_URL`. Workspace credentials (`msk_...`) carry no organization capability, so the report routes refuse them. A key works only while the Organization Admin who created it remains one, so create a key for a shared or long-lived MCP config from an admin who will stay.
 
-A workspace key acts as the member who created it: it can do what its scopes allow and the creator's current role still holds, in its own workspace only, and Fleet records changes under the creator's name. Demote or remove the creator and the key loses that reach. Like operator keys, it belongs to one deployment.
+A workspace key acts as the member who created it: it can do what its Read or Write allows and the creator's current role still holds (an Admin or Owner reads and changes miniapp settings; a Developer's key cannot), in its own workspace only, and Fleet records changes under the creator's name. Demote or remove the creator and the key loses that reach. Like operator keys, it belongs to one deployment.
 
 Only tools whose credentials are configured are registered, plus `console_auth_status` (never prints secrets).
 
@@ -70,7 +70,7 @@ Restart Cursor after changing MCP config, then ask the agent to call `console_au
 |---------|-----|
 | MCP server **errored** / `bun: not found` | Use `run-mcp.sh` (not bare `bun`), or set `"env": { "BUN": "/Users/you/.bun/bin/bun" }` |
 | Only `console_auth_status` registered | Set `MENTRA_ADMIN_TOKEN`, or `MENTRA_WORKSPACE_KEY` and `MENTRA_WORKSPACE_ID` |
-| 403 on a workspace settings tool | The key lacks the settings scopes, is restricted to packages, or belongs to another workspace than `MENTRA_WORKSPACE_ID` |
+| 403 on a workspace settings tool | The key's creator is not an Admin or Owner (any more), a change was attempted with a Read key (create one with Write), or the key belongs to another workspace than `MENTRA_WORKSPACE_ID` |
 | 401 unauthorized | Token rejected — check the key isn't revoked or expired, was created on the Core deployment you are calling, and that its creator is still an Organization Admin |
 | 403 forbidden | Token is valid but lacks the required organization capability — create the operator key with the incident read scope |
 | 404 on every report | Wrong id — or this core deployment doesn't serve the admin reports API yet |

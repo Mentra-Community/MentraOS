@@ -316,14 +316,14 @@ async function operatorKey(scopes: readonly string[]): Promise<string> {
   return created.json.token
 }
 
-/** A workspace key (`msk_`) for a workspace the (non-admin) owner created. */
+/** A Read/Write workspace key (`msk_`) for a workspace the (non-admin) owner created. */
 async function workspaceKey(): Promise<string> {
   const owner = await person("ws-owner")
   const workspace = await fromOwner(owner, "/api/workspaces", {name: "Acme"})
   expect(workspace.status).toBe(201)
   const credential = await fromOwner(owner, `/api/workspaces/${workspace.json.workspaceId}/credentials`, {
     name: "ci",
-    packageNames: ["com.acme.app"],
+    access: ["read", "write"],
   })
   expect(credential.status).toBe(201)
   return credential.json.token
@@ -1412,8 +1412,8 @@ describe("the workspace portal", () => {
   })
 })
 
-/** A workspace key `who` creates in `workspaceId` through Core's API, with these scopes (and packages). */
-async function keyOf(who: Person, workspaceId: string, body: {scopes?: string[]; packageNames?: string[]}) {
+/** A workspace key `who` creates in `workspaceId` through Core's API: Read unless `access` says Read/Write. */
+async function keyOf(who: Person, workspaceId: string, body: {access?: string[]; scopes?: string[]} = {}) {
   return fromOwner(who, `/api/workspaces/${workspaceId}/credentials`, {name: "agent", ...body})
 }
 
@@ -1425,14 +1425,14 @@ const fromKey = (token: string, method: string, rest: string, body?: string) =>
   })
 
 describe("a workspace key on the workspace portal", () => {
-  const SCOPES = ["fleet.read", "miniapps.assign"]
+  const WRITE = {access: ["read", "write"]}
 
   test("it reads and writes its own workspace's configuration, reaching Fleet as its creator, never an Organization Admin", async () => {
     const owner = await portalPerson("k-owner")
     const ws = await workspaceWith(owner)
-    const created = await keyOf(owner, ws, {scopes: SCOPES})
+    const created = await keyOf(owner, ws, WRITE)
     expect(created.status).toBe(201)
-    expect(created.json.credential.scopes).toEqual(SCOPES)
+    expect(created.json.credential.scopes).toEqual(["read", "write"])
     const token = created.json.token as string
 
     const read = await fromKey(token, "GET", `/workspaces/${ws}/assignments/a1/configuration`)
@@ -1459,49 +1459,58 @@ describe("a workspace key on the workspace portal", () => {
     const other = await portalPerson("k-other")
     const ws = await workspaceWith(owner)
     const theirs = await workspaceWith(other)
-    const token = (await keyOf(owner, ws, {scopes: SCOPES})).json.token as string
+    const token = (await keyOf(owner, ws, WRITE)).json.token as string
 
     expect((await fromKey(token, "GET", `/workspaces/${theirs}/assignments`)).status).toBe(403)
     expect((await fromKey(token, "PUT", `/workspaces/${theirs}/assignments/a1/configuration`, "{}")).status).toBe(403)
     expect(received).toEqual([])
   })
 
-  test("without miniapps.assign it is read-only; a publish-only key and the organization view are 403", async () => {
+  test("a Read key is read-only; old scope names and the organization view are refused", async () => {
     const owner = await portalPerson("k-owner")
     const ws = await workspaceWith(owner)
-    const reader = (await keyOf(owner, ws, {scopes: ["fleet.read"]})).json.token as string
+    const reader = (await keyOf(owner, ws)).json.token as string
     expect((await fromKey(reader, "GET", `/workspaces/${ws}/assignments`)).status).toBe(200)
     expect((await fromKey(reader, "PUT", `/workspaces/${ws}/assignments/a1/configuration`, "{}")).status).toBe(403)
     expect((await fromKey(reader, "GET", "/organization/overview")).status).toBe(403)
 
-    const publisher = (await keyOf(owner, ws, {})).json.token as string
-    expect((await fromKey(publisher, "GET", `/workspaces/${ws}/assignments`)).status).toBe(403)
-    // A key that reaches Fleet acts on every miniapp, so it cannot be restricted to packages.
-    expect((await keyOf(owner, ws, {scopes: SCOPES, packageNames: ["com.acme.app"]})).status).toBe(400)
+    // Keys are Read or Read/Write; a capability list is no longer accepted.
+    expect((await keyOf(owner, ws, {scopes: ["fleet.read", "miniapps.assign"]})).status).toBe(400)
+    expect((await keyOf(owner, ws, {access: ["write"]})).status).toBe(400)
     expect(received.map(call => call.method)).toEqual(["GET"])
   })
 
-  test("a key holds no more than its creator's role: a Developer cannot create one, and demoting the creator ends its reach", async () => {
+  test("a key holds no more than its creator's role: a Developer's Write key cannot touch Fleet, an Admin's can", async () => {
     const owner = await portalPerson("k-owner")
     const admin = await portalPerson("k-admin")
     const developer = await portalPerson("k-dev")
-    const ws = await workspaceWith(owner, {admin, developer})
+    const member = await portalPerson("k-member")
+    const ws = await workspaceWith(owner, {admin, developer, member})
+    const body = JSON.stringify({values: {mode: "dvi"}, files: {}})
 
-    const refused = await keyOf(developer, ws, {scopes: ["fleet.read"]})
-    expect(refused.status).toBe(403)
-    expect((await keyOf(owner, ws, {scopes: ["workspace.delete"]})).status).toBe(400)
+    expect((await keyOf(member, ws)).status).toBe(403)
 
-    const token = (await keyOf(admin, ws, {scopes: SCOPES})).json.token as string
+    // A Developer uses tools but has no Fleet capability, so neither does their Write key.
+    const developers = (await keyOf(developer, ws, WRITE)).json.token as string
+    expect((await fromKey(developers, "GET", `/workspaces/${ws}/assignments`)).status).toBe(403)
+    expect((await fromKey(developers, "PUT", `/workspaces/${ws}/assignments/a1/configuration`, body)).status).toBe(403)
+    expect(received).toHaveLength(0)
+
+    const token = (await keyOf(admin, ws, WRITE)).json.token as string
     expect((await fromKey(token, "GET", `/workspaces/${ws}/assignments`)).status).toBe(200)
+    expect((await fromKey(token, "PUT", `/workspaces/${ws}/assignments/a1/configuration`, body)).status).toBe(200)
+    expect(received).toHaveLength(2)
     // A creator with no Mentra account yet (an imported, unclaimed membership) has nobody to act as.
     const membership = {workspaceId: ws, mentraUserId: admin.mentraUserId}
     await WorkspaceMembershipModel.updateOne(membership, {$set: {mentraUserId: null}})
     const unclaimed = await fromKey(token, "GET", `/workspaces/${ws}/assignments`)
     expect([unclaimed.status, unclaimed.json.error]).toEqual([403, "forbidden"])
     await WorkspaceMembershipModel.updateOne({workspaceId: ws, role: "admin", mentraUserId: null}, {$set: {mentraUserId: admin.mentraUserId}})
+    // Demoted to Developer, the same key no longer reaches Fleet.
     await WorkspaceMembershipModel.updateOne(membership, {$set: {role: "developer"}})
-    expect((await fromKey(token, "GET", `/workspaces/${ws}/assignments`)).status).toBe(401)
-    expect(received).toHaveLength(1)
+    expect((await fromKey(token, "GET", `/workspaces/${ws}/assignments`)).status).toBe(403)
+    expect((await fromKey(token, "PUT", `/workspaces/${ws}/assignments/a1/configuration`, body)).status).toBe(403)
+    expect(received).toHaveLength(2)
   })
 })
 
@@ -1710,10 +1719,10 @@ describe("a form setting's Process", () => {
       expect(spy.mock.calls).toHaveLength(1)
 
       // A workspace key presses it as the member who created it; a read-only key can't.
-      const token = (await keyOf(owner, ws, {scopes: ["fleet.read", "miniapps.assign"]})).json.token as string
+      const token = (await keyOf(owner, ws, {access: ["read", "write"]})).json.token as string
       expect((await fromKey(token, "POST", path, body)).status).toBe(200)
       expect(spy.mock.calls[1]![0].mentraUserId).toBe(owner.mentraUserId)
-      const reader = (await keyOf(owner, ws, {scopes: ["fleet.read"]})).json.token as string
+      const reader = (await keyOf(owner, ws)).json.token as string
       expect((await fromKey(reader, "POST", path, body)).status).toBe(403)
       expect(spy.mock.calls).toHaveLength(2)
       expect(received).toEqual([])

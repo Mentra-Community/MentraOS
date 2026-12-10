@@ -39,12 +39,11 @@ other service Core knows: it adds a `"fleet"` list, with `x-mentra-service: flee
 
 | Route | Answers |
 | --- | --- |
-| `POST /authorize` | `AuthorizeResponse`: may this principal do `capability` in `workspaceId`, for `packageName`? |
+| `POST /authorize` | `AuthorizeResponse`: may this principal do `capability` in `workspaceId`? |
 | `POST /principal` | `PrincipalResponse`: the principal behind a bearer token and its workspaces, or `401 invalid_token`. |
 | `POST /memberships/check` | `{memberships}`: one person's role and capabilities in up to 100 workspaces, `null` where they are not a member. |
 | `GET /workspaces/:workspaceId` | `WorkspaceSummary` (name, status, authorization revision), or `404 workspace_not_found`. |
 | `GET /changes?after=&limit=` | The change feed: workspace events and `user.deleted` tombstones in commit order, for the Store and Fleet ([Fleet integration](fleet-integration.md#the-change-feed)). |
-| `POST /credentials` | `{credentialId, token}`: a workspace key limited to the named packages, minted for the Store on behalf of a staff member (`issuedBy.actorEmail`). The token is returned once. |
 | `POST /users/resolve-email` | `{mentraUserId}` of the Mentra account whose confirmed email this is (the Core user is created on first use), or `404 user_not_found`. |
 | `PUT /workspaces/:workspaceId/deletion-holds/:service` | `{workspaceId, holds, ignored}`: the calling service holds the workspace from deletion, replacing its previous hold ([Deletion holds](#deletion-holds)). |
 | `DELETE /workspaces/:workspaceId/deletion-holds/:service` | `{workspaceId, holds, ignored}`: the calling service's hold is cleared. |
@@ -64,14 +63,12 @@ The license routes, for the Store only, sit beside these at `/api/internal/licen
   refused. A `mentra_user` credential is the Store vouching for a
   person it already authenticated; that person is never an Organization Admin
   here.
-- **Package scope.** A key limited to some packages is refused
-  (`package_out_of_scope`) for any other package, but only when `packageName`
-  is sent: without it the capability is granted workspace-wide. Send
-  `packageName` on every route that reads or changes one package, and filter
-  package lists by the principal's `packageNames`.
+- **Keys.** A workspace key's `scopes` in a principal are the capabilities it
+  holds now: its access (Read, or Read/Write) within its creator's current role.
+  No key publishes, and none is limited to packages.
 - **Denials** never throw: `allowed` is false and `reason` says why
   (`unauthenticated`, `not_a_member`, `capability_missing`,
-  `workspace_not_found`, `workspace_deleted`, `package_out_of_scope`,
+  `workspace_not_found`, `workspace_deleted`,
   `credential_invalid`). A key that does not validate is `credential_invalid`.
 - **Outages.** When the identity provider cannot be asked, `/authorize` and
   `/principal` answer `503 {"error": "temporarily_unavailable"}`. Treat it as

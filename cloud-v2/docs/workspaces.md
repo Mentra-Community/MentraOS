@@ -19,7 +19,7 @@ Roles are cumulative: each holds everything the one before it holds.
 | --- | --- | --- | --- | --- |
 | `workspace.read`, `miniapps.access` | Yes | Yes | Yes | Yes |
 | `miniapps.publish`, `miniapps.credentials.create` | | Yes | Yes | Yes |
-| `workspace.members.read`, `workspace.members.manage`, `workspace.settings.manage`, `workspace.audit.read`, `workspace.credentials.revoke`, `fleet.read`, `fleet.devices.manage`, `miniapps.assign`, `workspace.licenses.read`, `workspace.licenses.assign`, `workspace.billing.manage` | | | Yes | Yes |
+| `workspace.members.read`, `workspace.members.manage`, `workspace.settings.manage`, `workspace.audit.read`, `workspace.credentials.revoke`, `fleet.read`, `miniapps.assign`, `workspace.licenses.read`, `workspace.licenses.assign`, `workspace.billing.manage` | | | Yes | Yes |
 | `workspace.roles.managePrivileged`, `workspace.memberPolicy.manage`, `workspace.delete` | | | | Yes |
 
 - Admins invite, remove and change Members and Developers. Only Owners grant,
@@ -100,7 +100,7 @@ place. A `?workspace=` you cannot open is "Workspace not found". The older
 workspace's sidebar with one page, **Admin tools** (`/admin`): the workspace's licenses with
 **Grant licenses** and **End grant** ([Licenses](licenses.md#granting-licenses)), **Make owner**
 (by account email or Mentra user id, `POST /api/portal/organization/workspaces/:workspaceId/owners`),
-the workspace's keys, **Reset licenses & billing** on dev and staging, and the workspace's audit
+the workspace's keys, to see (Read or Read/Write) and revoke (members create them under Integrations → Keys), **Reset licenses & billing** on dev and staging, and the workspace's audit
 log. Where an Organization Admin's powers are what let them manage the workspace (they are not
 its Owner), and on Admin tools, a blue "Organization Admin" ribbon runs across the top of the
 page. The admin portal's Workspaces page lists every workspace with **Manage workspace ↗**, which
@@ -290,11 +290,27 @@ secret. A token is `<prefix>_<env>_<id>.<secret>`; Core accepts only the
 environment labels it is configured for.
 
 - **Workspace keys** (`msk_…`) belong to one workspace and its creator's
-  membership. A key does what its scopes allow, narrowed to what its creator's
-  role allows now: demoting the creator narrows it, and their leaving or removal
-  revokes it. A key may be limited to some packages. Developers manage their own
-  keys; Admins and Owners can revoke any. Workspace keys hold no organization
-  capability and never administer people, keys or workspaces.
+  membership, and act as that person. Developers, Admins and Owners create them
+  in the workspace portal's **Integrations → Keys**, with **Read** (always) and,
+  if they choose, **Write**, and an optional expiry. Read gives the key the read
+  capabilities its creator's role holds now (`tools.read`, and `fleet.read` for
+  an Admin or Owner); Write adds the write ones (`tools.write`, and
+  `miniapps.assign` for an Admin or Owner). So a Developer's Write key changes
+  data through miniapp tools but never Fleet's settings, and demoting the creator
+  narrows every key they made, while their leaving or removal revokes it. A key
+  stores only its access (`["read"]` or `["read", "write"]`); Core works out its
+  capabilities from that and the creator's role each time it validates the key
+  (`keyCapabilities` in the workspace contract), and Fleet forwarding, the
+  Mentra MCP and `/api/tools` all authorize from those capabilities. Developers
+  revoke their own keys; Admins and Owners can revoke any, and Organization
+  Admins see and revoke them under **Admin tools**. Workspace keys hold no
+  organization capability, never publish, and never administer people, keys or
+  workspaces. Keys made before Read and Write stored capability names: at
+  startup Core rewrites each live one, idempotently and audited as the system
+  (`credential.scopes_changed`): one with `tools.write` or `miniapps.assign`
+  becomes Read/Write, one with `tools.read` or `fleet.read` becomes Read, and any
+  other (a publish-only key, or one no member created) is revoked. Until then an
+  old key validates with no capability, so it is refused rather than widened.
 - **Operator keys** (`mak_…`) are for tools that act for the organization, such
   as `scripts/fetch-incident-logs.sh` or sales tooling that sets up a customer's
   workspace. An Organization Admin creates one in the admin portal's **Operator
@@ -341,7 +357,7 @@ its seats and `/seat-assignments`, [Licenses](licenses.md#assigning-licenses)) a
 and operator keys; a workspace key gets 403. What is about the caller's own standing is a
 person's only, and an operator key gets 403 there too: `GET`/`POST /`, `/ensure`,
 `/invitations/mine`, `/invitations/peek`, `/invitations/accept`, `/invitations/decline`
-and `/leave`; so is creating a workspace key (`POST /:workspaceId/credentials`). On the
+and `/leave`; so is creating a workspace key (`POST /:workspaceId/credentials` with `{name, access, expiresAt?}`, `access` being `["read"]` or `["read", "write"]`; a body with `scopes` or `packageNames` is refused). On the
 rest, an operator key holding `organization.workspaces.administer` acts as an Owner, and one
 without it gets 403 `not_a_member`. A workspace's detail says whether the caller acts as an
 Owner by organization standing, an Organization Admin or such a key (`organizationAdmin`).

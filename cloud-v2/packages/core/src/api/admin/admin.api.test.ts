@@ -43,7 +43,6 @@ const operatorKey = (scopes: string[]): CorePrincipal => ({
   credentialKind: "organization",
   workspaceId: null,
   scopes,
-  packageNames: [],
   label: "operator key",
 })
 const workspaceKey: CorePrincipal = {
@@ -52,7 +51,6 @@ const workspaceKey: CorePrincipal = {
   credentialKind: "workspace",
   workspaceId: "ws_1",
   scopes: ["workspace.read"],
-  packageNames: [],
   label: "workspace key",
 }
 

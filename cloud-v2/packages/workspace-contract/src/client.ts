@@ -123,12 +123,6 @@ export interface CoreWorkspaceClient {
   listMembershipIntervals(input: {after?: string | null; limit?: number}): Promise<MembershipIntervalsResponse>
   /** Who is in a workspace now, with names (Fleet only). An unknown or deleted workspace is `workspace_not_found`. */
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMembersResponse>
-  mintServiceCredential(input: {
-    workspaceId: string
-    name: string
-    packageNames: string[]
-    issuedBy: {service: string; actorEmail: string}
-  }): Promise<{credentialId: string; token: string}>
   /**
    * The Mentra user id of the account whose verified email this is (Core creates the Mentra user on
    * first use). Null only when Core says no account has it verified (HTTP 404 `user_not_found`).
@@ -706,15 +700,6 @@ export function createCoreWorkspaceClient(opts: CoreWorkspaceClientOptions): Cor
         intervals,
         next: raw.next,
       }
-    },
-
-    async mintServiceCredential(input) {
-      const path = `${API_PREFIX}/credentials`
-      const raw = checkRecord(path, await call("POST", path, input), "the credential")
-      if (typeof raw.credentialId !== "string" || typeof raw.token !== "string") {
-        throw badResponse(path, "missing credentialId or token")
-      }
-      return {credentialId: raw.credentialId, token: raw.token}
     },
 
     async resolveEmail(email) {

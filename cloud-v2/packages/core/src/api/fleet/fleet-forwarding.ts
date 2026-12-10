@@ -31,12 +31,12 @@
  *    portal's cookie is not read here). A workspace path then needs a capability in that workspace, decided by
  *    Core's `authorize`: `fleet.read` for GET and HEAD, `miniapps.assign` for every other method. An Organization
  *    Admin holds every workspace capability as an Owner does, member or not; a Member or Developer holds neither and
- *    gets 403; an unknown or deleted workspace is 404. A key holds what its scopes say, intersected with its
- *    creator's role now (`credential.service`), in its own workspace only. A key acts as its creator, as a personal
- *    access token does: Fleet is told the person who created it (never an Organization Admin, with no organization
- *    capability), and Core logs the key beside them. A key a service minted has no creator and is 403. A key
- *    restricted to packages never holds a Fleet scope (`credential.service`), so `authorize` refuses it. Fleet is
- *    not called for a refused request. Process for a form setting (`/workspaces/:workspaceId/miniapp-forms/process`,
+ *    gets 403; an unknown or deleted workspace is 404. A key holds what its access allows, capped by its creator's
+ *    role now (`keyCapabilities`), in its own workspace only: a Read key `fleet.read`, a Write key `miniapps.assign`
+ *    too, each only while the creator's role holds it (an Admin's or Owner's; a Developer's Write key reaches no
+ *    Fleet route). A key acts as its creator, as a personal access token does: Fleet is told the person who created
+ *    it (never an Organization Admin, with no organization capability), and Core logs the key beside them. A key
+ *    with no creator is 403. Fleet is not called for a refused request. Process for a form setting (`/workspaces/:workspaceId/miniapp-forms/process`,
  *    `processForm`) is Core's own route among a workspace's paths, answered ahead of the forwarder with the same
  *    gates as a POST. The organization view (`/organization/*`) is the admin surface's data, read
  *    from the portal: it needs `organization.fleet.administer` (403 otherwise), takes `GET` and `HEAD` only (405

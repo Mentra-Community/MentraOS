@@ -506,8 +506,8 @@ const {events, next} = await core.listChanges({after: cursor, limit: 500}) // cu
 
 The feed (`GET /changes`) answers the `store` and `fleet` services. The routes
 that answer any service ([Store integration](store-integration.md#routes)) answer
-Fleet too. `POST /credentials` and `POST /users/resolve-email` are the Store's
-and answer Fleet `403 {"error":"forbidden"}`. A deletion hold
+Fleet too. `POST /users/resolve-email` is the Store's
+and answers Fleet `403 {"error":"forbidden"}`. A deletion hold
 (`PUT`/`DELETE /workspaces/:workspaceId/deletion-holds/:service`,
 [Store integration](store-integration.md#deletion-holds)) answers any service for
 its own name: Fleet may hold a workspace as `fleet`, never as `store`.
@@ -582,7 +582,8 @@ that was offline can catch up:
 | `invitation.accepted` | `{invitationId, membershipId, email}` | `{status: "pending"}` | `{status: "accepted"}` |
 | `invitation.declined` | `{invitationId, email}` | `{status: "pending", role}` | `{status: "declined"}`. The invitee turned it down; no membership changes, so Fleet's membership intervals are untouched |
 | `invitation.revoked` | `{invitationId, email}` | `{status: "pending", role}` | `{status: "revoked"}`, with `reason: "superseded", supersededBy` when a new invitation replaced it and `reason: "inviter_account_deleted"` when the inviter's account was deleted |
-| `credential.created` | `{credentialId, prefix, credentialKind, workspaceId, name}` | null | `{scopes, packageNames, expiresAt, createdByMembershipId, issuedByService}` |
+| `credential.created` | `{credentialId, prefix, credentialKind, workspaceId, name}` | null | `{scopes, expiresAt, createdByMembershipId}`; a workspace key's `scopes` are its access, `["read"]` or `["read", "write"]` (events from before Read and Write carry capability names, `packageNames` and `issuedByService`) |
+| `credential.scopes_changed` | `{credentialId, prefix, credentialKind, workspaceId, name}` | `{scopes}` | `{scopes, reason}`: Core rewrote a key at startup (`reason: "read_write_keys"` for a workspace key given Read or Read/Write) |
 | `credential.revoked` | `{credentialId, prefix, credentialKind, workspaceId, name}` | `{revokedAt: null}` | `{revokedAt}` |
 | `user.deleted` | `{mentraUserId}` | null | null |
 

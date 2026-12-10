@@ -382,7 +382,6 @@ function ErrorNotice({ error }: { error: unknown }) {
 }
 
 function createdBy(key: CredentialView): string {
-  if (key.issuedByService) return `Issued by the ${key.issuedByService} service`;
   return key.createdByEmail ? `Created by ${key.createdByEmail}` : "";
 }
 

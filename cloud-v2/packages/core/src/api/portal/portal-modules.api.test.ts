@@ -145,7 +145,6 @@ const workspaceKey: CorePrincipal = {
   credentialKind: "workspace",
   workspaceId: "ws_1",
   scopes: ["workspace.read"],
-  packageNames: [],
   label: "ci key",
 }
 const operatorKey: CorePrincipal = {...workspaceKey, credentialKind: "organization", workspaceId: null, scopes: []}

@@ -6,7 +6,6 @@ import {
   ClientSteps,
   curlFor,
   INTEGRATIONS_TABS,
-  integrationKeys,
   IntegrationsScreen,
   MiniappIcon,
   toolsSummary,
@@ -22,8 +21,7 @@ const TOOLS_KEY: CredentialView = {
   credentialId: "cred_it",
   name: "Reports export",
   display: "msk_prod_…wxyz",
-  scopes: ["tools.read"],
-  packageNames: [],
+  scopes: ["read"],
 };
 
 function render(role: Parameters<typeof detailFor>[0], tab: IntegrationsTab, secret?: { status: "shown"; name: string; token: string }) {
@@ -71,21 +69,21 @@ const NOTES: UnassignedToolsMiniappView = {
   ],
 };
 
-const WRITE_KEY: CredentialView = { ...TOOLS_KEY, credentialId: "cred_sync", name: "Sync", scopes: ["tools.read", "tools.write"] };
+const WRITE_KEY: CredentialView = { ...TOOLS_KEY, credentialId: "cred_sync", name: "Sync", scopes: ["read", "write"] };
 
 describe("integrations panel", () => {
   test("each tab shows its own part, in the header's order", () => {
-    expect(INTEGRATIONS_TABS.map((tab) => tab.label)).toEqual(["Connect AI client", "Workspace keys", "Available tools"]);
+    expect(INTEGRATIONS_TABS.map((tab) => tab.label)).toEqual(["Connect AI client", "Keys", "Available tools"]);
     const connect = render("admin", "connect").markup;
     expect(connect).toContain(">Connect an AI client<");
-    expect(connect).not.toContain(">Workspace keys<");
+    expect(connect).not.toContain(">Keys<");
     expect(connect).not.toContain(">Tools<");
     const keys = render("admin", "keys").markup;
-    expect(keys).toContain(">Workspace keys<");
+    expect(keys).toContain(">Keys<");
     expect(keys).not.toContain("https://mcp.mentra.test/mcp");
     const tools = render("admin", "tools").markup;
     expect(tools).toContain(">Tools<");
-    expect(tools).not.toContain(">Workspace keys<");
+    expect(tools).not.toContain(">Keys<");
   });
 
   test("everyone sees the server URL and a tab per AI client, Claude's steps first", () => {
@@ -99,6 +97,7 @@ describe("integrations panel", () => {
     expect(markup).not.toContain("notes");
     expect(requests).toEqual([]);
     expect(render("member", "keys").markup).toContain("Developers, admins and owners can create workspace keys.");
+    expect(markup).not.toContain("use a workspace key for those");
   });
 
   test("each client's tab has its own steps", () => {
@@ -108,7 +107,7 @@ describe("integrations panel", () => {
     );
   });
 
-  test("whoever may create keys sees the keys that can call tools, what each may do, and how to use one", () => {
+  test("whoever may create keys sees every key, Read or Read/Write, who made it and when, and how to use one", () => {
     const { api } = offlineApi();
     const markup = renderSeeded(
       api,
@@ -117,10 +116,10 @@ describe("integrations panel", () => {
     );
     expect(markup).toContain("Reports export");
     expect(markup).toContain("Sync");
-    expect(markup).not.toContain("CI publisher");
+    expect(markup).toContain("CI publisher");
     expect(markup).toContain(">Read</td>");
-    expect(markup).toContain(">Read and change</td>");
-    expect(markup).toContain("Can make changes");
+    expect(markup).toContain(">Read/Write</td>");
+    for (const heading of ["Access", "Created by", "Created", "Last used", "Expires"]) expect(markup).toContain(`>${heading}</th>`);
     expect(markup).toContain("Create key");
     expect(markup).toContain("curl https://mcp.mentra.test/api/tools");
     expect(markup).not.toContain("instead of signing in");
@@ -131,8 +130,24 @@ describe("integrations panel", () => {
     expect(render("admin", "keys").markup).not.toContain(TOKEN);
   });
 
-  test("integrationKeys keeps keys that can call tools", () => {
-    expect(integrationKeys([...CREDENTIALS, TOOLS_KEY, WRITE_KEY]).map((key) => key.credentialId)).toEqual(["cred_it", "cred_sync"]);
+  test("the create form has Read, always on and disabled, and Write, off until chosen", () => {
+    const markup = render("developer", "keys").markup;
+    expect(markup).toContain(">Permissions</legend>");
+    const label = (name: string) =>
+      [...markup.matchAll(/<label data-slot="checkbox-label"(?:(?!<\/label>).)*<\/label>/gs)].map((m) => m[0]).find((l) => l.includes(`<span>${name}</span>`)) ?? "";
+    const read = label("Read");
+    expect(read).toContain('disabled=""');
+    expect(read).toContain('checked=""');
+    const write = label("Write");
+    expect(write).toContain('type="checkbox"');
+    expect(write).not.toContain('disabled=""');
+    expect(write).not.toContain('checked=""');
+    expect(markup).toContain('type="date"');
+  });
+
+  test("a member is told who can create keys, with no form", () => {
+    const markup = render("member", "keys").markup;
+    expect(markup).not.toContain("<form");
   });
 
   test("everyone sees the tools a key would reach, per miniapp: what each does, its inputs and answer, read or write, and a call", () => {

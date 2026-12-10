@@ -635,32 +635,24 @@ describe("POST /authorize", () => {
     expect(decision.capabilities).toEqual([])
   })
 
-  test("an msk_ token is allowed for a package in its scope and package_out_of_scope for another", async () => {
+  test("an msk_ token is allowed what its access grants within its creator's role, and nothing else", async () => {
     const {workspaceId, developer} = await newWorkspace()
-    const {token} = await createWorkspaceCredential(actorOf(developer), workspaceId, {
-      name: "CI",
-      packageNames: ["com.acme.app"],
-    })
+    const read = await createWorkspaceCredential(actorOf(developer), workspaceId, {name: "Read"})
+    const write = await createWorkspaceCredential(actorOf(developer), workspaceId, {name: "Write", access: ["read", "write"]})
+    const decide = (token: string, capability: string) =>
+      store().authorize({credential: {type: "bearer", token}, workspaceId, capability})
 
-    const inScope = await store().authorize({
-      credential: {type: "bearer", token},
-      workspaceId,
-      capability: "miniapps.publish",
-      packageName: "com.acme.app",
-    })
-    const outOfScope = await store().authorize({
-      credential: {type: "bearer", token},
-      workspaceId,
-      capability: "miniapps.publish",
-      packageName: "com.other.app",
-    })
+    const reads = await decide(read.token, "tools.read")
+    expect(reads.allowed).toBe(true)
+    expect(reads.principal).toMatchObject({kind: "credential", credentialKind: "workspace", workspaceId})
+    expect(reads.capabilities).toEqual(["tools.read"])
+    expect(await decide(read.token, "tools.write")).toMatchObject({allowed: false, reason: "capability_missing"})
 
-    expect(inScope.allowed).toBe(true)
-    expect(inScope.principal).toMatchObject({kind: "credential", credentialKind: "workspace", workspaceId})
-    expect(outOfScope.allowed).toBe(false)
-    expect(outOfScope.reason).toBe("package_out_of_scope")
-    expect(outOfScope.workspace).toBeUndefined()
-    expect(outOfScope.capabilities).toEqual([])
+    expect((await decide(write.token, "tools.write")).allowed).toBe(true)
+    // A Developer cannot change Fleet's managed miniapps, so neither can their Write key.
+    expect(await decide(write.token, "miniapps.assign")).toMatchObject({allowed: false, reason: "capability_missing"})
+    // Nor can any key publish or manage the workspace, whoever created it.
+    expect(await decide(write.token, "miniapps.publish")).toMatchObject({allowed: false, reason: "capability_missing"})
   })
 
   test("a bearer that is not a valid identity is unauthenticated, and a bad or revoked key is credential_invalid", async () => {
@@ -775,7 +767,6 @@ describe("POST /authorize", () => {
       credential: {type: "bearer", token: administers.token},
       workspaceId,
       capability: "workspace.delete",
-      packageName: "com.acme.app",
     })
     expect(allowed.allowed).toBe(true)
     expect(allowed.membership).toBeNull()
@@ -787,7 +778,6 @@ describe("POST /authorize", () => {
       credentialKind: "organization",
       workspaceId: null,
       scopes: ["organization.workspaces.administer"],
-      packageNames: [],
       label: "Sales tooling",
     })
 
@@ -911,7 +901,6 @@ describe("POST /authorize", () => {
       {credential: {type: "mentra_user", mentraUserId: "mu_1"}, capability: "   "},
       {credential: {type: "mentra_user", mentraUserId: "mu_1"}, workspaceId: "ws_1", capability: ""},
       {credential: {type: "mentra_user", mentraUserId: "mu_1"}, workspaceId: "ws_1", capability: "\t\n"},
-      {credential: {type: "mentra_user", mentraUserId: "mu_1"}, packageName: {}},
     ]
     for (const body of bad) {
       const reply = await raw("POST", `${API}/authorize`, {body})
@@ -1037,8 +1026,7 @@ describe("POST /principal", () => {
       credentialId: credential.credentialId,
       credentialKind: "workspace",
       workspaceId,
-      scopes: ["miniapps.publish"],
-      packageNames: [],
+      scopes: ["tools.read"],
       label: "CI",
     })
     expect(resolved?.workspaces).toEqual([])
@@ -1286,188 +1274,6 @@ describe("GET /workspaces/:workspaceId", () => {
     })
 
     expect(await store().getWorkspace(odd)).toMatchObject({workspaceId: odd, name: "Odd"})
-  })
-})
-
-// --- POST /credentials -----------------------------------------------------
-
-describe("POST /credentials", () => {
-  const input = (workspaceId: string, overrides: Record<string, unknown> = {}) => ({
-    workspaceId,
-    name: "Store package key",
-    packageNames: ["com.acme.app"],
-    issuedBy: {service: "store", actorEmail: "staff@example.test"},
-    ...overrides,
-  })
-
-  test("the Store mints a package-restricted credential that validates as an msk_ token", async () => {
-    const {workspaceId} = await newWorkspace()
-
-    const minted = await store().mintServiceCredential({
-      workspaceId,
-      name: "Store package key",
-      packageNames: ["com.acme.app"],
-      issuedBy: {service: "store", actorEmail: "staff@example.test"},
-    })
-
-    expect(minted.credentialId).toEqual(expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/))
-    expect(minted.token).toStartWith("msk_local_")
-    expect(minted.token).toContain(minted.credentialId)
-
-    const inScope = await store().authorize({
-      credential: {type: "bearer", token: minted.token},
-      workspaceId,
-      capability: "miniapps.publish",
-      packageName: "com.acme.app",
-    })
-    const outOfScope = await store().authorize({
-      credential: {type: "bearer", token: minted.token},
-      workspaceId,
-      capability: "miniapps.publish",
-      packageName: "com.other.app",
-    })
-    expect(inScope.allowed).toBe(true)
-    expect(outOfScope.reason).toBe("package_out_of_scope")
-
-    const row = await AccessCredentialModel.findOne({credentialId: minted.credentialId}).lean()
-    expect(row).toMatchObject({
-      workspaceId,
-      packageNames: ["com.acme.app"],
-      issuedByService: "store",
-      createdByEmail: "staff@example.test",
-      createdByMembershipId: null,
-    })
-  })
-
-  test("the response is {credentialId, token}, created and never cached", async () => {
-    const {workspaceId} = await newWorkspace()
-
-    const reply = await raw("POST", `${API}/credentials`, {body: input(workspaceId)})
-
-    expect(reply.status).toBe(201)
-    expect(reply.headers.get("cache-control")).toBe("no-store")
-    expect(Object.keys(reply.json).sort()).toEqual(["credentialId", "token"])
-  })
-
-  test("the audit trail names the authenticated service and the person who asked, never the token", async () => {
-    const {workspaceId} = await newWorkspace()
-    const minted = await store().mintServiceCredential({
-      workspaceId,
-      name: "Store package key",
-      packageNames: ["com.acme.app"],
-      issuedBy: {service: "store", actorEmail: "staff@example.test"},
-    })
-
-    const event = await WorkspaceAuditEventModel.findOne({action: "credential.created"}).lean()
-
-    expect(event?.actor).toMatchObject({kind: "service", service: "store", email: "staff@example.test"})
-    expect(event?.target).toMatchObject({credentialId: minted.credentialId, workspaceId})
-    const stored = JSON.stringify(event)
-    expect(stored).not.toContain(minted.token)
-    expect(stored).not.toContain(minted.token.split(".")[1]!)
-  })
-
-  test("a credential cannot be issued in another service's name: a mismatched issuedBy.service is 403", async () => {
-    const {workspaceId} = await newWorkspace()
-
-    for (const service of ["fleet", "core", "", null, 7]) {
-      const reply = await raw("POST", `${API}/credentials`, {
-        body: input(workspaceId, {issuedBy: {service, actorEmail: "staff@example.test"}}),
-      })
-      expect({service, status: reply.status, error: reply.json?.error}).toEqual({
-        service,
-        status: 403,
-        error: "forbidden",
-      })
-    }
-    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
-  })
-
-  test("an omitted issuedBy.service is ignored: the issuer is the authenticated service", async () => {
-    const {workspaceId} = await newWorkspace()
-
-    const reply = await raw("POST", `${API}/credentials`, {
-      body: input(workspaceId, {issuedBy: {actorEmail: "staff@example.test"}}),
-    })
-
-    expect(reply.status).toBe(201)
-    const row = await AccessCredentialModel.findOne({credentialId: reply.json.credentialId}).lean()
-    expect(row?.issuedByService).toBe("store")
-  })
-
-  test("a request that is not a valid credential request is 400", async () => {
-    const {workspaceId} = await newWorkspace()
-    const bad: unknown[] = [
-      {},
-      input(workspaceId, {workspaceId: undefined}),
-      input(workspaceId, {workspaceId: 5}),
-      input(workspaceId, {workspaceId: ""}),
-      input(workspaceId, {workspaceId: "   "}),
-      input(workspaceId, {workspaceId: "\t\n"}),
-      input(workspaceId, {name: undefined}),
-      input(workspaceId, {name: ""}),
-      input(workspaceId, {packageNames: undefined}),
-      input(workspaceId, {packageNames: "com.acme.app"}),
-      input(workspaceId, {packageNames: [5]}),
-      input(workspaceId, {packageNames: []}),
-      input(workspaceId, {packageNames: ["not a package"]}),
-      input(workspaceId, {issuedBy: undefined}),
-      input(workspaceId, {issuedBy: "store"}),
-      input(workspaceId, {issuedBy: {service: "store"}}),
-      input(workspaceId, {issuedBy: {service: "store", actorEmail: ""}}),
-      input(workspaceId, {issuedBy: {service: "store", actorEmail: "  "}}),
-    ]
-    for (const body of bad) {
-      const reply = await raw("POST", `${API}/credentials`, {body})
-      expect({body, status: reply.status, error: reply.json?.error}).toEqual({
-        body,
-        status: 400,
-        error: "invalid_request",
-      })
-    }
-    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
-  })
-
-  test("an unknown or deleted workspace is refused and nothing is created", async () => {
-    const {workspaceId, owner} = await newWorkspace()
-
-    const missing = await raw("POST", `${API}/credentials`, {body: input("ws_missing")})
-    await deleteWorkspace(actorOf(owner), workspaceId, {confirmName: "Acme"})
-    const deleted = await raw("POST", `${API}/credentials`, {body: input(workspaceId)})
-
-    expect(missing.status).toBe(404)
-    expect(deleted.status).toBe(410)
-    expect(deleted.json.error).toBe("workspace_deleted")
-    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
-  })
-
-  test("only a signed request from a service Core knows can mint", async () => {
-    const {workspaceId} = await newWorkspace()
-
-    await expectClientError(
-      clientFor("store", {secret: "not-a-store-secret"}).mintServiceCredential(input(workspaceId)),
-      "service_unauthorized",
-      401,
-    )
-    await expectClientError(
-      clientFor("fleet", {secret: "store-s1"}).mintServiceCredential(input(workspaceId)),
-      "service_unauthorized",
-      401,
-    )
-    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
-  })
-
-  test("Fleet, though it authenticates, may not mint: 403 forbidden", async () => {
-    const {workspaceId} = await newWorkspace()
-
-    await expectClientError(fleet().mintServiceCredential(input(workspaceId)), "forbidden", 403)
-    const reply = await raw("POST", `${API}/credentials`, {
-      service: "fleet",
-      secret: "fleet-f1",
-      body: input(workspaceId, {issuedBy: {service: "fleet", actorEmail: "staff@example.test"}}),
-    })
-    expect({status: reply.status, body: reply.json}).toEqual({status: 403, body: {error: "forbidden"}})
-    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
   })
 })
 

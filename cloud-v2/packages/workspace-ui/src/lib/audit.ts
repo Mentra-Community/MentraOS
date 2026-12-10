@@ -50,6 +50,7 @@ const ACTION_LABELS: Record<string, string> = {
   "invitation.revoked": "Invitation revoked",
   "credential.created": "Key created",
   "credential.revoked": "Key revoked",
+  "credential.scopes_changed": "Key permissions changed",
   "license.written": "Subscriptions bought or changed",
   "license.ended": "Subscriptions ended",
   "seat.assigned": "Subscription assigned",
@@ -215,12 +216,16 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     }
     case "credential.created": {
       const name = text(target.name);
-      const packages = strings(after.packageNames);
       const expires = text(after.expiresAt);
-      const scope = [packages.length ? packages.join(", ") : "all packages", expires ? `expires ${formatDate(expires)}` : null]
-        .filter(Boolean)
-        .join(", ");
-      return done(name ? ["Created the key ", strong(name), ` (${scope})`] : [`Created a key (${scope})`]);
+      const details = [keyAccess(after.scopes), expires ? `expires ${formatDate(expires)}` : null].filter(Boolean).join(", ");
+      const suffix = details ? ` (${details})` : "";
+      return done(name ? ["Created the key ", strong(name), suffix] : [`Created a key${suffix}`]);
+    }
+    case "credential.scopes_changed": {
+      const name = text(target.name);
+      const access = keyAccess(after.scopes);
+      const which: AuditText = name ? ["the key ", strong(name)] : ["a key"];
+      return done(access ? ["Changed ", ...which, ` to ${access}`] : ["Changed the permissions of ", ...which]);
     }
     case "credential.revoked": {
       const name = text(target.name);
@@ -229,6 +234,14 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     default:
       return done([actionLabel(event.action)], readableChanges(event));
   }
+}
+
+/** A workspace key's stored access in words: "Read" or "Read/Write"; null for anything else (an older key's scopes). */
+function keyAccess(scopes: unknown): string | null {
+  const access = strings(scopes);
+  if (access.length === 1 && access[0] === "read") return "Read";
+  if (access.length === 2 && access[0] === "read" && access[1] === "write") return "Read/Write";
+  return null;
 }
 
 // --- Changes, for actions without a sentence of their own and for the details ------------------------
