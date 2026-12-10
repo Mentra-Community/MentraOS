@@ -9,17 +9,27 @@
  *    it may make changes (`tools.write`). This panel lists only keys that can call tools; publishing keys stay in Keys.
  *  - Everyone: the tools a key they made would reach, by their role, per miniapp, read from the manifests by Core
  *    (`GET /:workspaceId/tools`, the list `GET /api/tools` gives such a key): what each does, its inputs and answer,
- *    whether it reads or makes changes, and a `curl` with this environment's address.
+ *    whether it reads or makes changes, and a `curl` with this environment's address. Each miniapp is a section,
+ *    closed at first, whose row shows its icon, name and a summary ("2 tools · read only"). Under them, greyed, the
+ *    deployment's default miniapps with tools that the workspace doesn't install automatically (`unassigned`): no key
+ *    reaches them, so they show their tools' names only and link to the host's Fleet Miniapps page (`miniappsLink`).
  *
  * The token is shown once, as in Keys (`credentials-panel`): only the one-time dialog ever holds it.
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { CredentialView, WorkspaceToolView } from "@mentra/workspace-contract";
+import type {
+  CredentialView,
+  UnassignedToolsMiniappView,
+  WorkspaceToolsResponse,
+  WorkspaceToolView,
+} from "@mentra/workspace-contract";
+import { ChevronRight } from "lucide-react";
 import { useId, useReducer, useState, type FormEvent } from "react";
 import type { WorkspaceApi } from "../api";
 import { formatDate, formatDateTime } from "../lib/format";
 import { cn } from "../lib/utils";
+import { PlainLink, type ShellLinkComponent } from "../shell/link";
 import { credentialsQuery, toolsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
 import { can, canCreateCredentials } from "../roles";
 import { licenseStrings } from "../strings/licenses";
@@ -30,6 +40,7 @@ import { Label } from "../ui/label";
 import { Badge, CopyButton, ErrorNotice, Panel, QueryGate, Restricted } from "./common";
 import { ConfirmDialog, useAsking } from "./confirm-dialog";
 import { createCredentialAndReveal, expiryFromDateInput, secretReducer, type SecretState } from "./credentials-panel";
+import { tileLetter } from "./licenses/product";
 import { KeySecretDialog } from "./secret-dialog";
 
 /** A key's scopes: it uses the miniapps' read tools, and their write tools too when it may make changes. */
@@ -51,7 +62,13 @@ export function integrationKeys(credentials: CredentialView[]): CredentialView[]
   );
 }
 
-export function WorkspaceIntegrationsPanel(props: { api: WorkspaceApi; workspaceId: string; urls: IntegrationUrls }) {
+export function WorkspaceIntegrationsPanel(props: {
+  api: WorkspaceApi;
+  workspaceId: string;
+  urls: IntegrationUrls;
+  /** The host's Fleet Miniapps page, where "Install automatically" is: the greyed miniapps link to it. */
+  miniappsLink?: MiniappsLink;
+}) {
   // Keyed by workspace, as Keys: a token shown for one workspace is never carried over to another.
   return <IntegrationsScreen key={props.workspaceId} {...props} />;
 }
@@ -61,11 +78,13 @@ export function IntegrationsScreen({
   api,
   workspaceId,
   urls,
+  miniappsLink,
   initialSecret = { status: "hidden" },
 }: {
   api: WorkspaceApi;
   workspaceId: string;
   urls: IntegrationUrls;
+  miniappsLink?: MiniappsLink;
   initialSecret?: SecretState;
 }) {
   const detailResult = useQuery(workspaceDetailQuery(api, workspaceId));
@@ -128,7 +147,9 @@ export function IntegrationsScreen({
         title="Tools"
         description="What a workspace key can call, as your role allows: a key you create reaches exactly these. Tools that make changes need a key that can make changes."
       >
-        <QueryGate result={toolsResult}>{(tools) => <ToolsList tools={tools} toolsUrl={urls.toolsUrl} />}</QueryGate>
+        <QueryGate result={toolsResult}>
+          {(tools) => <ToolsList tools={tools} toolsUrl={urls.toolsUrl} {...(miniappsLink ? { miniappsLink } : {})} />}
+        </QueryGate>
       </Panel>
       {secret.status === "shown" ? (
         <KeySecretDialog name={secret.name} token={secret.token} onDone={() => dispatch({ type: "dismissed" })} />
@@ -443,26 +464,158 @@ function Fields({ schema, empty }: { schema: Record<string, unknown> | undefined
   );
 }
 
-/** The tools, per miniapp, as Core lists them. */
-export function ToolsList({ tools, toolsUrl }: { tools: WorkspaceToolView[]; toolsUrl: string }) {
-  if (tools.length === 0) {
-    return <Restricted>No tools yet. They appear here when this workspace assigns a miniapp that offers them.</Restricted>;
+/** Where "Miniapps" goes: the host's Fleet Miniapps page, through its own link, when it has one. */
+export interface MiniappsLink {
+  href: string;
+  linkComponent?: ShellLinkComponent;
+}
+
+/** The colors of a miniapp with no icon, as Fleet's tiles (`portal/fleet`'s `MiniappIcon`). */
+const TILE_COLORS = ["#14614a", "#7c4a1e", "#2a4f8f", "#6b3d7a", "#3d4a5c", "#8a3b3b", "#2f6b6b", "#5b5b1f"];
+
+function tileColor(id: string): string {
+  let hash = 0;
+  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return TILE_COLORS[hash % TILE_COLORS.length]!;
+}
+
+/** Only a web address is drawn as an image; anything else gets the letter tile. */
+function iconSource(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A miniapp's icon as Fleet's Miniapps page draws it: a rounded square, the registry's image, or a tile with the first
+ * letter of its name in a color of its own when there is none or it does not load. Decorative: the name is beside it.
+ */
+export function MiniappIcon({ id, name, iconUrl, size = 32 }: { id: string; name: string; iconUrl?: string | null; size?: number }) {
+  const src = iconSource(iconUrl);
+  const [failed, setFailed] = useState<string | null>(null);
+  const box = { width: size, height: size, borderRadius: "23%" };
+  if (src !== null && failed !== src) {
+    return (
+      <span aria-hidden="true" className="bg-hover inline-flex shrink-0 overflow-hidden" style={box}>
+        <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" className="block size-full object-cover" onError={() => setFailed(src)} />
+      </span>
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      data-letter-tile=""
+      className="inline-flex shrink-0 items-center justify-center font-semibold text-white"
+      style={{ ...box, background: tileColor(id), fontSize: Math.round(size * 0.5) }}
+    >
+      {tileLetter(name)}
+    </span>
+  );
+}
+
+/** "2 tools · read only", "3 tools · 1 makes changes". */
+export function toolsSummary(tools: ReadonlyArray<Pick<WorkspaceToolView, "access">>): string {
+  const count = `${tools.length} ${tools.length === 1 ? "tool" : "tools"}`;
+  const writes = tools.filter((tool) => tool.access === "write").length;
+  if (writes === 0) return `${count} · read only`;
+  return `${count} · ${writes} ${writes === 1 ? "makes" : "make"} changes`;
+}
+
+/**
+ * The tools, per miniapp, as Core lists them: each miniapp the workspace assigns is a section, closed at first, whose
+ * row has its icon, name and a summary and which opens to its tools. Under them, greyed, the miniapps with tools that the
+ * workspace doesn't install automatically: no key reaches those, so they list their tools' names only and say how to
+ * turn them on.
+ */
+export function ToolsList({
+  tools,
+  toolsUrl,
+  miniappsLink,
+}: {
+  tools: Required<WorkspaceToolsResponse>;
+  toolsUrl: string;
+  miniappsLink?: MiniappsLink;
+}) {
+  const { items, unassigned } = tools;
+  if (items.length === 0 && unassigned.length === 0) {
+    return <Restricted>No tools yet. None of the miniapps this workspace installs automatically offers tools.</Restricted>;
   }
   const byMiniapp = new Map<string, WorkspaceToolView[]>();
-  for (const tool of tools) byMiniapp.set(tool.miniapp, [...(byMiniapp.get(tool.miniapp) ?? []), tool]);
+  for (const tool of items) byMiniapp.set(tool.miniapp, [...(byMiniapp.get(tool.miniapp) ?? []), tool]);
   return (
     <div className="space-y-6">
-      {[...byMiniapp.values()].map((list) => (
-        <section key={list[0]!.miniapp} className="space-y-1">
-          <h3 className="text-[15px] font-semibold">{list[0]!.miniappName}</h3>
-          <ul className="divide-y">
-            {list.map((tool) => (
-              <ToolItem key={tool.name} tool={tool} toolsUrl={toolsUrl} />
-            ))}
-          </ul>
-        </section>
-      ))}
+      {items.length === 0 ? (
+        <Restricted>None of the miniapps this workspace installs automatically offers tools.</Restricted>
+      ) : (
+        <div className="divide-y rounded-lg border">
+          {[...byMiniapp.values()].map((list) => (
+            <MiniappTools key={list[0]!.miniapp} tools={list} toolsUrl={toolsUrl} />
+          ))}
+        </div>
+      )}
+      {unassigned.length > 0 ? <UnassignedMiniapps miniapps={unassigned} miniappsLink={miniappsLink} /> : null}
     </div>
+  );
+}
+
+/** One assigned miniapp: its row, closed at first, opening to its tools. */
+function MiniappTools({ tools, toolsUrl }: { tools: WorkspaceToolView[]; toolsUrl: string }) {
+  const first = tools[0]!;
+  return (
+    <details className="group/miniapp" data-miniapp={first.miniapp}>
+      <summary className="hover:bg-hover flex cursor-pointer list-none items-center gap-3 px-4 py-3 select-none [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="text-muted-foreground size-4 shrink-0 transition-transform group-open/miniapp:rotate-90" />
+        <MiniappIcon id={first.miniapp} name={first.miniappName} iconUrl={first.miniappIconUrl} />
+        <span className="min-w-0 truncate text-[15px] font-semibold">{first.miniappName}</span>
+        <span className="text-muted-foreground ml-auto shrink-0 text-sm">{toolsSummary(tools)}</span>
+      </summary>
+      <ul className="divide-y border-t px-4">
+        {tools.map((tool) => (
+          <ToolItem key={tool.name} tool={tool} toolsUrl={toolsUrl} />
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** The miniapps with tools that the workspace doesn't install automatically, greyed: names only, and how to turn them on. */
+function UnassignedMiniapps({ miniapps, miniappsLink }: { miniapps: UnassignedToolsMiniappView[]; miniappsLink?: MiniappsLink }) {
+  const Link = miniappsLink?.linkComponent ?? PlainLink;
+  return (
+    <section aria-label="Miniapps not installed automatically" className="space-y-2">
+      <p className="text-muted-foreground text-sm">
+        Turn on Install automatically in{" "}
+        {miniappsLink ? (
+          <Link href={miniappsLink.href} className="text-foreground font-semibold underline underline-offset-4">
+            Miniapps
+          </Link>
+        ) : (
+          "Miniapps"
+        )}{" "}
+        to use these with a key.
+      </p>
+      <ul className="divide-y rounded-lg border">
+        {miniapps.map((miniapp) => (
+          <li key={miniapp.packageName} data-unassigned={miniapp.miniapp} aria-disabled="true" className="flex items-start gap-3 px-4 py-3">
+            <span className="opacity-50 grayscale">
+              <MiniappIcon id={miniapp.miniapp} name={miniapp.miniappName} iconUrl={miniapp.miniappIconUrl} />
+            </span>
+            <div className="text-muted-foreground min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-baseline gap-x-3">
+                <span className="text-[15px] font-semibold">{miniapp.miniappName}</span>
+                <span className="text-sm">Not installed automatically</span>
+                <span className="ml-auto text-sm">{toolsSummary(miniapp.tools)}</span>
+              </div>
+              <p className="font-mono text-xs break-words">{miniapp.tools.map((tool) => tool.tool).join(", ")}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

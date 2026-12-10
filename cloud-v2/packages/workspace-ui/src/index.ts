@@ -79,7 +79,7 @@ export {
 } from "./components/common";
 export { CreateWorkspaceForm, useCreateWorkspace } from "./components/create-workspace";
 export { expiryFromDateInput, WorkspaceCredentialsPanel } from "./components/credentials-panel";
-export { WorkspaceIntegrationsPanel, type IntegrationUrls } from "./components/integrations-panel";
+export { WorkspaceIntegrationsPanel, type IntegrationUrls, type MiniappsLink } from "./components/integrations-panel";
 export { KeySecretDialog, SecretDialog } from "./components/secret-dialog";
 export {
   acceptErrorMessage,

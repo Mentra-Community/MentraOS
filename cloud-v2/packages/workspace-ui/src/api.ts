@@ -23,7 +23,7 @@ import type {
   WorkspaceMemberPolicy,
   WorkspaceRole,
   WorkspaceSummary,
-  WorkspaceToolView,
+  WorkspaceToolsResponse,
 } from "@mentra/workspace-contract";
 import { isWorkspaceDeletionHold, WORKSPACE_HAS_HOLDS_ERROR, type WorkspaceDeletionHold } from "@mentra/workspace-contract";
 import { WorkspaceApiError } from "./errors";
@@ -115,8 +115,12 @@ export interface WorkspaceApi {
   listCredentials(workspaceId: string): Promise<CredentialView[]>;
   createCredential(workspaceId: string, input: CreateCredentialInput): Promise<CreatedCredential>;
   revokeCredential(workspaceId: string, credentialId: string): Promise<void>;
-  /** What a workspace key the caller made would reach, read and write, by their role: the list `GET /api/tools` gives it. */
-  listTools(workspaceId: string): Promise<WorkspaceToolView[]>;
+  /**
+   * What a workspace key the caller made would reach, read and write, by their role (`items`, the list `GET /api/tools`
+   * gives it), and the miniapps with tools the workspace doesn't assign, which no key reaches (`unassigned`, empty from
+   * an older Core).
+   */
+  listTools(workspaceId: string): Promise<Required<WorkspaceToolsResponse>>;
 
   listAudit(workspaceId: string, page?: { before?: string; limit?: number }): Promise<AuditPage>;
 
@@ -220,8 +224,10 @@ export function createWorkspaceApi(opts: {
 
     listCredentials: async (workspaceId) =>
       (await json<{ items: CredentialView[] }>("GET", `${workspace(workspaceId)}/credentials`)).items,
-    listTools: async (workspaceId) =>
-      (await json<{ items: WorkspaceToolView[] }>("GET", `${workspace(workspaceId)}/tools`)).items,
+    listTools: async (workspaceId) => {
+      const { items, unassigned = [] } = await json<WorkspaceToolsResponse>("GET", `${workspace(workspaceId)}/tools`);
+      return { items, unassigned };
+    },
     createCredential: (workspaceId, input) => {
       // Absent optional fields stay out of the body: the server reads a missing field as "none".
       const body: Record<string, unknown> = { name: input.name };

@@ -19,6 +19,7 @@
  */
 
 import {afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test} from "bun:test"
+import type {WorkspaceToolsResponse} from "@mentra/workspace-contract"
 import * as jose from "jose"
 import * as client from "openid-client"
 
@@ -550,6 +551,68 @@ describe("M06: a workspace key", () => {
     ])
     await WorkspaceMembershipModel.updateOne({workspaceId: workspace.workspaceId, mentraUserId: owner.mentraUserId}, {$set: {role: "member"}})
     expect((await tools()).map((tool) => tool.name)).toEqual(["documentation__get_report", "documentation__delete_report"])
+  })
+
+  test("Portal shows each tool's miniapp icon, and apart the default miniapps with tools that the workspace doesn't assign, which no key reaches", async () => {
+    const owner = await member("portal-unassigned")
+    const workspace = await createWorkspace(owner, {name: "Portal unassigned"})
+    await assign(workspace.workspaceId, [DOCS])
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read", "tools.write"]})
+    const {cookieValue} = await createPortalSession("portal", {
+      mentraUserId: owner.mentraUserId,
+      tenantId: "mentra",
+      sourceId: "mentra",
+      subject: "supa-mcp-key-portal-unassigned",
+      email: owner.email,
+      emailVerified: true,
+      authTime: new Date(),
+    })
+    const read = async () => {
+      const response = await app.request(`http://localhost/api/portal/workspaces/${workspace.workspaceId}/tools`, {
+        headers: {cookie: `${PORTAL_COOKIE}=${cookieValue}`},
+      })
+      expect(response.status).toBe(200)
+      return (await response.json()) as WorkspaceToolsResponse
+    }
+
+    const body = await read()
+    expect(body.items.map((tool) => [tool.name, tool.miniappIconUrl])).toEqual([
+      ["documentation__export_reports", `${DOCS_URL}icon.png`],
+      ["documentation__get_report", `${DOCS_URL}icon.png`],
+      ["documentation__delete_report", `${DOCS_URL}icon.png`],
+    ])
+    // Notes and Captions are deployment defaults with tools; Docs is assigned, so it's only in `items`.
+    expect(body.unassigned).toEqual([
+      {
+        miniapp: "notes",
+        packageName: NOTES,
+        miniappName: "Notes",
+        miniappIconUrl: `${NOTES_URL}icon.png`,
+        tools: [
+          {tool: "get_notes", name: "notes__get_notes", description: "Retrieve the user's notes.", access: "read"},
+          {tool: "create_note", name: "notes__create_note", description: "Write a note.", access: "write"},
+        ],
+      },
+      {
+        miniapp: "captions",
+        packageName: CAPTIONS,
+        miniappName: "Captions",
+        miniappIconUrl: `${CAPTIONS_URL}icon.png`,
+        tools: [{tool: "get_captions", name: "captions__get_captions", description: "Read captions.", access: "read"}],
+      },
+    ])
+
+    // A key's own list and calls are unchanged: the unassigned miniapps' tools aren't among them.
+    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string; miniappIconUrl: string | null}>}
+    expect(listed.tools.map((tool) => tool.name)).toEqual(body.items.map((tool) => tool.name))
+    expect(listed.tools[0]!.miniappIconUrl).toBe(`${DOCS_URL}icon.png`)
+    expect((await rest("/api/tools/notes/get_notes", token, {})).status).toBe(404)
+
+    // Assigned, a miniapp moves to `items`.
+    await WorkspaceAssignedPackagesModel.updateOne({workspaceId: workspace.workspaceId}, {$set: {packageNames: [DOCS, NOTES]}})
+    const assigned = await read()
+    expect(assigned.items.filter((tool) => tool.miniapp === "notes").map((tool) => tool.name)).toEqual(["notes__get_notes", "notes__create_note"])
+    expect(assigned.unassigned?.map((miniapp) => miniapp.packageName)).toEqual([CAPTIONS])
   })
 
   test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {
