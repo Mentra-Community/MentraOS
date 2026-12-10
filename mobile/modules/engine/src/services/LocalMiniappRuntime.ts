@@ -7746,12 +7746,10 @@ class LocalMiniappRuntime {
     if (typeof backendUrl !== "string" || !backendUrl.trim()) {
       throw this.actionError(MiniappErrorCode.INTERNAL, `${target} names no backend for action "${actionId}"`)
     }
-    // The build the call runs decides the token, as at launch (`MiniappLauncher`): a development build may claim any
-    // package name, so its backend gets a local build's token, whether or not a context of it ever ran.
-    if (!cloudClientService.hasCore()) {
-      throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
-    }
-    const auth = await cloudClientService.getMiniappAuthToken(target, {localBuild: version.startsWith("dev-")})
+    // The token the miniapp itself gets: its package's, and a local build's for a dev or local app, whether or not a
+    // context of it ever ran.
+    const auth = await this.requestMiniappAuth(target)
+    if (!auth) throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
     const controller = new AbortController()
     const timer = BgTimer.setTimeout(() => controller.abort(), timeoutMs)
     let response: Response

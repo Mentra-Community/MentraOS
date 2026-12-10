@@ -668,7 +668,6 @@ const en = {
     connectGlasses: "Connect glasses",
     pairAgain: "Pair Again",
     connectedToAnotherPhone: "Connected to another phone",
-    takeBackHint: "Press the power button 3 times to use them here.",
     connectRing: "Connect ring",
     connectController: "Connect ring",
     start: "Start",

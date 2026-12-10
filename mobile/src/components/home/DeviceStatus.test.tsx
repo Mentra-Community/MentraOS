@@ -90,11 +90,10 @@ describe("Mentra Live pairing state on Home", () => {
   })
 
   describe("pairing_rejected", () => {
-    it("says another phone has the glasses, how to take them back, and offers one Pair Again", () => {
+    it("says another phone has the glasses and offers one Pair Again", () => {
       const screen = render(<GlassesStatus defaultOpen />)
       expect(screen.getByText("Mentra Live")).toBeTruthy()
       expect(screen.getByText("home:connectedToAnotherPhone")).toBeTruthy()
-      expect(screen.getByText("home:takeBackHint")).toBeTruthy()
       expect(screen.getAllByLabelText("home:pairAgain")).toHaveLength(1)
       // No unpair or forget action, no Connect.
       expect(screen.queryByLabelText("settings:forgetGlasses")).toBeNull()

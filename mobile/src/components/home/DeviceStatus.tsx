@@ -570,9 +570,8 @@ export const GlassesStatus = ({
           <Text className="font-semibold text-foreground text-center text-[17px]" text={card.displayName} />
         </Pressable>
         {card.pairingRejected && (
-          <View className="px-6 pt-2 gap-1">
+          <View className="px-6 pt-2">
             <Text className="font-semibold text-secondary-foreground text-center" tx="home:connectedToAnotherPhone" />
-            <Text className="text-secondary-foreground text-center" style={{fontSize: 14}} tx="home:takeBackHint" />
           </View>
         )}
         {!card.ready && <G2ConnectionProgress missingArm={card.missingArm} />}

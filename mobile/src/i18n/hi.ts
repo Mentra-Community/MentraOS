@@ -49,7 +49,6 @@ const hi = {
     developmentBuild: "डेवलपमेंट बिल्ड",
     pairAgain: "फिर से पेयर करें",
     connectedToAnotherPhone: "किसी दूसरे फ़ोन से कनेक्टेड",
-    takeBackHint: "इन्हें यहाँ इस्तेमाल करने के लिए पावर बटन 3 बार दबाएँ।",
     hardwareIncompatible: "हार्डवेयर असंगत",
     hardwareIncompatibleMessage:
       "{{app}} को ऐसे हार्डवेयर की आवश्यकता है जो आपके कनेक्टेड चश्मे में उपलब्ध नहीं है: {{missing}}",
