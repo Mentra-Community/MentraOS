@@ -17,13 +17,19 @@
  * Outgoing logs are buffered in a small ring while disconnected; flushed on
  * reconnect. This catches early-startup logs the developer would otherwise
  * miss when re-launching the dev server.
+ *
+ * At Mentra's dev relay (`mentra dev`, signed in) the connection carries the build's local-build miniapp token, as
+ * every request there does: the relay lets only the build's developer through.
  */
 
+import {isDevelopmentRelayUrl} from "./developmentAddress"
 import {packageNameOfApp} from "./miniappAppId"
 
 const LOG_TAG = "DEV_SERVER_BRIDGE"
 const PROTOCOL_VERSION = "mentra-dev/1"
 const HELLO_TIMEOUT_MS = 1_000
+/** Through the relay the answer crosses the internet twice, from wherever the phone is. */
+const RELAY_HELLO_TIMEOUT_MS = 10_000
 const BACKOFF_MIN_MS = 1_000
 const BACKOFF_MAX_MS = 30_000
 const RING_BUFFER_MAX_ENTRIES = 100
@@ -167,7 +173,35 @@ class DevServerBridge {
   private openSocket(packageName: string, entry: BridgeEntry): void {
     if (entry.state === "closed") return
     entry.state = "connecting"
-    const ws = new WebSocket(entry.url)
+    if (!isDevelopmentRelayUrl(entry.url)) return this.attach(packageName, entry, new WebSocket(entry.url), HELLO_TIMEOUT_MS)
+    // Loaded here: only a relay build needs Mentra's sign-in.
+    void import("./CloudClientService")
+      .then(({cloudClientService}) => cloudClientService.getMiniappAuthToken(packageNameOfApp(packageName), {localBuild: true}))
+      .then(({token}) => {
+        if (this.entries.get(packageName) !== entry || entry.state !== "connecting") return
+        // React Native's WebSocket takes headers as its third argument.
+        const RNWebSocket = WebSocket as unknown as new (
+          url: string,
+          protocols: string[] | undefined,
+          options: {headers: Record<string, string>},
+        ) => WebSocket
+        this.attach(
+          packageName,
+          entry,
+          new RNWebSocket(entry.url, undefined, {headers: {Authorization: `Bearer ${token}`}}),
+          RELAY_HELLO_TIMEOUT_MS,
+        )
+      })
+      .catch((error) => {
+        if (this.entries.get(packageName) !== entry || entry.state !== "connecting") return
+        console.warn(`${LOG_TAG}: ${packageName} has no token for the dev relay`, error)
+        entry.state = "disconnected"
+        entry.attempts++
+        this.scheduleReconnect(packageName, entry)
+      })
+  }
+
+  private attach(packageName: string, entry: BridgeEntry, ws: WebSocket, helloTimeoutMs: number): void {
     entry.ws = ws
 
     let helloTimer: ReturnType<typeof setTimeout> | null = null
@@ -206,7 +240,7 @@ class DevServerBridge {
         if (!helloAcked) {
           teardown("hello-ack timeout")
         }
-      }, HELLO_TIMEOUT_MS)
+      }, helloTimeoutMs)
     }
 
     ws.onmessage = (ev) => {

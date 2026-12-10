@@ -67,8 +67,8 @@ beforeEach(() => {
   sent = []
   tokens = []
   cloudClientService.hasCore = () => true
-  cloudClientService.getMiniappAuthToken = async (packageName: string) => {
-    tokens.push(packageName)
+  cloudClientService.getMiniappAuthToken = async (packageName: string, opts?: {localBuild?: boolean}) => {
+    tokens.push(opts?.localBuild ? `${packageName} (local build)` : packageName)
     return {token: `token-for-${packageName}`, mentraUserId: "user", tenantId: "mentra", expiresAt: 0}
   }
 })
@@ -383,5 +383,46 @@ describe("downloading the ZIP", () => {
       transport: serve({status: 200, body: bytes, headers: {"content-length": String(60 * 1024 * 1024)}}),
     })
     await expect(promise).rejects.toMatchObject({code: "too_large"})
+  })
+})
+
+describe("Mentra's dev relay", () => {
+  // Any package name: the relay owns none, and serves only its developer's development builds.
+  const relay = "https://staging.mentra.run/abcdefghijklmnop/"
+  const claimed = 'Bearer realm="mentra", package="com.example.notes"'
+
+  test("its challenge is answered with the package's local-build token, though its domain owns no package", async () => {
+    const result = await fetchMiniappJson(`${relay}miniapp.json`, {
+      packageForChallenge: true,
+      transport: serve({status: 401, headers: {"www-authenticate": claimed}}, {status: 200, body: "{}"}),
+    })
+    expect(result).toMatchObject({status: 200, challenge: {packageName: "com.example.notes"}})
+    expect(tokens).toEqual(["com.example.notes (local build)"])
+    expect(authorizationOf(sent[1]!)).toBe("Bearer token-for-com.example.notes")
+    expect(sent[1]!.init.redirect).toBe("error")
+  })
+
+  test("is answered for a development build's update and ZIP too, which answer no other server", async () => {
+    await fetchMiniappJson(`${relay}miniapp.json`, {
+      transport: serve({status: 401, headers: {"www-authenticate": claimed}}, {status: 200, body: "{}"}),
+    })
+    const bytes = new TextEncoder().encode("zip bytes")
+    const hash = await sha256(bytes)
+    await fetchMiniappBundle(`${relay}bundle.zip`, {
+      packageName: "com.example.notes",
+      sha256: hash,
+      answerChallenge: false,
+      transport: serve({status: 401, headers: {"www-authenticate": claimed}}, {status: 200, body: bytes}),
+    })
+    expect(tokens).toEqual(["com.example.notes (local build)", "com.example.notes (local build)"])
+  })
+
+  test("another host on the relay's domain, or a look-alike, is not the relay", async () => {
+    const result = fetchMiniappJson("https://mentra.run.evil.example/abcdefghijklmnop/miniapp.json", {
+      packageForChallenge: true,
+      transport: serve({status: 401, headers: {"www-authenticate": claimed}}),
+    })
+    await expect(result).rejects.toMatchObject({code: "challenge_domain"})
+    expect(tokens).toEqual([])
   })
 })

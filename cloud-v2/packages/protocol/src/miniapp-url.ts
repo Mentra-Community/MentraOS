@@ -96,10 +96,38 @@ export function isPackageNameAllowedForUrl(packageName: string, url: string): bo
   if (typeof packageName !== "string" || !MINIAPP_PACKAGE_NAME_PATTERN.test(packageName)) return false
   const parsed = parseHttpUrl(url)
   if (!parsed || parsed.url.protocol !== "https:" || isLocalCanonicalHost(parsed.host)) return false
+  // The dev relay serves development builds only: whatever it serves claims its name, so no name is its.
+  if (DEVELOPMENT_RELAY_HOSTS.includes(parsed.host)) return false
   const prefix = packagePrefixOf(parsed.host)
   if (!prefix) return false
   if (packageName.startsWith(MENTRA_PACKAGE_PREFIX)) return prefix === MENTRA_DOMAIN_PREFIX
   return packageName.startsWith(`${prefix}.`)
+}
+
+/**
+ * Mentra's dev relay, one per deployment: `mentra dev`, signed in, serves the developer's development build to their
+ * own phone at `https://<relay>/<tunnel>/` (cloud-v2/dev-relay).
+ */
+export const DEVELOPMENT_RELAY_HOSTS: readonly string[] = ["mentra.run", "staging.mentra.run", "dev.mentra.run"]
+const RELAY_TUNNEL_PATH = /^\/([a-z2-7]{16})(?:\/|$)/
+
+/**
+ * The tunnel address a URL is under at Mentra's dev relay (`https://<relay>/<tunnel>/`), or null when it isn't one.
+ * HTTPS and WSS only. A relay address is always a development build's, and owns no package name.
+ */
+export function developmentRelayAddress(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "wss:") return null
+  if (parsed.username || parsed.password || parsed.port) return null
+  const host = parsed.hostname.toLowerCase()
+  if (!DEVELOPMENT_RELAY_HOSTS.includes(host)) return null
+  const tunnel = RELAY_TUNNEL_PATH.exec(parsed.pathname)?.[1]
+  return tunnel ? `https://${host}/${tunnel}/` : null
 }
 
 /**

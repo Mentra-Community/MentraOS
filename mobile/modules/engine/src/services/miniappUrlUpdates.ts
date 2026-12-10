@@ -30,9 +30,9 @@
  * A miniapp that is about to start waits for its check first (`checkBeforeStart`), within {@link START_UPDATE_LIMITS},
  * so that another build installs while it is still stopped and nothing is asked once it runs.
  *
- * A development build (a developer's computer, as `mentra dev` serves it: a local address, or an HTTPS address in front
- * of it) updates by the same rule, with its own (`runLocal`): HTTP is allowed on the local network; there is no domain
- * rule, registry or sign-in; a redirect must stay where the build came from (`developmentAddress.ts`); the request has
+ * A development build (a developer's computer, as `mentra dev` serves it: a local address, or Mentra's dev relay)
+ * updates by the same rule, with its own (`runLocal`): HTTP is allowed on the local network; there is no domain rule or
+ * registry, and only the relay asks for sign-in, which the phone answers with the local build's token; a redirect must stay where the build came from (`developmentAddress.ts`); the request has
  * {@link LOCAL_CHECK_TIMEOUT_MS}; and another build installs and restarts the miniapp without asking. It is never
  * checked by a pass, which would ask a developer's address on every network the phone joins: only when the miniapp
  * starts, and when `mentra dev`'s console connection opens or signals a new build (`checkNow`). Those checks skip neither for the minute rule nor for the

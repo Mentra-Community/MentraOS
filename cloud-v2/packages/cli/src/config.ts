@@ -21,6 +21,26 @@ export interface CliConfig {
   cliClientId: string
 }
 
+/**
+ * Mentra's dev relay for each Mentra Core: `mentra dev`, signed in, reaches the developer's own phone through it from
+ * any network. A Private Cloud has none.
+ */
+const DEV_RELAYS: Record<string, string> = {
+  "https://core.mentraglass.com": "https://mentra.run",
+  "https://core.staging.us-west-2.mentraglass.com": "https://staging.mentra.run",
+  "https://core.dev.us-west-2.mentraglass.com": "https://dev.mentra.run",
+}
+
+/** The dev relay of the Core at `coreUrl`, or null. */
+export function devRelayUrl(coreUrl: string): string | null {
+  return DEV_RELAYS[coreUrl] ?? null
+}
+
+/** The Core whose dev relay is `relayUrl`, or null. */
+export function coreOfDevRelay(relayUrl: string): string | null {
+  return Object.keys(DEV_RELAYS).find(core => DEV_RELAYS[core] === relayUrl) ?? null
+}
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 
 function setting(value: string | undefined): string {

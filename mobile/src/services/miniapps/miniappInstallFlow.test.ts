@@ -560,7 +560,7 @@ describe("a link opens the miniapp with nothing to press", () => {
 
   it.each([
     ["a development build from the local network", {...preview, local: true, development: true}],
-    ["a development build from an HTTPS address", {...preview, development: true}],
+    ["a development build from the dev relay", {...preview, development: true}],
     ["an install that replaces the copy the person has", {...preview, alreadyInstalled: true}],
   ])("still asks through the sheet for %s, with the splash closed", async (_case, served) => {
     mockConfirm.mockImplementationOnce(async () => {

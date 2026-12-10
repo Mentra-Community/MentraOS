@@ -1,6 +1,6 @@
 {
   "name": "@mentra/miniapp-cli",
-  "version": "0.1.0-dev.3",
+  "version": "0.1.0-dev.4",
   "description": "Dev tools for MentraOS miniapps",
   "type": "module",
   "bin": {
@@ -14,6 +14,7 @@
     ".": "./src/api.ts",
     "./build-helpers": "./src/build-helpers.ts",
     "./lan": "./src/lan.ts",
+    "./relay-protocol": "./src/relay-protocol.ts",
     "./package.json": "./package.json"
   },
   "scripts": {

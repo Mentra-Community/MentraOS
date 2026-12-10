@@ -16,7 +16,7 @@
     },
     "../cloud-v2/packages/cli": {
       "name": "@mentra/cli",
-      "version": "2.0.0-dev.3",
+      "version": "2.0.0-dev.4",
       "bin": {
         "mentra": "./src/index.ts",
       },
@@ -454,7 +454,7 @@
     },
     "miniapp-cli": {
       "name": "@mentra/miniapp-cli",
-      "version": "0.1.0-dev.3",
+      "version": "0.1.0-dev.4",
       "bin": {
         "mentra-miniapp": "./src/index.ts",
       },

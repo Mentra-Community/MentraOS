@@ -1956,9 +1956,9 @@ describe("a dev app from a local address", () => {
   })
 })
 
-describe("a dev app from mentra dev behind an HTTPS address", () => {
+describe("a dev app from mentra dev through Mentra's dev relay", () => {
   const dev = "com.acme.notes@dev"
-  const address = "https://laptop.tail1234.ts.net:8443/"
+  const address = "https://staging.mentra.run/abcdefghijklmnop/"
   const nextSha = "d".repeat(64)
 
   function devManifest(overrides: Record<string, unknown> = {}) {
@@ -1967,7 +1967,7 @@ describe("a dev app from mentra dev behind an HTTPS address", () => {
       version: "0.1.0",
       name: "Notes",
       bundle: {url: `bundle-${nextSha.slice(0, 8)}.zip`, sha256: nextSha},
-      development: {reload: "wss://laptop.tail1234.ts.net:8443/__mentra_dev"},
+      development: {reload: "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev"},
       ...overrides,
     }
   }
@@ -1984,12 +1984,16 @@ describe("a dev app from mentra dev behind an HTTPS address", () => {
     expect(localInstalls[0].bundleUrl).toBe(`${address}bundle-dddddddd.zip`)
     expect(localInstalls[0].install).toMatchObject({
       sourceUrl: address,
-      reloadUrl: "wss://laptop.tail1234.ts.net:8443/__mentra_dev",
+      reloadUrl: "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev",
     })
   })
 
-  test("refuses a redirect, a miniapp.json or a bundle from another host", async () => {
+  test("refuses a redirect, a miniapp.json or a bundle from another host or tunnel", async () => {
     responses = [{status: 302, url: `${address}miniapp.json`, location: "https://evil.example/miniapp.json"}]
+    await updater().checkNow(dev)
+    responses = [
+      {status: 302, url: `${address}miniapp.json`, location: "https://staging.mentra.run/bbbbbbbbbbbbbbbb/miniapp.json"},
+    ]
     await updater().checkNow(dev)
     responses = [{status: 200, url: "https://evil.example/miniapp.json", body: JSON.stringify(devManifest())}]
     await updater().checkNow(dev)

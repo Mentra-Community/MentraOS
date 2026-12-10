@@ -243,20 +243,27 @@ save, installs the new build and restarts the miniapp. `mentra-miniapp dev
 --production` serves the production build the same way, without watching for
 saves: the phone takes a new build the next time the miniapp opens. See the [CLI reference](/app-devs/reference/cli#dev).
 
-When the phone can't share your Wi-Fi:
+When the phone can't share your Wi-Fi, sign in once and run `dev` through the
+Mentra CLI:
 
-- An Android phone: plug it in and run `mentra-miniapp dev --usb`.
-- Put `dev` behind an HTTPS address only your devices reach, such as
-  [Tailscale Serve](https://tailscale.com/kb/1312/serve) on your tailnet:
-  `tailscale serve --bg --https=8443 http://localhost:<port>`. `dev` then
-  prints that address and a link that opens it in the Mentra App, from any
-  network the phone has. The Mentra App installs `dev` behind an HTTPS address
-  as a local build too, since its server names its live-reload connection, and
-  saves reload through the same address. Serve your backend the same way, and
-  point the miniapp at its HTTPS address.
+```bash
+bunx @mentra/cli login
+bunx @mentra/cli dev --backend-port 3150   # --backend-port: your backend, if it runs on this computer
+```
+
+It also opens your build at a Mentra address, `https://mentra.run/<tunnel>/`,
+and prints a link that opens it in the Mentra App from any network the phone
+has, cellular included. Saves reload through it, and your backend is at
+`<address>__backend/`: point the miniapp at that URL. Only your own Mentra
+account reaches that address, from the Mentra App you're signed in to: the
+relay checks every request, and your computer opens no port. The address stays
+the same for you and that package, so the phone keeps its install.
+
+An Android phone can also use a cable: `mentra-miniapp dev --usb`.
 
 Avoid a public tunnel (`cloudflared`, `ngrok`): anyone with its address
-reaches your dev server.
+reaches your dev server, and a public address isn't a local build: its package
+name must [match the domain](#3-match-the-package-name-to-your-domain).
 
 Nothing vouches for a local build's package name, so a local build could claim
 any name. Two rules make that useless:

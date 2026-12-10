@@ -18,8 +18,8 @@
  * app (`<pkg>@dev`, `<pkg>@local`), beside any release of the name: never registered, with no domain rule, updated
  * from its address only, with its own data, tokens marked as a local build's, and no system privileges
  * ({@link installLocalBuild}). A local address has no domain to own a package name, so whatever it serves is one, over
- * HTTP or HTTPS. An HTTPS address serves one when its server names a console (`mentra dev`, behind an HTTPS proxy such
- * as `tailscale serve`). A system miniapp and a Fleet assignment install the release, and never touch either.
+ * HTTP or HTTPS. Mentra's dev relay serves one to its developer (`mentra dev`, signed in), who answers its sign-in
+ * challenge. A system miniapp and a Fleet assignment install the release, and never touch either.
  */
 import type {FleetInstallFailureReason, RegistryRegisterRequest, RegistryRegisterResponse} from "@mentra/cloud-protocol"
 import {
@@ -50,7 +50,7 @@ import {miniappPins, type MiniappPinReader} from "./miniappPins"
 import {installMiniappRelease, MiniappInstallCancelledError, type ReleaseInstallOptions} from "./miniappReleaseInstall"
 import {miniappAppId, type MiniappAppOrigin} from "./miniappAppId"
 import {developmentReloadUrl, miniappUpdateUrl, servedReload} from "./miniappUrlUpdates"
-import {isDevelopmentBuildUrl} from "./developmentAddress"
+import {isDevelopmentBuildUrl, isDevelopmentRelayUrl} from "./developmentAddress"
 import {isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "./systemMiniappTrust"
 
@@ -224,16 +224,24 @@ export function createMiniappInstaller(
       assertCurrent()
       return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
     }
-    const served = await readServedManifest(deps, target.url, false)
-    assertCurrent()
-    // A server that names its console (`mentra dev`) and asked for no sign-in serves the package's dev app.
-    if (!served.challenge && developmentReloadUrl(servedReload(served.manifest), served.url)) {
+    // Mentra's dev relay serves the package's dev app (`mentra dev`, signed in) to its developer, who signs in.
+    if (isDevelopmentRelayUrl(target.url)) {
       assertPersonInstalls(target.url, options)
+      const served = await readServedManifest(deps, target.url, false)
+      assertCurrent()
+      if (!developmentReloadUrl(servedReload(served.manifest), served.url)) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} serves no development build`)
+      }
+      if (served.challenge && served.challenge.packageName !== served.manifest.packageName) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} asked for sign-in as another package`)
+      }
       if (!isDevelopmentBuildUrl(served.url, target.url) || !isDevelopmentBuildUrl(served.bundleUrl, target.url)) {
-        throw new InstallMiniappError("not_a_miniapp", `${target.url} serves a development build from another host`)
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} serves a development build from elsewhere`)
       }
       return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
     }
+    const served = await readServedManifest(deps, target.url, false)
+    assertCurrent()
     const {manifest} = served
     const packageName = manifest.packageName
     if (options.expectedPackageName !== undefined && packageName !== options.expectedPackageName) {
