@@ -35,7 +35,8 @@
  * the contract's (`@mentra/workspace-contract`), shared with the portals and the Developer Console.
  *
  * Tools: `GET /:workspaceId/tools` answers every member the tools a workspace key they made would reach, read and
- * write, by their role there (`services/mcp/catalog.ts`), each as `GET /api/tools` lists it.
+ * write, by their role there (`services/mcp/catalog.ts`), each as `GET /api/tools` lists it (`items`), and apart
+ * (`unassigned`) the deployment's default miniapps with tools that the workspace doesn't assign, which no key reaches.
  *
  * Members: `GET /:workspaceId/members` names each member with the last name a sign-in through Core's
  * provider carried, trimmed (`name`, null when none has), all of them read in one query.
@@ -75,11 +76,12 @@ import {
   type WorkspaceMemberPolicy,
   type WorkspaceRole,
   type WorkspaceSummary,
+  type WorkspaceToolsResponse,
 } from "@mentra/workspace-contract"
 import {Hono} from "hono"
 import type {WorkspaceAuditEventRow} from "../../models/workspace-audit-event.model"
-import {workspaceTools} from "../../services/mcp/catalog"
-import {listed} from "../tools/tools.api"
+import {unassignedWorkspaceTools, workspaceTools} from "../../services/mcp/catalog"
+import {listed, unassignedListed} from "../tools/tools.api"
 import {
   assignSeat,
   assignSeats,
@@ -373,12 +375,19 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   // --- Tools -----------------------------------------------------------------
 
   // What a key the caller made here would reach, read and write: the tools of the workspace's assigned miniapps that
-  // their role is shown, the list `GET /api/tools` gives such a key. Every member sees their own. An Organization
-  // Admin or operator key that isn't a member acts as an Owner (`authorization.service`).
+  // their role is shown (`items`, the list `GET /api/tools` gives such a key), and, apart, the deployment's default
+  // miniapps with tools that the workspace doesn't assign (`unassigned`): no key reaches those until it does. Every
+  // member sees their own. An Organization Admin or operator key that isn't a member acts as an Owner
+  // (`authorization.service`).
   app.get("/:workspaceId/tools", requireWorkspaceCapability("workspace.read"), async (c) => {
+    const workspaceId = c.req.param("workspaceId")
     const role = c.get("workspaceAuthorization")?.membership?.role ?? "owner"
-    const tools = await workspaceTools({workspaceId: c.req.param("workspaceId"), role, read: true, write: true})
-    return c.json({items: tools.map(listed)})
+    const [tools, unassigned] = await Promise.all([
+      workspaceTools({workspaceId, role, read: true, write: true}),
+      unassignedWorkspaceTools({workspaceId, role}),
+    ])
+    const body: WorkspaceToolsResponse = {items: tools.map(listed), unassigned: unassignedListed(unassigned)}
+    return c.json(body)
   })
 
   // --- Licenses --------------------------------------------------------------

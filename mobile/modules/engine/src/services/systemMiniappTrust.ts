@@ -1,17 +1,15 @@
+import {firstPartyMiniappUrl as urlOnMiniappHost} from "@mentra/cloud-protocol/miniapp-url"
+
 import type {IslandConfigValues} from "../runtime/bootstrap"
 
 import {isPackageNameAllowedForUrl} from "./miniappDomainRule"
 
-/** `<firstPartyMiniappsUrl><packageName>/`: where Mentra hosts this system package, if configured. */
+/**
+ * `<firstPartyMiniappsUrl><packageName>/`: where Mentra hosts this system package, if configured. The address is
+ * `@mentra/cloud-protocol`'s, the one Core answers Fleet for a default miniapp, so the two never differ.
+ */
 export function firstPartyMiniappUrl(config: IslandConfigValues, packageName: string): string | undefined {
-  const base = config.firstPartyMiniappsUrl?.trim()
-  if (!base) return undefined
-  try {
-    const url = new URL(packageName + "/", base.endsWith("/") ? base : base + "/")
-    return url.protocol === "https:" ? url.href : undefined
-  } catch {
-    return undefined
-  }
+  return urlOnMiniappHost(config.firstPartyMiniappsUrl, packageName)
 }
 
 /**

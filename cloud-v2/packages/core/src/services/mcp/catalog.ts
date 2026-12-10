@@ -16,11 +16,15 @@
  * that workspace and their role there (spec open question 3). An action with a `role` is listed only to workspace keys, which carry a role.
  *
  * The list is read again at every call, so an uninstall, an archive or a narrowed grant takes effect at once.
+ *
+ * `unassignedWorkspaceTools` is never a caller's list: it is what Portal shows, greyed, of the deployment's default
+ * miniapps a workspace doesn't assign, so a member sees what turning on "Install automatically" would give a key.
  */
 
 import {readConfigurationDeclaration} from "@mentra/cloud-protocol/miniapp-configuration"
 import type {WorkspaceRole} from "@mentra/workspace-contract"
 import {createLogger} from "@mentra/cloud-shared"
+import {DEFAULT_MINIAPP_PACKAGES} from "../../api/client/deployment.api"
 import {MiniappRegistryEntryModel} from "../../models/miniapp-registry.model"
 import {backendUrlOf} from "../registry/form-process.service"
 import {installedUrls, newestInstalledUrl} from "../registry/installs.service"
@@ -214,15 +218,35 @@ export async function workspaceTools({
 }
 
 /**
- * A workspace's assigned miniapps, each read from the build the workspace runs: the URL a member's phone reported most
- * recently (a company's variant names its own backend), else the package's most recently verified URL when no
- * member's phone has reported one.
+ * The tools of the deployment's default miniapps (`DEFAULT_MINIAPP_PACKAGES`) that this workspace doesn't assign, as
+ * `role` is shown them, read and write: what Portal's Integrations shows, greyed, as the tools a key would reach once
+ * the workspace turns on "Install automatically". No key reaches them: `catalogFor` lists only assigned miniapps.
  */
-async function assignedMiniapps(workspaceId: string): Promise<InstalledMiniapp[]> {
+export async function unassignedWorkspaceTools({workspaceId, role}: {workspaceId: string; role: WorkspaceRole}): Promise<CatalogTool[]> {
+  const assigned = new Set(await assignedPackageNames(workspaceId))
+  const candidates = DEFAULT_MINIAPP_PACKAGES.filter((packageName) => !assigned.has(packageName))
+  return workspaceCatalogFrom(await workspaceBuilds(workspaceId, candidates), role, {read: true, write: true})
+}
+
+/** The packages a workspace assigns ("Install automatically"), in its order. */
+async function assignedPackageNames(workspaceId: string): Promise<string[]> {
   const assigned = await WorkspaceAssignedPackagesModel.findOne({workspaceId})
     .select({_id: 0, packageNames: 1})
     .lean<{packageNames?: string[]} | null>()
-  const packageNames = assigned?.packageNames ?? []
+  return assigned?.packageNames ?? []
+}
+
+/** A workspace's assigned miniapps, each read from the build the workspace runs (`workspaceBuilds`). */
+async function assignedMiniapps(workspaceId: string): Promise<InstalledMiniapp[]> {
+  return workspaceBuilds(workspaceId, await assignedPackageNames(workspaceId))
+}
+
+/**
+ * These packages, each read from the build a workspace runs: the URL a member's phone reported most recently (a
+ * company's variant names its own backend), else the package's most recently verified URL when no member's phone has
+ * reported one. A package with no verified, unarchived build is left out.
+ */
+async function workspaceBuilds(workspaceId: string, packageNames: readonly string[]): Promise<InstalledMiniapp[]> {
   if (packageNames.length === 0) return []
   const verified = await MiniappRegistryEntryModel.find({packageName: {$in: packageNames}, verification: "verified"}).lean<RegistryEntryRow[]>()
   const archived = await archivedUrls(verified)

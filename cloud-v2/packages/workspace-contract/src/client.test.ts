@@ -965,6 +965,26 @@ describe("the miniapp registry", () => {
     }
   })
 
+  test("readDeploymentDefaults GETs the defaults, signed, each with its address or null", async () => {
+    const defaults = [
+      {packageName: "com.mentra.notes", url: "https://miniapps.staging.mentraglass.com/com.mentra.notes/"},
+      {packageName: "com.mentra.captions", url: null},
+    ]
+    const {client, calls} = clientFor(() => json({defaults}))
+    expect(await client.readDeploymentDefaults()).toEqual(defaults)
+    expect(calls[0].method).toBe("GET")
+    expect(calls[0].url).toBe(`${BASE}/api/internal/registry/defaults`)
+    expect(verifies(calls[0])).toBe(true)
+  })
+
+  test("readDeploymentDefaults is null from a Core without the route, and fails closed on the wrong shape", async () => {
+    expect(await clientFor(() => json({error: "not_found"}, 404)).client.readDeploymentDefaults()).toBeNull()
+    for (const answer of [{}, {defaults: "com.mentra.notes"}, {defaults: [{url: null}]}, {defaults: [{packageName: "com.mentra.notes", url: 1}]}]) {
+      await expectClientError(clientFor(() => json(answer)).client.readDeploymentDefaults(), "bad_response")
+    }
+    await expectClientError(clientFor(() => json({error: "server_error"}, 500)).client.readDeploymentDefaults(), "core_unavailable")
+  })
+
   test("readRegistryVersions is null from a Core without the route, forbidden for not_a_member, and keeps a 429's status", async () => {
     expect(await clientFor(() => json({error: "not_found"}, 404)).client.readRegistryVersions(versionsAsk)).toBeNull()
     expect(await clientFor(() => new Response("Not Found", {status: 404})).client.readRegistryVersions(versionsAsk)).toBeNull()

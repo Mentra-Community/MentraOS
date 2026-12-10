@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { CredentialView, WorkspaceToolView } from "@mentra/workspace-contract";
+import type { CredentialView, UnassignedToolsMiniappView, WorkspaceToolView } from "@mentra/workspace-contract";
+import type { AnchorHTMLAttributes } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ClientSteps, curlFor, integrationKeys, IntegrationsScreen } from "./components/integrations-panel";
+import { ClientSteps, curlFor, integrationKeys, IntegrationsScreen, MiniappIcon, toolsSummary, ToolsList } from "./components/integrations-panel";
 import { CREDENTIALS, detailFor, offlineApi, renderSeeded, TOKEN, WORKSPACE_ID } from "./test-fixtures";
 
 const URLS = { mcpUrl: "https://mcp.mentra.test/mcp", toolsUrl: "https://mcp.mentra.test/api/tools" };
@@ -30,6 +31,7 @@ const GET_REPORT: WorkspaceToolView = {
   tool: "get_report",
   name: "reports__get_report",
   miniappName: "Reports",
+  miniappIconUrl: "https://miniapps.mentra.test/com.example.reports/icon.png",
   description: "One report, by its id.",
   access: "read",
   inputSchema: { type: "object", properties: { id: { type: "string", description: "The report's id." } }, required: ["id"] },
@@ -41,10 +43,22 @@ const DELETE_REPORT: WorkspaceToolView = {
   tool: "delete_report",
   name: "reports__delete_report",
   miniappName: "Reports",
+  miniappIconUrl: "https://miniapps.mentra.test/com.example.reports/icon.png",
   description: "Delete a report.",
   access: "write",
   inputSchema: { type: "object", properties: {} },
   path: "/api/tools/reports/delete_report",
+};
+
+const NOTES: UnassignedToolsMiniappView = {
+  miniapp: "notes",
+  packageName: "com.mentra.notes",
+  miniappName: "Mentra Notes",
+  miniappIconUrl: null,
+  tools: [
+    { tool: "get_notes", name: "notes__get_notes", description: "The person's notes.", access: "read" },
+    { tool: "set_transcription_enabled", name: "notes__set_transcription_enabled", description: "Switch transcription.", access: "write" },
+  ],
 };
 
 const WRITE_KEY: CredentialView = { ...TOOLS_KEY, credentialId: "cred_sync", name: "Sync", scopes: ["tools.read", "tools.write"] };
@@ -101,10 +115,10 @@ describe("integrations panel", () => {
     const { api } = offlineApi();
     const markup = renderSeeded(
       api,
-      { detail: detailFor("member"), tools: [GET_REPORT, DELETE_REPORT] },
+      { detail: detailFor("member"), tools: { items: [GET_REPORT, DELETE_REPORT], unassigned: [] } },
       <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} />,
     );
-    expect(markup).toContain(">Reports</h3>");
+    expect(markup).toContain(">Reports</span>");
     expect(markup).toContain("One report, by its id.");
     expect(markup).toContain("The report&#x27;s id.");
     expect(markup).toContain(">Reads</span>");
@@ -125,5 +139,68 @@ describe("integrations panel", () => {
     expect(curlFor(DELETE_REPORT, URLS.toolsUrl)).toBe(
       'curl -X POST https://mcp.mentra.test/api/tools/reports/delete_report \\\n  -H "Authorization: Bearer $MENTRA_KEY"',
     );
+  });
+
+  test("each miniapp is one section, closed at first: its icon, name and a summary, opening to its tools", () => {
+    const markup = renderToStaticMarkup(
+      <ToolsList tools={{ items: [GET_REPORT, DELETE_REPORT], unassigned: [] }} toolsUrl={URLS.toolsUrl} />,
+    );
+    expect(markup.match(/<details class="group\/miniapp"/g)).toHaveLength(1);
+    expect(markup).not.toMatch(/<details[^>]*\sopen/);
+    expect(markup).toContain('<summary');
+    expect(markup).toContain('src="https://miniapps.mentra.test/com.example.reports/icon.png"');
+    expect(markup).toContain(">2 tools · 1 makes changes</span>");
+    // Inside: each tool as before, with its own "Show call".
+    expect(markup.indexOf(">Reports</span>")).toBeLessThan(markup.indexOf("One report, by its id."));
+    expect(markup.match(/Show call/g)).toHaveLength(2);
+    expect(markup).not.toContain("Turn on Install automatically");
+  });
+
+  test("a summary counts the tools and those that make changes", () => {
+    expect(toolsSummary([{ access: "read" }, { access: "read" }])).toBe("2 tools · read only");
+    expect(toolsSummary([{ access: "read" }])).toBe("1 tool · read only");
+    expect(toolsSummary([{ access: "read" }, { access: "write" }, { access: "read" }])).toBe("3 tools · 1 makes changes");
+    expect(toolsSummary([{ access: "write" }, { access: "write" }])).toBe("2 tools · 2 make changes");
+  });
+
+  test("a miniapp without an icon, or with one that isn't a web address, gets a letter tile", () => {
+    const tile = renderToStaticMarkup(<MiniappIcon id="notes" name="Mentra Notes" iconUrl={null} />);
+    expect(tile).toContain("data-letter-tile");
+    expect(tile).toContain(">M</span>");
+    expect(renderToStaticMarkup(<MiniappIcon id="x" name="x" iconUrl="javascript:alert(1)" />)).not.toContain("<img");
+    const image = renderToStaticMarkup(<MiniappIcon id="x" name="x" iconUrl="https://cdn.test/x.png" size={40} />);
+    expect(image).toContain('<img src="https://cdn.test/x.png"');
+    expect(image).toContain("width:40px;height:40px;border-radius:23%");
+  });
+
+  test("miniapps the workspace doesn't install automatically are greyed: their tools' names, no calls, and a link to Miniapps", () => {
+    const HostLink = (props: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => <a data-host-link="" {...props} />;
+    const markup = renderToStaticMarkup(
+      <ToolsList
+        tools={{ items: [GET_REPORT], unassigned: [NOTES] }}
+        toolsUrl={URLS.toolsUrl}
+        miniappsLink={{ href: "/fleet?fleet=miniapps", linkComponent: HostLink }}
+      />,
+    );
+    expect(markup).toMatch(/Turn on Install automatically in <a data-host-link="" href="\/fleet\?fleet=miniapps"[^>]*>Miniapps<\/a> to use these with a key\./);
+    expect(markup).toContain('data-unassigned="notes" aria-disabled="true"');
+    expect(markup).toContain(">Mentra Notes</span>");
+    expect(markup).toContain(">Not installed automatically</span>");
+    expect(markup).toContain(">2 tools · 1 makes changes</span>");
+    expect(markup).toContain("get_notes, set_transcription_enabled");
+    // Not openable, and nothing to call: only the assigned miniapp is a section with calls.
+    expect(markup.match(/<details class="group\/miniapp"/g)).toHaveLength(1);
+    expect(markup).not.toContain("/api/tools/notes/");
+    expect(markup).not.toContain("The person&#x27;s notes.");
+  });
+
+  test("with no assigned miniapp offering tools, the greyed ones say why there are none; with neither, a plain empty state", () => {
+    const greyed = renderToStaticMarkup(<ToolsList tools={{ items: [], unassigned: [NOTES] }} toolsUrl={URLS.toolsUrl} />);
+    expect(greyed).toContain("None of the miniapps this workspace installs automatically offers tools.");
+    expect(greyed).toContain("Turn on Install automatically in Miniapps to use these with a key.");
+    expect(greyed).not.toContain("<details");
+    const empty = renderToStaticMarkup(<ToolsList tools={{ items: [], unassigned: [] }} toolsUrl={URLS.toolsUrl} />);
+    expect(empty).toContain("No tools yet.");
+    expect(empty).not.toContain("assigns a miniapp that offers them");
   });
 });

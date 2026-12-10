@@ -670,6 +670,8 @@ export interface WorkspaceToolView {
   name: string
   /** The miniapp's name, from its manifest. */
   miniappName: string
+  /** The miniapp's icon, as the registry resolved it; null when it has none. An older Core leaves it out. */
+  miniappIconUrl?: string | null
   description: string
   /** `read` needs a key with `tools.read`; `write` one with `tools.write`. */
   access: "read" | "write"
@@ -679,6 +681,32 @@ export interface WorkspaceToolView {
   outputSchema?: Record<string, unknown>
   /** Where to POST a call, under the tools URL's origin: `/api/tools/<miniapp>/<tool>`. */
   path: string
+}
+
+/**
+ * A miniapp that offers tools but that the workspace doesn't assign ("Install automatically" is off): one of the
+ * deployment's default miniapps. A key reaches none of its tools until the workspace assigns it; these are the tools
+ * a key the caller made would reach then, by their role.
+ */
+export interface UnassignedToolsMiniappView {
+  /** The tool names' prefix, as `WorkspaceToolView.miniapp`. */
+  miniapp: string
+  packageName: string
+  /** The miniapp's name, from its manifest. */
+  miniappName: string
+  /** The miniapp's icon, as the registry resolved it; null when it has none. */
+  miniappIconUrl: string | null
+  tools: Array<Pick<WorkspaceToolView, "tool" | "name" | "description" | "access">>
+}
+
+/**
+ * `GET /api/workspaces/:id/tools`: `items`, what a key the caller made would reach (the list `GET /api/tools` gives
+ * it), and `unassigned`, the miniapps it would reach too once the workspace assigns them. An older Core leaves
+ * `unassigned` out.
+ */
+export interface WorkspaceToolsResponse {
+  items: WorkspaceToolView[]
+  unassigned?: UnassignedToolsMiniappView[]
 }
 
 /**
@@ -867,6 +895,21 @@ export interface RegistryLookupEntry {
 export interface RegistryLookupResponse {
   /** Every package asked about; null for one the registry has no entry for. */
   entries: Record<string, RegistryLookupEntry | null>
+}
+
+/**
+ * One of the miniapps this Core's deployment gives every phone (`GET /api/client/deployment`), and the address phones
+ * install it from: `@mentra/cloud-protocol`'s `firstPartyMiniappUrl` on the deployment's miniapp host
+ * (`CLOUD_CORE_MINIAPPS_URL`). `url` is null when Core isn't told that host.
+ */
+export interface RegistryDeploymentDefault {
+  packageName: string
+  url: string | null
+}
+
+/** `GET /api/internal/registry/defaults` (Fleet): every default miniapp of this deployment, in Core's order. */
+export interface RegistryDeploymentDefaultsResponse {
+  defaults: RegistryDeploymentDefault[]
 }
 
 /** `429` from `versions`: the admin has had Core read too many URLs this hour. `Retry-After` says when to ask again. */

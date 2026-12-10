@@ -11,7 +11,7 @@ import {
   type WorkspaceCapability,
   type WorkspaceDetail,
   type WorkspaceRole,
-  type WorkspaceToolView,
+  type WorkspaceToolsResponse,
 } from "@mentra/workspace-contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
@@ -171,7 +171,7 @@ export interface Seed {
   members?: MemberView[];
   invitations?: InvitationView[];
   credentials?: CredentialView[];
-  tools?: WorkspaceToolView[];
+  tools?: Required<WorkspaceToolsResponse>;
   licenses?: LicenseView[];
   audit?: { items: AuditEventView[]; next: string | null };
 }

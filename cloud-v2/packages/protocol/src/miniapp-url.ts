@@ -105,6 +105,24 @@ export function isPackageNameAllowedForUrl(packageName: string, url: string): bo
 }
 
 /**
+ * Where a deployment's own miniapp installs from: `<miniappsUrl><packageName>/` on the deployment's miniapp host, such
+ * as `https://miniapps.mentraglass.com/com.mentra.notes/`. The Mentra App installs each default miniapp from it and
+ * keeps Mentra's miniapps updated from it (its host is the deployment manifest's `artifacts.firstPartyMiniappsUrl`),
+ * and Core answers it for each default to Fleet (`CLOUD_CORE_MINIAPPS_URL`), so the phone and the server never
+ * compute it apart. Undefined without a host, or for one that isn't an HTTPS URL.
+ */
+export function firstPartyMiniappUrl(miniappsUrl: string | null | undefined, packageName: string): string | undefined {
+  const base = miniappsUrl?.trim()
+  if (!base) return undefined
+  try {
+    const url = new URL(packageName + "/", base.endsWith("/") ? base : base + "/")
+    return url.protocol === "https:" ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Mentra's dev relay, one per deployment: `mentra dev`, signed in, serves the developer's development build to their
  * own phone at `https://<relay>/<tunnel>/` (cloud-v2/dev-relay).
  */
