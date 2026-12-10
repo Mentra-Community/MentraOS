@@ -21,7 +21,7 @@ import {Platform} from "react-native"
 import BluetoothSdk, {type OtaProgress, type OtaStatus} from "@mentra/bluetooth-sdk"
 import GlobalEventEmitter from "../utils/GlobalEventEmitter"
 import {isGlassesConnected, useGlassesStore} from "../stores/glasses"
-import {resolveOtaManifestUrl} from "./otaManifestUrl"
+import {refreshOtaManifestUrl, resolveOtaManifestUrl} from "./otaManifestUrl"
 import {hotspotOtaTransport, type HotspotOtaPhase} from "./HotspotOtaTransport"
 import {OTA_ERROR_ENGLISH_COPY, phoneOtaErrorCopyKey} from "./OtaErrorMapping"
 import type {OtaArtifactFailure} from "./OtaArtifactFailure"
@@ -1990,7 +1990,13 @@ class OtaInstallCoordinator {
         return
       }
       const state = useGlassesStore.getState()
-      let otaVersionUrl = resolveOtaManifestUrl(state.otaVersionUrl, state.buildNumber)
+      // The check before an install resolved the pin; a resumed install with nothing resolved fetches it.
+      let otaVersionUrl =
+        this.selectedTransport === "hotspot"
+          ? null
+          : (resolveOtaManifestUrl(state.otaVersionUrl, state.buildNumber) ??
+            (await refreshOtaManifestUrl(state.otaVersionUrl, state.buildNumber)))
+      if (!isCurrentAttempt()) return
       if (this.selectedTransport === "hotspot") {
         if (!this.hotspotServing()) {
           if (!this.preparedCheckResult) {

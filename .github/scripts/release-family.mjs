@@ -415,7 +415,7 @@ export function createReleasePlan({
     artifactNames: {
       releasePlan: `mentra-release-plan-${releaseIdentity}.json`,
       releaseManifest: `mentra-release-${releaseIdentity}.json`,
-      otaManifest: `mentra-live-ota-${releaseIdentity}.json`,
+      otaManifest: `mentra-ota-${releaseIdentity}.json`,
       // Dev releases publish no portable OTA bundle. Beta releases build one;
       // production publishes a byte-identical copy of the promoted beta's.
       ...(channel === "dev" ? {} : {otaBundle: `mentra-live-ota-bundle-${releaseIdentity}.zip`}),

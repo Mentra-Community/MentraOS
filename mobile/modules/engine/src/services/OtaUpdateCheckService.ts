@@ -8,13 +8,13 @@ import {
   hasConfiguredModernOtaManifestPin,
   isHeldByOtaOverride,
   isLegacyOtaManifestSelected,
-  refreshLive2OtaManifestUrl,
-  resolveOtaManifestUrl,
+  OtaManifestResolveError,
+  refreshOtaManifestUrl,
 } from "./otaManifestUrl"
 import {resolveOtaReleaseVersion} from "./otaReleaseVersion"
 import {isLive2SystemVersion, selectLive2SystemUpdate, selectMtkUpdate} from "./mtkUpdate"
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
-import {isPhoneOtaProfile, type OtaModelProfile, type Sw5100Image} from "./otaModelProfile"
+import {isPhoneOtaProfile, type OtaModelProfile} from "./otaModelProfile"
 import {observeManifestNativeErrors} from "./otaNativeNetworkDiagnostics"
 
 export interface VersionInfo {
@@ -61,8 +61,9 @@ export interface VersionJson {
   /** Added by this app on a downgrade: the older release's manifest predates the newer MTK. */
   mtk_downgrade_patches?: MtkPatch[]
   bes_firmware?: BesFirmware
-  /** Reserved for Mentra Live 2; no phone code consumes it yet. */
-  sw5100_images?: Sw5100Image[]
+  /** Mentra Live 2's SW5100 system (live2-ota-manifest.mjs), in place of Live 1's mtk_* keys. */
+  sw5100_patches?: MtkPatch[]
+  sw5100_full_ota?: MtkFullOta
   versionCode?: number
   versionName?: string
   downloadUrl?: string
@@ -629,9 +630,21 @@ export async function checkCurrentGlassesForUpdate(
   }
 
   if (deviceChanged()) return emptyCheckResult("disconnected")
-  if (live2) await refreshLive2OtaManifestUrl()
+  let manifestUrl: string | null
+  try {
+    manifestUrl = await refreshOtaManifestUrl(useGlassesStore.getState().otaVersionUrl, buildNumber)
+  } catch (error) {
+    if (!(error instanceof OtaManifestResolveError)) throw error
+    if (deviceChanged()) return emptyCheckResult("disconnected")
+    // Reported like a manifest that could not be fetched (checkForOtaUpdate): retryable or unavailable.
+    return emptyCheckResult(undefined, {
+      checkFailureReason: error.reason,
+      buildNumber,
+      mtkFirmwareVersion,
+      besFirmwareVersion,
+    })
+  }
   if (deviceChanged()) return emptyCheckResult("disconnected")
-  const manifestUrl = resolveOtaManifestUrl(useGlassesStore.getState().otaVersionUrl, buildNumber)
   if (!manifestUrl && isHeldByOtaOverride(buildNumber)) {
     // The override took these glasses to its set and they can't follow it further: up to date there.
     console.log("OTA: glasses are at the developer override's set; nothing to install until it is cleared")

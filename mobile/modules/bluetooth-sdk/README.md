@@ -666,18 +666,18 @@ The Bluetooth SDK exposes the lower-level commands and transport capabilities
 that Mentra Engine and native apps build on. They are not a replacement for the
 Engine coordinator:
 
-- `setOtaVersionUrl(url)` selects the manifest used by subsequent checks and installs. Use this
-  for a customer-controlled internal update server.
-- `getOtaVersionUrl()` returns the selected manifest, or the SDK-version-pinned Mentra manifest
+- `setOtaVersionUrl(url)` selects the OTA index or Mentra Live manifest used by subsequent checks
+  and installs. Use this for a customer-controlled internal update server.
+- `getOtaVersionUrl()` returns the selected URL, or the SDK-version-pinned Mentra OTA index
   when no override was supplied.
-- `checkForOtaUpdate()` fetches the configured manifest and resolves with `true` when an ASG APK, MTK, or BES update is available.
-- `startOtaUpdate()` sends `ota_start` with the same configured manifest URL and resolves with the ASG start ack after your app presents the update and the user accepts it.
+- `checkForOtaUpdate()` resolves the configured URL to Mentra Live's manifest and resolves with `true` when an ASG APK, MTK, or BES update is available. A release's OTA index names each glasses model's manifest with its sha256; the SDK takes Mentra Live's entry and checks its sha256. A URL that is itself a Mentra Live manifest is used as it is.
+- `startOtaUpdate()` sends `ota_start` with that resolved Mentra Live manifest URL (never the index) and resolves with the ASG start ack after your app presents the update and the user accepts it.
 - `queryOtaStatus()` returns the correlated status for the active session.
 - `@mentra/bluetooth-sdk/ota-transport` exposes scoped hotspot networking,
   the local OTA artifact server and Mentra Live 2 BES updates over the phone's
   Bluetooth link (`besBleOta`) without exposing native module internals.
 
-Release CI embeds an immutable manifest URL and checksum into every published
+Release CI embeds an immutable OTA index URL and checksum into every published
 SDK distribution. The completed coordinated release record correlates the SDK
 package with its exact manifest and, for beta and stable releases, its OTA bundle. A completed release is available at
 `https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v<releaseIdentity>`

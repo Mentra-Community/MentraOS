@@ -1598,15 +1598,15 @@ class MentraBluetoothSdk private constructor(
         }
     }
 
-    /** Select the HTTP(S) manifest used by subsequent OTA checks and installs. */
+    /** Select the HTTP(S) OTA index (or Mentra Live manifest) used by subsequent OTA checks and installs. */
     fun setOtaVersionUrl(otaVersionUrl: String) {
         configuredOtaVersionUrl = OtaManifestChecker.normalizeHttpUrl(otaVersionUrl)
     }
 
-    /** Return the configured OTA manifest, or this SDK release's default manifest. */
+    /** Return the configured OTA index or manifest, or this SDK release's default OTA index. */
     fun getOtaVersionUrl(): String = configuredOtaVersionUrl ?: OtaManifestDefaults.defaultOtaVersionUrl()
 
-    /** Fetch the configured OTA manifest and return whether any ASG/BES/MTK update is available. */
+    /** Resolve the configured OTA index to Mentra Live's manifest and return whether any ASG/BES/MTK update is available. */
     suspend fun checkForOtaUpdate(): Boolean {
         val status = getFreshGlassesStatus()
         if (!status.connected) {
@@ -1633,8 +1633,7 @@ class MentraBluetoothSdk private constructor(
             )
         }
 
-        val manifestUrl = resolveOtaVersionUrl(status)
-        val manifest = OtaManifestChecker.fetch(manifestUrl)
+        val manifest = OtaManifestChecker.resolve(resolveOtaVersionUrl(status))?.manifest ?: return false
         val otaStatus = waitForOtaManifestStatus(status, manifest)
         return OtaManifestChecker.hasUpdate(
             otaStatus.buildNumber,
@@ -1684,8 +1683,11 @@ class MentraBluetoothSdk private constructor(
 
     /** Start the OTA flow after your app has presented the available update to the user. */
     suspend fun startOtaUpdate(): OtaStartAckEvent {
-        val otaVersionUrl = resolveOtaVersionUrl(getFreshGlassesStatus())
-        return startOtaUpdate(otaVersionUrl)
+        val pin = resolveOtaVersionUrl(getFreshGlassesStatus())
+        val resolved =
+            OtaManifestChecker.resolve(pin)
+                ?: throw BluetoothSdkException("no_ota_manifest", "OTA manifest $pin has no Mentra Live firmware.")
+        return startOtaUpdate(resolved.url)
     }
 
     private suspend fun startOtaCommand(otaVersionUrl: String): OtaStartAckEvent {
@@ -1813,7 +1815,7 @@ class MentraBluetoothSdk private constructor(
         if (isLegacyAsgOtaStartBuild(status.buildNumber)) {
             return OtaManifestDefaults.LEGACY_PROD_OTA_VERSION_URL
         }
-        // SDK consumers are pinned to the manifest built for their SDK version.
+        // SDK consumers are pinned to the OTA index built for their SDK version.
         // A future glasses-advertised URL should not silently change that pairing.
         return configuredOtaVersionUrl ?: OtaManifestDefaults.defaultOtaVersionUrl()
     }

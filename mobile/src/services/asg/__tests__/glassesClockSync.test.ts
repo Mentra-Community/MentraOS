@@ -43,8 +43,19 @@ jest.mock("../../../../modules/engine/src/stores/glasses", () => ({
 }))
 
 describe("glassesClockSync", () => {
+  const realFetch = global.fetch
+  afterAll(() => {
+    global.fetch = realFetch
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
+    // The pin is a Mentra Live manifest, not an index: the retry starts from the pin itself.
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({versionCode: 1}),
+    })) as unknown as typeof fetch
     resetOtaClockFixCooldownForTests()
     jest.spyOn(Date, "now").mockReturnValue(1_700_000_000_000)
   })

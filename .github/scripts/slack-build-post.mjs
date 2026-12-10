@@ -1,3 +1,4 @@
+import {download, resolveModelManifest} from "./ota-index.mjs"
 import {androidInstallUrl} from "./release-artifact-storage.mjs"
 
 // Every Slack build post, in one layout: the PR builds in #pr-builds, the dev
@@ -8,7 +9,7 @@ import {androidInstallUrl} from "./release-artifact-storage.mjs"
 //   feature → dev · by someone · abc1234 · Dev backend
 //   [🤖 Mentra] [🍎 Mentra] [🤖 Bluetooth example] [🍎 Bluetooth example] [📚 Docs]
 //   ➖ Missing: 🍎 Bluetooth example (failed)
-//   🕶️ ASG 3.4.0 (build 340) · BES 26.11.4.0 · MTK MentraLive_20261101
+//   🕶️ ASG 3.4.0 (build 340) · BES 26.11.4.0 · MTK MentraLive_20261101 · Live 2 V1.2 · BES 26.11.4.0
 //   ⚠️ <each problem, with its logs>                         [Logs]
 //
 // Details opens the page that has everything else: the PR comment, or the
@@ -66,20 +67,37 @@ export function installButtons(apps) {
       platform === "Android" ? androidInstallUrl(url) : url, primary ? "primary" : undefined))
 }
 
-/** The glasses versions an OTA manifest of this release or PR build (`releaseVersion`) targets. */
-export function otaTargets(manifest, releaseVersion) {
-  if (manifest?.releaseVersion !== releaseVersion) throw new Error("OTA manifest belongs to a different build")
+/**
+ * The glasses versions the OTA file a release or PR build (`releaseVersion`) pins installs: Mentra Live's
+ * `{asg, bes, mtk}` and, when it has Mentra Live 2 firmware, `live2: {system, bes}`. `pin` is `{url}`, or
+ * `{url, bytes}` once downloaded: an OTA index or, before the index, Mentra Live's manifest (ota-index.mjs).
+ */
+export async function otaTargets(pin, releaseVersion, fetchImpl = fetch) {
+  const bytes = pin.bytes ?? (await download(pin.url, fetchImpl))
+  const resolve = async (model) => {
+    const resolved = await resolveModelManifest({url: pin.url, bytes}, model, fetchImpl)
+    if (resolved && resolved.manifest?.releaseVersion !== releaseVersion)
+      throw new Error("OTA manifest belongs to a different build")
+    return resolved?.manifest
+  }
+  const manifest = await resolve("mentra_live")
+  if (!manifest) throw new Error("The OTA file names no Mentra Live manifest")
   const asg = manifest.apps?.["com.mentra.asg_client"]
   const bes = manifest.bes_firmware?.version
   const mtk = manifest.mtk_full_ota?.end_firmware
   if (!asg?.versionName || !Number.isSafeInteger(asg.versionCode) || asg.versionCode <= 0 || !bes || !mtk)
     throw new Error("OTA manifest is missing ASG, BES or MTK target metadata")
-  return {asg, bes, mtk}
+  const live2 = await resolve("mentra_live_2")
+  if (!live2) return {asg, bes, mtk}
+  const system = live2.sw5100_full_ota?.end_firmware
+  if (!system || !live2.bes_firmware?.version) throw new Error("Mentra Live 2's OTA manifest is missing its system or BES target")
+  return {asg, bes, mtk, live2: {system, bes: live2.bes_firmware.version}}
 }
 
-/** `{asg: {versionName, versionCode}, bes, mtk}` as one line. */
-export const glassesLine = ({asg, bes, mtk}) =>
-  `:dark_sunglasses: ASG *${slackText(asg.versionName, 120)}* (build ${asg.versionCode}) · BES *${slackText(bes, 120)}* · MTK *${slackText(mtk, 120)}*`
+/** `{asg: {versionName, versionCode}, bes, mtk, live2?: {system, bes}}` as one line. */
+export const glassesLine = ({asg, bes, mtk, live2}) =>
+  `:dark_sunglasses: ASG *${slackText(asg.versionName, 120)}* (build ${asg.versionCode}) · BES *${slackText(bes, 120)}* · MTK *${slackText(mtk, 120)}*${
+    live2 ? ` · Live 2 *${slackText(live2.system, 120)}* · BES *${slackText(live2.bes, 120)}*` : ""}`
 
 /**
  * A build post: `title` is mrkdwn already escaped, `facts` plain strings for the small line under it, `problems`
@@ -88,7 +106,8 @@ export const glassesLine = ({asg, bes, mtk}) =>
  * Details to show.
  * @param {{text: string, title: string, details?: string, facts?: string[],
  *   apps?: {name: string, installs: {platform: string, url?: string, missing?: string}[]}[], docs?: string,
- *   glasses?: {asg: {versionName: string, versionCode: number}, bes: string, mtk: string}, glassesNote?: string,
+ *   glasses?: {asg: {versionName: string, versionCode: number}, bes: string, mtk: string, live2?: {system: string, bes: string}},
+ *   glassesNote?: string,
  *   problems?: {text: string, url?: string, icon?: string}[]}} post
  */
 export function buildPost({text, title, details, facts = [], actions = [], apps = [], docs, glasses, glassesNote, problems = []}) {

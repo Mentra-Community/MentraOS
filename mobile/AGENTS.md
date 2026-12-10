@@ -51,7 +51,9 @@ derives `X.Y.Z-dev.N` or `X.Y.Z-beta.N` identities without source edits.
   newer release needs a new build.
 - Pull request Android APKs and signed iPhone/Mac apps are pinned to
   `ota-pr-<n>-<head sha>.json` in the `pr-builds` artifact CDN release, published by the `MentraOS ASG Client Build`
-  workflow for the same PR head. It points at the coordinated ASG artifact
+  workflow for the same PR head: the OTA index, which names each glasses
+  model's manifest (`-mentra-live.json`, `-mentra-live-2.json`), as a release's
+  `mentra-ota-<id>.json` does. Mentra Live's points at the coordinated ASG artifact
   whose source fingerprint matches the PR (no ASG build needed) or, when none
   exists, at an ASG client built from the PR. Installing a PR ASG over a
   coordinated build is a version-code downgrade that the exact-pin OTA flow

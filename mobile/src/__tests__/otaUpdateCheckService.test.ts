@@ -57,7 +57,9 @@ describe("OtaUpdateCheckService", () => {
       totalSize: 0,
     }
     useGlassesStore.getState().setOtaUpdateAvailable(newOffer)
-    resolve({
+    // The manifest is resolved first (otaManifestUrl.ts): its fetch starts a few ticks later.
+    for (let tick = 0; tick < 100 && !resolve; tick++) await Promise.resolve()
+    resolve?.({
       ok: true,
       status: 200,
       json: async () => ({versionCode: 39, versionName: "old offer", downloadUrl: "https://cdn/asg.apk"}),
@@ -293,7 +295,7 @@ describe("OtaUpdateCheckService", () => {
       useGlassesStore.getState().setGlassesInfo(live2Glasses)
     })
 
-    it("never installs the Live 1 release pin: without its mentra_live_2 pointer it offers nothing", async () => {
+    it("never installs a Mentra Live manifest: a pin that names no Live 2 manifest offers nothing", async () => {
       global.fetch = serve({
         apps: {"com.mentra.asg_client": {versionCode: 99}},
         mtk_full_ota: {...fullOta, platform: "mt6761"},
@@ -308,13 +310,17 @@ describe("OtaUpdateCheckService", () => {
       ])
     })
 
-    it("follows the release pin's mentra_live_2 pointer to Live 2's own manifest", async () => {
+    it("resolves the release's OTA index to Live 2's own manifest", async () => {
       const live2Url = "https://artifactscdn.example/releases/v1/mentra-live-2-ota-1.json"
-      const live2 = {mtk_patches: [], mtk_full_ota: fullOta, bes_firmware: besFirmware}
+      const live2 = {product: "mentra-live-2", sw5100_patches: [], sw5100_full_ota: fullOta, bes_firmware: besFirmware}
       const live2Bytes = new TextEncoder().encode(JSON.stringify(live2))
       const sha256 = require("node:crypto").createHash("sha256").update(live2Bytes).digest("hex")
       const files: Record<string, unknown> = {
-        "https://ota.example/app-pinned-version.json": {mtk_full_ota: {platform: "mt6761"}, mentra_live_2: {url: live2Url, sha256}},
+        "https://ota.example/app-pinned-version.json": {
+          releaseVersion: "1",
+          mentra_live: {url: "https://artifactscdn.example/releases/v1/mentra-live-ota-1.json", sha256: "0".repeat(64)},
+          mentra_live_2: {url: live2Url, sha256},
+        },
         [live2Url]: live2,
       }
       global.fetch = jest.fn((url: string) =>
@@ -337,15 +343,16 @@ describe("OtaUpdateCheckService", () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
       await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = serve({
+        product: "mentra-live-2",
         apps: {"com.mentra.asg_client": {versionCode: 99}},
-        mtk_patches: [],
-        mtk_full_ota: fullOta,
+        sw5100_patches: [],
+        sw5100_full_ota: fullOta,
         bes_firmware: besFirmware,
       }) as unknown as typeof fetch
 
       const result = await checkCurrentGlassesForUpdate(options)
 
-      // Once for a mentra_live_2 pointer (none: the override is Live 2's manifest), once for the check.
+      // Once to resolve it (not an index: Live 2's manifest itself), once for the check.
       expect((global.fetch as unknown as jest.Mock).mock.calls.map((call) => call[0])).toEqual([
         "http://192.168.1.2:8080/live2.json",
         "http://192.168.1.2:8080/live2.json",
@@ -362,7 +369,7 @@ describe("OtaUpdateCheckService", () => {
       useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: "37863", besFirmwareVersion: "3.6.0.4912"})
       await useSettingsStore.getState().setSetting("super_mode", true, false)
       await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
-      global.fetch = serve({mtk_full_ota: fullOta, bes_firmware: besFirmware}) as unknown as typeof fetch
+      global.fetch = serve({product: "mentra-live-2", sw5100_full_ota: fullOta, bes_firmware: besFirmware}) as unknown as typeof fetch
 
       const result = await checkCurrentGlassesForUpdate(options)
 
@@ -397,7 +404,7 @@ describe("OtaUpdateCheckService", () => {
           Promise.resolve({
             apps: {"com.mentra.asg_client": {versionCode: 40}},
             mtk_patches: [patch],
-            sw5100_images: [{version: "1", url: "https://cdn/sw.img", sha256: "a".repeat(64), size: 1}],
+            sw5100_full_ota: {end_firmware: "306000181", url: "https://cdn/sw.zip", sha256: "a".repeat(64), size: 1},
           }),
       } as unknown as Response),
     ) as unknown as typeof fetch
@@ -412,8 +419,8 @@ describe("OtaUpdateCheckService", () => {
     expect(result.skippedReason).toBeUndefined()
     expect(result.updates).toContain("mtk")
     expect(result.mtkPatch?.url).toBe(patch.url)
-    // SW5100 images are reserved manifest shape only: Live 1 never reads them.
-    expect(result.updates).not.toContain("sw5100")
+    // Live 2's SW5100 keys are never read for Live 1.
+    expect(result.mtkPatch?.end_firmware).toBe("20260908.10")
   })
 
   it("checks normally when the glasses report the stock client package", async () => {

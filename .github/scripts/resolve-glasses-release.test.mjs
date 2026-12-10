@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {createHash} from "node:crypto"
 import test from "node:test"
 
 import {releaseRecordSha256, serializeReleaseRecord} from "./release-family.mjs"
@@ -10,7 +11,9 @@ import {
 
 const COMMIT = "a".repeat(40)
 const OTHER_COMMIT = "b".repeat(40)
-const SHA = "c".repeat(64)
+// Mentra Live's manifest, the file every release pinned before the OTA index.
+const LIVE = serializeReleaseRecord({releaseVersion: "3.3.0-beta.1", apps: {}, mtk_patches: []})
+const SHA = createHash("sha256").update(LIVE).digest("hex")
 const BETA_SHA = "d".repeat(64)
 
 function release(tag, fields = {}) {
@@ -62,12 +65,11 @@ function recordFor(plan, ota, extra = {}) {
 
 function storeFrom(documents) {
   const byUrl = new Map()
-  for (const [url, value] of documents) byUrl.set(url, serializeReleaseRecord(value))
+  for (const [url, value] of documents) byUrl.set(url, typeof value === "string" ? value : serializeReleaseRecord(value))
   return {
     async fetchImpl(url) {
       const body = byUrl.get(url)
-      if (!body) return {ok: false, status: 404, async text() { return "" }}
-      return {ok: true, status: 200, async text() { return body }}
+      return body ? new Response(body) : new Response("", {status: 404})
     },
   }
 }
@@ -100,7 +102,7 @@ test("a published stable release beats a newer dev prerelease, a draft, and Priv
   const record = recordFor(plan, ota, {promotion})
   const planUrl = `https://cdn.example/${container}/plan.json`
   const recordUrl = `https://cdn.example/${container}/record.json`
-  const documents = storeFrom([[planUrl, plan], [recordUrl, record]])
+  const documents = storeFrom([[planUrl, plan], [recordUrl, record], [otaUrl, LIVE]])
   const index = indexOf(container, [
     {...asset(container, `mentra-release-plan-${identity}.json`), url: planUrl},
     {...asset(container, `mentra-release-${identity}.json`), url: recordUrl},
@@ -137,7 +139,7 @@ test("a production release whose OTA entry is the selected beta file marked publ
     const record = recordFor(plan, {status: "published", coordinate, url: otaUrl, sha256: SHA}, {promotion})
     const planUrl = `https://cdn.example/${container}/plan.json`
     const recordUrl = `https://cdn.example/${container}/record.json`
-    const documents = storeFrom([[planUrl, plan], [recordUrl, record]])
+    const documents = storeFrom([[planUrl, plan], [recordUrl, record], [otaUrl, LIVE]])
     const index = indexOf(container, [
       {...asset(container, `mentra-release-plan-${identity}.json`), url: planUrl},
       {...asset(container, `mentra-release-${identity}.json`), url: recordUrl},
@@ -183,7 +185,7 @@ test("staging selects the greatest complete beta triplet and ignores an OTA-only
   const record = recordFor(plan, ota)
   const planUrl = "https://cdn.example/new-plan.json"
   const recordUrl = "https://cdn.example/new-record.json"
-  const documents = storeFrom([[planUrl, plan], [recordUrl, record]])
+  const documents = storeFrom([[planUrl, plan], [recordUrl, record], [otaUrl, LIVE]])
   const indexes = new Map([
     [oldContainer, indexOf(oldContainer, [
       asset(oldContainer, `mentra-release-plan-${older}.json`),
@@ -220,7 +222,7 @@ test("a missing beta page is allowed and a mismatched page commit is not", async
   const record = recordFor(plan, {status: "published", coordinate: `mentra-live-ota-${identity}.json`, url: otaUrl, sha256: SHA})
   const planUrl = "https://cdn.example/dev-plan.json"
   const recordUrl = "https://cdn.example/dev-record.json"
-  const documents = storeFrom([[planUrl, plan], [recordUrl, record]])
+  const documents = storeFrom([[planUrl, plan], [recordUrl, record], [otaUrl, LIVE]])
   const index = indexOf(container, [
     {...asset(container, `mentra-release-plan-${identity}.json`), url: planUrl},
     {...asset(container, `mentra-release-${identity}.json`), url: recordUrl},
@@ -317,4 +319,39 @@ test("authentication, rate limit, and short downloads fail before a pin is retur
     }),
     (error) => error.exitCode === 12,
   )
+})
+
+test("a release that pins an OTA index resolves to its Mentra Live manifest", async () => {
+  const identity = "3.6.0-dev.12"
+  const container = "mentra-builds-v3.6.0"
+  const base = `https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/${container}`
+  const liveUrl = `${base}/mentra-live-ota-${identity}.json`
+  const indexUrl = `${base}/mentra-ota-${identity}.json`
+  const run = async (otaIndex, recordedSha) => {
+    const bytes = serializeReleaseRecord(otaIndex)
+    const sha = recordedSha ?? createHash("sha256").update(bytes).digest("hex")
+    const plan = planFor(identity, "dev", container)
+    plan.artifactNames.otaManifest = `mentra-ota-${identity}.json`
+    const record = recordFor(plan, {status: "published", coordinate: `mentra-ota-${identity}.json`, url: indexUrl, sha256: sha})
+    const documents = storeFrom([[`${base}/plan.json`, plan], [`${base}/record.json`, record], [indexUrl, bytes], [liveUrl, LIVE]])
+    const index = indexOf(container, [
+      {...asset(container, `mentra-release-plan-${identity}.json`), url: `${base}/plan.json`},
+      {...asset(container, `mentra-release-${identity}.json`), url: `${base}/record.json`},
+      {...asset(container, `mentra-ota-${identity}.json`, sha), url: indexUrl},
+    ])
+    return resolveGlassesRelease({
+      track: "dev",
+      complete: true,
+      releases: [release(container, {prerelease: true})],
+      fetchImpl: documents.fetchImpl,
+      readIndex: async () => index,
+    })
+  }
+  const live2 = {url: `${base}/mentra-live-2-ota-${identity}.json`, sha256: "e".repeat(64)}
+  const pin = await run({releaseVersion: identity, mentra_live: {url: liveUrl, sha256: SHA}, mentra_live_2: live2})
+  assert.equal(pin.otaUrl, liveUrl)
+  assert.equal(pin.otaSha256, SHA)
+  await assert.rejects(run({releaseVersion: identity, product: "mentra-live-2"}), /names no Mentra Live manifest/)
+  await assert.rejects(run({releaseVersion: identity, mentra_live: {url: liveUrl, sha256: "f".repeat(64)}}), /not the index's/)
+  await assert.rejects(run({releaseVersion: identity, mentra_live: {url: liveUrl, sha256: SHA}}, "a".repeat(64)), /does not match its release record/)
 })

@@ -26,8 +26,8 @@ const {
   hasConfiguredModernOtaManifestPin,
   isHeldByOtaOverride,
   isLegacyOtaManifestSelected,
-  refreshLive2OtaManifestUrl,
-  resetLive2OtaManifestUrl,
+  refreshOtaManifestUrl,
+  resetOtaManifestUrl,
   resolveOtaManifestUrl,
 } = await import("../otaManifestUrl")
 
@@ -35,11 +35,20 @@ beforeEach(() => {
   profile = "live1_mtk"
   settings.super_mode = true
   settings.ota_version_url = "https://ota.example.com/older-set.json"
+  resetOtaManifestUrl()
 })
 
+const PIN = "https://ota.example.com/pin.json"
+const LIVE_URL = "https://artifactscdn.example/releases/v1/mentra-live-ota-1.json"
+const LIVE_BODY = JSON.stringify({releaseVersion: "1", mtk_full_ota: {platform: "mt6761"}})
 const LIVE2_URL = "https://artifactscdn.example/releases/v1/mentra-live-2-ota-1.json"
-const LIVE2_BODY = JSON.stringify({product: "mentra-live-2", mtk_full_ota: {platform: "sw5100"}})
-const LIVE2_SHA256 = createHash("sha256").update(LIVE2_BODY).digest("hex")
+const LIVE2_BODY = JSON.stringify({releaseVersion: "1", product: "mentra-live-2", sw5100_full_ota: {platform: "sw5100"}})
+const sha256 = (body: string) => createHash("sha256").update(body).digest("hex")
+const INDEX = JSON.stringify({
+  releaseVersion: "1",
+  mentra_live: {url: LIVE_URL, sha256: sha256(LIVE_BODY)},
+  mentra_live_2: {url: LIVE2_URL, sha256: sha256(LIVE2_BODY)},
+})
 
 function fakeFetch(files: Record<string, string>): typeof fetch {
   return (async (input: RequestInfo | URL) => {
@@ -48,63 +57,79 @@ function fakeFetch(files: Record<string, string>): typeof fetch {
   }) as typeof fetch
 }
 
-test("Live 2 never gets a Live 1 pin or rescue manifest", async () => {
-  profile = "live2_sw5100"
+const offline = (async () => {
+  throw new TypeError("Network request failed")
+}) as unknown as typeof fetch
+
+test("each model resolves its own entry of the release's OTA index, checking its sha256", async () => {
   settings.ota_version_url = null
-  resetLive2OtaManifestUrl()
-  // Its ASG client reports build 1, which would otherwise read as a pre-39 Live 1 client.
-  expect(isLegacyOtaManifestSelected("1")).toBe(false)
-  expect(isHeldByOtaOverride("1")).toBe(false)
-  // Before the pin's pointer is read, and when the release has none.
-  expect(resolveOtaManifestUrl("https://ota.mentraglass.com/device.json", "1")).toBeNull()
-  expect(await refreshLive2OtaManifestUrl(fakeFetch({"https://ota.example.com/pin.json": "{}"}))).toBeNull()
-  expect(resolveOtaManifestUrl("https://ota.mentraglass.com/device.json", "1")).toBeNull()
+  const files = {[PIN]: INDEX, [LIVE_URL]: LIVE_BODY, [LIVE2_URL]: LIVE2_BODY}
+  // Before the index is read, nothing.
+  expect(resolveOtaManifestUrl(null, "40")).toBeNull()
+  expect(await refreshOtaManifestUrl(null, "40", fakeFetch(files))).toBe(LIVE_URL)
+  expect(resolveOtaManifestUrl(null, "40")).toBe(LIVE_URL)
+
+  profile = "live2_sw5100"
+  expect(resolveOtaManifestUrl(null, "1")).toBeNull()
+  expect(await refreshOtaManifestUrl(null, "1", fakeFetch(files))).toBe(LIVE2_URL)
+  expect(resolveOtaManifestUrl(null, "1")).toBe(LIVE2_URL)
+
+  // Other bytes than the index names: never installed, reported as an unavailable pin.
+  await expect(
+    refreshOtaManifestUrl(null, "1", fakeFetch({...files, [LIVE2_URL]: `${LIVE2_BODY} `})),
+  ).rejects.toMatchObject({reason: "pin_unavailable"})
+  // A network failure keeps the last resolution.
+  await refreshOtaManifestUrl(null, "1", fakeFetch(files))
+  expect(await refreshOtaManifestUrl(null, "1", offline)).toBe(LIVE2_URL)
+})
+
+test("with nothing resolved yet, a network failure is reported, not taken for a build without a pin", async () => {
+  settings.ota_version_url = null
+  await expect(refreshOtaManifestUrl(null, "40", offline)).rejects.toMatchObject({reason: "network"})
+  await expect(refreshOtaManifestUrl(null, "40", fakeFetch({}))).rejects.toMatchObject({reason: "pin_unavailable"})
+})
+
+test("a release before the index, with its nested mentra_live_2 pointer, is Mentra Live's manifest", async () => {
+  settings.ota_version_url = null
+  const combined = JSON.stringify({...JSON.parse(LIVE_BODY), mentra_live_2: {url: LIVE2_URL, sha256: sha256(LIVE2_BODY)}})
+  expect(await refreshOtaManifestUrl(null, "40", fakeFetch({[PIN]: combined}))).toBe(PIN)
+  profile = "live2_sw5100"
+  expect(await refreshOtaManifestUrl(null, "1", fakeFetch({[PIN]: combined}))).toBeNull()
+})
+
+test("a release without a model's entry offers that model nothing", async () => {
+  settings.ota_version_url = null
+  profile = "live2_sw5100"
+  const index = JSON.stringify({releaseVersion: "1", mentra_live: {url: LIVE_URL, sha256: sha256(LIVE_BODY)}})
+  expect(await refreshOtaManifestUrl(null, "1", fakeFetch({[PIN]: index}))).toBeNull()
   expect(hasConfiguredModernOtaManifestPin()).toBe(true)
 })
 
-test("Live 2 follows the release pin's pointer to its own manifest, checking its sha256", async () => {
+test("a pin or override that is a model manifest itself serves that model only", async () => {
+  // An older release's Mentra Live manifest, as the lab's downgrades set.
+  const older = "https://ota.example.com/older-set.json"
+  expect(await refreshOtaManifestUrl(null, "40", fakeFetch({[older]: LIVE_BODY}))).toBe(older)
   profile = "live2_sw5100"
-  settings.ota_version_url = null
-  resetLive2OtaManifestUrl()
-  const pin = JSON.stringify({mtk_full_ota: {platform: "mt6761"}, mentra_live_2: {url: LIVE2_URL, sha256: LIVE2_SHA256}})
-  expect(await refreshLive2OtaManifestUrl(fakeFetch({"https://ota.example.com/pin.json": pin, [LIVE2_URL]: LIVE2_BODY}))).toBe(
-    LIVE2_URL,
-  )
-  expect(resolveOtaManifestUrl(null, "1")).toBe(LIVE2_URL)
-
-  // Other bytes than the pointer's: not installed.
-  expect(
-    await refreshLive2OtaManifestUrl(fakeFetch({"https://ota.example.com/pin.json": pin, [LIVE2_URL]: `${LIVE2_BODY} `})),
-  ).toBeNull()
-  expect(resolveOtaManifestUrl(null, "1")).toBeNull()
-
-  // A network failure keeps the last resolution.
-  await refreshLive2OtaManifestUrl(fakeFetch({"https://ota.example.com/pin.json": pin, [LIVE2_URL]: LIVE2_BODY}))
-  expect(await refreshLive2OtaManifestUrl(fakeFetch({}))).toBe(LIVE2_URL)
-})
-
-test("Live 2's developer override is used as it is, or followed when it has a pointer", async () => {
-  profile = "live2_sw5100"
-  resetLive2OtaManifestUrl()
-  expect(resolveOtaManifestUrl(null, "1")).toBe("https://ota.example.com/older-set.json")
-  expect(
-    await refreshLive2OtaManifestUrl(fakeFetch({"https://ota.example.com/older-set.json": LIVE2_BODY})),
-  ).toBe("https://ota.example.com/older-set.json")
-
-  const release = JSON.stringify({mentra_live_2: {url: LIVE2_URL, sha256: LIVE2_SHA256}})
-  expect(
-    await refreshLive2OtaManifestUrl(
-      fakeFetch({"https://ota.example.com/older-set.json": release, [LIVE2_URL]: LIVE2_BODY}),
-    ),
-  ).toBe(LIVE2_URL)
-
+  expect(await refreshOtaManifestUrl(null, "1", fakeFetch({[older]: LIVE_BODY}))).toBeNull()
+  expect(await refreshOtaManifestUrl(null, "1", fakeFetch({[older]: LIVE2_BODY}))).toBe(older)
   // Out of super mode the override is inert: the release pin decides.
   settings.super_mode = false
   expect(resolveOtaManifestUrl(null, "1")).toBeNull()
 })
 
-test("glasses that can take a URL get the override", () => {
-  expect(resolveOtaManifestUrl(null, "39")).toBe("https://ota.example.com/older-set.json")
+test("Live 2 never gets a Live 1 rescue manifest", () => {
+  profile = "live2_sw5100"
+  settings.ota_version_url = null
+  // Its ASG client reports build 1, which would otherwise read as a pre-39 Live 1 client.
+  expect(isLegacyOtaManifestSelected("1")).toBe(false)
+  expect(isHeldByOtaOverride("1")).toBe(false)
+  expect(resolveOtaManifestUrl("https://ota.mentraglass.com/device.json", "1")).toBeNull()
+})
+
+test("glasses that can take a URL get the override", async () => {
+  const older = "https://ota.example.com/older-set.json"
+  expect(await refreshOtaManifestUrl(null, "39", fakeFetch({[older]: LIVE_BODY}))).toBe(older)
+  expect(resolveOtaManifestUrl(null, "39")).toBe(older)
   expect(settings.ota_version_url).toBe("https://ota.example.com/older-set.json")
 })
 

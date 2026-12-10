@@ -81,7 +81,8 @@ export function isLive2SystemVersion(version: string | undefined | null): boolea
 }
 
 /**
- * The Live 2 system package the glasses would install, mirroring the ASG client's VelaOtaPolicy:
+ * The Live 2 system package the glasses would install, mirroring the ASG client's VelaOtaPolicy
+ * (sw5100_patches and sw5100_full_ota in Live 2's manifest):
  * a patch from exactly this build, or else the full OTA, when the manifest pins another build. The
  * glasses also check device, platform, the package's metadata and that the target is newer; the
  * phone cannot see the build time, so it leaves that to them. Live 1's downgrade records are never
@@ -92,9 +93,9 @@ export function selectLive2SystemUpdate(manifest: VersionJson | undefined, curre
   if (!manifest || !isLive2SystemVersion(current)) return null
   const differs = (entry: Partial<MtkPatch> | null | undefined): boolean =>
     !!entry && typeof entry.end_firmware === "string" && live2VersionPattern.test(entry.end_firmware) && entry.end_firmware !== current
-  const patch = (manifest.mtk_patches ?? []).find((entry) => differs(entry) && entry.start_firmware === current)
+  const patch = (manifest.sw5100_patches ?? []).find((entry) => differs(entry) && entry.start_firmware === current)
   if (patch) return patch
-  const full = manifest.mtk_full_ota
+  const full = manifest.sw5100_full_ota
   return differs(full) && full!.start_firmware === undefined ? full! : null
 }
 

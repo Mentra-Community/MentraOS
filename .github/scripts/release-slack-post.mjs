@@ -88,9 +88,8 @@ export async function releaseFailureDetail(env, fetchImpl = fetch) {
 async function glasses(env, fetchImpl) {
   if (!env.OTA_MANIFEST_URL) return {}
   try {
-    const response = await fetchImpl(env.OTA_MANIFEST_URL, {signal: AbortSignal.timeout(20_000)})
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    return {glasses: otaTargets(await response.json(), env.RELEASE_IDENTITY)}
+    // The pinned OTA index, or Mentra Live's manifest before the index.
+    return {glasses: await otaTargets({url: env.OTA_MANIFEST_URL}, env.RELEASE_IDENTITY, fetchImpl)}
   } catch (error) {
     return {glassesNote: `Glasses versions unavailable (${error.message})`}
   }

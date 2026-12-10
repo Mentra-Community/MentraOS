@@ -2,12 +2,15 @@
 // Pin one published Mentra Live ASG/MTK/BES set for a refurbishment track.
 // Production uses only a public mentra-vX.Y.Z release. Staging and dev use the
 // newest complete artifact triplet in mentra-builds-vX.Y.Z. Nothing here talks
-// to a glasses device.
+// to a glasses device. A release pins its OTA index (mentra-ota-<id>.json),
+// or, before the index, Mentra Live's manifest (mentra-live-ota-<id>.json):
+// the pin returned names Mentra Live's manifest either way (ota-index.mjs).
 
 import {createHash} from "node:crypto"
 import path from "node:path"
 import {fileURLToPath} from "node:url"
 
+import {resolveModelManifest} from "./ota-index.mjs"
 import {gh, readPublicIndex} from "./release-artifact-storage.mjs"
 
 export const REPOSITORY = "Mentra-Community/MentraOS"
@@ -48,6 +51,8 @@ const IDENTITY_PATTERN =
 const BUILD_TAG_PATTERN = /^mentra-builds-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/
+// A release's pinned OTA file: its index, or Mentra Live's manifest before the index.
+const otaNames = (identity) => [`mentra-ota-${identity}.json`, `mentra-live-ota-${identity}.json`]
 
 export class GlassesReleaseError extends Error {
   constructor(message, exitCode = 1) {
@@ -126,7 +131,7 @@ async function readJson(url, fetchImpl) {
   const text = await response.text()
   if (!text || text.length < 2) fail(`Artifact download from ${url} was empty or truncated`, 12)
   try {
-    return {value: JSON.parse(text), sha256: createHash("sha256").update(text).digest("hex")}
+    return {value: JSON.parse(text), bytes: Buffer.from(text), sha256: createHash("sha256").update(text).digest("hex")}
   } catch {
     fail(`Artifact at ${url} is not JSON`, 12)
   }
@@ -153,7 +158,7 @@ function validateCommon(plan, record, planSha, identity, channel, container) {
     plan.artifactContainerTag !== container ||
     plan.artifactNames?.releasePlan !== `mentra-release-plan-${identity}.json` ||
     plan.artifactNames?.releaseManifest !== `mentra-release-${identity}.json` ||
-    plan.artifactNames?.otaManifest !== `mentra-live-ota-${identity}.json` ||
+    !otaNames(identity).includes(plan.artifactNames?.otaManifest) ||
     !COMMIT_PATTERN.test(plan.sourceCommit || "")
   ) {
     fail(`Release plan for ${identity} does not describe that ${channel} glasses set`, 12)
@@ -173,6 +178,20 @@ function validateCommon(plan, record, planSha, identity, channel, container) {
   httpsUrl(ota.url, "OTA manifest URL")
   if (!SHA256_PATTERN.test(ota.sha256 || "")) fail(`OTA manifest digest for ${identity} is not a SHA-256`, 12)
   return ota
+}
+
+// Mentra Live's manifest from the pinned file `ota`, whose bytes must be the ones the record names.
+async function liveManifest(ota, identity, fetchImpl) {
+  const pinned = await readJson(ota.url, fetchImpl)
+  if (pinned.sha256 !== ota.sha256) fail(`OTA file of ${identity} at ${ota.url} does not match its release record`, 12)
+  let live
+  try {
+    live = await resolveModelManifest({url: ota.url, bytes: pinned.bytes}, "mentra_live", fetchImpl)
+  } catch (error) {
+    fail(`Mentra Live manifest of ${identity} failed: ${error.message}`, 12)
+  }
+  if (!live) fail(`OTA file of ${identity} names no Mentra Live manifest`, 12)
+  return {url: live.url, sha256: live.sha256}
 }
 
 function pinFrom(track, channel, identity, container, plan, record, ota) {
@@ -222,7 +241,7 @@ async function resolveProduction({releases, repository, fetchImpl, readIndex}) {
     // The real 3.3.0 record names the selected beta's OTA file as "published";
     // a promotion that copied it records "promoted". Both are the same pinned file.
     !["promoted", "published"].includes(ota.status) ||
-    ota.coordinate !== `mentra-live-ota-${promotion?.selectedBetaIdentity}.json` ||
+    !otaNames(promotion?.selectedBetaIdentity).includes(ota.coordinate) ||
     !beta ||
     beta.channel !== "beta" ||
     beta.family !== identity ||
@@ -238,7 +257,8 @@ async function resolveProduction({releases, repository, fetchImpl, readIndex}) {
   }
   httpsUrl(promotion.selectedBetaManifest.url, "selected beta manifest URL")
   httpsUrl(ota.url, "promoted OTA manifest URL")
-  return pinFrom("production", "production", identity, container, plan, record, ota)
+  const live = await liveManifest(ota, identity, fetchImpl)
+  return pinFrom("production", "production", identity, container, plan, record, live)
 }
 
 function tripletIdentities(index, family, channel) {
@@ -251,8 +271,7 @@ function tripletIdentities(index, family, channel) {
     const parsed = parseReleaseIdentity(identity)
     if (!parsed || parsed.channel !== channel || parsed.family !== family) continue
     const record = assetNamed(index, `mentra-release-${identity}.json`)
-    const ota = assetNamed(index, `mentra-live-ota-${identity}.json`)
-    if (!record || !ota) continue
+    if (!record || !otaNames(identity).some((name) => assetNamed(index, name))) continue
     found.push(identity)
   }
   return found
@@ -282,23 +301,24 @@ async function resolvePrerelease({track, channel, releases, repository, fetchImp
   }
   const planName = `mentra-release-plan-${best.identity}.json`
   const recordName = `mentra-release-${best.identity}.json`
-  const otaName = `mentra-live-ota-${best.identity}.json`
   const planAsset = assetNamed(best.index, planName)
   const recordAsset = assetNamed(best.index, recordName)
-  const otaAsset = assetNamed(best.index, otaName)
   const planDownload = await readJson(planAsset.url, fetchImpl)
   const recordDownload = await readJson(recordAsset.url, fetchImpl)
   const plan = planDownload.value
   const record = recordDownload.value
   const ota = validateCommon(plan, record, planDownload.sha256, best.identity, channel, best.container)
+  const otaName = plan.artifactNames.otaManifest
+  const otaAsset = assetNamed(best.index, otaName)
   if (!["published", "reused", "promoted"].includes(ota.status) || ota.coordinate !== otaName) {
     fail(`Release record for ${best.identity} does not publish ${otaName}`, 12)
   }
-  if (ota.url !== otaAsset.url || otaAsset.digest !== `sha256:${ota.sha256}`) {
+  if (ota.url !== otaAsset?.url || otaAsset.digest !== `sha256:${ota.sha256}`) {
     fail(`Release record for ${best.identity} does not match the uploaded OTA manifest`, 12)
   }
   pageAgrees(releases, best.identity, plan.sourceCommit)
-  return pinFrom(track, channel, best.identity, best.container, plan, record, ota)
+  const live = await liveManifest(ota, best.identity, fetchImpl)
+  return pinFrom(track, channel, best.identity, best.container, plan, record, live)
 }
 
 export async function resolveGlassesRelease({

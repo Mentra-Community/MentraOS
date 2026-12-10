@@ -135,7 +135,7 @@ test("creates a deterministic release plan with exact dependency versions", () =
   assert.equal(plan.members["@mentra/engine"].dependencies["@mentra/bluetooth-sdk"], releaseIdentity)
   assert.equal(plan.members["@mentra/bluetooth-sdk"].publishTargets.length, 3)
   assert.equal(plan.members["@mentra/bluetooth-sdk"].dependencies["@mentra/cloud-protocol"], releaseIdentity)
-  assert.equal(plan.artifactNames.otaManifest, `mentra-live-ota-${releaseIdentity}.json`)
+  assert.equal(plan.artifactNames.otaManifest, `mentra-ota-${releaseIdentity}.json`)
   assert.equal(plan.artifactNames.otaBundle, `mentra-live-ota-bundle-${releaseIdentity}.zip`)
   assert.equal(plan.artifactNames.asgSelection, `mentra-live-asg-selection-${releaseIdentity}.json`)
   assert.equal(plan.artifactNames.androidStoreApp, `mentraos-${releaseIdentity}-android.aab`)

@@ -10,6 +10,7 @@ import {isDeepStrictEqual} from "node:util"
 import {NO_BUILD_RUN_NAME} from "./notify-pr-builds.mjs"
 import {androidReceiptName, validateAndroidReceipt} from "./pr-android-artifacts.mjs"
 import {iosReceiptName, validateIosReceipt} from "./pr-ios-artifacts.mjs"
+import {download, resolveModelManifest} from "./ota-index.mjs"
 import {packagingFingerprint, prApp} from "./pr-mobile-build.mjs"
 import {artifactUrl, readArtifactIndex} from "./release-artifact-storage.mjs"
 
@@ -49,8 +50,8 @@ async function readJson(fetchImpl, url) {
   return response.json()
 }
 
-/** What an OTA manifest installs, without its release version, names and URLs, which differ per head. */
-export function otaContent(manifest) {
+/** What Mentra Live's manifest installs, without its release version, names and URLs, which differ per head. */
+function liveContent(manifest) {
   const content = {
     asgSource: manifest?.asgSource?.fingerprint,
     asg: manifest?.apps?.["com.mentra.asg_client"]?.sha256,
@@ -69,7 +70,30 @@ export function otaContent(manifest) {
   return content
 }
 
-/** This head's OTA manifest, once mentra-asg-client-build.yml publishes it; undefined if it never does. */
+/** What Mentra Live 2's manifest installs, the same way: its system, patches and BES. */
+function live2Content(manifest) {
+  const content = {
+    system: manifest?.sw5100_full_ota?.sha256,
+    patches: manifest?.sw5100_patches?.map?.(({start_firmware, sha256}) => ({start_firmware, sha256})),
+    bes: manifest?.bes_firmware?.sha256,
+  }
+  if (!/^[a-f0-9]{64}$/.test(content.system ?? "") || !Array.isArray(content.patches) || !/^[a-f0-9]{64}$/.test(content.bes ?? ""))
+    throw new Error("Mentra Live 2's OTA manifest is missing its system or BES content")
+  return content
+}
+
+/**
+ * What a head's pinned OTA file (`pin`: `{url}` or `{url, bytes}`, an index or Mentra Live's manifest, ota-index.mjs)
+ * installs on each glasses model, null for a model it has no firmware for.
+ */
+export async function otaContent(pin, fetchImpl = fetch) {
+  const bytes = pin.bytes ?? (await download(pin.url, fetchImpl))
+  const live = await resolveModelManifest({url: pin.url, bytes}, "mentra_live", fetchImpl)
+  const live2 = await resolveModelManifest({url: pin.url, bytes}, "mentra_live_2", fetchImpl)
+  return {mentra_live: live && liveContent(live.manifest), mentra_live_2: live2 && live2Content(live2.manifest)}
+}
+
+/** This head's pinned OTA file's bytes, once mentra-asg-client-build.yml publishes it; undefined if it never does. */
 export async function waitForOtaManifest({github, context, env, fetchImpl = fetch, wait = sleep, now = Date.now}) {
   const asgStatus = async () => {
     try {
@@ -94,7 +118,7 @@ export async function waitForOtaManifest({github, context, env, fetchImpl = fetc
       cache: "no-store",
       signal: AbortSignal.timeout(60_000),
     })
-    if (response.ok) return response.json()
+    if (response.ok) return Buffer.from(await response.arrayBuffer())
     if (status === "completed") return undefined
     await wait(15_000)
   }
@@ -154,15 +178,17 @@ async function earlierPublication(options) {
     core.info("No earlier push of this PR published this app recently enough to reuse.")
     return undefined
   }
-  const manifest = await waitForOtaManifest({github, context, env, fetchImpl, wait, now})
-  if (!manifest) {
-    core.info("This head's OTA manifest is not published: no reuse.")
+  const bytes = await waitForOtaManifest({github, context, env, fetchImpl, wait, now})
+  if (!bytes) {
+    core.info("This head's OTA index is not published: no reuse.")
     return undefined
   }
-  if (manifest.releaseVersion !== `pr-${pr}-${env.PR_HEAD_SHA}`)
-    throw new Error("This head's OTA manifest belongs to another revision")
-  const earlier = await readJson(fetchImpl, found.receipt.app.otaManifestUrl)
-  if (!isDeepStrictEqual(otaContent(manifest), otaContent(earlier))) {
+  if (JSON.parse(bytes.toString("utf8")).releaseVersion !== `pr-${pr}-${env.PR_HEAD_SHA}`)
+    throw new Error("This head's OTA index belongs to another revision")
+  // Each model's manifest names this head, so the indexes always differ: compare what they install.
+  const current = await otaContent({url: env.PR_OTA_MANIFEST_URL, bytes}, fetchImpl)
+  const earlier = await otaContent({url: found.receipt.app.otaManifestUrl}, fetchImpl)
+  if (!isDeepStrictEqual(current, earlier)) {
     core.info(`The glasses software changed since ${found.receipt.headSha.slice(0, 10)}: no reuse.`)
     return undefined
   }
@@ -173,7 +199,7 @@ async function earlierPublication(options) {
  * Finds the receipt of an earlier push of this PR whose publication this head
  * can reuse: the same compiled app (its fingerprint and backend), packaging
  * and, on iOS, provisioning profile, files the sweep keeps, and the same
- * glasses software in both heads' OTA manifests.
+ * glasses software for each model in both heads' OTA files.
  * Sets the `unchanged` and `receipt` outputs. Anything missing, different or
  * unreadable means no reuse.
  */

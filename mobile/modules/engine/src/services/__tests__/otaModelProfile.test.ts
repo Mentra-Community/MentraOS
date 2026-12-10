@@ -58,18 +58,18 @@ describe("selectLive2SystemUpdate", () => {
   const full = {end_firmware: "37863", url: "http://mac:8080/ota-37863.zip", sha256: "c".repeat(64), size: 389581934}
 
   test("selects the full OTA when the glasses run another build", () => {
-    expect(selectLive2SystemUpdate({mtk_full_ota: full}, "37814")).toBe(full)
+    expect(selectLive2SystemUpdate({sw5100_full_ota: full}, "37814")).toBe(full)
   })
 
   test("prefers a patch from exactly the glasses' build", () => {
     const patch = {start_firmware: "37814", end_firmware: "37863", url: "http://mac:8080/p.zip"}
     const other = {start_firmware: "37700", end_firmware: "37863", url: "http://mac:8080/q.zip"}
-    expect(selectLive2SystemUpdate({mtk_patches: [other, patch], mtk_full_ota: full}, "37814")).toBe(patch)
+    expect(selectLive2SystemUpdate({sw5100_patches: [other, patch], sw5100_full_ota: full}, "37814")).toBe(patch)
   })
 
   test("offers nothing on the pinned build, on a Live 1 date, or without a package", () => {
-    expect(selectLive2SystemUpdate({mtk_full_ota: full}, "37863")).toBeNull()
-    expect(selectLive2SystemUpdate({mtk_full_ota: full}, "20260418")).toBeNull()
+    expect(selectLive2SystemUpdate({sw5100_full_ota: full}, "37863")).toBeNull()
+    expect(selectLive2SystemUpdate({sw5100_full_ota: full}, "20260418")).toBeNull()
     expect(selectLive2SystemUpdate({} as VersionJson, "37814")).toBeNull()
     expect(selectLive2SystemUpdate(undefined, "37814")).toBeNull()
   })

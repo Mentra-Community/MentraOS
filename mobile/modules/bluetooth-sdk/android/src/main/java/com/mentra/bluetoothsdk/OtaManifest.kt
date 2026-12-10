@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import org.json.JSONObject
 
 internal object OtaManifestDefaults {
@@ -21,6 +22,8 @@ internal object OtaManifestDefaults {
         return manifestUrl
     }
 }
+
+internal class ResolvedOtaManifest(val url: String, val manifest: JSONObject)
 
 internal object OtaManifestChecker {
     /**
@@ -51,21 +54,51 @@ internal object OtaManifestChecker {
         return uri.toString()
     }
 
-    fun fetch(otaVersionUrl: String): JSONObject {
-        val connection = URL(otaVersionUrl).openConnection() as HttpURLConnection
+    private fun fetchBytes(url: String): ByteArray {
+        val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
         connection.requestMethod = "GET"
         return try {
             val status = connection.responseCode
             if (status !in 200..299) {
-                throw BluetoothSdkException("ota_manifest_request_failed", "OTA manifest request failed with HTTP $status for $otaVersionUrl.")
+                throw BluetoothSdkException("ota_manifest_request_failed", "OTA manifest request failed with HTTP $status for $url.")
             }
-            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            connection.inputStream.use { it.readBytes() }
         } finally {
             connection.disconnect()
         }
     }
+
+    /**
+     * Mentra Live's manifest from [otaVersionUrl], and the URL the glasses must get in ota_start,
+     * or null when it names none. Releases pin an OTA index, `{mentra_live: {url, sha256},
+     * mentra_live_2: {...}}`: the manifest is Mentra Live's entry, checked against its sha256.
+     * A file without a mentra_live entry is a manifest itself (an older release, including its
+     * nested mentra_live_2 pointer, a self-hosted bundle, an
+     * override); Mentra Live 2's (`product: "mentra-live-2"`) is not Mentra Live's. The SDK only
+     * updates Mentra Live: its checker reads Mentra Live's keys (ASG APK, MTK, BES).
+     */
+    fun resolve(otaVersionUrl: String, fetch: (String) -> ByteArray = ::fetchBytes): ResolvedOtaManifest? {
+        val file = JSONObject(String(fetch(otaVersionUrl), Charsets.UTF_8))
+        if (!file.has(MODEL_KEY)) {
+            return if (file.optString("product") == "mentra-live-2") null else ResolvedOtaManifest(otaVersionUrl, file)
+        }
+        val entry = file.opt(MODEL_KEY) ?: return null
+        val url = (entry as? JSONObject)?.opt("url") as? String
+        val sha256 = (entry as? JSONObject)?.opt("sha256") as? String
+        if (url == null || !url.startsWith("https://") || sha256 == null || !Regex("[0-9a-f]{64}").matches(sha256)) {
+            throw BluetoothSdkException("invalid_ota_manifest", "OTA index $otaVersionUrl has an invalid $MODEL_KEY entry.")
+        }
+        val bytes = fetch(url)
+        val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        if (actual != sha256) {
+            throw BluetoothSdkException("invalid_ota_manifest", "OTA manifest $url has sha256 $actual, not $sha256.")
+        }
+        return ResolvedOtaManifest(url, JSONObject(String(bytes, Charsets.UTF_8)))
+    }
+
+    private const val MODEL_KEY = "mentra_live"
 
     fun hasUpdate(
         currentBuildNumber: String,

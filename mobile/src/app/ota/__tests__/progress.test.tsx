@@ -103,8 +103,19 @@ beforeAll(async () => {
   await initI18n()
 })
 
+const realFetch = global.fetch
+afterAll(() => {
+  global.fetch = realFetch
+})
+
 beforeEach(() => {
   jest.useFakeTimers()
+  // The release pin is a Mentra Live manifest, not an index: the update starts from the pin itself.
+  global.fetch = jest.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({versionCode: 1}),
+  })) as unknown as typeof fetch
   setSuperMode(false)
   useGlassesStore.getState().reset()
   void useSettingsStore.getState().setSetting("default_wearable", "Mentra Live", false)
@@ -741,6 +752,9 @@ describe("progress.tsx watchdog timers", () => {
   it("queries the resumed session without starting a second OTA after a multi-step APK reconnect", async () => {
     useGlassesStore.getState().setGlassesInfo(connectedGlassesInfo({buildNumber: sb(MINIMUM_OTA_STATUS_BUILD + 3)}))
     render(<OtaProgressScreen />)
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0)
+    })
     BluetoothSdk.startOtaUpdate.mockClear()
 
     act(() => {
@@ -844,9 +858,12 @@ describe("progress.tsx progress heartbeat", () => {
 })
 
 describe("progress.tsx reconnect", () => {
-  it("starts OTA on mount when connected (no session yet)", () => {
+  it("starts OTA on mount when connected (no session yet)", async () => {
     setGlassesConnected()
     render(<OtaProgressScreen />)
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0)
+    })
     expect(BluetoothSdk.startOtaUpdate).toHaveBeenCalled()
   })
 
@@ -855,8 +872,7 @@ describe("progress.tsx reconnect", () => {
     const {getByTestId} = render(<OtaProgressScreen />)
 
     await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
+      await jest.advanceTimersByTimeAsync(0)
     })
     BluetoothSdk.startOtaUpdate.mockClear()
 
@@ -875,6 +891,9 @@ describe("progress.tsx reconnect", () => {
     })
 
     fireEvent.press(getByTestId("button-Retry"))
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0)
+    })
     expect(BluetoothSdk.startOtaUpdate).toHaveBeenCalledTimes(1)
   })
 })

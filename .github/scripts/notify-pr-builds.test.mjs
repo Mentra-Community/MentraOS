@@ -54,10 +54,18 @@ const run = {
   html_url: "https://github.com/o/r/actions/runs/1",
 }
 
-test("uses explicit full MTK target and rejects stale/incomplete manifests", () => {
-  assert.equal(readOtaTargets(manifest, 123, sha).mtk, "MentraLive_20260908.0")
-  assert.throws(() => readOtaTargets(manifest, 124, sha), /different PR/)
-  assert.throws(() => readOtaTargets({...manifest, mtk_full_ota: undefined}, 123, sha), /missing/)
+const pinned = (value) => ({bytes: Buffer.from(JSON.stringify(value))})
+const targets = await readOtaTargets(pinned(manifest), 123, sha)
+test("uses explicit full MTK target and rejects stale/incomplete manifests", async () => {
+  assert.equal(targets.mtk, "MentraLive_20260908.0")
+  await assert.rejects(readOtaTargets(pinned(manifest), 124, sha), /different build/)
+  await assert.rejects(readOtaTargets(pinned({...manifest, mtk_full_ota: undefined}), 123, sha), /missing/)
+  // The PR's OTA index names Mentra Live's manifest next to it.
+  const live = JSON.stringify(manifest), liveUrl = `https://example.com/ota-pr-123-${sha}-mentra-live.json`
+  const index = {releaseVersion: manifest.releaseVersion,
+    mentra_live: {url: liveUrl, sha256: createHash("sha256").update(live).digest("hex")}}
+  const fromIndex = await readOtaTargets(pinned(index), 123, sha, async (url) => (assert.equal(url, liveUrl), new Response(live)))
+  assert.deepEqual(fromIndex, targets)
 })
 test("matching runs require the exact PR head and repository", () => {
   assert.equal(matchingBuildRun([run, {...run, id: 2, head_sha: "other"}], pr, sha), run)
@@ -70,7 +78,7 @@ test("Slack escapes PR text and includes all three firmware targets", () => {
     sha,
     androidUrl: "https://example.com/a.apk",
     manifestUrl: "https://example.com/m.json",
-    targets: readOtaTargets(manifest, 123, sha),
+    targets,
     androidRunUrl: run.html_url,
     asgRunUrl: run.html_url,
   })
@@ -82,7 +90,7 @@ test("Slack escapes PR text and includes all three firmware targets", () => {
   // Only a receipt-verified backend is named; the live PR base alone is not evidence.
   assert.match(body, /backend not verified/)
   const post = (options) => JSON.stringify(buildPost({pr: {...pr, base: {ref: "staging"}}, sha, androidUrl: "https://example.com/a.apk",
-    manifestUrl: "https://example.com/m.json", targets: readOtaTargets(manifest, 123, sha), androidRunUrl: run.html_url, ...options}).blocks)
+    manifestUrl: "https://example.com/m.json", targets, androidRunUrl: run.html_url, ...options}).blocks)
   assert.match(post({}), /feature → staging/)
   assert.match(post({}), /backend not verified/)
   assert.match(post({backend: "staging"}), /Staging backend/)
@@ -871,7 +879,7 @@ test("names the miniapps whose backend a PR changes, once each", () => {
 
 test("the Bluetooth example's buttons follow the Mentra App's, and its failure is its own problem", () => {
   const post = (example, base = "dev") => buildPost({pr: {...pr, base: {ref: base}}, sha, androidUrl: "https://example.com/a.apk",
-    targets: readOtaTargets(manifest, 123, sha), androidRunUrl: run.html_url, ios: {}, backend: "dev", example, hasExample: true})
+    targets, androidRunUrl: run.html_url, ios: {}, backend: "dev", example, hasExample: true})
   const ready = post({androidUrl: "https://example.com/example.apk", iphoneUrl: "https://example.com/example.html"})
   assert.deepEqual(installButtonsOf(ready).map((button) => [button.text.text, button.style]),
     [["Install Mentra on Android", "primary"], ["Install Bluetooth example on Android", undefined], ["Install Bluetooth example on iOS", undefined]])

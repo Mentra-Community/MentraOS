@@ -113,6 +113,7 @@ export function createOtaReleaseResult({
   selectionStatus,
   manifestPath,
   manifestUrl,
+  liveManifestPath,
   bundlePath,
   bundleUrl,
   bundleStatus,
@@ -146,7 +147,14 @@ export function createOtaReleaseResult({
     apkPath: workflow.apkPath,
     signingCertificateSha256: workflow.signingCertificateSha256,
   })
-  const manifest = readJson(manifestPath)
+  // manifestPath is the OTA index the release pins (ota-index.mjs), liveManifestPath the
+  // Mentra Live manifest it names, which must carry the release's ASG client and firmware.
+  const index = readJson(manifestPath)
+  if (index.releaseVersion !== releasePlan.releaseIdentity || index.mentra_live?.sha256 !== sha256File(liveManifestPath)) {
+    throw new Error("The OTA index does not name this release's Mentra Live manifest")
+  }
+  requirePublicHttpsUrl(index.mentra_live.url, "Mentra Live manifest URL")
+  const manifest = readJson(liveManifestPath)
   const asg = manifest.apps?.["com.mentra.asg_client"]
   if (
     manifest.releaseVersion !== releasePlan.releaseIdentity ||
@@ -280,6 +288,7 @@ function main() {
       selectionStatus: args["selection-status"],
       manifestPath: path.resolve(args.manifest),
       manifestUrl: args["manifest-url"],
+      liveManifestPath: path.resolve(args["live-manifest"]),
       bundlePath: args.bundle ? path.resolve(args.bundle) : undefined,
       bundleUrl: args["bundle-url"],
       bundleStatus: args["bundle-status"],

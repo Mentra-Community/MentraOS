@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {createHash} from "node:crypto"
 import test from "node:test"
 import {notifyRelease, releaseFailureDetail, releasePost} from "./release-slack-post.mjs"
 import {otaTargets} from "./slack-build-post.mjs"
@@ -153,8 +154,9 @@ test("a failed download page sends Details to the artifact container; no identit
 })
 
 test("glasses versions must belong to this release", async () => {
-  assert.equal(otaTargets(manifest, manifest.releaseVersion).asg.versionCode, 302000265)
-  assert.throws(() => otaTargets(manifest, "3.2.0-dev.266"), /different build/)
+  const pin = {url: env.OTA_MANIFEST_URL}
+  assert.equal((await otaTargets(pin, manifest.releaseVersion, otaOnly)).asg.versionCode, 302000265)
+  await assert.rejects(otaTargets(pin, "3.2.0-dev.266", otaOnly), /different build/)
   const post = await releasePost({...env, RELEASE_IDENTITY: "3.2.0-dev.266"}, {check: ok, fetchImpl: otaOnly})
   assert.match(text(post), /Glasses versions unavailable \(OTA manifest belongs to a different build\)/)
 })
@@ -208,4 +210,18 @@ test("the post says when Google Play is held or failed, and the release still co
   assert.match(failed.blocks[0].text.text, /released/)
   assert.match(text(failed), /Google Play did not take this build/)
   assert.doesNotMatch(text(await releasePost(env, {check: ok, fetchImpl: otaOnly})), /Google Play/)
+})
+
+test("an OTA index shows Mentra Live's versions and Mentra Live 2's when it has them", async () => {
+  const live2 = {releaseVersion: manifest.releaseVersion, product: "mentra-live-2", apps: {},
+    sw5100_full_ota: {end_firmware: "VEDA_1.2.3"}, bes_firmware: {version: "26.9.21.2"}}
+  const files = {[`${cdn}/live.json`]: JSON.stringify(manifest), [`${cdn}/live2.json`]: JSON.stringify(live2)}
+  const entry = (name) => ({url: `${cdn}/${name}`, sha256: createHash("sha256").update(files[`${cdn}/${name}`]).digest("hex")})
+  const post = async (index) => text(await releasePost(env, {check: ok, fetchImpl: async (url) =>
+    url === env.OTA_MANIFEST_URL ? json(index) : files[url] ? new Response(files[url]) : assert.fail(`Unexpected request ${url}`)}))
+  const both = await post({releaseVersion: manifest.releaseVersion, mentra_live: entry("live.json"), mentra_live_2: entry("live2.json")})
+  assert.match(both, /MTK \*MentraLive_20260915\.0\* · Live 2 \*VEDA_1\.2\.3\* · BES \*26\.9\.21\.2\*/)
+  const liveOnly = await post({releaseVersion: manifest.releaseVersion, mentra_live: entry("live.json")})
+  assert.match(liveOnly, /MTK \*MentraLive_20260915\.0\*/)
+  assert.doesNotMatch(liveOnly, /Live 2/)
 })

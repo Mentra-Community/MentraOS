@@ -1857,13 +1857,13 @@ export interface BluetoothSdkPublicModule {
 
   requestVersionInfo(): Promise<VersionInfoResult>
   /**
-   * Select the OTA manifest used by subsequent update checks and installs.
+   * Select the OTA index (or Mentra Live manifest) used by subsequent update checks and installs.
    * The URL may point at Mentra's hosted manifest or any customer-controlled HTTP(S) server.
    */
   setOtaVersionUrl(otaVersionUrl: string): void
-  /** Return the configured or release-embedded OTA manifest URL. Rejects when a source build is unconfigured. */
+  /** Return the configured or release-embedded OTA index URL. Rejects when a source build is unconfigured. */
   getOtaVersionUrl(): string
-  /** Fetch the configured OTA manifest and return whether any ASG/BES/MTK update is available. */
+  /** Resolve the configured OTA index to Mentra Live's manifest and return whether any ASG/BES/MTK update is available. */
   checkForOtaUpdate(): Promise<boolean>
   /** Return bundled release changelogs crossed between two coordinated product versions, newest first. */
   getReleaseChangelogs(fromVersion?: string | null, toVersion?: string | null): ReleaseChangelog[]

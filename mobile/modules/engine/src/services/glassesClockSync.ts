@@ -6,7 +6,7 @@ import BluetoothSdk from "@mentra/bluetooth-sdk"
 import {BgTimer} from "../utils/timers"
 import {useGlassesStore} from "../stores/glasses"
 
-import {resolveOtaManifestUrl} from "./otaManifestUrl"
+import {refreshOtaManifestUrl} from "./otaManifestUrl"
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {detectClockSkew} from "./gallerySyncClock"
 
@@ -91,7 +91,10 @@ export async function handleOtaClockSkewFromGlasses(
         return false
       }
       const {buildNumber, otaVersionUrl} = useGlassesStore.getState()
-      const manifestUrl = resolveOtaManifestUrl(otaVersionUrl, buildNumber)
+      const manifestUrl = await refreshOtaManifestUrl(otaVersionUrl, buildNumber).catch((error) => {
+        console.warn("[GlassesClockSync] OTA restart skipped because the manifest could not be resolved", error)
+        return null
+      })
       if (!manifestUrl) {
         console.warn("[GlassesClockSync] OTA restart skipped because this build has no manifest pin")
         return false

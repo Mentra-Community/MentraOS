@@ -1735,17 +1735,17 @@ public final class MentraBluetoothSDK {
         }
     }
 
-    /// Select the HTTP(S) manifest used by subsequent OTA checks and installs.
+    /// Select the HTTP(S) OTA index (or Mentra Live manifest) used by subsequent OTA checks and installs.
     public func setOtaVersionUrl(_ otaVersionUrl: String) throws {
         configuredOtaVersionUrl = try OtaManifestChecker.normalizeHttpUrl(otaVersionUrl)
     }
 
-    /// Return the configured OTA manifest, or this SDK release's default manifest.
+    /// Return the configured OTA index or manifest, or this SDK release's default OTA index.
     public func getOtaVersionUrl() throws -> String {
         try configuredOtaVersionUrl ?? OtaManifestDefaults.defaultOtaVersionUrl()
     }
 
-    /// Fetch the configured OTA manifest and return whether any ASG/BES/MTK update is available.
+    /// Resolve the configured OTA index to Mentra Live's manifest and return whether any ASG/BES/MTK update is available.
     public func checkForOtaUpdate() async throws -> Bool {
         let status = await getFreshGlassesStatus()
         guard status.connected else {
@@ -1772,8 +1772,9 @@ public final class MentraBluetoothSDK {
             )
         }
 
-        let manifestUrl = try resolveOtaVersionUrl(status: status)
-        let manifest = try await OtaManifestChecker.fetch(manifestUrl)
+        guard let manifest = try await OtaManifestChecker.resolve(resolveOtaVersionUrl(status: status))?.manifest else {
+            return false
+        }
         let otaStatus = try await waitForOtaManifestStatus(status, manifest: manifest)
         return try OtaManifestChecker.hasUpdate(
             currentBuildNumber: otaStatus.buildNumber,
@@ -1828,8 +1829,11 @@ public final class MentraBluetoothSDK {
     /// Start the OTA flow after your app has presented the available update to the user.
     public func startOtaUpdate() async throws -> OtaStartAckEvent {
         let status = await getFreshGlassesStatus()
-        let otaVersionUrl = try resolveOtaVersionUrl(status: status)
-        return try await startOtaUpdate(otaVersionUrl: otaVersionUrl)
+        let pin = try resolveOtaVersionUrl(status: status)
+        guard let resolved = try await OtaManifestChecker.resolve(pin) else {
+            throw BluetoothSdkError(code: "no_ota_manifest", message: "OTA manifest \(pin) has no Mentra Live firmware.")
+        }
+        return try await startOtaUpdate(otaVersionUrl: resolved.url)
     }
 
     private func startOtaCommand(otaVersionUrl: String) async throws -> OtaStartAckEvent {
@@ -1949,7 +1953,7 @@ public final class MentraBluetoothSDK {
         if isLegacyAsgOtaStartBuild(status.buildNumber) {
             return OtaManifestDefaults.legacyProdOtaVersionUrl
         }
-        // SDK consumers are pinned to the manifest built for their SDK version.
+        // SDK consumers are pinned to the OTA index built for their SDK version.
         // A future glasses-advertised URL should not silently change that pairing.
         if let configuredOtaVersionUrl {
             return configuredOtaVersionUrl

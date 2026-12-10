@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {createHash} from "node:crypto"
 import {readFileSync} from "node:fs"
 import test from "node:test"
 import {androidReceiptName, validateAndroidReceipt} from "./pr-android-artifacts.mjs"
@@ -171,9 +172,42 @@ test("a push that changes only the packaging or installer republishes", async ()
   assert.notEqual(packagingFingerprint("android"), packagingFingerprint("ios"))
 })
 
-test("names and URLs that differ per head are not compared", () => {
-  assert.deepEqual(otaContent(manifest(earlier)), otaContent(manifest(head)))
-  assert.throws(() => otaContent(manifest(head, (value) => ({...value, bes_firmware: {version: "26.9.7.0"}}))), /missing/)
+const pinned = (value) => ({bytes: Buffer.from(JSON.stringify(value))})
+test("names and URLs that differ per head are not compared", async () => {
+  assert.deepEqual(await otaContent(pinned(manifest(earlier))), await otaContent(pinned(manifest(head))))
+  await assert.rejects(otaContent(pinned(manifest(head, (value) => ({...value, bes_firmware: {version: "26.9.7.0"}})))), /missing/)
+})
+
+// Each head's OTA index names its own Mentra Live and Mentra Live 2 manifests, both carrying the head.
+const live2 = (sha) => ({releaseVersion: `pr-7-${sha}`, product: "mentra-live-2", apps: {},
+  sw5100_patches: [{start_firmware: "V1", sha256: "6".repeat(64), url: url(`sw-pr-7-${sha}.zip`)}],
+  sw5100_full_ota: {end_firmware: "V2", sha256: "7".repeat(64), url: url(`sw-full-pr-7-${sha}.zip`)},
+  bes_firmware: {version: "26.9.7.1", sha256: "8".repeat(64), url: url(`bes-live2-pr-7-${sha}.bin`)}})
+function indexed(h, sha, change = (value) => value) {
+  const entry = (name, value) => {
+    h.state.files[url(name)] = value
+    return {url: url(name), sha256: createHash("sha256").update(JSON.stringify(value)).digest("hex")}
+  }
+  h.state.files[ota(sha)] = {releaseVersion: `pr-7-${sha}`, mentra_live: entry(`ota-pr-7-${sha}-mentra-live.json`, manifest(sha)),
+    mentra_live_2: entry(`ota-pr-7-${sha}-mentra-live-2.json`, change(live2(sha)))}
+}
+
+test("OTA indexes are compared by what each model's manifest installs", async () => {
+  for (const [label, change, reused] of [
+    ["the same firmware", undefined, true],
+    ["another Mentra Live 2 system", (value) => ({...value, sw5100_full_ota: {...value.sw5100_full_ota, sha256: "9".repeat(64)}}), false],
+    ["another Mentra Live 2 BES", (value) => ({...value, bes_firmware: {...value.bes_firmware, sha256: "9".repeat(64)}}), false],
+  ]) {
+    const h = harness("android")
+    indexed(h, earlier)
+    indexed(h, head, change)
+    assert.equal(await findUnchangedBuild(h.args), reused ? androidName : undefined, label)
+    assert.deepEqual(h.warnings, [], label)
+  }
+  // An earlier head that pinned Mentra Live's manifest alone had no Mentra Live 2 firmware.
+  const h = harness("android")
+  indexed(h, head)
+  assert.equal(await findUnchangedBuild(h.args), undefined)
 })
 
 test("waits for this head's manifest while its ASG run is in progress", async () => {

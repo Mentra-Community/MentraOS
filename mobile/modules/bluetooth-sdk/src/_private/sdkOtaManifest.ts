@@ -1,5 +1,6 @@
 /**
- * Release CI embeds one immutable OTA manifest URL into every SDK distribution.
+ * Release CI embeds one immutable OTA index URL into every SDK distribution: it names each glasses
+ * model's manifest with its sha256.
  * Source builds remain unpinned and must opt in through the debug configuration API.
  */
 
@@ -12,7 +13,7 @@ const packageJson = require("../../package.json") as {version?: string}
 export const BLUETOOTH_SDK_VERSION: string = (packageJson.version ?? "").trim()
 
 /**
- * The immutable manifest URL embedded by release CI, or null for an unpinned source build.
+ * The immutable OTA index URL embedded by release CI, or null for an unpinned source build.
  */
 export function sdkPinnedOtaManifestUrl(): string | null {
   return BLUETOOTH_SDK_RELEASE_METADATA.otaManifestUrl

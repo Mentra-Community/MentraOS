@@ -10,85 +10,159 @@ import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {sha256Hex} from "../utils/sha256"
 
 /**
- * Mentra Live 2 never installs a Live 1 manifest: every pin and legacy rescue manifest below is
- * Live 1's, and its ASG client reports build 1, which reads as a pre-39 Live 1 client. A release
- * publishes Live 2's own manifest next to Live 1's, which names it in `mentra_live_2: {url, sha256}`
- * (.github/ci/live2-ota-manifest.mjs). Live 2 gets the manifest that pointer names, from the
- * developer override (super mode) or else the release pin; an override without a pointer is used as
- * it is. `refreshLive2OtaManifestUrl` resolves it before each check; the rest read the result.
+ * The apps pin a release's OTA index (public/mentraos/.github/scripts/ota-index.mjs), which names each glasses model's own
+ * manifest: `{releaseVersion, mentra_live: {url, sha256}, mentra_live_2: {url, sha256}}`. Both models
+ * resolve it the same way: fetch the developer override (super mode) or else the release pin, take
+ * their model's entry and check its sha256; the glasses get that manifest. A file without a
+ * mentra_live entry is a model manifest itself (a release before the index, a self-hosted deployment's, or an
+ * override pointing straight at one): Mentra Live 2's carries `product: "mentra-live-2"`, any other
+ * is Mentra Live's. Pre-39 Live 1 glasses take their legacy manifest as it is (otaManifestPolicy).
+ * `refreshOtaManifestUrl` resolves before each check; the rest read the result.
  */
+export type OtaManifestModel = "mentra_live" | "mentra_live_2"
+
+function currentModel(): OtaManifestModel | null {
+  const profile = currentOtaModelProfile()
+  return profile === "live1_mtk" ? "mentra_live" : profile === "live2_sw5100" ? "mentra_live_2" : null
+}
+
 function isLive2(): boolean {
-  return currentOtaModelProfile() === "live2_sw5100"
+  return currentModel() === "mentra_live_2"
 }
 
-let live2Resolved: {source: string; url: string | null} | null = null
+let resolved: {model: OtaManifestModel; source: string; url: string | null} | null = null
 
-function live2Source(): {url: string; override: boolean} | null {
-  const override = getOtaVersionUrlDevOverride()
-  if (override) return {url: override, override: true}
-  const pin = selectModernOtaManifestPin({hostReleasePin: getHostReleasePin(), engineReleasePin: getEmbeddedEngineReleasePin()})
-  return pin ? {url: pin, override: false} : null
-}
-
-function live2ManifestUrl(): string | null {
-  const source = live2Source()
-  if (!source) return null
-  if (live2Resolved?.source === source.url) return live2Resolved.url
-  return source.override ? source.url : null
+/** The index (or manifest) this phone's model resolves, or null when the policy names none. */
+function modernSource(glassesUrl?: string | null, glassesBuildNumber?: string | null): string | null {
+  if (isLive2()) {
+    return selectModernOtaManifestPin({
+      developerOverride: getOtaVersionUrlDevOverride(),
+      hostReleasePin: getHostReleasePin(),
+      engineReleasePin: getEmbeddedEngineReleasePin(),
+    })
+  }
+  if (isLegacyOtaManifestSelected(glassesBuildNumber)) return null
+  return resolveDeploymentAwareOtaManifestPolicy({
+    hostPolicyConfigured: hasDeploymentOtaPolicy(),
+    glassesUrl,
+    glassesBuildNumber,
+    developerOverride: getOtaVersionUrlDevOverride(),
+    hostReleasePin: getHostReleasePin(),
+    engineReleasePin: getEmbeddedEngineReleasePin(),
+  })
 }
 
 /**
- * Resolves Mentra Live 2's manifest: fetches the override or release pin and follows its
- * `mentra_live_2` pointer, checking the sha256 of what it names. A release without one has no Live 2
- * firmware (null). On a network failure nothing is cached and the last resolution stands.
+ * Why the pinned manifest could not be resolved: "network" is transient (retry), "pin_unavailable"
+ * is a pin or manifest that is missing, malformed or not the bytes the index names.
  */
-export async function refreshLive2OtaManifestUrl(fetchImpl: typeof fetch = fetch): Promise<string | null> {
-  if (!isLive2()) return null
-  const source = live2Source()
-  if (!source) return null
-  let manifest: unknown
+export class OtaManifestResolveError extends Error {
+  constructor(
+    readonly reason: "network" | "pin_unavailable",
+    message: string,
+  ) {
+    super(message)
+    this.name = "OtaManifestResolveError"
+  }
+}
+
+async function get(url: string, fetchImpl: typeof fetch): Promise<Response> {
+  let response: Response
   try {
-    const response = await fetchImpl(source.url)
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    manifest = await response.json()
+    response = await fetchImpl(url)
   } catch (error) {
-    console.warn(`OTA: cannot read ${source.url} for Mentra Live 2's manifest:`, error)
-    return live2ManifestUrl()
+    throw new OtaManifestResolveError("network", `${url}: ${error}`)
   }
-  const pointer = (manifest as {mentra_live_2?: {url?: unknown; sha256?: unknown}} | null)?.mentra_live_2
-  let url: string | null = source.override ? source.url : null
-  if (pointer !== undefined) {
-    url = null
-    if (
-      typeof pointer?.url === "string" &&
-      /^https:\/\//.test(pointer.url) &&
-      typeof pointer.sha256 === "string" &&
-      /^[0-9a-f]{64}$/.test(pointer.sha256)
-    ) {
-      try {
-        const response = await fetchImpl(pointer.url)
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const bytes = new Uint8Array(await response.arrayBuffer())
-        const sha256 = await sha256Hex(bytes)
-        if (sha256 === pointer.sha256) url = pointer.url
-        else console.warn(`OTA: Mentra Live 2 manifest ${pointer.url} has sha256 ${sha256}, not ${pointer.sha256}`)
-      } catch (error) {
-        console.warn(`OTA: cannot read Mentra Live 2's manifest ${pointer.url}:`, error)
-        return live2ManifestUrl()
-      }
-    } else {
-      console.warn(`OTA: ${source.url} has an invalid mentra_live_2 pointer`)
+  if (response.ok) return response
+  // 4xx: the file does not exist for this build, as for any manifest; anything else is transient.
+  const reason = response.status >= 400 && response.status < 500 ? "pin_unavailable" : "network"
+  throw new OtaManifestResolveError(reason, `${url}: HTTP ${response.status}`)
+}
+
+/**
+ * The manifest `model` takes from `file` (an index or a model manifest) at `source`, or null when the
+ * pin offers that model nothing. Throws OtaManifestResolveError when it can't be resolved.
+ */
+export async function modelManifestUrl(
+  file: unknown,
+  source: string,
+  model: OtaManifestModel,
+  fetchImpl: typeof fetch,
+): Promise<string | null> {
+  const record = file && typeof file === "object" ? (file as Record<string, unknown>) : {}
+  // An index always names Mentra Live's manifest. Releases before the index pinned Mentra Live's manifest with a
+  // nested mentra_live_2 pointer: that file is Mentra Live's manifest, not an index.
+  const isIndex = "mentra_live" in record
+  if (!isIndex) {
+    const live2Manifest = record.product === "mentra-live-2"
+    if (live2Manifest === (model === "mentra_live_2")) return source
+    console.log(`OTA: ${source} is not a ${model} manifest`)
+    return null
+  }
+  const entry = record[model] as {url?: unknown; sha256?: unknown} | undefined
+  if (entry === undefined) {
+    console.log(`OTA: ${source} has no ${model} firmware`)
+    return null
+  }
+  if (
+    typeof entry?.url !== "string" ||
+    !/^https:\/\//.test(entry.url) ||
+    typeof entry.sha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(entry.sha256)
+  ) {
+    throw new OtaManifestResolveError("pin_unavailable", `${source} has an invalid ${model} entry`)
+  }
+  const response = await get(entry.url, fetchImpl)
+  let bytes: Uint8Array
+  try {
+    bytes = new Uint8Array(await response.arrayBuffer())
+  } catch (error) {
+    throw new OtaManifestResolveError("network", `${entry.url}: ${error}`)
+  }
+  const sha256 = await sha256Hex(bytes)
+  if (sha256 === entry.sha256) return entry.url
+  throw new OtaManifestResolveError(
+    "pin_unavailable",
+    `${model} manifest ${entry.url} has sha256 ${sha256}, not ${entry.sha256}`,
+  )
+}
+
+/**
+ * Resolves the connected model's manifest from the override or release pin. On a network failure
+ * the last resolution of the same pin stands; with none, or when the pin itself is unusable, it
+ * throws OtaManifestResolveError for the caller to report like any manifest failure.
+ */
+export async function refreshOtaManifestUrl(
+  glassesUrl?: string | null,
+  glassesBuildNumber?: string | null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  const model = currentModel()
+  const source = model && modernSource(glassesUrl, glassesBuildNumber)
+  if (!model || !source) return resolveOtaManifestUrl(glassesUrl, glassesBuildNumber)
+  let url: string | null
+  try {
+    const response = await get(source, fetchImpl)
+    let file: unknown
+    try {
+      file = await response.json()
+    } catch {
+      throw new OtaManifestResolveError("pin_unavailable", `${source} is not JSON`)
     }
-  } else if (!source.override) {
-    console.log(`OTA: ${source.url} has no Mentra Live 2 firmware`)
+    url = await modelManifestUrl(file, source, model, fetchImpl)
+  } catch (error) {
+    console.warn(`OTA: cannot resolve the ${model} manifest from ${source}:`, error)
+    const last = resolved?.model === model && resolved.source === source ? resolved : null
+    if (last && error instanceof OtaManifestResolveError && error.reason === "network") return last.url
+    throw error
   }
-  live2Resolved = {source: source.url, url}
+  resolved = {model, source, url}
   return url
 }
 
 /** For tests. */
-export function resetLive2OtaManifestUrl(): void {
-  live2Resolved = null
+export function resetOtaManifestUrl(): void {
+  resolved = null
 }
 
 function getOtaVersionUrlDevOverride(): string | null {
@@ -120,7 +194,6 @@ function getEmbeddedEngineReleasePin(): string | null {
 }
 
 export function hasConfiguredModernOtaManifestPin(): boolean {
-  if (isLive2()) return Boolean(live2Source())
   return Boolean(
     selectModernOtaManifestPin({
       developerOverride: getOtaVersionUrlDevOverride(),
@@ -141,8 +214,15 @@ export function isHeldByOtaOverride(glassesBuildNumber?: string | null): boolean
   return Boolean(getOtaVersionUrlDevOverride()) && isLegacyOtaManifestSelected(glassesBuildNumber)
 }
 
+/** The manifest the connected glasses get, as last resolved by refreshOtaManifestUrl. */
 export function resolveOtaManifestUrl(glassesUrl?: string | null, glassesBuildNumber?: string | null): string | null {
-  if (isLive2()) return live2ManifestUrl()
+  const model = currentModel()
+  if (!model) return null
+  const source = modernSource(glassesUrl, glassesBuildNumber)
+  if (source) return resolved?.model === model && resolved.source === source ? resolved.url : null
+  // Mentra Live 2 has no legacy manifest: without a pin it gets nothing.
+  if (model === "mentra_live_2") return null
+  // Pre-39 Live 1 glasses: their legacy manifest as it is, or none while an override holds them.
   return resolveDeploymentAwareOtaManifestPolicy({
     hostPolicyConfigured: hasDeploymentOtaPolicy(),
     glassesUrl,

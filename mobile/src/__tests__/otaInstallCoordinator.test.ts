@@ -47,6 +47,17 @@ import GlobalEventEmitter from "../../modules/engine/src/utils/GlobalEventEmitte
 import {startOtaDeviceSession, stopOtaDeviceSession} from "../../modules/engine/src/services/OtaDeviceSession"
 import {bluetoothSdkMock, emitBluetoothSdkEvent, mentraLocalNetworkMock} from "@/test-utils/mockBluetoothSdk"
 
+// An install follows the check, which resolved the release pin (otaManifestUrl.ts): here the pin is a model manifest.
+jest.mock("../../modules/engine/src/services/otaManifestUrl", () => {
+  const actual = jest.requireActual("../../modules/engine/src/services/otaManifestUrl")
+  return {
+    ...actual,
+    resolveOtaManifestUrl: (url?: string | null, build?: string | null) =>
+      actual.resolveOtaManifestUrl(url, build) ??
+      (actual.hasConfiguredModernOtaManifestPin() ? "https://ota.example/pin.json" : null),
+  }
+})
+
 // The transport owns the address it serves: prepareImpl answers the join, endpoint() reads it back.
 jest.mock("../../modules/engine/src/services/HotspotOtaTransport", () => {
   const state: {served: unknown; url: string | null} = {served: null, url: null}

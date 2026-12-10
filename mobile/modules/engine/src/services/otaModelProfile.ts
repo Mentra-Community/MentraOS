@@ -1,13 +1,12 @@
 import {DeviceTypes} from "../types/enums"
 
 /**
- * Which OTA artifact family a glasses model installs. Live 1 takes the ASG APK plus MTK packages
- * and BES firmware from `firmware_live.json`. Live 2 (SW5100 + BES2700) takes a firmware-only
- * manifest: the SW5100 system in `mtk_full_ota`/`mtk_patches`, versioned by the build's
+ * Which OTA artifact family a glasses model installs. Each model has its own manifest, which the
+ * release's OTA index names (otaManifestUrl.ts). Live 1 takes the ASG APK, MTK packages
+ * (`mtk_full_ota`/`mtk_patches`) and BES firmware. Live 2 (SW5100 + BES2700) takes a firmware-only
+ * manifest: the SW5100 system in `sw5100_full_ota`/`sw5100_patches`, versioned by the build's
  * incremental (such as 37863) rather than a date, and BES in `bes_firmware`. Its ASG client is part
- * of the system image, so the phone never offers it an APK. Live 2 never reads a Live 1 manifest:
- * it follows the `mentra_live_2` pointer in the release pin or the developer override
- * (otaManifestUrl.ts).
+ * of the system image, so the phone never offers it an APK.
  */
 export type OtaModelProfile = "live1_mtk" | "live2_sw5100" | "unsupported"
 
@@ -50,21 +49,6 @@ export function getOtaModelProfile(
   if (pairedLive && (reported === "" || reportedLive || isSharedHardwareName(reported))) return "live1_mtk"
   if (reportedLive && (paired === "" || pairedLive || isSharedHardwareName(paired))) return "live1_mtk"
   return "unsupported"
-}
-
-/**
- * Shape reserved for SW5100 images in the OTA manifest. Nothing reads or installs it yet; it only
- * fixes the field so a later manifest can carry the image next to `mtk_patches`/`mtk_full_ota`
- * without Live 1 phones, which ignore unknown keys, misreading it.
- */
-export interface Sw5100Image {
-  /** Image version the glasses report once installed. */
-  version: string
-  url: string
-  sha256: string
-  size: number
-  /** SW5100 version this image can be applied to, or absent for a full image. */
-  start_version?: string
 }
 
 /**

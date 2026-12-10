@@ -70,10 +70,9 @@ export async function verifyIosTextArtifact(response, kind, asset) {
   return kind === "install" && bytes.toString("utf8").includes('data-mentra-mac-install="1"')
 }
 
-export function readOtaTargets(manifest, number, sha) {
-  if (manifest.releaseVersion !== `pr-${number}-${sha}`)
-    throw new Error("OTA manifest belongs to a different PR revision")
-  const targets = otaTargets(manifest, manifest.releaseVersion)
+/** The glasses versions this PR head's pinned OTA file (`pin`, as otaTargets takes it) installs. */
+export async function readOtaTargets(pin, number, sha, fetchImpl = fetch) {
+  const targets = await otaTargets(pin, `pr-${number}-${sha}`, fetchImpl)
   const {asg} = targets
   if (!/^[a-f0-9]{64}$/i.test(asg.sha256 ?? "") || !Number.isSafeInteger(asg.apkSize) || asg.apkSize <= 0 ||
     !/^https:\/\//.test(asg.apkUrl ?? ""))
@@ -128,7 +127,7 @@ export function prBuildPost({pr, sha, androidUrl, targets, androidRunUrl, error,
         apple: example && {iphone: example.iphoneUrl, mac: example.macUrl}, appleError: example?.error})}] : []),
     ],
     docs: DOCS[pr.base.ref],
-    glasses: !error && targets ? {asg: targets.asg, bes: targets.bes, mtk: targets.mtk} : undefined,
+    glasses: !error && targets ? targets : undefined,
     problems: [
       ...(error ? [{text: `*Android:* ${slackText(error, 200)}`, url: errorRunUrl ?? androidRunUrl}] : []),
       ...(ios?.error ? [{text: `*iPhone / Mac:* ${slackText(ios.error, 200)}`, url: ios.runUrl}] : []),
@@ -158,8 +157,9 @@ export function prBuildComment({identity, sha, androidUrl, manifestUrl, targets,
       ...(example.macUrl ? [["Install on Mac", example.macUrl]] : []),
     ])}`] : []),
     ...(!error && targets
-      ? [`**Glasses:** ASG ${targets.asg.versionName} (build ${targets.asg.versionCode}) · BES ${targets.bes} · MTK ${targets.mtk} · ${links([
-          ["Glasses OTA manifest", manifestUrl], ["ASG APK", targets.asg.apkUrl]])}`]
+      ? [`**Glasses:** ASG ${targets.asg.versionName} (build ${targets.asg.versionCode}) · BES ${targets.bes} · MTK ${targets.mtk}${
+          targets.live2 ? ` · Mentra Live 2 system ${targets.live2.system} · BES ${targets.live2.bes}` : ""} · ${links([
+          ["Glasses OTA index", manifestUrl], ["ASG APK", targets.asg.apkUrl]])}`]
       : []),
     `**Setup:** ${[
       backend ? `${backendName(backend)} backend` : "backend not verified",
@@ -330,7 +330,8 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
   }
   if (!error) {
     try {
-      targets = readOtaTargets(await (await request(manifestUrl)).json(), pr.number, sha)
+      const bytes = Buffer.from(await (await request(manifestUrl)).arrayBuffer())
+      targets = await readOtaTargets({url: manifestUrl, bytes}, pr.number, sha, fetchImpl)
       const asg = await request(targets.asg.apkUrl, "HEAD")
       const size = asg.headers.get("content-length")
       if (size && Number(size) !== targets.asg.apkSize)

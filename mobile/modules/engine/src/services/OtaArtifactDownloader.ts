@@ -116,6 +116,8 @@ export function planArtifacts(result: OtaCheckCurrentGlassesResult): OtaArtifact
       ...(manifest.mtk_patches ?? []),
       ...(manifest.mtk_full_ota ? [manifest.mtk_full_ota] : []),
       ...(manifest.mtk_downgrade_patches ?? []),
+      ...(manifest.sw5100_patches ?? []),
+      ...(manifest.sw5100_full_ota ? [manifest.sw5100_full_ota] : []),
     ]
     const raw = candidates.find((entry) => firmwareUrl(entry) === firmwareUrl(result.mtkPatch!)) as unknown as
       | Record<string, unknown>
@@ -400,6 +402,12 @@ export function rewriteManifestForLocalServer(
   }
   for (const downgrade of manifest.mtk_downgrade_patches ?? []) {
     rewriteFirmwareEntry(downgrade as unknown as Record<string, unknown>, byUrl, localUrl)
+  }
+  for (const patch of manifest.sw5100_patches ?? []) {
+    rewriteFirmwareEntry(patch as unknown as Record<string, unknown>, byUrl, localUrl)
+  }
+  if (manifest.sw5100_full_ota) {
+    rewriteFirmwareEntry(manifest.sw5100_full_ota as unknown as Record<string, unknown>, byUrl, localUrl)
   }
   if (manifest.bes_firmware) {
     rewriteFirmwareEntry(manifest.bes_firmware as unknown as Record<string, unknown>, byUrl, localUrl)
