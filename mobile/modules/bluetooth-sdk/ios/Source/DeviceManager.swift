@@ -1780,6 +1780,14 @@ struct ViewState {
         try liveSgc().stopCameraWarmUp(requestId: requestId)
     }
 
+    func holdCameraLight(requestId: String, durationMs: Int) throws {
+        try liveSgc().holdCameraLight(requestId: requestId, durationMs: durationMs)
+    }
+
+    func releaseCameraLight(requestId: String) throws {
+        try liveSgc().releaseCameraLight(requestId: requestId)
+    }
+
     func capturePhoto(_ request: PhotoRequest, deferred: Bool) throws {
         try liveSgc().capturePhoto(request.routedForCapture(), deferred: deferred)
     }

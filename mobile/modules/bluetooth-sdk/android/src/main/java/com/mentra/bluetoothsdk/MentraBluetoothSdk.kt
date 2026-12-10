@@ -1332,6 +1332,20 @@ class MentraBluetoothSdk private constructor(
         sendDelivered("stop the camera warm-up") { deviceManager.stopCameraWarmUp(effectiveRequestId) }
     }
 
+    /** Holds or renews [requestId]'s camera-light lease on the glasses. Returns once the glasses received it. */
+    suspend fun holdCameraLightLease(requestId: String, durationMs: Int) {
+        val effectiveRequestId = nonBlankRequestId(requestId)
+            ?: throw BluetoothSdkException("invalid_request", "A camera-light request ID is required.")
+        sendDelivered("hold the camera light") { deviceManager.holdCameraLight(effectiveRequestId, durationMs) }
+    }
+
+    /** Ends [requestId]'s camera-light lease. Returns once the glasses received it. */
+    suspend fun releaseCameraLight(requestId: String) {
+        val effectiveRequestId = nonBlankRequestId(requestId)
+            ?: throw BluetoothSdkException("invalid_request", "A camera-light request ID is required.")
+        sendDelivered("release the camera light") { deviceManager.releaseCameraLight(effectiveRequestId) }
+    }
+
     suspend fun queryGalleryStatus(): GalleryStatusEvent {
         val pending = PendingResponse<GalleryStatusEvent>("gallery status query")
         synchronized(oneShotLock) {

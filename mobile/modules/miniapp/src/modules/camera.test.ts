@@ -192,6 +192,35 @@ describe("CameraModule", () => {
     ])
   })
 
+  test("light.hold holds the camera light until released, once", async () => {
+    const {session, requestCalls} = mockSession(undefined)
+    const camera = new CameraModule(session)
+
+    const light = await camera.light.hold()
+    await light.release()
+    await light.release()
+
+    const holdId = (requestCalls[0] as {holdId: string}).holdId
+    expect(holdId).toBeTruthy()
+    expect(requestCalls).toEqual([
+      {type: MiniappRequestType.CAMERA_LIGHT_HOLD, holdId},
+      {type: MiniappRequestType.CAMERA_LIGHT_RELEASE, holdId},
+    ])
+  })
+
+  test("two light holds are separate, so one release leaves the other", async () => {
+    const {session, requestCalls} = mockSession(undefined)
+    const camera = new CameraModule(session)
+
+    const first = await camera.light.hold()
+    await camera.light.hold()
+    await first.release()
+
+    const ids = requestCalls.map((call) => (call as {holdId: string}).holdId)
+    expect(ids[0]).not.toBe(ids[1])
+    expect(ids[2]).toBe(ids[0])
+  })
+
   test("warmUp passes text mode without forcing public max quality", async () => {
     const {session, requestCalls} = mockSession(undefined)
     const camera = new CameraModule(session)

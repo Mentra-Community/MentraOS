@@ -2,6 +2,7 @@
 
 import {mock} from "bun:test"
 
+import {holdCameraLight} from "../../../../bluetooth-sdk/src/camera-light"
 import {holdCameraWarm} from "../../../../bluetooth-sdk/src/camera-warm"
 
 /**
@@ -51,6 +52,8 @@ mock.module("@mentra/bluetooth-sdk/internal", () => ({
   default: bluetoothSdk,
   // The SDK's own held warm-up, over whatever warmUpCamera / stopCameraWarmUp / addListener a suite installs.
   holdCameraWarm,
+  // The SDK's held camera light, over whatever holdCameraLightLease / releaseCameraLight a suite installs.
+  holdCameraLight,
   ...glassesWifi,
 }))
 mock.module("@mentra/bluetooth-sdk/glasses-wifi", () => glassesWifi)

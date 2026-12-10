@@ -2793,6 +2793,22 @@ class MentraLive: NSObject, SGCManager {
         )
     }
 
+    /// The camera light stays on for `requestId` for `durationMs` unless held again (`camera_light_hold`).
+    func holdCameraLight(requestId: String, durationMs: Int) {
+        sendJson(
+            ["type": "camera_light_hold", "requestId": requestId, "durationMs": durationMs],
+            wakeUp: true
+        )
+    }
+
+    /// Ends `requestId`'s hold on the camera light (`camera_light_release`).
+    func releaseCameraLight(requestId: String) {
+        sendJson(
+            ["type": "camera_light_release", "requestId": requestId],
+            wakeUp: true
+        )
+    }
+
     func replayStreamControlReady() {
         guard let sid = glassesSessionId, streamControlVersion == 1 else { return }
         Bridge.log("LIVE: Replaying stream_control_ready sid=\(sid) version=\(streamControlVersion)")

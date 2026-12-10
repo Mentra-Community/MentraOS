@@ -609,6 +609,16 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             try await sdk.stopCameraWarmUp(requestId: requestId)
         }
 
+        AsyncFunction("holdCameraLightLease") { (requestId: String, durationMs: Int) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.holdCameraLightLease(requestId: requestId, durationMs: durationMs)
+        }
+
+        AsyncFunction("releaseCameraLight") { (requestId: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.releaseCameraLight(requestId: requestId)
+        }
+
         // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
         AsyncFunction("capturePhoto") { (params: [String: Any]) in
             let request = try PhotoRequest.from(params: params)

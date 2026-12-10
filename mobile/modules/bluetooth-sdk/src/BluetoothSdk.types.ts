@@ -936,6 +936,13 @@ export interface CameraWarmHold {
   release(): Promise<void>
 }
 
+/** The camera light, held on until {@link CameraLightHold.release} ({@link BluetoothSdkPublicModule.holdCameraLight}). */
+export interface CameraLightHold {
+  readonly requestId: string
+  /** Idempotent. The light stays on while the camera is in use or anyone else holds it. */
+  release(): Promise<void>
+}
+
 export type StreamDegradationPreference = "MAINTAIN_FRAMERATE" | "MAINTAIN_RESOLUTION" | "BALANCED" | "DISABLED"
 
 export type StreamVideoConfig = {
@@ -1784,6 +1791,13 @@ export interface BluetoothSdkPublicModule {
    * Resolves once the camera is first warm.
    */
   holdCameraWarm(params: HoldCameraWarmParams): Promise<CameraWarmHold>
+  /**
+   * Keep the Mentra Live camera light (its privacy LED and white light) on until `release()`, as when the camera is in
+   * use, without opening the camera: a recording indicator for continuous capture. The light is on while any hold or
+   * the camera wants it. The hold renews a short lease on the glasses, so it goes off by itself within 30 seconds if
+   * the phone goes away. Resolves once the glasses received it.
+   */
+  holdCameraLight(): Promise<CameraLightHold>
   startVideoRecording(
     requestId: string,
     save: boolean,

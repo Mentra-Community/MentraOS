@@ -1412,6 +1412,30 @@ public final class MentraBluetoothSDK {
         }
     }
 
+    /// Holds or renews `requestId`'s camera-light lease on the glasses. Returns once the glasses received it.
+    public func holdCameraLightLease(requestId: String, durationMs: Int) async throws {
+        guard let effectiveRequestId = nonBlankRequestId(requestId) else {
+            throw BluetoothSdkError(
+                code: "invalid_request", message: "A camera-light request ID is required."
+            )
+        }
+        try await sendDelivered("hold the camera light") {
+            try DeviceManager.shared.holdCameraLight(requestId: effectiveRequestId, durationMs: durationMs)
+        }
+    }
+
+    /// Ends `requestId`'s camera-light lease. Returns once the glasses received it.
+    public func releaseCameraLight(requestId: String) async throws {
+        guard let effectiveRequestId = nonBlankRequestId(requestId) else {
+            throw BluetoothSdkError(
+                code: "invalid_request", message: "A camera-light request ID is required."
+            )
+        }
+        try await sendDelivered("release the camera light") {
+            try DeviceManager.shared.releaseCameraLight(requestId: effectiveRequestId)
+        }
+    }
+
     public func queryGalleryStatus() async throws -> GalleryStatusEvent {
         if pendingGalleryStatus != nil {
             throw BluetoothSdkError(

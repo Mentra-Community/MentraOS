@@ -123,6 +123,7 @@ export type {
   CameraRoiPosition,
   CameraSession,
   CameraWarmUp,
+  CameraLightHold,
   CloudPhotoTaken,
   CaptureOptions,
   PhotoCapture,

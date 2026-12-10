@@ -135,6 +135,14 @@ export enum MiniappRequestType {
   CAMERA_WARM_UP_RELEASE = "miniapp_camera_warm_up_release",
 
   /**
+   * Hold the glasses camera light on, as when the camera is in use: `{holdId}`, until CAMERA_LIGHT_RELEASE or the
+   * miniapp closes. Answered once the phone has the hold (the glasses get it as soon as they can).
+   */
+  CAMERA_LIGHT_HOLD = "miniapp_camera_light_hold",
+  /** Release a camera-light hold: `{holdId}`. */
+  CAMERA_LIGHT_RELEASE = "miniapp_camera_light_release",
+
+  /**
    * Enable/disable raw accelerometer (IMU) streaming on the glasses. The
    * accel stream also auto-enables on subscribe; this is an explicit override
    * for callers who want to control the sensor directly. G2 only today.

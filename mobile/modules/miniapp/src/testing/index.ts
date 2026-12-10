@@ -412,6 +412,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       }) as Surface<MiniappSession>["camera"]["open"],
       takeCloudPhoto: unscripted("camera.takeCloudPhoto"),
       warmUp: async () => ({release: ok}),
+      light: {hold: async () => ({release: ok})} as Surface<MiniappSession>["camera"]["light"],
       startVideoRecording: async () => ({recordingId: "recording-1"}),
       stopVideoRecording: ok,
     },

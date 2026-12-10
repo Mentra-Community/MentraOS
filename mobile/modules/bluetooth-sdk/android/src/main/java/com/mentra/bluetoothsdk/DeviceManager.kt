@@ -2183,6 +2183,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         live.stopCameraWarmUp(requestId)
     }
 
+    fun holdCameraLight(requestId: String, durationMs: Int) = liveForPhotos().holdCameraLight(requestId, durationMs)
+
+    fun releaseCameraLight(requestId: String) = liveForPhotos().releaseCameraLight(requestId)
+
     private fun liveForPhotos(): MentraLive =
         sgc as? MentraLive
             ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")

@@ -54,6 +54,7 @@ import {createMiniappConfiguration, type MiniappConfiguration} from "./miniappCo
 import {MiniappSystemActions} from "./MiniappSystemActions"
 import {CloudAudioSubscriptionSync} from "./CloudAudioSubscriptionSync"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
+import {phoneCameraLightCoordinator} from "./PhoneCameraLightCoordinator"
 import {fleetEvents} from "./fleet/fleetEvents"
 import {
   PhotoError,
@@ -1277,6 +1278,7 @@ class LocalMiniappRuntime {
       this.leaveMeetingForApp(packageName),
       phonePhotoCoordinator.stopWarmUpForApp(packageName),
       phonePhotoCoordinator.releaseCaptures(packageName),
+      phoneCameraLightCoordinator.releaseForApp(packageName),
       phoneStreamCoordinator.stop(packageName),
       phoneVideoCoordinator.stopForApp(packageName),
     ]).then((results) => {
@@ -1676,6 +1678,17 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.CAMERA_WARM_UP:
         void this.handleCameraWarmUp(packageName, payload, requestId)
+        break
+      case MiniappRequestType.CAMERA_LIGHT_HOLD:
+        if (!this.cameraPermitted(packageName, requestId, requestType)) break
+        void phoneCameraLightCoordinator
+          .hold(packageName, String(payload.holdId ?? ""))
+          .finally(() => this.sendResult(packageName, requestId, true))
+        break
+      case MiniappRequestType.CAMERA_LIGHT_RELEASE:
+        void phoneCameraLightCoordinator
+          .release(packageName, String(payload.holdId ?? ""))
+          .finally(() => this.sendResult(packageName, requestId, true))
         break
       case MiniappRequestType.CAMERA_WARM_UP_RELEASE:
         void phonePhotoCoordinator

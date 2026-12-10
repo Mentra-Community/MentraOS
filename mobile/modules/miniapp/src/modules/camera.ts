@@ -278,6 +278,35 @@ export interface CameraWarmUp {
   release(): Promise<void>
 }
 
+/** The camera light, held on until {@link CameraLightHold.release} or the miniapp closes ({@link CameraLight.hold}). */
+export interface CameraLightHold {
+  /** Idempotent. The light stays on while the camera is in use or another miniapp holds it. */
+  release(): Promise<void>
+}
+
+/**
+ * The glasses camera light (on Mentra Live, the front privacy LED and the white light), which is on whenever the camera
+ * is in use. A miniapp can also hold it on between photos, as a recording indicator for continuous capture.
+ */
+export class CameraLight {
+  constructor(private readonly session: MiniappSession) {}
+
+  /**
+   * Keep the camera light on until `release()` or the miniapp closes, whether or not the camera is in use. The light
+   * is on while any miniapp holds it or the camera is in use, so releasing never turns off a light someone else
+   * needs. Resolves once the phone has the hold: the glasses show it as soon as they're connected. Requires CAMERA
+   * permission in miniapp.json.
+   */
+  async hold(): Promise<CameraLightHold> {
+    const holdId = `l${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+    await this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_LIGHT_HOLD, holdId})
+    let released: Promise<void> | undefined
+    return {
+      release: () => (released ??= this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_LIGHT_RELEASE, holdId})),
+    }
+  }
+}
+
 export interface StartVideoRecordingOptions {
   /** Video width in pixels. Omit to use the device's saved button-video default. */
   width?: number
@@ -331,7 +360,12 @@ function quiet<T>(promise: Promise<T>): Promise<T> {
 const PHOTO_ANY_SOURCE_TIMEOUT_MS = 10 * 60_000
 
 export class CameraModule {
-  constructor(private readonly session: MiniappSession) {}
+  /** The camera light: hold it on as a recording indicator ({@link CameraLight.hold}). */
+  readonly light: CameraLight
+
+  constructor(private readonly session: MiniappSession) {
+    this.light = new CameraLight(session)
+  }
 
   /** True iff `CAMERA` is declared in the miniapp's manifest. */
   get hasPermission(): boolean {
