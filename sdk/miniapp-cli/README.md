@@ -41,6 +41,8 @@ What it does:
 6. Detects the LAN IP (or sets up USB tunnels with `--usb`) and prints the miniapp URL, `http://<lan-ip>:<port>/`, and its terminal QR. The Mentra App installs it like any other miniapp URL, as a local-network miniapp: it isn't registered, keeps its own data, and its tokens say it is a local build.
 7. Watches for LAN-IP changes (Wi-Fi switch) every 2s and reprints the QR. Skipped under `--usb`, where the QR host is a fixed loopback address.
 
+The page of the build it serves runs a DevTools agent ([chobitsu](vendor/chobitsu/README.md)) first, and `dev` serves that page's Chrome DevTools on this computer only, at `http://127.0.0.1:9339/json` (the next free port from 9339): see [DevTools](#devtools).
+
 Default `port` is `3000`; override the starting point with a `"port": <n>` field in `miniapp.json`. If that port or its sidecar neighbor is busy, `dev` scans upward until it finds a free adjacent pair.
 
 **On the phone:** open the Mentra App → **Settings → Miniapp Developer Settings → Scan Miniapp QR Code**. Phone and laptop must be on the same Wi-Fi, unless you use `--usb` (below).
@@ -62,6 +64,10 @@ entry's name and icon. Use [`dev --production`](#dev---production) to try the
 build users will get.
 
 `Ctrl+C` stops the server, the sidecar, the IP watcher, and any USB tunnels.
+
+### DevTools
+
+Once the build `dev` serves is open on the phone, `http://127.0.0.1:9339/json/list` lists its page as Chrome's remote targets do, and its `webSocketDebuggerUrl` takes the Chrome DevTools Protocol from any CDP client: `Runtime.evaluate`, DOM, CSS, Network, Storage, `Input.emulateTouchFromMouseEvent` and `Input.dispatchMouseEvent`. They travel over the dev server's own connection with the Mentra App, from any network the build reaches the phone on (a Mentra App with the relay DevTools). `Page.captureScreenshot` is the Mentra App's capture of the miniapp's screen. Chrome opens the page's DevTools at `devtools://devtools/bundled/inspector.html?ws=127.0.0.1:9339/devtools/page/miniapp`, or from `chrome://inspect` once `localhost:9339` is a network target.
 
 ### `dev --production`
 

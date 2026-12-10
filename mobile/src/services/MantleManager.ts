@@ -32,6 +32,7 @@ import {buildSpokenNotification} from "@/services/notifications/spokenNotificati
 import {deploymentCloudConfigValues} from "@/services/cloudClient"
 import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
 import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
+import {captureMiniappScreen} from "@/utils/captureMiniappScreen"
 import {engine, BgTimer, SETTINGS, getAppBuildInfo} from "@mentra/engine"
 import {
   appRegistry,
@@ -542,6 +543,7 @@ class MantleManager {
       ui: {
         isPhoneWifiEnabled,
         requestPhoneWifiEnable,
+        captureMiniappScreen,
         requestWifiSetup: (reason?: string, packageName?: string) =>
           new Promise<void>((resolve) => {
             // Wi-Fi setup drives the glasses over Bluetooth (scan, credentials,

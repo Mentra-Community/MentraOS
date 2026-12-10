@@ -40,6 +40,8 @@ import {
   resetBluetoothSdkMock,
 } from "@/test-utils/mockBluetoothSdk"
 
+// The DevTools screenshot reads the capsule's view, whose UI this test doesn't load.
+jest.mock("@/utils/captureMiniappScreen", () => ({captureMiniappScreen: jest.fn()}))
 // The default miniapps install from the deployment's host: defaultMiniapps.test.ts covers them.
 jest.mock("@/services/miniapps/defaultMiniapps", () => ({
   defaultMiniapps: {sync: jest.fn(async () => {}), reset: jest.fn()},

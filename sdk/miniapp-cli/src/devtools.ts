@@ -1,0 +1,249 @@
+// A development build's page, inspected from this computer with Chrome DevTools, from any network.
+//
+// The dev server puts a DevTools agent in the page of every development build it serves (chobitsu, the Chrome
+// DevTools Protocol in JavaScript: vendor/chobitsu). The page speaks it to the Mentra App, which carries it over the dev server's
+// `__mentra_dev` socket, the one live reload and the console already use, through Mentra's dev relay or the LAN:
+//
+//   DevTools / an agent ──CDP── 127.0.0.1:<port> (this hub) ──{type:"cdp"}── Mentra App ──injectJavaScript── page
+//
+// `Page.captureScreenshot` is answered by the Mentra App's capture of the miniapp's screen, as the person sees it.
+// Several clients (a DevTools window and an agent's commands) share the page: their ids are renumbered here, and
+// each event reaches them all. A save installs a new build, whose page announces itself again: each client's
+// `*.enable` and `Page.startScreencast` calls are replayed to it, so an open DevTools window follows without a click.
+
+import {readFileSync} from "fs"
+import type {Server, ServerWebSocket} from "bun"
+
+/** Where the page's DevTools listen on this computer (the next free port from it). */
+export const DEFAULT_DEVTOOLS_PORT = 9339
+/** The CDP target id; one page per dev server. */
+export const DEVTOOLS_TARGET = "miniapp"
+const SCREENSHOT_TIMEOUT_MS = 15_000
+
+let agentScript: string | null = null
+
+/** The script the page runs first: chobitsu, wired to the Mentra App's WebView messaging. */
+export function devtoolsAgentScript(): string {
+  if (agentScript) return agentScript
+  const chobitsu = readFileSync(new URL("../vendor/chobitsu/chobitsu.js", import.meta.url), "utf-8")
+  agentScript = `${chobitsu}
+;(function () {
+  var post = function (frame) {
+    if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(frame))
+  }
+  chobitsu.setOnMessage(function (message) { post({type: "mentra_cdp", message: message}) })
+  window.__mentraDevtools = {recv: function (message) { chobitsu.sendRawMessage(message) }}
+  post({type: "mentra_cdp_ready"})
+})();`
+  return agentScript
+}
+
+/** `html` with the DevTools agent as its first script, so it sees the page's own requests and logs. */
+export function withDevtoolsAgent(html: string): string {
+  // A `</script` inside it would end the inline script early.
+  const tag = `<script>${devtoolsAgentScript().replace(/<\/script/gi, "<\\/script")}</script>`
+  const head = /<head(\s[^>]*)?>/i.exec(html)
+  if (head) return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length)
+  const doctype = /<!doctype[^>]*>/i.exec(html)
+  const at = doctype ? doctype.index + doctype[0].length : 0
+  return html.slice(0, at) + tag + html.slice(at)
+}
+
+/** What the hub sends the page's Mentra App: a frame for its `__mentra_dev` socket. */
+export type PageLink = {send: (frame: Record<string, unknown>) => void}
+
+type Client = ServerWebSocket<{enables: Map<string, string>}>
+type CdpMessage = {id?: number; method?: string; params?: unknown; result?: unknown; error?: unknown}
+type Pending = {client: Client; id: number} | {replay: true}
+
+export interface DevtoolsHub {
+  /** A frame from a phone's `__mentra_dev` socket; false when it isn't a DevTools one. */
+  fromPhone: (link: PageLink, frame: {type?: unknown; message?: unknown; id?: unknown; data?: unknown; error?: unknown}) => boolean
+  /** A phone's socket closed. */
+  phoneClosed: (link: PageLink) => void
+  port: number
+  stop: () => void
+}
+
+/** The DevTools address Chrome opens for the page. */
+export function devtoolsFrontendUrl(port: number): string {
+  return `devtools://devtools/bundled/inspector.html?ws=127.0.0.1:${port}/devtools/page/${DEVTOOLS_TARGET}`
+}
+
+/**
+ * Serve the page's DevTools on `127.0.0.1:<port>` (the next free port from it): `/json` lists it as Chrome's
+ * remote targets do, and `/devtools/page/miniapp` is its WebSocket. Only this computer reaches it.
+ */
+export function startDevtoolsHub({port, title, log}: {port: number; title: string; log: (line: string) => void}): DevtoolsHub {
+  let page: PageLink | null = null
+  const clients = new Set<Client>()
+  const pending = new Map<number, Pending>()
+  const screenshots = new Map<number, {client: Client; id: number; timer: ReturnType<typeof setTimeout>}>()
+  let nextId = 1
+
+  const reply = (client: Client, message: Record<string, unknown>) => {
+    try {
+      client.send(JSON.stringify(message))
+    } catch {
+      /* The client went away. */
+    }
+  }
+  const noPage = (client: Client, id: number) =>
+    reply(client, {id, error: {code: -32000, message: "No page: open the development build on the phone"}})
+  const toPage = (message: CdpMessage, entry: Pending): void => {
+    const id = nextId++
+    pending.set(id, entry)
+    page?.send({type: "cdp", message: JSON.stringify({...message, id})})
+  }
+  const failPending = () => {
+    for (const [id, entry] of pending) {
+      if (!("replay" in entry)) noPage(entry.client, entry.id)
+      pending.delete(id)
+    }
+  }
+
+  const fromClient = (client: Client, raw: string) => {
+    let message: CdpMessage
+    try {
+      message = JSON.parse(raw) as CdpMessage
+    } catch {
+      return
+    }
+    if (typeof message.id !== "number" || typeof message.method !== "string") return
+    if (!page) return noPage(client, message.id)
+    if (message.method === "Page.captureScreenshot") {
+      const id = nextId++
+      const timer = setTimeout(() => {
+        screenshots.delete(id)
+        reply(client, {id: message.id, error: {code: -32000, message: "The phone didn't send the screen"}})
+      }, SCREENSHOT_TIMEOUT_MS)
+      screenshots.set(id, {client, id: message.id, timer})
+      page.send({type: "screenshot", id})
+      return
+    }
+    // What a client turned on (a domain, the mirror), so the next page (a new build) gets it too.
+    const on = /\.(enable|startScreencast)$/.test(message.method)
+    const off = /\.(disable|stopScreencast)$/.exec(message.method)
+    if (on) client.data.enables.set(message.method, raw)
+    if (off) client.data.enables.delete(message.method.replace(off[1]!, off[1] === "disable" ? "enable" : "startScreencast"))
+    toPage(message, {client, id: message.id})
+  }
+
+  const fromPage = (raw: string) => {
+    let message: CdpMessage
+    try {
+      message = JSON.parse(raw) as CdpMessage
+    } catch {
+      return
+    }
+    if (typeof message.id === "number") {
+      const entry = pending.get(message.id)
+      pending.delete(message.id)
+      if (entry && !("replay" in entry)) reply(entry.client, {...message, id: entry.id})
+      return
+    }
+    for (const client of clients) reply(client, message)
+  }
+
+  /** A new page: every client sees the old one's contexts go, and gets what it had turned on. */
+  const newPage = () => {
+    failPending()
+    for (const client of clients) {
+      reply(client, {method: "Runtime.executionContextsCleared", params: {}})
+      for (const raw of client.data.enables.values()) {
+        const {id: _id, ...message} = JSON.parse(raw) as CdpMessage
+        toPage(message, {replay: true})
+      }
+      if (client.data.enables.has("DOM.enable")) reply(client, {method: "DOM.documentUpdated", params: {}})
+    }
+  }
+
+  const targets = () =>
+    page
+      ? [
+          {
+            id: DEVTOOLS_TARGET,
+            type: "page",
+            title,
+            url: `mentra://miniapp/${title}`,
+            description: "Development build on the phone",
+            webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}/devtools/page/${DEVTOOLS_TARGET}`,
+            devtoolsFrontendUrl: devtoolsFrontendUrl(server.port!),
+          },
+        ]
+      : []
+
+  let server!: Server<{enables: Map<string, string>}>
+  for (let candidate = port; ; candidate++) {
+    try {
+      server = Bun.serve<{enables: Map<string, string>}>({
+        hostname: "127.0.0.1",
+        port: candidate,
+        fetch(req, srv) {
+          const path = new URL(req.url).pathname
+          if (path === `/devtools/page/${DEVTOOLS_TARGET}`) {
+            // As Chrome's own endpoint does: a web page the developer has open can't drive their phone. Chrome's DevTools
+            // frontend comes from devtools://devtools; CDP clients outside a browser send no Origin.
+            const origin = req.headers.get("origin")
+            if (origin && origin !== "devtools://devtools") return new Response("Origin not allowed", {status: 403})
+            return srv.upgrade(req, {data: {enables: new Map()}}) ? undefined : new Response("upgrade failed", {status: 400})
+          }
+          if (path === "/json/version") return Response.json({Browser: "Mentra miniapp", "Protocol-Version": "1.3"})
+          if (path === "/json" || path === "/json/list") return Response.json(targets())
+          return new Response("Not found", {status: 404})
+        },
+        websocket: {
+          open: (ws) => void clients.add(ws),
+          message: (ws, raw) => fromClient(ws, typeof raw === "string" ? raw : new TextDecoder().decode(raw)),
+          close: (ws) => void clients.delete(ws),
+        },
+      })
+      break
+    } catch (error) {
+      if (candidate - port >= 20) throw error
+    }
+  }
+
+  return {
+    port: server.port!,
+    fromPhone(link, frame) {
+      switch (frame.type) {
+        case "cdp-ready": {
+          const first = page === null
+          page = link
+          if (first) log(`DevTools: the page is ready (${devtoolsFrontendUrl(server.port!)})`)
+          newPage()
+          return true
+        }
+        case "cdp-gone":
+          if (page === link) {
+            page = null
+            failPending()
+          }
+          return true
+        case "cdp":
+          if (page === link && typeof frame.message === "string") fromPage(frame.message)
+          return true
+        case "screenshot": {
+          const waiting = typeof frame.id === "number" ? screenshots.get(frame.id) : undefined
+          if (!waiting) return true
+          clearTimeout(waiting.timer)
+          screenshots.delete(frame.id as number)
+          if (typeof frame.data === "string") reply(waiting.client, {id: waiting.id, result: {data: frame.data}})
+          else reply(waiting.client, {id: waiting.id, error: {code: -32000, message: String(frame.error ?? "No screen")}})
+          return true
+        }
+      }
+      return false
+    },
+    phoneClosed(link) {
+      if (page !== link) return
+      page = null
+      failPending()
+    },
+    stop() {
+      for (const {timer} of screenshots.values()) clearTimeout(timer)
+      server.stop(true)
+    },
+  }
+}

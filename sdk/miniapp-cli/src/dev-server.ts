@@ -6,6 +6,9 @@
 //   laptop → phone : {type: "respawn-bg"}              (background JSContext respawn — filesystem watcher fired in src/background)
 //   phone  → laptop: {type: "log", level, args, ...}  (forwarded console calls)
 //
+//   phone  ↔ laptop: {type: "cdp" | "cdp-ready" | "cdp-gone" | "screenshot", ...}
+//                                                   (the page's DevTools, see devtools.ts)
+//
 // Plus a hello handshake (`{type: "hello", protocol: "mentra-dev/1"}` →
 // `{type: "hello-ack"}`) so a phone connecting to the wrong sidecar (or an
 // older one) can detect mismatch.
@@ -22,6 +25,7 @@ import {join, relative, sep} from "path"
 import {withHostVersion, withEnvironmentDefaults} from "./manifest.js"
 import type {Server, ServerWebSocket, WebSocketHandler} from "bun"
 import {buildReproducibleZip, type ZipFile} from "./reproducible-zip.js"
+import {withDevtoolsAgent, type DevtoolsHub, type PageLink} from "./devtools.js"
 
 export interface DevServerOptions {
   port: number
@@ -49,6 +53,8 @@ export interface DevServerOptions {
    * so both servers serve the one build.
    */
   bundleZip?: () => Promise<Uint8Array>
+  /** The page's DevTools on this computer: the phone's DevTools frames go to it (`devtools.ts`). */
+  devtools?: DevtoolsHub
 }
 
 export interface ClientWsData {
@@ -206,6 +212,15 @@ export interface DevSidecar {
  */
 export function startDevSidecar(options: DevServerOptions): DevSidecar {
   const sockets = new Set<ServerWebSocket<ClientWsData>>()
+  const pageLinks = new WeakMap<ServerWebSocket<ClientWsData>, PageLink>()
+  const pageLink = (ws: ServerWebSocket<ClientWsData>): PageLink => {
+    let link = pageLinks.get(ws)
+    if (!link) {
+      link = {send: (frame) => ws.send(JSON.stringify(frame))}
+      pageLinks.set(ws, link)
+    }
+    return link
+  }
   const log = options.silent ? () => {} : (...args: unknown[]) => console.log(...args)
 
   const websocket: WebSocketHandler<ClientWsData> = {
@@ -223,6 +238,7 @@ export function startDevSidecar(options: DevServerOptions): DevSidecar {
       } catch {
         return
       }
+      if (options.devtools?.fromPhone(pageLink(ws), parsed as Record<string, unknown>)) return
       switch (parsed.type) {
         case "hello": {
           // Echo back so the phone confirms the right server.
@@ -248,6 +264,8 @@ export function startDevSidecar(options: DevServerOptions): DevSidecar {
     },
     close(ws) {
       sockets.delete(ws)
+      const link = pageLinks.get(ws)
+      if (link) options.devtools?.phoneClosed(link)
       // Quiet on disconnect — see open(); steady-state HMR cycles
       // through this constantly and there's nothing the dev does
       // with the signal.
@@ -564,9 +582,23 @@ export async function buildProjectSnapshot(rootDir: string): Promise<ProjectSnap
       console.warn(`[__mentra_dev] failed to read ${disk}, skipping:`, err)
     }
   }
+  // The page runs the DevTools agent first (`devtools.ts`): a development build is always inspectable.
+  const uiEntry = (uiEntryOf(manifest) ?? "").replace(/^(\.?\/)+/, "")
+  const page = files.find((file) => file.entry === uiEntry)
+  if (page) page.bytes = Buffer.from(withDevtoolsAgent(Buffer.from(page.bytes).toString("utf-8")), "utf-8")
   // STORE (no compression) — small project trees, fast.
   const bytes = await buildReproducibleZip(files, "STORE")
   return {zip: bytes, sha256: createHash("sha256").update(bytes).digest("hex"), manifest}
+}
+
+/** The `entry.ui` a miniapp.json's text names, if any. */
+function uiEntryOf(manifest: string | null): string | null {
+  try {
+    const ui = (JSON.parse(manifest ?? "null") as {entry?: {ui?: unknown}} | null)?.entry?.ui
+    return typeof ui === "string" ? ui : null
+  } catch {
+    return null
+  }
 }
 
 /** {@link buildProjectSnapshot}'s ZIP alone. */

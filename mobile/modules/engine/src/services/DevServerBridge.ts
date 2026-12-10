@@ -6,6 +6,12 @@
  *   laptop → phone : {type: "reload"} or {type: "respawn-bg"}  → a new build is ready: check the build's address now
  *   phone  → laptop: {type: "log", level, args, ...}            → forwarded console calls
  *
+ * And the page's DevTools, for a development build whose page runs the dev server's DevTools agent:
+ *   phone  → laptop: {type: "cdp-ready"} / {type: "cdp-gone"}   → the page's agent came up (a new page), or went away
+ *   laptop ↔ phone : {type: "cdp", message}                      → Chrome DevTools Protocol messages, to and from the page
+ *   laptop → phone : {type: "screenshot", id}                    → the miniapp's screen as the person sees it
+ *   phone  → laptop: {type: "screenshot", id, data | error}      → base64 JPEG
+ *
  * Both of the server's signals mean the same here: the phone checks the build's address and installs what it serves,
  * which restarts the whole miniapp (`miniappUrlUpdates.ts` `checkNow`). The connection opening means it too, since
  * builds made while the phone wasn't listening sent their signal to nobody. No other message is needed, so older
@@ -22,6 +28,7 @@
  * every request there does: the relay lets only the build's developer through.
  */
 
+import {getUiSeams} from "../runtime/bootstrap"
 import {isDevelopmentRelayUrl} from "./developmentAddress"
 import {packageNameOfApp} from "./miniappAppId"
 
@@ -36,6 +43,11 @@ const RING_BUFFER_MAX_ENTRIES = 100
 const RING_BUFFER_MAX_BYTES = 32 * 1024
 /** Asked to check a package's build now: its server's connection opened, or it signalled a new build. */
 export type DevCheckHandler = (packageName: string) => void | Promise<void>
+
+/** A development build's page whose DevTools agent is up: `send` delivers a DevTools message to it. */
+export interface DevInspectTarget {
+  send: (message: string) => void
+}
 
 type State = "idle" | "connecting" | "connected" | "disconnected" | "closed"
 
@@ -61,6 +73,7 @@ interface BridgeEntry {
 
 class DevServerBridge {
   private entries = new Map<string, BridgeEntry>()
+  private inspectTargets = new Map<string, DevInspectTarget>()
   private checkHandler: DevCheckHandler | null = null
   private readonly serverListeners = new Set<() => void>()
 
@@ -123,7 +136,43 @@ class DevServerBridge {
     entry.state = "closed"
     this.teardownEntry(entry)
     this.entries.delete(packageName)
+    this.inspectTargets.delete(packageName)
     this.notifyServerChanged()
+  }
+
+  /**
+   * The app's page has a DevTools agent up (`target`), or none any more (null): its `MiniappView` says so when the
+   * page announces it and when the page goes away. The dev server learns it now, or when it next connects.
+   */
+  public setInspectTarget(packageName: string, target: DevInspectTarget | null): void {
+    if (target) this.inspectTargets.set(packageName, target)
+    else if (!this.inspectTargets.delete(packageName)) return
+    this.sendIfConnected(packageName, {type: target ? "cdp-ready" : "cdp-gone"})
+  }
+
+  /** A DevTools message from the app's page, for the dev server. Dropped while it isn't connected. */
+  public forwardCdp(packageName: string, message: string): void {
+    this.sendIfConnected(packageName, {type: "cdp", message})
+  }
+
+  private sendIfConnected(packageName: string, frame: Record<string, unknown>): void {
+    const entry = this.entries.get(packageName)
+    if (entry?.state !== "connected" || !entry.ws) return
+    try {
+      entry.ws.send(JSON.stringify(frame))
+    } catch {
+      /* The socket's close handler reconnects; the page announces itself again then. */
+    }
+  }
+
+  /** The dev server asked for the miniapp's screen: answer with the host's capture of it. */
+  private answerScreenshot(packageName: string, id: unknown): void {
+    const capture = getUiSeams().captureMiniappScreen
+    void (capture ? capture(packageName) : Promise.reject(new Error("This Mentra App can't capture miniapp screens")))
+      .then((data) => this.sendIfConnected(packageName, {type: "screenshot", id, data}))
+      .catch((error: Error) =>
+        this.sendIfConnected(packageName, {type: "screenshot", id, error: error?.message ?? String(error)}),
+      )
   }
 
   /**
@@ -146,7 +195,14 @@ class DevServerBridge {
     const entry = this.entries.get(packageName)
     if (!entry) return
     // The developer's console knows the miniapp by its package name, whichever of its apps logs.
-    const message = JSON.stringify({type: "log", level, args, packageName: packageNameOfApp(packageName), timestamp, source})
+    const message = JSON.stringify({
+      type: "log",
+      level,
+      args,
+      packageName: packageNameOfApp(packageName),
+      timestamp,
+      source,
+    })
     if (entry.state === "connected" && entry.ws) {
       try {
         entry.ws.send(message)
@@ -173,10 +229,13 @@ class DevServerBridge {
   private openSocket(packageName: string, entry: BridgeEntry): void {
     if (entry.state === "closed") return
     entry.state = "connecting"
-    if (!isDevelopmentRelayUrl(entry.url)) return this.attach(packageName, entry, new WebSocket(entry.url), HELLO_TIMEOUT_MS)
+    if (!isDevelopmentRelayUrl(entry.url))
+      return this.attach(packageName, entry, new WebSocket(entry.url), HELLO_TIMEOUT_MS)
     // Loaded here: only a relay build needs Mentra's sign-in.
     void import("./CloudClientService")
-      .then(({cloudClientService}) => cloudClientService.getMiniappAuthToken(packageNameOfApp(packageName), {localBuild: true}))
+      .then(({cloudClientService}) =>
+        cloudClientService.getMiniappAuthToken(packageNameOfApp(packageName), {localBuild: true}),
+      )
       .then(({token}) => {
         if (this.entries.get(packageName) !== entry || entry.state !== "connecting") return
         // React Native's WebSocket takes headers as its third argument.
@@ -271,7 +330,18 @@ class DevServerBridge {
         this.notifyServerChanged()
         console.log(`${LOG_TAG}: ${packageName} connected to ${entry.url}`)
         this.flushRingBuffer(packageName, entry)
+        if (this.inspectTargets.has(packageName)) this.sendIfConnected(packageName, {type: "cdp-ready"})
         this.requestCheck(packageName, "connected")
+        return
+      }
+
+      if (parsed.type === "cdp") {
+        const message = (parsed as {message?: unknown}).message
+        if (typeof message === "string") this.inspectTargets.get(packageName)?.send(message)
+        return
+      }
+      if (parsed.type === "screenshot") {
+        this.answerScreenshot(packageName, (parsed as {id?: unknown}).id)
         return
       }
 

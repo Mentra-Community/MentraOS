@@ -55,7 +55,7 @@ jest.mock("../../../../modules/engine/src/services/LocalMiniappRuntime", () => (
 }))
 jest.mock("../../../../modules/engine/src/services/DevServerBridge", () => ({
   __esModule: true,
-  default: {forwardLog: jest.fn()},
+  default: {forwardLog: jest.fn(), setInspectTarget: jest.fn(), forwardCdp: jest.fn()},
 }))
 // The installs the screen follows: the version each package runs, and who hears of a change.
 let mockActiveVersion = "1.0.0"
