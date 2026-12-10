@@ -59,6 +59,8 @@ export interface VersionJson {
   mtk_full_ota?: MtkFullOta
   /** Added by this app on a downgrade: the older release's manifest predates the newer MTK. */
   mtk_downgrade_patches?: MtkPatch[]
+  /** Live 2 downgrade patches the phone found by their records (selectLive2SystemUpdate). */
+  sw5100_downgrade_patches?: MtkPatch[]
   bes_firmware?: BesFirmware
   /** Mentra Live 2's SW5100 system (live2-ota-manifest.mjs), in place of Live 1's mtk_* keys. */
   sw5100_patches?: MtkPatch[]
@@ -339,9 +341,8 @@ export function checkBesUpdate(besFirmware: BesFirmware | undefined, currentVers
  * Compare a manifest with the glasses. For Live 2 (`live2_sw5100`) the system update follows the
  * Live 2 build-incremental rules (selectLive2SystemUpdate). Its ASG client is part of the system
  * image, so an update that changes the system installs no APK: the APK alone is the update when
- * the system is current, and only to move up. No ASG pin is required, and a lower one (a system
- * preloading a newer client) is not a downgrade, since Live 2 has no recovery worker. The phone
- * installs Live 2's BES first, then the glasses the system or the APK.
+ * the system is current, in either direction, as the manifest pins it. The phone installs Live 2's
+ * BES first, then the glasses the system or the APK.
  */
 export async function checkForOtaUpdate(
   otaVersionUrl: string,
@@ -406,7 +407,7 @@ export async function checkForOtaUpdate(
     }
 
     const mtkPatch = live2
-      ? selectLive2SystemUpdate(versionJson, currentMtkVersion)
+      ? await selectLive2SystemUpdate(versionJson, currentMtkVersion)
       : await selectMtkUpdate(versionJson, currentMtkVersion)
     const mtkUpdateAvailable = mtkPatch !== null
     if (!currentMtkVersion && versionJson?.mtk_patches?.length) {
@@ -418,7 +419,7 @@ export async function checkForOtaUpdate(
 
     const direction = getApkUpdateDirection(currentBuildNumber, versionJson)
     const apkDirection =
-      live2 && (direction !== "upgrade" || !versionJson.sw5100_apps?.[STOCK_ASG_PACKAGE] || mtkUpdateAvailable)
+      live2 && (!versionJson.sw5100_apps?.[STOCK_ASG_PACKAGE] || mtkUpdateAvailable)
         ? null
         : direction
     const apkUpdateAvailable = apkDirection !== null

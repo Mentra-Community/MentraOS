@@ -80,23 +80,51 @@ export function isLive2SystemVersion(version: string | undefined | null): boolea
   return live2VersionPattern.test(value) && !mtkVersionPattern.test(normalizeMtkVersion(value))
 }
 
+/** Each published Live 2 downgrade patch's record, by its two versions (release_build.sh in mentra_live_2/sw5100). */
+export const LIVE2_DOWNGRADE_RECORD_BASE_URL = "https://firmwarecdn.mentraglass.com/live2/system/downgrades/"
+
+export function live2DowngradeRecordUrl(currentVersion: string, target: string): string {
+  return `${LIVE2_DOWNGRADE_RECORD_BASE_URL}${currentVersion}_${target}.json`
+}
+
 /**
- * The Live 2 system package the glasses would install, mirroring the ASG client's VelaOtaPolicy
- * (sw5100_patches and sw5100_full_ota in Live 2's manifest):
- * a patch from exactly this build, or else the full OTA, when the manifest pins another build. The
- * glasses also check device, platform, the package's metadata and that the target is newer; the
- * phone cannot see the build time, so it leaves that to them. Live 1's downgrade records are never
- * fetched for Live 2.
+ * The Live 2 system change the manifest asks for when the glasses run another build, in either
+ * direction, as selectMtkUpdate does for Live 1: the patch from this build, listed or else its
+ * published downgrade record (an older release's manifest predates the newer build), which this
+ * adds to the manifest's sw5100_downgrade_patches so the glasses get it on the hotspot; without
+ * one, the full OTA, which installs over any build.
  */
-export function selectLive2SystemUpdate(manifest: VersionJson | undefined, currentVersion: string | undefined): MtkUpdate | null {
+export async function selectLive2SystemUpdate(
+  manifest: VersionJson | undefined,
+  currentVersion: string | undefined,
+  fetchRecord: (url: string) => Promise<unknown> = fetchMtkDowngradeRecord,
+): Promise<MtkUpdate | null> {
   const current = currentVersion?.trim() ?? ""
-  if (!manifest || !isLive2SystemVersion(current)) return null
-  const differs = (entry: Partial<MtkPatch> | null | undefined): boolean =>
-    !!entry && typeof entry.end_firmware === "string" && live2VersionPattern.test(entry.end_firmware) && entry.end_firmware !== current
-  const patch = (manifest.sw5100_patches ?? []).find((entry) => differs(entry) && entry.start_firmware === current)
+  const target = manifest?.sw5100_full_ota?.end_firmware
+  if (!manifest || !isLive2SystemVersion(current) || typeof target !== "string" || !live2VersionPattern.test(target) || current === target)
+    return null
+  const isPackage = (entry: unknown, start: string | null): entry is MtkUpdate => {
+    const value = entry as Partial<MtkPatch> | null
+    return (
+      !!value &&
+      (start === null ? value.start_firmware === undefined : value.start_firmware === start) &&
+      value.end_firmware === target
+    )
+  }
+  const listed = [...(manifest.sw5100_patches ?? []), ...(manifest.sw5100_downgrade_patches ?? [])]
+  const patch = listed.find((entry) => isPackage(entry, current))
   if (patch) return patch
-  const full = manifest.sw5100_full_ota
-  return differs(full) && full!.start_firmware === undefined ? full! : null
+  const url = live2DowngradeRecordUrl(current, target)
+  try {
+    const record = await fetchRecord(url)
+    if (isPackage(record, current)) {
+      manifest.sw5100_downgrade_patches = [...(manifest.sw5100_downgrade_patches ?? []), record as MtkPatch]
+      return record
+    }
+  } catch (error) {
+    console.log(`OTA: no Live 2 system patch ${current} -> ${target} at ${url}`, error)
+  }
+  return isPackage(manifest.sw5100_full_ota, null) ? manifest.sw5100_full_ota! : null
 }
 
 async function fetchMtkDowngradeRecord(url: string): Promise<unknown> {

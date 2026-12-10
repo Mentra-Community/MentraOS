@@ -357,10 +357,12 @@ describe("OtaUpdateCheckService", () => {
 
       const result = await checkCurrentGlassesForUpdate(options)
 
-      // Once to resolve it (not an index: Live 2's manifest itself), once for the check.
+      // Once to resolve it (not an index: Live 2's manifest itself), once for the check, then the
+      // patch record from this build, which a newer build's downgrade would have published.
       expect((global.fetch as unknown as jest.Mock).mock.calls.map((call) => call[0])).toEqual([
         "http://192.168.1.2:8080/live2.json",
         "http://192.168.1.2:8080/live2.json",
+        "https://firmwarecdn.mentraglass.com/live2/system/downgrades/37814_37863.json",
       ])
       expect(result.skippedReason).toBeUndefined()
       expect(result.updateAvailable).toBe(true)
@@ -370,7 +372,7 @@ describe("OtaUpdateCheckService", () => {
       expect(useGlassesStore.getState().otaUpdateAvailable?.updates).toEqual(["mtk", "bes"])
     })
 
-    it("offers the stock client a newer ASG APK only when the system is current, never a lower one", async () => {
+    it("offers the stock client the pinned ASG APK, newer or older, only when the system is current", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
       await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
       const manifest = (versionCode: number, system: string, bes: string) =>
@@ -397,10 +399,11 @@ describe("OtaUpdateCheckService", () => {
       global.fetch = manifest(306000950, "37814", "3.5.0.3036")
       expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk"])
 
+      // A lower client: the manifest names it, so the glasses go down to it.
       global.fetch = manifest(306000800, "37814", "3.5.0.3036")
       const lower = await checkCurrentGlassesForUpdate(options)
-      expect(lower.hasCheckCompleted).toBe(true)
-      expect(lower.updates).toEqual([])
+      expect(lower.updates).toEqual(["apk"])
+      expect(lower.isApkDowngrade).toBe(true)
     })
 
     it("offers nothing once the glasses run the pinned build and BES", async () => {

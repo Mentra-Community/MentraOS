@@ -56,22 +56,39 @@ describe("Live 2 system version", () => {
 
 describe("selectLive2SystemUpdate", () => {
   const full = {end_firmware: "37863", url: "http://mac:8080/ota-37863.zip", sha256: "c".repeat(64), size: 389581934}
+  const missing = async (): Promise<unknown> => {
+    throw new Error("HTTP 404")
+  }
 
-  test("selects the full OTA when the glasses run another build", () => {
-    expect(selectLive2SystemUpdate({sw5100_full_ota: full}, "37814")).toBe(full)
+  test("selects the full OTA when the glasses run another build, older or newer", async () => {
+    expect(await selectLive2SystemUpdate({sw5100_full_ota: full}, "37814", missing)).toBe(full)
+    expect(await selectLive2SystemUpdate({sw5100_full_ota: full}, "37900", missing)).toBe(full)
   })
 
-  test("prefers a patch from exactly the glasses' build", () => {
+  test("prefers a patch from exactly the glasses' build", async () => {
     const patch = {start_firmware: "37814", end_firmware: "37863", url: "http://mac:8080/p.zip"}
     const other = {start_firmware: "37700", end_firmware: "37863", url: "http://mac:8080/q.zip"}
-    expect(selectLive2SystemUpdate({sw5100_patches: [other, patch], sw5100_full_ota: full}, "37814")).toBe(patch)
+    expect(await selectLive2SystemUpdate({sw5100_patches: [other, patch], sw5100_full_ota: full}, "37814", missing)).toBe(patch)
   })
 
-  test("offers nothing on the pinned build, on a Live 1 date, or without a package", () => {
-    expect(selectLive2SystemUpdate({sw5100_full_ota: full}, "37863")).toBeNull()
-    expect(selectLive2SystemUpdate({sw5100_full_ota: full}, "20260418")).toBeNull()
-    expect(selectLive2SystemUpdate({} as VersionJson, "37814")).toBeNull()
-    expect(selectLive2SystemUpdate(undefined, "37814")).toBeNull()
+  test("takes a published downgrade patch from the glasses' newer build", async () => {
+    const record = {start_firmware: "37900", end_firmware: "37863", url: "https://cdn/d.zip", sha256: "d".repeat(64), size: 9}
+    const manifest: VersionJson = {sw5100_full_ota: full}
+    const urls: string[] = []
+    const fetchRecord = async (url: string) => {
+      urls.push(url)
+      return record
+    }
+    expect(await selectLive2SystemUpdate(manifest, "37900", fetchRecord)).toEqual(record)
+    expect(urls).toEqual(["https://firmwarecdn.mentraglass.com/live2/system/downgrades/37900_37863.json"])
+    expect(manifest.sw5100_downgrade_patches).toEqual([record])
+  })
+
+  test("offers nothing on the pinned build, on a Live 1 date, or without a package", async () => {
+    expect(await selectLive2SystemUpdate({sw5100_full_ota: full}, "37863", missing)).toBeNull()
+    expect(await selectLive2SystemUpdate({sw5100_full_ota: full}, "20260418", missing)).toBeNull()
+    expect(await selectLive2SystemUpdate({} as VersionJson, "37814", missing)).toBeNull()
+    expect(await selectLive2SystemUpdate(undefined, "37814", missing)).toBeNull()
   })
 })
 

@@ -4,9 +4,9 @@
  * Live 2 BES updates never go through the glasses: the phone downloads `update_ota.bin`
  * (manifest sha256 checked), checks the image, and sends it to the BES2700's OTA GATT service
  * with the bluetooth SDK's MentraBesBleOta module. The glasses' ASG client is never sent an
- * ota_start while BES is pending, so it cannot flash BES over its UART. The ASG only flashes a
- * BES that is older than the manifest's, so once this step lands, a later glasses session for the
- * system image leaves BES alone.
+ * ota_start while BES is pending, so it cannot flash BES over its UART. Either direction: any BES
+ * that differs from the manifest's is flashed, and once this step lands the BES matches it, so a
+ * later glasses session for the system image leaves BES alone.
  *
  * Progress is reported as the same OtaStatus shape the glasses send, as one BES step, so the
  * install coordinator's BES reboot handling (disconnect, reconnect, complete) and the progress
