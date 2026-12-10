@@ -62,10 +62,20 @@ export function integrationKeys(credentials: CredentialView[]): CredentialView[]
   );
 }
 
+/** The Integrations page's parts, one per tab of its header (`HeaderTabs`), in order. */
+export type IntegrationsTab = "connect" | "keys" | "tools";
+export const INTEGRATIONS_TABS: ReadonlyArray<{ key: IntegrationsTab; label: string }> = [
+  { key: "connect", label: "Connect AI client" },
+  { key: "keys", label: "Workspace keys" },
+  { key: "tools", label: "Available tools" },
+];
+
 export function WorkspaceIntegrationsPanel(props: {
   api: WorkspaceApi;
   workspaceId: string;
   urls: IntegrationUrls;
+  /** The part shown: the host draws the tabs that choose it. */
+  tab: IntegrationsTab;
   /** The host's Fleet Miniapps page, where "Install automatically" is: the greyed miniapps link to it. */
   miniappsLink?: MiniappsLink;
 }) {
@@ -73,17 +83,22 @@ export function WorkspaceIntegrationsPanel(props: {
   return <IntegrationsScreen key={props.workspaceId} {...props} />;
 }
 
-/** The panel itself. `initialSecret` exists so a test can render the state after a key was created. */
+/**
+ * The panel itself: the part `tab` names. The queries behind every part run whichever is shown, so changing tabs
+ * doesn't wait. `initialSecret` exists so a test can render the state after a key was created.
+ */
 export function IntegrationsScreen({
   api,
   workspaceId,
   urls,
+  tab,
   miniappsLink,
   initialSecret = { status: "hidden" },
 }: {
   api: WorkspaceApi;
   workspaceId: string;
   urls: IntegrationUrls;
+  tab: IntegrationsTab;
   miniappsLink?: MiniappsLink;
   initialSecret?: SecretState;
 }) {
@@ -111,46 +126,50 @@ export function IntegrationsScreen({
 
   return (
     <>
-      <Panel title="Connect an AI client" description="Use your Mentra miniapps from Claude, ChatGPT or any MCP client.">
-        <ClientSteps mcpUrl={urls.mcpUrl} />
-      </Panel>
-      <Panel
-        title="Workspace keys"
-        description="Let a system or script use this workspace's miniapps. A key acts as the person who created it."
-      >
-        <QueryGate result={detailResult}>
-          {(detail) =>
-            !can(detail, "miniapps.credentials.create") ? (
-              <Restricted>Developers, admins and owners can create workspace keys.</Restricted>
-            ) : (
-              <QueryGate result={listResult}>
-                {(credentials) => (
-                  <KeysContent
-                    keys={integrationKeys(credentials)}
-                    canCreate={mayCreate}
-                    toolsUrl={urls.toolsUrl}
-                    busy={create.isPending || revoke.isPending}
-                    createError={create.error}
-                    onCreate={(input, onCreated) => create.mutate(input, { onSuccess: onCreated })}
-                    onRevoke={async (credentialId) => {
-                      create.reset();
-                      await revoke.mutateAsync(credentialId);
-                    }}
-                  />
-                )}
-              </QueryGate>
-            )
-          }
-        </QueryGate>
-      </Panel>
-      <Panel
-        title="Tools"
-        description="What a workspace key can call, as your role allows: a key you create reaches exactly these. Tools that make changes need a key that can make changes."
-      >
-        <QueryGate result={toolsResult}>
-          {(tools) => <ToolsList tools={tools} toolsUrl={urls.toolsUrl} {...(miniappsLink ? { miniappsLink } : {})} />}
-        </QueryGate>
-      </Panel>
+      {tab === "connect" ? (
+        <Panel title="Connect an AI client" description="Use your Mentra miniapps from Claude, ChatGPT or any MCP client.">
+          <ClientSteps mcpUrl={urls.mcpUrl} />
+        </Panel>
+      ) : tab === "keys" ? (
+        <Panel
+          title="Workspace keys"
+          description="Let a system or script use this workspace's miniapps. A key acts as the person who created it."
+        >
+          <QueryGate result={detailResult}>
+            {(detail) =>
+              !can(detail, "miniapps.credentials.create") ? (
+                <Restricted>Developers, admins and owners can create workspace keys.</Restricted>
+              ) : (
+                <QueryGate result={listResult}>
+                  {(credentials) => (
+                    <KeysContent
+                      keys={integrationKeys(credentials)}
+                      canCreate={mayCreate}
+                      toolsUrl={urls.toolsUrl}
+                      busy={create.isPending || revoke.isPending}
+                      createError={create.error}
+                      onCreate={(input, onCreated) => create.mutate(input, { onSuccess: onCreated })}
+                      onRevoke={async (credentialId) => {
+                        create.reset();
+                        await revoke.mutateAsync(credentialId);
+                      }}
+                    />
+                  )}
+                </QueryGate>
+              )
+            }
+          </QueryGate>
+        </Panel>
+      ) : (
+        <Panel
+          title="Tools"
+          description="What a workspace key can call, as your role allows: a key you create reaches exactly these. Tools that make changes need a key that can make changes."
+        >
+          <QueryGate result={toolsResult}>
+            {(tools) => <ToolsList tools={tools} toolsUrl={urls.toolsUrl} {...(miniappsLink ? { miniappsLink } : {})} />}
+          </QueryGate>
+        </Panel>
+      )}
       {secret.status === "shown" ? (
         <KeySecretDialog name={secret.name} token={secret.token} onDone={() => dispatch({ type: "dismissed" })} />
       ) : null}
