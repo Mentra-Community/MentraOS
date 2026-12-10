@@ -10,6 +10,9 @@ GitHub-hosted Linux jobs in private repos consume the organization's shared
 Actions allowance. A Blacksmith app installation does not redirect jobs:
 each job's `runs-on` must select a Blacksmith runner.
 
+In the monorepo, `.github/AGENTS.md` gives the CI's intent and constraints
+(parallel jobs per component, reuse by fingerprint); keep to them.
+
 ## Select the runner
 
 - Linux: use an existing Blacksmith x64 Ubuntu label. Start with
