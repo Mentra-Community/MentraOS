@@ -10,7 +10,7 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {holdGlassesWifi, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {holdGlassesWifi, openCameraSession, phoneInternet, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {AppState, Platform} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
@@ -5233,6 +5233,7 @@ class LocalMiniappRuntime {
             })
             return hold
           },
+          phoneInternet,
           isWifiEnabled: async () => {
             // A host that cannot answer reports "on" so the preflight stands aside; the native
             // throw at scopedJoin is what covers those platforms.

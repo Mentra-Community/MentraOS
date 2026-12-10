@@ -6,7 +6,7 @@
  */
 // The service's own native requests, behind the link the service holds.
 // eslint-disable-next-line no-restricted-imports
-import {cancel, download, isScoped, onDownloadProgress, request} from "./native"
+import {cancel, download, isScoped, onDownloadProgress, phoneInternet, request} from "./native"
 
 export {
   ensureGlassesWifiPermission,
@@ -26,3 +26,6 @@ export type {HotspotStatus} from "../BluetoothSdk.types"
 
 /** Requests to the glasses over the glasses Wi-Fi link the service holds. */
 export const glassesWifiLink = Object.freeze({isScoped, request, download, cancel, onDownloadProgress})
+
+/** Whether the phone has its own internet again after joining the glasses' hotspot. */
+export {phoneInternet}

@@ -108,6 +108,51 @@ describe("SoftapCallTransport ordering", () => {
     )
   })
 
+  test("Teams is joined only once the phone has its own internet after joining the hotspot", async () => {
+    let online!: () => void
+    const {calls, transport} = recordingDeps((calls) => ({
+      awaitInternet: () => {
+        calls.push("awaitInternet")
+        return new Promise<void>((resolve) => (online = resolve))
+      },
+    }))
+
+    const starting = transport.start()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls).toEqual(["startHotspot", "joinScopedNetwork:MentraLive-1234:hunter2!", "awaitInternet"])
+
+    online()
+    await starting
+    expect(calls).toEqual([...START_ORDER.slice(0, 2), "awaitInternet", ...START_ORDER.slice(2)])
+  })
+
+  test("without internet the call fails at the scoped join and never joins Teams", async () => {
+    const harness = createSoftapCallDeps({
+      packageName: "com.mentra.call",
+      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      token: "tok",
+      awaitFirstFrame: async () => {},
+      subsystems: {
+        holdWifi: async () => ({binding: {ssid: "s", password: "p", phoneIpv4: "192.168.43.20"}}) as never,
+        phoneInternet: async () => false,
+        joinMeeting: async () => {
+          throw new Error("joined without internet")
+        },
+        leaveMeeting: async () => {},
+        ingestUrl: () => null,
+        startPublishing: async () => {},
+        stopPublishing: async () => {},
+      },
+    })
+    const transport = new SoftapCallTransport(harness)
+
+    const error = await transport.start().catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(SoftapCallError)
+    expect((error as SoftapCallError).step).toBe("scopedJoin")
+    expect((error as Error).message).toContain("no internet for Teams")
+  })
+
   test("the hotspot credentials reach both the scoped join and the meeting", async () => {
     const seen: unknown[] = []
     const {transport} = recordingDeps({

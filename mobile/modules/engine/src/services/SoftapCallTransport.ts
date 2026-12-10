@@ -6,13 +6,17 @@
  *
  * The order below is the whole point of this file, and one step in it is load-bearing:
  *
- *   hotspot on -> scoped join -> ACS join (binds the listener and arms the raw outputs)
+ *   hotspot on -> scoped join -> phone internet back -> ACS join (binds the listener and arms the raw outputs)
  *     -> glasses publish -> WHIP negotiation -> first frame -> LIVE
  *
  * Publishing must come after the ACS join, not before. `LIVE` means a frame reached ACS, so if the
  * glasses start publishing first, decoded video and audio can arrive before the raw outgoing
  * streams exist and the first frames are dropped by whatever happens to be null at the time. That
  * is not a lifecycle anyone designed; making the order explicit is what removes it.
+ *
+ * The ACS join must also wait for the phone's own internet. Joining the glasses' hotspot takes a
+ * phone with one Wi-Fi radio off its Wi-Fi network, and Android needs a few seconds to bring mobile
+ * data up and validate it. A join started in that gap is ended by ACS at once (496/4023).
  *
  * Ownership is deliberately narrow. This object owns the *sequence* and nothing else: the meeting
  * session owns the WHIP listener and the peer, `PhoneStreamCoordinator` owns the publisher, and
@@ -45,6 +49,8 @@ export const RETURN_DEADLINE_MS = 60_000
 
 /** Budget to re-arm hotspot, scoped join, ingest, and publish after the glasses return. */
 export const REARM_BUDGET_MS = 45_000
+/** How long the phone gets to have its own internet again after joining the glasses' hotspot. */
+export const PHONE_INTERNET_WAIT_MS = 30_000
 
 /** Snapshot a host can use to decide whether to keep waiting or stand the call down. */
 export interface SoftapRecoveryState {
@@ -179,8 +185,14 @@ export interface SoftapCallDeps {
   stopHotspot(): Promise<void>
   /** The phone's own IPv4 on the held link, after checking it reaches the glasses. */
   joinScopedNetwork(ssid: string, passphrase: string, report?: SoftapStepReporter): Promise<string | undefined>
-  /** Interrupt a hold still waiting for the link, e.g. on the phone's join prompt. */
+  /** Interrupt a hold still waiting for the link, e.g. on the phone's join prompt, or for the internet. */
   cancelScopedNetworkJoin?(): Promise<void>
+  /**
+   * Resolves once the phone has its own validated internet after joining the hotspot; rejects if it
+   * has none in time. Teams needs it, and the hotspot join may just have taken the phone's Wi-Fi.
+   * Optional: a host that cannot tell joins at once.
+   */
+  awaitInternet?(report?: SoftapStepReporter): Promise<void>
   /**
    * Join the meeting. This is what binds the local WHIP listener and arms the ACS raw outputs, so
    * it must resolve before the glasses are told to publish.
@@ -808,6 +820,8 @@ export class SoftapCallTransport {
         bindAddress = await this.deps.joinScopedNetwork(hotspot.ssid, hotspot.passphrase, report)
         softapTrace("scoped_network_joined", {bindAddress: bindAddress ?? "unknown"})
         if (bindAddress) report(`Phone is ${bindAddress} on ${hotspot.ssid}`)
+        // A media-only rebuild keeps its ACS session, which reconnects by itself.
+        if (!mediaOnly && this.deps.awaitInternet) await this.deps.awaitInternet(report)
       })
 
       await this.step(generation, "acsJoin", "ACS_JOIN_FAILED", async (report) => {
@@ -1186,6 +1200,8 @@ export function createSoftapCallDeps(args: {
     holdWifi: (report?: SoftapStepReporter, signal?: AbortSignal) => Promise<GlassesWifiHold>
     /** Whether this phone's Wi-Fi radio is on. Optional: only Android hosts can answer it. */
     isWifiEnabled?: () => Promise<boolean>
+    /** Whether the phone has validated internet within `timeoutMs`, from the glasses Wi-Fi service. */
+    phoneInternet?: (timeoutMs: number) => Promise<boolean>
     joinMeeting: (
       packageName: string,
       options: {
@@ -1281,6 +1297,30 @@ export function createSoftapCallDeps(args: {
       return address
     },
     cancelScopedNetworkJoin: async () => holding?.abort(),
+    ...(subsystems.phoneInternet
+      ? {
+          awaitInternet: async (report?: SoftapStepReporter) => {
+            const signal = holding?.signal
+            if (signal?.aborted) throw new Error("the call was cancelled")
+            report?.("Waiting for this phone's own internet for Teams")
+            const startedAt = Date.now()
+            const cancelled = new Promise<never>((_, reject) =>
+              signal?.addEventListener("abort", () => reject(new Error("the call was cancelled")), {once: true}),
+            )
+            const online = await Promise.race([subsystems.phoneInternet!(PHONE_INTERNET_WAIT_MS), cancelled])
+            const waitedMs = Date.now() - startedAt
+            if (!online) {
+              softapTraceFailure("phone_internet_missing", {waitedMs})
+              throw new Error(
+                `This phone has no internet for Teams ${Math.round(PHONE_INTERNET_WAIT_MS / 1000)}s after joining ` +
+                  "the glasses' hotspot. Turn on mobile data.",
+              )
+            }
+            softapTrace("phone_internet_ready", {waitedMs})
+            report?.("Phone has internet for Teams")
+          },
+        }
+      : {}),
     joinMeeting: async ({ssid, passphrase, bindAddress}, report) => {
       report?.("Binding the video receiver and joining Teams")
       await subsystems.joinMeeting(packageName, {

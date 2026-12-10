@@ -64,6 +64,16 @@ export async function phoneWifiEnabled(): Promise<boolean> {
   return Platform.OS !== "android" || (await MentraLocalNetwork?.wifiEnabled?.()) !== false
 }
 
+/**
+ * Whether the phone has validated internet within `timeoutMs`, as Android sees it. Joining the
+ * glasses' hotspot takes the phone off its Wi-Fi network, and mobile data takes a few seconds to
+ * take over. iOS doesn't say, so it counts as having internet there.
+ */
+export async function phoneInternet(timeoutMs: number): Promise<boolean> {
+  if (Platform.OS !== "android" || !MentraLocalNetwork?.awaitInternet) return true
+  return await MentraLocalNetwork.awaitInternet(Math.max(0, Math.round(timeoutMs)))
+}
+
 /** Join the glasses' hotspot. Resolves with the phone's address on it, when the platform reports it. */
 export async function joinHotspot(
   ssid: string,

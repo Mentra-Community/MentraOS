@@ -19,6 +19,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * MentraOS-internal transport for glasses-local traffic without process network binding. The
@@ -102,6 +103,14 @@ class MentraLocalNetworkModule : Module() {
             }
         }
 
+        /**
+         * Resolves true once the phone's default network has validated internet, or false after
+         * [timeoutMs]. Joining the glasses' hotspot takes the phone off its Wi-Fi network, and
+         * Android needs a few seconds to bring mobile data up and validate it; whatever needs the
+         * internet next waits for Android to say so here.
+         */
+        AsyncFunction("awaitInternet") { timeoutMs: Long, promise: Promise -> awaitInternet(timeoutMs, promise) }
+
         AsyncFunction("request") {
             requestId: String,
             url: String,
@@ -141,6 +150,30 @@ class MentraLocalNetworkModule : Module() {
             disconnect()
             joins.shutdown()
         }
+    }
+
+    private fun awaitInternet(timeoutMs: Long, promise: Promise) {
+        val manager = connectivityManager()
+        val settled = AtomicBoolean(false)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                ) {
+                    settle(true)
+                }
+            }
+
+            fun settle(internet: Boolean) {
+                if (!settled.compareAndSet(false, true)) return
+                runCatching { manager.unregisterNetworkCallback(this) }
+                promise.resolve(internet)
+            }
+        }
+        // Delivers the current default network's capabilities at once, so a phone that never lost
+        // its internet (another Wi-Fi radio, Wi-Fi Direct) resolves without waiting.
+        manager.registerDefaultNetworkCallback(callback)
+        delays.schedule({ callback.settle(false) }, timeoutMs.coerceAtLeast(0), TimeUnit.MILLISECONDS)
     }
 
     private fun connectivityManager(): ConnectivityManager =

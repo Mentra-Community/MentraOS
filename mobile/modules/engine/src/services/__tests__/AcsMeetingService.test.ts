@@ -1645,6 +1645,13 @@ describe("waitForFirstFrame", () => {
     expect(settled).toBe(true)
   })
 
+  test("a call Teams already ended rejects with its end code, not as missing video", async () => {
+    const native = await joinedNative()
+    native.emit("onState", {state: "error", muted: false, endReason_code: 496, endReason_subcode: 4023})
+
+    await expect(acsMeetingService.waitForFirstFrame(60_000)).rejects.toThrow("Teams ended the call")
+  })
+
   test("rejects on timeout naming the wait in seconds", async () => {
     await joinedNative()
 

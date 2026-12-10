@@ -85,6 +85,8 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
   wifiDirectAvailable(): Promise<boolean>
   /** Android only. */
   wifiEnabled?(): Promise<boolean>
+  /** Android only: whether the default network has validated internet within `timeoutMs`. */
+  awaitInternet?(timeoutMs: number): Promise<boolean>
   request(
     requestId: string,
     url: string,

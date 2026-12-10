@@ -826,6 +826,11 @@ class AcsMeetingService {
       )
       return Promise.resolve()
     }
+    const ended = callEndedError(this.lastState)
+    if (ended) {
+      softapTraceFailure("acs_first_frame_wait_done", {waitedMs: 0, reason: ended.message})
+      return Promise.reject(ended)
+    }
     const startedAt = Date.now()
     softapTrace("acs_first_frame_wait", {
       timeoutMs,
@@ -1839,6 +1844,9 @@ class AcsMeetingService {
         })
         if (mediaSource === "live") this.liveEpoch = this.decodedMediaEpoch
         if (!(this.photoPauseId && reportedMedia === "failed")) this.settleFirstFrameWaiters(mediaSource)
+        // Teams ended the call, so no frame will reach it: say so now, not as missing video later.
+        const ended = callEndedError(state)
+        if (ended) for (const settle of [...this.firstFrameWaiters]) settle(ended)
         this.onState?.(packageName, state)
         // A remote hang-up, an ACS error or a dropped call never goes through `leave`, so without
         // this the microphone pin, the PCM requirement and the `mic_pcm` listener would outlive the
@@ -2005,3 +2013,10 @@ class AcsMeetingService {
 
 const acsMeetingService = new AcsMeetingService()
 export default acsMeetingService
+
+/** Why no frame can reach the call any more, when Teams has ended it. */
+function callEndedError(state: MeetingState): Error | null {
+  if (state.state !== "disconnected" && state.state !== "error") return null
+  const code = state.callEndReason ? ` (${state.callEndReason.code}/${state.callEndReason.subcode})` : ""
+  return new Error(`Teams ended the call before glasses video reached it: ${state.error ?? state.state}${code}`)
+}
