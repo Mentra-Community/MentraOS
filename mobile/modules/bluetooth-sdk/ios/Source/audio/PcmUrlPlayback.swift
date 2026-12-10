@@ -6,12 +6,15 @@ import Foundation
 /// delegate queue. Settles exactly once: with the played duration after the sink drained, or
 /// with an error.
 final class PcmUrlPlayback: @unchecked Sendable {
+    fileprivate let url: URL
     fileprivate let sink: PcmStreamSink
     fileprivate let queue: DispatchQueue
     /// The most one write hands the sink, in whole samples. The sink refuses a write that would
     /// put its backlog past its limit, so what piled up behind a slow write goes in pieces.
     fileprivate let maxWriteBytes: Int
     fileprivate var task: URLSessionDataTask?
+    /// Requests made for this playback: a second one is its single retry.
+    fileprivate var attempts = 0
     fileprivate var carry = PcmByteCarry()
     fileprivate var pending = Data()
     fileprivate var writing = false
@@ -28,7 +31,8 @@ final class PcmUrlPlayback: @unchecked Sendable {
     /// Times the transfer was paused for backpressure. For diagnostics and tests.
     private(set) var suspensions = 0
 
-    fileprivate init(sink: PcmStreamSink, queue: DispatchQueue, maxWriteBytes: Int) {
+    fileprivate init(url: URL, sink: PcmStreamSink, queue: DispatchQueue, maxWriteBytes: Int) {
+        self.url = url
         self.sink = sink
         self.queue = queue
         self.maxWriteBytes = max(2, maxWriteBytes - maxWriteBytes % 2)
@@ -140,6 +144,11 @@ final class PcmUrlPlayback: @unchecked Sendable {
 
 /// Shared URLSession for `pcmStreamPlayUrl`. Requests reuse connections, which matters when a
 /// spoken answer arrives as one request per sentence.
+///
+/// A pooled connection opened on a network the phone has since left can sit dead without
+/// failing, so `InternetPathMonitor` calls `resetConnections` when the internet path changes:
+/// later requests get a new session, and a request still waiting for its answer is sent again
+/// on it. A request whose connection drops before any answer is also sent again, once.
 final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
     static let shared = PcmUrlLoader()
 
@@ -157,15 +166,10 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
     let queue = DispatchQueue(label: "com.mentra.pcm-url", qos: .userInitiated)
     private let highWaterBytes: Int
     private let configuration: URLSessionConfiguration
-    private lazy var session: URLSession = {
-        let delegateQueue = OperationQueue()
-        delegateQueue.maxConcurrentOperationCount = 1
-        delegateQueue.underlyingQueue = queue
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
-    }()
-
-    // Queue only.
-    private var playbacks: [Int: PcmUrlPlayback] = [:]
+    // Queue only. The session is made on first use and replaced by `resetConnections`.
+    private var currentSession: URLSession?
+    /// Keyed by task object: task identifiers repeat across sessions.
+    private var playbacks: [ObjectIdentifier: PcmUrlPlayback] = [:]
 
     init(configuration: URLSessionConfiguration = PcmUrlLoader.defaultConfiguration(), highWaterBytes: Int = PcmUrlLoader.defaultHighWaterBytes) {
         self.configuration = configuration
@@ -185,20 +189,107 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
 
     /// Start fetching `url` into `sink`. Never blocks the caller.
     func start(url: URL, sink: PcmStreamSink) -> PcmUrlPlayback {
-        let playback = PcmUrlPlayback(sink: sink, queue: queue, maxWriteBytes: highWaterBytes)
+        let playback = PcmUrlPlayback(url: url, sink: sink, queue: queue, maxWriteBytes: highWaterBytes)
         queue.async {
             guard playback.result == nil else { return } // Cancelled before it started.
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            let task = self.session.dataTask(with: request)
-            playback.task = task
-            self.playbacks[task.taskIdentifier] = playback
-            playback.onSettled = { [weak self] in
-                self?.playbacks.removeValue(forKey: task.taskIdentifier)
+            playback.onSettled = { [weak self, weak playback] in
+                if let task = playback?.task { self?.playbacks.removeValue(forKey: ObjectIdentifier(task)) }
             }
-            task.resume()
+            self.send(playback)
         }
         return playback
+    }
+
+    /// Forget the pooled connections: requests from now on use a new session. A request still
+    /// waiting for its answer goes again on the new session (its one retry); one already
+    /// streaming finishes on the old session, which is let go once it has. Never blocks.
+    func resetConnections(reason: String) {
+        queue.async {
+            guard let old = self.currentSession else { return }
+            self.currentSession = nil
+            var resent = 0
+            var streaming = 0
+            for (key, playback) in self.playbacks where playback.result == nil {
+                guard !playback.responded, playback.attempts < 2, let oldTask = playback.task else {
+                    streaming += 1
+                    continue
+                }
+                self.playbacks.removeValue(forKey: key)
+                oldTask.cancel()
+                self.send(playback)
+                resent += 1
+            }
+            old.finishTasksAndInvalidate()
+            Bridge.log("PCM_URL reset connections (\(reason)): resent=\(resent) finishing=\(streaming)")
+        }
+    }
+
+    // MARK: Queue only
+
+    private func session() -> URLSession {
+        if let currentSession { return currentSession }
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = queue
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
+        currentSession = session
+        return session
+    }
+
+    private func send(_ playback: PcmUrlPlayback) {
+        var request = URLRequest(url: playback.url)
+        request.httpMethod = "GET"
+        let task = session().dataTask(with: request)
+        playback.attempts += 1
+        task.taskDescription = String(playback.attempts)
+        playback.task = task
+        playbacks[ObjectIdentifier(task)] = playback
+        task.resume()
+    }
+
+    /// The failures a changed or lost network path causes before any answer: the request never
+    /// reached a server that could answer it, so sending it again cannot repeat any speech.
+    static func isRetryable(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        return error.code == .networkConnectionLost || error.code == .notConnectedToInternet
+    }
+
+    /// One line per request: whether it reused a pooled connection, where its time went and
+    /// which network carried it. Host and path only: the query carries the spoken text.
+    static func timingLine(task: URLSessionTask, metrics: URLSessionTaskMetrics) -> String {
+        func ms(_ start: Date?, _ end: Date?) -> String {
+            guard let start, let end else { return "-" }
+            return "\(Int((end.timeIntervalSince(start) * 1000).rounded()))ms"
+        }
+        let url = task.originalRequest?.url
+        var parts = [
+            "PCM_URL timing",
+            "attempt=\(task.taskDescription ?? "?")",
+            "status=\((task.response as? HTTPURLResponse).map { String($0.statusCode) } ?? "-")",
+        ]
+        if let error = task.error as? URLError {
+            parts.append("error=\(error.code.rawValue)")
+        }
+        if let t = metrics.transactionMetrics.last {
+            parts += [
+                "reused=\(t.isReusedConnection)",
+                "dns=\(ms(t.domainLookupStartDate, t.domainLookupEndDate))",
+                "connect=\(ms(t.connectStartDate, t.connectEndDate))",
+                "tls=\(ms(t.secureConnectionStartDate, t.secureConnectionEndDate))",
+                "ttfb=\(ms(t.requestStartDate, t.responseStartDate))",
+            ]
+        }
+        parts.append("total=\(Int((metrics.taskInterval.duration * 1000).rounded()))ms")
+        if let t = metrics.transactionMetrics.last {
+            parts += [
+                "cellular=\(t.isCellular)",
+                "expensive=\(t.isExpensive)",
+                "constrained=\(t.isConstrained)",
+                "proto=\(t.networkProtocolName ?? "-")",
+            ]
+        }
+        parts.append("host=\(url?.host ?? "-") path=\(url?.path ?? "-")")
+        return parts.joined(separator: " ")
     }
 
     // MARK: URLSessionDataDelegate (on `queue`)
@@ -209,7 +300,7 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let playback = playbacks[dataTask.taskIdentifier] else {
+        guard let playback = playbacks[ObjectIdentifier(dataTask)] else {
             completionHandler(.cancel)
             return
         }
@@ -228,11 +319,21 @@ final class PcmUrlLoader: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        playbacks[dataTask.taskIdentifier]?.receive(data, highWaterBytes: highWaterBytes)
+        playbacks[ObjectIdentifier(dataTask)]?.receive(data, highWaterBytes: highWaterBytes)
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        Bridge.log(Self.timingLine(task: task, metrics: metrics))
     }
 
     func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let playback = playbacks[task.taskIdentifier] else { return }
+        guard let playback = playbacks[ObjectIdentifier(task)] else { return }
+        if let error, !playback.responded, playback.attempts < 2, Self.isRetryable(error) {
+            Bridge.log("PCM_URL retrying once after \((error as? URLError)?.code.rawValue ?? 0) before any answer")
+            playbacks.removeValue(forKey: ObjectIdentifier(task))
+            send(playback)
+            return
+        }
         // No answer at all (DNS, TLS, refused connection) played nothing; a drop after it did.
         let code = playback.responded ? "network_error" : "unreachable"
         let failure = error.map { PcmStreamError.native("\(code): PCM stream download failed: \($0.localizedDescription)") as Error }
