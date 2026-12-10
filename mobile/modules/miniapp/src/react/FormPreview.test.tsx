@@ -175,6 +175,30 @@ test("a host's controls draw every control, and the table layout heads the colum
   expect(body().querySelector(".mentra-form-table details summary")?.textContent).toBe("1 option")
 })
 
+test("a column carried to the next row says so read-only, and stops being carried once per session or as photos", async () => {
+  const carried: FormTemplate = {
+    ...DVI,
+    tables: [{...DVI.tables[0]!, columns: [DVI.tables[0]!.columns[0]!, {id: "before", label: "Before", type: "text", carryForward: true}]}],
+  }
+  await render(<FormPreview template={carried} />)
+  expect(body().textContent).toContain("Carried to the next row")
+
+  let template = carried
+  const onChange = (next: FormTemplate) => (template = next)
+  await render(<FormPreview template={template} onChange={onChange} />)
+  await click(body().querySelectorAll(".mentra-form-table .mentra-form-flag input")[5]!) // Before: Once per session on
+  expect(template.tables[0]!.columns[1]).toEqual({id: "before", label: "Before", type: "text", perSession: true})
+
+  template = carried
+  await render(<FormPreview template={template} onChange={onChange} />)
+  const select = body().querySelector(`select[aria-label="Before type"]`) as HTMLSelectElement
+  await act(async () => {
+    select.value = "photo"
+    select.dispatchEvent(new Event("change", {bubbles: true}))
+  })
+  expect(template.tables[0]!.columns[1]).toEqual({id: "before", label: "Before", type: "photo"})
+})
+
 test("fresh ids come from the label, numbered past those taken", () => {
   expect(freshFormId("Damage Area", [])).toBe("damage_area")
   expect(freshFormId("Damage Area", ["damage_area"])).toBe("damage_area_2")
