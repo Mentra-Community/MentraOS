@@ -5,6 +5,7 @@ import {TransientActionWakeCoordinator} from "../TransientActionWakeCoordinator"
 import {MentraJSRouter, type MentraJSCrustBinding} from "../MentraJSRouter"
 import {MentraJSCrashController} from "../MentraJSCrashController"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "../MiniappLiveness"
+import {isDevelopmentApp, packageNameOfApp} from "../miniappAppId"
 import type localMiniappRuntime from "../LocalMiniappRuntime"
 import type {ClientApp} from "../../types"
 
@@ -15,6 +16,7 @@ const methods = [
   "actionError",
   "invokeDeclaredAction",
   "invokeRoutedAction",
+  "requestMiniappAuth",
   "invokeActionFromHost",
   "clearActionState",
   "finalizeActionCall",
@@ -76,8 +78,8 @@ const cloudClient = {
   },
 }
 
-function harness(action = maintenance, deploymentAllows = true, available = false) {
-  const app = {packageName, local: true, actions: [action]} as ClientApp
+function harness(action = maintenance, deploymentAllows = true, available = false, appId = packageName) {
+  const app = {packageName: appId, local: true, actions: [action]} as ClientApp
   const installed = mock(async () => (deploymentAllows ? [app] : []))
   const errors = Object.fromEntries(
     [
@@ -104,6 +106,8 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     "MiniappRequestType",
     "LOG_TAG",
     "cloudClientService",
+    "isDevelopmentApp",
+    "packageNameOfApp",
     `${compiled}; return Host`,
   )(
     {getInstalledMiniapps: installed, getActiveVersion: async () => activeVersion, getMiniappManifest: () => ({})},
@@ -119,6 +123,8 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     {PING: "ping"},
     "TEST",
     cloudClient,
+    isDevelopmentApp,
+    packageNameOfApp,
   ) as new () => Host
   const host = new HostClass()
   host.actionPayloadTooLarge = () => false
@@ -292,8 +298,12 @@ describe("routed actions", () => {
     route: "/mcp/get_notes",
   }
 
-  function routedHarness(answer: Response | Error, backendUrl: unknown = "https://notes.example/") {
-    const h = harness(routed, true, true)
+  function routedHarness(
+    answer: Response | Error,
+    backendUrl: unknown = "https://notes.example/",
+    appId = packageName,
+  ) {
+    const h = harness(routed, true, true, appId)
     const host = h.host as unknown as {
       configurationOf: () => {configuration: Record<string, unknown>}
     }
@@ -328,20 +338,18 @@ describe("routed actions", () => {
       expect(init.body).toBe('{"limit":2}')
       expect(h.wake).not.toHaveBeenCalled()
       expect(h.delivered).not.toHaveBeenCalled()
-      expect(minted).toEqual([{packageName, opts: {localBuild: false}}])
+      expect(minted).toEqual([{packageName, opts: undefined}])
     } finally {
       h.restore()
     }
   })
 
-  test("a development build's backend gets a local build's token, though no context of it ever ran", async () => {
-    activeVersion = "dev-20261201"
-    const h = routedHarness(Response.json({result: 1}))
+  test("a dev app's backend gets its package's local build token, though no context of it ever ran", async () => {
+    const h = routedHarness(Response.json({result: 1}), undefined, `${packageName}@dev`)
     try {
-      await h.host.invokeDeclaredAction("com.mentra.ai", packageName, "get_notes", {}, 6000, false)
+      await h.host.invokeDeclaredAction("com.mentra.ai", `${packageName}@dev`, "get_notes", {}, 6000, false)
       expect(minted).toEqual([{packageName, opts: {localBuild: true}}])
     } finally {
-      activeVersion = "1.0.0"
       h.restore()
     }
   })
