@@ -168,6 +168,11 @@ export interface IslandUiSeams {
   askDeclaredAge?: () => Promise<number | null>
   /** A miniapp the person was installing or opening was stopped by its age rating. The host says why. */
   showAgeRestricted?: (notice: AgeRestrictionNotice) => void
+  /**
+   * The app's screen as the person sees it now, as a base64 JPEG; rejects when it isn't on screen. Only a development
+   * build's DevTools ask for it (`Page.captureScreenshot` from the developer's computer). Absent ⇒ they get an error.
+   */
+  captureMiniappScreen?: (appId: string) => Promise<string>
 }
 
 /** Why the age gate stopped a miniapp the person was installing or opening. */

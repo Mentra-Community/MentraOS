@@ -137,6 +137,8 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   const spaDepth = useRef(0)
   const nativeCanGoBack = useRef(false)
   const [screen, setScreen] = useState<MiniappScreen | null>(null)
+  const screenRef = useRef(screen)
+  screenRef.current = screen
   // The bundle root the screen shows, to tell whether another build installed.
   const screenRootRef = useRef<string | null>(null)
   screenRootRef.current = screen?.uiRootDir ?? null
@@ -317,6 +319,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       superseded = true
       clearReadyTimer()
       getMiniappEngine()?.uiRouter.unbindWebView(packageName)
+      devServerBridge.setInspectTarget(packageName, null)
     }
   }, [packageName, version, buildRevision, resetLoadState, clearReadyTimer, fail])
 
@@ -367,6 +370,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           pageLoadedRef.current = true
           return
         }
+        if (forwardDevtools(packageName, screenRef.current?.devBuild === true, webViewRef.current, message)) return
       } catch {
         /* Other envelopes are handled by the UI router. */
       }
@@ -414,7 +418,8 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   // heard from its own shim yet.
   const handleLoadStart = useCallback(() => {
     pageLoadedRef.current = false
-  }, [])
+    devServerBridge.setInspectTarget(packageName, null)
+  }, [packageName])
 
   // onLoadEnd means the WebView painted, not that the miniapp is ready. Arm a
   // timer; if the `ready` envelope hasn't arrived by READY_TIMEOUT_MS and the
@@ -597,6 +602,36 @@ function isReadyEnvelope(raw: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * A development build's page runs the dev server's DevTools agent (`mentra-miniapp dev` puts it in the build): it
+ * posts `{type: "mentra_cdp_ready"}` once up and `{type: "mentra_cdp", message}` for each DevTools message, and takes
+ * the dev server's through `window.__mentraDevtools.recv`. Any other build's page is never inspected. Returns true
+ * when it handled one.
+ */
+function forwardDevtools(
+  packageName: string,
+  devBuild: boolean,
+  webView: WebView | null,
+  message: {type?: unknown; message?: unknown},
+): boolean {
+  if (message.type === "mentra_cdp_ready") {
+    if (devBuild && webView) {
+      devServerBridge.setInspectTarget(packageName, {
+        send: (cdp) => {
+          const literal = JSON.stringify(cdp)
+          webView.injectJavaScript(`window.__mentraDevtools && window.__mentraDevtools.recv(${literal}); true;`)
+        },
+      })
+    }
+    return true
+  }
+  if (message.type === "mentra_cdp") {
+    if (devBuild && typeof message.message === "string") devServerBridge.forwardCdp(packageName, message.message)
+    return true
+  }
+  return false
 }
 
 /**

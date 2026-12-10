@@ -1,6 +1,10 @@
-import {afterEach, beforeEach, describe, expect, it, spyOn} from "bun:test"
+import {afterEach, beforeEach, describe, expect, it, mock, spyOn} from "bun:test"
 
 import {cloudClientService} from "./cloudClientServiceTestMock"
+
+/** The host's capture of a miniapp's screen, as the Mentra App provides it. */
+const seams: {captureMiniappScreen?: (appId: string) => Promise<string>} = {}
+mock.module("../../runtime/bootstrap", () => ({getUiSeams: () => seams}))
 
 const {default: devServerBridge} = await import("../DevServerBridge")
 
@@ -196,5 +200,39 @@ describe("DevServerBridge: through Mentra's dev relay", () => {
 
     connect()
     expect(FakeWebSocket.options.at(-1)).toBeUndefined()
+  })
+})
+
+describe("DevServerBridge: the page's DevTools", () => {
+  it("carries DevTools messages between the dev server and the page, and says when the page comes and goes", async () => {
+    const ws = connect()
+    const page: string[] = []
+    devServerBridge.setInspectTarget(PACKAGE, {send: (message) => page.push(message)})
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({type: "cdp-ready"})
+    ws.serve({type: "cdp", message: '{"id":1,"method":"DOM.enable"}'})
+    expect(page).toEqual(['{"id":1,"method":"DOM.enable"}'])
+    devServerBridge.forwardCdp(PACKAGE, '{"id":1,"result":{}}')
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({type: "cdp", message: '{"id":1,"result":{}}'})
+
+    // A dev server that connects later learns that the page is there.
+    ws.onclose?.()
+    const again = connect()
+    expect(again.sent.map((frame) => JSON.parse(frame).type)).toContain("cdp-ready")
+    devServerBridge.setInspectTarget(PACKAGE, null)
+    expect(JSON.parse(again.sent.at(-1)!)).toEqual({type: "cdp-gone"})
+  })
+
+  it("answers a screenshot with the host's capture, or why there is none", async () => {
+    const ws = connect()
+    seams.captureMiniappScreen = async (appId) => `jpeg of ${appId}`
+    ws.serve({type: "screenshot", id: 4})
+    await flush()
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({type: "screenshot", id: 4, data: `jpeg of ${PACKAGE}`})
+    seams.captureMiniappScreen = async () => {
+      throw new Error("not on screen")
+    }
+    ws.serve({type: "screenshot", id: 5})
+    await flush()
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({type: "screenshot", id: 5, error: "not on screen"})
   })
 })

@@ -55,7 +55,9 @@ This validates your `miniapp.json`, builds both layers, serves them over your
 LAN, and prints a **QR code** plus its local-network miniapp URL,
 `http://<your-lan-ip>:<port>/`. Once the miniapp is on your phone, each save
 installs the new build there and restarts the miniapp, and its console logs
-come back to your terminal.
+come back to your terminal. Its page's Chrome DevTools run on your computer:
+`http://127.0.0.1:9339/json/list` lists the page for Chrome (`chrome://inspect`,
+with `localhost:9339` as a network target) or any DevTools Protocol client.
 
 ### Step 4: Load it on your phone
 

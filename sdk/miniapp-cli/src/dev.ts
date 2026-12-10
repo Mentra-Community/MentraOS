@@ -17,6 +17,7 @@ import { buildProduction } from './build.js';
 import { buildBundle, iconFromArchive, packedZipName, type PackedBundle } from './pack.js';
 import { missingSigningKeyError, resolvePackageSigningKey } from './package-signing-key.js';
 import { miniappOpenLink, openRelayTunnel, type RelayOptions, type RelayTunnel } from './relay.js';
+import { DEFAULT_DEVTOOLS_PORT, startDevtoolsHub, type DevtoolsHub } from './devtools.js';
 
 const DEFAULT_DEV_PORT = 3000;
 const DEV_PORT_SCAN_LIMIT = 50;
@@ -518,8 +519,18 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   // is never watched: its sidecar only forwards the console.
   // Failure here is non-fatal; the miniapp still runs without live reload.
   const hotReload = !production && options.hotReload !== false;
+  // The development build's page, inspected from this computer (devtools.ts). A production build has no agent.
+  let devtools: DevtoolsHub | null = null;
+  if (!production) {
+    try {
+      devtools = startDevtoolsHub({ port: DEFAULT_DEVTOOLS_PORT, title: packageName, log: (line) => console.log(line) });
+    } catch (err) {
+      console.warn(`Warning: DevTools could not listen (${(err as Error).message}); the page can't be inspected.`);
+    }
+  }
   try {
     sidecar = startDevSidecar({
+      devtools: devtools ?? undefined,
       port: port + 1,
       watchDir: cwd,
       hotReload,
@@ -659,6 +670,11 @@ export async function dev(options: DevOptions = {}): Promise<void> {
         onError: (message) => console.warn(message),
       })
     : null;
+  if (devtools) {
+    console.log(
+      `DevTools: http://127.0.0.1:${devtools.port}/json lists the page once the build is open on the phone.\n`,
+    );
+  }
 
   // Confirm the reverse mappings survive. They are dropped on unplug, on
   // `adb kill-server`, and on device reboot, and nothing notifies us — the
@@ -741,6 +757,7 @@ export async function dev(options: DevOptions = {}): Promise<void> {
       }
     }
     sidecar?.stop();
+    devtools?.stop();
     userServer.stop(true);
     process.exit(0);
   };
