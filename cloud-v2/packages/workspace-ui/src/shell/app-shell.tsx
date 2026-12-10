@@ -1,5 +1,5 @@
 import { ArrowUpRight, LogOut, ShieldCheck, Menu, MoreHorizontal, X } from "lucide-react";
-import { useCallback, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Avatar } from "../components/common";
 import { cn } from "../lib/utils";
 import { Button } from "../ui/button";
@@ -79,6 +79,11 @@ export type AppShellProps = {
   wide?: boolean;
   /** The page header. Without a title there is no header (a full-page message), only the mobile menu bar. */
   title?: ReactNode;
+  /**
+   * The page draws its own header, the shell's look, and puts the sidebar's menu button in it (`ShellMenuButton`), as
+   * the shell's header holds it on a small screen: the shell draws neither its header nor the menu bar.
+   */
+  ownHeader?: boolean;
   description?: ReactNode;
   headerAction?: ReactNode;
   /** Account footer: the signed-in address, shown when the person has no name. */
@@ -110,6 +115,7 @@ export function AppShell({
   banner,
   wide = false,
   title,
+  ownHeader = false,
   description,
   headerAction,
   userEmail,
@@ -123,17 +129,8 @@ export function AppShell({
     if (isNavigationClick(event.target)) setMobileSidebarOpen(false);
   };
   const groups = nav.filter(group => group.items.length > 0);
-  const menuButton = (
-    <Button
-      variant="ghost"
-      size="icon"
-      className="-ml-2 md:hidden"
-      onClick={() => setMobileSidebarOpen(true)}
-      aria-label="Open sidebar"
-    >
-      <Menu className="size-5" />
-    </Button>
-  );
+  const openSidebar = useCallback(() => setMobileSidebarOpen(true), []);
+  const menuButton = <MenuButton onOpen={openSidebar} />;
 
   return (
     <div className="bg-background text-foreground flex h-dvh flex-col overflow-hidden">
@@ -240,7 +237,7 @@ export function AppShell({
       {/* The scroll bar's room is kept when nothing scrolls, so a page that grows past the window, or one taller than
           the last, doesn't move the column sideways. */}
       <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-gutter:stable] md:pl-[264px]">
-        {title ? (
+        {ownHeader ? null : title ? (
           <header className="bg-background/90 sticky top-0 z-10 border-b backdrop-blur">
             <div className={cn("mx-auto flex min-h-[68px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4", wide ? "max-w-none" : "max-w-5xl")}>
               <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -258,12 +255,32 @@ export function AppShell({
         )}
 
         <main className={cn("mx-auto px-4 py-6 sm:px-5 md:px-8 md:py-8", wide ? "max-w-none" : "max-w-5xl")} style={READING_COLUMN}>
-          {children}
+          <OpenSidebar.Provider value={openSidebar}>{children}</OpenSidebar.Provider>
         </main>
       </div>
       </div>
     </div>
   );
+}
+
+/** Opens the small screen's sidebar drawer, for the menu button wherever it is drawn. */
+const OpenSidebar = createContext<(() => void) | null>(null);
+
+function MenuButton({ onOpen }: { onOpen: () => void }) {
+  return (
+    <Button variant="ghost" size="icon" className="-ml-2 md:hidden" onClick={onOpen} aria-label="Open sidebar">
+      <Menu className="size-5" />
+    </Button>
+  );
+}
+
+/**
+ * The sidebar's menu button, shown on a small screen, for a page that draws its own header (`ownHeader`): it goes
+ * where the shell's header has it, before the title. Nothing outside an `AppShell`.
+ */
+export function ShellMenuButton() {
+  const open = useContext(OpenSidebar);
+  return open ? <MenuButton onOpen={open} /> : null;
 }
 
 /** One sidebar section: a link through the host's `Link`, or a button that runs `onSelect`. */

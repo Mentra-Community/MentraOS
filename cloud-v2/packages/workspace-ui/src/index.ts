@@ -135,6 +135,7 @@ export {
   type ExternalNavItem,
   type NavGroup,
   type NavItem,
+  ShellMenuButton,
 } from "./shell/app-shell";
 export { BrandPage, MentraLogo, MentraMark } from "./shell/brand";
 export { CenteredLayout } from "./shell/centered-layout";

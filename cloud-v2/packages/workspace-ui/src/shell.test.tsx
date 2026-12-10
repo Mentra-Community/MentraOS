@@ -3,7 +3,7 @@ import { CodeXml, CreditCard, KeyRound, Settings, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Badge } from "./components/common";
-import { AccountFooter, AppShell, type NavGroup, type NavItem } from "./shell/app-shell";
+import { AccountFooter, AppShell, ShellMenuButton, type NavGroup, type NavItem } from "./shell/app-shell";
 import { BrandPage, MentraLogo } from "./shell/brand";
 import { CenteredLayout } from "./shell/centered-layout";
 import { isNavigationClick, type ShellLinkProps } from "./shell/link";
@@ -140,6 +140,15 @@ describe("the shell's navigation", () => {
     expect(untitled).not.toContain("<header");
     expect(untitled).toContain('aria-label="Open sidebar"');
     expect(untitled).toContain("<p>Page</p>");
+  });
+
+  test("a page with its own header gets the menu button to put in it, and the shell draws neither header nor menu bar", () => {
+    const own = shell({ ownHeader: true, title: "Ignored" }, <header id="page-header"><ShellMenuButton /><h1>Devices</h1></header>);
+    expect(own).not.toContain("Ignored");
+    expect(own.match(/aria-label="Open sidebar"/g)).toHaveLength(1);
+    expect(own).toMatch(/<header id="page-header"><button[^>]*aria-label="Open sidebar"[^>]*>.*?<\/button><h1>Devices<\/h1>/);
+    // Outside a shell there is no sidebar to open, and no button.
+    expect(renderToStaticMarkup(<ShellMenuButton />)).toBe("");
   });
 
   test("names the navigation for assistive technology", () => {
