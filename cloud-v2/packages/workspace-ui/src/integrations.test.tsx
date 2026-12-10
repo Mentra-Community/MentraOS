@@ -2,7 +2,17 @@ import { describe, expect, test } from "bun:test";
 import type { CredentialView, UnassignedToolsMiniappView, WorkspaceToolView } from "@mentra/workspace-contract";
 import type { AnchorHTMLAttributes } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ClientSteps, curlFor, integrationKeys, IntegrationsScreen, MiniappIcon, toolsSummary, ToolsList } from "./components/integrations-panel";
+import {
+  ClientSteps,
+  curlFor,
+  INTEGRATIONS_TABS,
+  integrationKeys,
+  IntegrationsScreen,
+  MiniappIcon,
+  toolsSummary,
+  ToolsList,
+  type IntegrationsTab,
+} from "./components/integrations-panel";
 import { CREDENTIALS, detailFor, offlineApi, renderSeeded, TOKEN, WORKSPACE_ID } from "./test-fixtures";
 
 const URLS = { mcpUrl: "https://mcp.mentra.test/mcp", toolsUrl: "https://mcp.mentra.test/api/tools" };
@@ -16,12 +26,12 @@ const TOOLS_KEY: CredentialView = {
   packageNames: [],
 };
 
-function render(role: Parameters<typeof detailFor>[0], secret?: { status: "shown"; name: string; token: string }) {
+function render(role: Parameters<typeof detailFor>[0], tab: IntegrationsTab, secret?: { status: "shown"; name: string; token: string }) {
   const { api, requests } = offlineApi();
   const markup = renderSeeded(
     api,
     { detail: detailFor(role), credentials: [...CREDENTIALS, TOOLS_KEY] },
-    <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} {...(secret ? { initialSecret: secret } : {})} />,
+    <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} tab={tab} {...(secret ? { initialSecret: secret } : {})} />,
   );
   return { markup, requests };
 }
@@ -64,8 +74,22 @@ const NOTES: UnassignedToolsMiniappView = {
 const WRITE_KEY: CredentialView = { ...TOOLS_KEY, credentialId: "cred_sync", name: "Sync", scopes: ["tools.read", "tools.write"] };
 
 describe("integrations panel", () => {
+  test("each tab shows its own part, in the header's order", () => {
+    expect(INTEGRATIONS_TABS.map((tab) => tab.label)).toEqual(["Connect AI client", "Workspace keys", "Available tools"]);
+    const connect = render("admin", "connect").markup;
+    expect(connect).toContain(">Connect an AI client<");
+    expect(connect).not.toContain(">Workspace keys<");
+    expect(connect).not.toContain(">Tools<");
+    const keys = render("admin", "keys").markup;
+    expect(keys).toContain(">Workspace keys<");
+    expect(keys).not.toContain("https://mcp.mentra.test/mcp");
+    const tools = render("admin", "tools").markup;
+    expect(tools).toContain(">Tools<");
+    expect(tools).not.toContain(">Workspace keys<");
+  });
+
   test("everyone sees the server URL and a tab per AI client, Claude's steps first", () => {
-    const { markup, requests } = render("member");
+    const { markup, requests } = render("member", "connect");
     expect(markup).toContain("https://mcp.mentra.test/mcp");
     expect(markup).toContain('role="tablist"');
     for (const client of ["Claude", "ChatGPT", "Other MCP client"]) expect(markup).toContain(`>${client}</button>`);
@@ -73,8 +97,8 @@ describe("integrations panel", () => {
     expect(markup).not.toContain("Developer mode");
     expect(markup).toContain("Connected apps");
     expect(markup).not.toContain("notes");
-    expect(markup).toContain("Developers, admins and owners can create workspace keys.");
     expect(requests).toEqual([]);
+    expect(render("member", "keys").markup).toContain("Developers, admins and owners can create workspace keys.");
   });
 
   test("each client's tab has its own steps", () => {
@@ -89,7 +113,7 @@ describe("integrations panel", () => {
     const markup = renderSeeded(
       api,
       { detail: detailFor("admin"), credentials: [...CREDENTIALS, TOOLS_KEY, WRITE_KEY] },
-      <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} />,
+      <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} tab="keys" />,
     );
     expect(markup).toContain("Reports export");
     expect(markup).toContain("Sync");
@@ -103,8 +127,8 @@ describe("integrations panel", () => {
   });
 
   test("a new key's token is shown once, in the dialog", () => {
-    expect(render("admin", { status: "shown", name: "Reports export", token: TOKEN }).markup).toContain(TOKEN);
-    expect(render("admin").markup).not.toContain(TOKEN);
+    expect(render("admin", "keys", { status: "shown", name: "Reports export", token: TOKEN }).markup).toContain(TOKEN);
+    expect(render("admin", "keys").markup).not.toContain(TOKEN);
   });
 
   test("integrationKeys keeps keys that can call tools", () => {
@@ -116,7 +140,7 @@ describe("integrations panel", () => {
     const markup = renderSeeded(
       api,
       { detail: detailFor("member"), tools: { items: [GET_REPORT, DELETE_REPORT], unassigned: [] } },
-      <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} />,
+      <IntegrationsScreen api={api} workspaceId={WORKSPACE_ID} urls={URLS} tab="tools" />,
     );
     expect(markup).toContain(">Reports</span>");
     expect(markup).toContain("One report, by its id.");
