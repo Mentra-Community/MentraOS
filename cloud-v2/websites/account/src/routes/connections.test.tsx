@@ -4,9 +4,9 @@ import { CONNECTIONS_SIGN_IN_PATH, createConnectionsApi, type Connection, type C
 import { isSignInReturn, loadConnections, revokeConnection } from "../lib/connections-flow";
 import { ConnectionsView, grantedText } from "./connections";
 
-const NOTES: Connection = { clientId: "mwc_notes", name: "Notes", kind: "website", scopes: ["openid", "email"], miniapps: [], grantedAt: "2026-11-11T19:00:00.000Z" };
-const PAPERWORK: Connection = { clientId: "mwc_paperwork", name: "Paperwork", kind: "website", scopes: ["openid"], miniapps: [], grantedAt: null };
-const CLAUDE: Connection = { clientId: "mcp_01KA", name: "Claude", kind: "mcp", scopes: [], miniapps: ["Notes", "Captions"], grantedAt: null };
+const NOTES: Connection = { clientId: "mwc_notes", name: "Notes", kind: "website", scopes: ["openid", "email"], access: null, grantedAt: "2026-11-11T19:00:00.000Z" };
+const PAPERWORK: Connection = { clientId: "mwc_paperwork", name: "Paperwork", kind: "website", scopes: ["openid"], access: null, grantedAt: null };
+const CLAUDE: Connection = { clientId: "mcp_01KA", name: "Claude", kind: "mcp", scopes: [], access: "read_write", grantedAt: null };
 const MCP_URL = "https://mcp.mentra.test/mcp";
 
 function listOf(connections: Connection[]) {
@@ -39,9 +39,11 @@ describe("Connected apps", () => {
     expect(html).not.toContain("disabled");
   });
 
-  test("an AI client shows the miniapps it reads", () => {
+  test("an AI client shows its access to the person's miniapps", () => {
     const html = renderToStaticMarkup(<ConnectionsView connections={[CLAUDE]} notice="none" busy={null} onRevoke={() => undefined} />);
-    expect(html).toContain("AI client · Uses Notes, Captions");
+    expect(html).toContain("AI client · Read/Write on your miniapps");
+    const read = renderToStaticMarkup(<ConnectionsView connections={[{ ...CLAUDE, access: "read" }]} notice="none" busy={null} onRevoke={() => undefined} />);
+    expect(read).toContain("AI client · Read on your miniapps");
     expect(html).toContain('aria-label="Revoke Claude"');
   });
 

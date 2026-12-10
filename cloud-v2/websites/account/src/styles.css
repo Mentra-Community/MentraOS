@@ -305,7 +305,7 @@ a:hover,
   margin-top: 4px;
 }
 
-.miniapp-choices {
+.access-choices {
   margin: 0 0 16px;
   padding: 6px 18px;
   border-radius: 12px;
@@ -313,7 +313,7 @@ a:hover,
   list-style: none;
 }
 
-.miniapp-choices label {
+.access-choices label {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -321,20 +321,11 @@ a:hover,
   cursor: pointer;
 }
 
-.miniapp-choices input {
+.access-choices input {
   width: 18px;
   height: 18px;
   margin: 0;
   flex: none;
-}
-
-.miniapp-icon {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border-radius: 7px;
-  background: var(--border);
-  object-fit: cover;
 }
 
 .connections {

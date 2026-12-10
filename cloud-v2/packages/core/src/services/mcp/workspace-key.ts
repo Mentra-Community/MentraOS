@@ -45,7 +45,7 @@ export async function workspaceKeyCaller(token: string): Promise<McpCaller | nul
     tenantId: user.tenantId,
     clientId: keyId,
     grantId: keyId,
-    granted: {read: new Set(), write: new Set()},
-    workspace: {workspaceId: credential.workspaceId, role: role as WorkspaceRole, credentialId: credential.credentialId, read, write},
+    access: {read, write},
+    workspace: {workspaceId: credential.workspaceId, role: role as WorkspaceRole, credentialId: credential.credentialId},
   }
 }

@@ -27,12 +27,14 @@ const notesManifest = {
   ],
 }
 
+const ALL = {read: true, write: true}
+
 const caller: McpCaller = {
   mentraUserId: "mu_1",
   tenantId: "mentra",
   clientId: "mcp_claude",
   grantId: "grant_1",
-  granted: {read: new Set(["com.mentra.notes"]), write: new Set(["com.mentra.notes"])},
+  access: {read: true, write: true},
 }
 
 describe("declarations", () => {
@@ -117,29 +119,27 @@ describe("arguments", () => {
 })
 
 describe("catalog", () => {
-  test("lists a granted Mentra miniapp's read and write tools without a role, named after the miniapp", () => {
-    const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}])
+  test("lists a Mentra miniapp's read and write tools without a role, named after the miniapp", () => {
+    const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], ALL)
     expect(tools.map((tool) => [tool.name, tool.backendUrl])).toEqual([
       ["notes__get_notes", "https://notes.mentra.example"],
       ["notes__delete_note", "https://notes.mentra.example"],
     ])
   })
 
-  test("a grant lists the tools its access allows: a grant made before write tools lists only the read ones", () => {
-    const of = (read: string[], write: string[]) =>
-      catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], {read: new Set(read), write: new Set(write)}).map(
-        (tool) => tool.name,
-      )
-    expect(of(["com.mentra.notes"], ["com.mentra.notes"])).toEqual(["notes__get_notes", "notes__delete_note"])
-    expect(of(["com.mentra.notes"], [])).toEqual(["notes__get_notes"])
+  test("a grant lists the tools its access allows: Read the read ones, Read/Write the write ones too", () => {
+    const of = (access: {read: boolean; write: boolean}) =>
+      catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], access).map((tool) => tool.name)
+    expect(of(ALL)).toEqual(["notes__get_notes", "notes__delete_note"])
+    expect(of({read: true, write: false})).toEqual(["notes__get_notes"])
+    expect(of({read: false, write: false})).toEqual([])
   })
 
-  test("leaves out ungranted, third-party and backendless miniapps", () => {
+  test("leaves out third-party and backendless miniapps", () => {
     const thirdParty = {...notesManifest, packageName: "com.example.notes"}
     const noBackend = {...notesManifest, configuration: []}
-    expect(catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], {read: new Set(), write: new Set()})).toEqual([])
-    expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}])).toEqual([])
-    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}])).toEqual([])
+    expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}], ALL)).toEqual([])
+    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}], ALL)).toEqual([])
   })
 
   test("one package is read once, from its most recently reported URL", () => {
@@ -148,6 +148,7 @@ describe("catalog", () => {
         {packageName: "com.mentra.notes", manifest: notesManifest},
         {packageName: "com.mentra.notes", manifest: older},
       ],
+      ALL,
     )
     expect([...new Set(tools.map((tool) => tool.backendUrl))]).toEqual(["https://notes.mentra.example"])
   })
@@ -158,7 +159,7 @@ describe("catalog", () => {
   })
 })
 
-const tool: CatalogTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}])[0]!
+const tool: CatalogTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], ALL)[0]!
 const answered = (status: number, body: unknown, retryAfter: number | null = null): MiniappPostResult => ({
   kind: "answered",
   status,
@@ -225,7 +226,7 @@ describe("calls", () => {
 
   test("a write tool's token carries the write scope too", async () => {
     const rate = spyOn(limits, "withinCallRate").mockResolvedValue(true)
-    const writeTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}]).find(
+    const writeTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], ALL).find(
       (entry) => entry.action.id === "delete_note",
     )!
     const minted: Array<{client?: {scope?: string}}> = []

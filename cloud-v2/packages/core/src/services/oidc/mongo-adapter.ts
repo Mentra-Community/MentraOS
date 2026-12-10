@@ -107,7 +107,7 @@ export interface StoredGrant {
   grantId: string
   clientId: string
   scopes: string[]
-  /** The scopes granted for each resource (for an AI client, the Mentra MCP's: its miniapps). */
+  /** The scopes granted for each resource (for an AI client, the Mentra MCP's: `mcp read` or `mcp read write`). */
   resources: Record<string, string[]>
   grantedAt: Date | null
 }

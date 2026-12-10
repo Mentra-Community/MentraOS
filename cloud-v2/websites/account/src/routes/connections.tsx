@@ -103,7 +103,7 @@ export function ConnectionsView({
                 <strong>{connection.name}</strong>
                 <span className="muted">
                   {connection.kind === "mcp"
-                    ? `AI client · Uses ${connection.miniapps.join(", ") || "no miniapps"}`
+                    ? `AI client · ${connection.access === "read_write" ? "Read/Write" : "Read"} on your miniapps`
                     : describeScopes(connection.scopes).join(" · ")}
                 </span>
                 <span className="muted">{grantedText(connection.grantedAt)}</span>
@@ -141,7 +141,7 @@ export function ConnectAiClient({ mcpUrl }: { mcpUrl: string }) {
       <p>
         Add <code>{mcpUrl}</code> to your AI client as a custom connector (an MCP server): in Claude, Settings, Connectors, Add custom
         connector; in ChatGPT, Settings, Apps &amp; Connectors, Advanced settings, Developer mode, then Create. It sends you here to sign in
-        and asks which of your miniapps it may read, such as your notes. It then appears in this list.
+        and asks whether it may only read your miniapps, such as your notes, or also change them. It then appears in this list.
       </p>
     </section>
   );

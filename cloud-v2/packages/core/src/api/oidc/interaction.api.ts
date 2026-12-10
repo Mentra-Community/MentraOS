@@ -12,17 +12,16 @@
  *        Consent: a first-party client is granted without a screen; any other
  *        client goes to the sign-in page's `/consent?interaction=<uid>`.
  *   GET  /interaction/:uid/details
- *        `{prompt, client: {name, packageName, kind}, redirectUri, scopes, miniapps?}` for the sign-in page. For an
- *        AI client of the Mentra MCP (`kind: "mcp"`), `miniapps` lists `{packageName, name}` of each miniapp the
- *        person may let it read (`services/mcp/catalog.ts`).
+ *        `{prompt, client: {name, packageName, kind}, redirectUri, scopes}` for the sign-in page. For an AI client of
+ *        the Mentra MCP (`kind: "mcp"`), the screen asks for Read, always, and Write (`services/mcp/grants.ts`).
  *   POST /interaction/:uid/supabase   (hosted)
  *        The sign-in page's hand-off: `{access_token}` of the person's Supabase
  *        session. Core verifies it, resolves `("mentra", sub)`, records the
  *        sign-in, ends that Supabase session and answers `{redirectTo}`, the
  *        provider's own continuation.
  *   POST /interaction/:uid/consent
- *        `{decision: "allow" | "deny", packages?}` from the consent screen; `{redirectTo}`. An AI client is allowed
- *        the `packages` the person ticked, at least one, each among those `details` offered; read only.
+ *        `{decision: "allow" | "deny", write?}` from the consent screen; `{redirectTo}`. An AI client is allowed Read
+ *        over every miniapp the Mentra MCP lists the person, now and later, and Write too when `write` is true.
  *   GET  /interaction/callback/:provider   (Private Cloud)
  *        The customer's identity provider's redirect back; finishes the login.
  *
@@ -39,7 +38,6 @@ import type Provider from "oidc-provider"
 import {extendProvider} from "../../services/oidc/bridge"
 import {findClient} from "../../services/oidc/clients"
 import {oidcIssuer} from "../../services/oidc/config"
-import {grantableMiniapps} from "../../services/mcp/catalog"
 import {grantableScopes, recordSignIn, saveGrant, saveMcpGrant} from "../../services/oidc/interactions"
 import {renderPage} from "../../services/oidc/pages"
 import {
@@ -141,14 +139,10 @@ async function describeInteraction(provider: Provider, ctx: KoaContext, uid: str
   if (!details) return json(ctx, 400, {error: "interaction_expired"})
   const client = await findClient(String(details.params.client_id ?? ""))
   if (!client) return json(ctx, 400, {error: "interaction_expired"})
-  const accountId = details.session?.accountId
-  // An AI client asks for the person's miniapps: the screen lists those it could read, to tick.
-  const miniapps = client.kind === "mcp" && details.prompt.name === "consent" && accountId ? await grantableMiniapps(accountId) : undefined
   return json(ctx, 200, {
     prompt: details.prompt.name,
     // `packageName` is set for a miniapp website: the consent screen says whose data the site will reach.
     client: {name: client.name, packageName: client.website?.packageName ?? null, kind: client.kind === "mcp" ? "mcp" : client.website ? "website" : "first_party"},
-    ...(miniapps ? {miniapps} : {}),
     // Where the person is sent back to. The provider has already matched it against the client's registration.
     redirectUri: String(details.params.redirect_uri ?? ""),
     scopes: grantableScopes(details.params.scope).split(" ").filter(Boolean),
@@ -204,6 +198,8 @@ async function consentDecision(provider: Provider, ctx: KoaContext, issuer: stri
   if (!(await withinLimit(`oidc-consent:ip:${clientIp(ctx)}`, CONSENT_LIMIT_PER_MINUTE))) return json(ctx, 429, {error: "too_many_requests"})
   const decision = body?.decision
   if (decision !== "allow" && decision !== "deny") return json(ctx, 400, {error: "invalid_request"})
+  const write = body?.write ?? false
+  if (typeof write !== "boolean") return json(ctx, 400, {error: "invalid_request", error_description: "write must be true or false"})
   const details = await interactionFor(provider, ctx, uid)
   const accountId = details?.session?.accountId
   if (!details || details.prompt.name !== "consent" || !accountId) return json(ctx, 400, {error: "interaction_expired"})
@@ -212,12 +208,7 @@ async function consentDecision(provider: Provider, ctx: KoaContext, issuer: stri
   if (decision === "deny") {
     result = {error: "access_denied", error_description: "the person declined"}
   } else if ((await findClient(clientId))?.kind === "mcp") {
-    const offered = new Set((await grantableMiniapps(accountId)).map(miniapp => miniapp.packageName))
-    const packages = Array.isArray(body?.packages) ? [...new Set(body.packages)] : []
-    if (packages.length === 0 || packages.length > offered.size || !packages.every(name => typeof name === "string" && offered.has(name))) {
-      return json(ctx, 400, {error: "invalid_request", error_description: "packages must list miniapps this screen offered"})
-    }
-    result = {consent: {grantId: await saveMcpGrant(provider, accountId, clientId, grantableScopes(details.params.scope), packages as string[])}}
+    result = {consent: {grantId: await saveMcpGrant(provider, accountId, clientId, grantableScopes(details.params.scope), write)}}
   } else {
     result = {consent: {grantId: await saveGrant(provider, accountId, clientId, grantableScopes(details.params.scope))}}
   }

@@ -88,15 +88,16 @@ export function grantableScopes(requested: unknown): string {
 }
 
 /**
- * Create an AI client's grant for the Mentra MCP: the miniapps the person ticked, read only, plus the sign-in scopes it
- * asked for. Keeps the client registered while the grant can live. Returns the grant's ID.
+ * Create an AI client's grant for the Mentra MCP: Read, and Write when the person ticked it, over every miniapp the
+ * Mentra MCP lists them (`mcp/grants.ts`), plus the sign-in scopes it asked for. Keeps the client registered while the
+ * grant can live. Returns the grant's ID.
  */
-export async function saveMcpGrant(provider: Provider, accountId: string, clientId: string, scope: string, packageNames: string[]): Promise<string> {
+export async function saveMcpGrant(provider: Provider, accountId: string, clientId: string, scope: string, write: boolean): Promise<string> {
   const resource = mcpResource()
   if (!resource) throw new Error("the sign-in server is off")
   const grant = new provider.Grant({accountId, clientId})
   if (scope) grant.addOIDCScope(scope)
-  grant.addResourceScope(resource, mcpGrantScopes(packageNames))
+  grant.addResourceScope(resource, mcpGrantScopes(write))
   const grantId = await grant.save()
   await keepMcpClient(clientId)
   return grantId
