@@ -24,6 +24,19 @@ describe("parseMiniappLink", () => {
     expect(parseMiniappLink(input)).toEqual({kind: "url", url, local: false})
   })
 
+  test("reads Mentra Dev's links, under /dev, as the open link and the package link", () => {
+    expect(parseMiniappLink("https://apps.mentraglass.com/dev/open?url=https%3A%2F%2Fnotes.example.com%2F")).toEqual({
+      kind: "url",
+      url: "https://notes.example.com/",
+      local: false,
+    })
+    expect(parseMiniappLink("https://apps.mentraglass.com/dev/package/com.example.notes")).toEqual({
+      kind: "package",
+      packageName: "com.example.notes",
+    })
+    expect(parseMiniappLink("https://apps.mentraglass.com/dev/app/com.example.notes")).toBeNull()
+  })
+
   test("reads a local-network address", () => {
     expect(parseMiniappLink("http://192.168.1.20:8080/")).toEqual({
       kind: "url",
@@ -97,6 +110,8 @@ describe("isMiniappLink", () => {
     "https://apps.mentraglass.com/package/Not-A-Package",
     "/open?url=https%3A%2F%2Fnotes.example.com%2F",
     "/package/com.example.notes",
+    "/dev/open?url=https%3A%2F%2Fnotes.example.com%2F",
+    "/dev/package/com.example.notes",
   ])("is a miniapp link: %s", (link) => {
     expect(isMiniappLink(link)).toBe(true)
   })
@@ -108,6 +123,8 @@ describe("isMiniappLink", () => {
     "https://notes.example.com/",
     "myapp://open?url=x",
     "/home",
+    "/dev",
+    "/dev/home",
   ])("is not: %s", (link) => {
     expect(isMiniappLink(link)).toBe(false)
   })

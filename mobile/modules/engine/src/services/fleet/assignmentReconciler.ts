@@ -102,11 +102,6 @@ export interface ManagedMiniappPort {
   /** Every package holding an `assignment` reason, whichever account's. */
   assignedPackages(): string[]
   /**
-   * The person installed a development build of the package (`AppRegistry.isDevelopmentBuild`). Only they replace
-   * it, so an assignment leaves the package as it is.
-   */
-  isDevelopmentBuild(packageName: string): boolean
-  /**
    * The deployment's policy lets the phone run this release, as this assignment's, once it is installed: the release
    * on disk when it has these bytes, otherwise one installed from the assignment's URL.
    */
@@ -692,16 +687,6 @@ export function createAssignmentReconciler(deps: AssignmentReconcilerDeps): Assi
       })
       return
     }
-    // Only the person replaces their development build: the assignment installs nothing, and says why.
-    if (miniapps.isDevelopmentBuild(entry.packageName)) {
-      record(entry, desired.revision, {
-        state: "blocked",
-        reason: "development_build",
-        selectedVersion: resolution.version,
-      })
-      return
-    }
-
     const assignment: ManagedAssignment = {
       assignmentId: entry.assignmentId,
       assignmentRevision: entry.revision,

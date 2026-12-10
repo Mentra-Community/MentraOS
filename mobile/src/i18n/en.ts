@@ -1429,6 +1429,8 @@ const en = {
   navigation: {
     minimizeMiniapp: "Minimize miniapp",
     closeMiniapp: "Close miniapp",
+    devBuild: "Dev",
+    devBuildLastSnapshot: "Dev · last snapshot",
     home: "Home",
     glasses: "Glasses",
     mirror: "Mirror",

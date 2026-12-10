@@ -714,6 +714,8 @@ describe("miniapp install links", () => {
     "https://apps.mentraglass.com/package/com.example.notes/",
     "https://apps.mentraglass.com/app/com.example.notes",
     "com.mentra://package/com.example.notes",
+    "https://apps.mentraglass.com/dev/open?url=https%3A%2F%2Fnotes.example.com%2F",
+    "https://apps.mentraglass.com/dev/package/com.example.notes",
   ])("hands %s to the install flow, with no app splash over the miniapp's own", async (url) => {
     signedIn()
     render(

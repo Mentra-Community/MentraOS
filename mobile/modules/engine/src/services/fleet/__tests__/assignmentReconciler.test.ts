@@ -127,7 +127,6 @@ let otherReasons: Set<string>
 let updatedElsewhere: Set<string>
 let assignments: Map<string, ManagedAssignment>
 let running: Set<string>
-let devSelections: Set<string>
 /** Packages whose live-development selection a live context still holds for an earlier context. */
 /** Packages whose release this deployment's policy would not run. */
 let disallowed: Set<string>
@@ -195,7 +194,6 @@ function start(): AssignmentReconciler {
       hasOtherReason: (pkg) => otherReasons.has(pkg),
       assignment: (pkg) => assignments.get(pkg) ?? null,
       assignedPackages: () => [...assignments.keys()],
-      isDevelopmentBuild: (pkg) => devSelections.has(pkg),
       allowsRelease: (pkg, version, _sha, url) => {
         policyAsked.push(`${pkg}@${version} ${url}`)
         return !disallowed.has(pkg)
@@ -306,7 +304,6 @@ beforeEach(() => {
   updatedElsewhere = new Set()
   assignments = new Map()
   running = new Set()
-  devSelections = new Set()
   disallowed = new Set()
   policyAsked = []
   servedAtInstall = undefined
@@ -678,36 +675,6 @@ describe("managed desired state", () => {
     expect(calls).toContain("dismiss:com.acme.notes")
     await timers.advance(TRIGGER_JITTER_MS)
     expect(installed.get(notes)?.version).toBe("0.9.0")
-  })
-
-  test("a development build is left as it is: nothing installs, and the outcome says why", async () => {
-    installed.set(notes, {version: "0.9.0", bundleSha256: "c".repeat(64)})
-    devSelections.add(notes)
-    await startAndSettle()
-    expect(calls).toEqual([])
-    expect(states()).toEqual(["blocked:development_build"])
-    expect(outcomes.at(-1)).toMatchObject({state: "blocked", reason: "development_build", selectedVersion: "1.0.0"})
-  })
-
-  test("a development build holds the package even when the release already satisfies the assignment", async () => {
-    installed.set(notes, {version: "1.0.0", bundleSha256: "c".repeat(64)})
-    devSelections.add(notes)
-    running.add(notes)
-    await startAndSettle()
-    expect(calls).toEqual([])
-    expect(outcomes.at(-1)).toMatchObject({state: "blocked", reason: "development_build"})
-  })
-
-  test("once the person removes their development build, the next cycle installs the assignment", async () => {
-    devSelections.add(notes)
-    const r = await startAndSettle()
-    expect(calls).toEqual([])
-    devSelections.delete(notes)
-    r.trigger("foreground")
-    await timers.advance(TRIGGER_JITTER_MS)
-    expect(calls).toEqual(["install:com.acme.notes@1.0.0"])
-    expect(states().at(-1)).toBe("installed")
-    r.stop()
   })
 })
 

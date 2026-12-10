@@ -560,7 +560,6 @@ describe("opening a miniapp waits for its update check", () => {
       releaseIdentity: () => ({source: "url", sourceUrl: url}),
       isSystemPackage: () => false,
       firstPartyUrl: () => undefined,
-      isDevelopmentBuild: () => false,
       developmentAllowed: () => true,
       compatibilityPolicy: () => ({hostVersion: "3.3.0", supportedSdkRange: ">=0.3.0 <4.0.0"}),
       launchesWithPairedGlasses: () => servedBuildLaunches(),

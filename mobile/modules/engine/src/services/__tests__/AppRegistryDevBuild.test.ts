@@ -4,8 +4,8 @@ import {result as Res} from "typesafe-ts"
 
 import type {MiniappReleaseIdentity} from "../AppRegistry"
 
-// A development build of a package claims that package's name: the phone applies the
-// Android signer rule to it, and Core mints its token marked as a local build's.
+// A dev build of a package is an app of its own, `<pkg>@dev`, beside the package's release: its own
+// folder, version and signer. Core mints its token for the package, marked as a local build's.
 ;(globalThis as {__DEV__?: boolean}).__DEV__ = false
 const values = new Map<string, unknown>()
 const installationValues = new Map<string, string>()
@@ -15,6 +15,8 @@ let candidateMinHostVersion: string | undefined
 const onDisk = new Map<string, string[]>()
 /** Directories the registry deleted. */
 const deleted: string[] = []
+/** Directories the registry moved, from → to. */
+const moved: Array<[string, string]> = []
 let developmentAllowed = true
 let installedAllowed = (_identity: MiniappReleaseIdentity | null) => true
 mock.module("../../utils/storage/storage", () => ({
@@ -92,6 +94,12 @@ mock.module("expo-file-system", () => ({
     delete() {
       deleted.push(this.uri)
     }
+    // A build's folder moving to its app's folder: lmas/<pkg>/<version> → lmas/<appId>/<version>.
+    move(target: {uri: string}) {
+      moved.push([this.uri, target.uri])
+      const [packageName, version] = this.uri.split("/").slice(-2)
+      onDisk.set(packageName, (onDisk.get(packageName) ?? []).filter((item) => item !== version))
+    }
     list() {
       return []
     }
@@ -134,21 +142,24 @@ mock.module("../validateInstallBundle", () => ({
   }),
 }))
 
-const {default: registry, migrateDevelopmentRecords} = await import("../AppRegistry")
-const {isLocalBuildContext, recordMiniappBuild} = await import("../miniappBuildKind")
+const {default: registry, migrateDevelopmentRecords, migrateDevelopmentApps} = await import("../AppRegistry")
+const {isDevelopmentApp, packageNameOfApp} = await import("../miniappAppId")
 // The version directories on disk are the test's.
 spyOn(registry, "getInstalledVersions").mockImplementation((name: string) => onDisk.get(name) ?? [])
+spyOn(registry, "getPackageNames").mockImplementation(() => [...onDisk.keys()])
 
 const packageName = "com.example.devbuild"
+const devApp = `${packageName}@dev`
 
-function install(version: string, identity: MiniappReleaseIdentity) {
-  registry["finalizeInstall"](packageName, version, identity, () => {}).apply()
+function install(version: string, identity: MiniappReleaseIdentity, app = version.startsWith("dev-") ? devApp : packageName) {
+  registry["finalizeInstall"](app, version, identity, () => {}).apply()
 }
 
 function installDevSnapshot() {
   return registry.installFromUrl("http://192.168.1.20:3000/bundle.zip", {
     expectedPackageName: packageName,
     versionOverride: "dev-1000",
+    developmentApp: "dev",
     releaseIdentity: {source: "local", sourceUrl: "http://192.168.1.20:3000/"},
   })
 }
@@ -169,19 +180,21 @@ function tokenRequester() {
       return {token: "miniapp-token"}
     },
   }
-  const Host = new Function("cloudClientService", "isLocalBuildContext", `${compiled}; return Host`)(
-    cloudClientService,
-    isLocalBuildContext,
-  )
+  const Host = new Function(
+    "cloudClientService",
+    "isDevelopmentApp",
+    "packageNameOfApp",
+    `${compiled}; return Host`,
+  )(cloudClientService, isDevelopmentApp, packageNameOfApp)
   return {host: new Host() as {requestMiniappAuth(pkg: string, opts?: unknown): Promise<unknown>}, calls}
 }
 
 beforeEach(() => {
   values.clear()
   installationValues.clear()
-  recordMiniappBuild(packageName, {localBuild: false})
   onDisk.clear()
   deleted.length = 0
+  moved.length = 0
   candidateFingerprint = undefined
   candidateMinHostVersion = undefined
   developmentAllowed = true
@@ -196,48 +209,98 @@ test("a snapshot built for a newer Mentra App release is refused, though its cal
   expect(extractions).toBe(0)
 })
 
-describe("a development build beside an installed release", () => {
-  test("runs as the package, marked as a development build, its token marked as a local build's", async () => {
+describe("a dev app beside its release", () => {
+  test("each runs its own version, and the dev app's token is the package's, marked as a local build's", async () => {
     install("1.0.0", {source: "direct_download"})
     install("dev-1000", {source: "local", sourceUrl: "http://192.168.1.20:3000/"})
-    onDisk.set(packageName, ["1.0.0", "dev-1000"])
-    expect(registry.isDevelopmentBuild(packageName)).toBe(true)
-    expect(await registry.getActiveVersion(packageName)).toBe("dev-1000")
-    // Home shows the one tile, the development build's, with its badge.
-    const tile = {packageName, version: "dev-1000", name: "Dev Build", running: false, isMiniappDev: true}
-    const tiles = registry["mergeProjectedApps"]([tile])
-    expect(tiles).toEqual([tile])
-
-    // The router starts X's context as a development build: its token request names X, marked as a local build.
-    recordMiniappBuild(packageName, {localBuild: true})
-    const {host, calls} = tokenRequester()
-    await host.requestMiniappAuth(packageName)
-    await host.requestMiniappAuth(packageName, {minTtlMs: 60_000})
-    expect(calls).toEqual([
-      [packageName, {localBuild: true}],
-      [packageName, {minTtlMs: 60_000, localBuild: true}],
-    ])
-    // Its installed release, started again, asks for the package's own token.
-    recordMiniappBuild(packageName, {localBuild: false})
-    await host.requestMiniappAuth(packageName)
-    expect(calls.at(-1)).toEqual([packageName, undefined])
-  })
-
-  test("is the phone's, whichever account or workspace is signed in: nothing hides it", async () => {
-    install("dev-1000", {source: "local", sourceUrl: "http://192.168.1.20:3000/"})
-    onDisk.set(packageName, ["dev-1000"])
-    expect(await registry.getActiveVersion(packageName)).toBe("dev-1000")
-    expect(registry.getActiveReleaseVersion(packageName)).toBeNull()
-  })
-
-  test("stands in only while the deployment allows development", async () => {
-    install("1.0.0", {source: "direct_download"})
-    install("dev-1000", {source: "local", sourceUrl: "http://192.168.1.20:3000/"})
-    onDisk.set(packageName, ["1.0.0", "dev-1000"])
-    developmentAllowed = false
+    onDisk.set(packageName, ["1.0.0"])
+    onDisk.set(devApp, ["dev-1000"])
     expect(await registry.getActiveVersion(packageName)).toBe("1.0.0")
-    // It still holds the package: only the person replaces it.
-    expect(registry.isDevelopmentBuild(packageName)).toBe(true)
+    expect(await registry.getActiveVersion(devApp)).toBe("dev-1000")
+
+    const {host, calls} = tokenRequester()
+    await host.requestMiniappAuth(devApp, {minTtlMs: 60_000})
+    await host.requestMiniappAuth(packageName)
+    expect(calls).toEqual([
+      [packageName, {minTtlMs: 60_000, localBuild: true}],
+      [packageName, undefined],
+    ])
+  })
+
+  test("is gone while the deployment doesn't allow development, and the release stays", async () => {
+    install("1.0.0", {source: "direct_download"})
+    install("dev-1000", {source: "local", sourceUrl: "http://192.168.1.20:3000/"})
+    onDisk.set(packageName, ["1.0.0"])
+    onDisk.set(devApp, ["dev-1000"])
+    developmentAllowed = false
+    expect(await registry.getActiveVersion(devApp)).toBeUndefined()
+    expect(await registry.getActiveVersion(packageName)).toBe("1.0.0")
+  })
+
+  test("installs unsigned beside a signed release", async () => {
+    install("1.0.0", {source: "direct_download", publisherKeyFingerprint: "sha256:publisher"})
+    onDisk.set(packageName, ["1.0.0"])
+    await installDevSnapshot()
+    expect(extractions).toBe(1)
+  })
+
+  test("a signed dev build pins the dev app, not the release", async () => {
+    install("dev-1000", {source: "local", publisherKeyFingerprint: "sha256:laptop"})
+    onDisk.set(devApp, ["dev-1000"])
+    expect(registry.getPublisherKeyFingerprint(devApp)).toBe("sha256:laptop")
+    expect(registry.getPublisherKeyFingerprint(packageName)).toBeNull()
+    const result = await installDevSnapshot()
+    expect(result.is_error() && result.error.message).toContain("Unsigned bundle cannot replace signed miniapp")
+  })
+})
+
+describe("dev builds an earlier Mentra App installed in the release's folder", () => {
+  test("move to the dev app, and the release keeps its own version", async () => {
+    install("1.0.0", {source: "direct_download"}, packageName)
+    install("dev-1800000000000", {source: "local", reloadUrl: "ws://192.168.1.20:3001/__mentra_dev"}, packageName)
+    onDisk.set(packageName, ["1.0.0", "dev-1800000000000"])
+    values.set(`${packageName}_active_version`, "dev-1800000000000")
+    migrateDevelopmentApps(registry)
+    expect(moved).toEqual([
+      [
+        "file:///test-documents/lmas/com.example.devbuild/dev-1800000000000",
+        "file:///test-documents/lmas/com.example.devbuild@dev/dev-1800000000000",
+      ],
+    ])
+    expect(registry.getReleaseIdentity(devApp, "dev-1800000000000")?.reloadUrl).toBe("ws://192.168.1.20:3001/__mentra_dev")
+    expect(registry.getReleaseIdentity(packageName, "dev-1800000000000")).toBeNull()
+    expect(values.get(`${devApp}_active_version`)).toBe("dev-1800000000000")
+    onDisk.set(devApp, ["dev-1800000000000"])
+    expect(await registry.getActiveVersion(packageName)).toBe("1.0.0")
+  })
+
+  test("a build from no dev server becomes the local app, which takes the package's place when it was alone", () => {
+    install("dev-1800000000000", {source: "local", sourceUrl: "http://192.168.1.20:3000/"}, packageName)
+    onDisk.set(packageName, ["dev-1800000000000"])
+    values.set(`${packageName}_running`, true)
+    migrateDevelopmentApps(registry)
+    expect(moved[0]?.[1]).toBe("file:///test-documents/lmas/com.example.devbuild@local/dev-1800000000000")
+    expect(values.get(`${packageName}@local_running`)).toBe(true)
+    expect(values.has(`${packageName}_running`)).toBe(false)
+  })
+
+  test("each app it makes keeps the package's signer, and so does the release that stays", () => {
+    install("1.0.0", {source: "direct_download", publisherKeyFingerprint: "sha256:publisher"}, packageName)
+    install("dev-1700000000000", {source: "local", reloadUrl: "ws://192.168.1.20:3001/__mentra_dev"}, packageName)
+    install("dev-1800000000000", {source: "local"}, packageName)
+    onDisk.set(packageName, ["1.0.0", "dev-1700000000000", "dev-1800000000000"])
+    migrateDevelopmentApps(registry)
+    for (const app of [packageName, devApp, `${packageName}@local`]) {
+      expect(registry.getPublisherKeyFingerprint(app)).toBe("sha256:publisher")
+    }
+  })
+
+  test("runs once", () => {
+    migrateDevelopmentApps(registry)
+    install("dev-1800000000000", {source: "local"}, packageName)
+    onDisk.set(packageName, ["dev-1800000000000"])
+    migrateDevelopmentApps(registry)
+    expect(moved).toEqual([])
   })
 })
 
@@ -245,8 +308,8 @@ describe("the migration of development records from an earlier Mentra App", () =
   const server = "http://192.168.1.20:3000"
 
   test("a record's newest development build takes its address and console, and every record goes", () => {
-    install("dev-1700000000000", {source: "dev_snapshot"})
-    install("dev-1800000000000", {source: "dev_snapshot", bundleSha256: "ab".repeat(32)})
+    install("dev-1700000000000", {source: "dev_snapshot"}, packageName)
+    install("dev-1800000000000", {source: "dev_snapshot", bundleSha256: "ab".repeat(32)}, packageName)
     onDisk.set(packageName, ["1.0.0", "dev-1700000000000", "dev-1800000000000"])
     values.set(`${packageName}_dev_url`, server)
     values.set(`${packageName}_dev_port`, 3001)
@@ -271,20 +334,20 @@ describe("the migration of development records from an earlier Mentra App", () =
   })
 
   test("runs once: nobody rescans, and a later start finds nothing to do", () => {
-    install("dev-1800000000000", {source: "dev_snapshot"})
+    install("dev-1800000000000", {source: "dev_snapshot"}, packageName)
     onDisk.set(packageName, ["dev-1800000000000"])
     values.set(`${packageName}_dev_url`, server)
     migrateDevelopmentRecords(registry)
     expect(registry.getReleaseIdentity(packageName, "dev-1800000000000")?.sourceUrl).toBe(`${server}/`)
 
-    install("dev-1800000000000", {source: "dev_snapshot"})
+    install("dev-1800000000000", {source: "dev_snapshot"}, packageName)
     values.set(`${packageName}_dev_url`, "http://192.168.1.99:3000")
     migrateDevelopmentRecords(registry)
     expect(registry.getReleaseIdentity(packageName, "dev-1800000000000")).toEqual({source: "dev_snapshot"})
   })
 
   test("another account's or workspace's record migrates too, when the live one names none", () => {
-    install("dev-1800000000000", {source: "dev_snapshot"})
+    install("dev-1800000000000", {source: "dev_snapshot"}, packageName)
     onDisk.set(packageName, ["dev-1800000000000"])
     installationValues.set("devsel:ctx.other", JSON.stringify({[`${packageName}_dev_url`]: server}))
     installationValues.set(`devowner:${packageName}:dev-1000`, "ctx.other")
@@ -298,53 +361,11 @@ describe("the migration of development records from an earlier Mentra App", () =
   test("a record whose build is gone, or whose address isn't local, leaves nothing behind", () => {
     values.set(`${packageName}_dev_url`, server)
     values.set("com.example.public_dev_url", "https://example.com")
-    install("dev-1800000000000", {source: "dev_snapshot"})
+    install("dev-1800000000000", {source: "dev_snapshot"}, packageName)
     onDisk.set("com.example.public", ["dev-1800000000000"])
     migrateDevelopmentRecords(registry)
     expect([...values.keys()].filter((key) => key.includes("_dev_"))).toEqual([])
     expect(registry.getReleaseIdentity("com.example.public", "dev-1800000000000")).toBeNull()
-  })
-})
-
-describe("development builds are installs like any other", () => {
-  test("an unsigned snapshot cannot replace a signed install", async () => {
-    install("1.0.0", {source: "direct_download", publisherKeyFingerprint: "sha256:publisher"})
-    const result = await installDevSnapshot()
-    expect(result.is_error() && result.error.message).toContain(
-      `Unsigned bundle cannot replace signed miniapp ${packageName}`,
-    )
-    expect(extractions).toBe(0)
-  })
-
-  test("a snapshot signed with another key cannot replace a signed install", async () => {
-    install("1.0.0", {source: "direct_download", publisherKeyFingerprint: "sha256:publisher"})
-    candidateFingerprint = "sha256:laptop"
-    const result = await installDevSnapshot()
-    expect(result.is_error() && result.error.message).toContain("Publisher signature mismatch")
-    expect(extractions).toBe(0)
-  })
-
-  test("a snapshot signed with the installed key passes the publisher gate", async () => {
-    install("1.0.0", {source: "direct_download", publisherKeyFingerprint: "sha256:publisher"})
-    candidateFingerprint = "sha256:publisher"
-    await installDevSnapshot()
-    expect(extractions).toBe(1)
-  })
-
-  test("an unsigned snapshot replaces an unsigned install without pinning it", async () => {
-    install("1.0.0", {source: "direct_download"})
-    await installDevSnapshot()
-    expect(extractions).toBe(1)
-    install("dev-1000", {source: "local", sourceUrl: "http://192.168.1.20:3000/"})
-    expect(registry.getPublisherKeyFingerprint(packageName)).toBeNull()
-  })
-
-  test("a signed snapshot pins the package it installs", async () => {
-    install("dev-1000", {source: "local", publisherKeyFingerprint: "sha256:publisher"})
-    expect(registry.getPublisherKeyFingerprint(packageName)).toBe("sha256:publisher")
-    // An unsigned build of it is refused from then on.
-    const result = await installDevSnapshot()
-    expect(result.is_error() && result.error.message).toContain("Unsigned bundle cannot replace signed miniapp")
   })
 })
 

@@ -147,7 +147,6 @@ mock.module("../../AppRegistry", () => ({
     getInstallReasons: (packageName: string) => phone.get(packageName)?.reasons ?? [],
     getMiniappAssignment: (packageName: string) => phone.get(packageName)?.assignment ?? null,
     getAssignedPackages: () => [...phone].filter(([, app]) => app.reasons.includes("assignment")).map(([name]) => name),
-    isDevelopmentBuild: () => false,
     setMiniappAssignment: (packageName: string, assignment: MiniappAssignment) => {
       const app = phone.get(packageName)!
       app.assignment = assignment

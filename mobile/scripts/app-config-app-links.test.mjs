@@ -47,7 +47,7 @@ test("iOS associates the same hosts; the website's association file chooses the 
   assert.deepEqual(appConfig().ios, ["applinks:apps.mentra.glass", "applinks:apps.mentraglass.com"])
 })
 
-test("the dev app has its own scheme and claims no app links, which the Mentra App holds", () => {
+test("the dev app has its own scheme and claims its own links, under /dev, never the Mentra App's", () => {
   const dev = appConfig("dev")
   assert.equal(dev.package, "com.mentra.mentra.dev")
   // The native project keeps the Mentra App's name, which CI and the build scripts open; people see Mentra Dev.
@@ -55,7 +55,15 @@ test("the dev app has its own scheme and claims no app links, which the Mentra A
   assert.equal(dev.displayName, "Mentra Dev")
   assert.equal(dev.scheme, "com.mentra.dev")
   assert.deepEqual(dev.plist[0].CFBundleURLSchemes, ["com.mentra.dev"])
-  assert.deepEqual(dev.android, [])
-  assert.deepEqual(dev.ios, [])
+  const links = dev.android.filter((filter) => filter.data?.some((data) => data.scheme === "https"))
+  assert.equal(links.length, 1)
+  assert.equal(links[0].autoVerify, true)
+  assert.deepEqual(links[0].data, [
+    {scheme: "https", host: "apps.mentra.glass", path: "/dev/open"},
+    {scheme: "https", host: "apps.mentra.glass", pathPrefix: "/dev/package/"},
+    {scheme: "https", host: "apps.mentraglass.com", path: "/dev/open"},
+    {scheme: "https", host: "apps.mentraglass.com", pathPrefix: "/dev/package/"},
+  ])
+  assert.deepEqual(dev.ios, ["applinks:apps.mentra.glass", "applinks:apps.mentraglass.com"])
   assert.equal(appConfig().scheme, "com.mentra")
 })

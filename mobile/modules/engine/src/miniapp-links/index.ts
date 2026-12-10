@@ -8,8 +8,9 @@
  * - **A miniapp URL** on its own, as `mentra pack` or a developer's site gives it. A pasted `.../miniapp.json` means
  *   the URL that serves it, and an address without a scheme means HTTPS.
  *
- * `apps.mentra.glass`, the directory's former name, reads the same way. So do the host app's own URL schemes, when it
- * names them (`myapp://open?url=…`).
+ * `apps.mentra.glass`, the directory's former name, reads the same way. So do Mentra Dev's links, the same two under
+ * `/dev` (`/dev/open?url=…`, `/dev/package/<packageName>`), and the host app's own URL schemes, when it names them
+ * (`myapp://open?url=…`).
  *
  * This entry point has no engine runtime behind it: a host app can read a link before the engine starts.
  */
@@ -38,9 +39,9 @@ export type MiniappLink =
   /** A package link: the directory names the URL. */
   | {kind: "package"; packageName: string}
 
-/** The open link's and the package link's paths. */
-const OPEN_PATH = /^\/open\/?$/
-const PACKAGE_PATH = /^\/(?:package|app)\/([^/]+)\/?$/
+/** The open link's and the package link's paths, and Mentra Dev's, under `/dev`. */
+const OPEN_PATH = /^(?:\/dev)?\/open\/?$/
+const PACKAGE_PATH = /^\/(?:package|dev\/package|app)\/([^/]+)\/?$/
 /** A scheme, as opposed to a host and port (`localhost:8080`). */
 const SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d)/i
 

@@ -79,7 +79,7 @@ let ageVerdict: () => Promise<AgeGateVerdict>
 let ageChecks: AgeRatedMiniapp[]
 /** Every step, in order, for the tests that check where the age gate comes. */
 let steps: string[]
-/** The package's development build, from a developer's computer, or null. */
+/** The package's dev or local app, from a developer's computer, or null. */
 let development: {version: string; identity: MiniappReleaseIdentity | null} | null
 const developmentBuild = {
   version: "dev-1000",
@@ -137,8 +137,7 @@ function deps(overrides: Partial<InstallMiniappDependencies> = {}): InstallMinia
       registrations.push(request)
       return registryAnswer()
     },
-    activeRelease: (packageName) => (packageName === pkg ? installed : null),
-    developmentBuild: () => development,
+    activeRelease: (appId) => (appId === pkg ? installed : appId.includes("@") ? development : null),
     pinFor: (packageName) => pins.get(packageName) ?? null,
     developmentAllowed: () => developmentAllowed,
     updateUrl: (_packageName, identity) => (identity?.source === "url" ? identity.sourceUrl : undefined),
@@ -794,71 +793,6 @@ describe("what is already installed", () => {
     expect(installed?.identity).toEqual({source: "url", sourceUrl: url, bundleSha256: zipSha})
   })
 
-  test("a newer release standing behind a development build of its name is replaced, after the sheet", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    development = developmentBuild
-    const previews: MiniappInstallPreview[] = []
-    const result = await install(url, {
-      confirm: async (preview) => {
-        previews.push(preview)
-        return true
-      },
-    })
-    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
-    expect(previews.map((preview) => preview.alreadyInstalled)).toEqual([true])
-    // The URL's build replaces both the development build and the higher release behind it.
-    expect(installs.map((entry) => entry.options.expectedVersion)).toEqual(["1.2.0"])
-  })
-
-  test("replacing a development build meets the age gate before its sheet", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    development = developmentBuild
-    served = manifest({ageRating: "18+"})
-    ageVerdict = async () => "too_young"
-    let sheets = 0
-    const pending = install(url, {
-      confirm: async () => {
-        sheets += 1
-        return true
-      },
-    })
-    expect(await failure(pending)).toBe("age_restricted")
-    expect(sheets).toBe(0)
-    expect(installs).toEqual([])
-  })
-
-  test("declining the sheet leaves the development build running", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    development = developmentBuild
-    expect(await failure(install(url, {confirm: async () => false}))).toBe("cancelled")
-    expect(installs).toEqual([])
-    expect(installed?.version).toBe("2.0.0")
-  })
-
-  test("a person's headless install replaces a development build too", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    development = developmentBuild
-    expect(await install(url, {source: "link", confirm: undefined})).toEqual({
-      status: "installed",
-      packageName: pkg,
-      version: "1.2.0",
-    })
-    expect(installs.map((entry) => entry.options.installReason)).toEqual(["explicit"])
-  })
-
-  test("a system miniapp's install and a Fleet assignment never replace a development build", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    development = developmentBuild
-    expect(await failure(install(url, {source: "system", confirm: undefined}))).toBe("development_build")
-    const assignment = {workspaceId: "ws_1", coreUrl: "https://core.example", mentraUserId: "mu_1"} as never
-    expect(await failure(install(url, {source: "assignment", assignment, confirm: undefined}))).toBe(
-      "development_build",
-    )
-    // Refused before anything is registered or downloaded.
-    expect(registrations).toEqual([])
-    expect(installs).toEqual([])
-  })
-
   test("a Fleet assignment replaces a higher release installed from its own URL: the reconciler decided", async () => {
     installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url, bundleSha256: "a".repeat(64)}}
     const assignment = {workspaceId: "ws_1", coreUrl: "https://core.example", mentraUserId: "mu_1"} as never
@@ -866,24 +800,7 @@ describe("what is already installed", () => {
     expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
   })
 
-  test("a session that ends before a development build is replaced is cancelled", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    development = developmentBuild
-    expect(
-      await failure(
-        install(url, {
-          confirm: async () => {
-            session = 2
-            return true
-          },
-        }),
-      ),
-    ).toBe("cancelled")
-    expect(installs).toEqual([])
-    expect(installed?.version).toBe("2.0.0")
-  })
-
-  test("with no development build in its place, a release installed from this URL just opens, whatever its version", async () => {
+  test("a release installed from this URL just opens, whatever its version", async () => {
     installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
     let asked = false
     const result = await install(url, {
@@ -897,12 +814,11 @@ describe("what is already installed", () => {
     expect(installs).toEqual([])
   })
 
-  test("installed from this URL, but standing behind a development build of its name, it installs again over that build", async () => {
+  test("installed from this URL, it opens though a dev app of its package is installed beside it", async () => {
     installed = {version: "1.2.0", identity: {source: "url", sourceUrl: url}}
     development = developmentBuild
-    const result = await install()
-    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
-    expect(installs.map((entry) => entry.identity)).toEqual([{source: "url", sourceUrl: url, bundleSha256: zipSha}])
+    expect(await install()).toEqual({status: "opened", packageName: pkg, version: "1.2.0"})
+    expect(installs).toEqual([])
   })
 })
 
@@ -1164,7 +1080,7 @@ describe("a local-network address", () => {
     route(localZipUrl, {status: 200, body: zipBytes})
   }
 
-  test("installs as a local build over HTTP: never registered, and its name checked against no domain", async () => {
+  test("installs as the package's local app over HTTP: never registered, and its name checked against no domain", async () => {
     serveLocal()
     const previews: MiniappInstallPreview[] = []
     const result = await install(localUrl, {
@@ -1174,7 +1090,7 @@ describe("a local-network address", () => {
         return true
       },
     })
-    expect(result).toEqual({status: "installed", packageName: claimed, version: "1.2.0"})
+    expect(result).toEqual({status: "installed", packageName: `${claimed}@local`, version: "1.2.0"})
     expect(registrations).toEqual([])
     expect(installs).toEqual([])
     expect(previews).toEqual([
@@ -1194,7 +1110,7 @@ describe("a local-network address", () => {
     expect(localInstalls).toHaveLength(1)
     const {bundleUrl, install: local} = localInstalls[0]!
     expect(bundleUrl).toBe(localZipUrl)
-    expect(local).toMatchObject({packageName: claimed, version: "1.2.0", sourceUrl: localUrl, sha256: zipSha})
+    expect(local).toMatchObject({packageName: claimed, app: "local", version: "1.2.0", sourceUrl: localUrl, sha256: zipSha})
     expect(local.reloadUrl).toBeUndefined()
     expect(sent.map((request) => request.url)).toEqual([localManifestUrl, localZipUrl])
   })
@@ -1216,7 +1132,8 @@ describe("a local-network address", () => {
   test("records the console connection its miniapp.json names, as mentra dev serves it", async () => {
     serveLocal({development: {reload: "ws://192.168.1.20:8081/__mentra_dev", mdns: "laptop.local"}})
     await install(localUrl, {source: "local"})
-    expect(localInstalls[0]!.install.reloadUrl).toBe("ws://192.168.1.20:8081/__mentra_dev")
+    // Its dev app, which updates from that server on every save.
+    expect(localInstalls[0]!.install).toMatchObject({app: "dev", reloadUrl: "ws://192.168.1.20:8081/__mentra_dev"})
   })
 
   test.each([
@@ -1228,7 +1145,7 @@ describe("a local-network address", () => {
     expect(localInstalls[0]!.install.reloadUrl).toBeUndefined()
   })
 
-  test("the development build installed from this address, with the build it serves now, just opens", async () => {
+  test("the local app installed from this address, with the build it serves now, just opens", async () => {
     serveLocal()
     development = {version: "dev-1000", identity: {source: "local", sourceUrl: localUrl, bundleSha256: zipSha}}
     let asked = false
@@ -1239,7 +1156,7 @@ describe("a local-network address", () => {
         return true
       },
     })
-    expect(result).toEqual({status: "opened", packageName: claimed, version: "dev-1000"})
+    expect(result).toEqual({status: "opened", packageName: `${claimed}@local`, version: "dev-1000"})
     expect(asked).toBe(false)
     expect(localInstalls).toEqual([])
     // Another build from that address installs over it.
@@ -1308,7 +1225,7 @@ describe("a local-network address", () => {
     expect(await failure(install(localUrl, {source: "local"}))).toBe("integrity")
   })
 
-  test("the sheet says the package is installed already when a release or a development build of it is", async () => {
+  test("the sheet says it is installed already when the package's local app is, not when only its release is", async () => {
     const previews: MiniappInstallPreview[] = []
     const confirm = async (preview: MiniappInstallPreview) => {
       previews.push(preview)
@@ -1321,7 +1238,7 @@ describe("a local-network address", () => {
     development = developmentBuild
     serveLocal({packageName: pkg})
     await install(localUrl, {source: "local", confirm})
-    expect(previews.map((preview) => preview.alreadyInstalled)).toEqual([true, true])
+    expect(previews.map((preview) => preview.alreadyInstalled)).toEqual([false, true])
   })
 
   test("declining the sheet is cancelled, and nothing downloads", async () => {

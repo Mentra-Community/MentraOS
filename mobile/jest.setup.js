@@ -442,6 +442,8 @@ const mockIslandEntries = () => {
     useSetting: realSettings.useSetting,
     // Which miniapp keys signing out keeps, and the deletion of an account's miniapp data: real.
     ...jest.requireActual("./modules/engine/src/services/miniappAccountData"),
+    // A miniapp's app id (`<pkg>@dev`) and its package: real.
+    ...jest.requireActual("./modules/engine/src/services/miniappAppId"),
     MENTRA_LIVE_SETTING_KEYS: realBtSettingKeys.MENTRA_LIVE_SETTING_KEYS,
     getBluetoothSettingKeysForDevice: realBtSettingKeys.getBluetoothSettingKeysForDevice,
     // The namespaced (A) host API. Mirrors the real `engine` object; members are

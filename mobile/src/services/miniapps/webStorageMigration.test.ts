@@ -163,7 +163,11 @@ interface Env {
 
 /** Signs in as another account (another data partition). */
 function useAccount(partitionId: string) {
-  jest.mocked(resolveMiniappDataPartition).mockReturnValue({id: partitionId, personalUserId: null})
+  jest.mocked(resolveMiniappDataPartition).mockImplementation((appId: string) => ({
+    id: partitionId,
+    dataName: appId.replace(/@(dev|local)$/, ""),
+    personalUserId: null,
+  }))
 }
 
 /**
@@ -499,6 +503,24 @@ describe("every miniapp's localStorage", () => {
     useAccount("p.mu_1")
     const real = await visit(NOTES, e)
     expect(real.script).not.toContain('"draft"')
+  })
+
+  it("gives a package's dev and local apps one copy, the one its development build kept before they were apps", async () => {
+    const e = env()
+    const origin = "miniapp://invalid.dev.com.mentra.notes"
+    useAccount("p.mu_1.p.local")
+    // Before the upgrade, the development build ran under the package's own name.
+    const before = await open(NOTES, e, {devBuild: true, origin})
+    before.screen.localStorage.setItem("draft", "kept")
+    before.deliver()
+    e.origins[origin].clear()
+    const dev = await open(`${NOTES}@dev`, e, {devBuild: true, origin})
+    expect(e.origins[origin].get("draft")).toBe("kept")
+    dev.screen.localStorage.setItem("draft", "from dev")
+    dev.deliver()
+    e.origins[origin].clear()
+    await open(`${NOTES}@local`, e, {devBuild: true, origin})
+    expect(e.origins[origin].get("draft")).toBe("from dev")
   })
 
   it("while no account is known, the page starts empty, and the next load gets the account's copy back", async () => {

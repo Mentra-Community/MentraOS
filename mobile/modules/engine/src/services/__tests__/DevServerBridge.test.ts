@@ -149,3 +149,21 @@ describe("DevServerBridge: the connection", () => {
     expect(checks).toEqual([PACKAGE])
   })
 })
+
+describe("DevServerBridge: whether the dev server is away", () => {
+  it("is away once a connection that answered drops, and back when it answers again", () => {
+    let changes = 0
+    const unsubscribe = devServerBridge.onServerChanged(() => changes++)
+    try {
+      const ws = connect()
+      expect(devServerBridge.isServerAway(PACKAGE)).toBe(false)
+      ws.onclose?.()
+      expect(devServerBridge.isServerAway(PACKAGE)).toBe(true)
+      expect(changes).toBeGreaterThan(0)
+      devServerBridge.disconnect(PACKAGE)
+      expect(devServerBridge.isServerAway(PACKAGE)).toBe(false)
+    } finally {
+      unsubscribe()
+    }
+  })
+})

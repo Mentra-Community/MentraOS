@@ -121,7 +121,6 @@ function start(): AssignmentReconciler {
       hasOtherReason: () => false,
       assignment: (pkg) => assignments.get(pkg) ?? null,
       assignedPackages: () => [...assignments.keys()],
-      isDevelopmentBuild: () => false,
       allowsRelease: () => true,
       install: async ({resolution, assignment}) => {
         installed.set(resolution.packageName, resolution.version)

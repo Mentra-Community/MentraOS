@@ -13,12 +13,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentRef,
 } from "react"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
 import {usePathname} from "expo-router"
-import {ClientApp, engine, SETTINGS, useSetting} from "@mentra/engine"
+import {ClientApp, engine, isDevelopmentApp, SETTINGS, useSetting} from "@mentra/engine"
 import {Directory, File, Paths} from "expo-file-system"
 import * as ImageManipulator from "expo-image-manipulator"
 import {captureMiniappPreview} from "@/utils/captureMiniappPreview"
@@ -141,6 +142,28 @@ function CapsuleButton({onRightPress, onLeftPress}: CapsuleButtonProps) {
 }
 
 /**
+ * The dev app's marker in the miniapp's header (spec, "A miniapp's identity is its origin"): a small "Dev" chip beside
+ * the capsule, so a dev build (`<pkg>@dev`, `<pkg>@local`) is never mistaken for the release beside it, and "last
+ * snapshot" while its development server doesn't answer and it runs the last build it served.
+ */
+function DevChip({appId}: {appId: string}) {
+  const serverAway = useSyncExternalStore(engine.miniapps.onDevServerChanged, () =>
+    engine.miniapps.isDevServerAway(appId),
+  )
+  return (
+    <View
+      testID="miniapp.devChip"
+      accessibilityRole="text"
+      className="mr-2 h-6 px-2 rounded-full items-center justify-center bg-background/60 border border-border">
+      <Text
+        className="text-foreground text-[11px] font-semibold"
+        tx={serverAway ? "navigation:devBuildLastSnapshot" : "navigation:devBuild"}
+      />
+    </View>
+  )
+}
+
+/**
  * App-wide capsule button host. Mount once in AllEffects. Reads the active
  * registration from useCapsuleStore (populated by useRegisterCapsule from each
  * miniapp screen) and renders the house-icon button when the current pathname
@@ -179,6 +202,7 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
       className="z-12 absolute items-center justify-end flex-row"
       style={{top: top, right: right}}
       pointerEvents="box-none">
+      {active && isDevelopmentApp(active.packageName) && <DevChip appId={active.packageName} />}
       <CapsuleButton
         onRightPress={() => active?.handleRightPress(true)}
         onLeftPress={() => active?.handleLeftPress(true)}

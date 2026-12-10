@@ -25,7 +25,7 @@ const VARIANTS = {
     appName: "Mentra",
     packageName: "com.mentra.mentra",
     scheme: "com.mentra",
-    appLinks: true,
+    miniappLinkPrefix: "",
     includeFirebase: true,
     googleServicesFile: "./google-services.json",
     googleServicesPlist: "./GoogleService-Info.plist",
@@ -33,13 +33,14 @@ const VARIANTS = {
     adaptiveIcon: "./assets/app-icons/ic_launcher_foreground.png",
   },
   // The dev app, beside the Mentra App on one phone: its own scheme, so a
-  // sign-in or `open` link returns to the app that started it, and no app
-  // links, which the Mentra App claims.
+  // sign-in or `open` link returns to the app that started it, and its own
+  // miniapp links under /dev (`apps.mentraglass.com/dev/open?url=…`), so the
+  // two apps never claim the same link.
   dev: {
     appName: "Mentra Dev",
     packageName: "com.mentra.mentra.dev",
     scheme: "com.mentra.dev",
-    appLinks: false,
+    miniappLinkPrefix: "/dev",
     includeFirebase: true,
     googleServicesFile: "./google-services.json",
     googleServicesPlist: "./GoogleService-Info-dev.plist",
@@ -50,7 +51,7 @@ const VARIANTS = {
     appName: "Mentra",
     packageName: "com.mentra.mentra.cn",
     scheme: "com.mentra",
-    appLinks: true,
+    miniappLinkPrefix: "",
     includeFirebase: false,
     googleServicesFile: null,
     googleServicesPlist: null,
@@ -61,7 +62,7 @@ const VARIANTS = {
     appName: "Mentra Stable",
     packageName: "com.mentra.mentra.stable",
     scheme: "com.mentra",
-    appLinks: true,
+    miniappLinkPrefix: "",
     includeFirebase: true,
     googleServicesFile: "./google-services.json",
     googleServicesPlist: "./GoogleService-Info.plist",
@@ -330,8 +331,9 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       "@mentra/crust",
       "@mentra/acs-meeting",
       // The engine claims the miniapp links (the open link and the package link) as Universal Links and App Links
-      // on the directory website's hosts; the rest of that website stays in the browser.
-      ...(variant.appLinks ? ["@mentra/engine"] : []),
+      // on the directory website's hosts; the rest of that website stays in the browser. The dev app claims them
+      // under /dev; the website's apple-app-site-association file lists each app's paths.
+      variant.miniappLinkPrefix ? ["@mentra/engine", {miniappLinkPrefix: variant.miniappLinkPrefix}] : "@mentra/engine",
       "./plugins/android.ts",
       // Xcode 26 rejects pod resource-bundle targets still pinned to iOS 11.
       "./plugins/ios-pod-min-deployment-target.ts",

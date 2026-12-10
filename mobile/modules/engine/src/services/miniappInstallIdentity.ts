@@ -29,14 +29,3 @@ export function isServedBuildInstalled(
   if (!installed.bundleSha256) return installed.version === served.version
   return installed.bundleSha256.toLowerCase() === served.bundleSha256.toLowerCase()
 }
-
-/**
- * A release would replace a development build, which only the person replaces (`AppRegistry.isDevelopmentBuild`):
- * the install is refused and the development build stays.
- */
-export class DevelopmentBuildInstalledError extends Error {
-  constructor(readonly packageName: string) {
-    super(`${packageName} runs a development build, which only the person replaces`)
-    this.name = "DevelopmentBuildInstalledError"
-  }
-}

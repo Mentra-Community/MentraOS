@@ -12,18 +12,18 @@
  *   no new context of the package sees the old workspace's data, whether or not the new workspace's install worked.
  * - The partition a package's live context uses (a hidden or background one too) is pinned when the context starts
  *   and released when it stops, so its private execution context changes only while it is stopped.
- * - A local or development build (a local-network install, a development server or a development snapshot) may
- *   claim any package name, so its data is kept apart from every other install of that name: it uses its account's
- *   personal partition plus `.local`, never a workspace's, and never the data from before partitions. The router
- *   records which kind of build each context runs when it starts (`miniappBuildKind.ts`). The build itself is the
- *   phone's, like any install: every account sees it, and each keeps its own data for it.
+ * - A package's dev and local-network apps (`<pkg>@dev`, `<pkg>@local`, see `miniappAppId.ts`) may claim any package
+ *   name, so their data is kept apart from every other install of that name: they use their account's personal
+ *   partition plus `.local`, never a workspace's, and never the data from before partitions. Inside it they share
+ *   the package's development data, under its package name. The build itself is the phone's, like any install:
+ *   every account sees it, and each keeps its own data for it.
  *
  * Partition state lives in its own MMKV instance (`mentra-miniapp-partitions`), which logout does not clear.
  */
 import {createMMKV, type MMKV} from "react-native-mmkv"
 
 import {normalizeCoreUrl} from "./fleet/coreUrl"
-import {isLocalBuildContext, resetMiniappBuildsForTests} from "./miniappBuildKind"
+import {isDevelopmentApp, packageNameOfApp} from "./miniappAppId"
 import {miniappContextRegistry} from "./MiniappRunningRegistry"
 
 /** The account a request speaks for, on its Core. */
@@ -42,6 +42,8 @@ export interface MiniappDataContext extends MiniappDataSession {
 export interface MiniappDataPartition {
   /** Safe as an MMKV key part and as a file name. One per Core, account and workspace (or personal). */
   id: string
+  /** The name the app's data is kept under in the partition: its package name, which a dev and a local app share. */
+  dataName: string
   /** For a personal partition, the account whose data from before partitions migrates into it; otherwise null. */
   personalUserId: string | null
 }
@@ -172,8 +174,8 @@ export function forgetMiniappDataAccount(session: MiniappDataSession): void {
 }
 
 function computeContext(packageName: string, session: MiniappDataSession): MiniappDataContext {
-  // A local build's name proves nothing, so a workspace's assignment of that name grants it nothing.
-  if (isLocalBuildContext(packageName)) {
+  // A development app's name proves nothing, so a workspace's assignment of that name grants it nothing.
+  if (isDevelopmentApp(packageName)) {
     return {coreUrl: session.coreUrl, mentraUserId: session.mentraUserId.trim(), workspaceId: null, localBuild: true}
   }
   let workspaceId: string | null = null
@@ -209,9 +211,7 @@ export function configureMiniappDataPartitions(next: MiniappDataPartitionHooks):
 /** The data context `packageName` reads and writes now. Throws while no account is known. */
 export function miniappDataContext(packageName: string): MiniappDataContext {
   const pinned = pins.get(packageName)
-  // A context that started again as another kind of build in place (a respawn) is pinned again for the new build.
-  const sameBuild = (pinned?.localBuild === true) === isLocalBuildContext(packageName)
-  if (pinned && miniappContextRegistry.has(packageName) && sameBuild) {
+  if (pinned && miniappContextRegistry.has(packageName)) {
     return pinned
   }
   pins.delete(packageName)
@@ -237,6 +237,7 @@ export function resolveMiniappDataPartition(packageName: string): MiniappDataPar
   const context = miniappDataContext(packageName)
   return {
     id: partitionIdOf(context),
+    dataName: packageNameOfApp(packageName),
     // Data from before partitions belongs to the installed package, never to a local build of its name.
     personalUserId: context.workspaceId || context.localBuild ? null : context.mentraUserId,
   }
@@ -290,7 +291,6 @@ export function takeLegacyDevelopmentSelections(): Array<Record<string, unknown>
 export function resetMiniappDataPartitionsForTests(): void {
   hooks = null
   pins.clear()
-  resetMiniappBuildsForTests()
   unsubscribeContexts?.()
   unsubscribeContexts = null
   lastSessionRecorded = undefined

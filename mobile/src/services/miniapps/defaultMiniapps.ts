@@ -91,7 +91,7 @@ function isMissing(deployment: ActiveDeployment, packageName: string): boolean {
   const approved = deployment.manifest.systemMiniapps.approvedPackageNamesOverride
   if (approved !== null && !approved.includes(packageName)) return false
   if (shouldSkipMiniappInstall(packageName)) return false
-  // Any release stays: the updater moves it to what its URL serves. So does a development build, the person's own.
+  // Any release stays: the updater moves it to what its URL serves. A dev app of the package is another app.
   return appRegistry.getInstalledVersions(packageName).length === 0
 }
 

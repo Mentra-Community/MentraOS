@@ -9,8 +9,9 @@
  * - **A miniapp URL** on its own, as `mentra pack` or a developer's site gives it. A pasted `.../miniapp.json` means
  *   the URL that serves it, and an address without a scheme means HTTPS.
  *
- * `apps.mentra.glass` and the Mentra App's own scheme (`com.mentra://open?url=…`, or the dev app's
- * `com.mentra.dev://open?url=…`) are read the same way. So is an older CLI's QR code for its development server,
+ * `apps.mentra.glass`, the dev app's links (the same two under `/dev`, `apps.mentraglass.com/dev/open?url=…`) and
+ * the Mentra App's own scheme (`com.mentra://open?url=…`, or the dev app's `com.mentra.dev://open?url=…`) are read
+ * the same way. So is an older CLI's QR code for its development server,
  * `miniapp://dev?url=<miniapp URL>&…`: it names the URL that `mentra dev` prints today.
  */
 import {

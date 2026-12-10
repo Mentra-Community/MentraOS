@@ -68,20 +68,12 @@ describe("live iOS miniapp visibility policy", () => {
     release.mockReturnValue(identity)
     expect(shouldHideMiniapp(mentraCallPackageName, "2.1.29")).toBe(false)
     expect(shouldHideMiniapp(mentraCallPackageName, "2.1.18")).toBe(true)
-    expect(shouldHideMiniapp(mentraCallPackageName, undefined, {dev: true})).toBe(true)
-    expect(shouldHideMiniapp(mentraCallPackageName, "dev-1790681811411")).toBe(true)
-    // Super Mode does not admit a developer build the workspace has not allowed.
-    await engine.settings.set(SETTINGS.super_mode.key, true)
-    expect(shouldHideMiniapp(mentraCallPackageName, undefined, {dev: true})).toBe(true)
-    await engine.settings.set(SETTINGS.super_mode.key, false)
     // A release-QR install of Call is a developer build too.
     release.mockImplementation((_packageName, version) =>
       version === "2.2.0" ? {source: "direct_download"} : identity,
     )
     expect(shouldHideMiniapp(mentraCallPackageName, "2.2.0")).toBe(true)
     workspace.manifest.systemMiniapps.approvedPackageNamesOverride = ["com.mentra.settings", "com.mentra.miniappdev"]
-    expect(shouldHideMiniapp(mentraCallPackageName, undefined, {dev: true})).toBe(false)
-    expect(shouldHideMiniapp(mentraCallPackageName, "dev-1790681811411")).toBe(false)
     expect(shouldHideMiniapp(mentraCallPackageName, "2.2.0")).toBe(false)
     expect(shouldHideMiniapp(mentraCallPackageName, "2.1.18")).toBe(true)
     release.mockReturnValue(identity)

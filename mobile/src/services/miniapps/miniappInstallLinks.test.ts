@@ -104,6 +104,8 @@ describe("isMiniappInstallLinkPath", () => {
     "com.mentra://package/com.example.notes",
     "/open?url=https%3A%2F%2Fnotes.example.com%2F",
     "/package/com.example.notes",
+    "https://apps.mentraglass.com/dev/open?url=https%3A%2F%2Fnotes.example.com%2F",
+    "/dev/package/com.example.notes",
   ])("is an install link: %s", (path) => {
     expect(isMiniappInstallLinkPath(path)).toBe(true)
   })

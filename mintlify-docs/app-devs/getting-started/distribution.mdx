@@ -24,19 +24,23 @@ inner loop; see the [Quickstart](/app-devs/getting-started/quickstart).
 
 A dev build is installed like any miniapp, from its local-network URL, and
 updates from that URL only: when you save, and when it opens. With your computer
-away it opens the build it has. There is one tile per package name, so you can
-scan and test several miniapps together; scan again only when the URL changes.
-Use a [production build](#production-build-local-testing-over-lan) to try what
-users will get. On a phone signed in to a company workspace, the Miniapp Developer
+away it opens the build it has, and its header says "Dev · last snapshot". There
+is one dev tile per package name, so you can scan and test several miniapps
+together; scan again only when the URL changes. Use a
+[production build](#production-build-local-testing-over-lan) to try what users
+will get. On a phone signed in to a company workspace, the Miniapp Developer
 tools appear only if the workspace allows miniapp development.
 
-A dev build runs as the package named in its `miniapp.json`, so it can stand in
-for an installed copy of that package, until you uninstall it or install the
-release yourself: no update from another URL, workspace or Fleet assignment
-replaces it. It keeps its data apart from the installed copy's. An unsigned dev
-build can't replace a package installed from a bundle signed with a publisher
-key: uninstall the miniapp from the phone first, then scan again. `session.auth`
-works in a dev build the same way it does for the installed miniapp.
+A dev build is an app of its own beside the release of its package, so the phone
+can have both and run both at once. The one from `mentra-miniapp dev` is the
+package's dev app, with a "Dev" chip in its header. A ZIP from another
+local-network address, `dev --production` included, is the package's
+local-network app. Installing or updating the release never touches them, and
+they never replace the release. They share their data with each other, apart
+from the release's. Another miniapp that calls or opens yours by package name
+reaches the release. A publisher-signed release doesn't stop an unsigned dev
+build: each app keeps its own signer. `session.auth` works in a dev build the
+same way it does for the installed miniapp.
 
 ## Production build (local testing over LAN)
 
@@ -116,9 +120,10 @@ decides which bundles may replace a miniapp.
 | none, or unsigned | signed | installs, and pins the miniapp to that key |
 | signed with key A | signed with key A | installs |
 | signed with key A | signed with key B | refused |
-| signed with key A | unsigned, or a dev build | refused: uninstall first |
+| signed with key A | unsigned | refused: uninstall first |
 
-Uninstalling the miniapp clears its recorded key. The same rule applies to every
+Uninstalling the miniapp clears its recorded key. A dev build is another app
+than the release, with its own signer, so it installs beside a signed release. The same rule applies to every
 way a miniapp reaches the phone; there is no exception for first-party miniapps.
 
 ## Next steps

@@ -601,18 +601,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   })
 }
 
-/** The data partition `packageName`'s screen keeps its copy in, once the signed-in account is known; else null. */
-export async function webStoragePartitionId(packageName: string): Promise<string | null> {
+/**
+ * The data partition `appId`'s screen keeps its copy in, and the name its data goes by there (its package's: a dev and
+ * a local app share theirs), once the signed-in account is known; else null.
+ */
+export async function webStoragePartition(appId: string): Promise<{id: string; dataName: string} | null> {
   try {
-    return resolveMiniappDataPartition(packageName).id
+    return resolveMiniappDataPartition(appId)
   } catch {
     // The account isn't known yet: wait for it, as SDK storage does, but not for long.
   }
   try {
     await withTimeout(cloudClientService.resolveMentraUserId(), WEB_STORAGE_PARTITION_WAIT_MS)
-    return resolveMiniappDataPartition(packageName).id
+    return resolveMiniappDataPartition(appId)
   } catch (error) {
-    console.warn(`WebStorage: ${packageName}'s screen opens without the host's copy (no account yet)`, error)
+    console.warn(`WebStorage: ${appId}'s screen opens without the host's copy (no account yet)`, error)
     return null
   }
 }
@@ -634,16 +637,17 @@ export async function openWebStorageKeeper(input: {
   checkpoint: () => void
 }): Promise<{keeper: WebStorageKeeper | null; script: string}> {
   const {packageName, origin, devBuild, previous} = input
-  const partitionId = await webStoragePartitionId(packageName)
+  const partition = await webStoragePartition(packageName)
   input.checkpoint()
-  if (!partitionId) {
+  if (!partition) {
     // Whose data the origin holds is unknown (another account's, after a logout), so the page starts empty and the
     // next load with an account replaces it with that account's copy.
     markMiniappWebStorageOriginUnknown(origin)
     return {keeper: null, script: webStorageIsolationScript(origin)}
   }
+  const {id: partitionId, dataName} = partition
   const listed = !devBuild ? MOVED_WEB_STORAGE_KEYS[packageName] : undefined
-  const session = openMiniappWebStorage({packageName, origin, partitionId, rememberRemoved: listed ?? []})
+  const session = openMiniappWebStorage({packageName: dataName, origin, partitionId, rememberRemoved: listed ?? []})
   if (listed) {
     adoptLegacyKeptWebStorage(session)
     const move = beginWebStorageMove(packageName, {devBuild})
@@ -657,7 +661,7 @@ export async function openWebStorageKeeper(input: {
   const same =
     previous !== null &&
     previous.origin === origin &&
-    previous.session.packageName === packageName &&
+    previous.session.packageName === dataName &&
     previous.session.partitionId === partitionId &&
     previous.session.copyId === session.copyId
   const keeper: WebStorageKeeper = {packageName, origin, nonce: same ? previous.nonce : newWebStorageNonce(), session}

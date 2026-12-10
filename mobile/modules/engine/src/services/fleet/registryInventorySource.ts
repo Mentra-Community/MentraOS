@@ -1,6 +1,6 @@
 /**
- * Fleet's inventory source over the app registry: each installed miniapp's release (development builds are not
- * inventory), its digest and why the phone holds it.
+ * Fleet's inventory source over the app registry: each installed miniapp's release (a package's dev and local apps,
+ * `<pkg>@dev`, are not inventory), its digest and why the phone holds it.
  *
  * The digest is the release identity's `bundleSha256`, which every release install records. A release installed before
  * digests were recorded is still listed, with {@link UNRECORDED_DIGEST}: its ZIP is gone, so its digest is unknown.
@@ -8,6 +8,7 @@
 import type {FleetInstallReason} from "@mentra/cloud-protocol"
 
 import appRegistry from "../AppRegistry"
+import {isDevelopmentApp} from "../miniappAppId"
 import type {InstalledMiniapp, InventorySource} from "./fleetCollector"
 
 /** The digest reported for a release installed before the app recorded one. Never a SHA-256. */
@@ -27,10 +28,10 @@ export interface InventoryRegistry {
 function scan(registry: InventoryRegistry): InstalledMiniapp[] {
   const out: InstalledMiniapp[] = []
   for (const packageName of registry.getPackageNames()) {
+    if (isDevelopmentApp(packageName)) continue
     const versionName = registry.getActiveReleaseVersion(packageName)
     if (versionName === null) continue
     const identity = registry.getReleaseIdentity(packageName, versionName)
-    if (identity?.source === "dev_snapshot") continue
     out.push({
       packageName,
       versionName,

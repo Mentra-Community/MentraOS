@@ -5,7 +5,6 @@ import {LogoutUtils} from "@/utils/LogoutUtils"
 import {storage} from "@/utils/storage"
 import {configure, resetForTests} from "../../../modules/engine/src/runtime/bootstrap"
 import registry, {type InstallBundleOptions} from "../../../modules/engine/src/services/AppRegistry"
-import {DevelopmentBuildInstalledError} from "../../../modules/engine/src/services/miniappInstallIdentity"
 import {createConsumerDeployment} from "@/services/deployment/officialManifest"
 import {deploymentStore} from "@/services/deployment/store"
 import type {ActiveDeployment, WorkspaceDeployment} from "@/services/deployment/types"
@@ -539,6 +538,7 @@ describe("one installer for every install source", () => {
       return registry.installFromUrl("http://localhost:8081/bundle.zip", {
         expectedPackageName: pkg,
         versionOverride: `dev-${Date.now()}`,
+        developmentApp: "dev",
         releaseIdentity: {source: "local", sourceUrl: "http://localhost:8081/"},
         ...options,
       })
@@ -609,7 +609,7 @@ describe("one installer for every install source", () => {
     expect(installedScript()).toBe("verified call")
   })
 
-  it.each(["manual", "bundled", "development build"] as const)(
+  it.each(["manual", "bundled"] as const)(
     "%s installs refuse a bundle signed by another publisher",
     async (source) => {
       mockPublisherFingerprint = "sha256:publisher-a"
@@ -629,7 +629,7 @@ describe("one installer for every install source", () => {
     },
   )
 
-  it.each(["manual", "bundled", "development build"] as const)(
+  it.each(["manual", "bundled"] as const)(
     "%s installs never let an unsigned bundle replace a signed install",
     async (source) => {
       mockPublisherFingerprint = "sha256:publisher-a"
@@ -682,51 +682,30 @@ describe("one installer for every install source", () => {
     expect(registry.getReleaseIdentity(pkg, version)?.publisherKeyFingerprint).toBeUndefined()
   })
 
-  it("holds development builds to the installed signer, and allows them again after uninstall", async () => {
-    // A signed release pins the package: an unsigned development build can't replace it.
+  it("installs a dev build beside a signed release, as an app with a signer of its own", async () => {
     mockPublisherFingerprint = "sha256:publisher-a"
     mockVersion = "2.1.30"
     expect((await install("manual")).is_ok()).toBe(true)
     mockPublisherFingerprint = undefined
-    expect(errorOf(await install("development build"))).toContain("Unsigned bundle cannot replace signed miniapp")
-    expect(registry.isDevelopmentBuild(pkg)).toBe(false)
-
-    expect((await registry.uninstall(pkg)).is_ok()).toBe(true)
     expect((await install("development build")).is_ok()).toBe(true)
-    expect(registry.isDevelopmentBuild(pkg)).toBe(true)
+    expect(await registry.getActiveVersion(`${pkg}@dev`)).toMatch(/^dev-/)
+    expect(await registry.getActiveVersion(pkg)).toBe("2.1.30")
+    expect(registry.getPublisherKeyFingerprint(pkg)).toBe("sha256:publisher-a")
+    expect(registry.getPublisherKeyFingerprint(`${pkg}@dev`)).toBeNull()
   })
 
-  it("replaces a development build only with the person's own release install", async () => {
+  it("updates the release without touching its dev app", async () => {
     expect((await install("development build")).is_ok()).toBe(true)
-    const development = await registry.getActiveVersion(pkg)
-    expect(development).toMatch(/^dev-/)
+    const development = await registry.getActiveVersion(`${pkg}@dev`)
     mockVersion = "2.1.30"
-    // An automatic update, a deployment manifest's install and a Fleet assignment are refused; the build stays.
-    for (const installReason of [undefined, "manifest", "assignment"] as const) {
-      const result = await install("manual", {
-        ...(installReason ? {installReason} : {}),
-        ...(installReason === "assignment"
-          ? {
-              assignment: {
-                assignmentId: "asg_1",
-                assignmentRevision: 1,
-                workspaceId: "ws_1",
-                coreUrl: "https://core.example",
-                mentraUserId: "mu_1",
-                url: "https://call.example/",
-              },
-            }
-          : {}),
-      })
-      expect(result.is_error() && result.error).toBeInstanceOf(DevelopmentBuildInstalledError)
-      expect(await registry.getActiveVersion(pkg)).toBe(development)
-    }
-    expect(registry.getInstalledVersions(pkg)).not.toContain("2.1.30")
-
-    // The person's own install replaces it, once it commits.
-    expect((await install("manual", {installReason: "explicit"})).is_ok()).toBe(true)
-    expect(registry.isDevelopmentBuild(pkg)).toBe(false)
+    expect((await install("manual", {installReason: "manifest"})).is_ok()).toBe(true)
     expect(await registry.getActiveVersion(pkg)).toBe("2.1.30")
+    expect(await registry.getActiveVersion(`${pkg}@dev`)).toBe(development)
+  })
+
+  it("installs a dev-* version only as a dev or local app", async () => {
+    const result = await install("manual", {versionOverride: "dev-1"})
+    expect(errorOf(result)).toContain("Only a dev or local app installs a dev-* version")
   })
 
   it("restores old same-version bytes and provenance when a replacement cannot commit", async () => {
@@ -808,37 +787,6 @@ describe("one installer for every install source", () => {
     expect(source.textSync()).toBe("replacement archive")
     // The private copy is removed once the install settles.
     expect(new File(extractedFrom!).exists).toBe(false)
-  })
-
-  it("refuses a release whose download finishes after a development build installed", async () => {
-    const entered = deferred()
-    const download = deferred()
-    mockRemoteRead.mockImplementationOnce(() => {
-      entered.resolve()
-      return download.promise
-    })
-    mockVersion = "2.1.30"
-    const pending = install("manual")
-    await entered.promise
-    mockVersion = version
-    expect((await install("development build")).is_ok()).toBe(true)
-    const development = await registry.getActiveVersion(pkg)
-    mockVersion = "2.1.30"
-    download.resolve()
-    expect((await pending).is_error()).toBe(true)
-    expect(registry.getInstalledVersions(pkg)).not.toContain("2.1.30")
-    expect(await registry.getActiveVersion(pkg)).toBe(development)
-  })
-
-  it("checks for a development build again at the commit point", async () => {
-    mockScript = "release"
-    const result = await install("manual", {
-      // A development build appears after the queue's checks, right before activation.
-      beforeActivate: () => new Directory(Paths.document, "lmas", pkg, "dev-1").create(),
-    })
-    expect(result.is_error() && result.error).toBeInstanceOf(DevelopmentBuildInstalledError)
-    expect(installedScript()).toBe("verified call")
-    expect(registry.getReleaseIdentity(pkg, version)?.source).toBe("bundled_asset")
   })
 
   it("recovers an activation interrupted before commit on the next launch", async () => {
@@ -1073,21 +1021,21 @@ describe("workspace updates while a managed miniapp may be open", () => {
     expect(registry.getInstalledVersions(pkg)).toEqual([])
   })
 
-  it("never replaces a development build of a managed package", async () => {
+  it("updates a managed package's release beside its dev app", async () => {
     await ownCurrentRelease()
-    // The person installed a development build of the package from their computer.
+    // The person installed a dev build of the package from their computer.
     mockVersion = version
     const local = await registry.installFromUrl("http://192.168.1.5:3000/bundle.zip", {
       expectedPackageName: pkg,
       versionOverride: "dev-1800000000000",
+      developmentApp: "dev",
       releaseIdentity: {source: "local", sourceUrl: "http://192.168.1.5:3000/"},
     })
     expect(local.is_ok()).toBe(true)
     mockVersion = nextVersion
     await deploymentManagedMiniappSync.sync(updated)
-    expect(registry.getInstalledVersions(pkg)).not.toContain(nextVersion)
-    expect(await registry.getActiveVersion(pkg)).toBe("dev-1800000000000")
-    expect(registry.isDevelopmentBuild(pkg)).toBe(true)
+    expect(await registry.getActiveVersion(pkg)).toBe(nextVersion)
+    expect(await registry.getActiveVersion(`${pkg}@dev`)).toBe("dev-1800000000000")
   })
 
   it("installs a first release without the update prompt path", async () => {

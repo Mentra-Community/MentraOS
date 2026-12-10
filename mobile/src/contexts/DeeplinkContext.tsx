@@ -65,14 +65,19 @@ export interface DeepLinkRoute {
 /**
  * The open link (`/open?url=<miniapp URL>`) and the package link (`/package/<packageName>`, and the directory's older
  * `/app/<packageName>`) open a miniapp, installing it first (distribution spec, "Installing"), as Universal Links
- * and App Links on apps.mentraglass.com and apps.mentra.glass, and on the app's own scheme. The flow shows the
- * miniapp's splash while it reads the whole link, and says so when it names no miniapp.
+ * and App Links on apps.mentraglass.com and apps.mentra.glass, and on the app's own scheme. Mentra Dev claims the
+ * same two under `/dev`. The flow shows the miniapp's splash while it reads the whole link, and says so when it names
+ * no miniapp.
  */
 const miniappInstallRoutes: DeepLinkRoute[] = [
   "/open",
   "/open/",
   "/package/:packageName",
   "/package/:packageName/",
+  "/dev/open",
+  "/dev/open/",
+  "/dev/package/:packageName",
+  "/dev/package/:packageName/",
   "/app/:packageName",
   "/app/:packageName/",
 ].map((pattern) => ({

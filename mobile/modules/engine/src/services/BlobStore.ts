@@ -145,11 +145,11 @@ export class BlobStore {
 
   // ---- path / meta helpers -------------------------------------------------
 
-  private currentIdentity(packageName: string): {partitionId: string; scope: string} {
+  private currentIdentity(packageName: string): {partitionId: string; dataName: string; scope: string} {
     const partition = this.hooks.getPartition(packageName)
     if (!partition.id) throw new Error("Mentra user identity is unavailable")
     if (partition.personalUserId) this.migrateLegacy(partition.personalUserId, packageName, partition.id)
-    return {partitionId: partition.id, scope: `${partition.id}\0${packageName}`}
+    return {partitionId: partition.id, dataName: partition.dataName, scope: `${partition.id}\0${partition.dataName}`}
   }
 
   /**
@@ -206,18 +206,15 @@ export class BlobStore {
   }
 
   private dirFor(packageName: string): Directory {
-    const dir = new Directory(
-      Paths.document,
-      ROOT_DIR_NAME,
-      this.currentIdentity(packageName).partitionId,
-      sanitizeSegment(packageName),
-    )
+    const {partitionId, dataName} = this.currentIdentity(packageName)
+    const dir = new Directory(Paths.document, ROOT_DIR_NAME, partitionId, sanitizeSegment(dataName))
     if (!dir.exists) dir.create({intermediates: true})
     return dir
   }
 
   private metaPrefix(packageName: string): string {
-    return `${META_KEY_ROOT}${this.currentIdentity(packageName).partitionId}/${packageName}/`
+    const {partitionId, dataName} = this.currentIdentity(packageName)
+    return `${META_KEY_ROOT}${partitionId}/${dataName}/`
   }
 
   private metaKey(packageName: string, key: string): string {

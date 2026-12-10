@@ -63,8 +63,15 @@ export default function SelectGlassesModelScreen() {
   const getDisplayName = (option: GlassesOption) => option.displayName ?? option.deviceModel
   const getImageSource = (option: GlassesOption) => option.imageSource ?? getGlassesImage(option.deviceModel)
 
-  // NIMO is no longer offered to customers; existing pairings keep working.
-  const SUPER_MODE_ONLY_MODELS = new Set<string>([DeviceTypes.NEX, DeviceTypes.NIMO])
+  // Models offered only in Super Mode (dev mode); existing pairings keep working.
+  const SUPER_MODE_ONLY_MODELS = new Set<string>([
+    DeviceTypes.G1,
+    DeviceTypes.AR99,
+    DeviceTypes.Z100,
+    DeviceTypes.MACH1,
+    DeviceTypes.NEX,
+    DeviceTypes.NIMO,
+  ])
 
   const ar99Options: GlassesOption[] = AR99_MODEL_OPTIONS.map((option) => ({
     key: option.key,

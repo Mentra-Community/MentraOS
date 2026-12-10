@@ -58,7 +58,6 @@ const urlUpdater = new MiniappUrlUpdater({
   releaseIdentity: (packageName, version) => appRegistry.getReleaseIdentity(packageName, version),
   isSystemPackage: isSystemMiniappPackage,
   firstPartyUrl: (packageName) => firstPartyMiniappUrl(getConfigValues(), packageName),
-  isDevelopmentBuild: (packageName) => appRegistry.isDevelopmentBuild(packageName),
   developmentAllowed: (packageName) => isDevMiniappAllowed(packageName),
   pinFor: miniappPins.pinFor,
   compatibilityPolicy: () => ({hostVersion: getConfigValues().hostVersion}),
@@ -189,6 +188,13 @@ export const miniapps = {
   },
   /** Stop all running miniapps. */
   stopAll: () => useAppStatusStore.getState().stopAll(),
+  /**
+   * A running dev app (`<pkg>@dev`) whose development server stopped answering: it runs its last snapshot. False for
+   * any other app, and while its server answers.
+   */
+  isDevServerAway: (appId: string): boolean => devServerBridge.isServerAway(appId),
+  /** Called whenever `isDevServerAway` may have changed for any app. Returns an unsubscribe. */
+  onDevServerChanged: (listener: () => void): (() => void) => devServerBridge.onServerChanged(listener),
   /**
    * Install the miniapp at a miniapp URL: fetch its `miniapp.json` (answering a sign-in challenge), check the domain
    * rule, register the URL, ask through `confirm` unless headless, check the phone can run it, then download, verify

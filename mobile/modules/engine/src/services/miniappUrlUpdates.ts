@@ -61,6 +61,7 @@ import type {MiniappJsonResult} from "./miniappFetch"
 import {checkMiniappRunsOnPhone, type MiniappVersionPolicy} from "./miniappInstallCompatibility"
 import {isServedBuildInstalled} from "./miniappInstallIdentity"
 import {selectInstallTarget} from "./miniappInstallTarget"
+import {miniappAppOrigin, packageNameOfApp} from "./miniappAppId"
 import type {MiniappPinReader} from "./miniappPins"
 import type {InstallableReleaseIdentity, MiniappReleaseIdentity} from "./AppRegistry"
 import type {LocalBuildInstall} from "./localBuildInstall"
@@ -121,11 +122,6 @@ export interface MiniappUrlUpdaterDependencies {
   isSystemPackage(packageName: string): boolean
   /** `<firstPartyMiniappsUrl><packageName>/` for a system package, or undefined. */
   firstPartyUrl(packageName: string): string | undefined
-  /**
-   * A development build is installed for the package (`AppRegistry.isDevelopmentBuild`): only the person replaces it,
-   * so its release isn't updated meanwhile.
-   */
-  isDevelopmentBuild(packageName: string): boolean
   /** The deployment allows development builds of the package (`isDevMiniappAllowed`). */
   developmentAllowed(packageName: string): boolean
   /** The pin that holds the package to one version, or null for latest (`miniappPins`). */
@@ -524,8 +520,7 @@ export class MiniappUrlUpdater {
     const installed = this.deps.releaseIdentity(packageName, version)
     const source = updateSource(packageName, installed, this.deps)
     if (source?.local) return this.runLocal(packageName, version, installed, source.url, isCancelled, onInstalling)
-    // The person's development build holds the package: its release isn't updated meanwhile.
-    if (!semver.valid(version) || this.deps.isDevelopmentBuild(packageName)) return
+    if (!semver.valid(version)) return
     if (!source || !isPackageNameAllowedForUrl(packageName, source.url)) return
     let sourceUrl = source.url
 
@@ -718,6 +713,7 @@ export class MiniappUrlUpdater {
    * asking: a running miniapp restarts on it. The rules for a local address are the module comment's. Nothing here is
    * registered, archived or moved, and nothing answers a sign-in challenge.
    */
+  /** Update a dev or local app (`packageName` is its app id, `<pkg>@dev`) from its address, as that same app. */
   private async runLocal(
     packageName: string,
     version: string,
@@ -726,7 +722,9 @@ export class MiniappUrlUpdater {
     isCancelled: () => boolean,
     onInstalling: () => void,
   ): Promise<void> {
-    if (!this.deps.developmentAllowed(packageName)) return
+    const app = miniappAppOrigin(packageName)
+    if (app === "release" || !this.deps.developmentAllowed(packageName)) return
+    const manifestPackageName = packageNameOfApp(packageName)
     this.lastCheckedAt.set(packageName, this.deps.now())
     const manifestUrl = new URL("miniapp.json", sourceUrl).href
     let requestUrl = manifestUrl
@@ -761,7 +759,7 @@ export class MiniappUrlUpdater {
     }
     let manifest: HostedMiniappManifest
     try {
-      manifest = parseHostedManifest(result.body, packageName)
+      manifest = parseHostedManifest(result.body, manifestPackageName)
     } catch (error) {
       this.fail(packageName, `${requestUrl} is not a valid miniapp.json`, error)
       return
@@ -791,13 +789,19 @@ export class MiniappUrlUpdater {
     onInstalling()
     try {
       await this.deps.installLocal(bundleUrl, {
-        packageName,
+        packageName: manifestPackageName,
+        app,
         version: manifest.version,
         sourceUrl,
         sha256: manifest.bundle.sha256,
         ...(reloadUrl ? {reloadUrl} : {}),
         downloadBundle: (url) =>
-          this.deps.fetchBundle(url, {packageName, sha256: manifest.bundle.sha256, onChallenge: () => {}, local: true}),
+          this.deps.fetchBundle(url, {
+            packageName: manifestPackageName,
+            sha256: manifest.bundle.sha256,
+            onChallenge: () => {},
+            local: true,
+          }),
         isCancelled,
       })
     } catch (error) {

@@ -44,7 +44,6 @@ import type {MentraJSCrashController} from "./MentraJSCrashController"
 import {MentraJSLogRingBuffer, MentraJSLogThrottle, redactSecrets} from "./MentraJSLogPipeline"
 import {islandNotifications} from "./NotificationsEmitter"
 import type {MentraUIRouter} from "./MentraUIRouter"
-import {recordMiniappBuild} from "./miniappBuildKind"
 import {miniappContextRegistry, miniappRunningRegistry} from "./MiniappRunningRegistry"
 
 /** The runtime's runtime instance type — the singleton exported from
@@ -114,8 +113,6 @@ interface SpawnCache {
   hostTrustedSystem: boolean
   /** Whether this context is normal user-visible activity (false for a transient action wake). */
   projectRunning: boolean
-  /** A local or development build: its data is kept apart and its tokens are marked. */
-  developmentBuild: boolean
 }
 
 export class MentraJSRouter {
@@ -234,10 +231,7 @@ export class MentraJSRouter {
     installedManifest?: InstalledMiniappManifest,
     hostTrustedSystem = false,
     projectRunning = true,
-    developmentBuild = false,
   ): void {
-    // Before the context is live: its data partition is pinned, and its tokens are marked, by the build it runs.
-    recordMiniappBuild(packageName, {localBuild: developmentBuild})
     this.runtime.registerApp(
       packageName,
       (raw: string) => {
@@ -275,8 +269,6 @@ export class MentraJSRouter {
       hostTrustedSystem?: boolean
       /** False for an invocation-scoped transient action wake. */
       projectRunning?: boolean
-      /** A local or development build (a local-network install, a development server or snapshot). */
-      developmentBuild?: boolean
     },
   ): Promise<boolean> {
     if (!this.crust.mentraJsSpawn) {
@@ -304,8 +296,7 @@ export class MentraJSRouter {
     }
     const hostTrustedSystem = options?.hostTrustedSystem ?? false
     const projectRunning = options?.projectRunning ?? true
-    const developmentBuild = options?.developmentBuild ?? false
-    this.registerApp(packageName, options?.installedManifest, hostTrustedSystem, projectRunning, developmentBuild)
+    this.registerApp(packageName, options?.installedManifest, hostTrustedSystem, projectRunning)
     // Cache spawn arguments so the crash controller can respawn the
     // same code after a backoff. permissions + manifest are cached too
     // because the native side resets setManifest on every spawn and
@@ -317,7 +308,6 @@ export class MentraJSRouter {
       installedManifest: options?.installedManifest,
       hostTrustedSystem,
       projectRunning,
-      developmentBuild,
     })
     this.crashController?.onSpawn(packageName)
 
@@ -425,7 +415,6 @@ export class MentraJSRouter {
           cached.installedManifest,
           cached.hostTrustedSystem,
           cached.projectRunning,
-          cached.developmentBuild,
         )
         controller.onSpawn(packageName)
         // Re-fire the init envelope so the respawned context's

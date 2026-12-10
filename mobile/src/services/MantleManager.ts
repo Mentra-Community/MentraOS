@@ -770,7 +770,7 @@ class MantleManager {
         .catch((error) => console.warn("MANTLE: default miniapp installation failed", error))
       if (!isCurrent()) return
     }
-    // A debug build runs the miniapps served from this checkout instead, live.
+    // A debug build also runs the miniapps served from this checkout, live, as dev apps beside their releases.
     await installDevMiniapps(isCurrent)
     if (!isCurrent()) return
 
@@ -817,14 +817,17 @@ class MantleManager {
       }
       return
     }
-    // The defaults install Call from the deployment's host (restoreMiniapps), before this runs; a debug build runs
-    // the one served from this checkout.
+    // The defaults install Call from the deployment's host (restoreMiniapps), before this runs; a debug build also
+    // installs the one served from this checkout, as its dev app beside it.
     await installDevMiniapp(mentraCallPackageName)
   }
 
-  /** Install the package from the deployment's miniapp host, or, in a debug build that serves it, from this checkout. */
+  /**
+   * Install the package from the deployment's miniapp host and, in a debug build that serves it, its dev app from this
+   * checkout beside it.
+   */
   private async installDefaultOrDevMiniapp(packageName: string): Promise<void> {
-    if (await installDevMiniapp(packageName)) return
+    await installDevMiniapp(packageName)
     // An installed release from that host stays: the installer opens it instead.
     await installDefaultMiniapp(packageName)
   }

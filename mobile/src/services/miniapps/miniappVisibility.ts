@@ -1,4 +1,4 @@
-import {SETTINGS, engine} from "@mentra/engine"
+import {SETTINGS, engine, packageNameOfApp} from "@mentra/engine"
 import {appRegistry} from "@mentra/engine-host-internal"
 
 import {
@@ -14,9 +14,9 @@ import {isMiniappDevelopmentAllowed} from "@/services/deployment/miniappDevelopm
 import {deploymentStore} from "@/services/deployment/store"
 import type {ActiveDeployment} from "@/services/deployment/types"
 
-/** LinkLingo is available only while the local Super Mode setting is enabled. */
-export const isSuperModeMiniappAllowed = (packageName: string): boolean =>
-  packageName !== linkLingoPackageName || engine.settings.get(SETTINGS.super_mode.key) === true
+/** LinkLingo, its dev app included, is available only while the local Super Mode setting is enabled. */
+export const isSuperModeMiniappAllowed = (appId: string): boolean =>
+  packageNameOfApp(appId) !== linkLingoPackageName || engine.settings.get(SETTINGS.super_mode.key) === true
 
 /**
  * Miniapp Developer is a launcher entry (Home and All Apps) only while its
@@ -56,17 +56,16 @@ export const shouldSkipMiniappInstall = (packageName: string): boolean => {
 
 /**
  * Also gate cached home/All Apps entries on the verified workspace release. A
- * developer Call (a scanned dev build or a release-QR install) stands in for it
- * where development is allowed, matching the engine's policy.
+ * release-QR install of Call stands in for it where development is allowed,
+ * matching the engine's policy. Call's dev app (`<pkg>@dev`) is an app of its
+ * own, which the engine shows only where development is allowed.
  */
-export const shouldHideMiniapp = (packageName: string, version?: string, options?: {dev?: boolean}): boolean => {
+export const shouldHideMiniapp = (packageName: string, version?: string): boolean => {
   if (shouldSkipMiniappInstall(packageName)) return true
   const deployment = deploymentStore.getActive()
   if (packageName !== mentraCallPackageName || deployment.kind !== "workspace") return false
   const developerBuild =
-    options?.dev ||
-    version?.startsWith("dev-") ||
-    (version !== undefined && appRegistry.getReleaseIdentity(packageName, version)?.source === "direct_download")
+    version !== undefined && appRegistry.getReleaseIdentity(packageName, version)?.source === "direct_download"
   if (developerBuild) return !isMiniappDevelopmentAllowed(deployment)
   const entry = deployment.manifest.miniapps.managed.find((item) => item.packageName === packageName)
   if (!entry || (version !== undefined && version !== entry.version)) return true
