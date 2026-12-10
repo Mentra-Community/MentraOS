@@ -6,10 +6,11 @@
  *
  * - from a local address (`localhost`, a private address, a `.local` name): anywhere on the local network, over HTTP
  *   or HTTPS (WS or WSS for the console);
- * - from an HTTPS address (`mentra dev` behind an HTTPS proxy, such as `tailscale serve`): that same host, over HTTPS
- *   (WSS for the console).
+ * - from Mentra's dev relay (`mentra dev`, signed in): the same tunnel, over HTTPS (WSS for the console).
+ *
+ * No other address serves a development build.
  */
-import {isLocalNetworkHost} from "@mentra/cloud-protocol/miniapp-url"
+import {developmentRelayAddress, isLocalNetworkHost} from "@mentra/cloud-protocol/miniapp-url"
 
 /** Whether `url` is a file or console connection a development build installed from `address` may use. */
 export function isDevelopmentBuildUrl(url: string, address: string): boolean {
@@ -24,9 +25,11 @@ export function isDevelopmentBuildUrl(url: string, address: string): boolean {
   if (isLocalNetworkHost(from.hostname)) {
     return ["http:", "https:", "ws:", "wss:"].includes(target.protocol) && isLocalNetworkHost(target.hostname)
   }
-  return (
-    from.protocol === "https:" &&
-    (target.protocol === "https:" || target.protocol === "wss:") &&
-    target.hostname.toLowerCase() === from.hostname.toLowerCase()
-  )
+  const tunnel = developmentRelayAddress(address)
+  return tunnel !== null && developmentRelayAddress(url) === tunnel
+}
+
+/** Whether `url` is at Mentra's dev relay: a development build that the phone reaches with its miniapp token. */
+export function isDevelopmentRelayUrl(url: string): boolean {
+  return developmentRelayAddress(url) !== null
 }

@@ -1289,9 +1289,9 @@ describe("reading a miniapp's listing", () => {
   })
 })
 
-describe("mentra dev behind an HTTPS address", () => {
-  // A developer's computer through an HTTPS proxy on its own private network, such as `tailscale serve`.
-  const devUrl = "https://laptop.tail1234.ts.net:8443/"
+describe("mentra dev through Mentra's dev relay", () => {
+  // A developer's computer, reached through its tunnel at the relay.
+  const devUrl = "https://staging.mentra.run/abcdefghijklmnop/"
   const devManifestUrl = `${devUrl}miniapp.json`
   const devZipUrl = `${devUrl}bundle.zip`
   // Its domain owns no Mentra name, yet a development build may claim any.
@@ -1305,7 +1305,7 @@ describe("mentra dev behind an HTTPS address", () => {
           packageName: claimed,
           name: "Notes",
           bundle: {url: "bundle.zip", sha256: zipSha},
-          development: {reload: "wss://laptop.tail1234.ts.net:8443/__mentra_dev"},
+          development: {reload: "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev"},
           ...overrides,
         }),
       ),
@@ -1332,17 +1332,34 @@ describe("mentra dev behind an HTTPS address", () => {
     expect(localInstalls[0]!.install).toMatchObject({
       app: "dev",
       sourceUrl: devUrl,
-      reloadUrl: "wss://laptop.tail1234.ts.net:8443/__mentra_dev",
+      reloadUrl: "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev",
     })
   })
 
   test.each([
     ["no console", undefined],
-    ["a plain ws: console", {reload: "ws://laptop.tail1234.ts.net:3161/__mentra_dev"}],
     ["a console on another host", {reload: "wss://elsewhere.example.com/__mentra_dev"}],
-  ])("a server with %s is a release, held to the domain rule", async (_case, development) => {
+    ["a console in another tunnel", {reload: "wss://staging.mentra.run/bbbbbbbbbbbbbbbb/__mentra_dev"}],
+  ])("a tunnel that serves %s installs nothing", async (_case, development) => {
     serveDev({development})
-    expect(await failure(install(devUrl, {source: "link"}))).toBe("domain_mismatch")
+    expect(await failure(install(devUrl, {source: "link"}))).toBe("not_a_miniapp")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("any other HTTPS address that names a console is a release, held to the domain rule", async () => {
+    const elsewhere = "https://laptop.tail1234.ts.net:8443/"
+    route(`${elsewhere}miniapp.json`, {
+      status: 200,
+      body: JSON.stringify(
+        manifest({
+          packageName: claimed,
+          name: "Notes",
+          bundle: {url: "bundle.zip", sha256: zipSha},
+          development: {reload: "wss://laptop.tail1234.ts.net:8443/__mentra_dev"},
+        }),
+      ),
+    })
+    expect(await failure(install(elsewhere, {source: "link"}))).toBe("domain_mismatch")
     expect(localInstalls).toEqual([])
   })
 

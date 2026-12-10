@@ -14,6 +14,7 @@
     ".": "./src/api.ts",
     "./build-helpers": "./src/build-helpers.ts",
     "./lan": "./src/lan.ts",
+    "./relay-protocol": "./src/relay-protocol.ts",
     "./package.json": "./package.json"
   },
   "scripts": {

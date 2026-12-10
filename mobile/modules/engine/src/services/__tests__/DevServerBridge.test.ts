@@ -1,18 +1,26 @@
 import {afterEach, beforeEach, describe, expect, it, spyOn} from "bun:test"
 
-import devServerBridge from "../DevServerBridge"
+import {cloudClientService} from "./cloudClientServiceTestMock"
+
+const {default: devServerBridge} = await import("../DevServerBridge")
 
 /** A stand-in for the dev server's socket: the test plays the laptop's side. */
 class FakeWebSocket {
   static last: FakeWebSocket | null = null
   static opened: string[] = []
+  static options: unknown[] = []
   onopen: (() => void) | null = null
   onmessage: ((event: {data: string}) => void) | null = null
   onerror: (() => void) | null = null
   onclose: (() => void) | null = null
   sent: string[] = []
   closed = false
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    _protocols?: unknown,
+    options?: unknown,
+  ) {
+    FakeWebSocket.options.push(options)
     FakeWebSocket.last = this
     FakeWebSocket.opened.push(url)
   }
@@ -52,6 +60,7 @@ const flush = async () => {
 beforeEach(() => {
   ;(globalThis as {WebSocket: unknown}).WebSocket = FakeWebSocket
   FakeWebSocket.opened = []
+  FakeWebSocket.options = []
   logSpy = spyOn(console, "log").mockImplementation(() => {})
   warnSpy = spyOn(console, "warn").mockImplementation(() => {})
   checks = []
@@ -165,5 +174,27 @@ describe("DevServerBridge: whether the dev server is away", () => {
     } finally {
       unsubscribe()
     }
+  })
+})
+
+describe("DevServerBridge: through Mentra's dev relay", () => {
+  const RELAY_CONSOLE = "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev"
+
+  it("carries the build's local-build token, which a local address never gets", async () => {
+    const asked: unknown[] = []
+    cloudClientService.getMiniappAuthToken = async (packageName: string, opts?: unknown) => {
+      asked.push([packageName, opts])
+      return {token: "dev-token", mentraUserId: "user", tenantId: "mentra", expiresAt: 0}
+    }
+    devServerBridge.connect(`${PACKAGE}@dev`, RELAY_CONSOLE)
+    // The bridge loads the sign-in service on first use.
+    for (let i = 0; i < 50 && !FakeWebSocket.opened.length; i++) await Bun.sleep(1)
+    expect(asked).toEqual([[PACKAGE, {localBuild: true}]])
+    expect(FakeWebSocket.opened).toEqual([RELAY_CONSOLE])
+    expect(FakeWebSocket.options).toEqual([{headers: {Authorization: "Bearer dev-token"}}])
+    devServerBridge.disconnect(`${PACKAGE}@dev`)
+
+    connect()
+    expect(FakeWebSocket.options.at(-1)).toBeUndefined()
   })
 })

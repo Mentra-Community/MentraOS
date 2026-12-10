@@ -6,6 +6,9 @@
  * domain of the URL that asked owns the package, gets that package's miniapp token, and sends the same request once
  * more with it, following no redirects. A token is only ever sent that way, and only for the package that was named.
  *
+ * Mentra's dev relay asks the same way (`developmentAddress.ts`). It serves only development builds, so it is answered
+ * with the package's local-build token, which never names a workspace, and its domain owns no package.
+ *
  * The updater asks for redirects back instead of followed (`redirect: "manual"`), so it can tell a miniapp that moved
  * (`301`, `308`) from one that is only elsewhere for now.
  */
@@ -15,6 +18,7 @@ import {MINIAPP_PACKAGE_NAME_PATTERN} from "@mentra/cloud-protocol/miniapp-url"
 import {readBoundedBody} from "../utils/boundedByteStream"
 import {sha256Hex} from "../utils/sha256"
 import {cloudClientService} from "./CloudClientService"
+import {isDevelopmentRelayUrl} from "./developmentAddress"
 import {isPackageNameAllowedForUrl} from "./miniappDomainRule"
 
 /** `miniapp.json` is small: a copy of the ZIP's manifest plus `bundle`. */
@@ -171,7 +175,8 @@ export async function fetchMiniappJson(url: string, options: FetchMiniappJsonOpt
   const timeoutMs = options.timeoutMs ?? JSON_TIMEOUT_MS
   const first = await sendJson(transport, url, headers, false, options.redirect ?? "follow", timeoutMs)
   const challenge = first.status === 401 ? first.challenge : undefined
-  if (!challenge || options.packageForChallenge === undefined) return first
+  // The dev relay is always answered: a development build there updates through it.
+  if (!challenge || (options.packageForChallenge === undefined && !isDevelopmentRelayUrl(first.url))) return first
   const expected = options.packageForChallenge === true ? undefined : options.packageForChallenge
   const authorization = await answerChallenge(challenge, first.url, expected)
   const second = await sendJson(transport, first.url, {...headers, Authorization: authorization}, true, "follow", timeoutMs)
@@ -187,7 +192,7 @@ export async function fetchMiniappBundle(url: string, options: FetchMiniappBundl
   const expectedSha256 = options.sha256.toLowerCase()
   const headers = {Accept: "application/zip, application/octet-stream;q=0.9, */*;q=0.1"}
   let response = await sendBundle(transport, url, headers)
-  if (response.status === 401 && options.answerChallenge !== false) {
+  if (response.status === 401 && (options.answerChallenge !== false || isDevelopmentRelayUrl(response.url))) {
     const challenge = parseMiniappChallenge(response.response.headers.get("www-authenticate"))
     if (challenge) {
       options.onChallenge?.()
@@ -223,7 +228,8 @@ async function answerChallenge(
       `${askedFrom} asked for sign-in as ${challenge.packageName}, not ${expectedPackage}`,
     )
   }
-  if (!isPackageNameAllowedForUrl(challenge.packageName, askedFrom)) {
+  const relay = isDevelopmentRelayUrl(askedFrom)
+  if (!relay && !isPackageNameAllowedForUrl(challenge.packageName, askedFrom)) {
     throw new MiniappFetchError(
       "challenge_domain",
       `${askedFrom} asked for sign-in as ${challenge.packageName}, which its domain doesn't own`,
@@ -232,7 +238,8 @@ async function answerChallenge(
   let token: string
   try {
     if (!cloudClientService.hasCore()) throw new Error("this deployment has no Core")
-    token = (await cloudClientService.getMiniappAuthToken(challenge.packageName)).token
+    token = (await cloudClientService.getMiniappAuthToken(challenge.packageName, relay ? {localBuild: true} : undefined))
+      .token
   } catch (error) {
     throw new MiniappFetchError("no_token", `No miniapp token for ${challenge.packageName}`, {cause: error})
   }

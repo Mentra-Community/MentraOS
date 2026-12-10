@@ -3,6 +3,7 @@ import {readFileSync} from "node:fs"
 import {join} from "node:path"
 import {
   isLocalNetworkHost,
+  developmentRelayAddress,
   isPackageNameAllowedForUrl,
   MINIAPP_AGE_RATINGS,
   MINIAPP_PIN_UNMET_REASONS,
@@ -323,5 +324,31 @@ describe("the build a phone should hold (selectMiniappTarget)", () => {
 
   test("the reasons are the two a phone reports", () => {
     expect([...MINIAPP_PIN_UNMET_REASONS]).toEqual(["pin_unlisted", "pin_hash_changed"])
+  })
+})
+
+describe("Mentra's dev relay", () => {
+  test("a tunnel's address, from any URL under it", () => {
+    expect(developmentRelayAddress("https://staging.mentra.run/abcdefghijklmnop/")).toBe(
+      "https://staging.mentra.run/abcdefghijklmnop/",
+    )
+    expect(developmentRelayAddress("https://mentra.run/abcdefghijklmnop/miniapp.json")).toBe(
+      "https://mentra.run/abcdefghijklmnop/",
+    )
+    expect(developmentRelayAddress("wss://dev.mentra.run/abcdefghijklmnop/__mentra_dev")).toBe(
+      "https://dev.mentra.run/abcdefghijklmnop/",
+    )
+  })
+  test("not a relay address: another host, plain HTTP, a port, no tunnel", () => {
+    expect(developmentRelayAddress("https://evil.example/abcdefghijklmnop/")).toBeNull()
+    expect(developmentRelayAddress("https://mentra.run.evil.example/abcdefghijklmnop/")).toBeNull()
+    expect(developmentRelayAddress("http://mentra.run/abcdefghijklmnop/")).toBeNull()
+    expect(developmentRelayAddress("https://mentra.run:8443/abcdefghijklmnop/")).toBeNull()
+    expect(developmentRelayAddress("https://mentra.run/")).toBeNull()
+    expect(developmentRelayAddress("https://mentra.run/connect")).toBeNull()
+  })
+  test("owns no package name", () => {
+    expect(isPackageNameAllowedForUrl("run.mentra.notes", "https://mentra.run/abcdefghijklmnop/")).toBe(false)
+    expect(isPackageNameAllowedForUrl("run.mentra.staging.notes", "https://staging.mentra.run/abcdefghijklmnop/")).toBe(false)
   })
 })

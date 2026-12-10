@@ -134,13 +134,19 @@ describe("the dev server's miniapp.json", () => {
     )
   })
 
-  test("names its own WSS socket through an HTTPS proxy, which forwards only its port", async () => {
+  test("names its own WSS socket at the tunnel's address through the relay, which carries only its port", async () => {
     const serve = handler(project())
     const response = await serve(
-      new Request("http://laptop.tail1234.ts.net:8443/miniapp.json", {headers: {"x-forwarded-proto": "https"}}),
+      new Request("http://127.0.0.1:3000/miniapp.json", {
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "staging.mentra.run",
+          "x-forwarded-prefix": "/abcdefghijklmnop/",
+        },
+      }),
     )
     const served = (await response.json()) as Record<string, any>
-    expect(served.development.reload).toBe("wss://laptop.tail1234.ts.net:8443/__mentra_dev")
+    expect(served.development.reload).toBe("wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev")
   })
 
   test("leaves out reload while the sidecar isn't running, and mdns without an mDNS name", async () => {

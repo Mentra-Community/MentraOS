@@ -16,7 +16,7 @@ import { adbReverse, closeUsbTunnel, missingReversePorts, openUsbTunnel } from '
 import { buildProduction } from './build.js';
 import { buildBundle, iconFromArchive, packedZipName, type PackedBundle } from './pack.js';
 import { missingSigningKeyError, resolvePackageSigningKey } from './package-signing-key.js';
-import { miniappOpenLink, readTailscaleServeUrl } from './tailscale.js';
+import { miniappOpenLink, openRelayTunnel, type RelayOptions, type RelayTunnel } from './relay.js';
 
 const DEFAULT_DEV_PORT = 3000;
 const DEV_PORT_SCAN_LIMIT = 50;
@@ -58,6 +58,11 @@ export interface DevOptions {
   sign?: boolean;
   /** With `production`: sign with this key file. Implies `sign`. */
   signingKeyPath?: string;
+  /**
+   * Also reach the developer's own phone through Mentra's dev relay, from any
+   * network: `mentra dev` passes this when signed in (`mentra login`).
+   */
+  relay?: RelayOptions;
 }
 
 /**
@@ -78,16 +83,21 @@ export function buildDevUrl(host: string, port: number): string {
 }
 
 /**
- * The live-reload socket to name to the phone that sent `req`. Through an HTTPS
- * proxy (`X-Forwarded-Proto: https`, as `tailscale serve` sends), which proxies
- * only this server's port: this server's own `/__mentra_dev` there, over WSS,
- * which the static server hands to the sidecar. Otherwise the sidecar, at the
- * host the phone reached this server by: the LAN address, loopback over USB,
- * or the mDNS name.
+ * The live-reload socket to name to the phone that sent `req`. Through Mentra's
+ * dev relay (`X-Forwarded-Proto: https`, with the tunnel's host and path in
+ * `X-Forwarded-Host` and `X-Forwarded-Prefix`), which carries only this
+ * server's port: this server's own `/__mentra_dev` at the tunnel's address,
+ * over WSS, which the static server hands to the sidecar. Otherwise the
+ * sidecar, at the host the phone reached this server by: the LAN address,
+ * loopback over USB, or the mDNS name.
  */
 export function developmentReload(req: Request, sidecarPort: number): string {
   const url = new URL(req.url);
-  if (req.headers.get('x-forwarded-proto') === 'https') return `wss://${url.host}/__mentra_dev`;
+  if (req.headers.get('x-forwarded-proto') === 'https') {
+    const host = req.headers.get('x-forwarded-host') ?? url.host;
+    const prefix = (req.headers.get('x-forwarded-prefix') ?? '/').replace(/\/?$/, '/');
+    return `wss://${host}${prefix}__mentra_dev`;
+  }
   return `ws://${url.hostname}:${sidecarPort}/__mentra_dev`;
 }
 
@@ -478,8 +488,8 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   const userServer = Bun.serve<ClientWsData>({
     hostname: '0.0.0.0',
     port,
-    // The live-reload socket reached through an HTTPS proxy, which forwards
-    // only this port (see `developmentReload`), joins the sidecar's.
+    // The live-reload socket reached through the relay, which carries only
+    // this port (see `developmentReload`), joins the sidecar's.
     fetch(req, server) {
       if (new URL(req.url).pathname !== '/__mentra_dev') return handleRequest(req);
       return sidecar ? sidecar.upgrade(req, server) : new Response('Live reload is off', { status: 503 });
@@ -628,12 +638,27 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   // tunnel came up. The QR is the plain miniapp URL and carries no credential.
   const devHost = usbActive ? USB_LOOPBACK_HOST : lanIp!;
   await emitQR(buildDevUrl(devHost, port));
-  // Behind `tailscale serve`, a phone on the tailnet opens it from any network.
-  const tailnetUrl = readTailscaleServeUrl(port);
-  if (tailnetUrl) {
-    console.log(`Tailscale: ${tailnetUrl}`);
-    console.log(`Open it on a phone on your tailnet, from any network: ${miniappOpenLink(tailnetUrl)}\n`);
-  }
+  // Signed in: the developer's own phone also reaches it through the relay,
+  // from any network.
+  let relayAddress: string | null = null;
+  const relayTunnel: RelayTunnel | null = options.relay
+    ? openRelayTunnel({
+        relay: options.relay,
+        packageName,
+        devPort: port,
+        onReady: (address) => {
+          if (address === relayAddress) return;
+          relayAddress = address;
+          console.log(`Anywhere (your Mentra account only): ${address}`);
+          console.log(`Open it on your phone, from any network: ${miniappOpenLink(address)}`);
+          if (options.relay?.backendPort) {
+            console.log(`Backend: ${address}__backend/ → http://localhost:${options.relay.backendPort}/`);
+          }
+          console.log('');
+        },
+        onError: (message) => console.warn(message),
+      })
+    : null;
 
   // Confirm the reverse mappings survive. They are dropped on unplug, on
   // `adb kill-server`, and on device reboot, and nothing notifies us — the
@@ -703,6 +728,7 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   const ipCheckInterval = usbActive ? null : setInterval(checkLanIpChange, LAN_IP_POLL_MS);
 
   const shutdown = () => {
+    relayTunnel?.stop();
     if (ipCheckInterval) clearInterval(ipCheckInterval);
     if (usbTunnelInterval) clearInterval(usbTunnelInterval);
     if (usbActive) closeUsbTunnel(usbPorts, { device: usbSerial });

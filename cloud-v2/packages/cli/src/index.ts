@@ -20,7 +20,7 @@ import {
   SessionExpiredError,
   type CoreCredentials,
 } from "./api";
-import { getConfig, type CliConfig } from "./config";
+import { devRelayUrl, getConfig, type CliConfig } from "./config";
 import { cliHome, type CliCredentials } from "./credentials";
 import { loopbackLogin } from "./loopback-login";
 import { openBrowser } from "./open-browser";
@@ -210,6 +210,7 @@ program
   .option("--production", "serve the production build, the one `mentra pack` builds; nothing is watched")
   .option("--sign", "with --production: sign with the stored publisher key (unsigned by default)")
   .option("--signing-key <path>", "with --production: publisher signing key file")
+  .option("--backend-port <port>", "your miniapp's backend on this computer, reached through the relay at <address>__backend/")
   .action(
     async (options: {
       cwd: string;
@@ -218,10 +219,16 @@ program
       production?: boolean;
       sign?: boolean;
       signingKey?: string;
+      backendPort?: string;
     }) => {
       try {
-        // Local only: the phone treats the build as its package, refuses it over
-        // an install signed by a publisher, and requests miniapp tokens itself.
+        const backendPort = options.backendPort === undefined ? undefined : Number(options.backendPort);
+        if (backendPort !== undefined && !(Number.isInteger(backendPort) && backendPort > 0 && backendPort < 65536)) {
+          throw new Error("--backend-port must be a port number");
+        }
+        // The phone treats the build as its package, refuses it over an install signed by a publisher, and requests
+        // miniapp tokens itself. Signed in, the developer's own phone also reaches it through Mentra's dev relay.
+        const relay = await devRelay(backendPort);
         await devMiniapp({
           cwd: resolve(options.cwd),
           usb: options.usb,
@@ -229,12 +236,35 @@ program
           production: options.production,
           sign: options.sign,
           signingKeyPath: options.signingKey,
+          ...(relay ? { relay } : {}),
         });
       } catch (error) {
         fail(error);
       }
     },
   );
+
+/** The dev relay `mentra dev` opens when signed in to a Core that has one; null otherwise, with a hint. */
+async function devRelay(backendPort: number | undefined) {
+  const config = getConfig();
+  const url = devRelayUrl(config.coreUrl);
+  if (!url) return null;
+  const signedIn = await loadFreshCredentials(config.coreUrl);
+  if (!signedIn) {
+    console.log("Run `mentra login` first to open this dev build on your phone from any network.\n");
+    return null;
+  }
+  return {
+    url,
+    backendPort,
+    // Each connection asks again, so a long session keeps a fresh token.
+    token: async () => {
+      const credentials = await loadFreshCredentials(config.coreUrl);
+      if (!credentials) throw new Error("Signed out: run `mentra login` again");
+      return credentials.token;
+    },
+  };
+}
 
 program
   .command("build")

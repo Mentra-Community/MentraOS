@@ -9,7 +9,7 @@
  *
  * **From the scanner or the paste box** the install sheet asks first (`MiniappInstallSheet.tsx`), naming where the
  * miniapp comes from, and the tile then appears on Home. A link asks the same way in two cases: a development build
- * (from the local network, or from `mentra dev` behind an HTTPS proxy), and an install that would replace the copy the
+ * (from the local network, or from `mentra dev` through Mentra's dev relay), and an install that would replace the copy the
  * person has.
  *
  * - **Already installed** from that URL: it opens, as a tap on its tile would.

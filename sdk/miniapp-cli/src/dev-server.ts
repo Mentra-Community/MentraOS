@@ -192,9 +192,9 @@ export interface DevSidecar {
   port: number
   /**
    * Take a `/__mentra_dev` WebSocket that reached another server of this
-   * process (the static server, behind an HTTPS proxy such as `tailscale
-   * serve`, which proxies one port): that server passes `websocket` as its own
-   * handlers, and the socket joins this sidecar's.
+   * process (the static server, through Mentra's dev relay, which carries
+   * one port): that server passes `websocket` as its own handlers, and the
+   * socket joins this sidecar's.
    */
   upgrade: (req: Request, server: Server<ClientWsData>) => Response | undefined
   websocket: WebSocketHandler<ClientWsData>
