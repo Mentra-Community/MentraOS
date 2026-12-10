@@ -77,3 +77,41 @@ describe("the page's DevTools", () => {
     b.ws.close()
   })
 })
+
+describe("DevTools' mirror of the page", () => {
+  test("its frames are the phone's screen captures, sized as the page, one after each acknowledgement", async () => {
+    hub = startDevtoolsHub({port: 19239, title: "com.example", log: () => {}})
+    const phone = fakePhone()
+    hub.fromPhone(phone.link, {type: "cdp-ready"})
+    const a = await client(hub.port)
+    a.send({id: 1, method: "Page.startScreencast", params: {format: "jpeg"}})
+    await until(() => a.received.some((m) => m.id === 1) && phone.sent.length === 1)
+    // The page is asked its size, not to draw itself.
+    const size = JSON.parse(phone.sent[0]!.message as string)
+    expect(size).toMatchObject({method: "Runtime.evaluate"})
+    hub.fromPhone(phone.link, {type: "cdp", message: JSON.stringify({id: size.id, result: {result: {value: "[390,844]"}}})})
+    await until(() => phone.sent.length === 2)
+    expect(phone.sent[1]).toMatchObject({type: "screenshot"})
+    hub.fromPhone(phone.link, {type: "screenshot", id: phone.sent[1]!.id, data: "ZnJhbWU="})
+    await until(() => a.received.some((m) => m.method === "Page.screencastFrame"))
+    const frame = a.received.find((m) => m.method === "Page.screencastFrame") as {params: {data: string; sessionId: number; metadata: {deviceWidth: number; deviceHeight: number}}}
+    expect(frame.params).toMatchObject({data: "ZnJhbWU=", metadata: {deviceWidth: 390, deviceHeight: 844}})
+    // No new capture until DevTools acknowledges the frame.
+    await Bun.sleep(700)
+    expect(phone.sent).toHaveLength(2)
+    a.send({id: 2, method: "Page.screencastFrameAck", params: {sessionId: frame.params.sessionId}})
+    // Each frame asks the page its size again: unfolding the phone changes it.
+    await until(() => phone.sent.length === 3)
+    const resized = JSON.parse(phone.sent[2]!.message as string)
+    hub.fromPhone(phone.link, {type: "cdp", message: JSON.stringify({id: resized.id, result: {result: {value: "[884,1013]"}}})})
+    await until(() => phone.sent.length === 4)
+    hub.fromPhone(phone.link, {type: "screenshot", id: phone.sent[3]!.id, data: "ZnJhbWU="})
+    await until(() => a.received.filter((m) => m.method === "Page.screencastFrame").length === 2)
+    expect(a.received.filter((m) => m.method === "Page.screencastFrame")[1]).toMatchObject({params: {metadata: {deviceWidth: 884, deviceHeight: 1013}}})
+    a.send({id: 3, method: "Page.stopScreencast"})
+    await until(() => a.received.some((m) => m.id === 3))
+    await Bun.sleep(700)
+    expect(phone.sent).toHaveLength(4)
+    a.ws.close()
+  })
+})

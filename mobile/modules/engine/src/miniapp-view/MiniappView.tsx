@@ -451,11 +451,12 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   )
 
   // A new document (a reload, a new build, the held source arriving) has not
-  // heard from its own shim yet.
+  // heard from its own shim yet. Its DevTools link stays: the WebView reports a
+  // load start for in-page navigation too, and can report it after a new page
+  // has already announced its agent, which replaces the link anyway.
   const handleLoadStart = useCallback(() => {
     pageLoadedRef.current = false
-    devServerBridge.setInspectTarget(packageName, null)
-  }, [packageName])
+  }, [])
 
   // onLoadEnd means the WebView painted, not that the miniapp is ready. Arm a
   // timer; if the `ready` envelope hasn't arrived by READY_TIMEOUT_MS and the
