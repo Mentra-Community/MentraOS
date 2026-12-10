@@ -9,7 +9,8 @@
  *
  * **From the scanner or the paste box** the install sheet asks first (`MiniappInstallSheet.tsx`), naming where the
  * miniapp comes from, and the tile then appears on Home. A link asks the same way in two cases: a development build
- * from the local network, and an install that would replace the copy the person has.
+ * (from the local network, or from `mentra dev` behind an HTTPS proxy), and an install that would replace the copy the
+ * person has.
  *
  * - **Already installed** from that URL: it opens, as a tap on its tile would.
  * - **Errors** say why, in the standard alert sheet. A stop by the age gate (`age_restricted`) shows nothing more:
@@ -64,7 +65,7 @@ export interface MiniappInstallFlowOptions {
   opening?: MiniappLinkOpen
   /**
    * The person picked it in the Miniapp Store, whose listings Mentra staff approved: it installs with nothing more to
-   * press and the person stays in the Store, which shows it as installed. A local-network build, and an install that
+   * press and the person stays in the Store, which shows it as installed. A development build, and an install that
    * would replace the copy the person has, still ask.
    */
   fromStore?: boolean
@@ -182,23 +183,25 @@ export async function startMiniappInstall(
   const host = hostOf(target.url)
   let name: string | undefined
   let otherPackage = false
+  let development = false
   try {
     const result = await engine.miniapps.install(target.url, {
       source,
       isCancelled: () => stoppedByPerson(options),
       confirm: async (preview: MiniappInstallPreview) => {
         name = preview.name
+        development = preview.development
         if (options.expectedPackageName && preview.packageName !== options.expectedPackageName) {
           otherPackage = true
           return false
         }
-        // From a link the miniapp installs with nothing to press. A development build from the local network, and
-        // an install that replaces the copy the person has, still ask.
-        if (opening && !preview.local && !preview.alreadyInstalled) {
+        // From a link the miniapp installs with nothing to press. A development build, and an install that replaces
+        // the copy the person has, still ask.
+        if (opening && !preview.development && !preview.alreadyInstalled) {
           opening.show({name: preview.name, iconUrl: preview.iconUrl})
           return !opening.cancelled
         }
-        if (options.fromStore && !preview.local && !preview.alreadyInstalled) {
+        if (options.fromStore && !preview.development && !preview.alreadyInstalled) {
           present()
           return true
         }
@@ -236,9 +239,9 @@ export async function startMiniappInstall(
       // were, and a scanner resumes.
       return (await openInstalledMiniapp(result.packageName)) ? "opened" : "cancelled"
     }
-    // A development build from the local network (the URL `mentra-miniapp dev` prints) opens, as the developer
-    // scanner opens it: a running copy of the release is still on screen otherwise.
-    if (target.kind === "local" && (await openInstalledMiniapp(result.packageName))) return "opened"
+    // A development build (the URL `mentra-miniapp dev` prints) opens, as the developer scanner opens it: a running
+    // copy of the release is still on screen otherwise.
+    if (development && (await openInstalledMiniapp(result.packageName))) return "opened"
     // Installed (a sheet's install never waits for the miniapp to stop): its tile is on Home now. From the Store the
     // person stays there, to install more, and its button turning to Open says it is installed.
     if (options.fromStore) return "installed"

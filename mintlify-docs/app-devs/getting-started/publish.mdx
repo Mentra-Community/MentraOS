@@ -243,23 +243,23 @@ save, installs the new build and restarts the miniapp. `mentra-miniapp dev
 --production` serves the production build the same way, without watching for
 saves: the phone takes a new build the next time the miniapp opens. See the [CLI reference](/app-devs/reference/cli#dev).
 
-**Not through a public tunnel.** A tunnel such as `cloudflared` or `ngrok`
-gives your computer a public HTTPS address, and a miniapp at a public address
-installs as an ordinary miniapp, not a local build: its package name must
-[match the domain](#3-match-the-package-name-to-your-domain). Tunnel hosts are
-on the Public Suffix List, so each tunnel address is a domain of its own
-(`abc.trycloudflare.com` may only use `com.trycloudflare.abc.*`), and a new
-tunnel address would need a new package name. When the phone can't share your
-Wi-Fi, use one of these instead:
+When the phone can't share your Wi-Fi:
 
 - An Android phone: plug it in and run `mentra-miniapp dev --usb`.
-- A VPN that gives both devices addresses in `100.64.0.0/10`, such as
-  Tailscale: open the miniapp URL `dev` prints with your computer's VPN
-  address in place of its LAN address. That range counts as your local
-  network.
+- Put `dev` behind an HTTPS address only your devices reach, such as
+  [Tailscale Serve](https://tailscale.com/kb/1312/serve) on your tailnet:
+  `tailscale serve --bg --https=8443 http://localhost:<port>`. `dev` then
+  prints that address and a link that opens it in the Mentra App, from any
+  network the phone has. The Mentra App installs `dev` behind an HTTPS address
+  as a local build too, since its server names its live-reload connection, and
+  saves reload through the same address. Serve your backend the same way, and
+  point the miniapp at its HTTPS address.
 
-A local-network URL has no domain to vouch for its package name, so a local build
-could claim any name. Two rules make that useless:
+Avoid a public tunnel (`cloudflared`, `ngrok`): anyone with its address
+reaches your dev server.
+
+Nothing vouches for a local build's package name, so a local build could claim
+any name. Two rules make that useless:
 
 - A local build keeps its data apart from any other install of the same package
   name.

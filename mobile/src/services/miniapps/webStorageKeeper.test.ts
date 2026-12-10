@@ -2,23 +2,10 @@ import {resolveMiniappDataPartition} from "@mentra/engine-host-internal"
 
 import {
   applyWebStorageReport,
-  beginWebStorageMove,
-  isWebStorageMoved,
-  legacyKeptWebStorageKey,
-  legacyWebStorageMoveAttemptsKey,
-  legacyWebStorageMovedKey,
-  MAX_WEB_STORAGE_MOVE_ATTEMPTS,
-  MOVED_WEB_STORAGE_KEYS,
-  movesWebStorage,
   openWebStorageKeeper,
-  parseWebStorageRead,
   parseWebStorageReport,
-  removeWebStorageReader,
-  resetWebStorageMoveStateForTests,
-  webStorageReaderHtml,
-  writeWebStorageReader,
   type WebStorageKeeper,
-} from "./webStorageMigration"
+} from "./webStorageKeeper"
 import {storage} from "@/utils/storage"
 
 // MMKV with one store per instance id, so logout's clearAll() of the default instance is what it is on a phone.
@@ -40,44 +27,7 @@ jest.mock("react-native-mmkv", () => ({
   },
 }))
 
-const mockFiles = new Map<string, string>()
-const mockDirectories = new Set<string>()
-jest.mock("expo-file-system", () => {
-  const join = (parts: unknown[]) =>
-    parts
-      .map((part) => (typeof part === "string" ? part : (part as {uri: string}).uri))
-      .join("/")
-      .replace(/([^:/])\/{2,}/g, "$1/")
-  class Directory {
-    uri: string
-    constructor(...parts: unknown[]) {
-      this.uri = join(parts)
-    }
-    get exists() {
-      return mockDirectories.has(this.uri)
-    }
-    create() {
-      mockDirectories.add(this.uri)
-    }
-    delete() {
-      mockDirectories.delete(this.uri)
-      for (const key of [...mockFiles.keys()]) if (key.startsWith(`${this.uri}/`)) mockFiles.delete(key)
-    }
-  }
-  class File {
-    uri: string
-    constructor(...parts: unknown[]) {
-      this.uri = join(parts)
-    }
-    writeSync(content: string) {
-      mockFiles.set(this.uri, content)
-    }
-  }
-  return {Directory, File, Paths: {cache: "file:///cache", document: "file:///documents"}}
-})
-
 const NOTES = "com.mentra.notes"
-const CALL = "com.mentra.call"
 const JOURNAL = "com.example.journal"
 const DIARY = "com.example.diary"
 const originOf = (packageName: string) => `miniapp://${packageName}`
@@ -148,15 +98,7 @@ function page(options: {
   }
 }
 
-function readerScript(html: string): string {
-  const match = /<script>([\s\S]*)<\/script>/.exec(html)
-  if (!match) throw new Error("no script in the reader page")
-  return match[1]
-}
-
 interface Env {
-  /** The 3.3 store every file:// page shared. */
-  old: Store
   /** Each origin's WebKit storage. */
   origins: Record<string, Store>
 }
@@ -171,29 +113,19 @@ function useAccount(partitionId: string) {
 }
 
 /**
- * One open of a miniapp's screen, as LocalMiniappView drives it: the keeper set up (with the move, if it hasn't
- * happened), then a load of the page with the keeper script. `deliver()` lets the keeper report and hands its
+ * One open of a miniapp's screen, as LocalMiniappView drives it: the keeper set up, then a load of the page with the keeper script. `deliver()` lets the keeper report and hands its
  * reports to the host, as LocalMiniappView's onMessage does.
  */
 async function open(
   packageName: string,
   env: Env,
-  options: {readerFails?: boolean; failingKeys?: string[]; devBuild?: boolean; origin?: string; session?: Store} = {},
+  options: {failingKeys?: string[]; origin?: string; session?: Store} = {},
 ) {
   const origin = options.origin ?? originOf(packageName)
-  const moves: number[] = []
   const opened = (await openWebStorageKeeper({
     packageName,
     origin,
-    devBuild: options.devBuild ?? false,
     previous: null,
-    readOldStore: async (move) => {
-      moves.push(move.attempt)
-      if (options.readerFails) return {error: "the reader page didn't answer"}
-      const reader = page({origin: "file://", store: env.old})
-      reader.run(readerScript(webStorageReaderHtml(move)))
-      return parseWebStorageRead(reader.posted[0], move)!
-    },
     checkpoint: () => undefined,
   })) as {keeper: WebStorageKeeper; script: string}
   env.origins[origin] ??= new Map()
@@ -206,7 +138,7 @@ async function open(
       if (report) applyWebStorageReport(opened.keeper, report)
     }
   }
-  return {...opened, screen, moves, deliver}
+  return {...opened, screen, deliver}
 }
 
 /** Opens and closes a screen: its keeper's first report reaches the host. */
@@ -216,34 +148,18 @@ async function visit(packageName: string, env: Env, options?: Parameters<typeof 
   return opened
 }
 
-function oldStore(): Store {
-  // Every 3.3 miniapp's page was a file:// page, so they all wrote here.
-  return new Map([
-    ["onboarding-progress", '{"step":3,"name":"Ada"}'],
-    ["mentra_recent_searches", '["standup","budget"]'],
-    ["mentra-email-drawer-to", "ada@example.com"],
-    ["mentra-call.quota", '{"remaining":4}'],
-    ["livestreamer.developerMode", "enabled"],
-    ["MENTRA_MOCK", "1"],
-    ["some-other-miniapp-key", "theirs"],
-  ])
-}
-
-const env = (): Env => ({old: oldStore(), origins: {}})
+const env = (): Env => ({origins: {}})
 const wipe = (e: Env, packageName: string) => e.origins[originOf(packageName)].clear()
 const originStore = (e: Env, packageName: string) => Object.fromEntries(e.origins[originOf(packageName)])
 
 beforeEach(() => {
   jest.useFakeTimers()
   for (const values of mockMmkvInstances.values()) values.clear()
-  resetWebStorageMoveStateForTests()
   jest
     .requireActual<
       typeof import("../../../modules/engine/src/services/miniappWebStorage")
     >("../../../modules/engine/src/services/miniappWebStorage")
     .resetMiniappWebStorageForTests()
-  mockFiles.clear()
-  mockDirectories.clear()
   useAccount("p.mu_1")
   jest.spyOn(console, "log").mockImplementation(() => undefined)
   jest.spyOn(console, "warn").mockImplementation(() => undefined)
@@ -492,11 +408,10 @@ describe("every miniapp's localStorage", () => {
     expect(second.script).not.toContain("</script>")
   })
 
-  it("keeps a development build's data in its own partition, and moves nothing for it", async () => {
+  it("keeps a development build's data in its own partition", async () => {
     const e = env()
     useAccount("p.mu_1.p.local")
-    const dev = await open(NOTES, e, {devBuild: true, origin: "miniapp://invalid.dev.com.mentra.notes"})
-    expect(dev.moves).toEqual([])
+    const dev = await open(NOTES, e, {origin: "miniapp://invalid.dev.com.mentra.notes"})
     expect(dev.keeper.session.partitionId).toBe("p.mu_1.p.local")
     dev.screen.localStorage.setItem("draft", "dev")
     dev.deliver()
@@ -510,16 +425,16 @@ describe("every miniapp's localStorage", () => {
     const origin = "miniapp://invalid.dev.com.mentra.notes"
     useAccount("p.mu_1.p.local")
     // Before the upgrade, the development build ran under the package's own name.
-    const before = await open(NOTES, e, {devBuild: true, origin})
+    const before = await open(NOTES, e, {origin})
     before.screen.localStorage.setItem("draft", "kept")
     before.deliver()
     e.origins[origin].clear()
-    const dev = await open(`${NOTES}@dev`, e, {devBuild: true, origin})
+    const dev = await open(`${NOTES}@dev`, e, {origin})
     expect(e.origins[origin].get("draft")).toBe("kept")
     dev.screen.localStorage.setItem("draft", "from dev")
     dev.deliver()
     e.origins[origin].clear()
-    await open(`${NOTES}@local`, e, {devBuild: true, origin})
+    await open(`${NOTES}@local`, e, {origin})
     expect(e.origins[origin].get("draft")).toBe("from dev")
   })
 
@@ -541,9 +456,7 @@ describe("every miniapp's localStorage", () => {
     const none = await openWebStorageKeeper({
       packageName: JOURNAL,
       origin: originOf(JOURNAL),
-      devBuild: false,
       previous: null,
-      readOldStore: async () => ({entries: {}}),
       checkpoint: () => undefined,
     })
     expect(none.keeper).toBeNull()
@@ -576,9 +489,7 @@ describe("every miniapp's localStorage", () => {
     const again = await openWebStorageKeeper({
       packageName: JOURNAL,
       origin: originOf(JOURNAL),
-      devBuild: false,
       previous: first.keeper,
-      readOldStore: async () => ({entries: {}}),
       checkpoint: () => undefined,
     })
     expect(again.keeper!.nonce).toBe(first.keeper.nonce)
@@ -586,181 +497,9 @@ describe("every miniapp's localStorage", () => {
     const other = await openWebStorageKeeper({
       packageName: JOURNAL,
       origin: originOf(JOURNAL),
-      devBuild: false,
       previous: first.keeper,
-      readOldStore: async () => ({entries: {}}),
       checkpoint: () => undefined,
     })
     expect(other.keeper!.nonce).not.toBe(first.keeper.nonce)
-  })
-})
-
-describe("moving a first-party miniapp's old file:// data", () => {
-  it("moves the package's own listed keys once, and never changes the old store", async () => {
-    const e = env()
-    const first = await open(NOTES, e)
-    expect(first.moves).toEqual([1])
-    expect(originStore(e, NOTES)).toEqual({
-      "onboarding-progress": '{"step":3,"name":"Ada"}',
-      "mentra_recent_searches": '["standup","budget"]',
-      "mentra-email-drawer-to": "ada@example.com",
-    })
-    expect(isWebStorageMoved(NOTES)).toBe(true)
-    expect(e.old).toEqual(oldStore())
-    expect((await open(NOTES, e)).moves).toEqual([])
-    // Another first-party package gets only its own key, never Notes' or unlisted ones.
-    await open(CALL, e)
-    expect(originStore(e, CALL)).toEqual({"mentra-call.quota": '{"remaining":4}'})
-    for (const store of Object.values(e.origins)) {
-      expect(store.has("MENTRA_MOCK")).toBe(false)
-      expect(store.has("some-other-miniapp-key")).toBe(false)
-    }
-  })
-
-  it("moves nothing for third-party miniapps, packages without listed keys, or development builds", async () => {
-    expect(movesWebStorage(JOURNAL)).toBe(false)
-    expect(movesWebStorage("com.mentra.captions")).toBe(false)
-    expect(movesWebStorage(NOTES)).toBe(true)
-    expect(beginWebStorageMove(JOURNAL, {devBuild: false})).toBeNull()
-    expect(beginWebStorageMove(NOTES, {devBuild: true})).toBeNull()
-    expect((await open(JOURNAL, env())).moves).toEqual([])
-  })
-
-  it("never overwrites a key already on the origin; the copy takes the origin's value", async () => {
-    const e = env()
-    e.origins[originOf(NOTES)] = new Map([["mentra_recent_searches", '["newer"]']])
-    await visit(NOTES, e)
-    expect(e.origins[originOf(NOTES)].get("mentra_recent_searches")).toBe('["newer"]')
-    wipe(e, NOTES)
-    await open(NOTES, e)
-    expect(e.origins[originOf(NOTES)].get("mentra_recent_searches")).toBe('["newer"]')
-    expect(e.origins[originOf(NOTES)].get("onboarding-progress")).toBe('{"step":3,"name":"Ada"}')
-  })
-
-  it("retries a failed move at the next open, then gives up and goes on without it", async () => {
-    const e = env()
-    for (let attempt = 1; attempt <= MAX_WEB_STORAGE_MOVE_ATTEMPTS; attempt++) {
-      expect((await open(NOTES, e, {readerFails: true})).moves).toEqual([attempt])
-      expect(isWebStorageMoved(NOTES)).toBe(false)
-    }
-    expect(jest.mocked(console.warn).mock.calls.at(-1)?.[0]).toContain("giving up")
-    expect((await open(NOTES, e)).moves).toEqual([])
-    expect(jest.mocked(console.error)).toHaveBeenCalledTimes(1)
-    expect(isWebStorageMoved(NOTES)).toBe(true)
-    expect(originStore(e, NOTES)).toEqual({})
-    expect(e.old).toEqual(oldStore())
-  })
-
-  it("a move after a failed attempt keeps what the page changed and doesn't bring back what it removed", async () => {
-    const e = env()
-    e.origins[originOf(NOTES)] = new Map([["onboarding-progress", '{"step":3,"name":"Ada"}']])
-    const first = await open(NOTES, e, {readerFails: true})
-    first.screen.localStorage.removeItem("onboarding-progress") // finished onboarding
-    first.screen.localStorage.setItem("mentra_recent_searches", '["written in 3.4"]')
-    first.deliver()
-    const second = await open(NOTES, e)
-    expect(second.moves).toEqual([2])
-    expect(e.origins[originOf(NOTES)].has("onboarding-progress")).toBe(false)
-    expect(e.origins[originOf(NOTES)].get("mentra_recent_searches")).toBe('["written in 3.4"]')
-    expect(e.origins[originOf(NOTES)].get("mentra-email-drawer-to")).toBe("ada@example.com")
-  })
-
-  it("a move after clear() moves nothing back", async () => {
-    const e = env()
-    const first = await open(NOTES, e, {readerFails: true})
-    first.screen.localStorage.clear()
-    first.deliver()
-    await open(NOTES, e)
-    expect(isWebStorageMoved(NOTES)).toBe(true)
-    expect(originStore(e, NOTES)).toEqual({})
-  })
-
-  it("happens once per phone: a logout doesn't move the old data into the next account", async () => {
-    const e = env()
-    await visit(NOTES, e)
-    storage.clearAll()
-    useAccount("p.mu_2")
-    const next = await open(NOTES, e)
-    expect(next.moves).toEqual([])
-    expect(originStore(e, NOTES)).toEqual({})
-  })
-
-  it("takes over the first 3.4 builds' copy and move records without losing data or removals", async () => {
-    const e = env()
-    storage.save(legacyKeptWebStorageKey(NOTES), {
-      "mentra_recent_searches": '["kept by 17.10"]',
-      "mentra-email-drawer-to": null,
-      "not-listed": "x",
-    })
-    storage.save(legacyWebStorageMovedKey(NOTES), 1)
-    storage.save(legacyWebStorageMoveAttemptsKey(CALL), 2)
-    // The origin holds what that build's keeper left there.
-    e.origins[originOf(NOTES)] = new Map([["onboarding-progress", '{"step":4}']])
-    const opened = await open(NOTES, e)
-    expect(opened.moves).toEqual([])
-    expect(originStore(e, NOTES)).toEqual({
-      "onboarding-progress": '{"step":4}',
-      "mentra_recent_searches": '["kept by 17.10"]',
-    })
-    opened.deliver()
-    expect(storage.load(legacyKeptWebStorageKey(NOTES)).is_error()).toBe(true)
-    expect(storage.load(legacyWebStorageMovedKey(NOTES)).is_error()).toBe(true)
-    wipe(e, NOTES)
-    await open(NOTES, e)
-    expect(originStore(e, NOTES)).toEqual({
-      "onboarding-progress": '{"step":4}',
-      "mentra_recent_searches": '["kept by 17.10"]',
-    })
-    // The removal it remembered still holds against the move (Call's attempts carried over too).
-    expect(beginWebStorageMove(CALL, {devBuild: false})?.attempt).toBe(3)
-  })
-
-  it("the reader page reads only the package's listed keys, loads nothing and posts with its nonce", () => {
-    const move = beginWebStorageMove(CALL, {devBuild: false})!
-    const html = webStorageReaderHtml(move)
-    expect(html).toContain(`content="default-src 'none'; script-src 'unsafe-inline'"`)
-    expect(html).not.toMatch(/<script[^>]+src=/)
-    const reader = page({origin: "file://", store: oldStore()})
-    reader.run(readerScript(html))
-    expect(JSON.parse(reader.posted[0])).toEqual({
-      type: "mentra_web_storage_read",
-      nonce: move.nonce,
-      entries: {"mentra-call.quota": '{"remaining":4}'},
-      error: null,
-    })
-    expect(parseWebStorageRead(reader.posted[0], {...move, nonce: "0".repeat(32)})).toBeNull()
-    expect(parseWebStorageRead("not json", move)).toBeNull()
-    const claimed = JSON.stringify({
-      type: "mentra_web_storage_read",
-      nonce: move.nonce,
-      entries: {"onboarding-progress": "x"},
-    })
-    expect(parseWebStorageRead(claimed, move)).toEqual({entries: {}})
-  })
-
-  it("reports a reader that couldn't read the old store as a failure", () => {
-    const move = beginWebStorageMove(CALL, {devBuild: false})!
-    const reader = page({origin: "file://", store: oldStore()})
-    ;(reader.window as {localStorage: unknown}).localStorage = null
-    reader.run(readerScript(webStorageReaderHtml(move)))
-    expect(parseWebStorageRead(reader.posted[0], move)).toEqual({
-      error: expect.stringContaining("reading the old store failed"),
-    })
-  })
-
-  it("writes the reader page in a directory of its own and removes it", () => {
-    const move = beginWebStorageMove(NOTES, {devBuild: false})!
-    const {pageUri, directoryUri} = writeWebStorageReader(move)
-    expect(directoryUri).toBe("file:///cache/miniapp-web-storage-move/com.mentra.notes")
-    expect(pageUri).toBe(`${directoryUri}/read.html`)
-    expect(mockFiles.get(pageUri)).toBe(webStorageReaderHtml(move))
-    removeWebStorageReader(move)
-    expect(mockDirectories.size).toBe(0)
-    expect(mockFiles.size).toBe(0)
-  })
-
-  it("lists keys only for first-party packages", () => {
-    for (const packageName of Object.keys(MOVED_WEB_STORAGE_KEYS))
-      expect(packageName.startsWith("com.mentra.")).toBe(true)
   })
 })

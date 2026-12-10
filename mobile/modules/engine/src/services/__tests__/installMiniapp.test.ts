@@ -252,6 +252,7 @@ describe("installing from a miniapp URL", () => {
         url,
         host: "tools.acme.com",
         local: false,
+        development: false,
         packageName: pkg,
         name: "Acme Tools",
         iconUrl: `${url}icon.png`,
@@ -1098,6 +1099,7 @@ describe("a local-network address", () => {
         url: localUrl,
         host: "192.168.1.20",
         local: true,
+        development: true,
         packageName: claimed,
         name: "Notes",
         iconUrl: `${localUrl}icon.png`,
@@ -1312,5 +1314,76 @@ describe("reading a miniapp's listing", () => {
     expect(await failure(readMiniappListing("http://tools.acme.com/app/", deps()))).toBe("not_a_miniapp")
     route(manifestUrl, {status: 404})
     expect(await failure(readMiniappListing(url, deps()))).toBe("not_a_miniapp")
+  })
+})
+
+describe("mentra dev behind an HTTPS address", () => {
+  // A developer's computer through an HTTPS proxy on its own private network, such as `tailscale serve`.
+  const devUrl = "https://laptop.tail1234.ts.net:8443/"
+  const devManifestUrl = `${devUrl}miniapp.json`
+  const devZipUrl = `${devUrl}bundle.zip`
+  // Its domain owns no Mentra name, yet a development build may claim any.
+  const claimed = "com.mentra.notes"
+
+  function serveDev(overrides: Record<string, unknown> = {}): void {
+    route(devManifestUrl, {
+      status: 200,
+      body: JSON.stringify(
+        manifest({
+          packageName: claimed,
+          name: "Notes",
+          bundle: {url: "bundle.zip", sha256: zipSha},
+          development: {reload: "wss://laptop.tail1234.ts.net:8443/__mentra_dev"},
+          ...overrides,
+        }),
+      ),
+    })
+    route(devZipUrl, {status: 200, body: zipBytes})
+  }
+
+  test("installs as the package's dev app, asked like a local one: never registered, no domain rule", async () => {
+    serveDev()
+    const previews: MiniappInstallPreview[] = []
+    const result = await install(devUrl, {
+      source: "link",
+      confirm: async (preview) => {
+        previews.push(preview)
+        return true
+      },
+    })
+    expect(result).toEqual({status: "installed", packageName: `${claimed}@dev`, version: "1.2.0"})
+    expect(registrations).toEqual([])
+    expect(installs).toEqual([])
+    expect(previews[0]).toMatchObject({url: devUrl, local: false, development: true, packageName: claimed})
+    expect(localInstalls).toHaveLength(1)
+    expect(localInstalls[0]!.bundleUrl).toBe(devZipUrl)
+    expect(localInstalls[0]!.install).toMatchObject({
+      app: "dev",
+      sourceUrl: devUrl,
+      reloadUrl: "wss://laptop.tail1234.ts.net:8443/__mentra_dev",
+    })
+  })
+
+  test.each([
+    ["no console", undefined],
+    ["a plain ws: console", {reload: "ws://laptop.tail1234.ts.net:3161/__mentra_dev"}],
+    ["a console on another host", {reload: "wss://elsewhere.example.com/__mentra_dev"}],
+  ])("a server with %s is a release, held to the domain rule", async (_case, development) => {
+    serveDev({development})
+    expect(await failure(install(devUrl, {source: "link"}))).toBe("domain_mismatch")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("a bundle on another host installs nothing", async () => {
+    serveDev({bundle: {url: "https://cdn.example.com/bundle.zip", sha256: zipSha}})
+    expect(await failure(install(devUrl, {source: "link"}))).toBe("not_a_miniapp")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("is never installed for Fleet or by a system miniapp", async () => {
+    serveDev()
+    expect(await failure(install(devUrl, {source: "assignment", assignment: {} as never}))).toBe("not_a_miniapp")
+    expect(await failure(install(devUrl, {source: "system"}))).toBe("not_a_miniapp")
+    expect(localInstalls).toEqual([])
   })
 })

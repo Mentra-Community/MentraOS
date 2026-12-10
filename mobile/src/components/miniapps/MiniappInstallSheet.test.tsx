@@ -48,6 +48,7 @@ const preview = (overrides: Partial<MiniappInstallPreview> = {}): MiniappInstall
   url: "https://notes.example.com/",
   host: "notes.example.com",
   local: false,
+  development: false,
   packageName: "com.example.notes",
   name: "Notes",
   iconUrl: "https://notes.example.com/icon.png",

@@ -14,15 +14,15 @@
  *    installer, which checks the ZIP's own package name and version and applies the signing rule. What the URL
  *    serves replaces what is installed, whatever the two versions are.
  *
- * A local address (spec, "Miniapps served from a developer's computer") has no domain to own a package name, so it
- * installs as the package's dev or local app (`<pkg>@dev`, `<pkg>@local`), beside any release of the name, over HTTP
- * or HTTPS: never registered, updated from that address only, with its own data, tokens marked as a local build's,
- * and no system privileges ({@link installLocalBuild}). A miniapp URL, a system miniapp and a Fleet assignment install
- * the release, and never touch it.
+ * A development build (spec, "Miniapps served from a developer's computer") installs as the package's dev or local
+ * app (`<pkg>@dev`, `<pkg>@local`), beside any release of the name: never registered, with no domain rule, updated
+ * from its address only, with its own data, tokens marked as a local build's, and no system privileges
+ * ({@link installLocalBuild}). A local address has no domain to own a package name, so whatever it serves is one, over
+ * HTTP or HTTPS. An HTTPS address serves one when its server names a console (`mentra dev`, behind an HTTPS proxy such
+ * as `tailscale serve`). A system miniapp and a Fleet assignment install the release, and never touch either.
  */
 import type {FleetInstallFailureReason, RegistryRegisterRequest, RegistryRegisterResponse} from "@mentra/cloud-protocol"
 import {
-  isLocalNetworkHost,
   normalizeMiniappUrl,
   ServedMiniappManifestSchema,
   type ServedMiniappManifest,
@@ -50,6 +50,7 @@ import {miniappPins, type MiniappPinReader} from "./miniappPins"
 import {installMiniappRelease, MiniappInstallCancelledError, type ReleaseInstallOptions} from "./miniappReleaseInstall"
 import {miniappAppId, type MiniappAppOrigin} from "./miniappAppId"
 import {developmentReloadUrl, miniappUpdateUrl, servedReload} from "./miniappUrlUpdates"
+import {isDevelopmentBuildUrl} from "./developmentAddress"
 import {isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "./systemMiniappTrust"
 
@@ -65,6 +66,8 @@ export interface MiniappInstallPreview {
   host: string
   /** A local-network address: the sheet says "From your local network", with the address. */
   local: boolean
+  /** A development build (`<pkg>@dev` or `<pkg>@local`): a link asks too, as it never installs one unasked. */
+  development: boolean
   packageName: string
   name: string
   /** The icon `miniapp.json` names, as an absolute HTTPS URL. */
@@ -215,9 +218,22 @@ export function createMiniappInstaller(
 
     const target = normalizeMiniappUrl(url)
     if (!target) throw new InstallMiniappError("not_a_miniapp", `${url} is not an HTTPS miniapp URL`)
-    if (target.kind === "local") return installFromLocalNetwork(deps, target, options, cancelled, assertCurrent)
+    if (target.kind === "local") {
+      assertPersonInstalls(target.url, options)
+      const served = await readServedManifest(deps, target.url, true)
+      assertCurrent()
+      return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
+    }
     const served = await readServedManifest(deps, target.url, false)
     assertCurrent()
+    // A server that names its console (`mentra dev`) and asked for no sign-in serves the package's dev app.
+    if (!served.challenge && developmentReloadUrl(servedReload(served.manifest), served.url)) {
+      assertPersonInstalls(target.url, options)
+      if (!isDevelopmentBuildUrl(served.url, target.url) || !isDevelopmentBuildUrl(served.bundleUrl, target.url)) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} serves a development build from another host`)
+      }
+      return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
+    }
     const {manifest} = served
     const packageName = manifest.packageName
     if (options.expectedPackageName !== undefined && packageName !== options.expectedPackageName) {
@@ -271,6 +287,7 @@ export function createMiniappInstaller(
       url: target.url,
       host: target.host,
       local: false,
+      development: false,
       packageName,
       name: manifest.name,
       iconUrl: served.iconUrl,
@@ -375,28 +392,30 @@ export function createMiniappInstaller(
   }
 }
 
+/** Only the person installs a development build: never Fleet or a system miniapp. */
+function assertPersonInstalls(url: string, options: InstallMiniappOptions): void {
+  if (options.source === "assignment" || options.source === "system") {
+    throw new InstallMiniappError(
+      "not_a_miniapp",
+      `${url} serves a development build, which only the person's own link, scan or paste installs`,
+    )
+  }
+}
+
 /**
- * A miniapp at a local address: the dev app (`<pkg>@dev`) of the package it serves when its server names a console
- * (`mentra dev`), else its local-network app (`<pkg>@local`). Only the person installs one (never Fleet or a system
- * miniapp), and nothing registers it or checks its name against a domain. It installs beside any release of that
- * name, and both run; the signing rule applies within the app. When the app is installed from this address already,
- * with the build it serves now, it opens.
+ * A development build: the dev app (`<pkg>@dev`) of the package it serves when its server names a console
+ * (`mentra dev`), else its local-network app (`<pkg>@local`, a local address only). Nothing registers it or checks
+ * its name against a domain. It installs beside any release of that name, and both run; the signing rule applies
+ * within the app. When the app is installed from this address already, with the build it serves now, it opens.
  */
-async function installFromLocalNetwork(
+async function installDevelopmentBuild(
   deps: InstallMiniappDependencies,
-  target: {url: string; host: string},
+  target: {url: string; host: string; kind: "public" | "local"},
+  served: ServedRelease,
   options: InstallMiniappOptions,
   cancelled: () => boolean,
   assertCurrent: () => void,
 ): Promise<InstallMiniappResult> {
-  if (options.source === "assignment" || options.source === "system") {
-    throw new InstallMiniappError(
-      "not_a_miniapp",
-      `${target.url} is on the local network, which only the person's own link, scan or paste installs from`,
-    )
-  }
-  const served = await readServedManifest(deps, target.url, true)
-  assertCurrent()
   const {manifest} = served
   const packageName = manifest.packageName
   // A server that names its console (`mentra dev`) is the package's dev app; a bare ZIP its local-network app.
@@ -406,10 +425,7 @@ async function installFromLocalNetwork(
   const installed = deps.activeRelease(appId)
   options.onResolved?.(appId, installed?.version ?? null, manifest.version)
   if (!deps.developmentAllowed(packageName)) {
-    throw new InstallMiniappError(
-      "access_denied",
-      `This deployment doesn't allow local-network builds of ${packageName}`,
-    )
+    throw new InstallMiniappError("access_denied", `This deployment doesn't allow development builds of ${packageName}`)
   }
   if (
     installed?.identity?.source === "local" &&
@@ -426,7 +442,8 @@ async function installFromLocalNetwork(
       {
         url: target.url,
         host: target.host,
-        local: true,
+        local: target.kind === "local",
+        development: true,
         packageName,
         name: manifest.name,
         iconUrl: served.iconUrl,
@@ -558,7 +575,7 @@ async function readServedManifest(
     throw new InstallMiniappError("network", `${manifestUrl} answered ${status}`)
   }
   // Nothing checks a local build's name against a domain, so it must come from the local network.
-  if (local && !isLocalNetworkUrl(response.url)) {
+  if (local && !isDevelopmentBuildUrl(response.url, url)) {
     throw new InstallMiniappError("not_a_miniapp", `${manifestUrl} redirected off the local network`)
   }
   let raw: unknown
@@ -589,17 +606,9 @@ function servedFileUrl(path: string, base: string, local: boolean): string | nul
   try {
     const resolved = new URL(path.trim(), base)
     if (resolved.protocol === "https:") return resolved.href
-    return local && resolved.protocol === "http:" && isLocalNetworkUrl(resolved.href) ? resolved.href : null
+    return local && resolved.protocol === "http:" && isDevelopmentBuildUrl(resolved.href, base) ? resolved.href : null
   } catch {
     return null
-  }
-}
-
-function isLocalNetworkUrl(url: string): boolean {
-  try {
-    return isLocalNetworkHost(new URL(url).hostname)
-  } catch {
-    return false
   }
 }
 

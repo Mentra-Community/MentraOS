@@ -273,6 +273,34 @@ describe("sonioxTranslationTarget", () => {
 });
 
 describe("SonioxProvider session configuration", () => {
+  test("asks Soniox for its most patient end-of-turn detection", async () => {
+    let sessionConfig: Record<string, unknown> | undefined;
+    const client = {
+      realtime: {
+        stt: (config: Record<string, unknown>) => {
+          sessionConfig = config;
+          return new FakeSession();
+        },
+      },
+    };
+
+    const provider = await createSonioxProvider({
+      scope: "user_endpoint",
+      language: "en-US",
+      client: client as never,
+      onTranscript: () => {},
+    });
+
+    expect(sessionConfig).toMatchObject({
+      enable_endpoint_detection: true,
+      endpoint_sensitivity: -1,
+      endpoint_latency_adjustment_level: 0,
+      max_endpoint_delay_ms: 3_000,
+    });
+
+    await provider.close();
+  });
+
   test("configures one-way translation with a bare target_language", async () => {
     const session = new FakeSession();
     let sessionConfig: Record<string, unknown> | undefined;

@@ -30,8 +30,7 @@ import {
   parseWebStorageReport,
   webStorageKeeperAfterLoad,
   type WebStorageKeeper,
-} from "@/services/miniapps/webStorageMigration"
-import {useOldWebStorageReader} from "./OldWebStorageReader"
+} from "@/services/miniapps/webStorageKeeper"
 
 /**
  * LocalMiniappView — the Mentra App's presentation of a local miniapp (a
@@ -99,12 +98,6 @@ function LocalMiniappView({
   const miniappViewRef = useRef<MiniappViewHandle | null>(null)
   const webViewRef = useRef<WebView | null>(null)
   const [webViewCanGoBack, setWebViewCanGoBack] = useState(false)
-  // Moving a first-party miniapp's web storage to its own origin.
-  const {
-    reader: oldWebStorageReader,
-    read: readOldWebStorage,
-    cancel: cancelOldWebStorageRead,
-  } = useOldWebStorageReader()
   // The host's copy of the screen's localStorage, and the keeper script this launch's WebView gets.
   const [storageKeeperScript, setStorageKeeperScript] = useState("")
   const storageKeeperRef = useRef<WebStorageKeeper | null>(null)
@@ -128,6 +121,8 @@ function LocalMiniappView({
   // source: the preview's WebMessageListener only appears in documents that start loading after
   // it is installed, so the source is set once the binding resolves (or its timeout passes).
   const previewEligibleRef = useRef(false)
+  // Native binds the first WebView under this view, so it wraps the miniapp's WebView alone.
+  const previewHostRef = useRef<ComponentRef<typeof View>>(null)
   const previewBoundInstanceRef = useRef<WebView | null>(null)
   const [holdSource, setHoldSource] = useState(false)
   const holdSourceRef = useRef(holdSource)
@@ -217,17 +212,13 @@ function LocalMiniappView({
 
   // Every screen's localStorage: the host keeps a copy in the miniapp's data
   // partition, restores it before the page's own scripts and takes the page's
-  // changes. A first-party miniapp's first open on its own origin also moves
-  // its keys from the old shared file:// store (the hidden reader runs before
-  // the miniapp's page loads).
+  // changes.
   const prepareScreen = useCallback(
     async (screen: MiniappScreen, checkpoint: () => void) => {
       const keeper = await openWebStorageKeeper({
         packageName,
         origin: screen.uiOrigin,
-        devBuild: screen.devBuild,
         previous: storageKeeperRef.current,
-        readOldStore: readOldWebStorage,
         checkpoint,
       })
       checkpoint()
@@ -237,7 +228,7 @@ function LocalMiniappView({
       // Set before the view takes the screen, so the WebView's first render already has no source.
       setHoldSource(previewEligible && Platform.OS === "android")
     },
-    [packageName, readOldWebStorage, setStorageKeeper],
+    [packageName, setStorageKeeper],
   )
 
   // Each (re)launch gets a fresh preview binding; the keeper stays with the
@@ -245,10 +236,9 @@ function LocalMiniappView({
   useEffect(() => {
     previewBoundInstanceRef.current = null
     return () => {
-      cancelOldWebStorageRead()
       getStreamPreviewCoordinator().viewDestroyed(packageName, "miniapp-unmounted")
     }
-  }, [packageName, version, cancelOldWebStorageRead])
+  }, [packageName, version])
 
   // The page changing its localStorage, which the host keeps a copy of.
   const handleMessage = useCallback(
@@ -342,7 +332,7 @@ function LocalMiniappView({
       if (webViewRef.current !== instance) return
       // The WebView's own ref is an imperative handle, not a host component, so native is given
       // this wrapper's tag and walks down to the real WebView.
-      const hostViewTag = viewShotRef.current ? findNodeHandle(viewShotRef.current) : null
+      const hostViewTag = previewHostRef.current ? findNodeHandle(previewHostRef.current) : null
       if (hostViewTag == null) {
         console.warn(`LocalMiniappView: no native tag for the stream-preview binding of ${packageName}`)
         setHoldSource(false)
@@ -364,7 +354,7 @@ function LocalMiniappView({
       const retryDelaysMs = [0, 50, 150, 400, 800]
       const attempt = (index: number) => {
         if (released || webViewRef.current !== instance) return
-        const tag = viewShotRef.current ? findNodeHandle(viewShotRef.current) : hostViewTag
+        const tag = previewHostRef.current ? findNodeHandle(previewHostRef.current) : hostViewTag
         if (tag == null) {
           if (index + 1 < retryDelaysMs.length) BgTimer.setTimeout(() => attempt(index + 1), retryDelaysMs[index + 1])
           return
@@ -397,7 +387,7 @@ function LocalMiniappView({
       webViewRef.current = instance
       if (!instance || !previewEligibleRef.current || previewBoundInstanceRef.current === instance) return
       previewBoundInstanceRef.current = instance
-      // Next tick: React attaches refs child-first, so viewShotRef is still null right now.
+      // Next tick: React attaches refs child-first, so previewHostRef is still null right now.
       BgTimer.setTimeout(() => bindStreamPreview(instance), 0)
     },
     [bindStreamPreview],
@@ -441,32 +431,33 @@ function LocalMiniappView({
     <View ref={viewShotRef} collapsable={false} className="flex-1" style={{backgroundColor: blankColor}}>
       {/* The splash uncovers the page and capsule together in the same fade. */}
       <View className="flex-1" style={{zIndex: 0}} pointerEvents={contentRevealed ? "auto" : "none"}>
-        {oldWebStorageReader}
-        <MiniappView
-          ref={miniappViewRef}
-          packageName={packageName}
-          version={version}
-          colorScheme={theme.isDark ? "dark" : "light"}
-          safeAreaInsets={{
-            top: insets.top,
-            bottom: Platform.OS === "android" ? insets.bottom : 0,
-            left: insets.left,
-            right: insets.right,
-          }}
-          onStatus={handleStatus}
-          onExit={handleTerminate}
-          onCanGoBackChange={setWebViewCanGoBack}
-          prepareScreen={prepareScreen}
-          beforeContentScript={storageKeeperScript}
-          holdSource={holdSource}
-          onMessage={handleMessage}
-          onWebView={handleWebView}
-          onLoadError={handleLoadError}
-          onPainted={handlePainted}
-          backgroundColor={blankColor}
-          // The WebView is created once the zoom has ended and nothing moves: creating it mid-zoom drops its frames.
-          holdWebView={!openingComplete || linkZooming}
-        />
+        <View ref={previewHostRef} collapsable={false} className="flex-1" testID="stream-preview-host">
+          <MiniappView
+            ref={miniappViewRef}
+            packageName={packageName}
+            version={version}
+            colorScheme={theme.isDark ? "dark" : "light"}
+            safeAreaInsets={{
+              top: insets.top,
+              bottom: Platform.OS === "android" ? insets.bottom : 0,
+              left: insets.left,
+              right: insets.right,
+            }}
+            onStatus={handleStatus}
+            onExit={handleTerminate}
+            onCanGoBackChange={setWebViewCanGoBack}
+            prepareScreen={prepareScreen}
+            beforeContentScript={storageKeeperScript}
+            holdSource={holdSource}
+            onMessage={handleMessage}
+            onWebView={handleWebView}
+            onLoadError={handleLoadError}
+            onPainted={handlePainted}
+            backgroundColor={blankColor}
+            // The WebView is created once the zoom has ended and nothing moves: creating it mid-zoom drops its frames.
+            holdWebView={!openingComplete || linkZooming}
+          />
+        </View>
       </View>
       {/* Until the page has drawn, the screen is its plain background, like a browser opening a page: no icon, no
           name, no spinner. Only a loading error, an update installing or a developer's retry says anything there. */}
