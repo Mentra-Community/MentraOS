@@ -1,11 +1,17 @@
 import { ArrowUpRight, LogOut, ShieldCheck, Menu, MoreHorizontal, X } from "lucide-react";
-import { useCallback, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Avatar } from "../components/common";
 import { cn } from "../lib/utils";
 import { Button } from "../ui/button";
 import { MentraMark } from "./brand";
 import { isNavigationClick, PlainLink, type ShellIcon, type ShellLinkComponent, type ShellTarget } from "./link";
 import { useDismiss } from "./use-dismiss";
+
+/**
+ * The reading column's content width: `max-w-5xl` (64rem) less the `md:px-8` padding on each side. Narrower windows
+ * never reach it. A wide page reads it to keep its header where a reading-column page has its own.
+ */
+const READING_COLUMN = { "--app-shell-column": "60rem" } as CSSProperties;
 
 /** A sidebar or account-menu item: an address (`href`) or an action (`onSelect`). */
 export type NavItem = ShellTarget & {
@@ -66,7 +72,10 @@ export type AppShellProps = {
    * page while it shows (the portal's Organization Admin ribbon). The host draws it; the shell gives it the width.
    */
   banner?: ReactNode;
-  /** The page uses the window's whole width rather than the reading column (a wide editor). */
+  /**
+   * The page uses the window's whole width rather than the reading column (a wide editor). The column's width stays
+   * available to it as `--app-shell-column`, so a header can keep to where the other pages draw theirs.
+   */
   wide?: boolean;
   /** The page header. Without a title there is no header (a full-page message), only the mobile menu bar. */
   title?: ReactNode;
@@ -228,7 +237,9 @@ export function AppShell({
         />
       </aside>
 
-      <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain md:pl-[264px]">
+      {/* The scroll bar's room is kept when nothing scrolls, so a page that grows past the window, or one taller than
+          the last, doesn't move the column sideways. */}
+      <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-gutter:stable] md:pl-[264px]">
         {title ? (
           <header className="bg-background/90 sticky top-0 z-10 border-b backdrop-blur">
             <div className={cn("mx-auto flex min-h-[68px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4", wide ? "max-w-none" : "max-w-5xl")}>
@@ -246,7 +257,9 @@ export function AppShell({
           <div className="px-4 pt-3 md:hidden">{menuButton}</div>
         )}
 
-        <main className={cn("mx-auto px-4 py-6 sm:px-5 md:px-8 md:py-8", wide ? "max-w-none" : "max-w-5xl")}>{children}</main>
+        <main className={cn("mx-auto px-4 py-6 sm:px-5 md:px-8 md:py-8", wide ? "max-w-none" : "max-w-5xl")} style={READING_COLUMN}>
+          {children}
+        </main>
       </div>
       </div>
     </div>
