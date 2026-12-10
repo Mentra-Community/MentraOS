@@ -25,6 +25,17 @@ import {reactNative} from "./reactNativeTestMock"
 ;(globalThis as {__DEV__?: boolean}).__DEV__ = false
 reactNative.Platform = {OS: "ios", Version: "26.0"}
 bluetoothSdk.updateBluetoothSettings = mock(async () => {})
+/** The native events the service listens to, by name. */
+const nativeListeners = new Map<string, Set<(event: unknown) => void>>()
+bluetoothSdk.addListener = (name: string, listener: (event: unknown) => void) => {
+  const set = nativeListeners.get(name) ?? new Set()
+  set.add(listener)
+  nativeListeners.set(name, set)
+  return {remove: () => set.delete(listener)}
+}
+const emitNative = (name: string, event: unknown) => {
+  for (const listener of nativeListeners.get(name) ?? []) listener(event)
+}
 
 const CORE_X = "https://core.x.example"
 const CORE_Y = "https://core.y.example"
@@ -173,6 +184,7 @@ class FakeCloudClient {
     onError: () => {},
     connect: async () => {},
     close: () => {},
+    reconnectNow: mock((_reason: string) => {}),
     setSubscriptions: async () => {},
   }
 
@@ -303,6 +315,25 @@ afterEach(async () => {
   cloudClientService.stop()
   // Token requests the teardown started must not land in the next test's secure store.
   await settle()
+})
+
+describe("an iOS network path change", () => {
+  test("replaces the current client's runtime socket at once, and stops after stop()", () => {
+    cloudClientService.init()
+    const runtime = latest().runtime
+    emitNative("network_path_changed", {
+      type: "network_path_changed",
+      from: "satisfied primary=cellular",
+      to: "satisfied primary=wifi",
+    })
+    expect(runtime.reconnectNow).toHaveBeenCalledTimes(1)
+    expect(runtime.reconnectNow.mock.calls[0]?.[0]).toContain("primary=cellular -> satisfied primary=wifi")
+
+    cloudClientService.stop()
+    emitNative("network_path_changed", {type: "network_path_changed", from: "a", to: "b"})
+    expect(runtime.reconnectNow).toHaveBeenCalledTimes(1)
+    expect(nativeListeners.get("network_path_changed")?.size ?? 0).toBe(0)
+  })
 })
 
 describe("the Core session", () => {

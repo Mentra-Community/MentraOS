@@ -1466,6 +1466,19 @@ export type BluetoothSdkModuleEvents = {
   receive_command_from_ble: (event: BleCommandTraceEvent) => void
   miniapp_selected: (event: MiniappSelectedEvent) => void
   extraction_progress: (event: ExtractionProgressEvent) => void
+  network_path_changed: (event: NetworkPathChangedEvent) => void
+}
+
+/**
+ * iOS only: the phone's internet path changed in a way that strands connections opened on the
+ * old one (internet lost or back, another interface, or different cost flags), settled over a
+ * short burst. Native has already reset the speech downloader's connections; the cloud client
+ * replaces its WebSocket. `from` and `to` describe the paths for logs only.
+ */
+export interface NetworkPathChangedEvent {
+  type: "network_path_changed"
+  from: string
+  to: string
 }
 
 export interface ExtractionProgressEvent {

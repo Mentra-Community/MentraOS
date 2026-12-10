@@ -486,6 +486,109 @@ describe("Connection reconnect robustness", () => {
     conn.close();
   });
 
+  test("reconnectNow replaces a socket that still looks open, through the reconnect path", async () => {
+    const first = new FakeSocket();
+    const second = new FakeSocket();
+    const { conn, createdCount } = makeConnection({ sockets: [first, second] });
+    const states: string[] = [];
+    conn.onState((s) => states.push(s));
+
+    const opened = conn.open();
+    await wait(5);
+    first.driveSuccessfulHandshake(SAMPLE_ACK);
+    await opened;
+
+    // The network path changed; the old socket never reports a close.
+    conn.reconnectNow("network path changed");
+    expect(first.closed).toBe(true);
+    expect(conn.isOpen).toBe(false);
+    await wait(40);
+    expect(createdCount()).toBe(2);
+    second.driveSuccessfulHandshake({ ...SAMPLE_ACK, sessionId: "s2" });
+    await wait(5);
+    expect(conn.isOpen).toBe(true);
+    expect(states).toEqual(["connecting", "open", "closed", "connecting", "open"]);
+
+    // The old socket's late close cannot take the new one down.
+    first.closeCb?.({ code: 1006, reason: "late close" });
+    await wait(40);
+    expect(createdCount()).toBe(2);
+
+    conn.close();
+  });
+
+  test("reconnectNow between attempts runs the queued retry without waiting out its backoff", async () => {
+    const first = new FakeSocket();
+    const second = new FakeSocket();
+    let created = 0;
+    const sockets = [first, second];
+    const conn = new Connection({
+      ws: () => sockets[created++] ?? new FakeSocket(),
+      url: "wss://example.test/ws",
+      getToken: async () => "test-token",
+      initPayload: () => SAMPLE_INIT,
+      // A long backoff the test would otherwise wait out.
+      reconnect: { baseMs: 60_000, maxMs: 60_000, jitter: false },
+      logger: noopLogger,
+    });
+
+    const opened = conn.open();
+    await wait(5);
+    first.driveSuccessfulHandshake(SAMPLE_ACK);
+    await opened;
+    first.closeCb?.({ code: 1006, reason: "abnormal" });
+    await wait(20);
+    expect(created).toBe(1);
+
+    conn.reconnectNow("network path changed");
+    await wait(20);
+    expect(created).toBe(2);
+
+    conn.close();
+  });
+
+  test("reconnectNow leaves an attempt waiting for its token alone (one attempt at a time)", async () => {
+    const first = new FakeSocket();
+    const second = new FakeSocket();
+    let releaseToken: (token: string) => void = () => {};
+    const { conn, createdCount } = makeConnection({
+      sockets: [first, second],
+      getToken: () => new Promise<string>((resolve) => (releaseToken = resolve)),
+    });
+
+    const opened = conn.open();
+    await wait(5);
+    // The network path changes while the attempt waits for its token.
+    conn.reconnectNow("network path changed");
+    releaseToken("test-token");
+    await wait(40);
+    expect(createdCount()).toBe(1);
+    first.driveSuccessfulHandshake(SAMPLE_ACK);
+    await opened;
+    expect(conn.isOpen).toBe(true);
+    expect(first.closed).toBe(false);
+
+    conn.close();
+    expect(first.closed).toBe(true);
+  });
+
+  test("reconnectNow does nothing before open() or after close()", async () => {
+    const first = new FakeSocket();
+    const { conn, createdCount } = makeConnection({ sockets: [first] });
+    conn.reconnectNow("network path changed");
+    await wait(40);
+    expect(createdCount()).toBe(0);
+
+    const opened = conn.open();
+    await wait(5);
+    first.driveSuccessfulHandshake(SAMPLE_ACK);
+    await opened;
+    conn.close();
+    conn.reconnectNow("network path changed");
+    await wait(40);
+    expect(createdCount()).toBe(1);
+  });
+
   test("close() stops the reconnect loop", async () => {
     const first = new FakeSocket();
     const { conn, createdCount } = makeConnection({ sockets: [first] });

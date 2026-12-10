@@ -102,11 +102,13 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "send_command_to_ble",
             "receive_command_from_ble",
             "miniapp_selected",
-            "extraction_progress"
+            "extraction_progress",
+            "network_path_changed"
         )
 
         OnCreate {
             JSCExperiment.maybeAutoBenchmark()
+            InternetPathMonitor.shared.start()
             Task { @MainActor [weak self] in
                 _ = self?.bluetoothSdk()
             }

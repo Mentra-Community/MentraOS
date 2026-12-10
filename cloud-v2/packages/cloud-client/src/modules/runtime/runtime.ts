@@ -88,6 +88,12 @@ export interface RuntimeModule {
   readonly meetings: Meetings;
   connect(): Promise<void>;
   close(): void;
+  /**
+   * The phone's network changed under the live session: replace the WebSocket
+   * now through the normal reconnect path instead of waiting for liveness to
+   * find it dead. A no-op when the session is not open or was closed.
+   */
+  reconnectNow(reason: string): void;
 
   setSubscriptions(subs: AudioSubscription[]): Promise<void>;
 
@@ -435,6 +441,11 @@ export class Runtime implements RuntimeModule {
     this.audio.close();
     this.updateStatus({ status: "disconnected", audioTransport: "none" });
     this.connection.close();
+  }
+
+  /** Replace the WebSocket now after a network change (see RuntimeModule). */
+  reconnectNow(reason: string): void {
+    this.connection.reconnectNow(reason);
   }
 
   /**
