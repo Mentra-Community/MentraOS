@@ -126,6 +126,8 @@ export const FORM_PREVIEW_COPY = {
   fields: "Fields",
   required: "Required",
   perSession: "Once per session",
+  /** A column whose new rows start with the row above's value (`carryForward`), shown where the form is read only. */
+  carryForward: "Carried to the next row",
   options: "Options, one per line",
   remove: "Remove",
   choose: "Choose a file",
@@ -228,7 +230,9 @@ const PLAIN: FormControls = {
  */
 function retyped(field: FormField, type: FormFieldType, column: boolean): FormField {
   const {options: _options, ...kept} = field
-  const rest = type === "userName" ? notRequired(kept) : kept
+  // A photo or a session field's column is never carried to the next row: a photo is in one row, a session field once.
+  const uncarried = type === "photo" || isSessionField(type) ? flagged(kept, "carryForward", false) : kept
+  const rest = type === "userName" ? notRequired(uncarried) : uncarried
   if (type === "choice") return {...rest, type, options: field.options?.length ? field.options : ["Option 1"]}
   return isSessionField(type) && column ? {...rest, type, perSession: true} : {...rest, type}
 }
@@ -240,10 +244,19 @@ function notRequired(field: FormField): FormField {
   return {...rest, variants: variants.map((variant) => (variant.required ? {...variant, required: false} : variant))}
 }
 
-/** The field with a flag on or off: a flag is `true` or absent. */
-function flagged(field: FormField, flag: "required" | "perSession" | "hidden", on: boolean): FormField {
+/**
+ * The field with a flag on or off: a flag is `true` or absent. Once per session takes carried to the next row off: a
+ * column is one or the other.
+ */
+function flagged(
+  field: FormField,
+  flag: "required" | "perSession" | "hidden" | "carryForward",
+  on: boolean,
+): FormField {
   const {[flag]: _flag, ...rest} = field
-  return on ? {...rest, [flag]: true} : rest
+  if (!on) return rest
+  const flags = {...rest, [flag]: true}
+  return flag === "perSession" ? flagged(flags, "carryForward", false) : flags
 }
 
 /** The answers a field can depend on: single values for the session, of a plain type. A loop is refused at save. */
@@ -622,6 +635,7 @@ function FieldRow({
     const flags = [
       field.required ? copy.required : null,
       field.perSession ? copy.perSession : null,
+      field.carryForward ? copy.carryForward : null,
       field.hidden ? copy.hidden : null,
       field.variants
         ? copy.byCount.replace("{label}", by ?? "").replace("{count}", String(field.variants.length))

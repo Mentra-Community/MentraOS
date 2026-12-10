@@ -82,6 +82,7 @@ const FormFieldSchema = z
     options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
     required: z.literal(true).optional(),
     perSession: z.literal(true).optional(),
+    carryForward: z.literal(true).optional(),
     hidden: z.literal(true).optional(),
     help: z.string().min(1).max(500).optional(),
     variants: z
@@ -195,13 +196,17 @@ export function variantProblem(template: FormTemplate): string | null {
   return null
 }
 
-/** The template format, with its rules: unique ids, `perSession` on table columns only, options on choices only. */
+/**
+ * The template format, with its rules: unique ids, `perSession` and `carryForward` on table columns only (never both,
+ * and no `carryForward` on photos), options on choices only.
+ */
 export const FormTemplateSchema: z.ZodType<FormTemplate> = z
   .object({
     fields: z
       .array(FormFieldSchema)
       .max(CONFIGURATION_LIMITS.maxFormFields)
-      .refine((fields) => fields.every((field) => !field.perSession), "perSession is for table columns only"),
+      .refine((fields) => fields.every((field) => !field.perSession), "perSession is for table columns only")
+      .refine((fields) => fields.every((field) => !field.carryForward), "carryForward is for table columns only"),
     tables: z
       .array(
         z
@@ -216,6 +221,10 @@ export const FormTemplateSchema: z.ZodType<FormTemplate> = z
               .refine(
                 (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
                 "a location, session date, user email or user name column is once per session (perSession)",
+              )
+              .refine(
+                (columns) => columns.every((column) => !column.carryForward || (!column.perSession && column.type !== "photo")),
+                "a column carried to the next row (carryForward) isn't once per session, nor a photo column",
               ),
           })
       )

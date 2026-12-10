@@ -6,6 +6,8 @@ import {
   fieldAsItStands,
   FormTemplateSchema,
   type FormField,
+  type FormTemplate,
+  FORM_TEMPLATE_JSON_SCHEMA,
   configurationFiles,
   mergeConfiguration,
   readConfigurationDeclaration,
@@ -201,6 +203,22 @@ describe("form templates", () => {
     expect(saved).not.toContain("names")
     expect(saved).not.toContain("added")
     expect(saved).toContain("12 - Scratched")
+  })
+
+  test("a column may be carried to the next row; not a single field, a once-per-session column or a photo column", () => {
+    const [vin, type, photos] = template.tables[0].columns
+    const columns = (...columns: object[]) => ({...template, tables: [{...template.tables[0], columns}]})
+    const carried = {...type, carryForward: true}
+    expect(check("checklist", columns(vin, carried, photos))).toBe(true)
+    const kept = mergeConfiguration(forms, {workspace: {checklist: columns(vin, carried, photos)}}).values.checklist
+    expect((kept as FormTemplate).tables[0].columns[1].carryForward).toBe(true)
+    expect(check("checklist", {...template, fields: [{...template.fields[0], carryForward: true}]})).toBe(false)
+    expect(check("checklist", columns({...vin, carryForward: true}, type))).toBe(false)
+    expect(check("checklist", columns(type, {...photos, carryForward: true}))).toBe(false)
+    expect(check("checklist", columns(type, {id: "at", label: "At", type: "location", perSession: true, carryForward: true}))).toBe(false)
+    const column = (FORM_TEMPLATE_JSON_SCHEMA.properties.tables.items.properties.columns.items as {properties: object}).properties
+    expect(column).toHaveProperty("carryForward")
+    expect((FORM_TEMPLATE_JSON_SCHEMA.properties.fields.items as {properties: object}).properties).not.toHaveProperty("carryForward")
   })
 
   test("who did the session is their email, required or not, and their name, never required; the old person type is gone", () => {

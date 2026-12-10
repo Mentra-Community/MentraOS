@@ -56,6 +56,11 @@ export interface FormField {
   required?: true
   /** Table columns only: one value for the whole session, written on every row (the VIN on each damage row). Always on a session field's column (`isSessionField`). */
   perSession?: true
+  /**
+   * Table columns only, never with `perSession` nor on a photo column: each new row starts with the row above's value,
+   * and the worker changes it where an item differs (whether each damage was there before the job). Absent is off.
+   */
+  carryForward?: true
   /** Not asked, not shown and not written, unless a variant shows it: the grid digit only for the makes that use it. */
   hidden?: true
   /**
@@ -179,7 +184,8 @@ export function freshFormId(label: string, taken: Iterable<string>): string {
 /**
  * The form template format as JSON Schema, for agents writing templates by hand (`workspace_miniapp_settings_get`).
  * `FormTemplateSchema` in `miniapp-configuration.ts` is what checks a template; it also requires unique ids (fields and
- * tables in the template, columns in their table), `options` on a choice only, and `perSession` on columns only.
+ * tables in the template, columns in their table), `options` on a choice only, and `perSession` and `carryForward` on
+ * columns only, never both on one, and no `carryForward` on a photo column.
  */
 export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
   const field = (perSession: boolean) => ({
@@ -196,7 +202,16 @@ export const FORM_TEMPLATE_JSON_SCHEMA = (() => {
       },
       options: {type: "array", minItems: 1, maxItems: 200, items: {type: "string", minLength: 1, maxLength: 200}, description: "A choice's options, and only a choice's"},
       required: {const: true, description: "A report without it is incomplete"},
-      ...(perSession ? {perSession: {const: true, description: "One value for the session, written on every row"}} : {}),
+      ...(perSession
+        ? {
+            perSession: {const: true, description: "One value for the session, written on every row"},
+            carryForward: {
+              const: true,
+              description:
+                "Each new row starts with the row above's value; the worker changes it when an item differs. Not with perSession, nor on a photo column",
+            },
+          }
+        : {}),
       hidden: {const: true, description: "Not asked, shown or written unless a variant shows it"},
       help: {type: "string", maxLength: 500, description: "How to answer it, for the worker and the AI"},
       variants: {
