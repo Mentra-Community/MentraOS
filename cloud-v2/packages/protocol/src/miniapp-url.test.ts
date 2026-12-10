@@ -4,6 +4,7 @@ import {join} from "node:path"
 import {
   isLocalNetworkHost,
   developmentRelayAddress,
+  firstPartyMiniappUrl,
   isPackageNameAllowedForUrl,
   MINIAPP_AGE_RATINGS,
   MINIAPP_PIN_UNMET_REASONS,
@@ -324,6 +325,21 @@ describe("the build a phone should hold (selectMiniappTarget)", () => {
 
   test("the reasons are the two a phone reports", () => {
     expect([...MINIAPP_PIN_UNMET_REASONS]).toEqual(["pin_unlisted", "pin_hash_changed"])
+  })
+})
+
+describe("where a deployment's own miniapp installs from (firstPartyMiniappUrl)", () => {
+  test("the package's folder on the deployment's miniapp host, with or without its trailing slash", () => {
+    expect(firstPartyMiniappUrl("https://miniapps.staging.mentraglass.com/", "com.mentra.notes")).toBe(
+      "https://miniapps.staging.mentraglass.com/com.mentra.notes/",
+    )
+    expect(firstPartyMiniappUrl(" https://Miniapps.Acme.example/apps ", "com.acme.tools")).toBe("https://miniapps.acme.example/apps/com.acme.tools/")
+  })
+
+  test("nothing without a host, or for one that isn't an HTTPS URL", () => {
+    for (const host of [undefined, null, "", "  ", "http://miniapps.mentraglass.com/", "not a url"]) {
+      expect(firstPartyMiniappUrl(host, "com.mentra.notes")).toBeUndefined()
+    }
   })
 })
 
