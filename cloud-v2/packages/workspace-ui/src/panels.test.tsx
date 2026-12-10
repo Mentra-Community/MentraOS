@@ -584,7 +584,7 @@ describe("audit panel", () => {
     expect(markup).toContain(">dana@acme.test</strong> from <strong");
     expect(markup).toContain(">Developer</strong>");
     expect(markup).toContain("Created the key <strong");
-    expect(markup).toContain(">CI publisher</strong> (com.acme.scanner)");
+    expect(markup).toContain(">CI publisher</strong> (Read/Write)");
     expect(markup).toContain("by olivia@acme.test");
     expect(markup).toContain("by Store service, for dana@acme.test");
     // The raw record stays one click away, closed.

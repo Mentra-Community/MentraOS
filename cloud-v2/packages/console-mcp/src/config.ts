@@ -11,9 +11,10 @@
  * authenticate against staging or dev.
  *
  * Workspace settings tools require MENTRA_WORKSPACE_KEY and MENTRA_WORKSPACE_ID:
- * a workspace key (msk_) created in Mentra Portal's Keys panel with "Can read
- * and change miniapp settings", and the ID of the workspace it was created in.
- * The key acts as the member who created it, limited to its scopes.
+ * a workspace key (msk_) created by a workspace Admin or Owner in Mentra
+ * Portal under Integrations → Keys (Read to read settings, Write to change
+ * them), and the ID of the workspace it was created in. The key acts as the
+ * member who created it, never beyond their current role.
  */
 
 export const CORE_URLS: Record<string, string> = {

@@ -7,6 +7,9 @@ import {
   WORKSPACE_ROLES,
   canChangeRole,
   capabilitiesForRole,
+  isWorkspaceKeyAccess,
+  keyAccessFor,
+  keyCapabilities,
   roleAtLeast,
 } from "./capabilities"
 
@@ -41,7 +44,6 @@ describe("capabilitiesForRole", () => {
       "workspace.audit.read",
       "workspace.credentials.revoke",
       "fleet.read",
-      "fleet.devices.manage",
       "miniapps.assign",
       "workspace.licenses.read",
       "workspace.licenses.assign",
@@ -124,5 +126,48 @@ describe("license capabilities", () => {
     expect(ORGANIZATION_CAPABILITIES).toContain("organization.licenses.grant")
     expect(ORGANIZATION_CAPABILITIES).toContain("organization.licenses.read")
     expect([...capabilitiesForRole("owner")] as string[]).not.toContain("organization.licenses.grant")
+  })
+})
+
+describe("workspace key access", () => {
+  test("maps each capability a key can exercise to read or write, and every other capability to none", () => {
+    expect(keyAccessFor("tools.read")).toBe("read")
+    expect(keyAccessFor("fleet.read")).toBe("read")
+    expect(keyAccessFor("tools.write")).toBe("write")
+    expect(keyAccessFor("miniapps.assign")).toBe("write")
+    for (const capability of WORKSPACE_CAPABILITIES) {
+      if (["tools.read", "fleet.read", "tools.write", "miniapps.assign"].includes(capability)) continue
+      expect({capability, access: keyAccessFor(capability)}).toEqual({capability, access: null})
+    }
+    expect(keyAccessFor("miniapps.publish")).toBeNull()
+    expect(keyAccessFor("nonsense")).toBeNull()
+  })
+
+  test("a Read key holds the read capabilities its creator's role holds, and nothing that changes anything", () => {
+    expect(keyCapabilities(["read"], "member")).toEqual(["tools.read"])
+    expect(keyCapabilities(["read"], "developer")).toEqual(["tools.read"])
+    expect(keyCapabilities(["read"], "admin")).toEqual(["fleet.read", "tools.read"])
+    expect(keyCapabilities(["read"], "owner")).toEqual(["fleet.read", "tools.read"])
+  })
+
+  test("Write adds the write capabilities the creator's role holds: tool writes for a Developer, Fleet changes for an Admin", () => {
+    expect(keyCapabilities(["read", "write"], "developer")).toEqual(["tools.read", "tools.write"])
+    expect(keyCapabilities(["read", "write"], "developer")).not.toContain("miniapps.assign")
+    expect(keyCapabilities(["read", "write"], "admin")).toEqual(["fleet.read", "miniapps.assign", "tools.read", "tools.write"])
+    expect(keyCapabilities(["read", "write"], "owner")).toEqual(["fleet.read", "miniapps.assign", "tools.read", "tools.write"])
+  })
+
+  test("old scope names grant nothing", () => {
+    for (const role of WORKSPACE_ROLES) {
+      expect(keyCapabilities(["miniapps.publish", "fleet.read", "miniapps.assign", "tools.read", "tools.write"], role)).toEqual([])
+    }
+  })
+
+  test("a key's stored access is exactly read, or read and write", () => {
+    expect(isWorkspaceKeyAccess(["read"])).toBe(true)
+    expect(isWorkspaceKeyAccess(["read", "write"])).toBe(true)
+    for (const value of [[], ["write"], ["write", "read"], ["read", "read"], ["read", "write", "x"], ["tools.read"], "read", null]) {
+      expect(isWorkspaceKeyAccess(value)).toBe(false)
+    }
   })
 })

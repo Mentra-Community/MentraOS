@@ -198,7 +198,7 @@ async function workspaceWithKey() {
   const credential = await call("POST", `/api/workspaces/${workspaceId}/credentials`, {
     as: owner,
     via: "bearer",
-    body: {name: "ci", packageNames: ["com.acme.app"]},
+    body: {name: "ci"},
   })
   expect(credential.status).toBe(201)
   return {

@@ -115,8 +115,8 @@ export async function removeDeletedUserFromWorkspaces(mentraUserId: string): Pro
 
   // Everything the person created or sent is revoked by now, so their identity can go. Clearing it
   // never makes anything valid again: a workspace key stands on its ended membership, and an operator
-  // key with no creator email is on no allowlist. A key a service issued at the person's request
-  // (a Store package key) stays the workspace's, but loses the address it recorded for them.
+  // key with no creator email is on no allowlist. A key no member created (a Store package key a service
+  // issued at the person's request, before such keys were revoked) loses the address it recorded for them.
   const addresses = await recordedAddresses(mentraUserId)
   await AccessCredentialModel.updateMany(
     {createdByMentraUserId: mentraUserId},
@@ -124,7 +124,7 @@ export async function removeDeletedUserFromWorkspaces(mentraUserId: string): Pro
   )
   if (addresses.length > 0) {
     await AccessCredentialModel.updateMany(
-      {issuedByService: {$ne: null}, createdByEmail: {$in: addresses}},
+      {credentialKind: "workspace", createdByMembershipId: null, createdByEmail: {$in: addresses}},
       {$set: {createdByEmail: null}},
     )
   }

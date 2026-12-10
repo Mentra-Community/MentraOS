@@ -366,6 +366,39 @@ async function seedSource() {
     .insertMany(SOURCE_KEYS.map(row => ({...row})))
 }
 
+/**
+ * Write the Core keys an earlier version of this import made: it copied the Store's keys, and this one
+ * does not. Re-runs still carry a Store revocation, or the end of the membership that created one, to
+ * those keys, so these tests seed them as that version did, after the first apply. Read stands in for
+ * what they may do (Core revokes the real ones, which were publishing keys, when it starts).
+ */
+async function importKeysAsBefore(...extra: Array<ReturnType<typeof storeKey>>) {
+  for (const {row} of [keys.dev, keys.revoked, keys.betaOwner, ...extra]) {
+    const workspaceId = String(row.orgId)
+    const creator = await WorkspaceMembershipModel.findOne({
+      workspaceId,
+      pendingWorkosUserId: String(row.createdByUserId),
+      status: "active",
+    }).lean()
+    if (!creator) throw new Error(`no imported membership for ${String(row.name)}`)
+    await AccessCredentialModel.create({
+      credentialId: row.keyId,
+      prefix: "msk",
+      credentialKind: "workspace",
+      workspaceId,
+      name: row.name,
+      env: row.env,
+      hash: row.hash,
+      last4: row.last4,
+      scopes: ["read"],
+      createdByMembershipId: creator.membershipId,
+      lastUsedAt: row.lastUsedAt,
+      revokedAt: row.revokedAt,
+      createdAt: row.createdAt,
+    })
+  }
+}
+
 /** Everything in the source database, for proving the script never changed it. */
 async function snapshotSource() {
   const collections = (await sourceDb().listCollections().toArray()).map(entry => entry.name).sort()
@@ -493,13 +526,8 @@ describe("dry run", () => {
 
     expect(report).toEqual({
       mode: "dry-run",
-      counts: {orgs: 4, memberships: 7, invitations: 3, credentials: 4, skippedKeys: 3},
-      keysWithoutCreator: [
-        {orgId: ORG_ACME, keyId: keys.removedCreator.row.keyId, name: "Left the company"},
-        {orgId: ORG_ACME, keyId: keys.ghostCreator.row.keyId, name: "Unknown creator"},
-        {orgId: ORG_GAMMA, keyId: keys.gammaRevoked.row.keyId, name: "Gamma dead key"},
-      ],
-      malformedKeys: [],
+      counts: {orgs: 4, memberships: 7, invitations: 3, skippedKeys: 7},
+      publishingKeys: expect.any(Array),
       ownerlessOrgs: [ORG_GAMMA],
       synthesizedOwners: [ORG_BETA],
       promotedOwners: [ORG_DELTA],
@@ -726,66 +754,21 @@ describe("apply", () => {
     expect(await WorkspaceInvitationModel.countDocuments({invitationId: invitationIds.orphan})).toBe(0)
   })
 
-  test("maps credentials and keeps revoked keys with their dates", async () => {
-    await run({apply: true})
+  test("imports no key: each Store key of a known org is reported once as a publishing key", async () => {
+    const report = await run({apply: true})
 
-    const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
-    const adminHex = await sourceMembershipHex(U.acmeAdmin, ORG_ACME, "admin")
-
-    const dev = await AccessCredentialModel.findOne({credentialId: keys.dev.row.keyId}).lean()
-    expect(dev).toMatchObject({
-      prefix: "msk",
-      credentialKind: "workspace",
-      workspaceId: ORG_ACME,
-      name: "Dev laptop",
-      env: "local",
-      hash: keys.dev.row.hash,
-      last4: keys.dev.row.last4,
-      scopes: ["miniapps.publish"],
-      packageNames: [],
-      createdByMembershipId: `wm_${devHex}`,
-      createdByMentraUserId: null,
-      createdByEmail: "dev@acme.example",
-      issuedByService: null,
-      expiresAt: null,
-      lastUsedAt: at("2026-09-30T08:15:00.000Z"),
-      revokedAt: null,
-      createdAt: at("2026-02-02T09:00:00.000Z"),
-    })
-
-    // A revoked key is kept, with the dates it had in the Store.
-    const revoked = await AccessCredentialModel.findOne({credentialId: keys.revoked.row.keyId}).lean()
-    expect(revoked).toMatchObject({
-      createdByMembershipId: `wm_${adminHex}`,
-      lastUsedAt: at("2026-03-01T10:00:00.000Z"),
-      revokedAt: at("2026-04-01T10:00:00.000Z"),
-      createdAt: at("2026-02-03T09:00:00.000Z"),
-    })
-
-    // An app-scoped key belongs to the Store service, restricted to its package.
-    const app = await AccessCredentialModel.findOne({credentialId: keys.app.row.keyId}).lean()
-    expect(app).toMatchObject({
-      workspaceId: ORG_ACME,
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.acme.scanner"],
-      issuedByService: "store",
-      createdByEmail: STAFF_EMAIL,
-      createdByMembershipId: null,
-      createdAt: at("2026-02-04T09:00:00.000Z"),
-    })
-
-    // A key created by the synthesized owner is bound to the synthesized membership.
-    const beta = await AccessCredentialModel.findOne({credentialId: keys.betaOwner.row.keyId}).lean()
-    expect(beta?.createdByMembershipId).toBe(`wm_owner_${ORG_BETA}`)
-  })
-
-  test("skips keys whose creator has no membership, and keys of unknown orgs", async () => {
-    await run({apply: true})
-
-    const ids = (await AccessCredentialModel.find({}).lean()).map(row => row.credentialId).sort()
-    expect(ids).toEqual(
-      [keys.dev.row.keyId, keys.revoked.row.keyId, keys.app.row.keyId, keys.betaOwner.row.keyId].sort(),
+    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
+    const known = [keys.dev, keys.revoked, keys.app, keys.removedCreator, keys.ghostCreator, keys.betaOwner, keys.gammaRevoked]
+    expect([...report.publishingKeys].sort((a, b) => String(a.keyId).localeCompare(String(b.keyId)))).toEqual(
+      known
+        .map(({row}) => ({orgId: String(row.orgId), keyId: row.keyId, name: String(row.name)}))
+        .sort((a, b) => a.keyId.localeCompare(b.keyId)),
     )
+    expect(report.counts.skippedKeys).toBe(known.length)
+    // The report names keys by id and name, never by hash.
+    const printed = JSON.stringify(report)
+    for (const key of SOURCE_KEYS) expect(printed).not.toContain(String(key.hash))
+    for (const key of known) expect(await validateCredentialToken(key.token)).toBeNull()
   })
 
   test("records one workspace.imported audit event per org, as the system", async () => {
@@ -802,41 +785,7 @@ describe("apply", () => {
       })
     }
     const acme = events.find(event => event.workspaceId === ORG_ACME)!
-    expect(acme.after).toEqual({name: "Acme Robotics", created: true, memberships: 4, invitations: 2, credentials: 3})
-  })
-
-  test("a migrated key validates before its creator has ever signed in", async () => {
-    await run({apply: true})
-
-    // No membership has been claimed: nobody has signed in.
-    expect(await WorkspaceMembershipModel.countDocuments({mentraUserId: {$ne: null}})).toBe(0)
-
-    expect(await validateCredentialToken(keys.dev.token)).toEqual({
-      kind: "credential",
-      credentialId: keys.dev.row.keyId,
-      credentialKind: "workspace",
-      workspaceId: ORG_ACME,
-      scopes: ["miniapps.publish"],
-      packageNames: [],
-      label: "Dev laptop",
-      createdByEmail: "dev@acme.example",
-      createdByMentraUserId: null,
-    })
-    expect(await validateCredentialToken(keys.app.token)).toMatchObject({
-      credentialId: keys.app.row.keyId,
-      workspaceId: ORG_ACME,
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.acme.scanner"],
-    })
-    // Bound to the synthesized (still pending) owner membership.
-    expect(await validateCredentialToken(keys.betaOwner.token)).toMatchObject({
-      workspaceId: ORG_BETA,
-      scopes: ["miniapps.publish"],
-    })
-    // A revoked key stays revoked, and a skipped key does not exist.
-    expect(await validateCredentialToken(keys.revoked.token)).toBeNull()
-    expect(await validateCredentialToken(keys.ghostCreator.token)).toBeNull()
-    expect(await validateCredentialToken(keys.removedCreator.token)).toBeNull()
+    expect(acme.after).toEqual({name: "Acme Robotics", created: true, memberships: 4, invitations: 2})
   })
 
   test("a person in several orgs keeps one membership, the highest role and then the earliest; the rest are reported", async () => {
@@ -862,9 +811,9 @@ describe("apply", () => {
       {orgId: ORG_ACME, membershipId: `wm_${String(betaOwnerInAcme)}`, userId: U.betaOwner, keptOrgId: ORG_BETA},
       {orgId: ORG_EPS, membershipId: `wm_${String(oliveInEps)}`, userId: U.acmeOwner, keptOrgId: ORG_ACME},
     ])
-    // Epsilon is left with no owner, for an Organization Admin; the dropped membership's key is not imported.
+    // Epsilon is left with no owner, for an Organization Admin; no key is imported.
     expect(report.ownerlessOrgs).toContain(ORG_EPS)
-    expect(report.keysWithoutCreator).toContainEqual({orgId: ORG_ACME, keyId: betaOwnersAcmeKey.row.keyId, name: "Beta owner in Acme"})
+    expect(report.publishingKeys).toContainEqual({orgId: ORG_ACME, keyId: betaOwnersAcmeKey.row.keyId, name: "Beta owner in Acme"})
     expect(await validateCredentialToken(betaOwnersAcmeKey.token)).toBeNull()
     expect(await WorkspaceMembershipModel.findOne({membershipId: `wm_owner_${ORG_BETA}`}).lean()).toMatchObject({status: "active", role: "owner"})
     // No Store user waits on more than one membership in Core.
@@ -900,6 +849,7 @@ describe("re-running apply", () => {
 
   test("never overwrites changes made in Core after the first run", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
 
     const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
     const adminHex = await sourceMembershipHex(U.acmeAdmin, ORG_ACME, "admin")
@@ -936,6 +886,7 @@ describe("re-running apply", () => {
 
   test("leaves a claimed membership and a repointed credential alone (first sign-in happened between runs)", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
 
     const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
     const adminHex = await sourceMembershipHex(U.acmeAdmin, ORG_ACME, "admin")
@@ -1057,6 +1008,7 @@ describe("re-running apply carries access removals made in the Store", () => {
 
   test("a key revoked in the Store stops validating, and the dry run reports it first without writing", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
     expect(await validateCredentialToken(keys.dev.token)).not.toBeNull()
 
     const revokedAt = at("2026-10-05T09:00:00.000Z")
@@ -1096,6 +1048,7 @@ describe("re-running apply carries access removals made in the Store", () => {
 
   test("a member removed in the Store before signing in is removed in Core, with their keys", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
     const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
     expect(await validateCredentialToken(keys.dev.token)).not.toBeNull()
 
@@ -1145,6 +1098,7 @@ describe("re-running apply carries access removals made in the Store", () => {
 
   test("a member removed in the Store after signing in is reported, not changed", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
     const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
     await WorkspaceMembershipModel.updateOne(
       {membershipId: `wm_${devHex}`},
@@ -1184,6 +1138,7 @@ describe("re-running apply carries access removals made in the Store", () => {
 
   test("a synthesized owner who now has a row of their own, under a new owner, gets that row's membership and role", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
     const synthesized = `wm_owner_${ORG_BETA}`
     expect(await WorkspaceMembershipModel.findOne({membershipId: synthesized}).lean()).toMatchObject({role: "owner", status: "active"})
     // The Store now lists the recorded owner as a member, and someone new as the owner, whom a verified
@@ -1334,6 +1289,7 @@ describe("re-running apply carries access removals made in the Store", () => {
       .collection("developer_org_invitations")
       .updateOne({invitationId: invitationIds.acmeAdmin}, {$set: {invitedByUserId: U.acmeDev}})
     await run({apply: true})
+    await importKeysAsBefore()
     const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
     expect(await validateCredentialToken(keys.dev.token)).not.toBeNull()
     await sourceDb()
@@ -1407,6 +1363,7 @@ describe("re-running apply carries access removals made in the Store", () => {
 
   test("a key the Store revoked is not moved to the replacement membership", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
     const devHex = await sourceMembershipHex(U.acmeDev, ORG_ACME, "member")
     const revokedAt = at("2026-10-05T09:00:00.000Z")
     await sourceDb().collection("developer_org_api_keys").updateOne({keyId: keys.dev.row.keyId}, {$set: {revokedAt}})
@@ -1458,12 +1415,11 @@ describe("re-running apply carries access removals made in the Store", () => {
       orgId: ORG_BETA,
       membershipId: `wm_owner_${ORG_BETA}`,
       userId: U.betaOwner,
-      skippedCredentialIds: [keys.betaOwner.row.keyId],
     }
     expect(dry.pendingCollisions).toEqual([collision])
     expect(report).toEqual({...dry, mode: "apply"})
-    // The skipped membership and its key are not counted as imported; the key is a skipped key.
-    expect(report.counts).toEqual({orgs: 4, memberships: 6, invitations: 3, credentials: 3, skippedKeys: 4})
+    // The skipped membership is not counted as imported; no key is.
+    expect(report.counts).toEqual({orgs: 4, memberships: 6, invitations: 3, skippedKeys: 7})
     expect(await WorkspaceMembershipModel.countDocuments({pendingWorkosUserId: U.betaOwner, status: "active"})).toBe(1)
     expect(await WorkspaceModel.find({}).distinct("workspaceId")).toEqual([ORG_ACME, ORG_BETA, ORG_DELTA, ORG_GAMMA])
     expect(await WorkspaceMembershipModel.countDocuments({workspaceId: ORG_BETA, status: "active"})).toBe(2)
@@ -1477,6 +1433,7 @@ describe("re-running apply carries access removals made in the Store", () => {
 
   test("a workspace deleted in Core is skipped and reported, and its keys stop validating", async () => {
     await run({apply: true})
+    await importKeysAsBefore()
     await WorkspaceModel.updateOne({workspaceId: ORG_ACME}, {$set: {status: "deleted", deletedAt: NOW}})
     const late = storeKey({orgId: ORG_ACME, name: "Late key", createdByUserId: U.acmeOwner})
     await sourceDb().collection("developer_org_api_keys").insertOne({...late.row})
@@ -1491,8 +1448,7 @@ describe("re-running apply carries access removals made in the Store", () => {
     expect(dry.skippedWorkspaces).toEqual([{orgId: ORG_ACME, status: "deleted"}])
     expect(report.skippedWorkspaces).toEqual([{orgId: ORG_ACME, status: "deleted"}])
     expect(await snapshotTarget()).toEqual(before)
-    // A service key and a member key of a deleted workspace do not resolve to a principal.
-    expect(await validateCredentialToken(keys.app.token)).toBeNull()
+    // A key of a deleted workspace does not resolve to a principal.
     expect(await validateCredentialToken(keys.dev.token)).toBeNull()
   })
 })
@@ -1589,89 +1545,34 @@ describe("publishing profiles of workspaces made in Core", () => {
 // --- Keys that are not imported ------------------------------------------
 
 describe("keys that are not imported", () => {
-  /** Every key id in the report's three skip lists, in order. */
-  const reportedKeyIds = (report: Awaited<ReturnType<typeof run>>) => [
-    ...report.malformedKeys.map(key => key.keyId),
-    ...report.keysWithoutCreator.map(key => key.keyId),
-    ...report.pendingCollisions.flatMap(collision => collision.skippedCredentialIds),
-  ]
-
-  /** The Store keys of the orgs the report covers (it names no key of a skipped org or an unknown one). */
-  async function sourceKeyCount(report: Awaited<ReturnType<typeof run>>) {
-    const skipped = new Set(report.skippedWorkspaces.map(entry => entry.orgId))
-    const orgs = SOURCE_ORGS.map(org => org.orgId).filter(orgId => !skipped.has(orgId))
-    return sourceDb().collection("developer_org_api_keys").countDocuments({orgId: {$in: orgs}})
-  }
-
-  test("a key that could never validate is reported once, with why, and never imported", async () => {
-    const bad = {
-      id: storeKey({orgId: ORG_ACME, name: "Short id", createdByUserId: U.acmeDev, keyId: "not-a-ulid"}),
-      lowerId: storeKey({orgId: ORG_ACME, name: "Lowercase id", createdByUserId: U.acmeDev, keyId: ulid().toLowerCase()}),
-      noId: storeKey({orgId: ORG_ACME, name: "No id", createdByUserId: U.acmeDev, keyId: undefined}),
-      // Malformed hashes no generated id could contain, so the report can be searched for them.
-      hash: storeKey({orgId: ORG_ACME, name: "Short hash", createdByUserId: U.acmeDev, hash: "short-hash-abc123"}),
-      upperHash: storeKey({
-        orgId: ORG_ACME,
-        name: "Uppercase hash",
-        createdByUserId: U.acmeDev,
-        hash: sha256Hex("x").toUpperCase(),
-      }),
-      env: storeKey({orgId: ORG_ACME, name: "Bad env", createdByUserId: U.acmeDev, env: "Prod_1"}),
-      noEnv: storeKey({orgId: ORG_ACME, name: "No env", createdByUserId: U.acmeDev, env: undefined}),
-      // Shape is checked for package keys too.
-      app: storeKey({orgId: ORG_ACME, name: "Bad package key", createdByUserId: STAFF_EMAIL, publishingPackage: "com.acme.x", hash: "package-hash-zz"}),
-      // Malformed and without a creator: it is malformed, and only that.
-      ghost: storeKey({orgId: ORG_ACME, name: "Ghost and bad env", createdByUserId: U.ghost, env: "BAD"}),
-    }
+  test("a key of any shape is reported once, by id and name, never by hash", async () => {
+    const odd = [
+      storeKey({orgId: ORG_ACME, name: "Short id", createdByUserId: U.acmeDev, keyId: "not-a-ulid"}),
+      storeKey({orgId: ORG_ACME, name: "No id", createdByUserId: U.acmeDev, keyId: undefined}),
+      storeKey({orgId: ORG_ACME, name: " ", createdByUserId: U.ghost, hash: "short-hash-abc123"}),
+    ]
     await sourceDb()
       .collection("developer_org_api_keys")
-      .insertMany(Object.values(bad).map(key => ({...key.row})))
-    const reason = {
-      id: "malformed_id",
-      lowerId: "malformed_id",
-      noId: "malformed_id",
-      hash: "malformed_hash",
-      upperHash: "malformed_hash",
-      env: "malformed_env",
-      noEnv: "malformed_env",
-      app: "malformed_hash",
-      ghost: "malformed_env",
-    } as const
+      .insertMany(odd.map(key => ({...key.row})))
 
     const dry = await withReadOnlyTarget(target => run({target}))
     const report = await run({apply: true})
 
     expect(report).toEqual({...dry, mode: "apply"})
-    expect(report.malformedKeys).toEqual(
-      (Object.keys(bad) as Array<keyof typeof bad>).map(name => ({
-        orgId: ORG_ACME,
-        keyId: bad[name].row.keyId ?? null,
-        name: bad[name].row.name,
-        reason: reason[name],
-      })),
+    expect(report.publishingKeys).toEqual(
+      expect.arrayContaining([
+        {orgId: ORG_ACME, keyId: "not-a-ulid", name: "Short id"},
+        {orgId: ORG_ACME, keyId: null, name: "No id"},
+        {orgId: ORG_ACME, keyId: odd[2]!.row.keyId, name: null},
+      ]),
     )
-    // The creator-less list is unchanged: the malformed ghost key is not in it too.
-    expect(report.keysWithoutCreator.map(key => key.keyId)).toEqual([
-      keys.removedCreator.row.keyId,
-      keys.ghostCreator.row.keyId,
-      keys.gammaRevoked.row.keyId,
-    ])
-    expect(report.counts).toEqual({orgs: 4, memberships: 7, invitations: 3, credentials: 4, skippedKeys: 3 + 9})
-    // Every key is either imported or reported exactly once.
-    const reported = reportedKeyIds(report)
-    expect(new Set(reported).size).toBe(reported.length)
-    expect(report.counts.skippedKeys).toBe(reported.length)
-    expect(report.counts.credentials + report.counts.skippedKeys).toBe(await sourceKeyCount(report))
-    expect(await AccessCredentialModel.countDocuments({})).toBe(4)
-    expect(await AccessCredentialModel.countDocuments({name: {$in: Object.values(bad).map(key => key.row.name)}})).toBe(0)
-    // No secret material: the report names keys by id and name, never by hash.
-    const printed = JSON.stringify(report)
-    for (const key of [...SOURCE_KEYS, ...Object.values(bad).map(entry => entry.row)]) {
-      expect(printed).not.toContain(String(key.hash))
-    }
+    expect(report.counts.skippedKeys).toBe(7 + odd.length)
+    expect(report.publishingKeys).toHaveLength(7 + odd.length)
+    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
+    expect(JSON.stringify(report)).not.toContain("short-hash-abc123")
   })
 
-  test("a key bound to a colliding membership is reported with the collision only, a malformed one there as malformed only", async () => {
+  test("a key bound to a colliding membership is reported once, like any other", async () => {
     await WorkspaceMembershipModel.create(
       membershipRow({
         membershipId: "wm_preexisting",
@@ -1683,32 +1584,13 @@ describe("keys that are not imported", () => {
         startedAt: NOW,
       }),
     )
-    const malformed = storeKey({orgId: ORG_BETA, name: "Beta bad hash", createdByUserId: U.betaOwner, hash: "nope"})
-    await sourceDb().collection("developer_org_api_keys").insertOne({...malformed.row})
 
-    const dry = await withReadOnlyTarget(target => run({target}))
     const report = await run({apply: true})
 
-    expect(report).toEqual({...dry, mode: "apply"})
-    expect(report.pendingCollisions).toEqual([
-      {orgId: ORG_BETA, membershipId: `wm_owner_${ORG_BETA}`, userId: U.betaOwner, skippedCredentialIds: [keys.betaOwner.row.keyId]},
-    ])
-    expect(report.malformedKeys).toEqual([
-      {orgId: ORG_BETA, keyId: malformed.row.keyId, name: "Beta bad hash", reason: "malformed_hash"},
-    ])
-    expect(report.keysWithoutCreator).toHaveLength(3)
-    expect(report.counts).toEqual({orgs: 4, memberships: 6, invitations: 3, credentials: 3, skippedKeys: 3 + 1 + 1})
-    const reported = reportedKeyIds(report)
-    expect(new Set(reported).size).toBe(reported.length)
-    expect(report.counts.skippedKeys).toBe(reported.length)
-    expect(report.counts.credentials + report.counts.skippedKeys).toBe(await sourceKeyCount(report))
+    expect(report.pendingCollisions).toEqual([{orgId: ORG_BETA, membershipId: `wm_owner_${ORG_BETA}`, userId: U.betaOwner}])
+    expect(report.publishingKeys.filter(key => key.keyId === keys.betaOwner.row.keyId)).toHaveLength(1)
+    expect(report.counts.skippedKeys).toBe(7)
     expect(await AccessCredentialModel.countDocuments({workspaceId: ORG_BETA})).toBe(0)
-  })
-
-  test("a conforming key is not reported", async () => {
-    const report = await run()
-    expect(report.malformedKeys).toEqual([])
-    expect(report.counts.credentials + report.counts.skippedKeys).toBe(await sourceKeyCount(report))
   })
 })
 
@@ -1848,6 +1730,7 @@ describe("re-running apply never leaves a workspace without an owner", () => {
     const ownerKey = storeKey({orgId: ORG_ACME, name: "Owner key", createdByUserId: U.acmeOwner})
     await sourceDb().collection("developer_org_api_keys").insertOne({...ownerKey.row})
     await run({apply: true})
+    await importKeysAsBefore(ownerKey)
     expect(await validateCredentialToken(ownerKey.token)).not.toBeNull()
     await removeInStore(ORG_ACME, U.acmeOwner)
     await removeInStore(ORG_ACME, U.acmeDev)
@@ -2182,7 +2065,7 @@ describe("command line", () => {
     expect(report).toEqual(JSON.parse(JSON.stringify(expected)))
     expect(report.targetCompared).toBe(true)
     expect(report.mode).toBe("dry-run")
-    expect(report.counts).toEqual({orgs: 4, memberships: 7, invitations: 3, credentials: 4, skippedKeys: 3})
+    expect(report.counts).toEqual({orgs: 4, memberships: 7, invitations: 3, skippedKeys: 7})
     expect(await targetCounts()).toEqual({
       Workspace: 0,
       WorkspaceMembership: 0,

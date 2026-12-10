@@ -4,9 +4,12 @@
  *
  *  - Everyone: connecting their own AI client to the MCP's URL, one tab per client. The client signs them in to
  *    Mentra and asks which of their miniapps it may use; Connected apps on their Mentra account lists and revokes it.
- *  - Whoever may create keys: workspace keys, for a system or a script. A key uses the workspace's miniapps as the
- *    member who created it, over REST (or the MCP, sent as a bearer): their read tools always (`tools.read`), and their write tools when
- *    it may make changes (`tools.write`). This panel lists only keys that can call tools; publishing keys stay in Keys.
+ *  - Whoever may create keys (Developers, Admins and Owners): Keys, the one place a workspace key is made, for a
+ *    system, a script or an AI client. A key has Read, always, and Write when it is given it, and acts as the member
+ *    who created it, never beyond their role now (`keyCapabilities`): Read reaches the workspace's miniapps' read
+ *    tools (REST, or the MCP as a bearer) and, for an Admin or Owner, Fleet's reads of the workspace, its miniapps'
+ *    settings included; Write adds their write tools and, for an Admin or Owner, Fleet's changes (settings,
+ *    assigning, pinning). Every key of the workspace the viewer may see is listed.
  *  - Everyone: the tools a key they made would reach, by their role, per miniapp, read from the manifests by Core
  *    (`GET /:workspaceId/tools`, the list `GET /api/tools` gives such a key): what each does, its inputs and answer,
  *    whether it reads or makes changes, and a `curl` with this environment's address. Each miniapp is a section,
@@ -24,28 +27,29 @@ import type {
   WorkspaceToolsResponse,
   WorkspaceToolView,
 } from "@mentra/workspace-contract";
+import type { WorkspaceKeyAccess } from "@mentra/workspace-contract";
 import { ChevronRight } from "lucide-react";
 import { useId, useReducer, useState, type FormEvent } from "react";
 import type { WorkspaceApi } from "../api";
-import { formatDate, formatDateTime } from "../lib/format";
 import { cn } from "../lib/utils";
 import { PlainLink, type ShellLinkComponent } from "../shell/link";
 import { credentialsQuery, toolsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
 import { can, canCreateCredentials } from "../roles";
-import { licenseStrings } from "../strings/licenses";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Badge, CopyButton, ErrorNotice, Panel, QueryGate, Restricted } from "./common";
-import { ConfirmDialog, useAsking } from "./confirm-dialog";
-import { createCredentialAndReveal, expiryFromDateInput, secretReducer, type SecretState } from "./credentials-panel";
+import {
+  createCredentialAndReveal,
+  expiryFromDateInput,
+  KeysTable,
+  secretReducer,
+  tomorrow,
+  type SecretState,
+} from "./credentials-panel";
 import { tileLetter } from "./licenses/product";
 import { KeySecretDialog } from "./secret-dialog";
-
-/** A key's scopes: it uses the miniapps' read tools, and their write tools too when it may make changes. */
-export const TOOLS_READ_SCOPE = "tools.read";
-export const TOOLS_WRITE_SCOPE = "tools.write";
 
 /** Where this Core's MCP and its REST face answer (`/api/portal/me`'s `integrations`). */
 export interface IntegrationUrls {
@@ -55,18 +59,11 @@ export interface IntegrationUrls {
   toolsUrl: string;
 }
 
-/** The keys this panel shows: a workspace's keys that can call tools. */
-export function integrationKeys(credentials: CredentialView[]): CredentialView[] {
-  return credentials.filter(
-    (credential) => credential.scopes.includes(TOOLS_READ_SCOPE) || credential.scopes.includes(TOOLS_WRITE_SCOPE),
-  );
-}
-
 /** The Integrations page's parts, one per tab of its header (`HeaderTabs`), in order. */
 export type IntegrationsTab = "connect" | "keys" | "tools";
 export const INTEGRATIONS_TABS: ReadonlyArray<{ key: IntegrationsTab; label: string }> = [
   { key: "connect", label: "Connect AI client" },
-  { key: "keys", label: "Workspace keys" },
+  { key: "keys", label: "Keys" },
   { key: "tools", label: "Available tools" },
 ];
 
@@ -116,7 +113,7 @@ export function IntegrationsScreen({
       workspaceId,
       {
         name: input.name,
-        scopes: input.write ? [TOOLS_READ_SCOPE, TOOLS_WRITE_SCOPE] : [TOOLS_READ_SCOPE],
+        access: (input.write ? ["read", "write"] : ["read"]) satisfies WorkspaceKeyAccess[],
         ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
       },
       (revealed) => dispatch({ type: "created", ...revealed }),
@@ -132,8 +129,8 @@ export function IntegrationsScreen({
         </Panel>
       ) : tab === "keys" ? (
         <Panel
-          title="Workspace keys"
-          description="Let a system or script use this workspace's miniapps. A key acts as the person who created it."
+          title="Keys"
+          description="Let a system, a script or an AI client use this workspace as you. A key acts as the person who created it, and never does more than their role allows."
         >
           <QueryGate result={detailResult}>
             {(detail) =>
@@ -143,7 +140,7 @@ export function IntegrationsScreen({
                 <QueryGate result={listResult}>
                   {(credentials) => (
                     <KeysContent
-                      keys={integrationKeys(credentials)}
+                      keys={credentials}
                       canCreate={mayCreate}
                       toolsUrl={urls.toolsUrl}
                       busy={create.isPending || revoke.isPending}
@@ -163,7 +160,7 @@ export function IntegrationsScreen({
       ) : (
         <Panel
           title="Tools"
-          description="What a workspace key can call, as your role allows: a key you create reaches exactly these. Tools that make changes need a key that can make changes."
+          description="What a workspace key can call, as your role allows: a key you create reaches exactly these. Tools that make changes need a key with Write."
         >
           <QueryGate result={toolsResult}>
             {(tools) => <ToolsList tools={tools} toolsUrl={urls.toolsUrl} {...(miniappsLink ? { miniappsLink } : {})} />}
@@ -247,15 +244,12 @@ export function ClientSteps({ mcpUrl, initialClient = "Claude" }: { mcpUrl: stri
       <div id={panelId} role="tabpanel">
         {stepsFor(client, mcpUrl)}
       </div>
-      <p className="text-muted-foreground">
-        Disconnect it any time from Connected apps in your Mentra account. Miniapps this workspace assigns you aren't
-        available this way yet: use a workspace key for those.
-      </p>
+      <p className="text-muted-foreground">Disconnect it any time from Connected apps in your Mentra account.</p>
     </div>
   );
 }
 
-/** A key to create: its name, whether it may make changes, and when it expires. */
+/** A key to create: its name, whether it has Write (Read it always has), and when it expires. */
 interface KeyInput {
   name: string;
   write: boolean;
@@ -278,9 +272,6 @@ function KeysContent({ keys, canCreate, toolsUrl, busy, createError, onCreate, o
   const [write, setWrite] = useState(false);
   const nameId = useId();
   const expiresId = useId();
-  const ask = useAsking<CredentialView>((credential) => credential.credentialId, busy);
-  const asking = ask.asking;
-  const t = licenseStrings.confirm;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -297,34 +288,48 @@ function KeysContent({ keys, canCreate, toolsUrl, busy, createError, onCreate, o
   return (
     <div className="space-y-5">
       {canCreate ? (
-        <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
-          <div className="grid gap-2">
-            <Label htmlFor={nameId}>Name</Label>
-            <Input
-              id={nameId}
-              required
-              maxLength={64}
-              autoComplete="off"
-              placeholder="Reporting system"
-              className="w-56"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
+        <form onSubmit={submit} className="space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor={nameId}>Name</Label>
+              <Input
+                id={nameId}
+                required
+                maxLength={64}
+                autoComplete="off"
+                placeholder="Reporting system"
+                className="w-56"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor={expiresId}>Expires (optional)</Label>
+              <Input
+                id={expiresId}
+                type="date"
+                min={tomorrow()}
+                className="w-44"
+                value={expires}
+                onChange={(event) => setExpires(event.target.value)}
+              />
+            </div>
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor={expiresId}>Expires (optional)</Label>
-            <Input id={expiresId} type="date" className="w-44" value={expires} onChange={(event) => setExpires(event.target.value)} />
-          </div>
-          <Checkbox
-            label="Can make changes"
-            className="h-9"
-            checked={write}
-            onChange={(event) => setWrite(event.target.checked)}
-          />
+          <fieldset className="space-y-1">
+            <legend className="mb-1 text-sm font-semibold">Permissions</legend>
+            <Checkbox label="Read" checked disabled readOnly />
+            <p className="text-muted-foreground pb-1 pl-8 text-sm">
+              Read tools, and for an admin or owner this workspace's miniapps and their settings, devices and people.
+            </p>
+            <Checkbox label="Write" checked={write} onChange={(event) => setWrite(event.target.checked)} />
+            <p className="text-muted-foreground pl-8 text-sm">
+              Tools that make changes, and for an admin or owner changing miniapp settings, installing and pinning miniapps.
+            </p>
+          </fieldset>
           <Button type="submit" disabled={busy || name.trim() === ""}>
             Create key
           </Button>
-          <div className="basis-full empty:hidden">
+          <div className="empty:hidden">
             <ErrorNotice error={createError} />
           </div>
         </form>
@@ -344,67 +349,7 @@ function KeysContent({ keys, canCreate, toolsUrl, busy, createError, onCreate, o
         </p>
       </div>
 
-      {keys.length === 0 ? (
-        <Restricted>No workspace keys yet.</Restricted>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted-foreground text-xs">
-              <tr>
-                <th className="py-3 pr-4 font-semibold">Key</th>
-                <th className="py-3 pr-4 font-semibold">Access</th>
-                <th className="py-3 pr-4 font-semibold">Expires</th>
-                <th className="py-3 pr-4 font-semibold">Last used</th>
-                <th className="py-3 font-semibold">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {keys.map((credential) => (
-                <tr key={credential.credentialId} className="border-t align-top">
-                  <td className="py-3 pr-4">
-                    <div className="text-[15px] font-semibold">{credential.name}</div>
-                    <code className="text-muted-foreground text-xs">{credential.display}</code>
-                    <div className="text-muted-foreground text-xs">
-                      {credential.createdByEmail ? `Created by ${credential.createdByEmail}` : null}
-                    </div>
-                  </td>
-                  <td className="py-3 pr-4">{credential.scopes.includes(TOOLS_WRITE_SCOPE) ? "Read and change" : "Read"}</td>
-                  <td className="py-3 pr-4">{credential.expiresAt ? formatDate(credential.expiresAt) : "Never"}</td>
-                  <td className="py-3 pr-4">{credential.lastUsedAt ? formatDateTime(credential.lastUsedAt) : "Never used"}</td>
-                  <td className="py-3 text-right">
-                    <Button
-                      ref={ask.trigger(credential.credentialId)}
-                      type="button"
-                      variant="destructive-secondary"
-                      size="sm"
-                      aria-label={`Revoke ${credential.name}`}
-                      disabled={busy}
-                      onClick={() => ask.ask(credential, keys)}
-                    >
-                      Revoke
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {asking ? (
-        <ConfirmDialog
-          title={t.revokeKey.title(asking.name)}
-          description={t.revokeKey.body}
-          cancelLabel={t.cancel}
-          confirmLabel={t.revokeKey.action}
-          onConfirm={async () => {
-            await onRevoke(asking.credentialId);
-            return null;
-          }}
-          onClose={ask.close}
-        />
-      ) : null}
+      <KeysTable keys={keys} busy={busy} onRevoke={onRevoke} />
     </div>
   );
 }

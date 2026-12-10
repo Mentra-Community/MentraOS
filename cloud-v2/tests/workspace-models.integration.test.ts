@@ -657,12 +657,10 @@ describe("workspace models (local replica set)", () => {
         last4: "abcd",
       })
       expect(workspaceKey.scopes).toEqual([])
-      expect(workspaceKey.packageNames).toEqual([])
       for (const field of [
         "createdByMembershipId",
         "createdByMentraUserId",
         "createdByEmail",
-        "issuedByService",
         "expiresAt",
         "lastUsedAt",
         "revokedAt",

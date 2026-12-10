@@ -7,8 +7,9 @@
  *   GET /api/portal/fleet/workspaces/:workspaceId/configuration-files/:sha256               — a saved file's bytes
  *   POST /api/portal/fleet/workspaces/:workspaceId/miniapp-forms/process                    — Process for a form setting
  *
- * Requests authenticate with "Authorization: Bearer <MENTRA_WORKSPACE_KEY>": a workspace key created with
- * `fleet.read` (reads) and `miniapps.assign` (writes). Core forwards them to Fleet as the member who created the key.
+ * Requests authenticate with "Authorization: Bearer <MENTRA_WORKSPACE_KEY>": a workspace key made under Integrations →
+ * Keys, Read for reads and Read/Write for writes, by an Admin or Owner (a key never holds more than its creator's role,
+ * and Fleet needs `fleet.read` and `miniapps.assign`). Core forwards them to Fleet as the member who created the key.
  * A PUT replaces every value (a key left out is cleared); a file value is `{name, type, size, sha256}` and its bytes
  * go in `files`, base64 by SHA-256, as the Portal sends them.
  */
@@ -44,7 +45,7 @@ function describeStatus(status: number, what: string): string {
     case 401:
       return `unauthorized (401) ${what} — MENTRA_WORKSPACE_KEY was rejected (revoked, expired, another deployment, or its creator lost the role it needs)`;
     case 403:
-      return `forbidden (403) ${what} — the key lacks fleet.read (reads) or miniapps.assign (writes), is restricted to packages, or belongs to another workspace than MENTRA_WORKSPACE_ID`;
+      return `forbidden (403) ${what} — the key is Read only (writes need Read/Write), its creator is no longer an Admin or Owner, or it belongs to another workspace than MENTRA_WORKSPACE_ID`;
     case 404:
       return `not found (404) ${what} — wrong workspace or assignment id, or Fleet is not installed on this deployment`;
     default:

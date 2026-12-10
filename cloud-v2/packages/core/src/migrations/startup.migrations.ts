@@ -31,6 +31,7 @@ import { WorkspaceMembershipModel } from "../models/workspace-membership.model";
 import { WorkspaceModel } from "../models/workspace.model";
 import { LegacyBrowserIdentityModel } from "../models/legacy-browser-identity.model";
 import { convertLegacyAdminKeys } from "../services/workspaces/legacy-admin-keys";
+import { migrateWorkspaceKeyAccess } from "../services/workspaces/workspace-key-access";
 
 const logger = createLogger("core").child({ component: "startup-migrations" });
 
@@ -131,6 +132,10 @@ export async function runStartupMigrations(): Promise<void> {
   // request is served, and hold every operator scope (one converted earlier
   // is widened). A key that fails is logged and retried next start.
   await convertLegacyAdminKeys();
+  // Workspace keys made before Read and Write get the access that keeps them doing what they did (a publish-only
+  // key is revoked), before any request is served. Operator keys are untouched. A key that fails is logged and
+  // retried next start.
+  await migrateWorkspaceKeyAccess();
   // A person may belong to several workspaces. The one-workspace guards an earlier release kept in the
   // memberships collection (`_id` "ows:<mentraUserId>") no longer mean anything: remove them. Idempotent; a
   // failure is logged and retried at the next start, and a guard left behind refuses nothing.

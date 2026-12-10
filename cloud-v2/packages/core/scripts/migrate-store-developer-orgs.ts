@@ -103,20 +103,13 @@
  *    import vouches for what the Store had pending, so each stays acceptable as it
  *    was in the Store. The inviter's membership, when imported, is linked
  *    (`invitedByMembershipId`), so ending that membership revokes the invitation.
- *  - Credentials: every API key, revoked ones included, with their dates. A key
- *    with a `publishingPackage` is a Store-issued package key. Any other key is
- *    bound to its creator's membership; a key whose creator has none is reported
- *    (`keysWithoutCreator`) and skipped. A key that does not have the shape of a
- *    Core credential (ULID id, 64-character lowercase hex hash, lowercase
- *    alphanumeric env) could never validate, so it is reported with the reason
- *    (`malformedKeys`: `malformed_id`, `malformed_hash` or `malformed_env`) and
- *    skipped too. Every key not imported is reported exactly once, in
- *    `malformedKeys`, `keysWithoutCreator` or a `pendingCollisions` entry, and
- *    `counts.skippedKeys` is how many that is. The report never carries a hash.
- *
- * Keys keep their `env` label, so the Core deployment must list every label in
- * `CLOUD_CORE_CREDENTIAL_ENVIRONMENTS` (the script prints the labels it found) or
- * those keys will not validate.
+ *  - API keys: none are imported. Every Store key is a publishing key, and Core's
+ *    workspace keys read and write a workspace's miniapps instead (Read and Write);
+ *    nothing takes a publishing key. Each Store key is reported once, in
+ *    `publishingKeys`, and `counts.skippedKeys` is how many that is. Keys an earlier
+ *    run imported are still kept in step below (revoked, or moved with their
+ *    membership); Core revokes them at its next start (`workspace-key-access.ts`).
+ *    The report never carries a hash.
  *
  * Safety: `--apply` refuses unless both URLs are local (`mongodb://` on
  * 127.0.0.1, localhost or [::1], without credentials) or `--i-understand-remote` is
@@ -195,18 +188,12 @@ type SourceInvitation = {
   createdAt?: Date
 }
 
+/** The parts of a Store key this script reads: it is reported, and its revocation carried, never imported. */
 type SourceApiKey = {
   keyId?: unknown
   orgId: string
   name?: unknown
-  env?: unknown
-  hash?: unknown
-  last4?: unknown
-  createdByUserId?: string | null
-  publishingPackage?: string | null
-  lastUsedAt?: Date | null
   revokedAt?: Date | null
-  createdAt?: Date
 }
 
 type SourceRole = "owner" | "admin" | "member"
@@ -218,13 +205,6 @@ const ROLE_RANK: Record<SourceRole, number> = {member: 0, admin: 1, owner: 2}
 /** The same order on the imported roles, for the one membership a person keeps across orgs. */
 const PLANNED_ROLE_RANK: Record<WorkspaceRole, number> = {member: 0, developer: 0, admin: 1, owner: 2}
 
-/** The parts of a credential token (`msk_<env>_<ulid>.<secret>`), as `validateCredentialToken` reads them. */
-const KEY_ID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/
-const KEY_HASH_PATTERN = /^[0-9a-f]{64}$/
-const KEY_ENV_PATTERN = /^[a-z0-9]+$/
-
-const PUBLISH_SCOPE = "miniapps.publish"
-const STORE_SERVICE = "store"
 /** A Core membership id made from a Store membership row's ObjectId (`wm_<24 hex>`). */
 const SOURCE_ROW_MEMBERSHIP_ID = /^wm_[0-9a-f]{24}$/
 const SYSTEM_ACTOR = {kind: "system"} as const
@@ -260,22 +240,16 @@ export class UsageError extends Error {
   }
 }
 
-/** Why a key could never validate as a Core credential: the first of its parts that is wrong. */
-export type MalformedKeyReason = "malformed_id" | "malformed_hash" | "malformed_env"
-
 export type MigrationReport = {
   mode: "dry-run" | "apply"
   /**
    * What the run imports (rows an earlier run imported count again) in the orgs it does not skip.
-   * With the target compared, memberships and credentials a `pendingCollisions` entry skips are left
-   * out. `skippedKeys` is every Store key of those orgs that is not imported, each reported once:
-   * in `malformedKeys`, `keysWithoutCreator` or a `pendingCollisions` entry.
+   * With the target compared, memberships a `pendingCollisions` entry skips are left out. `skippedKeys`
+   * is every Store key of those orgs (none is imported), each reported once in `publishingKeys`.
    */
-  counts: {orgs: number; memberships: number; invitations: number; credentials: number; skippedKeys: number}
-  /** Keys bound to a creator who has no membership in the org: not imported. */
-  keysWithoutCreator: Array<{orgId: string; keyId: string; name: string}>
-  /** Keys whose id, hash or env could never validate as a Core credential: not imported. `keyId` is null when absent. */
-  malformedKeys: Array<{orgId: string; keyId: string | null; name: string | null; reason: MalformedKeyReason}>
+  counts: {orgs: number; memberships: number; invitations: number; skippedKeys: number}
+  /** Store publishing keys: not imported, since Core has no publishing keys. `keyId` and `name` are null when absent. */
+  publishingKeys: Array<{orgId: string; keyId: string | null; name: string | null}>
   /** Orgs imported with no owner, for an Organization Admin to recover. */
   ownerlessOrgs: string[]
   /** Orgs whose creator pointer became a pending owner membership. */
@@ -286,8 +260,8 @@ export type MigrationReport = {
   duplicateMemberships: Array<{orgId: string; userId: string}>
   /**
    * Memberships not imported because their person keeps a membership in another org (`keptOrgId`): one
-   * membership per person, the highest role, the earliest among equals. Keys bound to one are in
-   * `keysWithoutCreator`; an org this leaves with no owner is in `ownerlessOrgs`.
+   * membership per person, the highest role, the earliest among equals. An org this leaves with no
+   * owner is in `ownerlessOrgs`.
    */
   otherOrgMemberships: Array<{orgId: string; membershipId: string; userId: string; keptOrgId: string}>
   /**
@@ -337,8 +311,8 @@ export type MigrationReport = {
   revokedInvitations: Array<{orgId: string; invitationId: string}>
   /** Claimed (signed-in) memberships whose Store membership is gone: reported, never changed. */
   claimedMembershipDrift: Array<{orgId: string; membershipId: string; mentraUserId: string}>
-  /** Memberships not imported because the person already holds another unclaimed one there, with their skipped keys. */
-  pendingCollisions: Array<{orgId: string; membershipId: string; userId: string; skippedCredentialIds: string[]}>
+  /** Memberships not imported because the person already holds another unclaimed one there. */
+  pendingCollisions: Array<{orgId: string; membershipId: string; userId: string}>
   /**
    * Unclaimed owner memberships whose Store membership is gone, kept because ending them would leave the
    * workspace without an owner. An Organization Admin decides in Core.
@@ -383,26 +357,9 @@ type PlannedInvitation = {
   createdAt: Date
 }
 
-type PlannedCredential = {
-  credentialId: string
-  name: string
-  env: string
-  hash: string
-  last4: string
-  packageNames: string[]
-  createdByMembershipId: string | null
-  createdByEmail: string | null
-  issuedByService: string | null
-  lastUsedAt: Date | null
-  revokedAt: Date | null
-  createdAt: Date
-  updatedAt: Date
-}
-
 /** What the source alone says about an org, recorded in the report unless the org is skipped. */
 type OrgFindings = {
-  keysWithoutCreator: MigrationReport["keysWithoutCreator"]
-  malformedKeys: MigrationReport["malformedKeys"]
+  publishingKeys: MigrationReport["publishingKeys"]
   duplicateMemberships: MigrationReport["duplicateMemberships"]
   otherOrgMemberships: MigrationReport["otherOrgMemberships"]
   owner: "present" | "promoted" | "synthesized" | "missing"
@@ -415,7 +372,6 @@ type OrgPlan = {
   updatedAt: Date
   memberships: PlannedMembership[]
   invitations: PlannedInvitation[]
-  credentials: PlannedCredential[]
   findings: OrgFindings
   /** What a re-run compares with Core, from every source row of the org (inactive ones too). */
   source: {
@@ -462,9 +418,8 @@ export async function migrateStoreDeveloperOrgs(options: MigrationOptions): Prom
 
   const report: MigrationReport = {
     mode: apply ? "apply" : "dry-run",
-    counts: {orgs: 0, memberships: 0, invitations: 0, credentials: 0, skippedKeys: 0},
-    keysWithoutCreator: [],
-    malformedKeys: [],
+    counts: {orgs: 0, memberships: 0, invitations: 0, skippedKeys: 0},
+    publishingKeys: [],
     ownerlessOrgs: [],
     synthesizedOwners: [],
     promotedOwners: [],
@@ -514,23 +469,6 @@ export async function migrateStoreDeveloperOrgs(options: MigrationOptions): Prom
     )
   }
 
-  const labels = [
-    ...new Set(
-      plans
-        .filter(
-          plan =>
-            !report.skippedWorkspaces.some(skipped => skipped.orgId === plan.orgId) &&
-            !report.workspaceProfiles.includes(plan.orgId),
-        )
-        .flatMap(plan => plan.credentials.map(credential => credential.env)),
-    ),
-  ].sort()
-  if (labels.length > 0) {
-    log(
-      `imported keys carry environment labels ${labels.join(", ")}; the Core deployment must list each in ` +
-        "CLOUD_CORE_CREDENTIAL_ENVIRONMENTS or those keys will not validate",
-    )
-  }
   return report
 }
 
@@ -584,7 +522,7 @@ function onePerPerson(orgs: SourceOrg[], rows: SourceRows, now: Date): PickedMem
   const best = new Map<string, Candidate>()
   for (const org of orgs) {
     const orgId = requireString(org.orgId, "developer org orgId")
-    const scratch: OrgFindings = {keysWithoutCreator: [], malformedKeys: [], duplicateMemberships: [], otherOrgMemberships: [], owner: "present"}
+    const scratch: OrgFindings = {publishingKeys: [], duplicateMemberships: [], otherOrgMemberships: [], owner: "present"}
     for (const membership of planMemberships(org, rows.memberships.get(orgId) ?? [], now, scratch)) {
       const candidate = {orgId, membership}
       const current = best.get(membership.sourceUserId)
@@ -598,7 +536,7 @@ function onePerPerson(orgs: SourceOrg[], rows: SourceRows, now: Date): PickedMem
 function planOrg(org: SourceOrg, rows: SourceRows, now: Date, log: (m: string) => void, picked: PickedMemberships): OrgPlan {
   const orgId = requireString(org.orgId, "developer org orgId")
   const createdAt = asDate(org.createdAt) ?? now
-  const findings: OrgFindings = {keysWithoutCreator: [], malformedKeys: [], duplicateMemberships: [], otherOrgMemberships: [], owner: "present"}
+  const findings: OrgFindings = {publishingKeys: [], duplicateMemberships: [], otherOrgMemberships: [], owner: "present"}
   const memberships = planMemberships(org, rows.memberships.get(orgId) ?? [], now, findings).filter(membership => {
     const kept = picked.get(membership.sourceUserId)
     if (!kept || kept.membershipId === membership.membershipId) return true
@@ -610,7 +548,7 @@ function planOrg(org: SourceOrg, rows: SourceRows, now: Date, log: (m: string) =
 
   const membershipByUser = new Map(memberships.map(membership => [membership.sourceUserId, membership]))
   const invitations = planInvitations(orgId, rows.invitations.get(orgId) ?? [], membershipByUser, now, log)
-  const credentials = planCredentials(orgId, rows.keys.get(orgId) ?? [], membershipByUser, now, findings)
+  reportStoreKeys(orgId, rows.keys.get(orgId) ?? [], findings)
 
   return {
     orgId,
@@ -619,7 +557,6 @@ function planOrg(org: SourceOrg, rows: SourceRows, now: Date, log: (m: string) =
     updatedAt: asDate(org.updatedAt) ?? createdAt,
     memberships,
     invitations,
-    credentials,
     findings,
     source: sourceState(orgId, rows),
   }
@@ -756,65 +693,13 @@ function planInvitations(
   })
 }
 
-function planCredentials(
-  orgId: string,
-  sourceRows: SourceApiKey[],
-  membershipByUser: Map<string, PlannedMembership>,
-  now: Date,
-  findings: OrgFindings,
-): PlannedCredential[] {
-  const planned: PlannedCredential[] = []
+/** Report each of the org's Store keys once: none is imported (see the file header). */
+function reportStoreKeys(orgId: string, sourceRows: SourceApiKey[], findings: OrgFindings): void {
   for (const row of sourceRows) {
+    const keyId = typeof row.keyId === "string" && row.keyId ? row.keyId : null
     const name = typeof row.name === "string" && row.name.trim() ? row.name : null
-    const reason = malformedReason(row)
-    if (reason) {
-      // Checked first: a malformed key is reported as malformed only, whoever created it.
-      findings.malformedKeys.push({orgId, keyId: typeof row.keyId === "string" ? row.keyId : null, name, reason})
-      continue
-    }
-    const keyId = row.keyId as string
-    const creator = stringOrNull(row.createdByUserId)
-    const packageName = stringOrNull(row.publishingPackage)
-    const member = packageName || !creator ? undefined : membershipByUser.get(creator)
-
-    // A key that is neither a Store package key nor tied to a known member would never validate.
-    if (!packageName && !member) {
-      findings.keysWithoutCreator.push({orgId, keyId, name: name ?? keyId})
-      continue
-    }
-
-    const createdAt = asDate(row.createdAt) ?? now
-    const revokedAt = asDate(row.revokedAt)
-    planned.push({
-      credentialId: keyId,
-      name: name ?? keyId,
-      env: row.env as string,
-      hash: row.hash as string,
-      last4: requireString(row.last4, `last4 of key ${keyId}`),
-      packageNames: packageName ? [packageName] : [],
-      createdByMembershipId: member?.membershipId ?? null,
-      // A Store package key records the staff email that issued it; a member's key shows their email.
-      createdByEmail: packageName ? creator : (member?.email ?? null),
-      issuedByService: packageName ? STORE_SERVICE : null,
-      lastUsedAt: asDate(row.lastUsedAt),
-      revokedAt,
-      createdAt,
-      updatedAt: revokedAt ?? createdAt,
-    })
+    findings.publishingKeys.push({orgId, keyId, name})
   }
-  return planned
-}
-
-/**
- * Why the key's id, hash or env is not what a Core token is made of (`msk_<env>_<ulid>.<secret>`,
- * hash = SHA-256 hex of the secret), or null when they all are. Such a key could never validate,
- * whoever created it.
- */
-function malformedReason(row: SourceApiKey): MalformedKeyReason | null {
-  if (typeof row.keyId !== "string" || !KEY_ID_PATTERN.test(row.keyId)) return "malformed_id"
-  if (typeof row.hash !== "string" || !KEY_HASH_PATTERN.test(row.hash)) return "malformed_hash"
-  if (typeof row.env !== "string" || !KEY_ENV_PATTERN.test(row.env)) return "malformed_env"
-  return null
 }
 
 // --- Compare with the target ------------------------------------------------
@@ -849,10 +734,9 @@ type TargetState = {
   pendingInvitationIds: string[]
   /** The email of each pending invitation, lowercased, by invitation id. */
   pendingInvitationEmails: Map<string, string>
-  /** Planned membership, invitation and credential ids that already exist in Core, in any state. */
+  /** Planned membership and invitation ids that already exist in Core, in any state. */
   existingMembershipIds: Set<string>
   existingInvitationIds: Set<string>
-  existingCredentialIds: Set<string>
 }
 
 /** What a run does to one org beyond inserting what is missing. */
@@ -870,11 +754,11 @@ type Reconciliation = {
   demotions: Array<{membershipId: string; fromRole: WorkspaceRole; toRole: WorkspaceRole}>
   roleDrift: Array<{membershipId: string; coreRole: string; storeRole: string; reason: RoleDriftReason}>
   claimedDrift: Array<{membershipId: string; mentraUserId: string}>
-  collisions: Array<{membershipId: string; userId: string; skippedCredentialIds: string[]}>
+  collisions: Array<{membershipId: string; userId: string}>
   invitationConflicts: Array<{invitationId: string; keptInvitationId: string}>
   keptLastOwners: Array<{membershipId: string; userId: string}>
   /** What this run inserts (absent from Core and not skipped). */
-  insert: {memberships: PlannedMembership[]; invitations: PlannedInvitation[]; credentials: PlannedCredential[]}
+  insert: {memberships: PlannedMembership[]; invitations: PlannedInvitation[]}
 }
 
 /** Read what the target holds for `plan`'s org: raw documents, so a read-only connection works too. */
@@ -893,7 +777,6 @@ async function readTargetState(
     invitations,
     existingMemberships,
     existingInvitations,
-    existingCredentials,
     roleChangesByPeople,
   ] = await Promise.all([
       collection(WorkspaceModel).findOne({workspaceId}, {...options, projection: {status: 1}}),
@@ -919,12 +802,6 @@ async function readTargetState(
         .find(
           {invitationId: {$in: plan.invitations.map(invitation => invitation.invitationId)}},
           {...options, projection: {invitationId: 1}},
-        )
-        .toArray(),
-      collection(AccessCredentialModel)
-        .find(
-          {credentialId: {$in: plan.credentials.map(credential => credential.credentialId)}},
-          {...options, projection: {credentialId: 1}},
         )
         .toArray(),
       // Role changes someone made in Core (in a portal or through the Store's Console), as opposed to
@@ -995,7 +872,6 @@ async function readTargetState(
     pendingInvitationEmails: new Map(invitations.map(row => [String(row.invitationId), String(row.email ?? "").trim().toLowerCase()])),
     existingMembershipIds: new Set(existingMemberships.map(row => String(row.membershipId))),
     existingInvitationIds: new Set(existingInvitations.map(row => String(row.invitationId))),
-    existingCredentialIds: new Set(existingCredentials.map(row => String(row.credentialId))),
   }
 }
 
@@ -1015,7 +891,7 @@ function reconcile(plan: OrgPlan, target: TargetState): Reconciliation {
     collisions: [],
     invitationConflicts: [],
     keptLastOwners: [],
-    insert: {memberships: [], invitations: [], credentials: []},
+    insert: {memberships: [], invitations: []},
   }
   if (target.workspaceStatus !== null && target.workspaceStatus !== "active") {
     return {...result, skippedStatus: target.workspaceStatus}
@@ -1160,27 +1036,15 @@ function reconcile(plan: OrgPlan, target: TargetState): Reconciliation {
     result.collisions.push({
       membershipId: membership.membershipId,
       userId: membership.sourceUserId,
-      skippedCredentialIds: plan.credentials
-        .filter(
-          credential =>
-            credential.createdByMembershipId === membership.membershipId &&
-            !target.existingCredentialIds.has(credential.credentialId),
-        )
-        .map(credential => credential.credentialId)
-        .sort(compareStrings),
     })
   }
 
   const skippedMemberships = new Set(result.collisions.map(collision => collision.membershipId))
-  const skippedCredentials = new Set(result.collisions.flatMap(collision => collision.skippedCredentialIds))
   result.insert = {
     memberships: plan.memberships.filter(
       membership => !skippedMemberships.has(membership.membershipId) && !target.existingMembershipIds.has(membership.membershipId),
     ),
     invitations: [] as PlannedInvitation[],
-    credentials: plan.credentials.filter(
-      credential => !skippedCredentials.has(credential.credentialId) && !target.existingCredentialIds.has(credential.credentialId),
-    ),
   }
 
   // Core keeps one pending invitation per email per workspace. A new Store invitation replaces a pending
@@ -1249,17 +1113,14 @@ function recordOrg(report: MigrationReport, plan: OrgPlan, result: Reconciliatio
   }
   const collisions = result?.collisions ?? []
   const skippedMemberships = new Set(collisions.map(collision => collision.membershipId))
-  const skippedCredentials = new Set(collisions.flatMap(collision => collision.skippedCredentialIds))
 
   report.counts.orgs += 1
   report.counts.memberships += plan.memberships.filter(membership => !skippedMemberships.has(membership.membershipId)).length
   const conflicted = new Set((result?.invitationConflicts ?? []).map(conflict => conflict.invitationId))
   report.counts.invitations += plan.invitations.filter(invitation => !conflicted.has(invitation.invitationId)).length
-  report.counts.credentials += plan.credentials.filter(credential => !skippedCredentials.has(credential.credentialId)).length
-  report.counts.skippedKeys += findings.malformedKeys.length + findings.keysWithoutCreator.length + skippedCredentials.size
+  report.counts.skippedKeys += findings.publishingKeys.length
 
-  report.keysWithoutCreator.push(...findings.keysWithoutCreator)
-  report.malformedKeys.push(...findings.malformedKeys)
+  report.publishingKeys.push(...findings.publishingKeys)
   report.duplicateMemberships.push(...findings.duplicateMemberships)
   report.otherOrgMemberships.push(...findings.otherOrgMemberships)
   if (findings.owner === "promoted") report.promotedOwners.push(orgId)
@@ -1316,13 +1177,13 @@ async function prepareTarget(source: Connection): Promise<void> {
  */
 async function importOrg(plan: OrgPlan, log: (message: string) => void): Promise<Reconciliation> {
   const {orgId} = plan
-  let inserted: {workspace: boolean; memberships: number; invitations: number; credentials: number}
+  let inserted: {workspace: boolean; memberships: number; invitations: number}
   let reconciliation: Reconciliation
   try {
     ;({reconciliation, inserted} = await withTransaction(async session => {
       const target = await readTargetState(mongoose.connection.db!, plan, session)
       const decided = reconcile(plan, target)
-      const nothing = {workspace: false, memberships: 0, invitations: 0, credentials: 0}
+      const nothing = {workspace: false, memberships: 0, invitations: 0}
       if (decided.skippedStatus !== null) return {reconciliation: decided, inserted: nothing}
 
       const {insert} = decided
@@ -1349,7 +1210,7 @@ async function importOrg(plan: OrgPlan, log: (message: string) => void): Promise
       } else if (decided.endMemberships.length > 0 || decided.demotions.length > 0 || insert.memberships.length > 0) {
         workspace = await bumpRevision(session, orgId, undefined)
       } else if (
-        decided.revokeCredentials.length + decided.revokeInvitationIds.length + insert.invitations.length + insert.credentials.length >
+        decided.revokeCredentials.length + decided.revokeInvitationIds.length + insert.invitations.length >
         0
       ) {
         await touchWorkspace(session, orgId)
@@ -1412,46 +1273,17 @@ async function importOrg(plan: OrgPlan, log: (message: string) => void): Promise
         ),
         session,
       )
-      const credentials = await bulkInsertOnly(
-        AccessCredentialModel,
-        insert.credentials.map(credential =>
-          insertOnly(
-            {credentialId: credential.credentialId},
-            {
-              prefix: "msk",
-              credentialKind: "workspace",
-              workspaceId: orgId,
-              name: credential.name,
-              env: credential.env,
-              hash: credential.hash,
-              last4: credential.last4,
-              scopes: [PUBLISH_SCOPE],
-              packageNames: credential.packageNames,
-              createdByMembershipId: credential.createdByMembershipId,
-              createdByMentraUserId: null,
-              createdByEmail: credential.createdByEmail,
-              issuedByService: credential.issuedByService,
-              expiresAt: null,
-              lastUsedAt: credential.lastUsedAt,
-              revokedAt: credential.revokedAt,
-              createdAt: credential.createdAt,
-              updatedAt: credential.updatedAt,
-            },
-          ),
-        ),
-        session,
-      )
 
-      if (createWorkspace || memberships + invitations + credentials > 0) {
+      if (createWorkspace || memberships + invitations > 0) {
         await recordWorkspaceEvent(session, {
           workspaceId: orgId,
           action: "workspace.imported",
           actor: SYSTEM_ACTOR,
           target: {workspaceId: orgId},
-          after: {name: plan.name, created: createWorkspace, memberships, invitations, credentials},
+          after: {name: plan.name, created: createWorkspace, memberships, invitations},
         })
       }
-      return {reconciliation: decided, inserted: {workspace: createWorkspace, memberships, invitations, credentials}}
+      return {reconciliation: decided, inserted: {workspace: createWorkspace, memberships, invitations}}
     }))
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
@@ -1464,9 +1296,8 @@ async function importOrg(plan: OrgPlan, log: (message: string) => void): Promise
   }
   log(
     inserted.workspace
-      ? `${orgId}: imported (${inserted.memberships} memberships, ${inserted.invitations} invitations, ${inserted.credentials} credentials)`
-      : `${orgId}: already imported (${inserted.memberships} memberships, ${inserted.invitations} invitations, ` +
-          `${inserted.credentials} credentials added since)`,
+      ? `${orgId}: imported (${inserted.memberships} memberships, ${inserted.invitations} invitations)`
+      : `${orgId}: already imported (${inserted.memberships} memberships, ${inserted.invitations} invitations added since)`,
   )
   const removals = [
     reconciliation.revokeCredentials.length && `${reconciliation.revokeCredentials.length} key(s) revoked`,

@@ -168,12 +168,23 @@ describe("audit events as sentences", () => {
     );
     const key = event("credential.created", {
       target: { credentialId: "01ABC", prefix: "msk", credentialKind: "workspace", workspaceId: "ws_1", name: "CI publisher" },
-      after: { scopes: ["miniapps.publish"], packageNames: [], expiresAt: null, createdByMembershipId: "wm_1", issuedByService: null },
+      after: { scopes: ["read"], expiresAt: null, createdByMembershipId: "wm_1" },
     });
-    expect(say(key)).toBe("Created the key CI publisher (all packages)");
-    expect(
-      say({ ...key, after: { scopes: ["miniapps.publish"], packageNames: ["com.acme.a", "com.acme.b"], expiresAt: "2026-12-31T23:59:59.000Z" } }),
-    ).toBe(`Created the key CI publisher (com.acme.a, com.acme.b, expires ${formatDate("2026-12-31T23:59:59.000Z")})`);
+    expect(say(key)).toBe("Created the key CI publisher (Read)");
+    expect(say({ ...key, after: { scopes: ["read", "write"], expiresAt: "2026-12-31T23:59:59.000Z" } })).toBe(
+      `Created the key CI publisher (Read/Write, expires ${formatDate("2026-12-31T23:59:59.000Z")})`,
+    );
+    // An older key's event, from before keys were Read or Read/Write, still reads.
+    expect(say({ ...key, after: { scopes: ["miniapps.publish"], packageNames: ["com.acme.a"], expiresAt: null } })).toBe(
+      "Created the key CI publisher",
+    );
+    const changed = event("credential.scopes_changed", {
+      target: { credentialId: "01ABC", name: "CI publisher" },
+      before: { scopes: ["tools.read", "tools.write"] },
+      after: { scopes: ["read", "write"], reason: "read_write_keys" },
+    });
+    expect(say(changed)).toBe("Changed the key CI publisher to Read/Write");
+    expect(actionLabel("credential.scopes_changed")).toBe("Key permissions changed");
     expect(say(event("credential.revoked", { target: { credentialId: "01ABC", name: "CI publisher" }, before: { revokedAt: null } }))).toBe(
       "Revoked the key CI publisher",
     );

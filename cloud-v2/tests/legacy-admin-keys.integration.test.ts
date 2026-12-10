@@ -283,11 +283,9 @@ describe("legacy admin keys", () => {
       env: "local",
       hash: key.hash,
       last4: key.last4,
-      packageNames: [],
       createdByEmail: address(key),
       createdByMembershipId: null,
       createdByMentraUserId: null,
-      issuedByService: null,
       expiresAt: null,
       revokedAt: null,
     })

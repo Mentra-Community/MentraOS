@@ -267,19 +267,6 @@ describe("operations", () => {
     expect(calls[0].url).toBe(`${BASE}/api/internal/workspaces/workspaces/a%2Fb%3Fc`)
   })
 
-  test("mintServiceCredential posts the request and returns the credential once", async () => {
-    const {client, calls} = clientFor(() => json({credentialId: "cred_1", token: "msk_dev_x.y"}))
-    const input = {
-      workspaceId: "ws_1",
-      name: "CI",
-      packageNames: ["com.example.app"],
-      issuedBy: {service: "store", actorEmail: "a@example.com"},
-    }
-    expect(await client.mintServiceCredential(input)).toEqual({credentialId: "cred_1", token: "msk_dev_x.y"})
-    expect(calls[0].url).toBe(`${BASE}/api/internal/workspaces/credentials`)
-    expect(JSON.parse(calls[0].body)).toEqual(input)
-  })
-
   test("resolveEmail posts the email, signed like every other call, and maps user_not_found to null", async () => {
     const {client, calls} = clientFor((request) =>
       JSON.parse(request.body).email === "a@example.com"
@@ -371,12 +358,6 @@ describe("operations", () => {
 })
 
 describe("response shape", () => {
-  const mint = {
-    workspaceId: "ws_1",
-    name: "CI",
-    packageNames: [],
-    issuedBy: {service: "store", actorEmail: "a@example.com"},
-  }
 
   test("rejects an authorize response without its decision or capabilities", async () => {
     const {allowed: _allowed, ...withoutDecision} = allowed()
@@ -429,7 +410,6 @@ describe("response shape", () => {
         credentialKind: "workspace",
         workspaceId: "ws_1",
         scopes: [],
-        packageNames: [],
         label: "CI",
       },
       workspaces: [],
@@ -446,15 +426,11 @@ describe("response shape", () => {
     }
   })
 
-  test("fails closed when a membership check or minted credential has the wrong shape", async () => {
+  test("fails closed when a membership check has the wrong shape", async () => {
     const memberships = clientFor(() => json({memberships: ["ws_1"]}))
     await expectClientError(memberships.client.checkMemberships("user_1", ["ws_1"]), "bad_response")
     const bareMap = clientFor(() => json({ws_1: null}))
     await expectClientError(bareMap.client.checkMemberships("user_1", ["ws_1"]), "bad_response")
-    const credential = clientFor(() => json({credentialId: "cred_1"}))
-    await expectClientError(credential.client.mintServiceCredential(mint), "bad_response")
-    const notAnObject = clientFor(() => json([{credentialId: "cred_1", token: "msk_dev_x.y"}]))
-    await expectClientError(notAnObject.client.mintServiceCredential(mint), "bad_response")
   })
 
   test("fails closed when a change page has the wrong shape", async () => {
@@ -556,15 +532,7 @@ describe("failures", () => {
     const error = await expectClientError(unauthorized.client.getWorkspace("ws_1"), "unauthorized")
     expect(error.status).toBe(401)
     const forbidden = clientFor(() => json({error: "forbidden"}, 403))
-    await expectClientError(
-      forbidden.client.mintServiceCredential({
-        workspaceId: "ws_1",
-        name: "CI",
-        packageNames: [],
-        issuedBy: {service: "fleet", actorEmail: "a@example.com"},
-      }),
-      "forbidden",
-    )
+    await expectClientError(forbidden.client.getWorkspace("ws_1"), "forbidden")
   })
 
   test("maps other client errors to bad_request and carries the error text", async () => {

@@ -331,8 +331,8 @@ export function createWorkspacesApi(): Hono<AppEnv> {
 
   // --- Credentials -----------------------------------------------------------
 
-  // Everyone who may revoke any key sees every key; a developer sees only their own (publishing access
-  // is not directory access, so other creators' emails stay hidden).
+  // Everyone who may revoke any key sees every key; a developer sees only their own (making keys is not
+  // directory access, so other creators' emails stay hidden).
   app.get("/:workspaceId/credentials", requireWorkspaceCapability("miniapps.credentials.create"), async (c) => {
     const workspaceId = c.req.param("workspaceId")
     const decision = c.get("workspaceAuthorization")
@@ -345,14 +345,15 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   // A person only: a key never creates a credential, so a leaked key cannot outlive its own revocation.
   app.post("/:workspaceId/credentials", person, requireWorkspaceCapability("miniapps.credentials.create"), async (c) => {
     const body = await readJsonObject(c)
-    const input: {name: string; scopes?: string[]; packageNames?: string[]; expiresAt: Date | null} = {
+    // Keys made before Read and Write had scopes and packages; a client still sending them is refused rather than
+    // given a key it did not ask for.
+    if ("scopes" in body || "packageNames" in body) fail("invalid_request", 'a key has access ["read"] or ["read", "write"], not scopes or packages')
+    const input: {name: string; access?: string[]; expiresAt: Date | null} = {
       name: requiredString(body, "name"),
       expiresAt: optionalDate(body, "expiresAt"),
     }
-    const scopes = optionalStringArray(body, "scopes")
-    if (scopes) input.scopes = scopes
-    const packageNames = optionalStringArray(body, "packageNames")
-    if (packageNames) input.packageNames = packageNames
+    const access = optionalStringArray(body, "access")
+    if (access) input.access = access
     const created = await createWorkspaceCredential(userActor(c), c.req.param("workspaceId"), input)
     // The token is shown exactly once.
     c.header("cache-control", "no-store")

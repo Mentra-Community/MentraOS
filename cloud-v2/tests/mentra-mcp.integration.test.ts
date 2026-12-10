@@ -430,10 +430,13 @@ describe("M06: a workspace key", () => {
     const other = await createWorkspace(owner, {name: "Other workspace"})
     await assign(workspace.workspaceId, [DOCS])
     await assign(other.workspaceId, [DOCS])
-    const {token, credential} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT export", scopes: ["tools.read"]})
-    const publishOnly = (await createWorkspaceCredential(owner, workspace.workspaceId, {name: "CI"})).token
+    const {token, credential} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT export"})
+    // A key from before keys were Read or Read/Write, not yet converted, grants nothing.
+    const old = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "CI"})
+    await AccessCredentialModel.updateOne({credentialId: old.credential.credentialId}, {$set: {scopes: ["miniapps.publish"]}})
+    const publishOnly = old.token
 
-    // A key without tools.read, or none, can't call tools.
+    // A key that grants nothing, or none, can't call tools.
     expect((await rest("/api/tools", publishOnly)).status).toBe(401)
     expect((await fetch(`${OIDC_ISSUER}/api/tools`)).status).toBe(401)
     expect((await rpc(publishOnly, "tools/list")).status).toBe(401)
@@ -490,7 +493,7 @@ describe("M06: a workspace key", () => {
     const owner = await member("writer")
     const workspace = await createWorkspace(owner, {name: "Writers"})
     await assign(workspace.workspaceId, [DOCS])
-    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read", "tools.write"]})
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", access: ["read", "write"]})
     const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string}>}
     expect(listed.tools.map((tool) => tool.name)).toEqual([
       "documentation__export_reports",
@@ -557,7 +560,7 @@ describe("M06: a workspace key", () => {
     const owner = await member("portal-unassigned")
     const workspace = await createWorkspace(owner, {name: "Portal unassigned"})
     await assign(workspace.workspaceId, [DOCS])
-    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read", "tools.write"]})
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", access: ["read", "write"]})
     const {cookieValue} = await createPortalSession("portal", {
       mentraUserId: owner.mentraUserId,
       tenantId: "mentra",
@@ -618,7 +621,7 @@ describe("M06: a workspace key", () => {
   test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {
     const owner = await member("owner2")
     const workspace = await createWorkspace(owner, {name: "Unassigned"})
-    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", scopes: ["tools.read"]})
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT"})
     expect(((await (await rest("/api/tools", token)).json()) as {tools: unknown[]}).tools).toEqual([])
 
     await assign(workspace.workspaceId, [DOCS])

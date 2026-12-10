@@ -69,6 +69,17 @@ describe("managed miniapp settings on the phone", () => {
     expect(merged.values.modes).toEqual([{name: "DVI", form, source: "workspace"}])
   })
 
+  test("a workspace item's key the installed bundle doesn't declare keeps the list and passes through", async () => {
+    const configuration = make()
+    await configuration.setWorkspace(PKG, {modes: [{name: "DVI", form, opening: "What's the VIN?"}, {name: "Other"}]}, ana)
+    const merged = configuration.merged(PKG, manifest, {})
+    expect(merged.values.modes).toEqual([
+      {name: "DVI", form, opening: "What's the VIN?", source: "workspace"},
+      {name: "Other", source: "workspace"},
+    ])
+    expect(merged.unsupported).toEqual([])
+  })
+
   test("a file that doesn't match its hash keeps the previous values", async () => {
     served = new TextEncoder().encode("something else")
     const configuration = make()

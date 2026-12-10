@@ -114,8 +114,7 @@ export function verifyForwardedPrincipal(
  * it, and a person's fields beside it are not read. A `user` principal with the `public` scope is refused, since
  * a person's request is never public. A `credential` principal needs a `label` string, and `createdByEmail` a string
  * or null (left out, it is null), and covers the organization or a workspace: the `person` and `public` scopes
- * refuse it. Core's own shape of a key (its `scopes` and
- * `packageNames`) is not a forwarded principal.
+ * refuse it. Core's own shape of a key (its `scopes`) is not a forwarded principal.
  */
 export function parseForwardedPrincipal(value: unknown): ForwardedPrincipal | null {
   if (!isRecord(value)) return null

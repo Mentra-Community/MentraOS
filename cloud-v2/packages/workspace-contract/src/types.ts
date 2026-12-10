@@ -20,13 +20,11 @@ export type CorePrincipal =
       credentialId: string
       credentialKind: "workspace" | "organization"
       workspaceId: string | null
-      scopes: string[]
       /**
-       * Non-empty: the key may act only on these packages. A consumer that lists or acts on packages
-       * must filter by it, and must pass `packageName` to `/authorize` for anything package-specific
-       * (see {@link AuthorizeRequest.packageName}).
+       * What the key may do now. An operator key: its operator scopes. A workspace key: the workspace capabilities
+       * its access (`read`, `write`) and its creator's role allow now (`keyCapabilities`).
        */
-      packageNames: string[]
+      scopes: string[]
       label: string
     }
 
@@ -48,16 +46,6 @@ export interface AuthorizeRequest {
   credential: AuthorizeCredential
   workspaceId?: string
   capability?: WorkspaceCapability
-  /**
-   * The package the request acts on. A package-scoped credential (non-empty
-   * `principal.packageNames`) is refused with `package_out_of_scope` for any other package.
-   *
-   * Omitting it authorizes the capability workspace-wide, package-scoped keys included: Core cannot
-   * apply a package restriction to a request that names no package. So every route that reads or
-   * changes one package must pass it, and a route that lists packages must itself filter the result
-   * by `principal.packageNames`. People and workspace-wide keys are never package-scoped.
-   */
-  packageName?: string
 }
 
 export type DenyReason =
@@ -66,7 +54,6 @@ export type DenyReason =
   | "capability_missing"
   | "workspace_not_found"
   | "workspace_deleted"
-  | "package_out_of_scope"
   | "credential_invalid"
 
 export interface AuthorizeResponse {
@@ -127,12 +114,6 @@ export interface ManagingWorkspace {
 /** Response of `GET /users/:mentraUserId/managing-workspace` (Fleet only): null when the person belongs to none. */
 export interface ManagingWorkspaceResponse {
   managing: ManagingWorkspace | null
-}
-
-/** Response of `POST /credentials`. The token is shown once. */
-export interface ServiceCredentialResponse {
-  credentialId: string
-  token: string
 }
 
 /** Response of `POST /users/resolve-email`: the Mentra user behind a verified account email. */
@@ -648,10 +629,9 @@ export interface CredentialView {
   /** `<prefix>_<env>_…<last4>`, e.g. `msk_prod_…abcd`. */
   display: string
   workspaceId: string | null
+  /** An operator key's operator scopes; a workspace key's access, `["read"]` or `["read", "write"]`. */
   scopes: string[]
-  packageNames: string[]
   createdByEmail: string | null
-  issuedByService: string | null
   expiresAt: string | null
   lastUsedAt: string | null
   createdAt: string

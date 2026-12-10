@@ -248,8 +248,7 @@ describe("verifyForwardedPrincipal", () => {
       credentialId: "01HZKEY",
       credentialKind: "workspace",
       workspaceId: "ws_1",
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.example.app"],
+      scopes: ["fleet.read", "tools.read"],
     }
     expect(verify(withSignedPrincipalBody(forwarded(phone), credential))).toBeNull()
   })
@@ -327,15 +326,14 @@ describe("parseForwardedPrincipal", () => {
     expect(parseForwardedPrincipal({...phone, email: null})).toEqual(phoneWithoutEmail)
   })
 
-  test("a credential in Core's own shape (its scopes and packages) is not a forwarded principal", () => {
+  test("a credential in Core's own shape (its scopes) is not a forwarded principal", () => {
     expect(
       parseForwardedPrincipal({
         kind: "credential",
         credentialId: "01HZKEY",
         credentialKind: "workspace",
         workspaceId: "ws_1",
-        scopes: ["miniapps.publish"],
-        packageNames: ["com.example.app"],
+        scopes: ["fleet.read", "tools.read"],
       }),
     ).toBeNull()
   })

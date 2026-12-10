@@ -30,7 +30,6 @@ const operatorKey = (scopes: string[]): CorePrincipal => ({
   credentialKind: "organization",
   workspaceId: null,
   scopes,
-  packageNames: [],
   label: "Sales tooling",
   createdByEmail: "admin@example.test",
 })
@@ -40,7 +39,6 @@ const workspaceKey: CorePrincipal = {
   credentialKind: "workspace",
   workspaceId: WS,
   scopes: ["miniapps.publish"],
-  packageNames: [],
   label: "Publishing",
 }
 

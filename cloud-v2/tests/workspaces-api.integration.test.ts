@@ -404,7 +404,7 @@ describe("owner journey", () => {
     // The developer creates a credential; the secret is returned once, uncached.
     const credential = await call("POST", `/api/workspaces/${workspaceId}/credentials`, {
       as: developer,
-      body: {name: "ci", packageNames: ["com.acme.app"]},
+      body: {name: "ci", access: ["read", "write"]},
     })
     expect(credential.status).toBe(201)
     expect(credential.headers.get("cache-control")).toBe("no-store")
@@ -414,8 +414,7 @@ describe("owner journey", () => {
       prefix: "msk",
       name: "ci",
       workspaceId,
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.acme.app"],
+      scopes: ["read", "write"],
       createdByEmail: developer.email,
     })
     const credentialId: string = credential.json.credential.credentialId
@@ -1813,9 +1812,13 @@ describe("workspace credentials", () => {
       {},
       {name: ""},
       {name: 4},
-      {name: "ci", packageNames: "com.acme.app"},
-      {name: "ci", packageNames: [1]},
-      {name: "ci", packageNames: ["not a package"]},
+      {name: "ci", access: "read"},
+      {name: "ci", access: [1]},
+      {name: "ci", access: ["write"]},
+      {name: "ci", access: ["read", "admin"]},
+      // The old shapes are refused rather than ignored, so a stale client learns it.
+      {name: "ci", scopes: ["tools.read"]},
+      {name: "ci", packageNames: ["com.acme.app"]},
       {name: "ci", expiresAt: "yesterday"},
       {name: "ci", expiresAt: "12345"},
       {name: "ci", expiresAt: "March 1 2030"},
@@ -1832,11 +1835,11 @@ describe("workspace credentials", () => {
 
     const ok = await createKey(ws, ws.developer, {
       name: "ci",
-      packageNames: ["com.acme.one", "com.acme.one"],
+      access: ["write", "read", "read"],
       expiresAt: soon,
     })
     expect(ok.status).toBe(201)
-    expect(ok.json.credential.packageNames).toEqual(["com.acme.one"])
+    expect(ok.json.credential.scopes).toEqual(["read", "write"])
     expect(ok.json.credential.expiresAt).toBe(soon)
 
     // An offset and a missing seconds field are still ISO 8601 date-times.
