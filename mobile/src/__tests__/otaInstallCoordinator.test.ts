@@ -3391,7 +3391,7 @@ describe("OtaInstallCoordinator Live 2 completion by reported versions", () => {
   const mtkTarget = "306000157"
   const besTarget = "3.6.0.155"
 
-  function startLive2System() {
+  function startLive2System(updateInfo: OtaCheckCurrentGlassesResult["updateInfo"] = null) {
     void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live 2", false)
     useGlassesStore.getState().setGlassesInfo({
       connection: {state: "connected", fullyBooted: true},
@@ -3405,6 +3405,7 @@ describe("OtaInstallCoordinator Live 2 completion by reported versions", () => {
       updates: ["mtk"],
       mtkPatch: {start_firmware: "", end_firmware: mtkTarget, url: "u", sha256: "s"} as never,
       besVersion: besTarget,
+      updateInfo,
     })
     otaInstallCoordinator.attach()
   }
@@ -3427,6 +3428,21 @@ describe("OtaInstallCoordinator Live 2 completion by reported versions", () => {
     await jest.advanceTimersByTimeAsync(QUERY_REPLY_TIMEOUT_MS)
     await flushNativeStartPromise()
     expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(starts)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("ends when the glasses' session for this start installs only their client", async () => {
+    // 2026-12-10: the phone planned a system change, the glasses' session ran only an APK step,
+    // and the screen dropped all of its statuses, staying on "Starting update…" for good.
+    startLive2System({versionCode: 306000219, versionName: "3.6.0", isDowngrade: false, updates: ["mtk"]} as OtaCheckCurrentGlassesResult["updateInfo"])
+    await flushNativeStartPromise()
+    GlobalEventEmitter.emit("ota_start_ack", {timestamp: Date.now()})
+    const apk = {sessionId: "0cdc8b9f", stepType: "apk" as const, totalSteps: 1}
+    useGlassesStore.getState().setOtaStatus(inProgressStatus({...apk, stepPercent: 40, overallPercent: 40}))
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
+    useGlassesStore.getState().setOtaStatus(
+      inProgressStatus({...apk, phase: "install", status: "complete", stepPercent: 100, overallPercent: 100}),
+    )
     expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
   })
 

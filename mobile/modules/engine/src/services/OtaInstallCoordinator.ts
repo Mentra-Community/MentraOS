@@ -280,6 +280,8 @@ class OtaInstallCoordinator {
   private versionChangeConverged = false
   /** Live 2: the glasses came back already running every target version of this update. */
   private targetsReached = false
+  /** The glasses' OTA session when they acknowledged this attempt's ota_start (null before): a later one is this install. */
+  private priorSessionId: string | null = null
   /** Live 2: the finished step whose target version the glasses have not reported yet. */
   private live2VersionCheck: Live2VersionCheck | null = null
   // Set when the glasses download the pin as the first step of a firmware pass: they hand it
@@ -661,6 +663,9 @@ class OtaInstallCoordinator {
   private otaStatusForAttempt(status: OtaStatus | null): OtaStatus | null {
     // A phone-run BES step owns this session: the glasses were never sent an ota_start.
     if (this.phoneBesStatus) return this.phoneBesStatus
+    // A session the glasses opened for this attempt's ota_start is this install, whatever steps
+    // they chose: they do the work, and a step the phone did not plan still ends the session.
+    if (this.priorSessionId !== null && status?.sessionId && status.sessionId !== this.priorSessionId) return status
     const updates = this.preparedCheckResult?.updateInfo?.updates
     // Late terminal traffic from an unselected firmware step is not authority
     // for this checked install. Preserve the raw store for other observers.
@@ -723,6 +728,7 @@ class OtaInstallCoordinator {
     this.versionChangeInstallStarted = false
     this.versionChangeConverged = false
     this.targetsReached = false
+    this.priorSessionId = null
     this.clearLive2VersionCheck()
     this.versionChangeAfterReboot = false
     this.legacyApkSettleHold = false
@@ -1417,6 +1423,8 @@ class OtaInstallCoordinator {
     if (ownership.outcome === "acknowledged") return
     console.log("[OTA_PROGRESS] ota_start_ack received")
     ownership.outcome = "acknowledged"
+    // The glasses open this install's session after the ack; what they reported before is not it.
+    this.priorSessionId = useGlassesStore.getState().otaStatus?.sessionId ?? ""
     this.clearRetryTimeout()
     this.startAttemptDeadline(ownership)
   }
