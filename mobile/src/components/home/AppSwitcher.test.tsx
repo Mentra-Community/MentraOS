@@ -19,6 +19,13 @@ jest.mock("@mentra/engine", () => ({
   sortAppsByLastOpenTime: async (apps: ClientApp[]) => apps,
   engine: {miniapps: {stop: (...args: unknown[]) => mockStop(...args)}},
 }))
+let mockBlurHome: (() => void) | undefined
+jest.mock("@react-navigation/native", () => ({
+  useFocusEffect: (effect: () => (() => void) | void) => {
+    const cleanup = effect()
+    if (cleanup) mockBlurHome = cleanup
+  },
+}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 jest.mock("@/contexts/SaferAreaContext", () => ({useSaferAreaInsets: () => ({bottom: 0})}))
 jest.mock("@/stores/navigation", () => ({useNavigationStore: {getState: () => ({push: jest.fn()})}}))
@@ -273,4 +280,24 @@ test("shows a relaunched app whose stop completed while another app was being se
   mockStop.mockResolvedValue(undefined)
   fireEvent(screen.getByTestId(cardId("one")), "accessibilityAction", {nativeEvent: {actionName: "dismiss"}})
   expect(mockStop.mock.calls).toEqual([["one"], ["one"]])
+})
+
+test("takes touches only while fully open, whatever edges it missed", async () => {
+  render(tray())
+  await act(async () => {})
+  const root = () => screen.getByTestId("home.runningApps")
+  const [prepare, react] = openingReaction()
+  act(() => react({...prepare(), progress: 1}, null))
+  expect(root().props.pointerEvents).toBe("box-none")
+  // Closed without the reaction ever seeing it at 0, as after the update flow rebuilt Home.
+  act(() => react({...prepare(), progress: 0.5}, null))
+  expect(root().props.pointerEvents).toBe("none")
+})
+
+test("leaving Home closes the switcher, so the Home that comes back shows it closed", async () => {
+  const progress = {value: 1} as SharedValue<number>
+  render(<AppSwitcher swipeProgress={progress} blurTargetRef={{current: null}} />)
+  await act(async () => {})
+  act(() => mockBlurHome?.())
+  expect(progress.value).toBe(0)
 })
