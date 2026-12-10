@@ -86,6 +86,8 @@ export type AppShellProps = {
   ownHeader?: boolean;
   description?: ReactNode;
   headerAction?: ReactNode;
+  /** Tabs at the bottom of the header, the chosen one's line on its border (`HeaderTabs`), as Fleet's pages draw theirs. */
+  headerTabs?: ReactNode;
   /** Account footer: the signed-in address, shown when the person has no name. */
   userEmail: string;
   /** The signed-in person's name from sign-in; the footer shows it in place of the address. */
@@ -118,6 +120,7 @@ export function AppShell({
   ownHeader = false,
   description,
   headerAction,
+  headerTabs,
   userEmail,
   userName,
   onSignOut,
@@ -239,15 +242,19 @@ export function AppShell({
       <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-gutter:stable] md:pl-[264px]">
         {ownHeader ? null : title ? (
           <header className="bg-background/90 sticky top-0 z-10 border-b backdrop-blur">
-            <div className={cn("mx-auto flex min-h-[68px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 md:min-h-[84px] md:flex-nowrap md:px-8 md:py-4", wide ? "max-w-none" : "max-w-5xl")}>
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                {menuButton}
-                <div className="min-w-0">
-                  <h1 className="truncate text-xl leading-tight font-semibold md:text-2xl">{title}</h1>
-                  {description ? <p className="text-muted-foreground mt-1 truncate text-sm">{description}</p> : null}
+            <div className={cn("mx-auto px-4 sm:px-5 md:px-8", wide ? "max-w-none" : "max-w-5xl")}>
+              <div className="flex min-h-[68px] flex-wrap items-center justify-between gap-3 py-3 md:min-h-[84px] md:flex-nowrap md:py-4">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  {menuButton}
+                  <div className="min-w-0">
+                    <h1 className="truncate text-xl leading-tight font-semibold md:text-2xl">{title}</h1>
+                    {description ? <p className="text-muted-foreground mt-1 truncate text-sm">{description}</p> : null}
+                  </div>
                 </div>
+                {headerAction ? <div className="shrink-0">{headerAction}</div> : null}
               </div>
-              {headerAction ? <div className="shrink-0">{headerAction}</div> : null}
+              {/* Up into the row's bottom padding, as Fleet's header has its tabs. */}
+              {headerTabs ? <div className="-mt-2 md:-mt-3">{headerTabs}</div> : null}
             </div>
           </header>
         ) : (
@@ -259,6 +266,50 @@ export function AppShell({
         </main>
       </div>
       </div>
+    </div>
+  );
+}
+
+/** One of `HeaderTabs`: its label, and a count after it in plain muted figures ("Members 12"). */
+export type HeaderTab<K extends string> = { key: K; label: string; count?: number };
+
+/**
+ * A page's tabs in its header (`AppShell`'s `headerTabs`): underlined, the chosen one's line on the header's border.
+ * They switch what the page shows, so they are `tab`s; Fleet's pages draw the same tabs as links.
+ */
+export function HeaderTabs<K extends string>({
+  label,
+  items,
+  value,
+  onChange,
+}: {
+  /** The tab list's name for assistive technology. */
+  label: string;
+  items: readonly HeaderTab<K>[];
+  value: K;
+  onChange: (key: K) => void;
+}) {
+  return (
+    <div role="tablist" aria-label={label} className="flex min-w-0 items-end gap-6">
+      {items.map(item => {
+        const selected = item.key === value;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onChange(item.key)}
+            className={cn(
+              "-mb-px inline-flex cursor-pointer items-center gap-1.5 border-b-2 pt-2 pb-2.5 text-sm font-semibold whitespace-nowrap",
+              selected ? "text-foreground border-foreground" : "text-muted-foreground hover:text-foreground border-transparent",
+            )}
+          >
+            {item.label}
+            {item.count === undefined ? null : <span className="text-muted-foreground font-normal">{item.count}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }
