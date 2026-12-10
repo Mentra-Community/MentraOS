@@ -4,12 +4,19 @@ import { join, resolve } from 'path';
 import { printQR, writeQRPng } from './qr.js';
 import { warnIfPlaceholderIcon } from './icon.js';
 import { validateManifest } from './manifest.js';
-import { buildProjectSnapshot, startDevSidecar, type ProjectSnapshot } from './dev-server.js';
+import {
+  buildProjectSnapshot,
+  startDevSidecar,
+  type ClientWsData,
+  type DevSidecar,
+  type ProjectSnapshot,
+} from './dev-server.js';
 import { getLanIp, getMdnsHostname } from './lan.js';
 import { adbReverse, closeUsbTunnel, missingReversePorts, openUsbTunnel } from './adb.js';
 import { buildProduction } from './build.js';
 import { buildBundle, iconFromArchive, packedZipName, type PackedBundle } from './pack.js';
 import { missingSigningKeyError, resolvePackageSigningKey } from './package-signing-key.js';
+import { miniappOpenLink, readTailscaleServeUrl } from './tailscale.js';
 
 const DEFAULT_DEV_PORT = 3000;
 const DEV_PORT_SCAN_LIMIT = 50;
@@ -70,6 +77,20 @@ export function buildDevUrl(host: string, port: number): string {
   return `http://${urlHost}:${port}/`;
 }
 
+/**
+ * The live-reload socket to name to the phone that sent `req`. Through an HTTPS
+ * proxy (`X-Forwarded-Proto: https`, as `tailscale serve` sends), which proxies
+ * only this server's port: this server's own `/__mentra_dev` there, over WSS,
+ * which the static server hands to the sidecar. Otherwise the sidecar, at the
+ * host the phone reached this server by: the LAN address, loopback over USB,
+ * or the mDNS name.
+ */
+export function developmentReload(req: Request, sidecarPort: number): string {
+  const url = new URL(req.url);
+  if (req.headers.get('x-forwarded-proto') === 'https') return `wss://${url.host}/__mentra_dev`;
+  return `ws://${url.hostname}:${sidecarPort}/__mentra_dev`;
+}
+
 /** What the served miniapp.json's `development` field tells the phone about the dev server. */
 export interface DevelopmentInfo {
   /** The sidecar's live-reload socket. Absent while the sidecar isn't running. */
@@ -95,7 +116,7 @@ export function servedZipName(manifest: Record<string, unknown>, sha256: string)
 /**
  * The miniapp.json the dev server serves: the ZIP's own, plus `bundle` naming
  * the ZIP and its SHA-256, as any miniapp URL serves, and `development`, which
- * the Mentra App reads only from a local-network URL. It has no `versions`:
+ * the Mentra App reads from a development build's URL. It has no `versions`:
  * only `pack` writes that list.
  */
 export function servedDevManifest(
@@ -217,9 +238,7 @@ export function createDevRequestHandler(options: DevRequestHandlerOptions): (req
       if (!manifest) return new Response('miniapp.json is not a JSON object', { status: 500 });
       const development: DevelopmentInfo = {};
       const sidecarPort = options.sidecarPort();
-      // The host the phone reached this server by: the LAN address, loopback
-      // over USB, or the mDNS name. The sidecar is on the same machine.
-      if (sidecarPort) development.reload = `ws://${url.hostname}:${sidecarPort}/__mentra_dev`;
+      if (sidecarPort) development.reload = developmentReload(req, sidecarPort);
       // Lets the phone retry via ComputerName.local when the raw IP goes stale
       // after a Wi-Fi/DHCP change.
       if (options.mdnsHost) development.mdns = options.mdnsHost;
@@ -448,16 +467,28 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   // Static HTTP server on `port`: the miniapp URL. The phone fetches
   // `miniapp.json`, then the ZIP it names. Range requests aren't supported —
   // files are small and short-lived.
-  const userServer = Bun.serve({
+  let sidecar: DevSidecar | null = null;
+  const handleRequest = createDevRequestHandler({
+    cwd,
+    sidecarPort: () => sidecarPort,
+    mdnsHost,
+    idle: production ? undefined : idle,
+    production: served,
+  });
+  const userServer = Bun.serve<ClientWsData>({
     hostname: '0.0.0.0',
     port,
-    fetch: createDevRequestHandler({
-      cwd,
-      sidecarPort: () => sidecarPort,
-      mdnsHost,
-      idle: production ? undefined : idle,
-      production: served,
-    }),
+    // The live-reload socket reached through an HTTPS proxy, which forwards
+    // only this port (see `developmentReload`), joins the sidecar's.
+    fetch(req, server) {
+      if (new URL(req.url).pathname !== '/__mentra_dev') return handleRequest(req);
+      return sidecar ? sidecar.upgrade(req, server) : new Response('Live reload is off', { status: 503 });
+    },
+    websocket: {
+      open: (ws) => sidecar?.websocket.open?.(ws),
+      message: (ws, message) => sidecar?.websocket.message?.(ws, message),
+      close: (ws, code, reason) => sidecar?.websocket.close?.(ws, code, reason),
+    },
   });
 
   // In USB mode the QR advertises loopback, so a missing LAN IP is the expected
@@ -477,7 +508,6 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   // is never watched: its sidecar only forwards the console.
   // Failure here is non-fatal; the miniapp still runs without live reload.
   const hotReload = !production && options.hotReload !== false;
-  let sidecar: ReturnType<typeof startDevSidecar> | null = null;
   try {
     sidecar = startDevSidecar({
       port: port + 1,
@@ -598,6 +628,12 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   // tunnel came up. The QR is the plain miniapp URL and carries no credential.
   const devHost = usbActive ? USB_LOOPBACK_HOST : lanIp!;
   await emitQR(buildDevUrl(devHost, port));
+  // Behind `tailscale serve`, a phone on the tailnet opens it from any network.
+  const tailnetUrl = readTailscaleServeUrl(port);
+  if (tailnetUrl) {
+    console.log(`Tailscale: ${tailnetUrl}`);
+    console.log(`Open it on a phone on your tailnet, from any network: ${miniappOpenLink(tailnetUrl)}\n`);
+  }
 
   // Confirm the reverse mappings survive. They are dropped on unplug, on
   // `adb kill-server`, and on device reboot, and nothing notifies us — the

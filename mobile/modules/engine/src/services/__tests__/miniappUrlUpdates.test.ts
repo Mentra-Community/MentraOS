@@ -1893,7 +1893,7 @@ describe("a dev app from a local address", () => {
     await u.checkNow(dev)
     expect(localFetches).toHaveLength(1)
     expect(localInstalls).toHaveLength(1)
-    expect(warnings.at(-1)).toContain("off the local network")
+    expect(warnings.at(-1)).toContain("away from")
   })
 
   test("refuses a miniapp.json served from, or naming a bundle, off the local network", async () => {
@@ -1953,5 +1953,54 @@ describe("a dev app from a local address", () => {
     expect(developmentReloadUrl("ws://evil.example:3001/__mentra_dev", address)).toBeUndefined()
     expect(developmentReloadUrl("http://192.168.1.50:3001/", address)).toBeUndefined()
     expect(developmentReloadUrl(undefined, address)).toBeUndefined()
+  })
+})
+
+describe("a dev app from mentra dev behind an HTTPS address", () => {
+  const dev = "com.acme.notes@dev"
+  const address = "https://laptop.tail1234.ts.net:8443/"
+  const nextSha = "d".repeat(64)
+
+  function devManifest(overrides: Record<string, unknown> = {}) {
+    return {
+      packageName: "com.acme.notes",
+      version: "0.1.0",
+      name: "Notes",
+      bundle: {url: `bundle-${nextSha.slice(0, 8)}.zip`, sha256: nextSha},
+      development: {reload: "wss://laptop.tail1234.ts.net:8443/__mentra_dev"},
+      ...overrides,
+    }
+  }
+
+  beforeEach(() => {
+    active = {[dev]: "dev-1000"}
+    identities = {[dev]: {source: "local", sourceUrl: address, bundleSha256: "c".repeat(64)}}
+  })
+
+  test("updates from its address, keeping its console", async () => {
+    responses = [{status: 200, url: `${address}miniapp.json`, body: JSON.stringify(devManifest())}]
+    await updater().checkNow(dev)
+    expect(localInstalls).toHaveLength(1)
+    expect(localInstalls[0].bundleUrl).toBe(`${address}bundle-dddddddd.zip`)
+    expect(localInstalls[0].install).toMatchObject({
+      sourceUrl: address,
+      reloadUrl: "wss://laptop.tail1234.ts.net:8443/__mentra_dev",
+    })
+  })
+
+  test("refuses a redirect, a miniapp.json or a bundle from another host", async () => {
+    responses = [{status: 302, url: `${address}miniapp.json`, location: "https://evil.example/miniapp.json"}]
+    await updater().checkNow(dev)
+    responses = [{status: 200, url: "https://evil.example/miniapp.json", body: JSON.stringify(devManifest())}]
+    await updater().checkNow(dev)
+    responses = [
+      {
+        status: 200,
+        url: `${address}miniapp.json`,
+        body: JSON.stringify(devManifest({bundle: {url: "https://evil.example/b.zip", sha256: nextSha}})),
+      },
+    ]
+    await updater().checkNow(dev)
+    expect(localInstalls).toEqual([])
   })
 })

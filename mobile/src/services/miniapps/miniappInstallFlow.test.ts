@@ -69,6 +69,7 @@ const preview = {
   url: "https://notes.example.com/",
   host: "notes.example.com",
   local: false,
+  development: false,
   packageName: "com.example.notes",
   name: "Notes",
   iconUrl: null,
@@ -129,7 +130,13 @@ describe("startMiniappInstall", () => {
   })
 
   it("opens a development build installed from the local network, as the developer scanner does", async () => {
-    const local = {...preview, url: "http://192.168.1.20:3160/", host: "192.168.1.20:3160", local: true}
+    const local = {
+      ...preview,
+      url: "http://192.168.1.20:3160/",
+      host: "192.168.1.20:3160",
+      local: true,
+      development: true,
+    }
     installs("installed", local)
     mockList.mockReturnValue([{packageName: "com.example.notes", name: "Notes"}])
     await expect(startMiniappInstall("http://192.168.1.20:3160/", "link")).resolves.toBe("opened")
@@ -143,7 +150,13 @@ describe("startMiniappInstall", () => {
   })
 
   it("shows a local development build's tile on Home when it can't open", async () => {
-    const local = {...preview, url: "http://192.168.1.20:3160/", host: "192.168.1.20:3160", local: true}
+    const local = {
+      ...preview,
+      url: "http://192.168.1.20:3160/",
+      host: "192.168.1.20:3160",
+      local: true,
+      development: true,
+    }
     installs("installed", local)
     mockList.mockReturnValue([{packageName: "com.example.notes", name: "Notes"}])
     mockAskPermissions.mockResolvedValueOnce(0)
@@ -536,7 +549,8 @@ describe("a link opens the miniapp with nothing to press", () => {
   })
 
   it.each([
-    ["a development build from the local network", {...preview, local: true}],
+    ["a development build from the local network", {...preview, local: true, development: true}],
+    ["a development build from an HTTPS address", {...preview, development: true}],
     ["an install that replaces the copy the person has", {...preview, alreadyInstalled: true}],
   ])("still asks through the sheet for %s, with the splash closed", async (_case, served) => {
     mockConfirm.mockImplementationOnce(async () => {

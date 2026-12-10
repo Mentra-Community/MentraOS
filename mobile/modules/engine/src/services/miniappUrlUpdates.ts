@@ -30,12 +30,12 @@
  * A miniapp that is about to start waits for its check first (`checkBeforeStart`), within {@link START_UPDATE_LIMITS},
  * so that another build installs while it is still stopped and nothing is asked once it runs.
  *
- * A local address (`localhost`, a private address or a `.local` name: a developer's computer, as `mentra dev` serves
- * it) updates a development build by the same rule, with its own (`runLocal`): HTTP is allowed; there is no domain
- * rule, registry or sign-in; a redirect must stay on the local network; the request has {@link LOCAL_CHECK_TIMEOUT_MS};
- * and another build installs and restarts the miniapp without asking. It is never checked by a pass, which would ask a
- * developer's address on every network the phone joins: only when the miniapp starts, and when `mentra dev`'s console
- * connection opens or signals a new build (`checkNow`). Those checks skip neither for the minute rule nor for the
+ * A development build (a developer's computer, as `mentra dev` serves it: a local address, or an HTTPS address in front
+ * of it) updates by the same rule, with its own (`runLocal`): HTTP is allowed on the local network; there is no domain
+ * rule, registry or sign-in; a redirect must stay where the build came from (`developmentAddress.ts`); the request has
+ * {@link LOCAL_CHECK_TIMEOUT_MS}; and another build installs and restarts the miniapp without asking. It is never
+ * checked by a pass, which would ask a developer's address on every network the phone joins: only when the miniapp
+ * starts, and when `mentra dev`'s console connection opens or signals a new build (`checkNow`). Those checks skip neither for the minute rule nor for the
  * failure backoff, so a restarted `mentra dev` is seen at once.
  */
 import {
@@ -47,7 +47,6 @@ import {
   type RegistryStatusResponse,
 } from "@mentra/cloud-protocol/miniapp-registry"
 import {
-  isLocalNetworkHost,
   normalizeMiniappUrl,
   registrableDomain,
   ServedMiniappManifestSchema,
@@ -64,6 +63,7 @@ import {selectInstallTarget} from "./miniappInstallTarget"
 import {miniappAppOrigin, packageNameOfApp} from "./miniappAppId"
 import type {MiniappPinReader} from "./miniappPins"
 import type {InstallableReleaseIdentity, MiniappReleaseIdentity} from "./AppRegistry"
+import {isDevelopmentBuildUrl} from "./developmentAddress"
 import type {LocalBuildInstall} from "./localBuildInstall"
 import type {ReleaseInstallOptions} from "./miniappReleaseInstall"
 
@@ -219,16 +219,17 @@ export function servedReload(manifest: unknown): string | undefined {
 }
 
 /**
- * The console connection a local build's `miniapp.json` names in `development.reload` (as `mentra dev` serves it),
- * resolved against where it was served from: a WebSocket URL on the local network, which the phone forwards the
- * miniapp's logs to and hears of new builds from. Undefined when it names none, or one off the local network.
+ * The console connection a development build's `miniapp.json` names in `development.reload` (as `mentra dev` serves
+ * it), resolved against where it was served from: a WebSocket URL the phone forwards the miniapp's logs to and hears of
+ * new builds from. Undefined when it names none, or one a build from there may not use (`developmentAddress.ts`): off
+ * the local network for a local address, another host or plain `ws:` for an HTTPS one.
  */
 export function developmentReloadUrl(reload: string | undefined, servedFrom: string): string | undefined {
   if (!reload) return undefined
   try {
     const parsed = new URL(reload, servedFrom)
     if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return undefined
-    return isLocalNetworkHost(parsed.hostname) ? parsed.href : undefined
+    return isDevelopmentBuildUrl(parsed.href, servedFrom) ? parsed.href : undefined
   } catch {
     return undefined
   }
@@ -259,7 +260,7 @@ function updateSource(
   if (!identity) return undefined
   // A local build updates from its own address only, whatever package it claims: even a system package's name.
   if (identity.source === "local") {
-    return identity.sourceUrl && isLocalAddress(identity.sourceUrl)
+    return identity.sourceUrl && isDevelopmentBuildUrl(identity.sourceUrl, identity.sourceUrl)
       ? {url: identity.sourceUrl, recorded: false, local: true}
       : undefined
   }
@@ -741,9 +742,9 @@ export class MiniappUrlUpdater {
         this.fail(packageName, `${manifestUrl} redirected more than ${MAX_MANIFEST_REDIRECTS} times`)
         return
       }
-      // Nothing checks a local build's name against a domain, so what it installs must come from the local network.
-      if (!isLocalAddress(result.location)) {
-        this.fail(packageName, `${requestUrl} redirected to ${result.location}, off the local network`)
+      // Nothing checks a development build's name against a domain, so what it installs must come from its address.
+      if (!isDevelopmentBuildUrl(result.location, sourceUrl)) {
+        this.fail(packageName, `${requestUrl} redirected to ${result.location}, away from ${sourceUrl}`)
         return
       }
       requestUrl = result.location
@@ -753,8 +754,8 @@ export class MiniappUrlUpdater {
       this.fail(packageName, `${requestUrl} answered ${result.status}`, undefined, result.retryAfterMs)
       return
     }
-    if (!isLocalAddress(result.url)) {
-      this.fail(packageName, `${requestUrl} was served from ${result.url}, off the local network`)
+    if (!isDevelopmentBuildUrl(result.url, sourceUrl)) {
+      this.fail(packageName, `${requestUrl} was served from ${result.url}, away from ${sourceUrl}`)
       return
     }
     let manifest: HostedMiniappManifest
@@ -779,9 +780,9 @@ export class MiniappUrlUpdater {
       this.backoff.delete(packageName)
       return
     }
-    const bundleUrl = localFileUrl(manifest.bundle.url, result.url)
+    const bundleUrl = developmentFileUrl(manifest.bundle.url, result.url, sourceUrl)
     if (!bundleUrl) {
-      this.fail(packageName, `${requestUrl} names a bundle off the local network`)
+      this.fail(packageName, `${requestUrl} names a bundle away from ${sourceUrl}`)
       return
     }
 
@@ -1008,21 +1009,12 @@ function redirectScope(target: string): string | null {
   }
 }
 
-/** Whether a URL is on the local network: `localhost`, a private address or a `.local` name. */
-function isLocalAddress(url: string): boolean {
-  try {
-    return isLocalNetworkHost(new URL(url).hostname)
-  } catch {
-    return false
-  }
-}
-
-/** A file a local build's `miniapp.json` names, resolved against where it was served from: on the local network only. */
-function localFileUrl(path: string, servedFrom: string): string | null {
+/** A file a development build's `miniapp.json` names, resolved against where it was served from: from its address. */
+function developmentFileUrl(path: string, servedFrom: string, address: string): string | null {
   try {
     const resolved = new URL(path, servedFrom)
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null
-    return isLocalAddress(resolved.href) ? resolved.href : null
+    return isDevelopmentBuildUrl(resolved.href, address) ? resolved.href : null
   } catch {
     return null
   }

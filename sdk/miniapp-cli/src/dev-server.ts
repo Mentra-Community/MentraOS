@@ -20,7 +20,7 @@ import {createHash} from "node:crypto"
 import {readdirSync, readFileSync, statSync, watch} from "fs"
 import {join, relative, sep} from "path"
 import {withHostVersion, withEnvironmentDefaults} from "./manifest.js"
-import type {ServerWebSocket} from "bun"
+import type {Server, ServerWebSocket, WebSocketHandler} from "bun"
 import {buildReproducibleZip, type ZipFile} from "./reproducible-zip.js"
 
 export interface DevServerOptions {
@@ -51,7 +51,7 @@ export interface DevServerOptions {
   bundleZip?: () => Promise<Uint8Array>
 }
 
-interface ClientWsData {
+export interface ClientWsData {
   packageName: string | null
   remoteAddress: string
 }
@@ -186,13 +186,79 @@ export function reloadSignalsForBatch(events: Iterable<"reload" | "respawn-bg" |
   return signals
 }
 
+/** A running sidecar. */
+export interface DevSidecar {
+  stop: () => void
+  port: number
+  /**
+   * Take a `/__mentra_dev` WebSocket that reached another server of this
+   * process (the static server, behind an HTTPS proxy such as `tailscale
+   * serve`, which proxies one port): that server passes `websocket` as its own
+   * handlers, and the socket joins this sidecar's.
+   */
+  upgrade: (req: Request, server: Server<ClientWsData>) => Response | undefined
+  websocket: WebSocketHandler<ClientWsData>
+}
+
 /**
  * Start the sidecar. Returns a handle with `stop()` so dev.ts can clean up on
  * SIGINT.
  */
-export function startDevSidecar(options: DevServerOptions): {stop: () => void; port: number} {
+export function startDevSidecar(options: DevServerOptions): DevSidecar {
   const sockets = new Set<ServerWebSocket<ClientWsData>>()
   const log = options.silent ? () => {} : (...args: unknown[]) => console.log(...args)
+
+  const websocket: WebSocketHandler<ClientWsData> = {
+    open(ws) {
+      sockets.add(ws)
+      // Quiet on connect — the `reload` line tells the dev their
+      // device is plugged into the sidecar. Otherwise normal HMR
+      // cycles (which respawn the JSContext + WebView) spam
+      // connected/disconnected pairs per filesystem change.
+    },
+    message(ws, message) {
+      let parsed: Inbound
+      try {
+        parsed = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Inbound
+      } catch {
+        return
+      }
+      switch (parsed.type) {
+        case "hello": {
+          // Echo back so the phone confirms the right server.
+          ws.send(JSON.stringify({type: "hello-ack", protocol: PROTOCOL_VERSION}))
+          return
+        }
+        case "log": {
+          const color = colorForLevel(parsed.level)
+          // Source-prefix lets devs tell UI ↔ background apart at a
+          // glance. UI cyan, MentraJS magenta.
+          const sourceTag =
+            parsed.source === "ui"
+              ? `${COLOR.cyan}[UI]${COLOR.reset}`
+              : `${COLOR.magenta}[MentraJS]${COLOR.reset}`
+          const tag = `${color}${parsed.level}${COLOR.reset}`
+          const body = formatLogArgs(parsed.args ?? [])
+          log(
+            `${COLOR.dim}${fmtTime(parsed.timestamp ?? Date.now())}${COLOR.reset} ${sourceTag} ${tag} ${body}`,
+          )
+          return
+        }
+      }
+    },
+    close(ws) {
+      sockets.delete(ws)
+      // Quiet on disconnect — see open(); steady-state HMR cycles
+      // through this constantly and there's nothing the dev does
+      // with the signal.
+    },
+  }
+  const upgrade = (req: Request, srv: Server<ClientWsData>): Response | undefined => {
+    const upgraded = srv.upgrade(req, {
+      data: {packageName: null, remoteAddress: srv.requestIP(req)?.address ?? "unknown"},
+    })
+    return upgraded ? undefined : new Response("WebSocket upgrade required", {status: 400})
+  }
 
   const server = Bun.serve<ClientWsData>({
     hostname: "0.0.0.0",
@@ -226,60 +292,10 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
           })
         })
       }
-      if (url.pathname === "/__mentra_dev") {
-        const upgraded = srv.upgrade(req, {
-          data: {packageName: null, remoteAddress: srv.requestIP(req)?.address ?? "unknown"},
-        })
-        if (upgraded) return undefined
-        return new Response("WebSocket upgrade required", {status: 400})
-      }
+      if (url.pathname === "/__mentra_dev") return upgrade(req, srv)
       return new Response("Not found", {status: 404})
     },
-    websocket: {
-      open(ws) {
-        sockets.add(ws)
-        // Quiet on connect — the `reload` line tells the dev their
-        // device is plugged into the sidecar. Otherwise normal HMR
-        // cycles (which respawn the JSContext + WebView) spam
-        // connected/disconnected pairs per filesystem change.
-      },
-      message(ws, message) {
-        let parsed: Inbound
-        try {
-          parsed = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Inbound
-        } catch {
-          return
-        }
-        switch (parsed.type) {
-          case "hello": {
-            // Echo back so the phone confirms the right server.
-            ws.send(JSON.stringify({type: "hello-ack", protocol: PROTOCOL_VERSION}))
-            return
-          }
-          case "log": {
-            const color = colorForLevel(parsed.level)
-            // Source-prefix lets devs tell UI ↔ background apart at a
-            // glance. UI cyan, MentraJS magenta.
-            const sourceTag =
-              parsed.source === "ui"
-                ? `${COLOR.cyan}[UI]${COLOR.reset}`
-                : `${COLOR.magenta}[MentraJS]${COLOR.reset}`
-            const tag = `${color}${parsed.level}${COLOR.reset}`
-            const body = formatLogArgs(parsed.args ?? [])
-            log(
-              `${COLOR.dim}${fmtTime(parsed.timestamp ?? Date.now())}${COLOR.reset} ${sourceTag} ${tag} ${body}`,
-            )
-            return
-          }
-        }
-      },
-      close(ws) {
-        sockets.delete(ws)
-        // Quiet on disconnect — see open(); steady-state HMR cycles
-        // through this constantly and there's nothing the dev does
-        // with the signal.
-      },
-    },
+    websocket,
   })
 
   // Filesystem watcher → broadcast reload or respawn-bg depending on which
@@ -353,6 +369,8 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
 
   return {
     port: options.port,
+    upgrade,
+    websocket,
     stop() {
       try {
         watcher?.close()
