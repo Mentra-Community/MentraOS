@@ -14,8 +14,8 @@ const OTHER = "com.other.diary"
 const originOf = (packageName: string) => `miniapp://${packageName}`
 const personal = (mentraUserId: string) => partitionIdOf({coreUrl: CORE, mentraUserId, workspaceId: null})
 
-function open(packageName: string, partitionId: string, origin = originOf(packageName), rememberRemoved?: string[]) {
-  return web.openMiniappWebStorage({packageName, origin, partitionId, rememberRemoved})
+function open(packageName: string, partitionId: string, origin = originOf(packageName)) {
+  return web.openMiniappWebStorage({packageName, origin, partitionId})
 }
 
 /** One load of the screen: open, then the keeper reports it ran. */
@@ -166,42 +166,5 @@ describe("the host's copy of a screen's localStorage", () => {
     expect(keys).toContain(`mentraos_miniappwebstorage/${personal("mu_1")}/${ACME}/entries`)
     // Nothing under SDK storage's own namespace, so session.storage.keys() never lists these.
     expect(keys.some((key) => key.startsWith("mentraos_miniappdata/"))).toBe(false)
-  })
-})
-
-describe("moving data the package kept elsewhere", () => {
-  test("fills only keys the copy knows nothing about, and never brings back a remembered removal", () => {
-    const listed = ["onboarding", "recent", "drawer"]
-    const session = web.openMiniappWebStorage({
-      packageName: ACME,
-      origin: originOf(ACME),
-      partitionId: personal("mu_1"),
-      rememberRemoved: listed,
-    })
-    web.applyMiniappWebStorageOps(session, [
-      ["set", "recent", "newer"],
-      ["set", "onboarding", "x"],
-      ["remove", "onboarding"],
-    ])
-    expect(web.removedMiniappWebStorageKeys(session)).toEqual(["onboarding"])
-    web.fillMiniappWebStorage(session, {onboarding: "old", recent: "old", drawer: "old"}, [])
-    expect(web.miniappWebStorageEntries(session)).toEqual({recent: "newer", drawer: "old"})
-    // Removals the earlier store remembered are remembered too (only for listed keys).
-    web.fillMiniappWebStorage(session, {}, ["drawer", "unlisted"])
-    expect(web.removedMiniappWebStorageKeys(session)).toEqual(["onboarding"])
-    const fresh = web.openMiniappWebStorage({
-      packageName: OTHER,
-      origin: originOf(OTHER),
-      partitionId: personal("mu_1"),
-      rememberRemoved: ["drawer"],
-    })
-    web.fillMiniappWebStorage(fresh, {}, ["drawer", "unlisted"])
-    expect(web.removedMiniappWebStorageKeys(fresh)).toEqual(["drawer"])
-    web.fillMiniappWebStorage(fresh, {drawer: "back?"})
-    expect(web.miniappWebStorageEntries(fresh)).toEqual({})
-    // A later write by the page is kept as usual.
-    web.applyMiniappWebStorageOps(fresh, [["set", "drawer", "new"]])
-    expect(web.miniappWebStorageEntries(fresh)).toEqual({drawer: "new"})
-    expect(web.removedMiniappWebStorageKeys(fresh)).toEqual([])
   })
 })

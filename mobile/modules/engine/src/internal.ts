@@ -44,13 +44,11 @@ export {miniappOrigin, miniappOriginHost, miniappOriginUrl, type MiniappOriginPl
 export {resolveMiniappDataPartition} from "./services/miniappDataPartition"
 export {
   applyMiniappWebStorageOps,
-  fillMiniappWebStorage,
   markMiniappWebStorageLoaded,
   markMiniappWebStorageOriginUnknown,
   MINIAPP_WEB_STORAGE_CAP_BYTES,
   miniappWebStorageEntries,
   openMiniappWebStorage,
-  removedMiniappWebStorageKeys,
   type MiniappWebStorageOp,
   type MiniappWebStorageSession,
 } from "./services/miniappWebStorage"

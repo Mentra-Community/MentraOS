@@ -9,14 +9,6 @@ import devServerBridge from "../../../../modules/engine/src/services/DevServerBr
 import appRegistry from "../../../../modules/engine/src/services/AppRegistry"
 import {miniappFileUrl} from "../../../../modules/engine/src/services/miniappScreenOrigin"
 import {useStressTestStore} from "@/stores/stressTest"
-import {
-  resetWebStorageMoveStateForTests,
-  writeWebStorageReader,
-  webStorageMoveAttemptsKey,
-  webStorageMovedKey,
-} from "@/services/miniapps/webStorageMigration"
-import {storage} from "@/utils/storage"
-import {OLD_WEB_STORAGE_READ_TIMEOUT_MS} from "@/components/miniapp/OldWebStorageReader"
 
 jest.mock("expo-router", () => ({router: {push: jest.fn(), replace: jest.fn(), back: jest.fn()}}))
 jest.mock("react-native-webview", () => ({WebView: "WebView"}))
@@ -103,15 +95,6 @@ jest.mock("@mentra/engine-host-internal", () => ({
   cloudClientService: {resolveMentraUserId: () => Promise.resolve("test-user")},
 }))
 
-jest.mock("@/services/miniapps/webStorageMigration", () => ({
-  ...jest.requireActual("@/services/miniapps/webStorageMigration"),
-  writeWebStorageReader: jest.fn(() => ({
-    pageUri: "file:///cache/miniapp-web-storage-move/com.mentra.notes/read.html",
-    directoryUri: "file:///cache/miniapp-web-storage-move/com.mentra.notes",
-  })),
-  removeWebStorageReader: jest.fn(),
-}))
-
 jest.mock("@mentra/engine", () => ({
   BgTimer: {
     setInterval: jest.fn(),
@@ -176,7 +159,6 @@ beforeEach(() => {
   mockStartWaits = {}
   jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(NO_UI)
   mockActiveVersion = "1.0.0"
-  resetWebStorageMoveStateForTests()
   jest.requireActual("../../../../modules/engine/src/services/miniappWebStorage").resetMiniappWebStorageForTests()
 })
 afterEach(() => {
@@ -247,14 +229,8 @@ it.each(["onClosePress", "onMinimizePress"] as const)("releases Back as soon as 
   expect(props.onExit).not.toHaveBeenCalled()
 })
 
-function attempts(packageName: string): number | null {
-  const stored = storage.load<number>(webStorageMoveAttemptsKey(packageName))
-  return stored.is_ok() ? stored.value : null
-}
-
 function miniappWebView(view: ReturnType<typeof render>) {
-  const webViews = view.UNSAFE_queryAllByType("WebView" as never)
-  return webViews.find((webView) => webView.props.miniappOrigin !== undefined || !webView.props.allowFileAccess)
+  return view.UNSAFE_queryAllByType("WebView" as never)[0]
 }
 
 describe("the screen's origin", () => {
@@ -562,10 +538,6 @@ describe("the screen's localStorage", () => {
     jest.spyOn(console, "log").mockImplementation(() => undefined)
   })
 
-  function reader(view: ReturnType<typeof render>) {
-    return view.UNSAFE_queryAllByType("WebView" as never).find((webView) => webView.props.allowFileAccess === true)
-  }
-
   function injected(view: ReturnType<typeof render>): string {
     return miniappWebView(view)!.props.injectedJavaScriptBeforeContentLoaded
   }
@@ -574,17 +546,6 @@ describe("the screen's localStorage", () => {
   function keptIn(view: ReturnType<typeof render>): Record<string, string> {
     const literal = /var KEPT = JSON\.parse\(("(?:[^"\\]|\\.)*")\);/.exec(injected(view))![1]
     return JSON.parse(JSON.parse(literal))
-  }
-
-  async function answerRead(view: ReturnType<typeof render>, entries: Record<string, string>) {
-    const move = jest.mocked(writeWebStorageReader).mock.calls.at(-1)![0]
-    await act(async () => {
-      reader(view)!.props.onMessage({
-        nativeEvent: {data: JSON.stringify({type: "mentra_web_storage_read", nonce: move.nonce, entries, error: null})},
-      })
-      for (let i = 0; i < 10; i++) await Promise.resolve()
-    })
-    return move
   }
 
   /** The nonce the keeper script on the miniapp's page reports with. */
@@ -600,35 +561,20 @@ describe("the screen's localStorage", () => {
     })
   }
 
-  it("moves the old store with the hidden page, then the page gets the kept keys before its own scripts", async () => {
+  it("opens a first-party miniapp's page alone, with the keeper script first and its kept keys", async () => {
     const view = render(<LocalMiniappView {...notesProps} />)
     await finishLaunch()
-
-    // The hidden page loads first, alone, at a file:// URL with the old pages' file settings.
-    const hidden = reader(view)!
-    expect(hidden.props.source).toEqual({uri: "file:///cache/miniapp-web-storage-move/com.mentra.notes/read.html"})
-    expect(hidden.props.allowingReadAccessToURL).toBe("file:///cache/miniapp-web-storage-move/com.mentra.notes")
-    expect(hidden.props.injectedJavaScriptBeforeContentLoaded).toBeUndefined()
-    expect(miniappWebView(view)).toBeUndefined()
-
-    const move = await answerRead(view, {"onboarding-progress": '{"step":2}', "MENTRA_MOCK": "1"})
-    expect(move).toMatchObject({packageName: "com.mentra.notes", attempt: 1})
-    expect(reader(view)).toBeUndefined()
-    expect(storage.load(webStorageMovedKey("com.mentra.notes")).is_ok()).toBe(true)
-
-    // The miniapp's page gets the kept keys ahead of its own scripts, on its own origin only.
-    const script = injected(view)
-    expect(keptIn(view)).toEqual({"onboarding-progress": '{"step":2}'})
-    // First of the injected scripts (the globals and shim are stubbed to "" here).
-    expect(script.startsWith("(function () {")).toBe(true)
-    expect(script).toContain('window.location.origin !== "miniapp://com.mentra.notes"')
-    expect(script).not.toContain("MENTRA_MOCK")
-
-    // Moved: the next open goes straight to the miniapp, still with the keeper.
+    expect(view.UNSAFE_queryAllByType("WebView" as never)).toHaveLength(1)
+    const nonce = keeperNonce(view)
+    act(() => report(view, nonce, [["set", "onboarding-progress", '{"step":2}']], true))
     view.unmount()
+
     const again = render(<LocalMiniappView {...notesProps} />)
     await finishLaunch()
-    expect(reader(again)).toBeUndefined()
+    const script = injected(again)
+    // First of the injected scripts (the globals and shim are stubbed to "" here), on its own origin only.
+    expect(script.startsWith("(function () {")).toBe(true)
+    expect(script).toContain('window.location.origin !== "miniapp://com.mentra.notes"')
     expect(keptIn(again)).toEqual({"onboarding-progress": '{"step":2}'})
   })
 
@@ -636,7 +582,6 @@ describe("the screen's localStorage", () => {
     jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
     const view = render(<LocalMiniappView {...props} />)
     await finishLaunch()
-    expect(reader(view)).toBeUndefined()
     const nonce = keeperNonce(view)
     act(() => {
       report(view, nonce, [], true)
@@ -689,16 +634,14 @@ describe("the screen's localStorage", () => {
     expect(injected(view)).toContain("var REPLACE = false")
   })
 
-  it("keeps a development build's localStorage, and moves nothing for it", async () => {
+  it("keeps a development build's localStorage", async () => {
     jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue({...NOTES, devBuild: true})
     const dev = render(<LocalMiniappView {...notesProps} />)
     await finishLaunch()
-    expect(reader(dev)).toBeUndefined()
     expect(injected(dev)).toContain("mentra_web_storage_changed")
   })
 
   it("keeps taking the page's reports while a relaunch of the same miniapp resolves", async () => {
-    storage.save(webStorageMovedKey("com.mentra.notes"), 1)
     const view = render(<LocalMiniappView {...notesProps} version="1.0.30" />)
     await finishLaunch()
     const nonce = keeperNonce(view)
@@ -719,29 +662,6 @@ describe("the screen's localStorage", () => {
     })
     expect(keeperNonce(view)).toBe(nonce)
     expect(keptIn(view)).toEqual({mentra_recent_searches: "[1]"})
-  })
-
-  it("opens without the move when the hidden page doesn't answer, and retries at the next open", async () => {
-    jest.spyOn(console, "warn").mockImplementation(() => undefined)
-    const view = render(<LocalMiniappView {...notesProps} />)
-    await finishLaunch()
-    expect(reader(view)).toBeDefined()
-    await act(async () => {
-      jest.advanceTimersByTime(OLD_WEB_STORAGE_READ_TIMEOUT_MS)
-      for (let i = 0; i < 10; i++) await Promise.resolve()
-    })
-    expect(reader(view)).toBeUndefined()
-    const screen = miniappWebView(view)!
-    expect(screen.props.source).toEqual({uri: NOTES.uiUri})
-    // The page's own changes are kept even before the move succeeds.
-    expect(injected(view)).toContain("mentra_web_storage_changed")
-    expect(storage.load(webStorageMovedKey("com.mentra.notes")).is_error()).toBe(true)
-    view.unmount()
-
-    const again = render(<LocalMiniappView {...notesProps} />)
-    await finishLaunch()
-    expect(reader(again)).toBeDefined()
-    expect(attempts("com.mentra.notes")).toBe(2)
   })
 })
 

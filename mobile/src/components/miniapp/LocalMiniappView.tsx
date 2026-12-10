@@ -28,8 +28,7 @@ import {
   parseWebStorageReport,
   webStorageKeeperAfterLoad,
   type WebStorageKeeper,
-} from "@/services/miniapps/webStorageMigration"
-import {useOldWebStorageReader} from "./OldWebStorageReader"
+} from "@/services/miniapps/webStorageKeeper"
 
 /**
  * LocalMiniappView — the Mentra App's presentation of a local miniapp (a
@@ -92,12 +91,6 @@ function LocalMiniappView({
   const miniappViewRef = useRef<MiniappViewHandle | null>(null)
   const webViewRef = useRef<WebView | null>(null)
   const [webViewCanGoBack, setWebViewCanGoBack] = useState(false)
-  // Moving a first-party miniapp's web storage to its own origin.
-  const {
-    reader: oldWebStorageReader,
-    read: readOldWebStorage,
-    cancel: cancelOldWebStorageRead,
-  } = useOldWebStorageReader()
   // The host's copy of the screen's localStorage, and the keeper script this launch's WebView gets.
   const [storageKeeperScript, setStorageKeeperScript] = useState("")
   const storageKeeperRef = useRef<WebStorageKeeper | null>(null)
@@ -191,17 +184,13 @@ function LocalMiniappView({
 
   // Every screen's localStorage: the host keeps a copy in the miniapp's data
   // partition, restores it before the page's own scripts and takes the page's
-  // changes. A first-party miniapp's first open on its own origin also moves
-  // its keys from the old shared file:// store (the hidden reader runs before
-  // the miniapp's page loads).
+  // changes.
   const prepareScreen = useCallback(
     async (screen: MiniappScreen, checkpoint: () => void) => {
       const keeper = await openWebStorageKeeper({
         packageName,
         origin: screen.uiOrigin,
-        devBuild: screen.devBuild,
         previous: storageKeeperRef.current,
-        readOldStore: readOldWebStorage,
         checkpoint,
       })
       checkpoint()
@@ -211,7 +200,7 @@ function LocalMiniappView({
       // Set before the view takes the screen, so the WebView's first render already has no source.
       setHoldSource(previewEligible && Platform.OS === "android")
     },
-    [packageName, readOldWebStorage, setStorageKeeper],
+    [packageName, setStorageKeeper],
   )
 
   // Each (re)launch gets a fresh preview binding; the keeper stays with the
@@ -219,10 +208,9 @@ function LocalMiniappView({
   useEffect(() => {
     previewBoundInstanceRef.current = null
     return () => {
-      cancelOldWebStorageRead()
       getStreamPreviewCoordinator().viewDestroyed(packageName, "miniapp-unmounted")
     }
-  }, [packageName, version, cancelOldWebStorageRead])
+  }, [packageName, version])
 
   // The page changing its localStorage, which the host keeps a copy of.
   const handleMessage = useCallback(
@@ -409,7 +397,6 @@ function LocalMiniappView({
     <View ref={viewShotRef} collapsable={false} className="flex-1" style={{backgroundColor: theme.colors.background}}>
       {/* The splash uncovers the page and capsule together in the same fade. */}
       <View className="flex-1" style={{zIndex: 0}} pointerEvents={contentRevealed ? "auto" : "none"}>
-        {oldWebStorageReader}
         <MiniappView
           ref={miniappViewRef}
           packageName={packageName}
