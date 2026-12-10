@@ -36,7 +36,6 @@ import type {
   RegistryArchiveRuleKind,
   RegistryCheckRequest,
   RegistryCheckResult,
-  RegistryDeploymentDefault,
   RegistryEntryDetail,
   RegistryLookupEntry,
   RegistryLookupRequest,
@@ -189,11 +188,6 @@ export interface CoreWorkspaceClient {
    * who isn't a live account, is `forbidden`; an admin over the hourly reads is `bad_request` with `status` 429.
    */
   readRegistryVersions(input: RegistryVersionsRequest): Promise<RegistryVersionsResponse | null>
-  /**
-   * The miniapps this deployment gives every phone, each with the address phones install it from, or null where Core
-   * isn't told its miniapp host (Fleet only). Null when this Core doesn't serve the route (an older Core: `404`).
-   */
-  readDeploymentDefaults(): Promise<RegistryDeploymentDefault[] | null>
   /**
    * The registry's entry for a miniapp URL and Core's verified `miniapp.json` (the Store only), or null when the
    * registry has none (`404 not_found`). Core shows a private or phone-reported entry's URL and package only.
@@ -798,21 +792,6 @@ export function createCoreWorkspaceClient(opts: CoreWorkspaceClientOptions): Cor
       // One read under the same deadline as a check. A Core that predates the route has no such path.
       const answer = await call("POST", path, body, status => status === 404, Math.max(timeoutMs, REGISTRY_CHECK_TIMEOUT_MS))
       return answer === null ? null : checkVersions(path, answer, input.url)
-    },
-
-    async readDeploymentDefaults() {
-      const path = `${REGISTRY_PREFIX}/defaults`
-      // A Core that predates the route has no such path.
-      const answer = await call("GET", path, undefined, status => status === 404)
-      if (answer === null) return null
-      const raw = checkRecord(path, answer, "the defaults")
-      if (!Array.isArray(raw.defaults)) throw badResponse(path, "defaults is not a list")
-      return raw.defaults.map(value => {
-        const entry = checkRecord(path, value, "a default")
-        if (typeof entry.packageName !== "string" || !entry.packageName) throw badResponse(path, "a default has no packageName")
-        if (!isTextOrNull(entry.url)) throw badResponse(path, "a default's url is not text or null")
-        return {packageName: entry.packageName, url: entry.url as string | null}
-      })
     },
 
     async getRegistryEntry(url) {

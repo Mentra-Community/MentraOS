@@ -897,21 +897,6 @@ export interface RegistryLookupResponse {
   entries: Record<string, RegistryLookupEntry | null>
 }
 
-/**
- * One of the miniapps this Core's deployment gives every phone (`GET /api/client/deployment`), and the address phones
- * install it from: `@mentra/cloud-protocol`'s `firstPartyMiniappUrl` on the deployment's miniapp host
- * (`CLOUD_CORE_MINIAPPS_URL`). `url` is null when Core isn't told that host.
- */
-export interface RegistryDeploymentDefault {
-  packageName: string
-  url: string | null
-}
-
-/** `GET /api/internal/registry/defaults` (Fleet): every default miniapp of this deployment, in Core's order. */
-export interface RegistryDeploymentDefaultsResponse {
-  defaults: RegistryDeploymentDefault[]
-}
-
 /** `429` from `versions`: the admin has had Core read too many URLs this hour. `Retry-After` says when to ask again. */
 export const REGISTRY_RATE_LIMITED_ERROR = "rate_limited"
 
