@@ -114,6 +114,8 @@ function LocalMiniappView({
   // source: the preview's WebMessageListener only appears in documents that start loading after
   // it is installed, so the source is set once the binding resolves (or its timeout passes).
   const previewEligibleRef = useRef(false)
+  // Native binds the first WebView under this view, so it wraps the miniapp's WebView alone.
+  const previewHostRef = useRef<View | null>(null)
   const previewBoundInstanceRef = useRef<WebView | null>(null)
   const [holdSource, setHoldSource] = useState(false)
   const holdSourceRef = useRef(holdSource)
@@ -304,7 +306,7 @@ function LocalMiniappView({
       if (webViewRef.current !== instance) return
       // The WebView's own ref is an imperative handle, not a host component, so native is given
       // this wrapper's tag and walks down to the real WebView.
-      const hostViewTag = viewShotRef.current ? findNodeHandle(viewShotRef.current) : null
+      const hostViewTag = previewHostRef.current ? findNodeHandle(previewHostRef.current) : null
       if (hostViewTag == null) {
         console.warn(`LocalMiniappView: no native tag for the stream-preview binding of ${packageName}`)
         setHoldSource(false)
@@ -326,7 +328,7 @@ function LocalMiniappView({
       const retryDelaysMs = [0, 50, 150, 400, 800]
       const attempt = (index: number) => {
         if (released || webViewRef.current !== instance) return
-        const tag = viewShotRef.current ? findNodeHandle(viewShotRef.current) : hostViewTag
+        const tag = previewHostRef.current ? findNodeHandle(previewHostRef.current) : hostViewTag
         if (tag == null) {
           if (index + 1 < retryDelaysMs.length) BgTimer.setTimeout(() => attempt(index + 1), retryDelaysMs[index + 1])
           return
@@ -359,7 +361,7 @@ function LocalMiniappView({
       webViewRef.current = instance
       if (!instance || !previewEligibleRef.current || previewBoundInstanceRef.current === instance) return
       previewBoundInstanceRef.current = instance
-      // Next tick: React attaches refs child-first, so viewShotRef is still null right now.
+      // Next tick: React attaches refs child-first, so previewHostRef is still null right now.
       BgTimer.setTimeout(() => bindStreamPreview(instance), 0)
     },
     [bindStreamPreview],
@@ -397,27 +399,29 @@ function LocalMiniappView({
     <View ref={viewShotRef} collapsable={false} className="flex-1" style={{backgroundColor: theme.colors.background}}>
       {/* The splash uncovers the page and capsule together in the same fade. */}
       <View className="flex-1" style={{zIndex: 0}} pointerEvents={contentRevealed ? "auto" : "none"}>
-        <MiniappView
-          ref={miniappViewRef}
-          packageName={packageName}
-          version={version}
-          colorScheme={theme.isDark ? "dark" : "light"}
-          safeAreaInsets={{
-            top: insets.top,
-            bottom: Platform.OS === "android" ? insets.bottom : 0,
-            left: insets.left,
-            right: insets.right,
-          }}
-          onStatus={handleStatus}
-          onExit={handleTerminate}
-          onCanGoBackChange={setWebViewCanGoBack}
-          prepareScreen={prepareScreen}
-          beforeContentScript={storageKeeperScript}
-          holdSource={holdSource}
-          onMessage={handleMessage}
-          onWebView={handleWebView}
-          onLoadError={handleLoadError}
-        />
+        <View ref={previewHostRef} collapsable={false} className="flex-1" testID="stream-preview-host">
+          <MiniappView
+            ref={miniappViewRef}
+            packageName={packageName}
+            version={version}
+            colorScheme={theme.isDark ? "dark" : "light"}
+            safeAreaInsets={{
+              top: insets.top,
+              bottom: Platform.OS === "android" ? insets.bottom : 0,
+              left: insets.left,
+              right: insets.right,
+            }}
+            onStatus={handleStatus}
+            onExit={handleTerminate}
+            onCanGoBackChange={setWebViewCanGoBack}
+            prepareScreen={prepareScreen}
+            beforeContentScript={storageKeeperScript}
+            holdSource={holdSource}
+            onMessage={handleMessage}
+            onWebView={handleWebView}
+            onLoadError={handleLoadError}
+          />
+        </View>
         {showCapsule && !capsuleOverSplash && <CapsuleMenu forceShow={true} />}
       </View>
       {/* Keep one splash mounted as the WebView arrives so its icon and timer do not restart. */}

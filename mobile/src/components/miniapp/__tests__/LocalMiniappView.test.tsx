@@ -233,6 +233,15 @@ function miniappWebView(view: ReturnType<typeof render>) {
   return view.UNSAFE_queryAllByType("WebView" as never)[0]
 }
 
+it("binds the stream preview to a view that holds the miniapp's WebView", async () => {
+  jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
+  const view = render(<LocalMiniappView {...props} />)
+  await finishLaunch()
+  // Native binds the first WebView under this view, so it has to be the miniapp's.
+  const host = view.getByTestId("stream-preview-host")
+  expect(host.findAll((node: {type: unknown}) => node.type === "WebView")).toEqual([miniappWebView(view)])
+})
+
 describe("the screen's origin", () => {
   it("loads an installed screen from its package's own origin, with no file access", async () => {
     jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
