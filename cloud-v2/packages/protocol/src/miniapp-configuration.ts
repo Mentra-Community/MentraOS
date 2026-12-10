@@ -68,46 +68,68 @@ function utf8Bytes(value: string): number {
 
 // -- Form templates -------------------------------------------------------------------------------------------
 
-
 /**
- * A form template's objects drop keys they don't know rather than refuse them: a Mentra App checks a workspace's
- * saved template with the schema it was built with, so a key a newer template adds must not cost an older app the
- * whole setting.
+ * Which check a value gets.
+ *
+ * - `save`, for what is saved (Fleet, Core): every rule. A list item with a key its declaration doesn't name is
+ *   refused, and a form template drops the keys the format doesn't have.
+ * - `read`, for the Mentra App putting together what a miniapp reads: the server checked the values with its own,
+ *   newer rules when they were saved, and this app's rules may be older. So a key these rules don't know, in a list
+ *   item or a template, passes through to the miniapp, which reads its own keys; and a template's rules across its
+ *   parts (unique ids, where a flag may go, what a case's condition may name, size limits) are the server's, not
+ *   checked again. Each known key's type is checked as on save.
  */
-const FormFieldSchema = z
-  .object({
-    id: z.string().regex(FORM_ID),
-    label: z.string().min(1).max(200),
-    type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "userEmail", "userName", "vin"]),
-    options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
-    required: z.literal(true).optional(),
-    perSession: z.literal(true).optional(),
-    carryForward: z.literal(true).optional(),
-    hidden: z.literal(true).optional(),
-    help: z.string().min(1).max(500).optional(),
-    variants: z
-      .array(
-        z
-          .object({
-            when: z
-              .array(z.object({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(100)}))
-              .min(1)
-              .max(3),
-            options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
-            required: z.boolean().optional(),
-            hidden: z.boolean().optional(),
-          })
-      )
-      .min(1)
-      .max(20)
-      .optional(),
-  })
-  .refine((field) => (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
-  // Only some accounts have a name (one signed in with Google): a form that required it couldn't be completed.
-  .refine(
-    (field) => field.type !== "userName" || (!field.required && !field.variants?.some((variant) => variant.required)),
-    "a user name is never required: some accounts have none",
+export type ConfigurationCheck = "save" | "read"
+
+/** An object schema that passes keys it doesn't know through when read, and drops them when saved. */
+function objectOf<T extends z.ZodRawShape>(shape: T, check: ConfigurationCheck): z.ZodObject<T> {
+  const object = z.object(shape)
+  return check === "read" ? (object.passthrough() as unknown as z.ZodObject<T>) : object
+}
+
+function formFieldSchema(check: ConfigurationCheck) {
+  const read = check === "read"
+  return objectOf(
+    {
+      id: z.string().regex(FORM_ID),
+      label: z.string().min(1).max(200),
+      type: z.enum(["text", "number", "date", "checkbox", "choice", "photo", "location", "sessionDate", "userEmail", "userName", "vin"]),
+      options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
+      required: z.literal(true).optional(),
+      perSession: z.literal(true).optional(),
+      carryForward: z.literal(true).optional(),
+      hidden: z.literal(true).optional(),
+      help: z.string().min(1).max(500).optional(),
+      variants: z
+        .array(
+          objectOf(
+            {
+              when: z
+                .array(
+                  objectOf({place: z.string().min(1).max(100), is: z.array(z.string().min(1).max(200)).min(1).max(100)}, check),
+                )
+                .min(1)
+                .max(3),
+              options: z.array(z.string().min(1).max(200)).min(1).max(CONFIGURATION_LIMITS.maxFormOptions).optional(),
+              required: z.boolean().optional(),
+              hidden: z.boolean().optional(),
+            },
+            check,
+          ),
+        )
+        .min(1)
+        .max(20)
+        .optional(),
+    },
+    check,
   )
+    .refine((field) => read || (field.type === "choice") === (field.options !== undefined), "a choice has options, and only a choice")
+    // Only some accounts have a name (one signed in with Google): a form that required it couldn't be completed.
+    .refine(
+      (field) => read || field.type !== "userName" || (!field.required && !field.variants?.some((variant) => variant.required)),
+      "a user name is never required: some accounts have none",
+    )
+}
 
 const unique = (ids: string[]) => new Set(ids).size === ids.length
 
@@ -202,49 +224,63 @@ export function variantProblem(template: FormTemplate): string | null {
  * The template format, with its rules: unique ids, `perSession` and `carryForward` on table columns only (never both,
  * and no `carryForward` on photos), options on choices only.
  */
-export const FormTemplateSchema: z.ZodType<FormTemplate> = z
-  .object({
+function formTemplateSchema(check: ConfigurationCheck): z.ZodType<FormTemplate> {
+  const read = check === "read"
+  const FormFieldSchema = formFieldSchema(check)
+  return objectOf(
+    {
     fields: z
       .array(FormFieldSchema)
       .max(CONFIGURATION_LIMITS.maxFormFields)
-      .refine((fields) => fields.every((field) => !field.perSession), "perSession is for table columns only")
-      .refine((fields) => fields.every((field) => !field.carryForward), "carryForward is for table columns only"),
+      .refine((fields) => read || fields.every((field) => !field.perSession), "perSession is for table columns only")
+      .refine((fields) => read || fields.every((field) => !field.carryForward), "carryForward is for table columns only"),
     tables: z
       .array(
-        z
-          .object({
+        objectOf(
+          {
             id: z.string().regex(FORM_ID),
             label: z.string().min(1).max(200),
             columns: z
               .array(FormFieldSchema)
               .min(1)
               .max(CONFIGURATION_LIMITS.maxFormColumns)
-              .refine((columns) => unique(columns.map((column) => column.id)), "column ids are unique in their table")
+              .refine((columns) => read || unique(columns.map((column) => column.id)), "column ids are unique in their table")
               .refine(
-                (columns) => columns.every((column) => !isSessionField(column.type) || column.perSession),
+                (columns) => read || columns.every((column) => !isSessionField(column.type) || column.perSession),
                 "a location, session date, user email or user name column is once per session (perSession)",
               )
               .refine(
-                (columns) => columns.every((column) => !column.carryForward || (!column.perSession && column.type !== "photo")),
+                (columns) => read || columns.every((column) => !column.carryForward || (!column.perSession && column.type !== "photo")),
                 "a column carried to the next row (carryForward) isn't once per session, nor a photo column",
               ),
-          })
+          },
+          check,
+        ),
       )
       .max(CONFIGURATION_LIMITS.maxFormTables),
     file: ConfigurationFileSchema.optional(),
     instructions: z
       .string()
-      .refine((text) => utf8Bytes(text) <= CONFIGURATION_LIMITS.maxFormInstructionsBytes, "instructions are too long")
+      .refine((text) => read || utf8Bytes(text) <= CONFIGURATION_LIMITS.maxFormInstructionsBytes, "instructions are too long")
       .optional(),
-  })
+    },
+    check,
+  )
   .refine(
-    (template) => unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
+    (template) => read || unique([...template.fields.map((field) => field.id), ...template.tables.map((table) => table.id)]),
     "field and table ids are unique in the template",
   )
   .superRefine((template, context) => {
+    if (read) return
     const problem = variantProblem(template as FormTemplate)
     if (problem) context.addIssue({code: z.ZodIssueCode.custom, message: problem})
   }) as z.ZodType<FormTemplate>
+}
+
+/** The template format, with every rule, as a template is saved: keys it doesn't have are dropped. */
+export const FormTemplateSchema = formTemplateSchema("save")
+/** The template format as the Mentra App reads a saved template (`read` in {@link ConfigurationCheck}). */
+const FormTemplateReadSchema = formTemplateSchema("read")
 
 const KEY = z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,63}$/)
 const LABEL = z.string().min(1).max(100)
@@ -405,7 +441,7 @@ export function setByOf(entry: ConfigurationEntry): ConfigurationSetter[] {
   return entry.setBy ?? ["deployment"]
 }
 
-function checkScalar(field: ConfigurationField, value: unknown, layer: ConfigurationLayer): unknown {
+function checkScalar(field: ConfigurationField, value: unknown, layer: ConfigurationLayer, check: ConfigurationCheck): unknown {
   switch (field.type) {
     case "string":
       return typeof value === "string" &&
@@ -444,7 +480,7 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
       return parsed.data
     }
     case "form": {
-      const parsed = FormTemplateSchema.safeParse(value)
+      const parsed = (check === "read" ? FormTemplateReadSchema : FormTemplateSchema).safeParse(value)
       if (!parsed.success) return undefined
       const file = parsed.data.file
       if (file) {
@@ -457,19 +493,26 @@ function checkScalar(field: ConfigurationField, value: unknown, layer: Configura
   }
 }
 
-/** The value as the entry accepts it from this layer, or undefined when it doesn't match. */
-export function checkValue(entry: ConfigurationEntry, value: unknown, layer: ConfigurationLayer): unknown {
-  if (entry.type !== "list") return checkScalar(entry, value, layer)
+/** The value as the entry accepts it from this layer, or undefined when it doesn't match: see {@link ConfigurationCheck}. */
+export function checkValue(
+  entry: ConfigurationEntry,
+  value: unknown,
+  layer: ConfigurationLayer,
+  {check = "save"}: {check?: ConfigurationCheck} = {},
+): unknown {
+  if (entry.type !== "list") return checkScalar(entry, value, layer, check)
   if (!Array.isArray(value) || value.length > (entry.maxItems ?? CONFIGURATION_LIMITS.maxListItems)) return undefined
   const items: Record<string, unknown>[] = []
   for (const item of value) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return undefined
     const record = item as Record<string, unknown>
-    if (Object.keys(record).some((key) => !entry.fields.some((field) => field.key === key))) return undefined
+    const unknown = Object.keys(record).filter((key) => !entry.fields.some((field) => field.key === key))
+    if (unknown.length > 0 && check === "save") return undefined
     const checked: Record<string, unknown> = {}
+    for (const key of unknown) checked[key] = record[key]
     for (const field of entry.fields) {
       if (record[field.key] === undefined) continue
-      const fieldValue = checkScalar(field, record[field.key], layer)
+      const fieldValue = checkScalar(field, record[field.key], layer, check)
       if (fieldValue === undefined) return undefined
       checked[field.key] = fieldValue
     }
@@ -480,18 +523,19 @@ export function checkValue(entry: ConfigurationEntry, value: unknown, layer: Con
 
 /**
  * Check one layer's values against the declaration: only declared keys that layer may set, each of the right type.
- * `rejected` names the keys left out.
+ * `rejected` names the keys left out. Saving checks every rule (the default); `mergeConfiguration` reads.
  */
 export function checkLayer(
   declaration: ConfigurationDeclaration,
   values: Readonly<Record<string, unknown>>,
   layer: Exclude<ConfigurationLayer, "shipped">,
+  options: {check?: ConfigurationCheck} = {},
 ): {values: Record<string, unknown>; rejected: string[]} {
   const checked: Record<string, unknown> = {}
   const rejected: string[] = []
   for (const [key, value] of Object.entries(values)) {
     const entry = declaration.find((item) => item.key === key)
-    const accepted = entry && setByOf(entry).includes(layer) ? checkValue(entry, value, layer) : undefined
+    const accepted = entry && setByOf(entry).includes(layer) ? checkValue(entry, value, layer, options) : undefined
     if (accepted === undefined) rejected.push(key)
     else checked[key] = accepted
   }
@@ -512,7 +556,10 @@ export interface MergedConfiguration {
 }
 
 /**
- * The values a miniapp reads. Without a declaration (a bundle from before it), the deployment's string values pass
+ * The values a miniapp reads, as the Mentra App puts them together from the installed bundle's declaration. Values
+ * are checked as read (see {@link ConfigurationCheck}): the server checked them with its own, newer rules when they
+ * were saved, so a miniapp can add a list item key or a template key, and the server can relax a template rule,
+ * without a Mentra App release. Without a declaration (a bundle from before it), the deployment's string values pass
  * as they are, which is what Mentra Apps before managed settings handed every miniapp, and nothing else does.
  */
 export function mergeConfiguration(
@@ -535,7 +582,7 @@ export function mergeConfiguration(
   for (const layer of ["deployment", "workspace"] as const) {
     const given = layers[layer]
     if (!given) continue
-    const result = checkLayer(declaration, given, layer)
+    const result = checkLayer(declaration, given, layer, {check: "read"})
     checked[layer] = result.values
     if (result.rejected.length > 0) rejected[layer] = result.rejected
   }

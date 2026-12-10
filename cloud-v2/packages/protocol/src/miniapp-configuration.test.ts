@@ -105,6 +105,25 @@ describe("managed miniapp settings", () => {
     expect(CONFIGURATION_ICONS).toContain("document")
   })
 
+  test("a list item's key the installed declaration doesn't know is kept on the phone and refused on save", () => {
+    const modes = ConfigurationDeclarationSchema.parse([
+      {key: "modes", type: "list", setBy: ["workspace"], fields: [{key: "name", type: "string"}, {key: "icon", type: "icon"}]},
+    ]) as ConfigurationDeclaration
+    // A newer miniapp added `opening` to its modes; the phone's bundle is older.
+    const saved = [{name: "DVI", icon: "car", opening: {on: "start"}}, {name: "Other"}]
+    const merged = mergeConfiguration(modes, {workspace: {modes: saved}})
+    expect(merged.values.modes).toEqual(saved)
+    expect(merged.rejected).toEqual({})
+    expect(merged.unsupported).toEqual([])
+    // A known key is checked as strictly beside an unknown one: a bad icon still refuses the list.
+    const bad = mergeConfiguration(modes, {workspace: {modes: [{name: "DVI", icon: "rocket", opening: {on: "start"}}]}})
+    expect(bad.values.modes).toBeUndefined()
+    expect(bad.unsupported).toEqual(["modes"])
+    // Saving checks against the declaration the server has, and refuses a key it doesn't name.
+    expect(checkLayer(modes, {modes: saved}, "workspace").rejected).toEqual(["modes"])
+    expect(checkLayer(modes, {modes: [{name: "DVI", icon: "car"}]}, "workspace").rejected).toEqual([])
+  })
+
   test("without a declaration, only the deployment's strings pass, as before", () => {
     const merged = mergeConfiguration(null, {deployment: {backendUrl: "https://acme.example", flag: true}, workspace: {x: "y"}})
     expect(merged.values).toEqual({backendUrl: "https://acme.example"})
@@ -176,7 +195,7 @@ describe("form templates", () => {
     expect(check("checklist", {...template, tables: [{...template.tables[0], columns: [column, column]}]})).toBe(false)
   })
 
-  test("a key a newer template adds is dropped, not refused, so an older Mentra App keeps the whole setting", () => {
+  test("a key a newer template adds reaches the miniapp through an older Mentra App, and a save drops it", () => {
     const [vin, type] = template.tables[0].columns
     const newer = {
       ...template,
@@ -199,10 +218,38 @@ describe("form templates", () => {
     }
     const merged = mergeConfiguration(forms, {workspace: {modes: [{name: "DVI", form: newer}]}})
     expect(merged.unsupported).toEqual([])
-    const saved = JSON.stringify(merged.values.modes)
+    const [mode] = merged.values.modes as {form: Record<string, any>}[]
+    expect(mode.form.added).toBe(1)
+    expect(mode.form.fields[0].names).toEqual({en: "VIN"})
+    expect(mode.form.tables[0].names).toEqual({en: "Damages"})
+    expect(mode.form.tables[0].columns[1].optionNames).toEqual({"12 - Scratched": {en: "Scratched"}})
+    expect(mode.form.tables[0].columns[1].variants[0]).toEqual({when: [{place: "damages.vin", is: ["x"], added: 1}], options: ["12 - Scratched"], added: 1})
+    // Saving checks with the server's own rules, which drop what the format doesn't have, as before.
+    const saved = JSON.stringify(checkLayer(forms, {modes: [{name: "DVI", form: newer}]}, "workspace").values)
     expect(saved).not.toContain("names")
     expect(saved).not.toContain("added")
     expect(saved).toContain("12 - Scratched")
+  })
+
+  test("a template the server's newer rules accepted keeps its mode on the phone; known types are still checked", () => {
+    const merged = (form: object) => mergeConfiguration(forms, {workspace: {modes: [{name: "DVI", form}, {name: "Other"}]}})
+    const saved = (form: object) => checkLayer(forms, {modes: [{name: "DVI", form}]}, "workspace").rejected
+    // A case naming a value these rules can't find among Severity's options (as "00 - No Exceptions", once only in a
+    // make's own options, was to an older app): the server's rules, not checked again on the phone.
+    const severity = {id: "severity", label: "Severity", type: "choice", options: ["01 - Minor"], required: true}
+    const note = {id: "note", label: "Note", type: "text", variants: [{when: [{place: "severity", is: ["00 - No Exceptions"]}], hidden: true}]}
+    const relaxed = {...template, fields: [...template.fields, severity, note]}
+    expect(saved(relaxed)).toEqual(["modes"])
+    const kept = merged(relaxed)
+    expect(kept.unsupported).toEqual([])
+    expect((kept.values.modes as {form?: FormTemplate}[]).map((mode) => mode.form?.fields.length)).toEqual([3, undefined])
+    // So are the other rules across a template's parts.
+    expect(merged({...template, fields: [{...template.fields[0], carryForward: true}]}).unsupported).toEqual([])
+    expect(merged({...template, fields: [...template.fields, template.fields[0]]}).unsupported).toEqual([])
+    // A known key's type is still checked: a field type or flag these rules don't read refuses the list, as before.
+    expect(merged({...template, fields: [{id: "a", label: "A", type: "signature"}]}).unsupported).toEqual(["modes"])
+    expect(merged({...template, fields: [{...template.fields[0], required: "yes"}]}).unsupported).toEqual(["modes"])
+    expect(merged({...template, fields: [{...template.fields[0], label: ""}]}).unsupported).toEqual(["modes"])
   })
 
   test("a column may be carried to the next row; not a single field, a once-per-session column or a photo column", () => {
