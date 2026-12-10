@@ -10,7 +10,6 @@
  * | `POST /check`            | fleet   | `{urls: [1..50], workspaceId, mentraUserId}`          | `{results}`; 403 `not_a_member`          |
  * | `POST /lookup`           | fleet   | `{workspaceId, packageNames: [1..500]}`               | `{entries}`                              |
  * | `POST /versions`         | fleet   | `{url, workspaceId, mentraUserId}`                    | `RegistryVersionsResponse`; 403; 429     |
- * | `GET /defaults`          | fleet   |                                                       | `{defaults}`                             |
  * | `GET /entries?url=`      | store   |                                                       | `{entry}`; 404 `not_found`               |
  * | `POST /archive`          | store   | `{rule: {kind, value}, reason, actorEmail}`           | `{rule, created, entriesArchived}`       |
  * | `POST /register`         | store   | `{token, url}`                                        | `{outcome}`; 401; 403; 429; 503          |
@@ -29,9 +28,6 @@
  * 403 `not_a_member` as `check` is, and 429 `rate_limited` with `Retry-After` once the admin has used the hour's
  * reads.
  *
- * `GET /defaults` is the miniapps this deployment gives every phone, each with the address phones install it from
- * (`client/deployment.api.ts`), so Fleet's Miniapps switch can turn on a default that no directory lists.
- *
  * The shapes are `@mentra/workspace-contract`'s (`RegistryCheckResult`, `RegistryLookupEntry`,
  * `RegistryVersionsResponse`, `RegistryEntryDetail`, `RegistryArchiveResponse`), spoken by its
  * `createCoreWorkspaceClient`.
@@ -46,7 +42,6 @@ import {
   REGISTRY_RATE_LIMITED_ERROR,
   type RegistryArchiveResponse,
   type RegistryCheckResponse,
-  type RegistryDeploymentDefaultsResponse,
   type RegistryEntryResponse,
   type RegistryLookupResponse,
   type RegistryRegisterOutcome,
@@ -73,7 +68,7 @@ import {
 } from "../../services/registry/registry-service-api.service"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 import {InvalidRequest} from "../../types/oauth.types"
-import {DEFAULT_MINIAPP_PACKAGES, deploymentDefaultMiniapps} from "../client/deployment.api"
+import {DEFAULT_MINIAPP_PACKAGES} from "../client/deployment.api"
 import {requireService, serviceAuth} from "../middleware/service-auth.middleware"
 import {parseJsonObject} from "../workspaces/request"
 
@@ -166,11 +161,6 @@ app.post("/versions", requireService("fleet"), async (c) => {
     }
     throw error
   }
-})
-
-app.get("/defaults", requireService("fleet"), (c) => {
-  const answer: RegistryDeploymentDefaultsResponse = {defaults: deploymentDefaultMiniapps()}
-  return c.json(answer)
 })
 
 app.post("/lookup", requireService("fleet"), async (c) => {

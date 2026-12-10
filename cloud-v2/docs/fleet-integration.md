@@ -727,7 +727,7 @@ signed as service `fleet` like the calls above: any other service is
 `401 {"error":"service_unauthorized"}`, a body over 64 KiB is
 `413 {"error":"payload_too_large"}`, and a body that isn't what the call takes
 is `400 {"error":"invalid_request"}`. The types and the client methods
-(`checkRegistry`, `lookupRegistry`, `readRegistryVersions`, `readDeploymentDefaults`) are in
+(`checkRegistry`, `lookupRegistry`, `readRegistryVersions`) are in
 `@mentra/workspace-contract`.
 
 ### Checking URLs
@@ -838,32 +838,6 @@ to be what the URL serves now.
   against the admin's 120 registrations an hour; past them the call is
   `429 {"error":"rate_limited"}` with `Retry-After`, and nothing is read.
 - The client method is `readRegistryVersions`. It answers `null` from a Core
-  that predates the route.
-
-### Where the default miniapps install from
-
-```http
-GET /api/internal/registry/defaults
-
-200 {"defaults": [{"packageName": "com.mentra.notes",
-                   "url": "https://miniapps.mentraglass.com/com.mentra.notes/"}, ...]}
-```
-
-- **The answer.** Every miniapp this deployment gives every phone
-  (`GET /api/client/deployment`, the packages `deploymentDefault` names), in
-  that order, each with the address phones install it from:
-  `@mentra/cloud-protocol`'s `firstPartyMiniappUrl`, the Mentra App's own
-  computation, on the deployment's miniapp host. `url` is null when
-  `CLOUD_CORE_MINIAPPS_URL` isn't set, or isn't an HTTPS URL.
-- **What Fleet does with it.** Fleet's Miniapps switch turns a miniapp on by
-  its package. When no directory lists a default (or there is no directory),
-  Fleet assigns this address, checked by `POST /check` like any other.
-- **`CLOUD_CORE_MINIAPPS_URL`.** The deployment's miniapp host, the value its
-  phones are given: on Mentra's deployments the app build's miniapp host
-  (`https://miniapps.mentraglass.com/` and its staging and dev hosts), on a
-  Private Cloud its manifest's `artifacts.firstPartyMiniappsUrl`. Read at use
-  time.
-- The client method is `readDeploymentDefaults`. It answers `null` from a Core
   that predates the route.
 
 ## Not installed versus unavailable

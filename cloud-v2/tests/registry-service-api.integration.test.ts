@@ -32,7 +32,6 @@ import {
 import * as jose from "jose"
 
 import {createApp} from "../packages/core/src/api/app"
-import {DEFAULT_MINIAPP_PACKAGES} from "../packages/core/src/api/client/deployment.api"
 import {connectMongo, disconnectMongo} from "../packages/core/src/connections/mongo.connection"
 import {AccountEmailModel} from "../packages/core/src/models/account-email.model"
 import {AdminActionAuditLogModel} from "../packages/core/src/models/admin-action-audit-log.model"
@@ -258,7 +257,7 @@ async function signed(method: "GET" | "POST", pathWithQuery: string, body: unkno
   const text = method === "GET" ? "" : (options.rawBody ?? JSON.stringify(body))
   const timestampMs = Date.now()
   const service =
-    options.service ?? (["/check", "/lookup", "/versions", "/defaults"].some((route) => pathWithQuery.startsWith(route)) ? "fleet" : "store")
+    options.service ?? (["/check", "/lookup", "/versions"].some((route) => pathWithQuery.startsWith(route)) ? "fleet" : "store")
   const headers: Record<string, string> = {"content-type": "application/json"}
   if (!options.unsigned) {
     headers[SERVICE_HEADERS.service] = service
@@ -882,33 +881,6 @@ describe("versions", () => {
 
 // --- Lookup ------------------------------------------------------------------
 
-describe("defaults", () => {
-  const saved = process.env.CLOUD_CORE_MINIAPPS_URL
-  afterEach(() => {
-    if (saved === undefined) delete process.env.CLOUD_CORE_MINIAPPS_URL
-    else process.env.CLOUD_CORE_MINIAPPS_URL = saved
-  })
-
-  test("answers every default miniapp with the address phones install it from, on the deployment's miniapp host", async () => {
-    process.env.CLOUD_CORE_MINIAPPS_URL = "https://miniapps.staging.mentraglass.com/"
-    const answer = await signed("GET", "/defaults", undefined)
-    expect(answer.status).toBe(200)
-    const defaults = (answer.json as {defaults: Array<{packageName: string; url: string | null}>}).defaults
-    expect(defaults.map(entry => entry.packageName)).toEqual([...DEFAULT_MINIAPP_PACKAGES])
-    expect(defaults).toContainEqual({packageName: "com.mentra.notes", url: "https://miniapps.staging.mentraglass.com/com.mentra.notes/"})
-    expect(fetches).toEqual([])
-  })
-
-  test("without a miniapp host, the defaults have no address", async () => {
-    delete process.env.CLOUD_CORE_MINIAPPS_URL
-    const answer = await signed("GET", "/defaults", undefined)
-    expect(answer.status).toBe(200)
-    const defaults = (answer.json as {defaults: Array<{packageName: string; url: string | null}>}).defaults
-    expect(defaults.length).toBe(DEFAULT_MINIAPP_PACKAGES.length)
-    expect(defaults.every(entry => entry.url === null)).toBe(true)
-  })
-})
-
 describe("lookup", () => {
   test("names each package from its most recently verified active entry, and null for one the registry hasn't seen", async () => {
     setSystemTime(new Date("2026-10-24T08:00:00.000Z"))
@@ -1165,7 +1137,6 @@ describe("who may call", () => {
       owner: "fleet",
     },
     {method: "POST" as const, path: "/lookup", body: {workspaceId: "ws_acme", packageNames: [NOTES]}, owner: "fleet"},
-    {method: "GET" as const, path: "/defaults", body: undefined, owner: "fleet"},
     {
       method: "POST" as const,
       path: "/versions",
@@ -1258,8 +1229,6 @@ describe("the workspace contract's client", () => {
     await expect(store.readRegistryVersions({url: NOTES_URL, workspaceId: "ws_acme", mentraUserId: ADMIN})).rejects.toMatchObject({
       code: "forbidden",
     })
-    expect((await fleet.readDeploymentDefaults())?.map(entry => entry.packageName)).toEqual([...DEFAULT_MINIAPP_PACKAGES])
-    await expect(store.readDeploymentDefaults()).rejects.toMatchObject({code: "forbidden"})
     expect((await store.getRegistryEntry(NOTES_URL))?.manifest?.name).toBe("Notes")
     expect(await store.getRegistryEntry("https://none.example.com/")).toBeNull()
     expect(
