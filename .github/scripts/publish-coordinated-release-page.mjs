@@ -47,6 +47,13 @@ function exampleLines(plan, repository, published) {
   return ["", "## Bluetooth example apps", ...examples.map(({key, url}) => `- [${EXAMPLE_LABELS[key]}](${url})`)]
 }
 
+// An app reused unchanged from an earlier release (release-compile.mjs reuse-app) is that release's.
+function unchangedApp({androidFrom, iosFrom} = {}) {
+  const lines = androidFrom && androidFrom === iosFrom ? [`Mentra App unchanged since ${androidFrom}.`]
+    : [androidFrom && `Android app unchanged since ${androidFrom}.`, iosFrom && `iOS app unchanged since ${iosFrom}.`].filter(Boolean)
+  return lines.length ? [...lines, ""] : []
+}
+
 // A dev or beta page, written once per release after finalize and the
 // examples. `examples` says whether the examples workflow published them.
 export function releaseDownloadNotes({plan, manifest, repository, examples = false}) {
@@ -60,6 +67,7 @@ export function releaseDownloadNotes({plan, manifest, repository, examples = fal
     `Mentra ${plan.releaseIdentity} — ${plan.channel === "dev" ? "development" : "beta"} build.`,
     "",
     "## Mentra App downloads",
+    ...unchangedApp(manifest.native),
     download("Android phone APK — install the Mentra App", apk),
     download("Android App Bundle (AAB)", aab),
     ...(install ? [download("Install on iPhone / share install link", install)] : [download("iOS IPA", ipa)]),

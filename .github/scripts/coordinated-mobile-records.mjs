@@ -214,7 +214,8 @@ export function mergeMobileRecords({plan, android, ios}) {
   return {
     schemaVersion: 1,
     releaseSetId: plan.releaseSetId,
-    ...(android.native ? {native: android.native} : {}),
+    // Android's code; each platform's earlier release when its app is reused (release-compile.mjs reuse-app).
+    ...(android.native || ios.native ? {native: {...android.native, ...ios.native}} : {}),
     publications: {
       mentraos: {...android.publications.mentraos, ...ios.publications.mentraos},
     },

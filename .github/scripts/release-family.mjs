@@ -498,16 +498,27 @@ export const ANDROID_MAX_VERSION_CODE = 2_100_000_000
 
 // The Android build may carry a code two above a testing track's floor instead
 // of the family number (see resolve-android-version-code.mjs); the results say so.
+// An app reused from an earlier release (native.androidFrom, native.iosFrom: release-compile.mjs reuse-app)
+// keeps that release's build numbers, below this release's.
 export function androidBuildNumberOf(plan, results) {
   const declared = results?.native?.androidBuildNumber
   if (declared === undefined) return plan.native.buildNumber
-  if (!Number.isSafeInteger(declared) || declared < plan.native.buildNumber) {
+  const floor = results.native.androidFrom ? 1 : plan.native.buildNumber
+  if (!Number.isSafeInteger(declared) || declared < floor) {
     throw new Error(`native.androidBuildNumber ${JSON.stringify(declared)} is below the family build number`)
   }
   if (declared > ANDROID_MAX_VERSION_CODE) {
     throw new Error(`native.androidBuildNumber ${declared} exceeds ${ANDROID_MAX_VERSION_CODE}`)
   }
   return declared
+}
+
+function iosBuildNumberOf(plan, results) {
+  const {iosBuildNumber, iosFrom} = results?.native ?? {}
+  if (!iosFrom) return plan.native.buildNumber
+  if (!Number.isSafeInteger(iosBuildNumber) || iosBuildNumber < 1 || iosBuildNumber >= plan.native.buildNumber)
+    throw new Error(`native.iosBuildNumber ${JSON.stringify(iosBuildNumber)} is not an earlier release's`)
+  return iosBuildNumber
 }
 
 function expectedPublicationCoordinate(plan, memberName, target, results) {
@@ -538,7 +549,7 @@ function expectedPublicationCoordinate(plan, memberName, target, results) {
     ) {
       throw new Error("Invalid MentraOS public TestFlight policy")
     }
-    return `${appIdOf(plan)}:${plan.native.marketingVersion}:${plan.native.buildNumber}:${group}`
+    return `${appIdOf(plan)}:${plan.native.marketingVersion}:${iosBuildNumberOf(plan, results)}:${group}`
   }
   throw new Error(`Unknown publication target ${JSON.stringify(target)}`)
 }
@@ -659,7 +670,12 @@ export function finalizeReleaseManifest({plan, results, completedAt}) {
     releaseIdentity: plan.releaseIdentity,
     channel: plan.channel,
     sourceCommit: plan.sourceCommit,
-    native: androidBuildNumber === plan.native.buildNumber ? plan.native : {...plan.native, androidBuildNumber},
+    native: {
+      ...plan.native,
+      ...(androidBuildNumber === plan.native.buildNumber ? {} : {androidBuildNumber}),
+      ...Object.fromEntries(["androidFrom", "iosBuildNumber", "iosFrom"].filter((k) => results.native?.[k] !== undefined)
+        .map((k) => [k, results.native[k]])),
+    },
     completedAt,
     releasePlanSha256: releaseRecordSha256(plan),
     publications,

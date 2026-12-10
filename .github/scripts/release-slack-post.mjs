@@ -148,6 +148,9 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
       // The build numbers Google Play Console and App Store Connect show.
       ...(env.ANDROID_VERSION_CODE ? [`Android ${env.ANDROID_VERSION_CODE}`] : []),
       ...(env.IOS_BUILD_NUMBER ? [`iOS ${env.IOS_BUILD_NUMBER}`] : []),
+      // An app this release reuses unchanged from an earlier one: its build and links are that release's.
+      ...(env.ANDROID_FROM && env.ANDROID_FROM === env.IOS_FROM ? [`Mentra App unchanged since ${env.ANDROID_FROM}`]
+        : [env.ANDROID_FROM && `Android app unchanged since ${env.ANDROID_FROM}`, env.IOS_FROM && `iOS app unchanged since ${env.IOS_FROM}`].filter(Boolean)),
       // Recorded and on the CDN either way; Play's own outcome stays visible.
       ...(env.PLAY_STATUS === "held" ? ["Google Play held: not sent for review while PLAY_HOLD_REVIEW is set"] : []),
       ...(waiting ? [`Once the stores approve it and it's released there, anyone can press Publish and run it on main with version ${name}`] : []),

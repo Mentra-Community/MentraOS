@@ -207,6 +207,20 @@ test("serializes records canonically and finalizes only complete release results
   assert.deepEqual(manifest.changelog, plan.changelog)
   assert.equal(manifest.cloud.environment, "staging")
   assert.equal(manifest.runtimeImage.reference, `ghcr.io/mentra-community/mentra-cloud@sha256:${"8".repeat(64)}`)
+  // An app reused unchanged from an earlier release keeps that release's store builds.
+  const earlier = plan.native.buildNumber - 5
+  const reused = structuredClone(results)
+  reused.native = {androidBuildNumber: earlier, androidFrom: "earlier", iosBuildNumber: earlier, iosFrom: "earlier"}
+  reused.publications.mentraos["google-play"].coordinate = `com.mentra.mentra:${earlier}:beta`
+  reused.publications.mentraos["app-store-connect"].coordinate =
+    `com.mentra.mentra:${plan.native.marketingVersion}:${earlier}:Mentra Staging`
+  const reusedManifest = finalizeReleaseManifest({plan, results: reused, completedAt: "2026-08-24T20:00:00.000Z"})
+  assert.deepEqual(reusedManifest.native, {...plan.native, ...reused.native})
+  // Not this release's build number, and none above it: only an earlier release's.
+  assert.throws(() => finalizeReleaseManifest({plan, results: {...reused, native: {...reused.native, iosFrom: undefined}},
+    completedAt: "2026-08-24T20:00:00.000Z"}), /app-store-connect\.coordinate must be/)
+  assert.throws(() => finalizeReleaseManifest({plan, results: {...reused, native: {...reused.native, androidFrom: undefined}},
+    completedAt: "2026-08-24T20:00:00.000Z"}), /below the family build number/)
   const publicPlan = createReleasePlan({
     family,
     channel: "beta",

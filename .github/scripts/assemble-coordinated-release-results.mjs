@@ -73,8 +73,8 @@ export function assembleCoordinatedReleaseResults({
         }),
       ]
     : []
-  const nativeBuild =
-    mobile.native?.androidBuildNumber !== undefined ? {native: {androidBuildNumber: mobile.native.androidBuildNumber}} : {}
+  // The Android code, and the earlier release an app is reused from (release-compile.mjs reuse-app).
+  const nativeBuild = mobile.native && Object.keys(mobile.native).length ? {native: mobile.native} : {}
   // A production release builds no ASG client or runtime image: its OTA
   // result (production-ota-assets.mjs) is the promoted beta's manifest, the
   // copies of it and its bundle in this release's container, and the
