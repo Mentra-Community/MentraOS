@@ -54,7 +54,8 @@ type DeviceStatusProps = {
   className?: string
 }
 
-export const DeviceStatus = ({onPress, image, children, actions, actionsBeside = false, className = "h-28"}: DeviceStatusProps) => {
+/** The card's height comes from its contents and its padding, so a longer status grows it without losing its margins. */
+export const DeviceStatus = ({onPress, image, children, actions, actionsBeside = false, className}: DeviceStatusProps) => {
   const info = (
     <Pressable
       onPress={onPress}
@@ -66,24 +67,22 @@ export const DeviceStatus = ({onPress, image, children, actions, actionsBeside =
   )
   return (
     <TouchableOpacity onPress={onPress} className={className} accessible={false}>
-      <GlassView className="px-6 justify-center flex-1 rounded-2xl flex-row gap-2 h-full">
-        <View className="w-[42%] max-w-40 shrink-0 self-start justify-center h-full">
-          <Image source={image} className="w-full max-w-40 h-28 self-start" style={{resizeMode: "contain"}} />
+      <GlassView className="px-6 py-3 rounded-2xl flex-row items-center gap-2">
+        <View className="w-[42%] max-w-40 shrink-0">
+          <Image source={image} className="w-full h-[88px]" style={{resizeMode: "contain"}} />
         </View>
-        <View className="flex-1 min-w-0 justify-center">
-          <View className="items-end flex-col gap-3 justify-center flex-1">
-            {actionsBeside ? (
-              <View className="flex-row items-end gap-3">
-                {info}
-                {actions}
-              </View>
-            ) : (
-              <>
-                {info}
-                {actions}
-              </>
-            )}
-          </View>
+        <View className="flex-1 min-w-0 items-end flex-col gap-3">
+          {actionsBeside ? (
+            <View className="flex-row items-end gap-3">
+              {info}
+              {actions}
+            </View>
+          ) : (
+            <>
+              {info}
+              {actions}
+            </>
+          )}
         </View>
       </GlassView>
     </TouchableOpacity>
@@ -289,17 +288,16 @@ export const GlassesStatus = ({style}: {style?: ViewStyle}) => {
   const features = getModelCapabilities(displayModel as DeviceTypes)
   const onPress = () => push("/miniapps/settings/main", {transition: "simple_push"})
 
-  // The SDK reports `pairing_rejected` when another phone took the glasses over. It connects
-  // nothing, and switches to pairing mode (Connect glasses) once the glasses open a window.
-  // The card still opens glasses settings (Unpair lives there).
-  if (pairingRejected) {
+  // The SDK reports `pairing_rejected` when another phone took the glasses over. It connects nothing, and switches
+  // to pairing mode (Connect glasses) once the glasses open a window. The card says so under the name and offers Pair
+  // Again, whose pairing screens say how to take the glasses back; it still opens glasses settings (Unpair lives there).
+  if (pairingRejected || !glassesConnected || !glassesFullyBooted || isSearching) {
     return (
-      <View style={style}>
-        <DeviceStatus
-          className="min-h-36"
-          onPress={onPress}
-          image={getCurrentGlassesImage()}
-          actions={
+      <DeviceStatus
+        onPress={onPress}
+        image={getCurrentGlassesImage()}
+        actions={
+          pairingRejected ? (
             <Button
               flex
               compact
@@ -308,26 +306,7 @@ export const GlassesStatus = ({style}: {style?: ViewStyle}) => {
               preset="primary"
               onPress={() => push("/pairing/prep", {deviceModel: DeviceTypes.LIVE})}
             />
-          }>
-          <View className="flex-row items-center gap-3">
-            <Icon name="bluetooth-off" size={18} color={theme.colors.foreground} />
-            <Text className="font-semibold text-secondary-foreground text-end self-end" text={displayName} />
-          </View>
-          <Text className="font-semibold text-secondary-foreground" tx="home:connectedToAnotherPhone" />
-          <Text className="text-secondary-foreground" style={{fontSize: 14}} tx="home:takeBackHint" />
-        </DeviceStatus>
-      </View>
-    )
-  }
-
-  if (!glassesConnected || !glassesFullyBooted || isSearching) {
-    return (
-      <DeviceStatus
-        onPress={onPress}
-        image={getCurrentGlassesImage()}
-        className={glassesStatus.g2MissingArm ? "min-h-40" : "h-28"}
-        actions={
-          isSearching ? (
+          ) : isSearching ? (
             <Button
               flex
               compact
@@ -354,7 +333,11 @@ export const GlassesStatus = ({style}: {style?: ViewStyle}) => {
           <Icon name="bluetooth-off" size={18} color={theme.colors.foreground} />
           <Text className="font-semibold text-secondary-foreground text-end self-end" text={displayName} />
         </View>
-        <G2ConnectionProgress missingArm={glassesStatus.g2MissingArm} />
+        {pairingRejected ? (
+          <Text className="text-sm text-secondary-foreground text-right" tx="home:connectedToAnotherPhone" />
+        ) : (
+          <G2ConnectionProgress missingArm={glassesStatus.g2MissingArm} />
+        )}
       </DeviceStatus>
     )
   }
@@ -429,7 +412,7 @@ export const ControllerStatus = ({style: _style}: {style?: ViewStyle}) => {
       <DeviceStatus
         onPress={onPress}
         image={getCurrentGlassesImage()}
-        className="h-28 mt-2"
+        className="mt-2"
         actions={
           isSearching ? (
             <Button
@@ -463,7 +446,7 @@ export const ControllerStatus = ({style: _style}: {style?: ViewStyle}) => {
   }
 
   return (
-    <DeviceStatus onPress={onPress} image={getCurrentGlassesImage()} className="h-28 mt-2">
+    <DeviceStatus onPress={onPress} image={getCurrentGlassesImage()} className="mt-2">
       <Text className="font-semibold text-secondary-foreground text-base" text={defaultController} />
       <View className="flex-row items-center gap-3">
         {controllerBatteryLevel !== -1 && (

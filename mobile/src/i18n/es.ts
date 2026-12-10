@@ -690,7 +690,6 @@ const es: LocaleTranslations = {
     connectGlasses: "Conectar gafas",
     pairAgain: "Volver a vincular",
     connectedToAnotherPhone: "Conectadas a otro teléfono",
-    takeBackHint: "Presiona el botón de encendido 3 veces para usarlas aquí.",
     connectRing: "Conectar anillo",
     connectController: "Conectar anillo",
     start: "Iniciar",

@@ -662,7 +662,6 @@ const uk: LocaleTranslations = {
     connectGlasses: "Підключити окуляри",
     pairAgain: "Сполучити знову",
     connectedToAnotherPhone: "Підключено до іншого телефона",
-    takeBackHint: "Натисніть кнопку живлення 3 рази, щоб користуватися ними тут.",
     connectRing: "Підключити кільце",
     connectController: "Підключити кільце",
     start: "Почати",

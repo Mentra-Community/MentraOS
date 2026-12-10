@@ -48,7 +48,6 @@ const ja = {
     developmentBuild: "開発ビルド",
     pairAgain: "もう一度ペアリング",
     connectedToAnotherPhone: "別のスマートフォンに接続中",
-    takeBackHint: "ここで使うには電源ボタンを3回押してください。",
     hardwareIncompatible: "ハードウェア非対応",
     hardwareIncompatibleMessage: "{{app}}は接続されたグラスで利用できないハードウェアが必要です: {{missing}}",
   },
