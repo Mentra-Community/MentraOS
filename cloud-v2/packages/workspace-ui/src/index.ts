@@ -133,6 +133,8 @@ export {
   AppShell,
   type AppShellProps,
   type ExternalNavItem,
+  type HeaderTab,
+  HeaderTabs,
   type NavGroup,
   type NavItem,
   ShellMenuButton,

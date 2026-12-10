@@ -3,7 +3,7 @@ import { CodeXml, CreditCard, KeyRound, Settings, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Badge } from "./components/common";
-import { AccountFooter, AppShell, ShellMenuButton, type NavGroup, type NavItem } from "./shell/app-shell";
+import { AccountFooter, AppShell, HeaderTabs, ShellMenuButton, type NavGroup, type NavItem } from "./shell/app-shell";
 import { BrandPage, MentraLogo } from "./shell/brand";
 import { CenteredLayout } from "./shell/centered-layout";
 import { isNavigationClick, type ShellLinkProps } from "./shell/link";
@@ -140,6 +140,24 @@ describe("the shell's navigation", () => {
     expect(untitled).not.toContain("<header");
     expect(untitled).toContain('aria-label="Open sidebar"');
     expect(untitled).toContain("<p>Page</p>");
+  });
+
+  test("tabs sit at the bottom of the header, the chosen one selected, each with its count", () => {
+    const tabs = (
+      <HeaderTabs
+        label="Members"
+        items={[{ key: "members", label: "Members", count: 12 }, { key: "invited", label: "Invited", count: 0 }, { key: "x", label: "Loading" }]}
+        value="members"
+        onChange={() => {}}
+      />
+    );
+    const markup = shell({ title: "Members", headerTabs: tabs });
+    expect(markup).toMatch(/<header[^>]*>.*<h1[^>]*>Members<\/h1>.*<div role="tablist" aria-label="Members"[^>]*>.*<\/header>/);
+    expect(markup).toMatch(/aria-selected="true"[^>]*>Members<span[^>]*>12<\/span><\/button>/);
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Invited<span[^>]*>0<\/span><\/button>/);
+    // A count not known yet is left out.
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Loading<\/button>/);
+    expect(shell({ title: "Members" })).not.toContain('role="tablist"');
   });
 
   test("a page with its own header gets the menu button to put in it, and the shell draws neither header nor menu bar", () => {
