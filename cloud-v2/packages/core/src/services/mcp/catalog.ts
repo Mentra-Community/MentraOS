@@ -8,14 +8,14 @@
  *    are an active member of, read from the build that workspace runs, as for its keys;
  *  - Mentra's own (`com.mentra.*`, which the registry's domain rule only accepts from Mentra's hosts). Third-party
  *    miniapps aren't listed yet (spec open question 4);
- *  - in the person's grant to that client: its `read` actions with `read:<package>`, its `write` ones with
- *    `write:<package>`;
+ *  - as the person's grant to that client allows (`grants.ts`): its `read` actions always, its `write` ones when the
+ *    person ticked Write. The grant covers every miniapp listed here, including ones installed or assigned after it;
  *  - served by a backend: the verified manifest names a `backendUrl`, read as form Process reads it.
  * A miniapp a workspace of theirs assigns counts whether or not a phone reported it: people sign in to Mentra with their
  * corporate account, so their AI client reaches the miniapps their workspace gives them, and each call's token names
  * that workspace and their role there (spec open question 3). An action with a `role` is listed only to workspace keys, which carry a role.
  *
- * The list is read again at every call, so an uninstall, an archive or a narrowed grant takes effect at once.
+ * The list is read again at every call, so an install, an uninstall, an archive or a new assignment takes effect at once.
  *
  * `unassignedWorkspaceTools` is never a caller's list: it is what Portal shows, greyed, of the deployment's default
  * miniapps a workspace doesn't assign, so a member sees what turning on "Install automatically" would give a key.
@@ -32,7 +32,7 @@ import {archivedUrls, type RegistryEntryRow} from "../registry/registry.service"
 import {WorkspaceAssignedPackagesModel} from "../../models/workspace-assigned-packages.model"
 import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
 import {roleAtLeast, routedActionsOf, type RoutedAction} from "./declarations"
-import {anyGrantedPackage, type GrantedPackages} from "./grants"
+import type {GrantedAccess} from "./grants"
 
 const logger = createLogger("core").child({service: "mcp-catalog"})
 
@@ -45,14 +45,17 @@ export interface McpCaller {
   clientId: string
   /** The grant the call is made under (for a workspace key, the key): limits count per grant. */
   grantId: string
-  /** The miniapps the person granted this client, by access; for a workspace key, none (it uses the workspace's). */
-  granted: GrantedPackages
   /**
-   * Set for a workspace key (`workspace-key.ts`): the key's own workspace, its creator's role there now, and which
-   * tools its capabilities reach (`tools.read`: read tools, `tools.write`: write tools). Its tools are the workspace's
-   * assigned miniapps' tools that role is shown, and each call's token names the workspace and the role.
+   * Which tools the caller may list and call: the read ones, and the write ones. For an AI client, its grant's Read and
+   * Write; for a workspace key, its capabilities (`tools.read`, `tools.write`).
    */
-  workspace?: {workspaceId: string; role: WorkspaceRole; credentialId: string; read: boolean; write: boolean}
+  access: GrantedAccess
+  /**
+   * Set for a workspace key (`workspace-key.ts`): the key's own workspace and its creator's role there now. Its tools
+   * are the workspace's assigned miniapps' tools that role is shown, and each call's token names the workspace and the
+   * role.
+   */
+  workspace?: {workspaceId: string; role: WorkspaceRole; credentialId: string}
 }
 
 /** A tool as the MCP lists it, with where its calls go. */
@@ -96,14 +99,13 @@ export interface InstalledMiniapp {
 }
 
 /**
- * The tools of these miniapps (pure: every lookup is done by {@link personTools}), among `onlyPackages` when it is
- * given: a caller's grant.
+ * The tools of these miniapps a person's grant allows (pure: every lookup is done by {@link personTools}): Mentra's,
+ * without a role, the read ones with Read and the write ones with Write.
  */
-export function catalogFrom(miniapps: InstalledMiniapp[], granted?: GrantedPackages): CatalogTool[] {
+export function catalogFrom(miniapps: InstalledMiniapp[], access: GrantedAccess): CatalogTool[] {
   return toolsOf(
     miniapps.filter(({packageName}) => isMentraPackage(packageName)),
-    (action, packageName) =>
-      action.role === null && (!granted || (action.access === "read" ? granted.read : granted.write).has(packageName)),
+    (action) => action.role === null && (action.access === "read" ? access.read : access.write),
   )
 }
 
@@ -115,7 +117,7 @@ export function catalogFrom(miniapps: InstalledMiniapp[], granted?: GrantedPacka
 export function workspaceCatalogFrom(
   miniapps: InstalledMiniapp[],
   role: WorkspaceRole,
-  access: {read: boolean; write: boolean},
+  access: GrantedAccess,
 ): CatalogTool[] {
   return toolsOf(
     miniapps,
@@ -149,36 +151,22 @@ function toolsOf(miniapps: InstalledMiniapp[], keep: (action: RoutedAction, pack
 
 /** The tools this caller is listed now. */
 export async function catalogFor(caller: McpCaller): Promise<CatalogTool[]> {
-  if (caller.workspace) return workspaceTools(caller.workspace)
-  const packages = anyGrantedPackage(caller.granted)
-  if (packages.size === 0) return []
-  return personTools(caller.mentraUserId, packages, caller.granted)
-}
-
-/** The miniapps a person may grant an AI client: those whose tools the Mentra MCP would list them, once each. */
-export async function grantableMiniapps(
-  mentraUserId: string,
-): Promise<Array<{packageName: string; name: string; iconUrl: string | null}>> {
-  const byPackage = new Map<string, {packageName: string; name: string; iconUrl: string | null}>()
-  for (const tool of await personTools(mentraUserId)) {
-    if (!byPackage.has(tool.packageName)) {
-      byPackage.set(tool.packageName, {packageName: tool.packageName, name: tool.miniappName, iconUrl: tool.miniappIconUrl})
-    }
-  }
-  return [...byPackage.values()]
+  if (!caller.access.read && !caller.access.write) return []
+  if (caller.workspace) return workspaceTools({...caller.workspace, ...caller.access})
+  return personTools(caller.mentraUserId, caller.access)
 }
 
 /**
- * The tools of the miniapps this person has, installed or assigned by their workspaces, among `onlyPackages` and as
- * `granted` allows when given. A package both installed and assigned is read from the phone's build.
+ * The tools of the miniapps this person has, installed or assigned by their workspaces, as `access` allows. A package
+ * both installed and assigned is read from the phone's build.
  */
-async function personTools(mentraUserId: string, onlyPackages?: ReadonlySet<string>, granted?: GrantedPackages): Promise<CatalogTool[]> {
+async function personTools(mentraUserId: string, access: GrantedAccess): Promise<CatalogTool[]> {
   const memberships = await WorkspaceMembershipModel.find({mentraUserId, status: "active"})
     .select({_id: 0, workspaceId: 1})
     .lean<Array<{workspaceId: string}>>()
   const assigned = (await Promise.all(memberships.map(({workspaceId}) => assignedMiniapps(workspaceId)))).flat()
   const miniapps = [...(await installedMiniapps(mentraUserId)), ...assigned]
-  return catalogFrom(onlyPackages ? miniapps.filter(({packageName}) => onlyPackages.has(packageName)) : miniapps, granted)
+  return catalogFrom(miniapps, access)
 }
 
 /** The miniapps this person's phones reported installed, at verified URLs that aren't archived. */
@@ -213,7 +201,7 @@ export async function workspaceTools({
   role,
   read,
   write,
-}: Pick<NonNullable<McpCaller["workspace"]>, "workspaceId" | "role" | "read" | "write">): Promise<CatalogTool[]> {
+}: {workspaceId: string; role: WorkspaceRole} & GrantedAccess): Promise<CatalogTool[]> {
   return workspaceCatalogFrom(await assignedMiniapps(workspaceId), role, {read, write})
 }
 

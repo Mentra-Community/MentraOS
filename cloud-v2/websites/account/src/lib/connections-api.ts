@@ -10,8 +10,8 @@ export interface Connection {
   /** `mcp` for an AI client of the Mentra MCP, `website` for a miniapp website. */
   kind: "website" | "mcp";
   scopes: string[];
-  /** For an AI client: the names of the miniapps it may read. */
-  miniapps: string[];
+  /** For an AI client: Read, or Read/Write, over every miniapp the Mentra MCP lists the person; null for a website. */
+  access: "read" | "read_write" | null;
   /** When the person allowed the website (ISO 8601); null when Core does not know. */
   grantedAt: string | null;
 }
@@ -43,8 +43,9 @@ function connectionOf(value: unknown): Connection | null {
     entry.scopes.every((scope) => typeof scope === "string") &&
     (entry.grantedAt === null || typeof entry.grantedAt === "string");
   if (!valid) return null;
-  const miniapps = Array.isArray(entry.miniapps) ? entry.miniapps.filter((name): name is string => typeof name === "string") : [];
-  return { ...(entry as unknown as Connection), kind: entry.kind === "mcp" ? "mcp" : "website", miniapps };
+  const kind = entry.kind === "mcp" ? "mcp" : "website";
+  const access = kind === "mcp" ? (entry.access === "read_write" ? "read_write" : "read") : null;
+  return { ...(entry as unknown as Connection), kind, access };
 }
 
 export function createConnectionsApi(fetchImpl: Fetch = (input, init) => fetch(input, init)): ConnectionsApi {

@@ -269,10 +269,11 @@ the MCP's URL, as the MCP authorization flow describes:
   person's computer, matched exactly. A client nobody consents to expires after
   a day; each consent keeps it 60 days more (`mcp_clients`).
 - Its consent screen runs at every authorization. It shows the client's own
-  name beside the host it sends the person back to, and lists the person's
-  miniapps whose tools the MCP would list them; they tick which ones the client
-  may read. The grant holds `read:<packageName>` for each, as scopes of the
-  Mentra MCP resource.
+  name beside the host it sends the person back to, and asks to use the
+  person's miniapps: Read, always, and Write if they tick it. The grant holds
+  `mcp read` or `mcp read write` as scopes of the Mentra MCP resource, over
+  every miniapp the MCP lists the person, now and later
+  (`services/mcp/grants.ts`).
 - Its access tokens are for the Mentra MCP alone (`aud` the MCP's URL, `https://mcp.mentraglass.com/` as URLs are
   normalized, with the
   grant as `mentra_grant`); no token of any other client is accepted there, and
@@ -282,8 +283,8 @@ the MCP's URL, as the MCP authorization flow describes:
 ### Connected apps
 
 The sign-in site's `/connections` page lists the miniapp websites and AI clients
-the person has allowed, with what each can see (for an AI client, its
-miniapps) and when it was allowed, and a **Revoke** button. Revoking ends every
+the person has allowed, with what each can see (for an AI client, Read or
+Read/Write) and when it was allowed, and a **Revoke** button. Revoking ends every
 grant the person gave that website or AI client with its refresh tokens: a
 website's next refresh fails, an AI client's next call fails, and the next
 sign-in asks again. First-party clients are not listed.

@@ -121,7 +121,7 @@ export async function grantForAuthorization(ctx: KoaContextWithOIDC) {
   const {oidc} = ctx
   const clientId = oidc.client!.clientId
   const consented = (oidc.result?.consent as {grantId?: string} | undefined)?.grantId
-  // An AI client's grant comes only from this authorization's consent screen, where the person picks its miniapps.
+  // An AI client's grant comes only from this authorization's consent screen, where the person chooses Read or Read/Write.
   if (isMcpClientId(clientId)) return consented ? ((await oidc.provider.Grant.find(consented)) ?? undefined) : undefined
   const existingId = consented || oidc.session!.grantIdFor(clientId)
   if (existingId) {

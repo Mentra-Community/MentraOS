@@ -3,10 +3,11 @@
  * (design_docs/platform/mentra-mcp/spec.md, Phase 1), as an AI client runs it:
  *  - M01: discovery. The MCP's own origin answers 401 naming its protected resource metadata, which names Core's sign-in server,
  *    whose metadata names the registration endpoint;
- *  - M02: the client registers itself, the person signs in, ticks the miniapps it may read, and the client gets an
- *    access token for the Mentra MCP alone;
- *  - M03: tools/list lists the granted miniapps' read tools, and tools/call reaches the miniapp's backend with the
- *    person's miniapp token naming the AI client;
+ *  - M02: the client registers itself, the person signs in, allows Read and, if they tick it, Write, and the client
+ *    gets an access token for the Mentra MCP alone;
+ *  - M03: tools/list lists the person's miniapps' read tools, and their write tools with Write, including miniapps
+ *    installed after the grant; tools/call reaches the miniapp's backend with the person's miniapp token naming the AI
+ *    client;
  *  - M04: revoking the client under Connected apps stops the next call;
  *  - M05: tokens don't cross: a Core API token is refused at the MCP, and an MCP token at Core's API;
  *  - M06: a workspace key with `tools.read` lists and calls its workspace's assigned miniapps' read tools, over
@@ -225,17 +226,16 @@ async function finishLogin(uid: string, accountId: string): Promise<URL> {
 
 interface Shown {
   client: {name: string; kind: string}
-  miniapps: Array<{packageName: string; name: string; iconUrl: string | null}>
 }
 
 /**
- * The client's authorization for the Mentra MCP: the person signs in and ticks `packages`. `request` is what else the
- * client asks for; Claude asks `prompt=consent` with `offline_access` among its scopes.
+ * The client's authorization for the Mentra MCP: the person signs in and allows Read, and Write when `write`. `request`
+ * is what else the client asks for; Claude asks `prompt=consent` with `offline_access` among its scopes.
  */
 async function connect(
   clientId: string,
   mentraUserId: string,
-  packages: string[],
+  write: boolean,
   browser = new Browser(app),
   request: {scope?: string; prompt?: string} = {},
 ) {
@@ -271,7 +271,7 @@ async function connect(
       const decided = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/consent`, {
         method: "POST",
         headers: {"content-type": "application/json", origin: OIDC_ISSUER},
-        body: JSON.stringify({decision: "allow", packages}),
+        body: JSON.stringify({decision: "allow", write}),
       })
       expect(decided.status).toBe(200)
       step = await browser.follow(((await decided.json()) as {redirectTo: string}).redirectTo, atStep)
@@ -326,20 +326,20 @@ describe("M02-M05: a person connects an AI client", () => {
     const who = await person()
     const clientId = await registerClient()
     const browser = new Browser(app)
-    const {tokens, shown} = await connect(clientId, who, [NOTES], browser)
+    const {tokens, shown} = await connect(clientId, who, true, browser)
 
-    // M02: the screen named the client and offered the person's miniapps with read tools; the token is for the MCP.
+    // M02: the screen named the client and lists no miniapps: the grant covers every one; the token is for the MCP.
     expect(shown.client).toMatchObject({name: "Claude", kind: "mcp"})
-    expect(shown.miniapps.map((miniapp) => miniapp.packageName).sort()).toEqual([CAPTIONS, NOTES])
-    expect(shown.miniapps.find((miniapp) => miniapp.packageName === NOTES)?.iconUrl).toBe(`${NOTES_URL}icon.png`)
+    expect(shown).not.toHaveProperty("miniapps")
     const claims = jose.decodeJwt(tokens.access_token)
     expect(claims).toMatchObject({aud: MCP, sub: who, client_id: clientId, mentra_grant: expect.any(String)})
     expect(tokens.refresh_token).toBeString()
 
-    // M03: the granted miniapp's routed tools, read and write; its phone-only action isn't one.
+    // M03: every installed miniapp's routed tools, read and write; a phone-only action isn't one.
     expect((await rpc(tokens.access_token, "initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test", version: "1"}})).body.result.protocolVersion).toBe("2025-06-18")
     const listed = await rpc(tokens.access_token, "tools/list")
     expect(listed.body.result.tools.map((tool: {name: string; annotations: {readOnlyHint: boolean}}) => [tool.name, tool.annotations.readOnlyHint])).toEqual([
+      ["captions__get_captions", true],
       ["notes__get_notes", true],
       ["notes__create_note", false],
     ])
@@ -360,10 +360,10 @@ describe("M02-M05: a person connects an AI client", () => {
     expect(posted[0]!.json).toBe('{"limit":1}')
     expect(posted[0]!.claims).toMatchObject({sub: who, aud: NOTES, client_id: `mcp:${clientId}`, scope: "read"})
 
-    // Connected apps lists it with its miniapp.
+    // Connected apps lists it with its access.
     const listedConnections = (await (await browser.request(`${OIDC_ISSUER}/oidc/connections`)).json()) as {connections: unknown[]}
     expect(listedConnections.connections).toEqual([
-      expect.objectContaining({clientId, name: "Claude", kind: "mcp", miniapps: ["Notes"]}),
+      expect.objectContaining({clientId, name: "Claude", kind: "mcp", access: "read_write"}),
     ])
 
     // M05: the MCP token opens nothing of Core's API.
@@ -383,12 +383,50 @@ describe("M02-M05: a person connects an AI client", () => {
 
   test("Allow finishes for a client that asks prompt=consent with offline_access, as Claude does", async () => {
     // Every scope it asks for is in the grant Allow saves: one left out sends the provider back to the consent screen.
-    const {tokens} = await connect(await registerClient(), await person(), [NOTES], new Browser(app), {
+    const {tokens} = await connect(await registerClient(), await person(), false, new Browser(app), {
       scope: "openid profile email offline_access mcp",
       prompt: "consent",
     })
     expect(jose.decodeJwt(tokens.access_token)).toMatchObject({aud: MCP})
     expect(tokens.refresh_token).toBeString()
+  })
+
+
+  test("a Read grant lists and calls read tools only, reaches miniapps installed after it, and a per-miniapp grant with a write scope reads as Read/Write", async () => {
+    const who = await person()
+    const clientId = await registerClient()
+    const browser = new Browser(app)
+    const {tokens} = await connect(clientId, who, false, browser)
+    const names = async () => ((await rpc(tokens.access_token, "tools/list")).body.result.tools as Array<{name: string}>).map((tool) => tool.name).sort()
+    expect(await names()).toEqual(["captions__get_captions", "notes__get_notes"])
+
+    // A write tool is not the grant's: the call never reaches the backend.
+    const post = spyOn(fetcher, "postToMiniappBackend")
+    const refused = await rpc(tokens.access_token, "tools/call", {name: "notes__create_note", arguments: {text: "x"}})
+    expect(post).not.toHaveBeenCalled()
+    post.mockRestore()
+    expect(refused.body.error ?? refused.body.result?.isError).toBeTruthy()
+
+    // Installed after the grant: listed at the next call, without connecting again.
+    await recordInstalls(who, [NOTES_URL, CAPTIONS_URL, DOCS_URL])
+    expect(await names()).toEqual(["captions__get_captions", "documentation__get_report", "notes__get_notes"])
+
+    const connections = async () => ((await (await browser.request(`${OIDC_ISSUER}/oidc/connections`)).json()) as {connections: Array<{access: string}>}).connections
+    expect((await connections()).map((connection) => connection.access)).toEqual(["read"])
+
+    // A grant made when a person ticked miniapps one by one: any write: scope makes it Read/Write, over every miniapp.
+    const bridge = await oidcBridge()
+    const grant = await bridge!.provider.Grant.find(String(jose.decodeJwt(tokens.access_token).mentra_grant))
+    grant!.addResourceScope(MCP, `read:${NOTES} write:${NOTES}`)
+    await grant!.save()
+    expect(await names()).toEqual([
+      "captions__get_captions",
+      "documentation__delete_report",
+      "documentation__get_report",
+      "notes__create_note",
+      "notes__get_notes",
+    ])
+    expect((await connections()).map((connection) => connection.access)).toEqual(["read_write"])
   })
 
   test("M05: a token for Core's API, signed with the same key, is refused at the MCP", async () => {
@@ -516,8 +554,7 @@ describe("M06: a workspace key", () => {
     const workspace = await createWorkspace(owner, {name: "Field team"})
     await assign(workspace.workspaceId, [DOCS])
     const clientId = await registerClient()
-    const {tokens, shown} = await connect(clientId, owner.mentraUserId, [DOCS])
-    expect(shown.miniapps.map((miniapp) => miniapp.packageName)).toEqual([DOCS])
+    const {tokens} = await connect(clientId, owner.mentraUserId, true)
     // Its tools without a role; an admin tool is for workspace keys, which carry one.
     const listed = await rpc(tokens.access_token, "tools/list")
     expect(listed.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual(["documentation__get_report", "documentation__delete_report"])

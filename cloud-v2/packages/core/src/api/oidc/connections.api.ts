@@ -1,11 +1,12 @@
 /**
  * @fileoverview Connected apps: the miniapp websites a person has allowed to sign them in with Mentra, and the AI
- * clients they have allowed to read miniapps through the Mentra MCP, for the sign-in site's `/connections` page. These run inside the provider, on the issuer's origin, and know
+ * clients they have allowed to use their miniapps through the Mentra MCP, for the sign-in site's `/connections` page. These run inside the provider, on the issuer's origin, and know
  * the person by the provider's own session cookie: no token is involved.
  *
  *   GET  /oidc/connections
- *        `{connections: [{clientId, name, kind, scopes, miniapps, grantedAt}], mcpUrl}`, one per website or AI client, oldest
- *        grant first; `kind` is `website` or `mcp`, and `miniapps` names the miniapps an AI client may read. 401
+ *        `{connections: [{clientId, name, kind, scopes, access, grantedAt}], mcpUrl}`, one per website or AI client, oldest
+ *        grant first; `kind` is `website` or `mcp`, and `access` is an AI client's `read` or `read_write` over every
+ *        miniapp the Mentra MCP lists the person (`services/mcp/grants.ts`), null for a website. 401
  *        `{error: "sign_in_required"}` without a session Core still accepts. First-party clients are not
  *        listed: the person never granted them anything.
  *   POST /oidc/connections/revoke   `{clientId}`
@@ -28,10 +29,9 @@ import {loadAccount} from "../../services/oidc/account"
 import {extendProvider} from "../../services/oidc/bridge"
 import {ACCOUNT_CLIENT_ID, CONNECTIONS_PATH} from "../../services/oidc/clients"
 import {mcpResource, OIDC_ROUTES, oidcIssuer} from "../../services/oidc/config"
-import {anyGrantedPackage, grantedPackagesOf} from "../../services/mcp/grants"
+import {grantedAccessOf} from "../../services/mcp/grants"
 import {mcpClientNames, isMcpClientId} from "../../services/oidc/mcp-clients.service"
 import {listGrants, revokeGrantsOfClient} from "../../services/oidc/mongo-adapter"
-import {MiniappRegistryEntryModel} from "../../models/miniapp-registry.model"
 import {isWebsiteClientId, websiteClientNames} from "../../services/oidc/website-clients.service"
 import {s256} from "../../services/signin/random"
 import {clientIp, isSameOrigin, json, readJsonBody, redirect, withinLimit, type KoaContext} from "./provider-http"
@@ -47,8 +47,8 @@ export interface Connection {
   name: string
   kind: "website" | "mcp"
   scopes: string[]
-  /** For an AI client: the names of the miniapps it may read. Empty for a website. */
-  miniapps: string[]
+  /** For an AI client: Read, or Read/Write, over every miniapp the Mentra MCP lists the person. Null for a website. */
+  access: "read" | "read_write" | null
   /** When the person first allowed the website, among the grants still alive. */
   grantedAt: string | null
 }
@@ -61,15 +61,6 @@ async function signedInPerson(provider: Provider, ctx: KoaContext): Promise<stri
   return (await loadAccount(accountId, session.loginTs)) ? accountId : null
 }
 
-/** The names of these packages, as the registry read them from their manifests; the package name otherwise. */
-async function miniappNames(packageNames: string[]): Promise<Map<string, string>> {
-  if (packageNames.length === 0) return new Map()
-  const rows = await MiniappRegistryEntryModel.find({packageName: {$in: packageNames}, name: {$ne: null}})
-    .select({_id: 0, packageName: 1, name: 1})
-    .lean<Array<{packageName: string; name: string}>>()
-  return new Map(rows.map(row => [row.packageName, row.name]))
-}
-
 /** The websites and AI clients a person has allowed, one entry each, however many times they signed in. */
 export async function connectionsOf(mentraUserId: string): Promise<Connection[]> {
   const grants = (await listGrants(mentraUserId)).filter(grant => isWebsiteClientId(grant.clientId) || isMcpClientId(grant.clientId))
@@ -79,9 +70,8 @@ export async function connectionsOf(mentraUserId: string): Promise<Connection[]>
     mcpClientNames(clientIds.filter(isMcpClientId)),
   ])
   const resource = mcpResource()
-  const packagesOf = (grant: (typeof grants)[number]) => (resource ? [...anyGrantedPackage(grantedPackagesOf(grant.resources[resource] ?? []))] : [])
-  const packageNames = await miniappNames([...new Set(grants.flatMap(packagesOf))])
-  const byClient = new Map<string, Connection & {packages: Set<string>}>()
+  const writes = (grant: (typeof grants)[number]) => (resource ? grantedAccessOf(grant.resources[resource] ?? []).write : false)
+  const byClient = new Map<string, Connection>()
   for (const grant of grants) {
     const kind = isMcpClientId(grant.clientId) ? "mcp" : "website"
     // A client that was removed or expired has no name to show and no tokens to end.
@@ -90,23 +80,19 @@ export async function connectionsOf(mentraUserId: string): Promise<Connection[]>
     const existing = byClient.get(grant.clientId)
     if (existing) {
       existing.scopes = [...new Set([...existing.scopes, ...grant.scopes])]
-      for (const packageName of packagesOf(grant)) existing.packages.add(packageName)
+      if (kind === "mcp" && writes(grant)) existing.access = "read_write"
     } else {
       byClient.set(grant.clientId, {
         clientId: grant.clientId,
         name,
         kind,
         scopes: grant.scopes,
-        miniapps: [],
-        packages: new Set(packagesOf(grant)),
+        access: kind === "mcp" ? (writes(grant) ? "read_write" : "read") : null,
         grantedAt: grant.grantedAt?.toISOString() ?? null,
       })
     }
   }
-  return [...byClient.values()].map(({packages, ...connection}) => ({
-    ...connection,
-    miniapps: [...packages].map(packageName => packageNames.get(packageName) ?? packageName),
-  }))
+  return [...byClient.values()]
 }
 
 async function list(provider: Provider, ctx: KoaContext): Promise<void> {

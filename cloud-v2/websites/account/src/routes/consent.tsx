@@ -60,9 +60,9 @@ export function ConsentRoute({ api, navigate, search }: ConsentRouteProps) {
         <ConsentView
           consent={state.consent}
           busy={busy}
-          onDecision={(decision, packages) => {
+          onDecision={(decision, write) => {
             setBusy(true);
-            void decideConsent(deps.current, state.interactionId, decision, packages).then((next) => {
+            void decideConsent(deps.current, state.interactionId, decision, write).then((next) => {
               setState(next);
               setBusy(false);
             });
@@ -79,7 +79,7 @@ export function ConsentView({
 }: {
   consent: ConsentDetails;
   busy: boolean;
-  onDecision: (decision: ConsentDecision, packages?: string[]) => void;
+  onDecision: (decision: ConsentDecision, write?: boolean) => void;
 }) {
   if (consent.aiClient) return <AiClientConsentView consent={consent} aiClient={consent.aiClient} busy={busy} onDecision={onDecision} />;
   return (
@@ -107,10 +107,11 @@ export function ConsentView({
 }
 
 /**
- * An AI client asks to use the person's miniapps through the Mentra MCP: the tools each miniapp offers AI clients,
- * as the person. Its name is its own, so the host it sends the person back to stands beside it. Every miniapp starts
- * ticked, with its icon; Allow needs at least one. The sign-in scopes it may also ask for (its name and email) aren't
- * listed: the miniapps are what the person is deciding on.
+ * An AI client asks to use the person's miniapps through the Mentra MCP, as the person: every miniapp the Mentra MCP
+ * lists them, now and later, as a workspace key works. Read is always allowed; Write, which lets it change things, is
+ * the person's choice and starts unticked. Its name is its own, so the host it sends the person back to stands beside
+ * it. The sign-in scopes it may also ask for (its name and email) aren't listed: Read and Write are what the person is
+ * deciding on.
  */
 export function AiClientConsentView({
   consent,
@@ -121,59 +122,35 @@ export function AiClientConsentView({
   consent: ConsentDetails;
   aiClient: NonNullable<ConsentDetails["aiClient"]>;
   busy: boolean;
-  onDecision: (decision: ConsentDecision, packages?: string[]) => void;
+  onDecision: (decision: ConsentDecision, write?: boolean) => void;
 }) {
-  const [chosen, setChosen] = useState<Set<string>>(() => new Set(aiClient.miniapps.map((miniapp) => miniapp.packageName)));
-  const toggle = (packageName: string) =>
-    setChosen((current) => {
-      const next = new Set(current);
-      if (next.has(packageName)) next.delete(packageName);
-      else next.add(packageName);
-      return next;
-    });
+  const [write, setWrite] = useState(false);
   const named = aiClient.host ? `${consent.clientName} (${aiClient.host})` : consent.clientName;
   return (
-    <Page title={`Allow ${named} to use your Mentra miniapps?`}>
-      {aiClient.miniapps.length === 0 ? (
-        <Notice>None of your miniapps can be used by AI clients yet. Install one in the Mentra App, then connect again.</Notice>
-      ) : (
-        <>
-          <p>
-            {consent.clientName} will be able to use the miniapps you tick, as you. It can&apos;t reach miniapps you install
-            later until you connect it again.
-          </p>
-          <ul className="miniapp-choices">
-            {aiClient.miniapps.map((miniapp) => (
-              <li key={miniapp.packageName}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={chosen.has(miniapp.packageName)}
-                    disabled={busy}
-                    onChange={() => toggle(miniapp.packageName)}
-                  />
-                  {miniapp.iconUrl ? (
-                    <img className="miniapp-icon" src={miniapp.iconUrl} alt="" width={28} height={28} />
-                  ) : (
-                    <span className="miniapp-icon" aria-hidden="true" />
-                  )}
-                  <span>{miniapp.name}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+    <Page title={`Let ${named} use your Mentra miniapps?`}>
+      <p>
+        {consent.clientName} will be able to use your miniapps as you, including ones you install or your workspace gives
+        you later.
+      </p>
+      <ul className="access-choices">
+        <li>
+          <label>
+            <input type="checkbox" checked disabled />
+            <span>Read: see what your miniapps hold</span>
+          </label>
+        </li>
+        <li>
+          <label>
+            <input type="checkbox" checked={write} disabled={busy} onChange={() => setWrite((current) => !current)} />
+            <span>Write: change things in your miniapps</span>
+          </label>
+        </li>
+      </ul>
       <div className="actions">
         <button className="button button-secondary" type="button" disabled={busy} onClick={() => onDecision("deny")}>
           Deny
         </button>
-        <button
-          className="button button-primary"
-          type="button"
-          disabled={busy || chosen.size === 0}
-          onClick={() => onDecision("allow", aiClient.miniapps.map((miniapp) => miniapp.packageName).filter((name) => chosen.has(name)))}
-        >
+        <button className="button button-primary" type="button" disabled={busy} onClick={() => onDecision("allow", write)}>
           Allow
         </button>
       </div>
