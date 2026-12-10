@@ -68,6 +68,12 @@ export class HotspotOtaTransportError extends Error {
 }
 
 /** Owns the single phone-side endpoint and the Wi-Fi hold for one hotspot OTA attempt. */
+type EndpointWaiter = {
+  resolve: (url: string) => void
+  reject: (error: Error) => void
+  isWanted: () => boolean
+}
+
 class HotspotOtaTransport {
   private wifi: GlassesWifiHold | null = null
   /** Aborts a hold still waiting for the link when the attempt is torn down. */
@@ -78,11 +84,18 @@ class HotspotOtaTransport {
   private teardownPromise: Promise<void> | null = null
   private preparing: Promise<string> | null = null
   private generation = 0
+  /** The update being served, and the manifest URL the glasses can reach it at; null while the link is down. */
+  private served: OtaCheckCurrentGlassesResult | null = null
+  private url: string | null = null
+  /** Starts waiting for the link to come back; the restored address goes to them. */
+  private waiters: EndpointWaiter[] = []
 
   /**
    * Serve the update to the glasses over the glasses Wi-Fi link and return its manifest URL.
-   * `onEndpoint` gets the new URL when the link comes back at another address, for example after
-   * the ASG app replaced itself; the glasses resume the update from it.
+   * The transport owns that URL from then on: ask `endpoint()` for it before each ota_start. When
+   * the link comes back at another address (the ASG app replaced itself, the glasses rebooted),
+   * a start waiting in `endpoint()` gets the new URL; with none waiting, `onEndpoint` gets it so the
+   * glasses resume the update from there.
    */
   async prepare(
     checkResult: OtaCheckCurrentGlassesResult,
@@ -128,6 +141,39 @@ class HotspotOtaTransport {
     } finally {
       if (this.preparing === preparation) this.preparing = null
     }
+  }
+
+  /** Whether this transport is serving (or still holds) an update. */
+  isServing(): boolean {
+    return this.active
+  }
+
+  /** Whether this transport is serving the update prepared from [checkResult]. */
+  serves(checkResult: OtaCheckCurrentGlassesResult | null): boolean {
+    return this.active && checkResult !== null && this.served === checkResult
+  }
+
+  /**
+   * The manifest URL the glasses can reach now for the update prepared from [checkResult], or null
+   * when this transport does not serve it. While the link is down this waits for it to come back
+   * and resolves with the new address; it rejects if the link ends or the transport is torn down.
+   * [isWanted] says whether the caller still wants it: when nobody waiting does, `onEndpoint` does.
+   */
+  endpoint(checkResult: OtaCheckCurrentGlassesResult, isWanted: () => boolean): Promise<string | null> {
+    if (!this.serves(checkResult)) return Promise.resolve(null)
+    if (this.url) return Promise.resolve(this.url)
+    return new Promise((resolve, reject) => this.waiters.push({resolve, reject, isWanted}))
+  }
+
+  private settleWaiters(result: {url: string} | {error: Error}): boolean {
+    const waiters = this.waiters
+    this.waiters = []
+    const wanted = waiters.some((waiter) => waiter.isWanted())
+    for (const waiter of waiters) {
+      if ("url" in result) waiter.resolve(result.url)
+      else waiter.reject(result.error)
+    }
+    return wanted
   }
 
   private async prepareAttempt(
@@ -183,15 +229,33 @@ class HotspotOtaTransport {
       }
       const manifestUrl = await this.serve(manifestBody, localAddress, assertCurrent)
       this.active = true
+      this.served = checkResult
+      this.url = manifestUrl
       onProgress?.({phase: "serving"})
-      // The phone's address comes from the link at each step: when it comes back at another one,
-      // serve there and hand the glasses the new URL.
+      // The phone's address comes from the link at each step: while it is down there is no URL to
+      // give the glasses; when it comes back at another one, serve there and hand over the new URL.
       const wifi = this.wifi
       wifi.onChange((event) => {
-        if (event.type !== "restored" || this.wifi !== wifi || !this.active) return
+        if (this.wifi !== wifi || !this.active) return
+        if (event.type === "lost") {
+          this.url = null
+          return
+        }
+        if (event.type === "ended") {
+          this.url = null
+          this.settleWaiters({error: new Error(`The glasses Wi-Fi link ended: ${event.reason}`)})
+          return
+        }
         this.serve(manifestBody, event.binding.phoneIpv4, assertCurrent).then(
-          (url) => onEndpoint?.(url),
-          (error) => console.warn("[OTA_PROGRESS] serving at the restored address failed", error),
+          (url) => {
+            if (this.wifi !== wifi || !this.active) return
+            this.url = url
+            if (!this.settleWaiters({url})) onEndpoint?.(url)
+          },
+          (error) => {
+            console.warn("[OTA_PROGRESS] serving at the restored address failed", error)
+            this.settleWaiters({error: error instanceof Error ? error : new Error(String(error))})
+          },
         )
       })
       return manifestUrl
@@ -303,6 +367,9 @@ class HotspotOtaTransport {
 
   async teardown(): Promise<void> {
     this.generation += 1
+    this.served = null
+    this.url = null
+    this.settleWaiters({error: new Error("The hotspot OTA transport was torn down")})
     if (this.teardownPromise) return this.teardownPromise
     this.teardownPromise = (async () => {
       // The join has no time limit: give back a hold still waiting so preparation can settle.

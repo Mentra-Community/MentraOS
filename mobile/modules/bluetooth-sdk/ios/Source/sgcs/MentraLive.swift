@@ -1794,6 +1794,11 @@ class MentraLive: NSObject, SGCManager {
     private var connectedPeripheral: CBPeripheral? {
         didSet { _ = beginBleNotificationSession(source: connectedPeripheral) }
     }
+    /// iOS identifier of the glasses this client is connected to, for the BES OTA GATT client.
+    var connectedPeripheralIdentifier: UUID? {
+        connectedPeripheral?.identifier
+    }
+
     /// Peripheral for the in-flight connect; used to ignore stale disconnect/fail callbacks.
     private var connectingPeripheral: CBPeripheral?
     private var txCharacteristic: CBCharacteristic?

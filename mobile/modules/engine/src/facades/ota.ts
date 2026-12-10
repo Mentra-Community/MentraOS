@@ -20,6 +20,7 @@ import type {
 import {isGlassesConnected, isGlassesReady, useGlassesStore} from "../stores/glasses"
 import {resolveOtaManifestUrl} from "../services/otaManifestUrl"
 import {currentOtaModelProfile} from "../services/currentOtaModelProfile"
+import {hotspotOtaVersionFor, isPhoneOtaProfile} from "../services/otaModelProfile"
 import {otaInstallCoordinator, type OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
 import {startGlassesStatusProjection} from "../services/GlassesStatusProjection"
 import {startOtaService} from "../services/OtaService"
@@ -40,7 +41,10 @@ function projectSnapshot() {
     mtkFirmwareVersion: s.mtkFirmwareVersion || null,
     besFirmwareVersion: s.besFirmwareVersion || null,
     batteryLevel: s.batteryLevel >= 0 ? s.batteryLevel : null,
-    hotspotOtaVersion: s.hotspotOtaVersion ?? 0,
+    // Live 2 is hotspot-capable whatever its ASG client reports; Live 1 keeps its report.
+    hotspotOtaVersion: isGlassesConnected(s.connection)
+      ? hotspotOtaVersionFor(currentOtaModelProfile(), s.hotspotOtaVersion)
+      : 0,
     wifiConnected: s.wifi.state === "connected",
     wifiStatusKnown: s.wifiStatusKnown,
     manifestUrl: resolveOtaManifestUrl(s.otaVersionUrl, s.buildNumber),
@@ -83,8 +87,13 @@ export const ota = {
    * resilience layer on top of this command.)
    */
   install: (otaVersionUrl?: string | null): Promise<OtaStartAckEvent> => {
-    if (currentOtaModelProfile() !== "live1_mtk") {
+    const profile = currentOtaModelProfile()
+    if (!isPhoneOtaProfile(profile)) {
       return Promise.reject(new Error("OTA blocked: glasses identity is not Mentra Live"))
+    }
+    // Without a URL the SDK falls back to Live 1's public manifest, which Live 2 must never read.
+    if (profile === "live2_sw5100" && !otaVersionUrl?.trim()) {
+      return Promise.reject(new Error("OTA blocked: Mentra Live 2 needs an explicit OTA manifest URL"))
     }
     return BluetoothSdk.startOtaUpdate(otaVersionUrl)
   },

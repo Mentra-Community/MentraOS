@@ -267,23 +267,124 @@ describe("OtaUpdateCheckService", () => {
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
-  it("refuses Mentra Live 2 before reading any manifest, so it never gets Live 1 MTK packages", async () => {
-    useGlassesStore.getState().setGlassesInfo({buildNumber: "120", deviceModel: "Mentra Live 2"})
-    global.fetch = jest.fn() as unknown as typeof fetch
+  describe("Mentra Live 2", () => {
+    const live2Glasses = {
+      buildNumber: "1",
+      deviceModel: "Mentra Live 2",
+      packageName: "com.mentra.asg_client.thirdparty",
+      mtkFirmwareVersion: "37814",
+      besFirmwareVersion: "3.5.0.3036",
+    }
+    const fullOta = {
+      end_firmware: "37863",
+      url: "http://192.168.1.2:8080/ota-37863.zip",
+      sha256: "c".repeat(64),
+      size: 389581934,
+      platform: "sw5100",
+      device: "monaco_go",
+      post_timestamp: 1796725470,
+    }
+    const besFirmware = {version: "3.6.0.4912", url: "http://192.168.1.2:8080/update_ota.bin", sha256: "7".repeat(64)}
+    const options = {refreshVersionInfo: false, fixClockBeforeCheck: false, waitForBesVersionMs: 0, waitForMtkVersionMs: 0}
+    const serve = (manifest: unknown) =>
+      jest.fn(() => Promise.resolve({ok: true, json: () => Promise.resolve(manifest)} as unknown as Response))
 
-    const result = await checkCurrentGlassesForUpdate({
-      refreshVersionInfo: false,
-      fixClockBeforeCheck: false,
-      waitForBesVersionMs: 0,
-      waitForMtkVersionMs: 0,
+    beforeEach(() => {
+      useGlassesStore.getState().setGlassesInfo(live2Glasses)
     })
 
-    expect(result.skippedReason).toBe("unsupported_model")
-    expect(result.updateAvailable).toBe(false)
-    expect(result.updates).toEqual([])
-    expect(result.mtkPatch).toBeNull()
-    expect(global.fetch).not.toHaveBeenCalled()
-    expect(useGlassesStore.getState().otaUpdateAvailable).toBeNull()
+    it("never installs the Live 1 release pin: without its mentra_live_2 pointer it offers nothing", async () => {
+      global.fetch = serve({
+        apps: {"com.mentra.asg_client": {versionCode: 99}},
+        mtk_full_ota: {...fullOta, platform: "mt6761"},
+      }) as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate(options)
+
+      expect(result.skippedReason).toBe("dev_build")
+      expect(result.updateAvailable).toBe(false)
+      expect((global.fetch as unknown as jest.Mock).mock.calls.map((call) => call[0])).toEqual([
+        "https://ota.example/app-pinned-version.json",
+      ])
+    })
+
+    it("follows the release pin's mentra_live_2 pointer to Live 2's own manifest", async () => {
+      const live2Url = "https://artifactscdn.example/releases/v1/mentra-live-2-ota-1.json"
+      const live2 = {mtk_patches: [], mtk_full_ota: fullOta, bes_firmware: besFirmware}
+      const live2Bytes = new TextEncoder().encode(JSON.stringify(live2))
+      const sha256 = require("node:crypto").createHash("sha256").update(live2Bytes).digest("hex")
+      const files: Record<string, unknown> = {
+        "https://ota.example/app-pinned-version.json": {mtk_full_ota: {platform: "mt6761"}, mentra_live_2: {url: live2Url, sha256}},
+        [live2Url]: live2,
+      }
+      global.fetch = jest.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(files[url]),
+          arrayBuffer: () => Promise.resolve(live2Bytes.buffer),
+        } as unknown as Response),
+      ) as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate(options)
+
+      expect(result.manifestUrl).toBe(live2Url)
+      expect(result.updateAvailable).toBe(true)
+      expect(result.updates).toEqual(["mtk", "bes"])
+      expect(result.mtkPatch).toEqual(fullOta)
+    })
+
+    it("offers the system and BES from a firmware-only developer manifest, and never an APK", async () => {
+      await useSettingsStore.getState().setSetting("super_mode", true, false)
+      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      global.fetch = serve({
+        apps: {"com.mentra.asg_client": {versionCode: 99}},
+        mtk_patches: [],
+        mtk_full_ota: fullOta,
+        bes_firmware: besFirmware,
+      }) as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate(options)
+
+      // Once for a mentra_live_2 pointer (none: the override is Live 2's manifest), once for the check.
+      expect((global.fetch as unknown as jest.Mock).mock.calls.map((call) => call[0])).toEqual([
+        "http://192.168.1.2:8080/live2.json",
+        "http://192.168.1.2:8080/live2.json",
+      ])
+      expect(result.skippedReason).toBeUndefined()
+      expect(result.updateAvailable).toBe(true)
+      expect(result.updates).toEqual(["mtk", "bes"])
+      expect(result.mtkPatch).toEqual(fullOta)
+      expect(result.updateInfo?.besVersion).toBe("3.6.0.4912")
+      expect(useGlassesStore.getState().otaUpdateAvailable?.updates).toEqual(["mtk", "bes"])
+    })
+
+    it("offers nothing once the glasses run the pinned build and BES", async () => {
+      useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: "37863", besFirmwareVersion: "3.6.0.4912"})
+      await useSettingsStore.getState().setSetting("super_mode", true, false)
+      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      global.fetch = serve({mtk_full_ota: fullOta, bes_firmware: besFirmware}) as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate(options)
+
+      expect(result.hasCheckCompleted).toBe(true)
+      expect(result.updateAvailable).toBe(false)
+      expect(result.updates).toEqual([])
+    })
+
+    it("refuses a K900 paired as Live 2 that reports a Live 1 MTK date, before any fetch", async () => {
+      useGlassesStore.getState().setGlassesInfo({deviceModel: "K900", mtkFirmwareVersion: "20260418"})
+      await useSettingsStore.getState().setSetting("default_wearable", "Mentra Live 2", false)
+      await useSettingsStore.getState().setSetting("super_mode", true, false)
+      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      global.fetch = jest.fn() as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate(options)
+
+      expect(result.skippedReason).toBe("unsupported_model")
+      expect(result.updateAvailable).toBe(false)
+      expect(global.fetch).not.toHaveBeenCalled()
+      expect(useGlassesStore.getState().otaUpdateAvailable).toBeNull()
+    })
   })
 
   it("keeps offering Mentra Live 1 its MTK patch (unchanged path)", async () => {

@@ -2,7 +2,9 @@ import {describe, expect, test} from "bun:test"
 
 import {DeviceTypes} from "../../types/enums"
 import {HARDWARE_CAPABILITIES, getModelCapabilities, mentraLive, mentraLive2} from "../../types/hardware"
-import {getOtaModelProfile} from "../otaModelProfile"
+import {isLive2SystemVersion, selectLive2SystemUpdate} from "../mtkUpdate"
+import {getOtaModelProfile, hotspotOtaVersionFor, isPhoneOtaProfile} from "../otaModelProfile"
+import type {VersionJson} from "../OtaUpdateCheckService"
 
 describe("getOtaModelProfile", () => {
   test.each(["Mentra Live", " mentra live "])("installs Live 1 packages only for a positive Mentra Live identity (%p)", (model) => {
@@ -17,12 +19,12 @@ describe("getOtaModelProfile", () => {
     },
   )
 
-  test.each(["Mentra Live 2", " mentra live 2 "])("refuses Live 2 (%p) instead of using Live 1 packages", (model) => {
-    expect(getOtaModelProfile(model)).toBe("live2_sw5100_unsupported")
+  test.each(["Mentra Live 2", " mentra live 2 "])("gives Live 2 (%p) its own profile, never Live 1 packages", (model) => {
+    expect(getOtaModelProfile(model)).toBe("live2_sw5100")
   })
 
   test("uses the paired model when the glasses only report the shared K900 board name", () => {
-    expect(getOtaModelProfile("K900", "Mentra Live 2")).toBe("live2_sw5100_unsupported")
+    expect(getOtaModelProfile("K900", "Mentra Live 2")).toBe("live2_sw5100")
     expect(getOtaModelProfile("K900", "Mentra Live")).toBe("live1_mtk")
     expect(getOtaModelProfile("K900")).toBe("unsupported")
   })
@@ -30,6 +32,46 @@ describe("getOtaModelProfile", () => {
   test("refuses a conflict between Mentra Live and Mentra Live 2", () => {
     expect(getOtaModelProfile("Mentra Live", "Mentra Live 2")).toBe("unsupported")
     expect(getOtaModelProfile("Mentra Live 2", "Mentra Live")).toBe("unsupported")
+  })
+
+  test("lets the phone run OTA for Live 1 and Live 2 only", () => {
+    expect(isPhoneOtaProfile("live1_mtk")).toBe(true)
+    expect(isPhoneOtaProfile("live2_sw5100")).toBe(true)
+    expect(isPhoneOtaProfile("unsupported")).toBe(false)
+  })
+})
+
+describe("Live 2 system version", () => {
+  test.each(["37814", "37863", "eng.build.1"])("accepts a build incremental (%p)", (version) => {
+    expect(isLive2SystemVersion(version)).toBe(true)
+  })
+
+  test.each(["20260418", "MentraLive_20260418", "20260418.1", "", null, undefined, "bad version"])(
+    "rejects a Live 1 date or an unusable value (%p)",
+    (version) => {
+      expect(isLive2SystemVersion(version)).toBe(false)
+    },
+  )
+})
+
+describe("selectLive2SystemUpdate", () => {
+  const full = {end_firmware: "37863", url: "http://mac:8080/ota-37863.zip", sha256: "c".repeat(64), size: 389581934}
+
+  test("selects the full OTA when the glasses run another build", () => {
+    expect(selectLive2SystemUpdate({mtk_full_ota: full}, "37814")).toBe(full)
+  })
+
+  test("prefers a patch from exactly the glasses' build", () => {
+    const patch = {start_firmware: "37814", end_firmware: "37863", url: "http://mac:8080/p.zip"}
+    const other = {start_firmware: "37700", end_firmware: "37863", url: "http://mac:8080/q.zip"}
+    expect(selectLive2SystemUpdate({mtk_patches: [other, patch], mtk_full_ota: full}, "37814")).toBe(patch)
+  })
+
+  test("offers nothing on the pinned build, on a Live 1 date, or without a package", () => {
+    expect(selectLive2SystemUpdate({mtk_full_ota: full}, "37863")).toBeNull()
+    expect(selectLive2SystemUpdate({mtk_full_ota: full}, "20260418")).toBeNull()
+    expect(selectLive2SystemUpdate({} as VersionJson, "37814")).toBeNull()
+    expect(selectLive2SystemUpdate(undefined, "37814")).toBeNull()
   })
 })
 
@@ -42,9 +84,24 @@ describe("Mentra Live 2 capabilities", () => {
     expect(HARDWARE_CAPABILITIES["Mentra Live 2"].modelName).toBe("Mentra Live 2")
   })
 
-  test("do not advertise phone OTA until SW5100 images are supported, and leave Live 1 OTA on", () => {
-    expect(mentraLive2.hasOta).toBe(false)
+  test("advertise phone OTA on both Live 1 and Live 2", () => {
+    expect(mentraLive2.hasOta).toBe(true)
     expect(mentraLive.hasOta).toBe(true)
     expect(mentraLive.modelName).toBe("Mentra Live")
+  })
+})
+
+describe("hotspotOtaVersionFor", () => {
+  test("Mentra Live 2 is hotspot-capable whatever its ASG client reports", () => {
+    expect(hotspotOtaVersionFor("live2_sw5100", 0)).toBe(1)
+    expect(hotspotOtaVersionFor("live2_sw5100", undefined)).toBe(1)
+    expect(hotspotOtaVersionFor("live2_sw5100", 1)).toBe(1)
+  })
+
+  test("Mentra Live 1 and unknown glasses keep what the glasses report", () => {
+    expect(hotspotOtaVersionFor("live1_mtk", 0)).toBe(0)
+    expect(hotspotOtaVersionFor("live1_mtk", 1)).toBe(1)
+    expect(hotspotOtaVersionFor("live1_mtk", null)).toBe(0)
+    expect(hotspotOtaVersionFor("unsupported", 0)).toBe(0)
   })
 })

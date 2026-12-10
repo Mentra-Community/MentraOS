@@ -86,6 +86,11 @@ export type WifiDirectJoinFailure = {error: GlassesWifiError; consumers: string[
 
 /** How often an enable is re-sent while a join waits: the glasses stop an AP unused for 120 s. */
 export const JOIN_KEEPALIVE_MS = 30_000
+/**
+ * How many times a waiting join follows the glasses to a hotspot they restarted under another
+ * name: Mentra Live 2 restarts an AP nobody joined with a new random name, despite the keep-alive.
+ */
+export const HOTSPOT_RENAME_REJOINS = 5
 /** The glasses report the AP enabled before its SSID is in the phone's scan. */
 export const BROADCAST_WAIT_MS = 3_000
 /** How long holders wait for glasses that restarted or left before the link ends. */
@@ -403,39 +408,74 @@ async function join(
   status: Extract<HotspotStatus, {state: "enabled"}>,
   first: Holder | null,
 ): Promise<GlassesWifiBinding> {
-  assertWanted()
-  const joining = native.joinHotspot(status.ssid, status.password, {
-    gateway: status.localIp,
-    frequency: status.frequency,
-    purpose: purpose(),
-    onPermissionRequired: (answer) => first?.options.onPermissionRequired?.(answer),
-  })
-  // The join has no time limit, so a person can take their time with the phone's prompt. Keep
-  // the AP up meanwhile: a repeated enable restarts the glasses' idle clock.
-  let keepAlive = () => {}
-  const scheduleKeepAlive = () => {
-    keepAlive = after(JOIN_KEEPALIVE_MS, () => {
-      setHotspot(true).then(
-        (current) => {
-          if (current.state !== "enabled") void native.leave().catch(() => undefined)
-        },
-        (error) => console.warn("[GlassesWifi] Keeping the hotspot up during the join failed", error),
-      )
-      scheduleKeepAlive()
-    })
-  }
-  scheduleKeepAlive()
-  try {
-    const phoneIpv4 = await joining
-    return {
-      ssid: status.ssid,
-      password: status.password,
-      gateway: status.localIp,
-      phoneIpv4,
-      frequency: status.frequency,
+  let current = status
+  for (let rejoin = 0; ; rejoin++) {
+    assertWanted()
+    // The glasses' hotspot under another name: the join waiting for the old one can never land.
+    const moved: {to: Extract<HotspotStatus, {state: "enabled"}> | null; leaving: Promise<void>} = {
+      to: null,
+      leaving: Promise.resolve(),
     }
-  } finally {
-    keepAlive()
+    const joining = native.joinHotspot(current.ssid, current.password, {
+      gateway: current.localIp,
+      frequency: current.frequency,
+      purpose: purpose(),
+      onPermissionRequired: (answer) => first?.options.onPermissionRequired?.(answer),
+    })
+    // The join has no time limit, so a person can take their time with the phone's prompt. Keep
+    // the AP up meanwhile: a repeated enable restarts the glasses' idle clock, and its answer says
+    // whether the AP is still the one being joined.
+    let keepAlive = () => {}
+    const joined = current
+    const scheduleKeepAlive = () => {
+      keepAlive = after(JOIN_KEEPALIVE_MS, () => {
+        setHotspot(true).then(
+          (now) => {
+            if (now.state !== "enabled") {
+              void native.leave().catch(() => undefined)
+            } else if (
+              !moved.to &&
+              isEnabledHotspotStatus(now) &&
+              now.ssid &&
+              now.password &&
+              (now.ssid !== joined.ssid || now.password !== joined.password)
+            ) {
+              console.warn(`[GlassesWifi] The glasses hotspot is now ${now.ssid}, not ${joined.ssid}: joining it`)
+              moved.to = now
+              moved.leaving = native.leave().catch(() => undefined)
+            }
+          },
+          (error) => console.warn("[GlassesWifi] Keeping the hotspot up during the join failed", error),
+        )
+        scheduleKeepAlive()
+      })
+    }
+    scheduleKeepAlive()
+    let phoneIpv4: string | undefined
+    try {
+      phoneIpv4 = await joining
+    } catch (error) {
+      if (!moved.to || rejoin >= HOTSPOT_RENAME_REJOINS) throw error
+    } finally {
+      keepAlive()
+    }
+    const renamed = moved.to
+    if (!renamed) {
+      return {
+        ssid: current.ssid,
+        password: current.password,
+        gateway: current.localIp,
+        phoneIpv4,
+        frequency: current.frequency,
+      }
+    }
+    // Joined the old name just as it went, or the join was stopped: leave it and join the new one.
+    await moved.leaving
+    if (rejoin >= HOTSPOT_RENAME_REJOINS) {
+      throw new Error(`The glasses hotspot kept changing its name (now ${renamed.ssid})`)
+    }
+    current = renamed
+    await native.delay(BROADCAST_WAIT_MS)
   }
 }
 

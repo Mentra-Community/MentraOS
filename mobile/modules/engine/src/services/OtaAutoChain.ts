@@ -11,6 +11,8 @@ type OtaAutoChainSession = {
   releaseRange: OtaAutoChainReleaseRange
   reconnectDeadline: number | null
   seenFingerprints: Set<string>
+  /** Steps finished by the phone itself (Live 2 BES over BLE) before the glasses' own session. */
+  completedPhoneSteps: number
 }
 
 export type OtaAutoChainReleaseRange = {
@@ -69,7 +71,22 @@ export function beginOtaAutoChain(
     releaseRange: {...releaseRange},
     reconnectDeadline: null,
     seenFingerprints: new Set([initialFingerprint]),
+    completedPhoneSteps: 0,
   }
+}
+
+/**
+ * Record a step the phone finished on its own (Live 2 BES over BLE). The glasses number only the
+ * steps of their own session, so the next pass shows "Update 2 of 2", not "Update 1 of 1".
+ */
+export function recordOtaAutoChainPhoneStep(): void {
+  currentSession()
+  if (session) session.completedPhoneSteps += 1
+}
+
+export function otaAutoChainCompletedPhoneSteps(): number {
+  currentSession()
+  return session?.completedPhoneSteps ?? 0
 }
 
 export function isOtaAutoChainActive(): boolean {

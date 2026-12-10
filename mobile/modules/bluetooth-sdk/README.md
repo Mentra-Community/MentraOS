@@ -673,8 +673,9 @@ Engine coordinator:
 - `checkForOtaUpdate()` fetches the configured manifest and resolves with `true` when an ASG APK, MTK, or BES update is available.
 - `startOtaUpdate()` sends `ota_start` with the same configured manifest URL and resolves with the ASG start ack after your app presents the update and the user accepts it.
 - `queryOtaStatus()` returns the correlated status for the active session.
-- `@mentra/bluetooth-sdk/ota-transport` exposes scoped hotspot networking and
-  the local OTA artifact server without exposing native module internals.
+- `@mentra/bluetooth-sdk/ota-transport` exposes scoped hotspot networking,
+  the local OTA artifact server and Mentra Live 2 BES updates over the phone's
+  Bluetooth link (`besBleOta`) without exposing native module internals.
 
 Release CI embeds an immutable manifest URL and checksum into every published
 SDK distribution. The completed coordinated release record correlates the SDK

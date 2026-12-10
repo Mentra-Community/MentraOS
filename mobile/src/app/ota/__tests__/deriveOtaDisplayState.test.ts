@@ -318,6 +318,12 @@ describe("deriveDisplayState", () => {
       "disconnected",
     ],
     ["Non-version-change complete is unaffected by the guard", {otaStatus: apkComplete}, "complete"],
+    [
+      "Live 2: glasses back on every target version complete over a failed restart (stale session)",
+      {otaStatus: apkFailed, targetsReached: true, sawReconnectEdge: true},
+      "complete",
+    ],
+    ["Live 2: target versions not reached keeps the failed status", {otaStatus: apkFailed, targetsReached: false}, "failed"],
   ]
 
   it.each(cases)("%s", (_name, overrides, expected) => {

@@ -1,14 +1,15 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["BluetoothSdkModule", "MentraPhotoReceiverModule", "MentraOtaServerModule", "MentraLocalNetworkModule"]
+    "modules": ["BluetoothSdkModule", "MentraPhotoReceiverModule", "MentraOtaServerModule", "MentraLocalNetworkModule", "MentraBesBleOtaModule"]
   },
   "android": {
     "modules": [
       "com.mentra.bluetoothsdk.BluetoothSdkModule",
       "com.mentra.bluetoothsdk.MentraLocalNetworkModule",
       "com.mentra.bluetoothsdk.photoreceiver.MentraPhotoReceiverModule",
-      "com.mentra.bluetoothsdk.otaserver.MentraOtaServerModule"
+      "com.mentra.bluetoothsdk.otaserver.MentraOtaServerModule",
+      "com.mentra.bluetoothsdk.besbleota.MentraBesBleOtaModule"
     ]
   }
 }

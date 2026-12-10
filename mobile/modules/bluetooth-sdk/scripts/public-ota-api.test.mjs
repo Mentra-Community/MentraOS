@@ -17,7 +17,8 @@ test("publishes the supported OTA transport entrypoint", () => {
   const source = readFileSync(path.join(packageRoot, "src/ota-transport/index.ts"), "utf8")
   assert.match(source, /export const otaLocalNetwork/)
   assert.match(source, /export const otaServer/)
-  assert.doesNotMatch(source, /export \{default as Mentra(LocalNetwork|OtaServer)/)
+  assert.match(source, /export const besBleOta/)
+  assert.doesNotMatch(source, /export \{default as Mentra(LocalNetwork|OtaServer|BesBleOta)/)
 })
 
 test("keeps restart signals and correlated OTA status on the public root", () => {

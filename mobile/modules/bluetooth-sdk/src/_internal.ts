@@ -15,5 +15,7 @@ export {default as MentraLocalNetwork} from "./_private/MentraLocalNetworkModule
 export * from "./_private/MentraLocalNetworkModule"
 export {default as MentraOtaServer} from "./ota-server"
 export * from "./ota-server/MentraOtaServer.types"
+export {default as MentraBesBleOta} from "./bes-ble-ota"
+export * from "./bes-ble-ota/MentraBesBleOta.types"
 export {BLUETOOTH_SDK_VERSION, sdkPinnedOtaManifestUrl} from "./_private/sdkOtaManifest"
 export * from "./glasses-wifi"

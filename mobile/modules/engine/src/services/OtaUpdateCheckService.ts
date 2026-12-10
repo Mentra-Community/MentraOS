@@ -4,11 +4,17 @@ import {otaDeviceSessionRevision} from "./OtaDeviceSession"
 import {ENGINE_RELEASE_METADATA} from "../generated/releaseMetadata"
 import {getGlassesSystemTimeMs, isGlassesConnected, useGlassesStore, waitForGlassesState} from "../stores/glasses"
 import {maybeFixGlassesClockFromVersionInfo} from "./glassesClockSync"
-import {hasConfiguredModernOtaManifestPin, isHeldByOtaOverride, isLegacyOtaManifestSelected, resolveOtaManifestUrl} from "./otaManifestUrl"
+import {
+  hasConfiguredModernOtaManifestPin,
+  isHeldByOtaOverride,
+  isLegacyOtaManifestSelected,
+  refreshLive2OtaManifestUrl,
+  resolveOtaManifestUrl,
+} from "./otaManifestUrl"
 import {resolveOtaReleaseVersion} from "./otaReleaseVersion"
-import {selectMtkUpdate} from "./mtkUpdate"
+import {isLive2SystemVersion, selectLive2SystemUpdate, selectMtkUpdate} from "./mtkUpdate"
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
-import {type Sw5100Image} from "./otaModelProfile"
+import {isPhoneOtaProfile, type OtaModelProfile, type Sw5100Image} from "./otaModelProfile"
 import {observeManifestNativeErrors} from "./otaNativeNetworkDiagnostics"
 
 export interface VersionInfo {
@@ -315,12 +321,19 @@ export function checkBesUpdate(besFirmware: BesFirmware | undefined, currentVers
   return besFirmware.version !== currentVersion
 }
 
+/**
+ * Compare a manifest with the glasses. For Live 2 (`live2_sw5100`) the manifest is firmware-only:
+ * the ASG client ships in the system image, so no APK is offered and no ASG pin is required, and
+ * the system update follows the Live 2 build-incremental rules (selectLive2SystemUpdate).
+ */
 export async function checkForOtaUpdate(
   otaVersionUrl: string,
   currentBuildNumber: string,
   currentMtkVersion?: string,
   currentBesVersion?: string,
+  profile: OtaModelProfile = "live1_mtk",
 ): Promise<OtaCheckResult> {
+  const live2 = profile === "live2_sw5100"
   try {
     console.log("OTA: Checking for OTA update - URL: " + otaVersionUrl + ", current build: " + currentBuildNumber)
     const fetched = await fetchVersionInfoDetailed(otaVersionUrl)
@@ -350,6 +363,7 @@ export async function checkForOtaUpdate(
     const pinnedEntry = versionJson?.apps?.[STOCK_ASG_PACKAGE]
     const pinnedVersion = pinnedEntry?.versionCode ?? versionJson?.versionCode
     if (
+      !live2 &&
       versionJson &&
       Number.isFinite(currentVersionNumber) &&
       currentVersionNumber >= 39 &&
@@ -374,7 +388,7 @@ export async function checkForOtaUpdate(
       }
     }
 
-    const apkDirection = getApkUpdateDirection(currentBuildNumber, versionJson)
+    const apkDirection = live2 ? null : getApkUpdateDirection(currentBuildNumber, versionJson)
     const apkUpdateAvailable = apkDirection !== null
     console.log(
       `OTA: APK update available: ${apkUpdateAvailable} (current: ${currentBuildNumber}, direction: ${
@@ -382,7 +396,9 @@ export async function checkForOtaUpdate(
       })`,
     )
 
-    const mtkPatch = await selectMtkUpdate(versionJson, currentMtkVersion)
+    const mtkPatch = live2
+      ? selectLive2SystemUpdate(versionJson, currentMtkVersion)
+      : await selectMtkUpdate(versionJson, currentMtkVersion)
     const mtkUpdateAvailable = mtkPatch !== null
     if (!currentMtkVersion && versionJson?.mtk_patches?.length) {
       console.log(`OTA: MTK current version unknown - skipping MTK patch check`)
@@ -513,10 +529,12 @@ export async function checkCurrentGlassesForUpdate(
     return emptyCheckResult("disconnected")
   }
 
-  // Only a positively identified Mentra Live may read a Live 1 manifest. Live 2, a future
-  // product, and an unknown or conflicting identity are refused before any fetch, including a
-  // developer manifest override.
-  if (currentOtaModelProfile() !== "live1_mtk") {
+  // Only a positively identified Mentra Live may read a Live 1 manifest, and only Mentra Live 2 a
+  // Live 2 one (the developer override, see otaManifestUrl.ts). A future product and an unknown or
+  // conflicting identity are refused before any fetch, including a developer manifest override.
+  const profile = currentOtaModelProfile()
+  const live2 = profile === "live2_sw5100"
+  if (!isPhoneOtaProfile(profile)) {
     console.log("OTA: check skipped - phone OTA is not supported yet for this glasses model")
     useGlassesStore.getState().setOtaUpdateAvailable(null)
     return emptyCheckResult("unsupported_model")
@@ -557,8 +575,10 @@ export async function checkCurrentGlassesForUpdate(
   // manifest APK would replace the stock package while the sideloaded client keeps holding the
   // link and reporting its own unchanged version — an update prompt that can never be satisfied.
   // Absent means the glasses predate the field: assume stock, preserving existing behavior.
+  // Live 2's ASG client is the system image's own `.thirdparty` build and is never replaced by an
+  // APK, so the check does not apply to it.
   const packageName = useGlassesStore.getState().packageName
-  if (packageName && packageName !== STOCK_ASG_PACKAGE) {
+  if (!live2 && packageName && packageName !== STOCK_ASG_PACKAGE) {
     console.log(`OTA: check skipped - glasses run an unofficial client (${packageName})`)
     return emptyCheckResult("unofficial_client", {buildNumber, packageName})
   }
@@ -593,6 +613,14 @@ export async function checkCurrentGlassesForUpdate(
     return emptyCheckResult("disconnected")
   }
 
+  // A K900 paired as Live 2 may be Live 1 hardware: only glasses reporting a Live 2 system version
+  // (a build incremental, not a Live 1 date) may get Live 2 firmware.
+  if (live2 && !isLive2SystemVersion(mtkFirmwareVersion)) {
+    console.log(`OTA: check skipped - glasses paired as Live 2 report system version "${mtkFirmwareVersion || ""}"`)
+    useGlassesStore.getState().setOtaUpdateAvailable(null)
+    return emptyCheckResult("unsupported_model")
+  }
+
   if (fixClockBeforeCheck) {
     const systemTimeMs = getGlassesSystemTimeMs()
     await maybeFixGlassesClockFromVersionInfo(systemTimeMs > 0 ? systemTimeMs : undefined).catch((error) => {
@@ -600,6 +628,8 @@ export async function checkCurrentGlassesForUpdate(
     })
   }
 
+  if (deviceChanged()) return emptyCheckResult("disconnected")
+  if (live2) await refreshLive2OtaManifestUrl()
   if (deviceChanged()) return emptyCheckResult("disconnected")
   const manifestUrl = resolveOtaManifestUrl(useGlassesStore.getState().otaVersionUrl, buildNumber)
   if (!manifestUrl && isHeldByOtaOverride(buildNumber)) {
@@ -611,7 +641,7 @@ export async function checkCurrentGlassesForUpdate(
     console.log("OTA: check skipped - no OTA manifest pin resolved")
     return emptyCheckResult("dev_build")
   }
-  const result = await checkForOtaUpdate(manifestUrl, buildNumber, mtkFirmwareVersion, besFirmwareVersion)
+  const result = await checkForOtaUpdate(manifestUrl, buildNumber, mtkFirmwareVersion, besFirmwareVersion, profile)
 
   if (deviceChanged()) return emptyCheckResult("disconnected")
   if (!result.hasCheckCompleted) {
@@ -638,14 +668,15 @@ export async function checkCurrentGlassesForUpdate(
   // bes_firmware with no APK entry) is therefore dropped here — same as the
   // legacy host check. Loud-log it so the case is visible in the field;
   // surfacing firmware-only updates is a deliberate behavior change to make
-  // separately, not silently inside the boundary migration.
-  if (filteredUpdates.length > 0 && !result.latestVersionInfo) {
+  // separately, not silently inside the boundary migration. Live 2 manifests are
+  // firmware-only by design (its ASG client is in the system image).
+  if (!live2 && filteredUpdates.length > 0 && !result.latestVersionInfo) {
     console.warn(
       `OTA: manifest lists updates [${filteredUpdates.join(", ")}] but has no APK version metadata - ` +
         "reporting no update (legacy behavior)",
     )
   }
-  const updateAvailable = filteredUpdates.length > 0 && !!result.latestVersionInfo
+  const updateAvailable = filteredUpdates.length > 0 && (live2 || !!result.latestVersionInfo)
 
   if (!updateAvailable && waitForLegacyMigrationMs > 0 && isLegacyOtaManifestSelected(buildNumber)) {
     // The legacy MTK rescue can boot ASG 37 before its bundled ASG 39 takes over.

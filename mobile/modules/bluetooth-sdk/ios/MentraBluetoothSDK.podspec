@@ -83,6 +83,7 @@ Pod::Spec.new do |s|
     "LocalOtaServer.swift",
     "BackgroundOtaArtifactDownloader.swift",
     "MentraOtaServerModule.swift",
+    "MentraBesBleOtaModule.swift",
     "MentraLocalNetworkModule.swift"
   ]
   native_source_files.concat(adapter_source_files) if include_expo_adapter

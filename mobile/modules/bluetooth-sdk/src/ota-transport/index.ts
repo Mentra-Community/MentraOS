@@ -3,6 +3,18 @@
 import MentraLocalNetwork, {type NetworkDiagnostics} from "../_private/MentraLocalNetworkModule"
 // eslint-disable-next-line no-restricted-imports
 import MentraOtaServer from "../ota-server"
+// eslint-disable-next-line no-restricted-imports
+import MentraBesBleOta from "../bes-ble-ota"
+// eslint-disable-next-line no-restricted-imports
+import type {BesBleOtaImageInfo, BesBleOtaProgressEvent, BesBleOtaResult} from "../bes-ble-ota/MentraBesBleOta.types"
+
+// eslint-disable-next-line no-restricted-imports
+export type {
+  BesBleOtaImageInfo,
+  BesBleOtaPhase,
+  BesBleOtaProgressEvent,
+  BesBleOtaResult,
+} from "../bes-ble-ota/MentraBesBleOta.types"
 
 // eslint-disable-next-line no-restricted-imports
 export type {
@@ -49,3 +61,20 @@ export const otaServer = Object.freeze({
   onArtifactDownloadProgress: (listener: (event: OtaArtifactDownloadProgress) => void): OtaTransportSubscription =>
     MentraOtaServer.addListener("artifactDownloadProgress", listener),
 })
+
+/**
+ * Mentra Live 2 BES firmware over the phone's own Bluetooth link, used by the Engine OTA
+ * coordinator. Null where the native module is missing (web).
+ */
+const besModule = MentraBesBleOta
+export const besBleOta = besModule
+  ? Object.freeze({
+      /** Check that `filePath` is a Vela BES `update_ota.bin` (framing, LZMA headers, CRC32). */
+      validateImage: (filePath: string): Promise<BesBleOtaImageInfo> => besModule.validateImage(filePath),
+      /** Send `filePath` to the glasses at `address` (blank: the connected glasses) and apply it. */
+      install: (address: string, filePath: string): Promise<BesBleOtaResult> => besModule.install(address, filePath),
+      isInstalling: (): boolean => besModule.isInstalling(),
+      onProgress: (listener: (event: BesBleOtaProgressEvent) => void): OtaTransportSubscription =>
+        besModule.addListener("besBleOtaProgress", listener),
+    })
+  : null

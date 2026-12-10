@@ -208,7 +208,8 @@ if (standaloneBuild) {
       '**/com/mentra/bluetoothsdk/BluetoothSdkModule.kt',
       '**/com/mentra/bluetoothsdk/MentraLocalNetworkModule.kt',
       '**/com/mentra/bluetoothsdk/otaserver/MentraOtaServerModule.kt',
-      '**/com/mentra/bluetoothsdk/photoreceiver/MentraPhotoReceiverModule.kt'
+      '**/com/mentra/bluetoothsdk/photoreceiver/MentraPhotoReceiverModule.kt',
+      '**/com/mentra/bluetoothsdk/besbleota/MentraBesBleOtaModule.kt'
     )
   }
 } else {

@@ -51,6 +51,10 @@ export function deriveDisplayState(args: {
   besRestartRecovery?: "awaiting" | "complete" | null
   /** Downgrade detour: the reconnected glasses reported exactly the pinned target version. */
   versionChangeConverged?: boolean
+  /** Live 2: the reconnected glasses already run every firmware version this update targets. */
+  targetsReached?: boolean
+  /** Live 2: a step reported finished, but the glasses do not report its target version yet. */
+  versionUnverified?: boolean
   /** True for the whole downgrade (version-change) session. */
   versionChangeSession?: boolean
   /** Detour wait that began at the firmware's completion, before the glasses' own handoff. */
@@ -65,6 +69,8 @@ export function deriveDisplayState(args: {
     apkCompletedViaBuildIncrease,
     besRestartRecovery,
     versionChangeConverged,
+    targetsReached,
+    versionUnverified,
     versionChangeSession,
     versionChangeAfterReboot,
   } = args
@@ -76,6 +82,12 @@ export function deriveDisplayState(args: {
   // a LOWER build so no build-number increase fires). Outranks the stale install
   // status still sitting in the store from before the handoff.
   if (versionChangeConverged) return "complete"
+  // A Live 2 system update reboots into a new image whose ASG may not remember the session, so
+  // the reported versions are the completion signal there, ahead of any stale or idle status.
+  if (targetsReached) return "complete"
+  // A Live 2 completion is the reported version, not the status or the reboot edge: until the
+  // glasses report the target, the step's "complete" means they are still coming back.
+  if (versionUnverified) return otaStatus?.status === "failed" ? "failed" : "restarting"
 
   // The firmware's terminal status stays in the store across the reboot that applies it; it is
   // the start of the glasses' own downgrade, not a result.

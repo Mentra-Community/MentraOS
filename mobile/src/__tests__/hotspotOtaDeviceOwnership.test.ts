@@ -155,3 +155,78 @@ it("retains a failed server stop, and releases the link only once the server sto
   expect(release).toHaveBeenCalledTimes(1)
   expect(downloader.cleanupArtifacts).toHaveBeenCalledTimes(1)
 })
+
+describe("the address the glasses can reach", () => {
+  type LinkEvent =
+    | {type: "lost"; reason: string}
+    | {type: "restored"; binding: typeof binding}
+    | {type: "ended"; reason: string}
+  let emitLink: (event: LinkEvent) => void
+  const servedAt = (address: string) => ({
+    host: address,
+    baseUrl: `http://${address}`,
+    manifestUrl: `http://${address}/version.json`,
+  })
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  }
+
+  beforeEach(() => {
+    service.holdGlassesWifi.mockReset().mockImplementation(async () => ({
+      binding,
+      onChange: (listener: (event: LinkEvent) => void) => {
+        emitLink = listener
+        return () => {}
+      },
+      ready: async () => binding,
+      release,
+    }))
+    server.start.mockImplementation(async (_manifest: string, _paths: unknown, address: string) => servedAt(address))
+  })
+
+  it("gives the current address, and only for the update it serves", async () => {
+    await hotspotOtaTransport.prepare(check)
+    expect(await hotspotOtaTransport.endpoint(check, () => true)).toBe("http://192.168.43.2/version.json")
+    expect(await hotspotOtaTransport.endpoint({manifestBody: "{}"} as OtaCheckCurrentGlassesResult, () => true)).toBe(
+      null,
+    )
+  })
+
+  it("while the link is down, a start waits and gets the restored address instead of onEndpoint", async () => {
+    const onEndpoint = jest.fn()
+    await hotspotOtaTransport.prepare(check, undefined, onEndpoint)
+    emitLink({type: "lost", reason: "glasses rebooted"})
+    let answer: string | null | undefined
+    void hotspotOtaTransport.endpoint(check, () => true).then((url) => (answer = url))
+    await settle()
+    expect(answer).toBeUndefined()
+
+    emitLink({type: "restored", binding: {...binding, phoneIpv4: "192.168.43.47"}})
+    await settle()
+    expect(answer).toBe("http://192.168.43.47/version.json")
+    expect(onEndpoint).not.toHaveBeenCalled()
+    expect(await hotspotOtaTransport.endpoint(check, () => true)).toBe("http://192.168.43.47/version.json")
+  })
+
+  it("with no start waiting, hands the restored address to onEndpoint", async () => {
+    const onEndpoint = jest.fn()
+    await hotspotOtaTransport.prepare(check, undefined, onEndpoint)
+    emitLink({type: "lost", reason: "glasses rebooted"})
+    emitLink({type: "restored", binding: {...binding, phoneIpv4: "192.168.43.47"}})
+    await settle()
+    expect(onEndpoint).toHaveBeenCalledWith("http://192.168.43.47/version.json")
+  })
+
+  it("a waiting start fails when the link ends or the transport is torn down", async () => {
+    await hotspotOtaTransport.prepare(check)
+    emitLink({type: "lost", reason: "glasses rebooted"})
+    const ended = hotspotOtaTransport.endpoint(check, () => true)
+    emitLink({type: "ended", reason: "hotspot off"})
+    await expect(ended).rejects.toThrow("link ended")
+
+    const tornDown = hotspotOtaTransport.endpoint(check, () => true)
+    await hotspotOtaTransport.teardown()
+    await expect(tornDown).rejects.toThrow("torn down")
+    expect(await hotspotOtaTransport.endpoint(check, () => true)).toBe(null)
+  })
+})

@@ -17,7 +17,6 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.Semaphore
@@ -104,9 +103,11 @@ class LocalOtaServer(
     }
 
     private fun acceptLoop(socket: ServerSocket) {
+        var failures = 0
         while (scope.isActive && !socket.isClosed) {
             try {
                 val client = socket.accept()
+                failures = 0
                 if (!clientSlots.tryAcquire()) {
                     rejectClient(client)
                     continue
@@ -118,10 +119,22 @@ class LocalOtaServer(
                         clientSlots.release()
                     }
                 }
-            } catch (error: SocketException) {
-                if (running) onLog("Accept failed: ${error.message}")
             } catch (error: Throwable) {
-                if (running) onLog("Accept failed: ${error.message ?: error::class.java.simpleName}")
+                // A listener replaced by start() or stop() is done.
+                if (socket.isClosed || serverSocket !== socket) return
+                // When the network under the listener goes away (the glasses' hotspot restarting),
+                // every accept fails at once while the socket still reads as open: back off instead
+                // of spinning, and log the first failure and then every 50th. A restored link serves
+                // again on a new listener (start()), which ends this loop.
+                failures++
+                if (running && (failures == 1 || failures % 50 == 0)) {
+                    onLog("Accept failed ($failures in a row): ${error.message ?: error::class.java.simpleName}")
+                }
+                try {
+                    Thread.sleep(ACCEPT_RETRY_DELAY_MS)
+                } catch (_: InterruptedException) {
+                    return
+                }
             }
         }
     }
@@ -298,6 +311,7 @@ class LocalOtaServer(
     companion object {
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_ACTIVE_CLIENTS = 2
+        private const val ACCEPT_RETRY_DELAY_MS = 200L
         private const val SOCKET_TIMEOUT_MS = 20_000
         private const val STREAM_CHUNK_BYTES = 64 * 1024
     }

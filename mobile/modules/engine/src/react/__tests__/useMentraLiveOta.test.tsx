@@ -94,6 +94,7 @@ const finish = mock(() => finishPromise)
 const discard = mock(() => {})
 const getReleaseChangelogs = mock(() => [{version: "3.1.0", markdown: "Release notes"}])
 let autoChainActive = false
+let completedPhoneSteps = 0
 let autoChainRange: {
   fromVersion: string | null
   toVersion: string | null
@@ -154,6 +155,7 @@ mock.module("../../services/OtaAutoChain", () => ({
   beginOtaAutoChain: beginAutoChain,
   clearOtaAutoChainReconnectWait: mock(() => {}),
   isOtaAutoChainActive: () => autoChainActive,
+  otaAutoChainCompletedPhoneSteps: () => completedPhoneSteps,
   otaAutoChainFingerprint: () => "fingerprint",
   otaAutoChainReleaseRange: () => (autoChainRange ? {...autoChainRange} : null),
   otaAutoChainReconnectWaitRemaining: () => null,
@@ -211,6 +213,7 @@ describe("useMentraLiveOta", () => {
     advanceAutoChain.mockClear()
     renderedScreens = []
     autoChainActive = false
+    completedPhoneSteps = 0
     autoChainRange = null
     currentCheckResult = checkResult
     otaSnapshot = {...otaSnapshot, appVersion: "3.0.0", connected: true, ready: true}
@@ -293,6 +296,70 @@ describe("useMentraLiveOta", () => {
       totalSteps: 3,
       progress: 60,
     })
+    await act(async () => renderer.unmount())
+  })
+
+  test("numbers the system update after a phone-run Live 2 BES as step 2 of 2", async () => {
+    const renderer = await renderProbe()
+    const glassesStatus = {
+      sessionId: "session",
+      totalSteps: 1,
+      currentStep: 1,
+      stepType: "mtk" as const,
+      phase: "install" as const,
+      stepPercent: 40,
+      overallPercent: 40,
+      status: "in_progress" as const,
+    }
+    // BES over the phone's BLE: it carries its own place (1 of 2) and is never renumbered.
+    completedPhoneSteps = 1
+    installSnapshot = {
+      ...installSnapshot,
+      displayState: "updating",
+      otaStatus: {...glassesStatus, sessionId: "phone-ble-bes", stepType: "bes", totalSteps: 2, overallPercent: 30},
+    }
+    await act(async () => installListeners.forEach((listener) => listener()))
+    expect(latestController.state).toMatchObject({currentStep: 1, totalSteps: 2, progress: 30})
+
+    // The glasses' own session counts only itself; the phone's finished BES step comes first.
+    installSnapshot = {...installSnapshot, otaStatus: glassesStatus}
+    await act(async () => installListeners.forEach((listener) => listener()))
+    expect(latestController.state).toMatchObject({step: "mtk", currentStep: 2, totalSteps: 2, progress: 70})
+
+    // Without a phone step (any other glasses, or no chain) the glasses' numbering stands.
+    completedPhoneSteps = 0
+    installSnapshot = {...installSnapshot, otaStatus: {...glassesStatus}}
+    await act(async () => installListeners.forEach((listener) => listener()))
+    expect(latestController.state).toMatchObject({currentStep: 1, totalSteps: 1, progress: 40})
+    await act(async () => renderer.unmount())
+  })
+
+  test("numbers the system file the phone fetches after a phone-run Live 2 BES as file 2 of 2", async () => {
+    const renderer = await renderProbe()
+    const systemFile = {
+      kind: "mtk" as const,
+      index: 0,
+      totalCount: 1,
+      artifactPercent: 10,
+      bytesWritten: 10,
+      contentLength: 100,
+    }
+    installSnapshot = {
+      ...installSnapshot,
+      displayState: "starting",
+      hotspotPhase: "downloading",
+      hotspotArtifactPercent: 10,
+      hotspotArtifact: systemFile,
+    }
+    completedPhoneSteps = 1
+    await act(async () => installListeners.forEach((listener) => listener()))
+    expect(latestController.state.hotspotArtifact).toEqual({kind: "mtk", index: 1, totalCount: 2})
+
+    // Without a phone step the download plan's own numbering stands.
+    completedPhoneSteps = 0
+    installSnapshot = {...installSnapshot, hotspotArtifact: {...systemFile}}
+    await act(async () => installListeners.forEach((listener) => listener()))
+    expect(latestController.state.hotspotArtifact).toEqual({kind: "mtk", index: 0, totalCount: 1})
     await act(async () => renderer.unmount())
   })
 

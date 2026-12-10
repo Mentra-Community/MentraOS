@@ -68,6 +68,36 @@ export async function selectMtkUpdate(
   return isMtkPackage(manifest.mtk_full_ota, null, target) ? manifest.mtk_full_ota! : null
 }
 
+/** A Live 2 (SW5100) system version: the build's incremental, as the glasses' VelaOtaPolicy reads it. */
+const live2VersionPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
+
+/**
+ * Whether the glasses report a Live 2 system version. A Live 1 MTK version is a date, so a K900
+ * paired as Live 2 that reports one is Live 1 hardware and must not get Live 2 firmware.
+ */
+export function isLive2SystemVersion(version: string | undefined | null): boolean {
+  const value = version?.trim() ?? ""
+  return live2VersionPattern.test(value) && !mtkVersionPattern.test(normalizeMtkVersion(value))
+}
+
+/**
+ * The Live 2 system package the glasses would install, mirroring the ASG client's VelaOtaPolicy:
+ * a patch from exactly this build, or else the full OTA, when the manifest pins another build. The
+ * glasses also check device, platform, the package's metadata and that the target is newer; the
+ * phone cannot see the build time, so it leaves that to them. Live 1's downgrade records are never
+ * fetched for Live 2.
+ */
+export function selectLive2SystemUpdate(manifest: VersionJson | undefined, currentVersion: string | undefined): MtkUpdate | null {
+  const current = currentVersion?.trim() ?? ""
+  if (!manifest || !isLive2SystemVersion(current)) return null
+  const differs = (entry: Partial<MtkPatch> | null | undefined): boolean =>
+    !!entry && typeof entry.end_firmware === "string" && live2VersionPattern.test(entry.end_firmware) && entry.end_firmware !== current
+  const patch = (manifest.mtk_patches ?? []).find((entry) => differs(entry) && entry.start_firmware === current)
+  if (patch) return patch
+  const full = manifest.mtk_full_ota
+  return differs(full) && full!.start_firmware === undefined ? full! : null
+}
+
 async function fetchMtkDowngradeRecord(url: string): Promise<unknown> {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`HTTP ${response.status}`)

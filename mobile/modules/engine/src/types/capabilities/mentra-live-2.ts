@@ -16,7 +16,8 @@ export const mentraLive2: Capabilities = {
   ...mentraLive,
   modelName: "Mentra Live 2",
 
-  // Live 1's OTA is MTK packages plus BES firmware. Live 2 needs SW5100 images that the phone
-  // cannot deliver yet, so phone-driven OTA is off (OtaUpdateCheckService refuses it too).
-  hasOta: false,
+  // Live 2 takes a firmware-only manifest (SW5100 system plus BES). The engine follows the
+  // `mentra_live_2` pointer in the release pin or the super-mode developer override
+  // (otaManifestUrl.ts); a release without that pointer offers Live 2 nothing.
+  hasOta: true,
 };

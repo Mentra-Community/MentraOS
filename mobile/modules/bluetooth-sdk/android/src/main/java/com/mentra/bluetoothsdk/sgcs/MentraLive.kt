@@ -691,6 +691,11 @@ class MentraLive : SGCManager() {
     @Volatile private var gattTeardownToken: Long? = null
     @Volatile private var gattTeardownTimeoutRunnable: Runnable? = null
     private var connectedDevice: BluetoothDevice? = null
+
+    /** LE address of the glasses this client is connected to, for the BES OTA GATT client. */
+    internal val connectedBleAddress: String?
+        get() = (connectedDevice ?: bluetoothGatt?.device)?.address
+
     private var txCharacteristic: BluetoothGattCharacteristic? = null
     private var rxCharacteristic: BluetoothGattCharacteristic? = null
     private var lc3ReadCharacteristic: BluetoothGattCharacteristic? = null

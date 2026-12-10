@@ -25,6 +25,9 @@ const mockState = {
   directJoinError: null as Error | null,
   joins: 0,
   joinAnswers: [] as Array<string | Error | Promise<string>>,
+  joinedSsids: [] as string[],
+  // Runs on each leave, e.g. to stop a join still waiting.
+  onLeave: null as (() => void) | null,
   disconnects: 0,
   lostListeners: new Set<(reason?: string) => void>(),
   // The link's wait after its last release ([RELEASE_LINGER_MS]); a test ends it with `lingerOut`.
@@ -55,8 +58,9 @@ jest.mock("../_private/BluetoothSdkModule", () => ({
 
 // Waits run at once: they are about order here, not time.
 jest.mock("../glasses-wifi/native", () => ({
-  joinHotspot: async () => {
+  joinHotspot: async (ssid: string) => {
     mockState.joins++
+    mockState.joinedSsids.push(ssid)
     const answer = mockState.joinAnswers.shift() ?? "192.168.43.20"
     if (answer instanceof Error) throw answer
     return answer
@@ -74,6 +78,7 @@ jest.mock("../glasses-wifi/native", () => ({
   },
   leave: async () => {
     mockState.disconnects++
+    mockState.onLeave?.()
   },
   onLost: (listener: (reason?: string) => void) => {
     mockState.lostListeners.add(listener)
@@ -128,6 +133,8 @@ beforeEach(() => {
     permission: true,
     permissionAsks: 0,
     joinAnswers: [],
+    joinedSsids: [],
+    onLeave: null,
     disconnects: 0,
     connection: {state: "connected", fullyBooted: true},
   })
@@ -234,6 +241,36 @@ describe("bringing the link up", () => {
     const hold = await holdGlassesWifi({consumer: "call"})
     expect(mockState.commands).toEqual([true, false, true])
     expect(mockState.joins).toBe(2)
+    await hold.release()
+    await lingerOut()
+  })
+
+  test("a join still waiting when the glasses restart their hotspot under a new name joins the new one", async () => {
+    // Mentra Live 2 restarts an AP nobody joined with a new random name; the keep-alive's answer shows it.
+    const RENAMED: Status = {state: "enabled", ssid: "AndroidShare_1314", password: "pw2", localIp: "192.168.43.1"}
+    let stop: (error: Error) => void = () => {}
+    mockState.joinAnswers = [new Promise<string>((_resolve, reject) => (stop = reject))]
+    mockState.onLeave = () => stop(new Error("join cancelled"))
+    mockState.script = [ENABLED, RENAMED]
+    const hold = await holdGlassesWifi({consumer: "hotspot-ota"})
+    expect(mockState.joinedSsids).toEqual(["MentraLive_abc123", "AndroidShare_1314"])
+    expect(hold.binding).toMatchObject({ssid: "AndroidShare_1314", password: "pw2", phoneIpv4: "192.168.43.20"})
+    expect(mockState.disconnects).toBe(1)
+    await hold.release()
+    await lingerOut()
+  })
+
+  test("a keep-alive reporting the same hotspot leaves the waiting join alone", async () => {
+    let land: (address: string) => void = () => {}
+    mockState.joinAnswers = [new Promise<string>((resolve) => (land = resolve))]
+    const holding = holdGlassesWifi({consumer: "hotspot-ota"})
+    await settle()
+    expect(mockState.commands.length).toBeGreaterThan(1)
+    land("192.168.43.30")
+    const hold = await holding
+    expect(mockState.joinedSsids).toEqual(["MentraLive_abc123"])
+    expect(mockState.disconnects).toBe(0)
+    expect(hold.binding.phoneIpv4).toBe("192.168.43.30")
     await hold.release()
     await lingerOut()
   })
