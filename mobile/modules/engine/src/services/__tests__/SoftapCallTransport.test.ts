@@ -9,6 +9,7 @@ import {
   SOFTAP_STEPS,
   RETURN_DEADLINE_MS,
   REARM_BUDGET_MS,
+  REARM_JOIN_ATTEMPTS,
   softapVideoPolicy,
   type SoftapCallDeps,
   type SoftapProgress,
@@ -1749,6 +1750,37 @@ describe("SoftapCallTransport media generation recovery", () => {
     expect(transport.activeSteps()).toEqual([...SOFTAP_STEPS])
     expect(transport.recoveryState().mediaGeneration).toBeGreaterThan(0)
     expect(transport.shouldRepublish("failed")).toBe(true)
+  })
+
+  test("recover joins the glasses' group again when the first join times out", async () => {
+    let joins = 0
+    const harness = recordingDeps((calls) => ({
+      joinScopedNetwork: async () => {
+        joins++
+        calls.push(`join${joins}`)
+        if (joins === 2) throw new Error("Scoped network request failed: wifi_direct_join_timeout")
+      },
+    }))
+    const {transport} = harness
+    await transport.start()
+    joins = 1
+    await transport.recover("bluetooth lost")
+    expect(joins).toBe(3)
+    expect(transport.currentPhase()).toBe("live")
+  })
+
+  test("recover gives up after the join attempts are used", async () => {
+    let joins = 0
+    const harness = recordingDeps(() => ({
+      joinScopedNetwork: async () => {
+        joins++
+        if (joins > 1) throw new Error("Scoped network request failed: wifi_direct_join_timeout")
+      },
+    }))
+    const {transport} = harness
+    await transport.start()
+    await expect(transport.recover("bluetooth lost")).rejects.toThrow("wifi_direct_join_timeout")
+    expect(joins).toBe(1 + REARM_JOIN_ATTEMPTS)
   })
 
   test("recover does not leave the ACS meeting", async () => {

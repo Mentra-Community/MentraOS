@@ -49,6 +49,9 @@ export const RETURN_DEADLINE_MS = 60_000
 
 /** Budget to re-arm hotspot, scoped join, ingest, and publish after the glasses return. */
 export const REARM_BUDGET_MS = 45_000
+/** Tries at joining the glasses' Wi-Fi Direct group while rebuilding the media hop. */
+export const REARM_JOIN_ATTEMPTS = 2
+const WIFI_DIRECT_JOIN_TIMEOUT = "wifi_direct_join_timeout"
 /** How long the phone gets to have its own internet again after joining the glasses' hotspot. */
 export const PHONE_INTERNET_WAIT_MS = 30_000
 
@@ -605,13 +608,44 @@ export class SoftapCallTransport {
       }, rearmMs)
     })
     try {
-      await Promise.race([this.start({mediaOnly: true, onProgress}), budget])
+      await Promise.race([this.startMediaWithRetry(onProgress), budget])
     } finally {
       if (budgetTimer !== undefined) clearTimeout(budgetTimer)
     }
     this.completed = [...SOFTAP_STEPS]
     this.recoveryReason = undefined
     this.emitProgress()
+  }
+
+  /**
+   * Re-arm the media hop, trying once more when the glasses' group was not there to join.
+   *
+   * After a Bluetooth loss the glasses stop their stream (the controller lease expires) and tear
+   * their Wi-Fi Direct group down while the phone's return is already asking for the hotspot, so
+   * the first join can land on a group that is about to disappear and time out. Asking again finds
+   * the new group. Only that outcome is retried, and only inside the rebuild budget.
+   */
+  private async startMediaWithRetry(onProgress: ((progress: SoftapProgress) => void) | undefined): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.start({mediaOnly: true, onProgress})
+        return
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (
+          attempt >= REARM_JOIN_ATTEMPTS ||
+          this.recoveryAbort ||
+          !message.includes(WIFI_DIRECT_JOIN_TIMEOUT)
+        ) {
+          throw error
+        }
+        softapTrace("softap_rearm_retry", {attempt, reason: message})
+        await this.stop({preserveMeeting: true, keepProgress: true})
+        if (this.recoveryAbort) {
+          throw new SoftapCallError("hotspot", "CANCELLED", "SoftAP recovery was cancelled")
+        }
+      }
+    }
   }
 
   /** Issue `start_stream` and take publisher ownership so a stale republish cannot stop a successor. */

@@ -24,3 +24,19 @@ index 81819c1..9c7b675 100644
 +    })
      .build()
  }
+diff --git a/android/src/main/java/expo/modules/audio/AudioModule.kt b/android/src/main/java/expo/modules/audio/AudioModule.kt
+--- a/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -400,7 +400,11 @@
+       shouldPlayInBackground = mode.shouldPlayInBackground
+       interruptionMode = mode.interruptionMode ?: previousInterruptionMode
+       playsInSilentMode = mode.playsInSilentMode
+-      updatePlaySoundThroughEarpiece(mode.shouldRouteThroughEarpiece ?: false)
++      // Mentra: only touch the platform audio route when the caller names one.
++      // The stock code runs setMode(NORMAL) + setSpeakerphoneOn(true) on every call, which
++      // makes the phone loudspeaker the communication device and pulls call audio off the
++      // glasses' Bluetooth route. A caller that says nothing leaves the route to Android.
++      mode.shouldRouteThroughEarpiece?.let { updatePlaySoundThroughEarpiece(it) }
+       allowsBackgroundRecording = mode.allowsBackgroundRecording
+ 
+       recorders.values.forEach { recorder ->

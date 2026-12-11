@@ -242,7 +242,10 @@ class LocalWhipIngestSource(
    * gathering with no STUN server takes milliseconds, so the wait is short in every healthy case
    * and [GATHER_TIMEOUT_MS] only bounds the broken ones.
    */
-  override fun negotiate(sessionId: String, offer: String): Result<String> {
+  override fun negotiate(sessionId: String, offer: String): Result<String> =
+    negotiate(sessionId, offer, attempt = 1)
+
+  private fun negotiate(sessionId: String, offer: String, attempt: Int): Result<String> {
     val gen = generation
     val currentFactory = factory ?: return Result.failure(IllegalStateException("factory_disposed"))
 
@@ -390,6 +393,28 @@ class LocalWhipIngestSource(
     // frame — the exact silent failure the feasibility gate exists to rule out.
     when (val verdict = SoftApSdpGuard.inspect(local, prefix)) {
       is SoftApSdpGuard.Verdict.Rejected -> {
+        // An empty gather right after the join is a race, not a verdict: on a Wi-Fi Direct group
+        // libwebrtc finds the interface by itself, and its inventory can still be empty for the
+        // first second or two (04:18, 05:34 and 06:15 on 10 Dec: `webrtc_network_inventory
+        // count=0` with the interface already in the kernel table, then a 500 the glasses never
+        // retry). Gather again, a bounded number of times, before failing the camera start.
+        if (shouldRetryGather(verdict.code, attempt) && gen == generation) {
+          SoftApTrace.stage(
+            "ingest_gather_retry",
+            "session" to sessionId,
+            "attempt" to attempt,
+            "maxAttempts" to MAX_GATHER_ATTEMPTS,
+          )
+          disposePeer()
+          try {
+            Thread.sleep(GATHER_RETRY_DELAY_MS)
+          } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return negotiationFailed(sessionId, "interrupted")
+          }
+          if (gen != generation) return negotiationFailed(sessionId, "superseded")
+          return negotiate(sessionId, offer, attempt + 1)
+        }
         val diagnosis =
           SoftApIceDiagnosis.diagnose(
             scopedAddress,
@@ -948,6 +973,18 @@ class LocalWhipIngestSource(
      * feasibility gate and [com.mentra.glassesmedia.network.ScopedNetworkChangeDetector] address.
      */
     private const val GATHER_TIMEOUT_MS = 4_000L
+
+    /**
+     * Gathering passes per offer when the first finds no candidates at all. The glasses POST once
+     * and give up on a 500, so the retry has to happen inside the request, and the whole answer has
+     * to stay a few seconds: three passes 600 ms apart add about 1.3 s to a failing start.
+     */
+    internal const val MAX_GATHER_ATTEMPTS = 3
+    private const val GATHER_RETRY_DELAY_MS = 600L
+
+    /** Only an answer with no candidates at all is a race worth gathering again; the rest are verdicts. */
+    private fun shouldRetryGather(rejectionCode: String, attempt: Int): Boolean =
+      rejectionCode == SoftApSdpGuard.REASON_NO_CANDIDATES && attempt < MAX_GATHER_ATTEMPTS
 
     /**
      * Shorter than the Cloudflare path's 9 s: there is no CDN ingest, no transcode and no WAN hop
