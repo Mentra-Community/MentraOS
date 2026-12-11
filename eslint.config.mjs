@@ -235,7 +235,11 @@ export default defineConfig([
     },
   },
   {
-    files: ["mobile/modules/engine/src/services/GlassesStream.ts"],
+    // GlassesStream holds the link for a stream; MeetingLinkPrepare holds it for a call about to start.
+    files: [
+      "mobile/modules/engine/src/services/GlassesStream.ts",
+      "mobile/modules/engine/src/services/MeetingLinkPrepare.ts",
+    ],
     rules: {
       "no-restricted-imports": ["error", glassesLinkBoundary({holds: true, phoneWifi: false})],
     },

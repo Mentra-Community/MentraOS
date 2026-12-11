@@ -528,6 +528,29 @@ export class MeetingModule {
     }
   }
 
+  /**
+   * Start what a Direct-link join needs and costs nothing, while the person is still on the way to
+   * the call (for example naming the meeting): the glasses Wi-Fi link. No meeting is created and
+   * nothing is billed. The next {@link join} takes the link as it is; {@link releasePrepared}, or
+   * the miniapp closing, gives it back, and the host gives it back by itself after a few minutes.
+   */
+  async prepare(): Promise<void> {
+    try {
+      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_PREPARE})
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /** Give back what {@link prepare} started, for a person who left without joining. */
+  async releasePrepared(): Promise<void> {
+    try {
+      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_PREPARE_RELEASE})
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
   /** Query before using a separate Call backend. Older hosts return NOT_IMPLEMENTED. */
   async getConfiguration(): Promise<MeetingConfiguration> {
     return this.session.sendRequest<MeetingConfiguration>({type: MiniappRequestType.MEETING_GET_CONFIGURATION})

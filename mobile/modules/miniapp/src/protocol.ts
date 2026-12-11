@@ -334,6 +334,13 @@ export enum MiniappRequestType {
   MEETING_CREATE = "miniapp_meeting_create",
   MEETING_RETIRE = "miniapp_meeting_retire",
   MEETING_JOIN = "miniapp_meeting_join",
+  /**
+   * Bring the glasses Wi-Fi link up ahead of a join, for a person on the way to a call. Free: no
+   * meeting, no Teams minutes. A join takes the link as it is.
+   */
+  MEETING_PREPARE = "miniapp_meeting_prepare",
+  /** Give back a link MEETING_PREPARE holds, for a person who left without joining. */
+  MEETING_PREPARE_RELEASE = "miniapp_meeting_prepare_release",
   MEETING_LEAVE = "miniapp_meeting_leave",
   /** Terminate the meeting for everyone, not just this device. See `meeting.end()`. */
   MEETING_END = "miniapp_meeting_end",

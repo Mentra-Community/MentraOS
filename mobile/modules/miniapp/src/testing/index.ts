@@ -368,6 +368,8 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       getIdentity: unscripted("meeting.getIdentity"),
       create: unscripted("meeting.create"),
       retire: ok,
+      prepare: ok,
+      releasePrepared: ok,
       leave: ok,
       pauseVideoPublisher: async () => ({pauseId: "pause-1"}),
       resumeVideoPublisher: ok,

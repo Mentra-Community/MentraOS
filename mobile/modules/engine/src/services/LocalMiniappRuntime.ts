@@ -175,6 +175,7 @@ import {
   pendingMeetingVideoProgress,
   type MeetingVideoProgress,
 } from "./MeetingGlassesVideo"
+import {MeetingLinkPrepare} from "./MeetingLinkPrepare"
 import textIntents from "./intent/TextIntents"
 import {awaitCleanupBarrier} from "./SoftapCleanupBarrier"
 import {beginSoftapTrace, resetSoftapTrace, softapTrace, softapTraceFailure} from "../utils/softapTrace"
@@ -330,6 +331,9 @@ function speechProcessingDisabled(processing: SpeechProcessing): string | null {
 }
 
 const LOG_TAG = "LOCAL_MINIAPP"
+
+/** Glasses Wi-Fi links held for calls about to start; see MeetingLinkPrepare. */
+const meetingLinks = new MeetingLinkPrepare()
 
 /**
  * Cloud speech arrives as raw 24 kHz 16-bit mono PCM and streams into the
@@ -1259,6 +1263,9 @@ class LocalMiniappRuntime {
     // remain active for another subscriber; a rejected FOV release then stops
     // renewing the departed owner's lease and ASG restores it once idle.
     this.closeCameraSessions(packageName)
+    void meetingLinks
+      .release(packageName)
+      .catch((error) => console.warn(`${LOG_TAG}: prepared link release failed for ${packageName}`, error))
     const cameraCleanup = Promise.allSettled([
       this.leaveMeetingForApp(packageName),
       phonePhotoCoordinator.stopWarmUpForApp(packageName),
@@ -1722,6 +1729,15 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.MEETING_LEAVE:
         void this.handleMeetingLeave(packageName, requestId)
+        break
+      case MiniappRequestType.MEETING_PREPARE:
+        void this.handleMeetingPrepare(packageName, requestId)
+        break
+      case MiniappRequestType.MEETING_PREPARE_RELEASE:
+        void meetingLinks
+          .release(packageName)
+          .catch((error) => console.warn(`${LOG_TAG}: prepared link release failed for ${packageName}`, error))
+          .finally(() => this.sendResult(packageName, requestId, true))
         break
       case MiniappRequestType.MEETING_ADMIT:
         void this.handleMeetingAdmit(packageName, payload, requestId)
@@ -5201,12 +5217,18 @@ class LocalMiniappRuntime {
     this.narrateMeetingPreflight(attempt, "Signing in to Teams…")
     const prepareStartedAt = Date.now()
     softapTrace("softap_prepare_agent_begin", {attempt: attempt.id})
-    const agentPrepared = acsMeetingService
-      .prepareAgent({
-        token: args.token,
-        displayName: args.displayName,
-        identityMode: args.identity?.identityMode,
-      })
+    // A link prepared ahead of the call may be the glasses' hotspot, still coming up: sign in once
+    // the glasses Wi-Fi service has it up, which it reports only once the phone has its own
+    // internet again.
+    const agentPrepared = meetingLinks
+      .settled(packageName)
+      .then(() =>
+        acsMeetingService.prepareAgent({
+          token: args.token,
+          displayName: args.displayName,
+          identityMode: args.identity?.identityMode,
+        }),
+      )
       .then(
         () => {
           softapTrace("softap_prepare_agent_done", {attempt: attempt.id, durationMs: Date.now() - prepareStartedAt})
@@ -5233,6 +5255,8 @@ class LocalMiniappRuntime {
         // A failed sign-in is the meeting join's to report, not the link's.
         beforeJoin: () => agentPrepared.catch(() => undefined),
         joinMeeting: async (bindAddress) => {
+          // The call holds the link now; a hold taken ahead of it has done its job.
+          void meetingLinks.release(packageName).catch(() => undefined)
           await agentPrepared
           this.checkpointMeetingAttempt(attempt, "prepareAgent")
           await acsMeetingService.join(packageName, {
@@ -5563,6 +5587,23 @@ class LocalMiniappRuntime {
       failures: failures.join("; "),
     })
     return failures
+  }
+
+  /**
+   * Bring the glasses Wi-Fi link up for a call the person is about to start. Answered at once: the
+   * link is a head start, and the join reports whatever stops it. Asks for nothing: without the
+   * Wi-Fi permission, or with no glasses, there is nothing to start yet.
+   */
+  private async handleMeetingPrepare(packageName: string, requestId?: string): Promise<void> {
+    if (
+      meetingConfiguration().enabled &&
+      this.connectedApps.get(packageName)?.installedManifest?.permissions?.some((p) => p.type === "CAMERA") &&
+      isGlassesConnected(useGlassesStore.getState().connection) &&
+      (await permissions.check(PermissionFeatures.LOCAL_WIFI))
+    ) {
+      meetingLinks.prepare(packageName)
+    }
+    this.sendResult(packageName, requestId, true)
   }
 
   private async handleMeetingLeave(packageName: string, requestId?: string): Promise<void> {
