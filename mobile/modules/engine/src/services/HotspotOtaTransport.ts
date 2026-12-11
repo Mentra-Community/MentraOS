@@ -264,14 +264,13 @@ class HotspotOtaTransport {
         throw error
       }
       const message = error instanceof Error ? error.message : String(error)
+      if (error instanceof GlassesWifiError && error.code === "SOFTAP_WIFI_DISABLED") {
+        throw new HotspotOtaTransportError("hotspot_wifi_disabled", "Phone Wi-Fi is off")
+      }
       if (error instanceof GlassesWifiError && error.stage === "enable") {
         throw new HotspotOtaTransportError(hotspotStartErrorCode(message), message)
       }
       if (error instanceof GlassesWifiError) {
-        // Wi-Fi turned off after the preflight fails the same instant way; name the real cause.
-        if (Platform.OS === "android" && (await WifiManager.isEnabled().catch(() => true)) === false) {
-          throw new HotspotOtaTransportError("hotspot_wifi_disabled", "Phone Wi-Fi is off")
-        }
         const nativeError = localNetworkErrorDetails(error.cause)
         if (MAC_LOCATION_CAUSE.test(nativeError.message ?? "")) {
           throw new HotspotOtaTransportError("hotspot_location_denied", message, nativeError, error)

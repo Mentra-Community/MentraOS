@@ -18,6 +18,10 @@ const mockState = {
   wifiDirect: false,
   // The phone's own Wi-Fi.
   phoneWifi: true,
+  // The phone's own internet before the join, and whether the OS brings it back after.
+  internetBefore: true,
+  internetAfter: true,
+  internetWaits: 0,
   // The Nearby devices permission, and how often the link asked for it.
   permission: true,
   permissionAsks: 0,
@@ -65,8 +69,13 @@ jest.mock("../glasses-wifi/native", () => ({
     if (answer instanceof Error) throw answer
     return answer
   },
-  wifiDirectAvailable: async () => mockState.wifiDirect,
+  chooseLink: async () => ({kind: mockState.wifiDirect ? "wifi_direct" : "hotspot", reason: "test"}),
   phoneWifiEnabled: async () => mockState.phoneWifi,
+  phoneHasInternet: async () => (mockState.joins + mockState.directJoins === 0 ? mockState.internetBefore : false),
+  awaitPhoneInternet: async () => {
+    mockState.internetWaits++
+    return mockState.internetAfter
+  },
   ensureWifiPermission: async () => {
     mockState.permissionAsks++
     return mockState.permission
@@ -130,6 +139,9 @@ beforeEach(() => {
     directJoinError: null,
     wifiDirect: false,
     phoneWifi: true,
+    internetBefore: true,
+    internetAfter: true,
+    internetWaits: 0,
     permission: true,
     permissionAsks: 0,
     joinAnswers: [],
@@ -208,6 +220,28 @@ describe("one shared link", () => {
     expect(error).toBeInstanceOf(GlassesWifiError)
     expect(error.stage).toBe("enable")
     expect(mockState.joins).toBe(0)
+  })
+})
+
+describe("the phone's own internet", () => {
+  test("a join that took it completes once the OS brings it back", async () => {
+    const hold = await holdGlassesWifi({consumer: "call"})
+    expect(mockState.internetWaits).toBe(1)
+    await hold.release()
+  })
+
+  test("a join that never had it does not wait", async () => {
+    mockState.internetBefore = false
+    const hold = await holdGlassesWifi({consumer: "gallery"})
+    expect(mockState.internetWaits).toBe(0)
+    await hold.release()
+  })
+
+  test("the link is held when it doesn't come back: holders without internet needs go on", async () => {
+    mockState.internetAfter = false
+    const hold = await holdGlassesWifi({consumer: "gallery"})
+    expect(hold.binding.ssid).toBe("MentraLive_abc123")
+    await hold.release()
   })
 })
 

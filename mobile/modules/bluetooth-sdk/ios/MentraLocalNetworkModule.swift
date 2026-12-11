@@ -14,6 +14,9 @@ public final class MentraLocalNetworkModule: Module {
         Name("MentraLocalNetwork")
         Events("hotspotPermissionRequired", "hotspotLost", "downloadProgress")
 
+        // Watch the path from the start, so the first question has an answer.
+        OnCreate { _ = PhoneInternetPath.shared }
+
         // Where the glasses Wi-Fi service saves files it fetches, such as deferred photos.
         Function("cacheDirectory") { () -> String in
             FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? NSTemporaryDirectory()
@@ -40,6 +43,16 @@ public final class MentraLocalNetworkModule: Module {
                                      connectionTimeoutMs: connectionTimeoutMs, readTimeoutMs: readTimeoutMs, promise: promise)
         }
 
+        // The phone's own internet, as the OS reports it: the glasses Wi-Fi service waits for it to
+        // come back after a join that took the phone's Wi-Fi.
+        AsyncFunction("phoneHasInternet") { () -> Bool in
+            PhoneInternetPath.shared.hasInternet(onGlassesWifi: self.onGlassesWifi())
+        }
+
+        AsyncFunction("awaitPhoneInternet") { (timeoutMs: Int, promise: Promise) in
+            PhoneInternetPath.shared.waitForInternet(onGlassesWifi: self.onGlassesWifi(), timeoutMs: timeoutMs) { promise.resolve($0) }
+        }
+
         AsyncFunction("cancel") { (requestId: String) in
             self.downloads.cancel(requestId)
         }
@@ -53,6 +66,11 @@ public final class MentraLocalNetworkModule: Module {
                 }
             #endif
         }
+    }
+
+    /// Whether the phone's Wi-Fi is the glasses' hotspot now, joined or joining.
+    private func onGlassesWifi() -> Bool {
+        queue.sync { hotspotOwner != nil }
     }
 
     private func join(id: String, ssid: String, password: String, gateway: String?, purpose: String, frequency: Int?, promise: Promise) {

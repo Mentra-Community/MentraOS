@@ -3,7 +3,8 @@
 import {describe, expect, test} from "bun:test"
 import {readFileSync} from "node:fs"
 
-import {SoftapCallError, SOFTAP_STEPS} from "../SoftapCallTransport"
+import "./bluetoothSdkTestMock"
+const {MeetingJoinError, meetingVideoProgress, pendingMeetingVideoProgress} = await import("../MeetingGlassesVideo")
 import {awaitCleanupBarrier} from "../SoftapCleanupBarrier"
 
 // Exercise the actual private host methods without loading the Expo app singleton and all
@@ -13,15 +14,15 @@ const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url
 const methods = [
   "ensureMeetingStateBridge",
   "leaveMeetingForApp",
-  "joinSoftapMeeting",
-  "createSoftapAttempt",
-  "checkpointSoftapAttempt",
-  "runSoftapAttempt",
-  "retireSoftapAttempt",
-  "teardownSoftapAttempt",
-  "settleSoftapTeardown",
-  "emitSoftapProgress",
-  "softapRecoveryFields",
+  "joinGlassesVideoMeeting",
+  "createMeetingAttempt",
+  "checkpointMeetingAttempt",
+  "runMeetingAttempt",
+  "retireMeetingAttempt",
+  "teardownMeetingAttempt",
+  "settleMeetingTeardown",
+  "emitMeetingProgress",
+  "meetingRecoveryFields",
 ]
   .map((name) => {
     const start = source.search(new RegExp(`^  private (?:async )?${name}\\(`, "m"))
@@ -99,18 +100,20 @@ function buildFixture(gates: Gates) {
     "holdGlassesWifi",
     "softapTrace",
     "softapTraceFailure",
-    "SOFTAP_CLEANUP_STALL_LOG_MS",
-    "SOFTAP_CLEANUP_NARRATE_AFTER_MS",
-    "SoftapCallError",
-    "SOFTAP_STEPS",
+    "resetSoftapTrace",
+    "MEETING_CLEANUP_STALL_LOG_MS",
+    "MEETING_CLEANUP_NARRATE_AFTER_MS",
+    "MeetingJoinError",
+    "pendingMeetingVideoProgress",
+    "meetingVideoProgress",
     "awaitCleanupBarrier",
     "acsMeetingService",
     "permissions",
     "PermissionFeatures",
     "MiniappResponseType",
     "console",
-    "SOFTAP_INGEST_CLOSE_WAIT_MS",
-    "SOFTAP_FORCED_VERIFY_MS",
+    "MEETING_INGEST_CLOSE_WAIT_MS",
+    "MEETING_FORCED_VERIFY_MS",
     `${compiled}; return Host`,
   )(
     async () => {
@@ -118,10 +121,12 @@ function buildFixture(gates: Gates) {
     },
     () => {},
     () => {},
+    () => {},
     10_000,
     0,
-    SoftapCallError,
-    SOFTAP_STEPS,
+    MeetingJoinError,
+    pendingMeetingVideoProgress,
+    meetingVideoProgress,
     awaitCleanupBarrier,
     native,
     permissions,
@@ -135,15 +140,15 @@ function buildFixture(gates: Gates) {
   host.meetingCredentialRequests = new Map()
   const events: unknown[] = []
   host.sendToMiniapp = (owner: string, state: unknown) => events.push({owner, state})
-  host.softapAttemptSeq = 0
-  host.softapCleanupError = null
-  host.narrateSoftapPreflight = () => {}
-  const old = host.createSoftapAttempt("com.mentra.call")
+  host.meetingAttemptSeq = 0
+  host.meetingCleanupError = null
+  host.narrateMeetingPreflight = () => {}
+  const old = host.createMeetingAttempt("com.mentra.call")
   old.ownsResources = true
   old.body = Promise.resolve()
-  host.softapAttempt = old
+  host.meetingAttempt = old
   const join = () =>
-    host.joinSoftapMeeting("com.mentra.call", {}).then(
+    host.joinGlassesVideoMeeting("com.mentra.call", {}).then(
       () => "unexpected success",
       (error: Error) => error.message,
     )
@@ -161,12 +166,12 @@ function buildFixture(gates: Gates) {
   }
 }
 
-describe("SoftAP host attempt lifecycle", () => {
+describe("meeting attempt lifecycle", () => {
   test("a queued replacement does not receive the previous call's idle event", async () => {
     const f = fixture()
     f.host.ensureMeetingStateBridge()
-    const next = f.host.createSoftapAttempt("com.mentra.call")
-    f.host.softapAttempt = next
+    const next = f.host.createMeetingAttempt("com.mentra.call")
+    f.host.meetingAttempt = next
     f.emitNative("idle")
     expect(f.events).toEqual([])
     next.ownsResources = true
@@ -198,7 +203,7 @@ describe("SoftAP host attempt lifecycle", () => {
 
   test("a new join waits for an explicitly retiring call", async () => {
     const f = fixture()
-    const leave = f.host.retireSoftapAttempt()
+    const leave = f.host.retireMeetingAttempt()
     const join = f.join()
     await tick()
     expect(f.preflights()).toBe(0)
@@ -213,7 +218,7 @@ describe("SoftAP host attempt lifecycle", () => {
     const f = fixture()
     const body = deferred()
     f.old.body = body.promise
-    const leave = f.host.retireSoftapAttempt()
+    const leave = f.host.retireMeetingAttempt()
     f.cleanup.resolve()
     await leave
     const join = f.join()
@@ -225,10 +230,10 @@ describe("SoftAP host attempt lifecycle", () => {
 
   test("multiple Starts and Cancel while cleanup is pending acquire no resources", async () => {
     const f = fixture()
-    const leave = f.host.retireSoftapAttempt()
+    const leave = f.host.retireMeetingAttempt()
     const second = f.join()
     const third = f.join()
-    await f.host.retireSoftapAttempt()
+    await f.host.retireMeetingAttempt()
     await tick()
     expect(f.preflights()).toBe(0)
     expect(f.acsLeaves()).toBe(1)
@@ -239,12 +244,12 @@ describe("SoftAP host attempt lifecycle", () => {
     await tick()
     expect(f.preflights()).toBe(0)
     expect(f.acsLeaves()).toBe(1)
-    expect(f.host.softapAttempt).toBeNull()
+    expect(f.host.meetingAttempt).toBeNull()
   })
 
   test("only the latest queued Start proceeds after the previous cleanup", async () => {
     const f = fixture()
-    const leave = f.host.retireSoftapAttempt()
+    const leave = f.host.retireMeetingAttempt()
     const second = f.join()
     const third = f.join()
     await tick()
@@ -260,7 +265,7 @@ describe("SoftAP host attempt lifecycle", () => {
 
   test("a cleanup failure blocks the waiting join before it acquires resources", async () => {
     const f = fixture()
-    const leave = f.host.retireSoftapAttempt()
+    const leave = f.host.retireMeetingAttempt()
     const join = f.join()
     f.cleanup.reject(new Error("radio did not release"))
     await leave
@@ -271,7 +276,7 @@ describe("SoftAP host attempt lifecycle", () => {
 
   test("the refusal tells the wearer to retry rather than to power-cycle anything", async () => {
     const f = fixture()
-    const leave = f.host.retireSoftapAttempt()
+    const leave = f.host.retireMeetingAttempt()
     const join = f.join()
     f.cleanup.reject(new Error("radio did not release"))
     await leave
@@ -282,7 +287,7 @@ describe("SoftAP host attempt lifecycle", () => {
     expect(message).not.toMatch(/power-cycle/i)
     expect(message).not.toContain("radio did not release")
     // Cleared on read, so the very next attempt gets through — which is what makes "try again" true.
-    expect(f.host.softapCleanupError).toBeNull()
+    expect(f.host.meetingCleanupError).toBeNull()
     expect(await f.join()).toBe("test preflight ended")
   })
 })
@@ -292,49 +297,48 @@ describe("SoftAP host attempt lifecycle", () => {
  * It is a bounded wait, and the point of these tests is that an expired bound is never read as
  * "released".
  */
-describe("SoftAP teardown barrier", () => {
+describe("meeting teardown barrier", () => {
   test("an ingest port still held is taken by force and re-verified, not assumed free", async () => {
     const f = fixture({ingestClosed: false})
     f.cleanup.resolve()
 
-    await f.host.retireSoftapAttempt()
+    await f.host.retireMeetingAttempt()
 
     expect(f.forcedIngestCloses()).toBe(1)
     // Recovered, so nothing is recorded against the next call.
-    expect(f.host.softapCleanupError).toBeNull()
+    expect(f.host.meetingCleanupError).toBeNull()
     expect(await f.join()).toBe("test preflight ended")
   })
 
-
-
-
-  test("a transport hotspot undo timeout does not refuse the next call", async () => {
+  test("a glasses stream that stops cleanly does not refuse the next call", async () => {
     const f = fixture()
-    f.old.transport = {
-      activeSteps: () => [],
-      lastTeardownFailures: () => ["hotspot"],
-      async stop() {},
+    let stopped = 0
+    f.old.stream = {
+      async stop() {
+        stopped++
+      },
     }
     f.cleanup.resolve()
 
-    await f.host.retireSoftapAttempt()
+    await f.host.retireMeetingAttempt()
 
-    expect(f.host.softapCleanupError).toBeNull()
+    expect(stopped).toBe(1)
+    expect(f.host.meetingCleanupError).toBeNull()
     expect(await f.join()).toBe("test preflight ended")
   })
 
-  test("a transport undo other than hotspot still refuses the next call", async () => {
+  test("a glasses stream that would not stop refuses the next call", async () => {
     const f = fixture()
-    f.old.transport = {
-      activeSteps: () => [],
-      lastTeardownFailures: () => ["publish"],
-      async stop() {},
+    f.old.stream = {
+      async stop() {
+        throw new Error("The glasses stream would not stop: receiver: port held")
+      },
     }
     f.cleanup.resolve()
 
-    await f.host.retireSoftapAttempt()
+    await f.host.retireMeetingAttempt()
 
-    expect(f.host.softapCleanupError).toContain("could not release publish")
+    expect(f.host.meetingCleanupError).toContain("could not stop the glasses video")
     expect(await f.join()).toContain("cleanup has not finished yet")
   })
 })
@@ -343,23 +347,23 @@ describe("SoftAP teardown barrier", () => {
  * The outer fence. Native has its own generations inside a session; this one exists because a
  * callback can arrive after the attempt it belongs to stopped owning the call at all.
  */
-describe("SoftAP attempt fencing", () => {
+describe("meeting attempt fencing", () => {
   test("a stage that completes after the attempt was superseded cannot continue", () => {
     const f = fixture()
-    const retired = f.host.softapAttempt
-    f.host.softapAttempt = f.host.createSoftapAttempt("com.mentra.call")
+    const retired = f.host.meetingAttempt
+    f.host.meetingAttempt = f.host.createMeetingAttempt("com.mentra.call")
 
-    expect(() => f.host.checkpointSoftapAttempt(retired, "acs_join")).toThrow(/cancelled/)
+    expect(() => f.host.checkpointMeetingAttempt(retired, "acs_join")).toThrow(/cancelled/)
   })
 
   test("a progress snapshot from a retired attempt is dropped instead of drawn", () => {
     const f = fixture()
-    const retired = f.host.softapAttempt
+    const retired = f.host.meetingAttempt
     const sent: unknown[] = []
     f.host.sendToMiniapp = (_pkg: string, message: unknown) => sent.push(message)
     retired.cancelled = true
 
-    f.host.emitSoftapProgress(retired, {phase: "hotspot", traceId: "t-1", steps: []})
+    f.host.emitMeetingProgress(retired, {phase: "hotspot", traceId: "t-1", steps: []})
 
     expect(sent).toEqual([])
   })
@@ -410,7 +414,7 @@ function permissionGateFixture(granted: boolean) {
   return {host, requested, results}
 }
 
-describe("SoftAP join permission gate", () => {
+describe("meeting join permission gate", () => {
   test("a denied camera refuses the join and never opens a prompt", async () => {
     const f = permissionGateFixture(false)
 

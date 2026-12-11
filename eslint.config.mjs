@@ -9,6 +9,37 @@ import prettierConfig from "eslint-config-prettier"
 import expoConfig from "eslint-config-expo/flat.js"
 import {defineConfig} from "eslint/config"
 
+/** What the engine may import of the glasses' Wi-Fi link; see the layer rules below. */
+function glassesLinkBoundary({holds, phoneWifi}) {
+  return {
+    paths: [
+      ...(holds
+        ? []
+        : [
+            {
+              name: "@mentra/bluetooth-sdk/glasses-wifi",
+              importNames: ["holdGlassesWifi"],
+              message: "Stream the glasses' camera through GlassesStream, which holds the glasses Wi-Fi link.",
+            },
+          ]),
+      ...(phoneWifi
+        ? []
+        : [
+            {
+              name: "react-native-wifi-reborn",
+              message: "The phone's Wi-Fi is the glasses Wi-Fi service's: hold the link and read its errors.",
+            },
+          ]),
+    ],
+    patterns: [
+      {
+        group: ["@mentra/bluetooth-sdk/*/native", "@mentra/bluetooth-sdk/_private/*", "**/bluetooth-sdk/src/**"],
+        message: "Use the glasses Wi-Fi service's public interface, @mentra/bluetooth-sdk/glasses-wifi.",
+      },
+    ],
+  }
+}
+
 export default defineConfig([
   // Recommended configs
   expoConfig,
@@ -178,6 +209,35 @@ export default defineConfig([
     rules: {
       "no-restricted-imports": "off",
       "import/no-unresolved": ["error", {ignore: ["^bun:"]}],
+    },
+  },
+
+  // The layers of the glasses' Wi-Fi and video (design_docs/platform/streaming/glasses-phone-streaming-service):
+  // the engine reaches the glasses Wi-Fi link only through the glasses Wi-Fi service's public
+  // interface, and streams the glasses' camera only through GlassesStream, which holds the link.
+  {
+    files: ["mobile/modules/engine/src/**/*.{ts,tsx}"],
+    ignores: ["**/__tests__/**", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": ["error", glassesLinkBoundary({holds: false, phoneWifi: false})],
+    },
+  },
+  {
+    // Features that hold the link themselves, not to stream: hotspot OTA serves files to the
+    // glasses, and gallery sync downloads from them. Both ask the person to turn the phone's
+    // Wi-Fi on before they start.
+    files: [
+      "mobile/modules/engine/src/services/HotspotOtaTransport.ts",
+      "mobile/modules/engine/src/services/asg/gallerySyncService.ts",
+    ],
+    rules: {
+      "no-restricted-imports": ["error", glassesLinkBoundary({holds: true, phoneWifi: true})],
+    },
+  },
+  {
+    files: ["mobile/modules/engine/src/services/GlassesStream.ts"],
+    rules: {
+      "no-restricted-imports": ["error", glassesLinkBoundary({holds: true, phoneWifi: false})],
     },
   },
 

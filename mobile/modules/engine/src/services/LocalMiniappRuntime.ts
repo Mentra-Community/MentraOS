@@ -10,7 +10,7 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {holdGlassesWifi, openCameraSession, phoneInternet, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {AppState, Platform} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
@@ -33,7 +33,7 @@ import {storage as mmkvStorage} from "../utils/storage/storage"
 import {BgTimer} from "../utils/timers"
 import devServerBridge from "./DevServerBridge"
 import {islandNotifications} from "./NotificationsEmitter"
-import {isGlassesConnected, isGlassesReady, waitForGlassesReady} from "./GlassesReadiness"
+import {isGlassesConnected} from "./GlassesReadiness"
 import {toMiniappConnectionData} from "./GlassesStatusProjection"
 import audioPlaybackService from "./AudioPlaybackService"
 import {phoneLocationService} from "./PhoneLocationService"
@@ -166,18 +166,18 @@ import acsMeetingService, {
   type AcsVideoSource,
   type MeetingState,
 } from "./AcsMeetingService"
+import type {GlassesStream, GlassesStreamState} from "./GlassesStream"
 import {
-  createSoftapCallDeps,
-  SoftapCallError,
-  SoftapCallTransport,
-  RETURN_DEADLINE_MS,
-  SOFTAP_STEPS,
-  type SoftapProgress,
-  type SoftapTeardownMode,
-} from "./SoftapCallTransport"
+  createMeetingGlassesStream,
+  MeetingJoinError,
+  meetingJoinFailure,
+  meetingVideoProgress,
+  pendingMeetingVideoProgress,
+  type MeetingVideoProgress,
+} from "./MeetingGlassesVideo"
 import textIntents from "./intent/TextIntents"
 import {awaitCleanupBarrier} from "./SoftapCleanupBarrier"
-import {softapTrace, softapTraceFailure} from "../utils/softapTrace"
+import {beginSoftapTrace, resetSoftapTrace, softapTrace, softapTraceFailure} from "../utils/softapTrace"
 import {PermissionFeatures, permissions} from "../facades/permissions"
 import {getStreamPreviewHost} from "./streamPreviewPort"
 
@@ -404,12 +404,7 @@ const FOREGROUND_LIVENESS_PROBE_TIMEOUT_MS = 2_500
  * first decode — but bounded, since a call that connects and never paints has to fail as a join
  * rather than sit in "connecting" while the wearer waits.
  */
-const SOFTAP_FIRST_FRAME_MS = 20_000
-/**
- * How long the BLE link must stay up before SoftAP recovery trusts it. Covers the gap between
- * the hotspot dying and the phone noticing the link died with it.
- */
-const GLASSES_LINK_SETTLE_MS = 4_000
+const MEETING_FIRST_FRAME_MS = 20_000
 const REQUEST_WIFI_SETUP_TYPE = "miniapp_request_wifi_setup"
 // Unregister after this many missed pongs. Generous on purpose: a busy
 // context (heavy interim translation traffic) or OS scheduling while idle can
@@ -578,33 +573,26 @@ function resetPermissionWarnings(packageName: string): void {
 }
 
 /**
- * One attempt to start a SoftAP call, from the first permission check to the last release.
+ * One attempt at a call with the glasses' video, from the first permission check to the last release.
  *
- * The unit is the attempt rather than the transport because the transport only exists for the
- * second half of it. Everything the wearer can cancel — the Nearby-devices prompt and the ACS
- * sign-in — happens before `transport.start()`, and leaves something behind (a signed-in agent)
- * that only the attempt knows about.
+ * The unit is the attempt rather than the stream because the stream only exists for the second
+ * half of it. Everything the wearer can cancel — the Nearby-devices prompt and the ACS sign-in —
+ * happens before the stream starts, and leaves something behind (a signed-in agent) that only the
+ * attempt knows about.
  */
-type SoftapAttempt = {
+type MeetingAttempt = {
   id: number
   packageName: string
   startedAt: number
+  /** Correlates the phone's and the glasses' logs; the glasses get it with `start_stream`. */
+  traceId: string
   /** Set by leave, end, or a superseding join. Checked after every await the join performs. */
   cancelled: boolean
   ownsResources: boolean
-  transport: SoftapCallTransport | null
-  /** The checklist as the miniapp last saw it; preflight rows live here until `start()` takes over. */
-  progress: SoftapProgress
-  /** Stops listening to the current Wi-Fi hold; a recovery takes a new hold and listener. */
-  linkLostUnsub: (() => void) | null
-  /**
-   * Mid-call media rebuild. Single-flight while [recoveryActive] is true; the promise is
-   * cleared when that run settles so a later walk-away can start another. Joined to the
-   * attempt barrier so a late re-arm cannot resurrect resources after Leave/End.
-   */
-  recovery: Promise<void> | null
-  recoveryActive: boolean
-  recoveryDeadlineAt: number | null
+  /** The meeting's glasses stream, once the join gets to it. */
+  stream: GlassesStream | null
+  /** The checklist as the miniapp last saw it; preflight rows live here until the stream takes over. */
+  progress: MeetingVideoProgress
   /**
    * The join itself, settled either way. A native call still in flight owns state the teardown
    * cannot see — a `createCallAgent` mid-sign-in — so the barrier covers this as well.
@@ -618,8 +606,11 @@ type SoftapAttempt = {
   markSettled: () => void
 }
 
+/** How a call is taken down: `end` ends the meeting for everyone first; the rest is the same. */
+type MeetingTeardownMode = "leave" | "end"
+
 /** How long a stalled SoftAP cleanup goes unremarked before it is logged. It is never abandoned. */
-const SOFTAP_CLEANUP_STALL_LOG_MS = 10_000
+const MEETING_CLEANUP_STALL_LOG_MS = 10_000
 
 /**
  * The WHIP listener's tombstone (3s) plus a margin for the close itself.
@@ -627,13 +618,13 @@ const SOFTAP_CLEANUP_STALL_LOG_MS = 10_000
  * Sized to the grace period rather than picked round, so an expiry here means something actually
  * went wrong instead of meaning we guessed short.
  */
-const SOFTAP_INGEST_CLOSE_WAIT_MS = 3_500
+const MEETING_INGEST_CLOSE_WAIT_MS = 3_500
 
 /** After a forced close there is nothing left to wait for, so this only catches a real failure. */
-const SOFTAP_FORCED_VERIFY_MS = 500
+const MEETING_FORCED_VERIFY_MS = 500
 
 /** How long the next call waits for the previous one's cleanup before telling the wearer about it. */
-const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
+const MEETING_CLEANUP_NARRATE_AFTER_MS = 250
 
 // =============================================================================
 // LocalMiniappRuntime
@@ -658,7 +649,7 @@ class LocalMiniappRuntime {
    * wearer who taps Cancel during either of them has to be obeyed. The attempt is registered
    * before the first `await` and is what every later stage checks itself against.
    */
-  private softapAttempt: SoftapAttempt | null = null
+  private meetingAttempt: MeetingAttempt | null = null
   /**
    * The outer generation. Every async callback that can outlive an attempt checks itself against
    * it and traces `softap_stale_callback` when it loses: ACS state, SoftAP progress, glasses
@@ -669,20 +660,14 @@ class LocalMiniappRuntime {
    * native session against itself; this one fences whole attempts against each other, and only it
    * knows that the wearer pressed Cancel before any of that native work existed.
    */
-  private softapAttemptSeq = 0
+  private meetingAttemptSeq = 0
   /**
    * Why the previous SoftAP call's cleanup failed, if it did.
    *
    * Read once by the next join, which refuses rather than building on leaked state: a hotspot that
    * would not turn off is precisely what makes the next call fail somewhere far less legible.
    */
-  private softapCleanupError: string | null = null
-  /**
-   * SoftAP teardown disables the glasses hotspot from the transport and again
-   * from the host barrier. Native used to throw `request_in_flight` on the
-   * second call, which was recorded as a cleanup failure and refused the next
-   * join. One queue so those overlapping disables wait their turn.
-   */
+  private meetingCleanupError: string | null = null
 
   /** Connected miniapps keyed by packageName. */
   private connectedApps: Map<string, ConnectedMiniapp> = new Map()
@@ -1906,7 +1891,8 @@ class LocalMiniappRuntime {
 
     // Read current glasses capabilities from the settings store
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      DeviceTypes | undefined
+      | DeviceTypes
+      | undefined
     const capabilities = getModelCapabilities(defaultWearable || DeviceTypes.NONE)
 
     // Build the declared-permission record for the SDK's session.permissions
@@ -2266,7 +2252,8 @@ class LocalMiniappRuntime {
     if (!app) return
 
     const rawStreams = (payload.subscriptions ?? payload.streams) as
-      (string | ({rate?: string} & TranscriptionStreamEntry))[] | undefined
+      | (string | ({rate?: string} & TranscriptionStreamEntry))[]
+      | undefined
     // Normalize: objects like {stream: "location_stream", rate: "realtime"} → extract stream name
     // "location_stream" is the rate-bearing alias for "location_update".
     // The strictest rate wins when multiple `location_stream` entries appear
@@ -4270,7 +4257,8 @@ class LocalMiniappRuntime {
   private glassesCameraConnected(): boolean {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) return false
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      DeviceTypes | undefined
+      | DeviceTypes
+      | undefined
     return getModelCapabilities(defaultWearable || DeviceTypes.NONE).hasCamera
   }
 
@@ -4719,16 +4707,16 @@ class LocalMiniappRuntime {
       if (owner) this.notifyPhotoPauseExpired(owner, pauseId)
     })
     acsMeetingService.setStateHandler((owner, state) => {
-      const attempt = this.softapAttempt
+      const attempt = this.meetingAttempt
       // While a replacement waits for cleanup, native events still describe its predecessor.
       if (attempt?.packageName === owner && !attempt.ownsResources) return
       this.sendToMiniapp(owner, {
         type: MiniappResponseType.MEETING_STATE,
         ...state,
-        ...this.softapRecoveryFields(attempt?.packageName === owner ? attempt : null),
+        ...this.meetingRecoveryFields(attempt?.packageName === owner ? attempt : null),
       })
-      if (attempt?.ownsResources && attempt.transport?.shouldRepublish(state.mediaSource)) {
-        void attempt.transport.republish(state.mediaSourceReason ?? "mediaSource failed")
+      if (attempt?.ownsResources && state.mediaSource === "failed") {
+        attempt.stream?.restart(state.mediaSourceReason ?? "the meeting's glasses video failed")
       }
     })
   }
@@ -4786,9 +4774,9 @@ class LocalMiniappRuntime {
 
   private async leaveMeetingForApp(packageName: string): Promise<void> {
     this.meetingCredentialRequests.delete(packageName)
-    const attempt = this.softapAttempt
+    const attempt = this.meetingAttempt
     if (attempt?.packageName === packageName) {
-      await this.retireSoftapAttempt({attempt})
+      await this.retireMeetingAttempt({attempt})
     } else {
       await acsMeetingService.leaveIfOwner(packageName)
     }
@@ -4918,7 +4906,7 @@ class LocalMiniappRuntime {
         })
         const startedAt = Date.now()
         try {
-          const state = await this.joinSoftapMeeting(packageName, {
+          const state = await this.joinGlassesVideoMeeting(packageName, {
             meetingUrl,
             token,
             identity,
@@ -4939,8 +4927,8 @@ class LocalMiniappRuntime {
           softapTraceFailure("meeting_join_result", {
             packageName,
             requestId: requestId ?? "none",
-            step: error instanceof SoftapCallError ? error.step : "unknown",
-            code: error instanceof SoftapCallError ? error.code : "INTERNAL",
+            step: error instanceof MeetingJoinError ? error.step : "unknown",
+            code: error instanceof MeetingJoinError ? error.code : "INTERNAL",
             reason: error instanceof Error ? error.message : String(error),
             durationMs: Date.now() - startedAt,
           })
@@ -4964,7 +4952,7 @@ class LocalMiniappRuntime {
       // INTERNAL is what left the miniapp unable to tell "your Wi-Fi is off" — a condition with a
       // two-tap fix — from an ACS timeout, so it showed the same shrug for both. The step comes
       // along too: the same code at `hotspot` and at `scopedJoin` are different stories.
-      const softap = err instanceof SoftapCallError ? err : undefined
+      const softap = err instanceof MeetingJoinError ? err : undefined
       this.sendResult(packageName, requestId, false, undefined, {
         code: softap?.code ?? MiniappErrorCode.INTERNAL,
         message: err instanceof Error ? err.message : "ACS meeting join failed",
@@ -4976,12 +4964,12 @@ class LocalMiniappRuntime {
   /**
    * Runs the SoftAP call sequence and returns the meeting state it reached.
    *
-   * Everything is hung off one [SoftapAttempt] registered before the first `await`, because the
+   * Everything is hung off one [MeetingAttempt] registered before the first `await`, because the
    * cancellable part of this starts immediately and the transport only exists halfway through.
    * The attempt is also what `meeting.leave` unwinds: leaving only the ACS call would strand the
    * glasses publishing into a listener nobody reads, and the phone on a link it no longer needs.
    */
-  private async joinSoftapMeeting(
+  private async joinGlassesVideoMeeting(
     packageName: string,
     args: {
       meetingUrl: string
@@ -4995,10 +4983,10 @@ class LocalMiniappRuntime {
   ): Promise<MeetingState> {
     // Reserve before awaiting retirement: a second Start or Cancel must see this request,
     // including while it is waiting for its predecessor's native cleanup.
-    const previous = this.softapAttempt
-    const attempt = this.createSoftapAttempt(packageName)
-    this.softapAttempt = attempt
-    const body = this.runSoftapAttempt(attempt, previous, args)
+    const previous = this.meetingAttempt
+    const attempt = this.createMeetingAttempt(packageName)
+    this.meetingAttempt = attempt
+    const body = this.runMeetingAttempt(attempt, previous, args)
     // Settled, never rejected: this exists so the *next* attempt can tell when this one's native
     // work has actually stopped, and a rejection here is already handled below.
     attempt.body = body.then(
@@ -5010,42 +4998,33 @@ class LocalMiniappRuntime {
     } catch (error) {
       softapTraceFailure("softap_attempt_failed", {
         attempt: attempt.id,
-        step: error instanceof SoftapCallError ? error.step : "unknown",
-        code: error instanceof SoftapCallError ? error.code : "INTERNAL",
+        step: error instanceof MeetingJoinError ? error.step : "unknown",
+        code: error instanceof MeetingJoinError ? error.code : "INTERNAL",
         reason: error instanceof Error ? error.message : String(error),
         attemptAgeMs: Date.now() - attempt.startedAt,
       })
       // Unwind whatever the attempt reached — including the preflight-owned agent, which the
       // transport never sees — before the failure surfaces.
-      await this.retireSoftapAttempt({attempt}).catch(() => undefined)
+      await this.retireMeetingAttempt({attempt}).catch(() => undefined)
       throw error
     }
   }
 
-  private createSoftapAttempt(packageName: string): SoftapAttempt {
-    const id = ++this.softapAttemptSeq
+  private createMeetingAttempt(packageName: string): MeetingAttempt {
+    const id = ++this.meetingAttemptSeq
     let resolveSettled!: () => void
     const settled = new Promise<void>((resolve) => {
       resolveSettled = resolve
     })
-    const attempt: SoftapAttempt = {
+    const attempt: MeetingAttempt = {
       id,
       packageName,
       startedAt: Date.now(),
+      traceId: "",
       cancelled: false,
       ownsResources: false,
-      transport: null,
-      progress: {
-        traceId: `preflight-${id}`,
-        phase: "starting",
-        steps: SOFTAP_STEPS.map((step) => ({step, status: "pending" as const})),
-        elapsedMs: 0,
-        mediaGeneration: 0,
-      },
-      linkLostUnsub: null,
-      recovery: null,
-      recoveryActive: false,
-      recoveryDeadlineAt: null,
+      stream: null,
+      progress: pendingMeetingVideoProgress(`preflight-${id}`),
       body: null,
       teardown: null,
       settled,
@@ -5072,8 +5051,8 @@ class LocalMiniappRuntime {
    *   error, so without a name in the log there is no way to tell a Cancel during the permission
    *   prompt from one during a 35-second Teams sign-in.
    */
-  private checkpointSoftapAttempt(attempt: SoftapAttempt, after: string): void {
-    if (attempt.cancelled || this.softapAttempt !== attempt) {
+  private checkpointMeetingAttempt(attempt: MeetingAttempt, after: string): void {
+    if (attempt.cancelled || this.meetingAttempt !== attempt) {
       softapTraceFailure("softap_attempt_cancelled", {
         attempt: attempt.id,
         after,
@@ -5081,15 +5060,15 @@ class LocalMiniappRuntime {
         // Two different causes with one outcome: the wearer asked to leave, or a second join
         // took the slot. They need different fixes, so they are not collapsed here.
         cause: attempt.cancelled ? "retired" : "superseded",
-        current: this.softapAttempt?.id ?? "none",
+        current: this.meetingAttempt?.id ?? "none",
       })
-      throw new SoftapCallError("hotspot", "CANCELLED", "The call was cancelled while it was starting")
+      throw new MeetingJoinError("hotspot", "CANCELLED", "The call was cancelled while it was starting")
     }
   }
 
   /** Publishes a checklist snapshot, unless this attempt has already been superseded. */
-  private emitSoftapProgress(attempt: SoftapAttempt, progress: SoftapProgress): void {
-    if (this.softapAttempt !== attempt || attempt.cancelled) {
+  private emitMeetingProgress(attempt: MeetingAttempt, progress: MeetingVideoProgress): void {
+    if (this.meetingAttempt !== attempt || attempt.cancelled) {
       // A dropped checklist is why a stalled join used to look like a stuck UI: the wearer's last
       // row was written by an attempt that no longer owned the call, and nothing said so.
       softapTrace("softap_progress_dropped", {
@@ -5097,13 +5076,13 @@ class LocalMiniappRuntime {
         phase: progress.phase,
         traceId: progress.traceId,
         cause: attempt.cancelled ? "retired" : "superseded",
-        current: this.softapAttempt?.id ?? "none",
+        current: this.meetingAttempt?.id ?? "none",
       })
       return
     }
     attempt.progress = progress
     // A reservation waiting behind another call must not inherit that call's connected state.
-    const current = attempt.transport ? acsMeetingService.getState() : {state: "connecting", muted: false}
+    const current = attempt.stream ? acsMeetingService.getState() : {state: "connecting", muted: false}
     this.sendToMiniapp(attempt.packageName, {
       type: MiniappResponseType.MEETING_STATE,
       ...current,
@@ -5111,11 +5090,11 @@ class LocalMiniappRuntime {
       // join *is* in progress, and `idle` would make the miniapp think the call ended.
       state: current.state === "idle" ? "connecting" : current.state,
       softap: progress,
-      ...this.softapRecoveryFields(attempt),
+      ...this.meetingRecoveryFields(attempt),
     })
   }
 
-  private softapRecoveryFields(attempt: SoftapAttempt | null | undefined): {
+  private meetingRecoveryFields(attempt: MeetingAttempt | null | undefined): {
     recovery?: {
       active: boolean
       generation?: number
@@ -5123,13 +5102,14 @@ class LocalMiniappRuntime {
       phase?: string
     }
   } {
-    if (!attempt?.recoveryDeadlineAt) return {}
+    const state = attempt?.stream?.state()
+    if (!state || (state.generation === 0 && state.phase !== "recovering")) return {}
     return {
       recovery: {
-        active: attempt.recoveryActive,
-        generation: attempt.transport?.currentMediaGeneration(),
-        deadlineAt: attempt.recoveryDeadlineAt,
-        phase: attempt.transport?.currentPhase(),
+        active: state.phase === "recovering",
+        generation: state.generation,
+        ...(state.lost ? {deadlineAt: state.lost.deadlineAt} : {}),
+        phase: meetingVideoProgress(state, {traceId: attempt!.traceId, startedAt: attempt!.startedAt}).phase,
       },
     }
   }
@@ -5142,17 +5122,17 @@ class LocalMiniappRuntime {
    * concludes the app has hung. No new step and no protocol change: it is the `hotspot` row's
    * detail, which the connecting screen renders as its one sub-line until step 1 starts.
    */
-  private narrateSoftapPreflight(attempt: SoftapAttempt, detail: string): void {
-    this.emitSoftapProgress(attempt, {
+  private narrateMeetingPreflight(attempt: MeetingAttempt, detail: string): void {
+    this.emitMeetingProgress(attempt, {
       ...attempt.progress,
       elapsedMs: Date.now() - attempt.startedAt,
       steps: attempt.progress.steps.map((step) => (step.step === "hotspot" ? {...step, detail} : step)),
     })
   }
 
-  private async runSoftapAttempt(
-    attempt: SoftapAttempt,
-    previous: SoftapAttempt | null,
+  private async runMeetingAttempt(
+    attempt: MeetingAttempt,
+    previous: MeetingAttempt | null,
     args: {
       meetingUrl: string
       token: string
@@ -5165,41 +5145,41 @@ class LocalMiniappRuntime {
   ): Promise<MeetingState> {
     const packageName = attempt.packageName
     if (previous) {
-      this.narrateSoftapPreflight(attempt, "Finishing the previous call’s cleanup…")
+      this.narrateMeetingPreflight(attempt, "Finishing the previous call’s cleanup…")
       softapTrace("softap_join_superseding", {
         previousAttempt: previous.id,
         previousAgeMs: Date.now() - previous.startedAt,
         previousPhase: previous.progress.phase,
         packageName,
       })
-      await this.retireSoftapAttempt({attempt: previous}).catch(() => undefined)
+      await this.retireMeetingAttempt({attempt: previous}).catch(() => undefined)
       await awaitCleanupBarrier({
         settled: previous.settled,
         settledDone: previous.settledDone,
-        narrate: (detail) => this.narrateSoftapPreflight(attempt, detail),
-        narrateAfterMs: SOFTAP_CLEANUP_NARRATE_AFTER_MS,
+        narrate: (detail) => this.narrateMeetingPreflight(attempt, detail),
+        narrateAfterMs: MEETING_CLEANUP_NARRATE_AFTER_MS,
         attempt: attempt.id,
         waitingFor: `attempt ${previous.id} teardown`,
       })
     }
-    this.checkpointSoftapAttempt(attempt, "cleanup barrier")
-    const cleanupError = this.softapCleanupError
+    this.checkpointMeetingAttempt(attempt, "cleanup barrier")
+    const cleanupError = this.meetingCleanupError
     if (cleanupError) {
       // Cleared on read, so this refuses at most once and the next attempt always gets through —
       // which is why the wearer is told to retry rather than to go power-cycle anything. The
       // native reason stays in the trace: it names a leaked port, not something they can act on.
-      this.softapCleanupError = null
+      this.meetingCleanupError = null
       softapTraceFailure("softap_join_refused", {packageName, reason: cleanupError})
       throw new Error("Previous call cleanup has not finished yet. Please try joining again.")
     }
     attempt.ownsResources = true
-    this.narrateSoftapPreflight(attempt, "Checking the Nearby devices permission…")
+    this.narrateMeetingPreflight(attempt, "Checking the Nearby devices permission…")
     const permissionStartedAt = Date.now()
     if (!(await permissions.check(PermissionFeatures.LOCAL_WIFI))) {
-      this.checkpointSoftapAttempt(attempt, "permission check")
+      this.checkpointMeetingAttempt(attempt, "permission check")
       softapTrace("softap_permission_prompt", {attempt: attempt.id, permission: "LOCAL_WIFI"})
       const granted = await permissions.request(PermissionFeatures.LOCAL_WIFI)
-      this.checkpointSoftapAttempt(attempt, "permission prompt")
+      this.checkpointMeetingAttempt(attempt, "permission prompt")
       softapTrace("softap_permission_result", {
         attempt: attempt.id,
         granted,
@@ -5211,102 +5191,14 @@ class LocalMiniappRuntime {
         throw new Error("Nearby devices permission is required to join the glasses hotspot")
       }
     }
-    this.checkpointSoftapAttempt(attempt, "permissions")
-    const transport = new SoftapCallTransport({
-      ...createSoftapCallDeps({
-        packageName,
-        meetingUrl: args.meetingUrl,
-        token: args.token,
-        displayName: args.displayName,
-        video: args.video,
-        awaitFirstFrame: (_report, options) => acsMeetingService.waitForFirstFrame(SOFTAP_FIRST_FRAME_MS, options),
-        waitUntilLive: (timeoutMs) => acsMeetingService.waitUntilMediaLive(timeoutMs),
-        subsystems: {
-          holdWifi: async (report, signal) => {
-            // Native SoftAP trace lines carry this call's trace id.
-            await acsMeetingService.beginTrace()
-            const hold = await holdGlassesWifi({consumer: "mentra-call", purpose: "incoming-server", report, signal})
-            attempt.linkLostUnsub?.()
-            attempt.linkLostUnsub = hold.onChange((event) => {
-              if (event.type !== "lost") return
-              this.onSoftapLinkLost(attempt, {code: "SOFTAP_NETWORK_LOST", message: event.reason})
-            })
-            return hold
-          },
-          phoneInternet,
-          isWifiEnabled: async () => {
-            // A host that cannot answer reports "on" so the preflight stands aside; the native
-            // throw at scopedJoin is what covers those platforms.
-            const enabled = await acsMeetingService.isWifiEnabled()
-            return enabled ?? true
-          },
-          probeGateway: async () => {
-            const verdict = await acsMeetingService.probeScopedGateway()
-            // No native probe means no verdict, and the orchestrator must not read that as "down".
-            return verdict ?? {reachable: true, detail: "probe unsupported on this host"}
-          },
-          onGlassesStreamStatus: (listener) => {
-            const sub = BluetoothSdk.addListener("stream_status", (event) => {
-              // The glasses narrate over BLE, which is slow enough that a status from the previous
-              // publish can land after this attempt was retired — and it is narration, so it would
-              // be written straight onto the new call's checklist as if it were happening now.
-              if (this.softapAttempt !== attempt || attempt.cancelled) {
-                softapTrace("softap_stale_callback", {
-                  source: "glasses_stream_status",
-                  attempt: attempt.id,
-                  status: event.status,
-                  current: this.softapAttempt?.id ?? "none",
-                })
-                return
-              }
-              listener({
-                status: event.status,
-                streamId: event.streamId,
-                reason: "reason" in event && typeof event.reason === "string" ? event.reason : undefined,
-                error: "error" in event && typeof event.error === "string" ? event.error : undefined,
-              })
-            })
-            return () => sub.remove()
-          },
-          joinMeeting: (pkg, options) =>
-            acsMeetingService.join(pkg, {
-              meetingUrl: options.meetingUrl,
-              token: options.token,
-              identity: args.identity,
-              videoSource: options.videoSource,
-              displayName: options.displayName,
-              origin: args.origin,
-              glassesSession: args.glassesSession,
-              ...(args.video ? {video: args.video} : {}),
-            }),
-          leaveMeeting: (pkg) => acsMeetingService.leave(pkg),
-          endMeeting: async (pkg) => {
-            await acsMeetingService.endForEveryone(pkg)
-          },
-          ingestUrl: () => acsMeetingService.softApIngestUrl(),
-          glassesLc3Uplink: () => acsMeetingService.glassesLc3UplinkActive(),
-          startPublishing: (pkg, options) => phoneStreamCoordinator.startUnmanaged(pkg, options),
-          stopPublishing: (pkg) => phoneStreamCoordinator.stop(pkg),
-          discardPendingBleStop: () => phoneStreamCoordinator.discardPendingBleStop(),
-          rebindIngest: async (report) => {
-            report?.("Rebinding the glasses video receiver on the hotspot")
-            const ingestUrl = await acsMeetingService.rebindSoftApIngest()
-            if (!ingestUrl) throw new Error("the rebound meeting reported no ingest URL")
-            report?.(`Receiver rebound at ${ingestUrl}`)
-            return {ingestUrl}
-          },
-        },
-      }),
-      onPublisherPauseExpired: (pauseId) => {
-        acsMeetingService.clearPhotoPause(pauseId)
-        this.notifyPhotoPauseExpired(packageName, pauseId)
-      },
-    })
-    attempt.transport = transport
-    // Sign in on the phone's current internet *before* the glasses hotspot takes DNS. On device,
+    this.checkpointMeetingAttempt(attempt, "permissions")
+    // Native trace lines carry this call's trace id, and the glasses get it with `start_stream`.
+    attempt.traceId = beginSoftapTrace()
+    await acsMeetingService.beginTrace()
+    // Sign in on the phone's current internet *before* the glasses' link can take it. On device,
     // createCallAgent after the scoped join timed out at 20s and only finished once SoftAP was
     // released. The wearer is told one honest thing about the whole window rather than nothing.
-    this.narrateSoftapPreflight(attempt, "Signing in to Teams…")
+    this.narrateMeetingPreflight(attempt, "Signing in to Teams…")
     const prepareStartedAt = Date.now()
     softapTrace("softap_prepare_agent_begin", {attempt: attempt.id})
     try {
@@ -5324,15 +5216,63 @@ class LocalMiniappRuntime {
       throw error
     }
     softapTrace("softap_prepare_agent_done", {attempt: attempt.id, durationMs: Date.now() - prepareStartedAt})
-    this.checkpointSoftapAttempt(attempt, "prepareAgent")
-    await transport.start({
-      // What the wearer has been reading for the last minute, so the first snapshot does not
-      // blank it.
-      initialSteps: attempt.progress.steps,
-      // Every transition reaches the miniapp as a meeting-state event carrying the checklist.
-      onProgress: (progress) => this.emitSoftapProgress(attempt, progress),
+    this.checkpointMeetingAttempt(attempt, "prepareAgent")
+    // What the wearer has been reading for the last minute, so the first snapshot does not blank it.
+    const preflight = attempt.progress.steps
+    const progressOf = (state: GlassesStreamState) =>
+      meetingVideoProgress(state, {traceId: attempt.traceId, startedAt: attempt.startedAt, preflight})
+    const stream = createMeetingGlassesStream({
+      traceId: attempt.traceId,
+      video: args.video,
+      deps: {
+        joinMeeting: async (bindAddress) => {
+          await acsMeetingService.join(packageName, {
+            meetingUrl: args.meetingUrl,
+            token: args.token,
+            identity: args.identity,
+            videoSource: {type: "softap", bindAddress},
+            displayName: args.displayName,
+            origin: args.origin,
+            glassesSession: args.glassesSession,
+            ...(args.video ? {video: args.video} : {}),
+          })
+        },
+        ingestUrl: () => acsMeetingService.softApIngestUrl(),
+        rebindIngest: () => acsMeetingService.rebindSoftApIngest(),
+        firstFrame: (fresh) => acsMeetingService.waitForFirstFrame(MEETING_FIRST_FRAME_MS, {fresh}),
+        glassesLc3Uplink: () => acsMeetingService.glassesLc3UplinkActive(),
+        startPublishing: (options) => phoneStreamCoordinator.startUnmanaged(packageName, options),
+        stopPublishing: async () => {
+          await phoneStreamCoordinator.stop(packageName)
+          phoneStreamCoordinator.discardPendingBleStop()
+        },
+        onGlassesStreamStatus: (listener) => {
+          const sub = BluetoothSdk.addListener("stream_status", (event) => {
+            // Narration over BLE can land after this attempt was retired; it is not this call's.
+            if (this.meetingAttempt !== attempt || attempt.cancelled) return
+            const detail =
+              ("error" in event && typeof event.error === "string" ? event.error : undefined) ??
+              ("reason" in event && typeof event.reason === "string" ? event.reason : undefined)
+            listener(event.status, detail)
+          })
+          return () => sub.remove()
+        },
+        sleep: (ms) => new Promise((resolve) => BgTimer.setTimeout(resolve, ms)),
+      },
+      onState: (state) => this.emitMeetingProgress(attempt, progressOf(state)),
+      onFailed: (error) => this.onMeetingVideoFailed(attempt, error),
+      onPhotoPauseExpired: (pauseId) => {
+        acsMeetingService.clearPhotoPause(pauseId)
+        this.notifyPhotoPauseExpired(packageName, pauseId)
+      },
     })
-    this.checkpointSoftapAttempt(attempt, "transport.start")
+    attempt.stream = stream
+    try {
+      await stream.start()
+    } catch (error) {
+      throw meetingJoinFailure(error)
+    }
+    this.checkpointMeetingAttempt(attempt, "stream.start")
     const state = acsMeetingService.getState()
     softapTrace("softap_attempt_live", {
       attempt: attempt.id,
@@ -5344,195 +5284,33 @@ class LocalMiniappRuntime {
   }
 
   /**
-   * The glasses Wi-Fi link went down mid-call. A real failure, unlike a normal teardown, so both
-   * guards are checked: the attempt must still be the current one (a stale event from a finished
-   * call must never touch the next one) and it must not already be terminating.
+   * The glasses' video gave up mid-call: the glasses Wi-Fi link ended, or every rebuild failed.
+   * The meeting stays; the miniapp hears an error and decides whether to leave.
    */
-  private onSoftapLinkLost(attempt: SoftapAttempt, error: {code: string; message: string}): void {
-    const transport = attempt.transport
-    if (!transport) return
-    if (this.softapAttempt !== attempt || attempt.cancelled) {
-      console.log("[LocalMiniappRuntime] scoped loss for a superseded SoftAP call; ignoring", error)
-      softapTrace("softap_scoped_loss_dropped", {
-        attempt: attempt.id,
-        code: error.code,
-        cause: attempt.cancelled ? "retired" : "superseded",
-        current: this.softapAttempt?.id ?? "none",
-      })
-      return
-    }
-    if (transport.isTerminating()) {
-      console.log("[LocalMiniappRuntime] scoped loss during teardown; expected", error)
-      softapTrace("softap_scoped_loss_dropped", {attempt: attempt.id, code: error.code, cause: "terminating"})
-      return
-    }
-    console.warn("[LocalMiniappRuntime] SoftAP hotspot lost mid-call", error)
-    softapTraceFailure("softap_scoped_loss_reported", {
+  private onMeetingVideoFailed(attempt: MeetingAttempt, error: Error): void {
+    if (this.meetingAttempt !== attempt || attempt.cancelled) return
+    softapTraceFailure("softap_recovery_failed", {
       attempt: attempt.id,
-      code: error.code,
       reason: error.message,
       attemptAgeMs: Date.now() - attempt.startedAt,
     })
-    this.beginSoftapRecovery(attempt, transport, error)
-  }
-
-  /**
-   * SoftAP loss is a media outage. Keep ACS, destroy generation N, wait for the glasses,
-   * then build generation N+1. Duplicate losses do not renew the deadline.
-   */
-  private beginSoftapRecovery(
-    attempt: SoftapAttempt,
-    transport: SoftapCallTransport,
-    error: {code: string; message: string},
-  ): void {
-    // Gate on the live flag, not the promise: a settled Promise is still truthy, so a second
-    // walk-away after a successful re-arm was dropped as "in-flight" and the glasses kept
-    // POSTing WHIP at a hotspot the phone had already left.
-    if (attempt.recoveryActive) {
-      softapTrace("softap_recovery_dropped", {attempt: attempt.id, cause: "in-flight"})
-      return
-    }
-    if (attempt.cancelled || this.softapAttempt !== attempt) {
-      softapTrace("softap_recovery_dropped", {
-        attempt: attempt.id,
-        cause: attempt.cancelled ? "retired" : "superseded",
-      })
-      return
-    }
-    const lostAt = Date.now()
-    attempt.recoveryDeadlineAt = lostAt + RETURN_DEADLINE_MS
-    attempt.recoveryActive = true
-    this.emitSoftapProgress(attempt, transport.progress())
-    softapTrace("softap_recovery_begin", {
-      attempt: attempt.id,
-      deadlineAt: attempt.recoveryDeadlineAt,
-      mediaGeneration: transport.currentMediaGeneration(),
-      reason: error.message,
-    })
-
-    let run!: Promise<void>
-    run = (async () => {
-      try {
-        await transport.recover(`${error.code}: ${error.message}`, {
-          wait: async () => {
-            const remaining = (attempt.recoveryDeadlineAt ?? 0) - Date.now()
-            if (remaining <= 0) {
-              throw new SoftapCallError("hotspot", "RETURN_DEADLINE", "The glasses did not return in time")
-            }
-            const ready = await this.waitForGlassesReturn(remaining, () => attempt.cancelled)
-            if (attempt.cancelled || this.softapAttempt !== attempt) {
-              throw new SoftapCallError("hotspot", "CANCELLED", "SoftAP recovery was cancelled")
-            }
-            if (!ready) {
-              throw new SoftapCallError("hotspot", "RETURN_DEADLINE", "The glasses did not return in time")
-            }
-          },
-        })
-        if (attempt.cancelled || this.softapAttempt !== attempt) return
-        this.emitSoftapProgress(attempt, transport.progress())
-        const current = acsMeetingService.getState()
-        this.sendToMiniapp(attempt.packageName, {
-          type: MiniappResponseType.MEETING_STATE,
-          ...current,
-          softap: transport.progress(),
-          ...this.softapRecoveryFields(attempt),
-        })
-        softapTrace("softap_recovery_live", {
-          attempt: attempt.id,
-          mediaGeneration: transport.currentMediaGeneration(),
-          elapsedMs: Date.now() - lostAt,
-        })
-      } catch (recoveryError) {
-        if (attempt.cancelled || this.softapAttempt !== attempt) return
-        const message = recoveryError instanceof Error ? recoveryError.message : String(recoveryError)
-        softapTraceFailure("softap_recovery_failed", {
-          attempt: attempt.id,
-          reason: message,
-          elapsedMs: Date.now() - lostAt,
-        })
-        const current = acsMeetingService.getState()
-        this.sendToMiniapp(attempt.packageName, {
-          type: MiniappResponseType.MEETING_STATE,
-          ...current,
-          state: "error",
-          error: `SOFTAP_NETWORK_LOST: ${error.message}`,
-          softap: transport.progress(),
-          recovery: {
-            active: false,
-            generation: transport.currentMediaGeneration(),
-            deadlineAt: attempt.recoveryDeadlineAt ?? undefined,
-            phase: transport.currentPhase(),
-          },
-        })
-      } finally {
-        attempt.recoveryActive = false
-        if (attempt.recovery === run) attempt.recovery = null
-      }
-    })()
-    attempt.recovery = run
-  }
-
-  /**
-   * Wait for a link the hotspot commands can actually use.
-   *
-   * The hotspot goes away a couple of seconds before the phone declares the BLE link dead, so the
-   * snapshot at loss time still reads "ready". Taking that at face value sent `set_hotspot_state`
-   * into a dying link twice, and each one burned its full timeout before the wearer was even back.
-   * Requiring the link to hold steady turns that into waiting, which is what the budget is for.
-   */
-  private async waitForGlassesReturn(timeoutMs: number, cancelled: () => boolean): Promise<boolean> {
-    const deadlineAt = Date.now() + timeoutMs
-    while (!cancelled()) {
-      const remaining = deadlineAt - Date.now()
-      if (remaining <= 0) return false
-      if (
-        !isGlassesReady(useGlassesStore.getState().connection) &&
-        !(await this.awaitGlassesReady(remaining, cancelled))
-      ) {
-        return false
-      }
-      const settleMs = Math.min(GLASSES_LINK_SETTLE_MS, Math.max(0, deadlineAt - Date.now()))
-      if (await this.glassesLinkHoldsSteady(settleMs, cancelled)) return true
-    }
-    return false
-  }
-
-  private awaitGlassesReady(timeoutMs: number, cancelled: () => boolean): Promise<boolean> {
-    const controller = new AbortController()
-    const poll = setInterval(() => {
-      if (cancelled()) controller.abort()
-    }, 250)
-    return waitForGlassesReady({
-      getConnection: () => useGlassesStore.getState().connection,
-      subscribe: (listener) => useGlassesStore.subscribe((state) => state.connection, listener),
-      timeoutMs,
-      signal: controller.signal,
-    }).finally(() => clearInterval(poll))
-  }
-
-  /** True when the link stays ready for [ms]; false the moment it drops again. */
-  private glassesLinkHoldsSteady(ms: number, cancelled: () => boolean): Promise<boolean> {
-    if (ms <= 0) return Promise.resolve(isGlassesReady(useGlassesStore.getState().connection))
-    return new Promise<boolean>((resolve) => {
-      let done = false
-      const settle = (steady: boolean) => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        clearInterval(poll)
-        unsubscribe()
-        resolve(steady)
-      }
-      const unsubscribe = useGlassesStore.subscribe(
-        (state) => state.connection,
-        (connection) => {
-          if (!isGlassesReady(connection)) settle(false)
-        },
-      )
-      const poll = setInterval(() => {
-        if (cancelled()) settle(false)
-      }, 250)
-      const timer = setTimeout(() => settle(true), ms)
+    const state = attempt.stream?.state()
+    this.sendToMiniapp(attempt.packageName, {
+      type: MiniappResponseType.MEETING_STATE,
+      ...acsMeetingService.getState(),
+      state: "error",
+      error: `SOFTAP_NETWORK_LOST: ${error.message}`,
+      ...(state
+        ? {
+            softap: meetingVideoProgress(state, {traceId: attempt.traceId, startedAt: attempt.startedAt}),
+            recovery: {
+              active: false,
+              generation: state.generation,
+              ...(state.lost ? {deadlineAt: state.lost.deadlineAt} : {}),
+              phase: "failed",
+            },
+          }
+        : {}),
     })
   }
 
@@ -5547,8 +5325,10 @@ class LocalMiniappRuntime {
    * Safe to call when there is no attempt, and safe to call twice: the teardown is single-flight
    * per attempt, so a leave and the join's own failure path share one unwind.
    */
-  private async retireSoftapAttempt(options: {attempt?: SoftapAttempt; mode?: SoftapTeardownMode} = {}): Promise<void> {
-    const attempt = options.attempt ?? this.softapAttempt
+  private async retireMeetingAttempt(
+    options: {attempt?: MeetingAttempt; mode?: MeetingTeardownMode} = {},
+  ): Promise<void> {
+    const attempt = options.attempt ?? this.meetingAttempt
     if (!attempt) {
       // Not an error — every terminal path calls this without checking — but a Leave that found
       // nothing to retire and a Leave that tore a call down are very different log entries.
@@ -5568,24 +5348,20 @@ class LocalMiniappRuntime {
       teardownAlreadyRunning: Boolean(attempt.teardown),
     })
     if (!attempt.teardown) {
-      attempt.teardown = this.teardownSoftapAttempt(attempt, options.mode)
+      attempt.teardown = this.teardownMeetingAttempt(attempt, options.mode)
       // The barrier closes over the join body as well as the teardown, and opens only when both
       // have stopped. A watchdog reports a cleanup that is taking too long; it never declares one
       // finished, because "probably done by now" is exactly the assumption that broke restarts.
       const stallWatchdog = setTimeout(() => {
         console.warn("[LocalMiniappRuntime] softap_cleanup_stalled", {
           attempt: attempt.id,
-          afterMs: SOFTAP_CLEANUP_STALL_LOG_MS,
+          afterMs: MEETING_CLEANUP_STALL_LOG_MS,
         })
-      }, SOFTAP_CLEANUP_STALL_LOG_MS)
-      void Promise.allSettled([
-        attempt.teardown,
-        attempt.body ?? Promise.resolve(),
-        attempt.recovery ?? Promise.resolve(),
-      ]).then(() => {
+      }, MEETING_CLEANUP_STALL_LOG_MS)
+      void Promise.allSettled([attempt.teardown, attempt.body ?? Promise.resolve()]).then(() => {
         clearTimeout(stallWatchdog)
         attempt.markSettled()
-        if (this.softapAttempt === attempt) this.softapAttempt = null
+        if (this.meetingAttempt === attempt) this.meetingAttempt = null
       })
     }
     const awaitedFrom = Date.now()
@@ -5614,21 +5390,18 @@ class LocalMiniappRuntime {
    * Failures are collected rather than swallowed. Reporting a clean teardown that did not happen
    * is what lets the next call start on leaked state.
    */
-  private async teardownSoftapAttempt(attempt: SoftapAttempt, mode?: SoftapTeardownMode): Promise<void> {
+  private async teardownMeetingAttempt(attempt: MeetingAttempt, mode?: MeetingTeardownMode): Promise<void> {
     // A cancelled reservation waiting behind another call never acquired any shared resources.
     // Its cleanup must not release the preceding call's native agent or network.
     if (!attempt.ownsResources) return
     // Stop listening before the first release: the link we are about to give back is not a loss.
-    attempt.linkLostUnsub?.()
-    attempt.linkLostUnsub = null
     const failures: string[] = []
     let endFailure: unknown = null
     const teardownStartedAt = Date.now()
     softapTrace("softap_teardown_begin", {
       attempt: attempt.id,
       mode: mode ?? "leave",
-      hasTransport: Boolean(attempt.transport),
-      steps: attempt.transport?.activeSteps().join(",") ?? "",
+      hasStream: Boolean(attempt.stream),
     })
     /**
      * One line per resource, whether it released or not.
@@ -5659,22 +5432,21 @@ class LocalMiniappRuntime {
         return error
       }
     }
-    const transport = attempt.transport
-    if (transport) {
-      // The only thing `stop()` throws is a refused End — the local teardown still completed,
-      // so this is the caller's business, not a reason to block the next call.
-      endFailure = await releaseStep("transport.stop", () => transport.stop(mode ? {mode} : {}))
-      const undoFailures = transport.lastTeardownFailures()
-      // A hotspot that did not ACK off is leftover ON — the next join wants it on and will
-      // call setHotspotState(true). Refusing that join is how we got hotspot_off_ack_timeout
-      // as a wearer-facing "power-cycle the glasses" dead end.
-      const blockingUndos = undoFailures.filter((step) => step !== "hotspot")
-      if (blockingUndos.length > 0) failures.push(`could not release ${blockingUndos.join(", ")}`)
-      if (undoFailures.includes("hotspot")) {
-        console.warn("[LocalMiniappRuntime] glasses hotspot undo timed out; next join will raise it again", {
-          attempt: attempt.id,
-        })
-      }
+    const stream = attempt.stream
+    if (stream) {
+      const failure = await releaseStep("stream.stop", () => stream.stop())
+      if (failure)
+        failures.push(
+          `could not stop the glasses video: ${failure instanceof Error ? failure.message : String(failure)}`,
+        )
+    }
+    resetSoftapTrace()
+    if (mode === "end") {
+      // End for everyone, then leave as for any call. A refused End is the caller's business: the
+      // local teardown still completes, and the wearer is told the meeting may still be running.
+      endFailure = await releaseStep("acsEndForEveryone", () =>
+        acsMeetingService.endForEveryone(attempt.packageName).then(() => undefined),
+      )
     }
     const acsLeaveStartedAt = Date.now()
     let acsLeaveOk = false
@@ -5707,12 +5479,12 @@ class LocalMiniappRuntime {
       failures.push(`ACS leave: ${error instanceof Error ? error.message : String(error)}`)
     }
     failures.push(
-      ...(await this.settleSoftapTeardown(attempt, {
+      ...(await this.settleMeetingTeardown(attempt, {
         acsLeave: {ok: acsLeaveOk, durationMs: Date.now() - acsLeaveStartedAt},
       })),
     )
     if (failures.length > 0) {
-      this.softapCleanupError = failures.join("; ")
+      this.meetingCleanupError = failures.join("; ")
       console.warn("[LocalMiniappRuntime] softap_cleanup_failed", {attempt: attempt.id, failures})
     }
     // The recorded failures are what the *next* join refuses on, so they are logged as the list
@@ -5741,14 +5513,14 @@ class LocalMiniappRuntime {
    *
    * @returns failures to record; a non-empty list refuses the next join.
    */
-  private async settleSoftapTeardown(
-    attempt: SoftapAttempt,
+  private async settleMeetingTeardown(
+    attempt: MeetingAttempt,
     earlier: {acsLeave: {ok: boolean; durationMs: number}},
   ): Promise<string[]> {
     const ingestStartedAt = Date.now()
     let ingestClosed = false
     try {
-      ingestClosed = await acsMeetingService.awaitIngestClosed(SOFTAP_INGEST_CLOSE_WAIT_MS)
+      ingestClosed = await acsMeetingService.awaitIngestClosed(MEETING_INGEST_CLOSE_WAIT_MS)
     } catch (error) {
       softapTraceFailure("softap_teardown_step", {
         attempt: attempt.id,
@@ -5771,7 +5543,7 @@ class LocalMiniappRuntime {
       await acsMeetingService.forceCloseIngest()
       // Re-asked, not assumed: `forceCloseIngest` skips the tombstone, so the latch should be
       // open immediately. A short bound here is enough and a failure is real.
-      const closed = await acsMeetingService.awaitIngestClosed(SOFTAP_FORCED_VERIFY_MS)
+      const closed = await acsMeetingService.awaitIngestClosed(MEETING_FORCED_VERIFY_MS)
       if (!closed) failures.push("the video receiver did not release its port")
     } catch (error) {
       failures.push(`forced ingest close: ${error instanceof Error ? error.message : String(error)}`)
@@ -5790,14 +5562,14 @@ class LocalMiniappRuntime {
     softapTrace("meeting_leave_request", {
       packageName,
       requestId: requestId ?? "none",
-      attempt: this.softapAttempt?.id ?? "none",
+      attempt: this.meetingAttempt?.id ?? "none",
     })
     try {
       // A SoftAP call holds the glasses Wi-Fi link as well as the ACS call, and retiring the
       // attempt releases both. Returning before that finishes is
       // what let the next Start race this teardown.
-      if (this.softapAttempt) {
-        await this.retireSoftapAttempt()
+      if (this.meetingAttempt) {
+        await this.retireMeetingAttempt()
         softapTrace("meeting_leave_result", {
           packageName,
           requestId: requestId ?? "none",
@@ -5837,15 +5609,15 @@ class LocalMiniappRuntime {
    */
   private async handleMeetingEnd(packageName: string, requestId?: string): Promise<void> {
     const startedAt = Date.now()
-    const softap = Boolean(this.softapAttempt)
+    const softap = Boolean(this.meetingAttempt)
     softapTrace("meeting_end_request", {
       packageName,
       requestId: requestId ?? "none",
-      attempt: this.softapAttempt?.id ?? "none",
+      attempt: this.meetingAttempt?.id ?? "none",
     })
     try {
-      if (this.softapAttempt) {
-        await this.retireSoftapAttempt({mode: "end"})
+      if (this.meetingAttempt) {
+        await this.retireMeetingAttempt({mode: "end"})
       } else {
         await acsMeetingService.endForEveryone(packageName)
       }
@@ -6004,12 +5776,12 @@ class LocalMiniappRuntime {
       return
     }
     try {
-      const attempt = this.softapAttempt?.packageName === packageName ? this.softapAttempt : null
-      if (attempt && !attempt.transport) throw new Error("The glasses publisher is not ready")
-      const paused = attempt?.transport
-        ? await attempt.transport.pauseVideoPublisher()
+      const attempt = this.meetingAttempt?.packageName === packageName ? this.meetingAttempt : null
+      if (attempt && !attempt.stream) throw new Error("The glasses publisher is not ready")
+      const paused = attempt?.stream
+        ? await attempt.stream.pausePublisher()
         : await acsMeetingService.pauseCloudflarePublisher(packageName)
-      if (attempt?.transport) acsMeetingService.notePhotoPause(paused.pauseId)
+      if (attempt?.stream) acsMeetingService.notePhotoPause(paused.pauseId)
       this.sendResult(packageName, requestId, true, {pauseId: paused.pauseId})
     } catch (err) {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -6033,8 +5805,8 @@ class LocalMiniappRuntime {
       return
     }
     try {
-      const attempt = this.softapAttempt?.packageName === packageName ? this.softapAttempt : null
-      if (attempt?.transport) await attempt.transport.resumeVideoPublisher(pauseId)
+      const attempt = this.meetingAttempt?.packageName === packageName ? this.meetingAttempt : null
+      if (attempt?.stream) await attempt.stream.resumePublisher(pauseId)
       else await acsMeetingService.resumeCloudflarePublisher(pauseId)
       acsMeetingService.clearPhotoPause(pauseId)
       this.sendResult(packageName, requestId, true)
@@ -6153,21 +5925,21 @@ class LocalMiniappRuntime {
       })
       return
     }
-    const attempt = this.softapAttempt?.packageName === packageName ? this.softapAttempt : null
-    if (!attempt?.transport || !acsMeetingService.stillCaptureSupported()) {
+    const attempt = this.meetingAttempt?.packageName === packageName ? this.meetingAttempt : null
+    if (!attempt?.stream || !acsMeetingService.stillCaptureSupported()) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.NOT_IMPLEMENTED,
-        message: attempt?.transport
+        message: attempt?.stream
           ? "This Mentra App cannot share a Direct link photo without pausing the camera"
           : "Only a Direct link call can capture a still without pausing the camera",
         reason: "unsupported" satisfies MeetingStillFailure,
       })
       return
     }
-    if (!attempt.transport.stillCaptureReady()) {
+    if (!attempt.stream.stillCaptureReady()) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.INTERNAL,
-        message: `The glasses camera is not live (${attempt.transport.currentPhase()})`,
+        message: `The glasses camera is not live (${attempt.stream.state().phase})`,
         reason: "not_live" satisfies MeetingStillFailure,
       })
       return
@@ -6218,7 +5990,7 @@ class LocalMiniappRuntime {
     // from a retired SoftAP attempt's `prepareAgent` until its teardown reaches the ACS leave; a
     // respawned Mentra Call adopted that as its own join and, with no owner to push it a terminal
     // state, sat on "Starting call…" until the wearer cancelled.
-    if (acsMeetingService.ownerPackage() !== packageName && !this.hasLiveSoftapAttempt(packageName)) {
+    if (acsMeetingService.ownerPackage() !== packageName && !this.hasLiveMeetingAttempt(packageName)) {
       this.sendResult(packageName, requestId, true, {state: "idle", muted: false})
       return
     }
@@ -7472,7 +7244,8 @@ class LocalMiniappRuntime {
   /** The host's compatibility policy for installs and updates. */
   public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy {
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      DeviceTypes | undefined
+      | DeviceTypes
+      | undefined
     return {
       hostVersion: getConfigValues().hostVersion,
       hardwareCapabilities: getModelCapabilities(defaultWearable || DeviceTypes.NONE),
@@ -7973,7 +7746,7 @@ class LocalMiniappRuntime {
       // misses one short ping; leave it to the regular ping loop, which needs several misses.
       // Nobody owns the meeting until the `acsJoin` step, so a live SoftAP attempt counts as well:
       // respawning during the hotspot or scoped Wi-Fi join cancels the join outright.
-      if (acsMeetingService.ownerPackage() === packageName || this.hasLiveSoftapAttempt(packageName)) {
+      if (acsMeetingService.ownerPackage() === packageName || this.hasLiveMeetingAttempt(packageName)) {
         console.warn(`${LOG_TAG}: ${packageName} missed a foreground probe (${reason}) during a call; not respawning`)
         return
       }
@@ -8008,7 +7781,7 @@ class LocalMiniappRuntime {
     const toRemove: string[] = []
 
     for (const [packageName, app] of this.connectedApps) {
-      if (!this.hasLiveSoftapAttempt(packageName)) {
+      if (!this.hasLiveMeetingAttempt(packageName)) {
         const liveness = advanceMiniappPingLiveness(app.unansweredPingRounds, PING_TIMEOUT_THRESHOLD)
         if (liveness.shouldUnregister) {
           console.warn(`${LOG_TAG}: ${packageName} missed ${PING_TIMEOUT_THRESHOLD} pings, unregistering`)
@@ -8046,11 +7819,11 @@ class LocalMiniappRuntime {
   }
 
   /** This miniapp's SoftAP join is in flight and has not been cancelled. */
-  private hasLiveSoftapAttempt(packageName: string): boolean {
+  private hasLiveMeetingAttempt(packageName: string): boolean {
     return shouldHoldMiniappPingLiveness({
       packageName,
-      softapPackageName: this.softapAttempt?.packageName,
-      softapCancelled: this.softapAttempt?.cancelled,
+      softapPackageName: this.meetingAttempt?.packageName,
+      softapCancelled: this.meetingAttempt?.cancelled,
     })
   }
 

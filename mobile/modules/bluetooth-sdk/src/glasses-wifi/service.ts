@@ -40,7 +40,7 @@ export type GlassesWifiBinding = {
 }
 
 export type GlassesWifiEvent =
-  | {type: "lost"; reason: string}
+  | {type: "lost"; reason: string; /** When the link ends unless the glasses are back. */ deadlineAt: number}
   | {type: "restored"; binding: GlassesWifiBinding}
   | {type: "ended"; reason: string}
 
@@ -73,7 +73,10 @@ export interface GlassesWifiHold {
 export class GlassesWifiError extends Error {
   /** The native join's code, e.g. `SOFTAP_UNAVAILABLE`, when it has one. */
   readonly code?: string
-  constructor(readonly stage: "enable" | "join", readonly cause: unknown) {
+  constructor(
+    readonly stage: "enable" | "join",
+    readonly cause: unknown,
+  ) {
     super(cause instanceof Error ? cause.message : String(cause))
     this.name = "GlassesWifiError"
     const code = (cause as {code?: unknown} | null)?.code
@@ -97,6 +100,13 @@ export const BROADCAST_WAIT_MS = 3_000
 export const RESTORE_DEADLINE_MS = 3 * 60_000
 /** How long after the last release an enabled report is taken as a late enable to undo (OS-2133). */
 export const LATE_ENABLE_WINDOW_MS = 60_000
+/** How long a hold that needs the phone's internet waits for it once the link is up. */
+/**
+ * How long a bring-up that took the phone's internet waits for the OS to bring it back. Joining
+ * the glasses' hotspot takes a phone with one Wi-Fi radio off its own Wi-Fi network, and Android
+ * takes a few seconds to bring mobile data up and validate it.
+ */
+export const PHONE_INTERNET_SETTLE_MS = 30_000
 /** How long a link that is up stays up after its last release, for a hold that follows at once. */
 export const RELEASE_LINGER_MS = 5_000
 
@@ -253,12 +263,32 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
 }
 
 /**
- * The radio, chosen once per bring-up from the platform and the glasses' capability: Wi-Fi Direct
- * on Android with glasses that advertise `wifi_direct_version`, unless the phone's own hotspot is
- * on (many phones can't hold both); the glasses' hotspot otherwise.
+ * The link kind, chosen once per bring-up: Wi-Fi Direct when the glasses advertise it in their
+ * `version_info` and the phone can hold a group, the glasses' hotspot otherwise. The reason is
+ * always logged.
  */
 async function chooseLink(): Promise<Link> {
-  return (await native.wifiDirectAvailable()) ? "wifi_direct" : "hotspot"
+  const choice = await native.chooseLink()
+  console.log(`[GlassesWifi] Link kind ${choice.kind}: ${choice.reason}`)
+  return choice.kind
+}
+
+/**
+ * Waits for the OS to report the phone's internet again when this bring-up took it: a phone with
+ * one Wi-Fi radio leaves its own Wi-Fi network to join the glasses' hotspot, and until mobile data
+ * is up, a holder's cloud requests fail. A link that left the phone's internet alone settles at
+ * once. When it doesn't come back (no mobile data), the link is still up and the hold completes:
+ * holders that need no internet go on, and the others' requests fail as they would.
+ */
+async function settlePhoneInternet(hadInternet: boolean, report: (line: string) => void): Promise<void> {
+  if (!hadInternet) return
+  const startedAt = Date.now()
+  if (await native.phoneHasInternet()) return
+  report("Waiting for this phone's own internet")
+  const online = await native.awaitPhoneInternet(PHONE_INTERNET_SETTLE_MS)
+  const waited = Date.now() - startedAt
+  console.log(`[GlassesWifi] Phone internet ${online ? "back" : "not back"} after ${waited} ms`)
+  report(online ? "This phone has its own internet" : "This phone has no internet beside the glasses' Wi-Fi")
 }
 
 const purpose = (): native.JoinPurpose =>
@@ -286,8 +316,10 @@ function bringUp(first: Holder | null): Promise<GlassesWifiBinding> {
         }),
       )
     linkType = await chooseLink()
-    console.log(`[GlassesWifi] Bringing up the ${linkType} link`)
+    const hadInternet = await native.phoneHasInternet()
     const joined = linkType === "wifi_direct" ? await joinWifiDirect(report) : await joinHotspot(first, report)
+    await settlePhoneInternet(hadInternet, report)
+    assertWanted()
     const wasLost = lostAt !== null
     setBinding(joined)
     lostAt = null
@@ -559,7 +591,7 @@ function lose(reason: string): void {
   setBinding(null)
   lostAt = Date.now()
   void native.leave().catch(() => undefined)
-  notify({type: "lost", reason})
+  notify({type: "lost", reason, deadlineAt: lostAt + RESTORE_DEADLINE_MS})
   scheduleRestore()
   // Glasses that never come back still end the link at the deadline.
   cancelDeadline?.()

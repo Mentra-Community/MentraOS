@@ -102,7 +102,7 @@ async function fixture() {
   host.clearForegroundProbe = () => {
     timers.clear()
   }
-  host.hasLiveSoftapAttempt = () => false
+  host.hasLiveMeetingAttempt = () => false
   let send: (raw: string) => void
   let connected = false
   const waiters: Array<() => void> = []

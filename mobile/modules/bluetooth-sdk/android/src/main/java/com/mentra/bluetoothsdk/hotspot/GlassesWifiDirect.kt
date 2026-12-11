@@ -22,15 +22,15 @@ object GlassesWifiDirect {
             lock.notifyAll()
         }
 
-    /** [version] once the glasses have answered, waiting up to [timeoutMs]; 0 if they never do. */
-    fun awaitVersion(timeoutMs: Long): Int = synchronized(lock) {
+    /** [version] once the glasses have answered, waiting up to [timeoutMs]; null if they haven't by then. */
+    fun awaitVersion(timeoutMs: Long): Int? = synchronized(lock) {
         val deadline = System.nanoTime() / 1_000_000 + timeoutMs
         while (known == null) {
             val left = deadline - System.nanoTime() / 1_000_000
             if (left <= 0) break
             lock.wait(left)
         }
-        known ?: 0
+        known
     }
 
     /** Sends a command to the connected glasses; false when none are connected. */

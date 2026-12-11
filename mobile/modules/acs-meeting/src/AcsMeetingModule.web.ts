@@ -39,9 +39,6 @@ export default {
   async rebindSoftApIngest(): Promise<string> {
     unavailable()
   },
-  async probeScopedGateway(): Promise<{reachable: boolean; detail: string}> {
-    return {reachable: false, detail: "no scoped network on web"}
-  },
   async getState(): Promise<AcsMeetingState> {
     return {state: "idle", muted: false}
   },

@@ -1,5 +1,6 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
-import {holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import type {GlassesWifiHold, GlassesWifiHoldOptions} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {GlassesStream, GlassesStreamError} from "./GlassesStream"
 import type {StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
 import {pcmToBase64} from "../utils/pcmToBase64"
 
@@ -37,8 +38,8 @@ interface NativeRelay {
 
 export interface RelayDependencies {
   native: NativeRelay
-  /** Hold the glasses Wi-Fi link for the whole stream; the service brings it up and back. */
-  holdWifi(signal: AbortSignal): Promise<GlassesWifiHold>
+  /** Tests pass a fake glasses Wi-Fi service. */
+  holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
   startGlasses(request: StreamStartRequest): Promise<StreamStatusEvent | undefined>
   stopGlasses(): Promise<unknown>
   deferredStop(): void
@@ -61,133 +62,177 @@ export interface ManagedRelay {
   handleGlassesStatus(event: StreamStatusEvent): boolean
 }
 
-/** One attempt at a time; video stays native. Retries unwind both peers and mic; the Wi-Fi hold stays. */
+/**
+ * The managed stream's local leg: the glasses stream ([GlassesStream]) to the native relay on the
+ * phone, which publishes on to the cloud ingest. Each rebuild is a new attempt id, for the native
+ * relay and the glasses alike, so a late callback from an earlier one is ignored.
+ */
 export class ManagedWebRtcRelay implements ManagedRelay {
+  private readonly stream: GlassesStream
   private cancelled = false
   private started = false
   private attempt = 0
   private attemptId: string | null = null
-  private attemptError: Error | null = null
-  private wifi: GlassesWifiHold | null = null
-  /** Aborted by cancel: the hold and the wait for a lost link can last as long as a join prompt. */
-  private readonly cancelling = new AbortController()
-  private nativeTouched = false
+  /** The attempt being stopped on purpose: its stop and failure reports are no reason to rebuild. */
+  private retiring: string | null = null
+  /** The native relay of [attemptId] is preparing; cancel stops it rather than wait for it. */
   private preparing = false
   private prepareStop: Promise<void> | null = null
-  private glassesTouched = false
+  private connectedId: string | null = null
+  private startResult: StreamStatusEvent | undefined
   private listener: {remove(): void} | null = null
-  private operation: Promise<unknown> = Promise.resolve()
-  private restarting = false
-  private retries = 0
-  private readyAt: number | null = null
-  private stopping: Promise<void> | null = null
+  private lc3 = false
   private releaseMic: (() => void) | null = null
   private micListener: {remove(): void} | null = null
+  private stopping: Promise<void> | null = null
 
   constructor(
     private readonly options: RelayOptions,
     private readonly onStatus: (status: string, reason: string) => void,
-    private readonly onFailure: (error: Error) => void,
+    onFailure: (error: Error) => void,
     private readonly deps: RelayDependencies,
-  ) {}
+  ) {
+    let wasLive = false
+    this.stream = new GlassesStream(
+      {
+        consumer: "managed-relay",
+        receiver: {
+          open: (phoneAddress) => this.openReceiver(phoneAddress),
+          close: () => this.closeReceiver(),
+        },
+        publisher: {
+          start: async (url) => {
+            this.retiring = null
+            const captureAudio = this.options.captureAudio !== false
+            this.startResult = await this.deps.startGlasses({
+              type: "start_stream",
+              streamId: this.attemptId!,
+              streamUrl: url,
+              ice: {stun: ""},
+              sound: this.options.sound ?? true,
+              captureAudio: captureAudio && !this.lc3,
+              ...(this.options.video !== undefined ? {video: this.options.video} : {}),
+              ...(this.options.audio !== undefined ? {audio: this.options.audio} : {}),
+            })
+          },
+          stop: async () => {
+            // Its own stop acknowledgement is no failure: fence the attempt before stopping it.
+            this.retiring = this.attemptId
+            if (this.deps.connected()) await this.deps.stopGlasses()
+            else this.deps.deferredStop()
+          },
+        },
+        onState: (state) => {
+          if (state.phase === "recovering" && wasLive) this.onStatus("reconnecting", state.reason ?? "")
+          wasLive = state.phase === "live"
+        },
+        onFailed: (error) => {
+          if (!this.cancelled) onFailure(error)
+        },
+      },
+      {holdWifi: deps.holdWifi, sleep: deps.sleep, now: deps.now},
+    )
+  }
 
   start(): Promise<StreamStatusEvent | undefined> {
     if (this.started) return Promise.reject(new Error("Relay already started"))
     this.started = true
     this.listener = this.deps.native.addListener("onRelayState", (event) => {
-      if (event.attemptId !== this.attemptId || this.cancelled) return
-      // Preserve native uplink stages in incident logs without SDP, URLs or credentials.
+      if (event.attemptId !== this.attemptId || event.attemptId === this.retiring || this.cancelled) return
       console.log("[ManagedRelay]", {attemptId: event.attemptId, state: event.state, reason: event.reason})
       if (event.state === "diagnostic") return
-      if (event.state === "failed") this.failed(new Error(event.reason))
+      if (event.state === "failed") this.stream.restart(event.reason)
       else if (event.state === "connected") {
-        // A glasses start ACK only proves the local leg; wait for the internet publisher.
-        if (this.attemptError || this.readyAt !== null) return
-        this.readyAt = this.deps.now()
+        if (this.connectedId === event.attemptId) return
+        this.connectedId = event.attemptId
         this.onStatus(this.attempt > 1 ? "reconnected" : "connected", event.reason)
       } else this.onStatus(event.state, event.reason)
     })
-    const start = this.startAttempt()
-    this.operation = start
-    return start
+    // One microphone lease for the whole stream, taken before the link: a source conflict fails
+    // here, before the glasses are asked for anything.
+    const captureAudio = this.options.captureAudio !== false
+    this.lc3 = captureAudio && !!this.deps.microphone && typeof this.deps.native.pushOutgoingPcm === "function"
+    try {
+      if (this.lc3) this.releaseMic = this.deps.microphone!.acquire()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    return this.stream.start().then(
+      () => {
+        if (this.cancelled) throw new Error("Relay cancelled")
+        return this.startResult
+      },
+      (error) => {
+        throw this.cancelled ? new Error("Relay cancelled") : error instanceof GlassesStreamError ? error.cause : error
+      },
+    )
   }
 
   cancel(): void {
+    if (this.cancelled) return
     this.cancelled = true
-    this.cancelling.abort()
-    this.interruptPrepare()
-  }
-
-  private interruptPrepare(): void {
     if (this.preparing && this.attemptId && !this.prepareStop) {
-      // Interrupt this owned prepare before the coordinator's transition lock can reach stop().
-      // Native stop rejects prepare and resolves only after its peers have been released.
       this.prepareStop = this.deps.native.stop(this.attemptId)
-      void this.prepareStop.catch(() => undefined) // stop() awaits and reports cleanup failure.
+      void this.prepareStop.catch(() => undefined) // closeReceiver awaits it and reports a failure.
     }
+    void this.stream.stop().catch(() => undefined) // stop() reports a cleanup failure.
   }
 
   owns(streamId: string): boolean {
-    // Consume late status from all attempts without allowing it to affect the current attempt.
     return streamId.startsWith(`${this.options.streamId}-relay-`)
   }
 
   handleGlassesStatus(event: StreamStatusEvent): boolean {
-    if (event.streamId !== this.attemptId || this.cancelled) return false
+    if (event.streamId !== this.attemptId || event.streamId === this.retiring || this.cancelled) return false
     if (event.status === "stopped" || event.terminal) {
-      this.failed(new Error("Glasses publisher stopped"))
+      this.stream.restart("Glasses publisher stopped")
+      return false
     }
-    return !this.attemptError
+    return true
   }
 
-  private checkpoint(): void {
-    if (this.cancelled) throw new Error("Relay cancelled")
-    if (this.attemptError) throw this.attemptError
-  }
-
-  private async startAttempt(): Promise<StreamStatusEvent | undefined> {
-    this.attemptId = `${this.options.streamId}-relay-${++this.attempt}`
-    this.attemptError = null
-    this.checkpoint()
-    const captureAudio = this.options.captureAudio !== false
-    const lc3 = captureAudio && !!this.deps.microphone && typeof this.deps.native.pushOutgoingPcm === "function"
-    // Claim through the same policy/ownership layer as ACS before turning off WHIP audio.
-    if (lc3) this.releaseMic = this.deps.microphone!.acquire()
-    if (!this.wifi) {
-      this.wifi = await this.deps.holdWifi(this.cancelling.signal)
-      this.wifi.onChange((event) => {
-        if (event.type === "lost") this.failed(new Error(`Glasses Wi-Fi link lost: ${event.reason}`))
-        else if (event.type === "ended") this.failed(new Error(`Glasses Wi-Fi link ended: ${event.reason}`))
+  stop(): Promise<void> {
+    this.cancel()
+    this.listener?.remove()
+    this.listener = null
+    this.stopping ??= this.stream
+      .stop()
+      .then(() => {
+        this.releaseMic?.()
+        this.releaseMic = null
       })
-    }
-    this.checkpoint()
-    // After a loss, the service brings the link back once the glasses are; wait for that.
-    const binding = await this.wifi.ready(this.cancelling.signal)
-    this.checkpoint()
-    this.nativeTouched = true
+      .finally(() => {
+        this.stopping = null
+      })
+    return this.stopping
+  }
+
+  private async openReceiver(phoneAddress: string | undefined): Promise<string> {
+    const id = `${this.options.streamId}-relay-${++this.attempt}`
+    this.attemptId = id
+    const captureAudio = this.options.captureAudio !== false
     this.preparing = true
     let url: string
     try {
       url = await this.deps.native.prepare({
-        attemptId: this.attemptId,
+        attemptId: id,
         ingestUrl: this.options.ingestUrl,
-        bindAddress: binding.phoneIpv4,
+        bindAddress: phoneAddress,
         captureAudio,
         ...(this.options.videoPassthrough === true ? {videoPassthrough: true} : {}),
-        audioTransport: lc3 ? "ble-lc3" : captureAudio ? "whip" : "none",
+        audioTransport: this.lc3 ? "ble-lc3" : captureAudio ? "whip" : "none",
         bitrate: this.options.video?.bitrate ?? 2_000_000,
       })
     } finally {
       this.preparing = false
     }
-    this.checkpoint()
-    if (lc3) {
-      const id = this.attemptId
+    if (this.cancelled) throw new Error("Relay cancelled")
+    if (this.lc3) {
       let received = false
       this.micListener = this.deps.microphone!.subscribe((event) => {
-        if (this.cancelled || this.attemptId !== id || this.attemptError) return
+        if (this.cancelled || this.attemptId !== id) return
         if (event.source !== "glasses") {
-          this.failed(new Error("Managed stream lost the glasses microphone"))
+          this.stream.restart("Managed stream lost the glasses microphone")
           return
         }
         if (!event.pcm?.byteLength) return
@@ -201,131 +246,22 @@ export class ManagedWebRtcRelay implements ManagedRelay {
             })
           }
         } catch (error) {
-          this.failed(asError(error))
+          this.stream.restart(asError(error).message)
         }
       })
     }
-    this.glassesTouched = true
-    const result = await this.deps.startGlasses({
-      type: "start_stream",
-      streamId: this.attemptId,
-      streamUrl: url,
-      ice: {stun: ""},
-      sound: this.options.sound ?? true,
-      captureAudio: captureAudio && !lc3,
-      ...(this.options.video !== undefined ? {video: this.options.video} : {}),
-      ...(this.options.audio !== undefined ? {audio: this.options.audio} : {}),
-    })
-    this.checkpoint()
-    return result
+    return url
   }
 
-  private failed(error: Error): void {
-    if (this.cancelled || this.attemptError) return
-    this.attemptError = error
-    // Bound consecutive trouble, not the lifetime number of recoveries in a long stream.
-    if (this.readyAt !== null && this.deps.now() - this.readyAt >= 60_000) this.retries = 0
-    this.readyAt = null
-    this.onStatus("reconnecting", error.message)
-    if (this.restarting) return
-    this.restart(error)
-  }
-
-  private restart(error: Error): void {
-    this.restarting = true
-    let started = false
-    // Await startup before cleanup: late native/BLE success still belongs to this attempt.
-    this.operation = this.operation
-      .catch(() => undefined)
-      .then(async () => {
-        while (!this.cancelled) {
-          try {
-            await this.cleanupAttempt()
-            if (this.cancelled) return
-            if (this.retries >= 3) throw error
-            await this.deps.sleep(1_000 * 2 ** this.retries++)
-            if (this.cancelled) return
-            await this.startAttempt()
-            started = true
-            return
-          } catch (failure) {
-            // Cleanup failure retains ownership; never create another stream on uncertain state.
-            if (this.nativeTouched || this.glassesTouched) {
-              try {
-                await this.cleanupAttempt()
-              } catch (cleanupError) {
-                if (!this.cancelled) this.onFailure(asError(cleanupError))
-                return
-              }
-            }
-            if (this.retries >= 3) {
-              if (!this.cancelled) this.onFailure(asError(failure))
-              return
-            }
-          }
-        }
-      })
-      .finally(() => {
-        this.restarting = false
-        // failed() returns early while restarting. A failure that landed after startAttempt
-        // returned but before this point would otherwise never be retried.
-        if (started && this.attemptError && !this.cancelled) this.restart(this.attemptError)
-      })
-  }
-
-  stop(): Promise<void> {
-    this.cancel()
-    if (this.stopping) return this.stopping
-    this.listener?.remove()
-    this.listener = null
-    this.stopping = Promise.resolve(this.prepareStop)
-      .then(() => this.operation.catch(() => undefined))
-      .then(async () => {
-        await this.cleanupAttempt()
-        const wifi = this.wifi
-        this.wifi = null
-        await wifi?.release()
-      })
-      .finally(() => {
-        this.prepareStop = null
-        this.stopping = null
-      })
-    return this.stopping
-  }
-
-  private async cleanupAttempt(): Promise<void> {
-    const failures: unknown[] = []
-    const step = async (action: () => Promise<void>) => {
-      try {
-        await action()
-      } catch (error) {
-        failures.push(error)
-      }
-    }
-    // Invalidate callbacks before intentionally stopping the glasses or dropping the network.
+  private async closeReceiver(): Promise<void> {
+    this.micListener?.remove()
+    this.micListener = null
     const id = this.attemptId
-    this.attemptId = null
-    await step(async () => {
-      this.micListener?.remove()
-      this.micListener = null
-      this.releaseMic?.()
-      this.releaseMic = null
-    })
-    if (this.glassesTouched)
-      await step(async () => {
-        if (this.deps.connected()) await this.deps.stopGlasses()
-        else this.deps.deferredStop()
-        this.glassesTouched = false
-      })
-    if (this.nativeTouched && id)
-      await step(async () => {
-        await (this.prepareStop ?? this.deps.native.stop(id))
-        this.nativeTouched = false
-      })
-    if (failures.length) {
-      this.attemptId = id // Retain the native attempt token for a subsequent cleanup retry.
-      throw new Error(`Relay cleanup failed: ${failures.map((error) => asError(error).message).join("; ")}`)
-    }
+    if (!id) return
+    this.retiring = id
+    const pending = this.prepareStop
+    this.prepareStop = null
+    await (pending ?? this.deps.native.stop(id))
   }
 }
 
@@ -347,7 +283,6 @@ export function createManagedWebRtcRelay(
   const {default: micSessionManager} = require("./MicSessionManager") as typeof import("./MicSessionManager")
   return new ManagedWebRtcRelay(options, onStatus, onFailure, {
     native,
-    holdWifi: (signal) => holdGlassesWifi({consumer: "managed-relay", purpose: "incoming-server", signal}),
     startGlasses: (request) => BluetoothSdk.startStream(request),
     stopGlasses: () => BluetoothSdk.stopStream(),
     connected,

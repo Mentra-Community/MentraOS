@@ -95,21 +95,35 @@ class MentraLocalNetworkModule : Module() {
             appContext.reactContext?.let { ScopedSoftApNetwork.shared(it).isWifiEnabled() } ?: true
         }
 
-        /** Whether this phone and the connected glasses can use Wi-Fi Direct now; right after connecting, it waits for the glasses to say. */
-        AsyncFunction("wifiDirectAvailable") { promise: Promise ->
+        /** The link kind for the connected glasses and why; right after connecting, it waits for the glasses to say. */
+        AsyncFunction("chooseLink") { promise: Promise ->
             // Off Expo's shared queue: the wait must not hold up the module's other calls.
             executor.execute {
-                promise.resolve(appContext.reactContext?.let { ScopedSoftApNetwork.shared(it).wifiDirectAvailable() } == true)
+                try {
+                    val context = requireNotNull(appContext.reactContext) { "No React context" }
+                    val choice = ScopedSoftApNetwork.shared(context).chooseLink()
+                    promise.resolve(mapOf("kind" to if (choice.wifiDirect) "wifi_direct" else "hotspot", "reason" to choice.reason))
+                } catch (error: Throwable) {
+                    promise.reject("ERR_LINK_KIND", error.message ?: error.toString(), error)
+                }
             }
+        }
+
+        /** Whether the phone's default network has validated internet now. */
+        AsyncFunction("phoneHasInternet") {
+            val manager = connectivityManager()
+            manager.getNetworkCapabilities(manager.activeNetwork)?.let {
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } == true
         }
 
         /**
          * Resolves true once the phone's default network has validated internet, or false after
-         * [timeoutMs]. Joining the glasses' hotspot takes the phone off its Wi-Fi network, and
-         * Android needs a few seconds to bring mobile data up and validate it; whatever needs the
-         * internet next waits for Android to say so here.
+         * [timeoutMs]. Joining the glasses' hotspot takes a phone with one Wi-Fi radio off its Wi-Fi
+         * network, and Android needs a few seconds to bring mobile data up and validate it.
          */
-        AsyncFunction("awaitInternet") { timeoutMs: Long, promise: Promise -> awaitInternet(timeoutMs, promise) }
+        AsyncFunction("awaitPhoneInternet") { timeoutMs: Long, promise: Promise -> awaitInternet(timeoutMs, promise) }
 
         AsyncFunction("request") {
             requestId: String,

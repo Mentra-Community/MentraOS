@@ -44,7 +44,6 @@ jest.mock("@mentra/bluetooth-sdk-internal", () => {
   }
 })
 
-
 jest.mock("@dr.pogodin/react-native-fs", () => ({
   getFSInfo: jest.fn(() => Promise.resolve({freeSpace: 1024 * 1024 * 1024})),
 }))
@@ -187,8 +186,7 @@ const BINDING = {
   gateway: HOTSPOT_INFO.ip,
   phoneIpv4: "192.168.43.2",
 }
-const mockHoldGlassesWifi = jest.requireMock("@mentra/bluetooth-sdk/glasses-wifi")
-  .holdGlassesWifi as jest.Mock
+const mockHoldGlassesWifi = jest.requireMock("@mentra/bluetooth-sdk/glasses-wifi").holdGlassesWifi as jest.Mock
 
 /** The hold the glasses Wi-Fi service hands out; a test can drop the link under it. */
 function fakeWifiHold() {
@@ -857,7 +855,10 @@ describe("GallerySyncService", () => {
     async (terminal) => {
       Object.defineProperty(Platform, "OS", {value: "android", configurable: true, writable: true})
       ;(gallerySyncNotifications.requestPermissions as jest.Mock).mockResolvedValue(undefined)
-      mockIsWifiEnabled.mockResolvedValue(false)
+      const {GlassesWifiError} = jest.requireMock("@mentra/bluetooth-sdk/glasses-wifi")
+      mockHoldGlassesWifi.mockRejectedValueOnce(
+        new GlassesWifiError("join", Object.assign(new Error("Wi-Fi is off"), {code: "SOFTAP_WIFI_DISABLED"})),
+      )
       useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
       let acknowledge!: () => void
       const unsubscribe = onGalleryNotice((notice) => {

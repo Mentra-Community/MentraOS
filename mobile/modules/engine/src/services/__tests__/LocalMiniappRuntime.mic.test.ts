@@ -8,7 +8,7 @@ import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, VOICE_CALL_PACKAGES, isVoiceCallPa
 /**
  * Who may ask the host for which microphone.
  *
- * Same technique as LocalMiniappRuntime.softap.test.ts: run the real private handlers rather than
+ * Same technique as LocalMiniappRuntime.meeting.test.ts: run the real private handlers rather than
  * a retyped copy, so a change to the gate cannot leave this suite green.
  */
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
@@ -196,7 +196,7 @@ describe("meeting join gate", () => {
   test("the gate runs before either join path", () => {
     const gate = handler.indexOf("MIC_SESSION_REQUIRED")
     expect(gate).toBeGreaterThan(-1)
-    expect(gate).toBeLessThan(handler.indexOf("joinSoftapMeeting"))
+    expect(gate).toBeLessThan(handler.indexOf("joinGlassesVideoMeeting"))
     expect(gate).toBeLessThan(handler.indexOf("acsMeetingService.join"))
   })
 

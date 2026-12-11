@@ -75,40 +75,6 @@ class AcsMeetingModule : Module() {
     }
 
     /**
-     * Is the station radio on? The host's preflight, asked before the glasses are told anything.
-     *
-     * Read-only on purpose: `WifiManager.setWifiEnabled` has been a no-op for non-privileged apps
-     * since Android 10, so the only honest move is to report the state and let the UI explain the
-     * two taps. We never open the Wi-Fi panel or a network list — the wearer does not need to pick
-     * a network, and being shown one invites them to join the wrong thing.
-     */
-    AsyncFunction("isWifiEnabled") {
-      val context = appContext.reactContext ?: throw IllegalStateException("no react context")
-      val manager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-      manager?.isWifiEnabled == true
-    }
-
-    /**
-     * The joined hotspot as the framework describes it. `prefix` is the invariant the media path is
-     * checked against: the selected ICE candidate must sit inside it.
-     */
-    AsyncFunction("scopedNetworkInfo") {
-      val scoped = scopedNetwork
-      mapOf(
-        "available" to (scoped?.isAvailable() == true),
-        "localIpv4" to scoped?.localIpv4(),
-        "prefix" to scoped?.scopedPrefix()?.toString(),
-      )
-    }
-
-    // Blocking TCP probe (<= ~6s worst case); AsyncFunction runs it off the JS thread.
-    AsyncFunction("probeScopedGateway") {
-      val scoped = scopedNetwork ?: return@AsyncFunction mapOf("reachable" to false, "detail" to "no scoped network")
-      val verdict = scoped.probeGateway()
-      mapOf("reachable" to verdict.reachable, "detail" to verdict.detail)
-    }
-
-    /**
      * Sign in to ACS before the glasses link is up, so [join] after it is a media bind, not another
      * `createCallAgent`. Internet traffic uses the phone's default network, whatever it is.
      */

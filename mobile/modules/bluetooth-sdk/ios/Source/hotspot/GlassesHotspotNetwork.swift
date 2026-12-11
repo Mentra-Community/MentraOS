@@ -173,50 +173,6 @@ public final class GlassesHotspotNetwork {
         }
     }
 
-    public func info(completion: @escaping ([String: Any]) -> Void) {
-        queue.async {
-            var value: [String: Any] = ["available": self.localAddress != nil]
-            if let address = self.localAddress {
-                value["localIpv4"] = address
-                value["prefix"] = address.split(separator: ".").prefix(3).joined(separator: ".") + ".0/24"
-            }
-            completion(value)
-        }
-    }
-
-    public func probeGateway(completion: @escaping (Bool, String) -> Void) {
-        queue.async {
-            guard let address = self.localAddress else { completion(false, "No joined hotspot"); return }
-            let gateway = self.gatewayAddress ?? address.split(separator: ".").prefix(3).joined(separator: ".") + ".1"
-            let parameters = NWParameters.tcp
-            if ProcessInfo.processInfo.isiOSAppOnMac {
-                // The Mac route probe rejects the Wi-Fi type constraint on an otherwise
-                // usable hotspot route. Restrict this connection to the verified source IP.
-                parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(address), port: .any)
-            } else {
-                parameters.requiredInterfaceType = .wifi
-            }
-            let connection = NWConnection(host: NWEndpoint.Host(gateway), port: 8089, using: parameters)
-            var finished = false
-            let finish: (Bool, String) -> Void = { reachable, detail in
-                guard !finished else { return }
-                finished = true
-                connection.stateUpdateHandler = nil
-                connection.cancel()
-                completion(reachable, detail)
-            }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: finish(true, "\(gateway):8089")
-                case let .failed(error): finish(false, error.localizedDescription)
-                default: break
-                }
-            }
-            connection.start(queue: self.queue)
-            self.queue.asyncAfter(deadline: .now() + 3) { finish(false, "Gateway probe timed out") }
-        }
-    }
-
     private func authorizeMacAssociation(ssid: String, passphrase: String, frequency: Int?, generation gen: Int, deadline: TimeInterval) {
         let facts = MacHotspotAuthorizationFacts()
         let authorization = MacHotspotAuthorization(facts: facts)

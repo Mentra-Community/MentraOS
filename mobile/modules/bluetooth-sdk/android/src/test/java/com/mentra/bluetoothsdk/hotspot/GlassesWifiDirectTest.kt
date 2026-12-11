@@ -13,8 +13,8 @@ class GlassesWifiDirectTest {
     }
 
     @Test
-    fun glassesThatNeverAnswerHaveNoWifiDirect() {
+    fun glassesThatNeverAnswerLeaveItUnknown() {
         GlassesWifiDirect.version = null
-        assertEquals(0, GlassesWifiDirect.awaitVersion(50))
+        assertEquals(null, GlassesWifiDirect.awaitVersion(50))
     }
 }

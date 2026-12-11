@@ -839,7 +839,7 @@ class AcsMeetingSession(
       // mints a fresh ingestUrl, but the glasses keep POSTing to the old port and nothing re-pushes
       // the new URL, which permanently strands the call in CONNECTING. Leaving the listener bound on
       // its stable port instead lets the glasses' own WHIP reconnect recover against the same URL;
-      // a network-level recovery is the orchestrator's job (re-run the SoftapCallTransport sequence).
+      // a network-level recovery is the glasses stream's job (GlassesStream rebinds and republishes).
       if (currentSourceKind == SourceKind.SOFTAP) {
         Log.w(TAG, "restartVideoSource ignored for SoftAP; a rebuild would strand the glasses on a dead port")
         return@execute

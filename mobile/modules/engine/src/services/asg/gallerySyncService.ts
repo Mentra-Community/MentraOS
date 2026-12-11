@@ -4,7 +4,6 @@
  */
 
 import * as RNFS from "@dr.pogodin/react-native-fs"
-import NetInfo from "@react-native-community/netinfo"
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import CrustModule from "@mentra/crust"
 import {AppState, type AppStateStatus, Platform} from "react-native"
@@ -24,7 +23,7 @@ import {SETTINGS, useSettingsStore} from "../../stores/settings"
 import {type PhotoInfo, type CaptureGroup} from "../../types/asg"
 import GlobalEventEmitter from "../../utils/GlobalEventEmitter"
 import {BgTimer} from "../../utils/timers"
-import {holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {GlassesWifiError, holdGlassesWifi, type GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {fixGlassesClockIfSkewed} from "../glassesClockSync"
 import {detectClockSkew, isSyncManifestEmpty} from "../gallerySyncClock"
 import {MediaLibraryPermissions} from "../../utils/permissions/MediaLibraryPermissions"
@@ -217,8 +216,6 @@ class GallerySyncService {
     this.lifecycleGeneration++
     this.drainingProcessing = false
     cameraRollExportCoordinator.cleanup()
-
-
 
     useGallerySyncStore.getState().setSyncStarting(false)
     useGallerySyncStore.getState().clearGlassesGalleryStatus()
@@ -637,64 +634,6 @@ class GallerySyncService {
       }
     }
 
-    // Pre-flight WiFi check on Android BEFORE any connection attempts
-    // This prevents sync failures even when we think we're already connected
-    // NOTE: We use WifiManager.isEnabled() instead of NetInfo.isWifiEnabled because
-    // NetInfo can return stale/cached data that reports WiFi as enabled when it's actually OFF
-    console.log("[GallerySyncService] 📡 Step 2/6: WiFi pre-flight check...")
-    if (Platform.OS === "android") {
-      try {
-        // Use WifiManager.isEnabled() for accurate WiFi state (NetInfo can be stale)
-        const wifiEnabled = await WifiManager.isEnabled()
-        if (signal.aborted) return
-        console.log("[GallerySyncService]   📡 WiFi enabled (WifiManager):", wifiEnabled)
-
-        // Also log NetInfo for debugging comparison
-        const netState = await NetInfo.fetch()
-        if (signal.aborted) return
-        console.log("[GallerySyncService]   📡 WiFi enabled (NetInfo):", netState.isWifiEnabled)
-        console.log("[GallerySyncService]   📡 Connected:", netState.isConnected)
-        console.log("[GallerySyncService]   📡 Internet reachable:", netState.isInternetReachable)
-
-        if (!wifiEnabled) {
-          console.error("[GallerySyncService]   ❌ WiFi is disabled - cannot sync")
-
-          // Don't arm the auto-retry / "WiFi initializing" cooldown yet — whether to arm
-          // them depends on the user's choice in the host's prompt, which only the host
-          // learns. The host renders an "enable WiFi → open settings" alert from this
-          // notice and calls ack() ONLY when the user opts to open settings; on Cancel it
-          // does nothing, so a declined prompt leaves no pending retry or phantom cooldown.
-          // The engine still owns what arming MEANS (this closure) — the host only reports
-          // that the user took the affirmative action.
-          emitGalleryNotice({
-            code: "wifi_off",
-            ack: () => {
-              if (signal.aborted) return
-              this.waitingForWifiRetry = true
-              this.wifiSettingsOpenedAt = Date.now()
-            },
-          })
-          store.setSyncError("WiFi disabled - enable WiFi and try again")
-
-          // Return early - do NOT proceed with sync
-          return
-        } else {
-          // WiFi is enabled - clear any cooldown timestamp
-          console.log("[GallerySyncService]   ✅ WiFi is enabled - proceeding")
-          this.wifiSettingsOpenedAt = null
-        }
-      } catch (error) {
-        console.warn("[GallerySyncService]   ⚠️ Failed to check WiFi status:", error)
-        // Continue with sync attempt - don't block if check fails
-      }
-      if (this.shouldAbortPreFlight(signal)) {
-        console.log("[GallerySyncService] Pre-flight aborted after WiFi check")
-        return
-      }
-    } else {
-      console.log("[GallerySyncService]   ℹ️ iOS - WiFi check not required")
-    }
-
     // Check if Location Services is enabled (Android only - required for WiFi operations)
     // This must be checked BEFORE attempting any WiFi connection to avoid cryptic errors
     if (Platform.OS === "android") {
@@ -750,7 +689,24 @@ class GallerySyncService {
       })
     } catch (error) {
       if (signal.aborted) return
-      console.error("[GallerySyncService] ❌ Could not connect to the glasses:", JSON.stringify(localNetworkErrorDetails(error)))
+      if (error instanceof GlassesWifiError && error.code === "SOFTAP_WIFI_DISABLED") {
+        // The host shows "enable Wi-Fi → open settings" and calls ack() only when the wearer opens
+        // settings, which arms the auto-retry on return and the "Wi-Fi initializing" cooldown.
+        emitGalleryNotice({
+          code: "wifi_off",
+          ack: () => {
+            if (signal.aborted) return
+            this.waitingForWifiRetry = true
+            this.wifiSettingsOpenedAt = Date.now()
+          },
+        })
+        store.setSyncError("WiFi disabled - enable WiFi and try again")
+        return
+      }
+      console.error(
+        "[GallerySyncService] ❌ Could not connect to the glasses:",
+        JSON.stringify(localNetworkErrorDetails(error)),
+      )
       store.setSyncError(error instanceof Error ? error.message : "Failed to connect to glasses WiFi")
       return
     }
@@ -1748,13 +1704,13 @@ class GallerySyncService {
     // Abort any ongoing downloads
     this.invalidateAttempt()
 
-
     const store = useGallerySyncStore.getState()
 
     store.setSyncCancelled()
     const failures: unknown[] = []
     const networkFailure = await this.closeHotspot()
-    if (networkFailure) failures.push(...(networkFailure instanceof AggregateError ? networkFailure.errors : [networkFailure]))
+    if (networkFailure)
+      failures.push(...(networkFailure instanceof AggregateError ? networkFailure.errors : [networkFailure]))
     try {
       await localStorageService.clearSyncQueue()
     } catch (error) {
@@ -1794,7 +1750,6 @@ class GallerySyncService {
       return error instanceof Error ? error : new Error(String(error))
     }
   }
-
 
   private async drainProcessingQueue(): Promise<void> {
     this.drainingProcessing = true

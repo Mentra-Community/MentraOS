@@ -146,8 +146,9 @@ Dependency direction is `AcsMeetingSession → {source, video, audio, telemetry}
 `acs-meeting → glasses-media`, never the reverse. Nothing in `audio/` touches video.
 
 The JS host that drives all of this lives in `mobile/modules/engine/src/services/`:
-`AcsMeetingService.ts` (the one owner of the native module), `SoftapCallTransport.ts`
-(SoftAP sequencing only), and `LocalMiniappRuntime.ts` (the `MEETING_*` miniapp requests).
+`AcsMeetingService.ts` (the one owner of the native module), `MeetingGlassesVideo.ts` (the
+meeting's glasses video, a consumer of the glasses video streaming service `GlassesStream.ts`),
+and `LocalMiniappRuntime.ts` (the `MEETING_*` miniapp requests).
 
 ## Host setup
 
@@ -251,10 +252,7 @@ SoftAP and networking:
 
 | Function | Notes |
 |---|---|
-| `isWifiEnabled()` | Read-only preflight. We never open the Wi-Fi panel |
 | `awaitValidatedDefaultNetwork()` | `{transport, validated, present, usable, detail}` |
-| `scopedNetworkInfo()` | `{available, localIpv4, prefix}` |
-| `probeScopedGateway()` | Blocking TCP probe, `{reachable, detail}` |
 | `rebindSoftApIngest()` | Destroys the listener generation and binds a new one. Returns the new URL |
 | `awaitIngestClosed({timeoutMs})` | Has the retiring listener released its port? |
 | `forceCloseIngest()` | Skip the tombstone. Only after a timed-out wait |
@@ -286,17 +284,18 @@ before the raw outgoing streams exist, and the first frames are dropped by whate
 to be null at the time.
 
 ```
-1 hotspot      hold the glasses Wi-Fi: AP up, phone joined (GlassesWifi)
-2 scopedJoin   read the phone's address, probe the glasses
+1 hotspot      hold the glasses Wi-Fi link (glasses Wi-Fi service)
+2 scopedJoin   the phone's address on it, and the phone's own internet
 3 acsJoin      bind WHIP listener, then join Teams      (join → ingestUrl)
 4 publish      tell the glasses where to POST           (phoneStreamCoordinator)
 5 live         wait for a decoded frame                 (mediaSource: live)
 ```
 
-`SoftapCallTransport.ts` owns that sequence and nothing else: the session owns the listener
-and the peer, `PhoneStreamCoordinator` owns the publisher, and the glasses network is owned
-by the glasses Wi-Fi service, shared with gallery sync, OTA and the relay. Every step has exactly one owner that can tear it down, which is what makes
-leaving mid-join safe.
+These are the steps of the glasses video streaming service (`GlassesStream.ts`: link,
+receiver, publish, frame) as miniapps read them. The stream owns the order and the rebuilds;
+the session owns the listener and the peer, `PhoneStreamCoordinator` owns the publisher, and
+the glasses Wi-Fi service owns the link. Every step has exactly one owner that can tear it
+down, which is what makes leaving mid-join safe.
 
 `join` sets `phase = "connecting"` synchronously, so the resolved snapshot cannot be an
 `idle` that overwrites a fresher `onState`. Everything below then runs on the session
@@ -783,12 +782,11 @@ permanently stranding the call in `CONNECTING`. Instead the `FAILED` state is st
 the listener is left bound on its stable port so the glasses' own WHIP reconnect can recover
 against the unchanged URL, and a network-level rebuild is the orchestrator's job.
 
-That orchestrated recovery is `SoftapCallTransport.runRecover`: re-raise the hotspot, rejoin
-the scoped network, `rebindSoftApIngest` (which force-closes the old generation and refuses a
-null or unchanged URL), re-publish, and wait for a fresh first frame. **The ACS call is
-preserved** — a lost hotspot is a media outage, not call termination. The wearer has
-`RETURN_DEADLINE_MS` (60 s) to come back in range, with a `REARM_BUDGET_MS` (45 s) budget for
-the rebuild. `MediaDiagnostics.SOFTAP_RECOVERY_ENABLED` is the kill switch.
+That recovery is the glasses stream's rebuild: the glasses Wi-Fi service brings the link
+back, then the stream calls `rebindSoftApIngest` (which force-closes the old generation and
+refuses a null or unchanged URL), re-publishes, and waits for a fresh first frame. **The ACS
+call is preserved** — a lost link is a media outage, not call termination. The wearer has
+until the glasses Wi-Fi service's restore deadline (3 min) to come back in range. `MediaDiagnostics.SOFTAP_RECOVERY_ENABLED` is the kill switch.
 
 ## Threads and concurrency
 

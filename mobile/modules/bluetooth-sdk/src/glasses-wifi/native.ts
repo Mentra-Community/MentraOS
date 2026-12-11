@@ -53,10 +53,16 @@ export async function ensureWifiPermission(): Promise<boolean> {
   return (await PermissionsAndroid.request(permission)) === PermissionsAndroid.RESULTS.GRANTED
 }
 
-/** Android: whether the phone and the connected glasses can use the Wi-Fi Direct link now. Right after a connection
- * it waits for the glasses to say what they support. */
-export async function wifiDirectAvailable(): Promise<boolean> {
-  return Platform.OS === "android" && (await MentraLocalNetwork?.wifiDirectAvailable?.()) === true
+export type LinkChoice = {kind: "wifi_direct" | "hotspot"; reason: string}
+
+/**
+ * The link kind for the connected glasses: Wi-Fi Direct when their `version_info` advertises it and
+ * the phone can hold a group, the hotspot otherwise, with the reason. Waits for the glasses to say
+ * what they support, and fails if they never do. iPhones have no Wi-Fi Direct.
+ */
+export async function chooseLink(): Promise<LinkChoice> {
+  if (Platform.OS !== "android") return {kind: "hotspot", reason: "this phone has no Wi-Fi Direct"}
+  return await native().chooseLink()
 }
 
 /** Android: whether the phone's Wi-Fi is on. iOS doesn't say, so it counts as on there, as it always did. */
@@ -64,14 +70,14 @@ export async function phoneWifiEnabled(): Promise<boolean> {
   return Platform.OS !== "android" || (await MentraLocalNetwork?.wifiEnabled?.()) !== false
 }
 
-/**
- * Whether the phone has validated internet within `timeoutMs`, as Android sees it. Joining the
- * glasses' hotspot takes the phone off its Wi-Fi network, and mobile data takes a few seconds to
- * take over. iOS doesn't say, so it counts as having internet there.
- */
-export async function phoneInternet(timeoutMs: number): Promise<boolean> {
-  if (Platform.OS !== "android" || !MentraLocalNetwork?.awaitInternet) return true
-  return await MentraLocalNetwork.awaitInternet(Math.max(0, Math.round(timeoutMs)))
+/** Whether the OS reports the phone's own internet now: a validated default network. */
+export async function phoneHasInternet(): Promise<boolean> {
+  return await native().phoneHasInternet()
+}
+
+/** Whether the OS reports the phone's own internet within `timeoutMs`; resolves at once when it already does. */
+export async function awaitPhoneInternet(timeoutMs: number): Promise<boolean> {
+  return await native().awaitPhoneInternet(Math.max(0, Math.round(timeoutMs)))
 }
 
 /** Join the glasses' hotspot. Resolves with the phone's address on it, when the platform reports it. */

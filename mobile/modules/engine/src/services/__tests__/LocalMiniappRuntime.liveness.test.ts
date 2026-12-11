@@ -5,10 +5,10 @@ import {readFileSync} from "node:fs"
 
 import {shouldHoldMiniappPingLiveness} from "../MiniappLiveness"
 
-// Same approach as LocalMiniappRuntime.softap.test.ts: run the shipped methods against faked I/O
+// Same approach as LocalMiniappRuntime.meeting.test.ts: run the shipped methods against faked I/O
 // instead of loading the Expo app singleton and every hardware service behind it.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
-const methods = ["probeForegroundLiveness", "hasLiveSoftapAttempt", "clearForegroundProbe", "handleMeetingGetState"]
+const methods = ["probeForegroundLiveness", "hasLiveMeetingAttempt", "clearForegroundProbe", "handleMeetingGetState"]
   .map((name) => {
     const start = source.search(new RegExp(`^  (?:public|private) (?:async )?${name}\\(`, "m"))
     if (start < 0) throw new Error(`Missing runtime method ${name}`)
@@ -71,7 +71,7 @@ function fixture(opts: {owner?: string | null; attempt?: Attempt | null; nativeS
   const results: Array<{packageName: string; ok: boolean; data: unknown}> = []
   host.connectedApps = new Map([[CALL, {lastPongAt: 0}]])
   host.foregroundProbeTimers = new Map()
-  host.softapAttempt = opts.attempt ?? null
+  host.meetingAttempt = opts.attempt ?? null
   host.sendToMiniapp = () => {}
   host.unregisterApp = (packageName: string) => unregistered.push(packageName)
   host.onLivenessTimeout = (packageName: string) => respawned.push(packageName)

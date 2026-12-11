@@ -82,11 +82,14 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     incoming: boolean,
   ): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
   connectWifiDirect(incoming: boolean): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
-  wifiDirectAvailable(): Promise<boolean>
+  /** Android only: the link kind for the connected glasses, once they have said what they support. */
+  chooseLink(): Promise<{kind: "wifi_direct" | "hotspot"; reason: string}>
   /** Android only. */
   wifiEnabled?(): Promise<boolean>
-  /** Android only: whether the default network has validated internet within `timeoutMs`. */
-  awaitInternet?(timeoutMs: number): Promise<boolean>
+  /** Whether the OS reports the phone's own internet now. */
+  phoneHasInternet(): Promise<boolean>
+  /** Whether the OS reports the phone's own internet within `timeoutMs`. */
+  awaitPhoneInternet(timeoutMs: number): Promise<boolean>
   request(
     requestId: string,
     url: string,

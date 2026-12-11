@@ -18,7 +18,7 @@ import {Pcm16LevelMeter, pcm16WindowStats} from "../utils/pcm16"
 import {pcmToBase64} from "../utils/pcmToBase64"
 import {softapTrace, softapTraceFailure, softapTraceId} from "../utils/softapTrace"
 import {ACS_CALL_MIC, type AcsAudioSource, type ResolvedAudioSource, type SourceReason} from "./acsAudioSource"
-import type {SoftapProgress} from "./SoftapCallTransport"
+import type {MeetingVideoProgress} from "./MeetingGlassesVideo"
 import {PhotoPauseController} from "./PhotoPauseController"
 import {
   MeetingStillController,
@@ -90,12 +90,16 @@ export function parseMeetingCapabilities(raw: unknown): MeetingCapabilities | un
   if (!value || typeof value !== "object") return undefined
   const capability = value as Record<string, unknown>
   const rawLobby = (raw as Record<string, unknown>).manageLobby
-  const lobby = rawLobby && typeof rawLobby === "object" ? rawLobby as Record<string, unknown> : undefined
+  const lobby = rawLobby && typeof rawLobby === "object" ? (rawLobby as Record<string, unknown>) : undefined
   return {
-    ...(lobby ? {manageLobby: {
-      allowed: typeof lobby.allowed === "boolean" ? lobby.allowed : null,
-      reason: typeof lobby.reason === "string" && lobby.reason ? lobby.reason : null,
-    }} : {}),
+    ...(lobby
+      ? {
+          manageLobby: {
+            allowed: typeof lobby.allowed === "boolean" ? lobby.allowed : null,
+            reason: typeof lobby.reason === "string" && lobby.reason ? lobby.reason : null,
+          },
+        }
+      : {}),
     hangUpForEveryone: {
       allowed: typeof capability.allowed === "boolean" ? capability.allowed : null,
       reason: typeof capability.reason === "string" && capability.reason ? capability.reason : null,
@@ -112,12 +116,17 @@ export function parseMeetingCapabilities(raw: unknown): MeetingCapabilities | un
  * classify a known failure as unknown, which is worse than having no code at all.
  */
 export function parseMeetingEndReason(event: Record<string, unknown>): MeetingEndReason | undefined {
-  const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
+  const num = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined
   const code = num(event.endReason_code)
   const subcode = num(event.endReason_subcode)
   const message = typeof event.endReason_message === "string" ? event.endReason_message : undefined
   if (code === undefined && subcode === undefined && !message) return undefined
-  return {...(code !== undefined ? {code} : {}), ...(subcode !== undefined ? {subcode} : {}), ...(message ? {message} : {})}
+  return {
+    ...(code !== undefined ? {code} : {}),
+    ...(subcode !== undefined ? {subcode} : {}),
+    ...(message ? {message} : {}),
+  }
 }
 
 export interface MeetingState {
@@ -147,7 +156,7 @@ export interface MeetingState {
    * it walks hotspot → scoped join → ACS join → publish → live. Native ACS events never carry it,
    * so a consumer keeps the last one it saw rather than treating its absence as a reset.
    */
-  softap?: SoftapProgress
+  softap?: MeetingVideoProgress
   /**
    * ACS `CallEndReason`, forwarded numerically.
    *
@@ -425,16 +434,7 @@ type NativeModule = {
    * the new URL. Absent on natives that predate rebind; disabled natives reject.
    */
   rebindSoftApIngest?(): Promise<string>
-  /** Is this phone's Wi-Fi radio on? Absent on natives that predate the preflight. */
-  isWifiEnabled?(): Promise<boolean>
   beginTrace?(traceId: string): Promise<void>
-  /**
-   * TCP-probe the hotspot gateway over the scoped network. Absent on natives that predate it.
-   * `detail` is a one-line human summary (address, port, latency or the failure).
-   */
-  probeScopedGateway?(): Promise<{reachable: boolean; detail: string}>
-  /** The joined hotspot: `prefix` is what the media path must stay inside. */
-  scopedNetworkInfo?(): Promise<{available: boolean; localIpv4: string | null; prefix: string | null}>
   getState(): Promise<MeetingState>
   /**
    * Hand one chunk of already-decoded microphone PCM to the ACS uplink. Synchronous on purpose:
@@ -777,32 +777,9 @@ class AcsMeetingService {
     }
   }
 
-  /**
-   * Is this phone's Wi-Fi radio on?
-   *
-   * `null` means the question cannot be answered on this host — iOS, or a native that predates the
-   * preflight — and callers must treat that as "carry on", not as "off". Refusing a call because
-   * we could not ask would break every platform that never had the problem.
-   */
-  async isWifiEnabled(): Promise<boolean | null> {
-    const native = getNative()
-    if (!native?.isWifiEnabled) return null
-    return await native.isWifiEnabled()
-  }
-
   /** Tag this call's native SoftAP trace lines with the engine's trace id. */
   async beginTrace(): Promise<void> {
     await getNative()?.beginTrace?.(softapTraceId())
-  }
-
-  /**
-   * Can this phone reach the glasses over the hotspot it just joined? Null when the host cannot
-   * tell (no native support), so the orchestrator narrates nothing rather than a guess.
-   */
-  async probeScopedGateway(): Promise<{reachable: boolean; detail: string} | null> {
-    const native = getNative()
-    if (!native?.probeScopedGateway) return null
-    return await native.probeScopedGateway()
   }
 
   /**
@@ -813,17 +790,16 @@ class AcsMeetingService {
    * @param timeoutMs how long to wait before treating the silence as a failure
    */
   waitForFirstFrame(timeoutMs: number, options: {fresh?: boolean} = {}): Promise<void> {
-    const liveThisGeneration =
-      this.lastState.mediaSource === "live" && this.liveEpoch === this.decodedMediaEpoch
+    const liveThisGeneration = this.lastState.mediaSource === "live" && this.liveEpoch === this.decodedMediaEpoch
     // Join short-circuits on any live. Recovery (`fresh`) short-circuits only on a live
     // from this ingest generation: the new WHIP first frame often lands during publish,
     // before this wait starts. Waiting for a later `onState` then times out while video
     // is already flowing, and the miniapp hangs up the ACS meeting.
     if (liveThisGeneration) {
-      softapTrace(
-        options.fresh ? "glasses_first_frame_this_generation" : "glasses_first_frame_already_received",
-        {mediaSource: this.lastState.mediaSource, epoch: this.decodedMediaEpoch},
-      )
+      softapTrace(options.fresh ? "glasses_first_frame_this_generation" : "glasses_first_frame_already_received", {
+        mediaSource: this.lastState.mediaSource,
+        epoch: this.decodedMediaEpoch,
+      })
       return Promise.resolve()
     }
     const ended = callEndedError(this.lastState)
@@ -1252,7 +1228,10 @@ class AcsMeetingService {
    *
    * @param timeoutMs how long native may take before it reports the cleanup as stuck
    */
-  async leaveAndAwait(packageName: string, timeoutMs = ACS_LEAVE_WAIT_MS): Promise<{completed: boolean; reason?: string}> {
+  async leaveAndAwait(
+    packageName: string,
+    timeoutMs = ACS_LEAVE_WAIT_MS,
+  ): Promise<{completed: boolean; reason?: string}> {
     if (this.owner && this.owner !== packageName) {
       softapTrace("acs_native_leave_and_await_ignored", {packageName, owner: this.owner})
       return {completed: true}
@@ -1422,43 +1401,46 @@ class AcsMeetingService {
       this.acquireMicSession()
       this.startMicGateTelemetry()
       this.micUplinkActive = true
-      this.micSub = BluetoothSdk.addListener("mic_pcm", (event: {pcm?: ArrayBuffer; sampleRate?: number; source?: string}) => {
-        if (generation !== this.callGeneration) {
-          this.micDropsStale += 1
-          this.logMicDrop("stale", {generation, active: this.callGeneration})
-          return
-        }
-        // The pin makes this unreachable in normal operation, which is exactly why it is checked:
-        // a mic the SDK moved under us would otherwise put the phone's room into a Teams call
-        // that reports the glasses.
-        if (event.source !== GLASSES_MIC_SOURCE) {
-          this.micDropsNonGlasses += 1
-          this.logMicDrop("non-glasses", {source: event.source})
-          this.reportGlassesMicUnavailable(event.source)
-          return
-        }
-        const pcm = event.pcm
-        if (!pcm) return
-        const now = Date.now()
-        if (this.micFramesForwarded > 0) {
-          const gapMs = now - this.lastGlassesFrameAt
-          if (gapMs > MIC_GAP_WARN_MS) {
-            this.micGaps += 1
-            this.micGapMsMax = Math.max(this.micGapMsMax, gapMs)
-            this.logMicDrop("gap", {gapMs})
+      this.micSub = BluetoothSdk.addListener(
+        "mic_pcm",
+        (event: {pcm?: ArrayBuffer; sampleRate?: number; source?: string}) => {
+          if (generation !== this.callGeneration) {
+            this.micDropsStale += 1
+            this.logMicDrop("stale", {generation, active: this.callGeneration})
+            return
           }
-        }
-        this.lastGlassesFrameAt = now
-        this.micFramesForwarded += 1
-        this.micFramesWindow += 1
-        this.micLevel.add(pcm)
-        try {
-          push.call(native, pcmToBase64(pcm), event.sampleRate ?? 16000, 1)
-        } catch (error) {
-          console.warn("[AcsMeeting] pushing glasses PCM to ACS failed", error)
-        }
-        this.logMicUplink()
-      })
+          // The pin makes this unreachable in normal operation, which is exactly why it is checked:
+          // a mic the SDK moved under us would otherwise put the phone's room into a Teams call
+          // that reports the glasses.
+          if (event.source !== GLASSES_MIC_SOURCE) {
+            this.micDropsNonGlasses += 1
+            this.logMicDrop("non-glasses", {source: event.source})
+            this.reportGlassesMicUnavailable(event.source)
+            return
+          }
+          const pcm = event.pcm
+          if (!pcm) return
+          const now = Date.now()
+          if (this.micFramesForwarded > 0) {
+            const gapMs = now - this.lastGlassesFrameAt
+            if (gapMs > MIC_GAP_WARN_MS) {
+              this.micGaps += 1
+              this.micGapMsMax = Math.max(this.micGapMsMax, gapMs)
+              this.logMicDrop("gap", {gapMs})
+            }
+          }
+          this.lastGlassesFrameAt = now
+          this.micFramesForwarded += 1
+          this.micFramesWindow += 1
+          this.micLevel.add(pcm)
+          try {
+            push.call(native, pcmToBase64(pcm), event.sampleRate ?? 16000, 1)
+          } catch (error) {
+            console.warn("[AcsMeeting] pushing glasses PCM to ACS failed", error)
+          }
+          this.logMicUplink()
+        },
+      )
       // A pinned microphone that goes away sends no frames at all, from the glasses or anything
       // else, so the frame check above never sees it. The SDK says so instead.
       this.micHealthSub = BluetoothSdk.addListener("mic_health", (event: {reason?: string}) => {
@@ -1783,8 +1765,7 @@ class AcsMeetingService {
         }
         const participants = parseMeetingParticipants(event.participants)
         const reportedMedia = parseMediaSource(event.mediaSource)
-        const mediaSource =
-          this.photoPauseId && reportedMedia === "failed" ? this.lastState.mediaSource : reportedMedia
+        const mediaSource = this.photoPauseId && reportedMedia === "failed" ? this.lastState.mediaSource : reportedMedia
         const mediaSourceReason = typeof event.mediaSourceReason === "string" ? event.mediaSourceReason : undefined
         const callEndReason =
           Number.isInteger(event.endReason_code) && Number.isInteger(event.endReason_subcode)
@@ -1811,7 +1792,9 @@ class AcsMeetingService {
           ...(participants ? {participants} : {}),
           ...(endReason ? {endReason} : {}),
           // Absent means unknown, so keep the last known verdict rather than clearing it.
-          ...((capabilities ?? this.lastState.capabilities) ? {capabilities: capabilities ?? this.lastState.capabilities} : {}),
+          ...((capabilities ?? this.lastState.capabilities)
+            ? {capabilities: capabilities ?? this.lastState.capabilities}
+            : {}),
         }
         const previous = this.lastState.state
         this.lastState = state

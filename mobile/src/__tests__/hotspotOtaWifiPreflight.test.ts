@@ -130,16 +130,17 @@ it("fails as Wi-Fi off when the host has no Wi-Fi prompt or cannot show it", asy
   expect(service.holdGlassesWifi).not.toHaveBeenCalled()
 })
 
-it("reports Wi-Fi off when the radio goes off before the hotspot join", async () => {
-  service.holdGlassesWifi.mockImplementationOnce(async () => {
-    wifi.isEnabled.mockResolvedValue(false)
-    throw new service.GlassesWifiError("join", new Error("Could not connect to A"))
-  })
+it("reports Wi-Fi off when the glasses Wi-Fi service finds it off", async () => {
+  service.holdGlassesWifi.mockRejectedValueOnce(
+    new service.GlassesWifiError("join", Object.assign(new Error("Wi-Fi is off"), {code: "SOFTAP_WIFI_DISABLED"})),
+  )
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_wifi_disabled"})
 })
 
 it("keeps a join failure with Wi-Fi on as a join failure", async () => {
-  service.holdGlassesWifi.mockRejectedValueOnce(new service.GlassesWifiError("join", new Error("Could not connect to A")))
+  service.holdGlassesWifi.mockRejectedValueOnce(
+    new service.GlassesWifiError("join", new Error("Could not connect to A")),
+  )
   await expect(hotspotOtaTransport.prepare(check)).rejects.toMatchObject({code: "hotspot_join_failed"})
 })
 

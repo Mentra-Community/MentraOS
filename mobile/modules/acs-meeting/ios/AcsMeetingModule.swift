@@ -78,12 +78,6 @@ public class AcsMeetingModule: Module {
         AsyncFunction("beginTrace") { (traceId: String) in
             MediaLog.log("SOFTAP_TRACE trace=\(traceId) stage=ios_begin")
         }
-        AsyncFunction("probeScopedGateway") { (promise: Promise) in
-            self.hotspot.probeGateway { reachable, detail in
-                promise.resolve(["reachable": reachable, "detail": detail])
-            }
-        }
-
         AsyncFunction("leave") { (promise: Promise) in
             guard let session = self.session else { promise.resolve(nil); return }
             session.leaveAndAwait(timeout: 30) { completed in
@@ -128,10 +122,6 @@ public class AcsMeetingModule: Module {
                 if let error { promise.reject(error) }
                 else { promise.resolve(nil) }
             }
-        }
-
-        AsyncFunction("scopedNetworkInfo") { (promise: Promise) in
-            self.hotspot.info { promise.resolve($0) }
         }
 
         // Synchronous on the JavaScript thread, like Android: the BLE LC3 microphone arrives about

@@ -21,7 +21,7 @@ const methods = [
   "clearActionState",
   "finalizeActionCall",
   "doPingRound",
-  "hasLiveSoftapAttempt",
+  "hasLiveMeetingAttempt",
 ]
   .map((name) => {
     const start = source.search(new RegExp(`^  (?:private|public) (?:async )?${name}\\(`, "m"))

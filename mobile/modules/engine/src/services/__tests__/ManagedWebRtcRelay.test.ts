@@ -1,7 +1,7 @@
 import {describe, expect, mock, test} from "bun:test"
 import "./bluetoothSdkTestMock"
 import type {RelayDependencies, RelayOptions} from "../ManagedWebRtcRelay"
-import type {StreamStartRequest} from "@mentra/bluetooth-sdk/internal"
+import type {StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
 const {ManagedWebRtcRelay} = await import("../ManagedWebRtcRelay")
 import type {GlassesWifiBinding, GlassesWifiEvent, GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
 
@@ -16,7 +16,12 @@ function deferred<T>() {
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 2))
 
-const BINDING: GlassesWifiBinding = {ssid: "glasses", password: "password", gateway: "192.168.43.1", phoneIpv4: "192.168.43.2"}
+const BINDING: GlassesWifiBinding = {
+  ssid: "glasses",
+  password: "password",
+  gateway: "192.168.43.1",
+  phoneIpv4: "192.168.43.2",
+}
 
 /** A hold on the glasses Wi-Fi service whose link the test can drop and bring back. */
 function fakeWifi(calls: string[]) {
@@ -40,7 +45,9 @@ function fakeWifi(calls: string[]) {
     hold,
     lose: () => {
       up = false
-      listeners.forEach((listener) => listener({type: "lost", reason: "the glasses left Bluetooth"}))
+      listeners.forEach((listener) =>
+        listener({type: "lost", reason: "the glasses left Bluetooth", deadlineAt: Date.now() + 180_000}),
+      )
     },
     restore: () => {
       up = true
@@ -210,21 +217,21 @@ describe("ManagedWebRtcRelay", () => {
     expect(mic.subscribe).not.toHaveBeenCalled()
   })
 
-  test("retry replaces the microphone lease and rejects callbacks from its predecessor", async () => {
+  test("a retry keeps the stream's microphone lease and rejects callbacks from its predecessor", async () => {
     const mic = microphone()
     const h = harness({microphone: mic})
     await h.relay.start()
     h.emit()
     await tick()
-    expect(mic.acquire).toHaveBeenCalledTimes(2)
-    expect(mic.release).toHaveBeenCalledTimes(1)
+    expect(mic.acquire).toHaveBeenCalledTimes(1)
+    expect(mic.release).not.toHaveBeenCalled()
     const frame = {source: "glasses", pcm: new ArrayBuffer(4)}
     mic.listeners[0](frame)
     expect(h.native.pushOutgoingPcm).not.toHaveBeenCalled()
     mic.listeners[1](frame)
     expect(h.native.pushOutgoingPcm.mock.calls[0][0]).toBe("phone-m-1-relay-2")
     await h.relay.stop()
-    expect(mic.release).toHaveBeenCalledTimes(2)
+    expect(mic.release).toHaveBeenCalledTimes(1)
   })
 
   test("cancelling during preparation releases the mic without starting glasses capture", async () => {
@@ -294,7 +301,6 @@ describe("ManagedWebRtcRelay", () => {
     expect(h.native.prepare).not.toHaveBeenCalled()
     expect(h.calls).toContain("release")
   })
-
 
   test("cancel interrupts a denied permission wait and retains the lease until native cleanup completes", async () => {
     const gate = deferred<string>()
@@ -392,6 +398,34 @@ describe("ManagedWebRtcRelay", () => {
     await h.relay.stop()
   })
 
+  test("the glasses acknowledging a stop the relay asked for does not rebuild again", async () => {
+    const h = harness({
+      stopGlasses: mock(async () => {
+        h.calls.push("glasses-stop")
+        // The glasses report the attempt the rebuild is stopping as stopped, before the next one opens.
+        h.relay.handleGlassesStatus({streamId: "phone-m-1-relay-1", status: "stopped"} as StreamStatusEvent)
+      }),
+    })
+    await h.relay.start()
+    h.emit()
+    await tick()
+    expect(h.native.prepare).toHaveBeenCalledTimes(2)
+    await h.relay.stop()
+  })
+
+  test("a cloud failure while starting is rebuilt once the start settles", async () => {
+    const h = harness({
+      startGlasses: mock(async (request: StreamStartRequest) => {
+        if (request.streamId === "phone-m-1-relay-1") h.emit(1, "failed", "cloud publish failed")
+        return undefined
+      }),
+    })
+    await h.relay.start()
+    await tick()
+    expect(h.native.prepare).toHaveBeenCalledTimes(2)
+    await h.relay.stop()
+  })
+
   test("retries keep the one Wi-Fi hold for the whole stream", async () => {
     const sleeps: number[] = []
     const h = harness({sleep: async (ms) => void sleeps.push(ms)})
@@ -408,7 +442,6 @@ describe("ManagedWebRtcRelay", () => {
     expect(h.calls).toContain("release")
   })
 
-
   test("a lost link fails the attempt, and the retry waits for the service to bring it back", async () => {
     const h = harness()
     await h.relay.start()
@@ -421,7 +454,6 @@ describe("ManagedWebRtcRelay", () => {
     expect(h.native.prepare).toHaveBeenCalledTimes(2)
     await h.relay.stop()
   })
-
 
   test("a failure that lands right after a restart returns is still retried", async () => {
     // The window between startAttempt returning and `restarting` clearing is a few microtasks, so
@@ -470,7 +502,6 @@ describe("ManagedWebRtcRelay", () => {
     expect(h.calls).toContain("release")
   })
 
-
   test("retry budget is finite and surfaces failure to the stream owner", async () => {
     const h = harness()
     await h.relay.start()
@@ -497,5 +528,4 @@ describe("ManagedWebRtcRelay", () => {
     expect(h.failure).not.toHaveBeenCalled()
     await h.relay.stop()
   })
-
 })

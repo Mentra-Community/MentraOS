@@ -67,8 +67,9 @@ class ScopedSoftApNetwork(private val context: Context) {
     /** The Wi-Fi Direct group's interface name, while it is the joined link. */
     fun wifiDirectInterface(): String? = synchronized(lock) { joinedDirect?.interfaceName }
 
-    /** Whether the phone and the connected glasses can use Wi-Fi Direct now. Right after a connection it waits, up to 10 s, for the glasses to say. */
-    fun wifiDirectAvailable(): Boolean = direct.available()
+    /** The link kind for the connected glasses, and why. Right after a connection it waits for the glasses to say what they support. */
+    @Throws(ScopedNetworkError::class)
+    internal fun chooseLink(): WifiDirectJoin.Choice = direct.choose()
 
     /**
      * Join the glasses' Wi-Fi Direct group instead of their hotspot: ask them for it over Bluetooth
@@ -138,9 +139,6 @@ class ScopedSoftApNetwork(private val context: Context) {
         return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
-    /** Verdict of [probeGateway]: [detail] is one human-readable line for the UI and the trace. */
-    data class GatewayProbe(val reachable: Boolean, val detail: String)
-
     /**
      * The hotspot's own address on the joined network — the DHCP server, since the glasses
      * deliberately advertise no default route. Falls back to `.1` of the phone's /24.
@@ -155,62 +153,6 @@ class ScopedSoftApNetwork(private val context: Context) {
         val local = localIpv4() ?: return null
         val prefix = local.substringBeforeLast('.', "")
         return if (prefix.isEmpty()) null else "$prefix.1"
-    }
-
-    /**
-     * Prove the phone can reach the glasses over the network it just joined.
-     *
-     * TCP, through [Network.getSocketFactory], so the kernel routes via the hotspot's table rather
-     * than the default network that unbound sockets would take. A *refused* connection is a pass:
-     * the SYN arrived and the RST came back, which is the reachability question. Only a timeout or
-     * an unreachable-network error is a fail.
-     */
-    fun probeGateway(timeoutMs: Int = GATEWAY_PROBE_TIMEOUT_MS): GatewayProbe {
-        val net = network()
-        if (net == null && !keepsPhoneInternet()) return GatewayProbe(false, "no scoped network")
-        val gateway = gatewayIpv4() ?: return GatewayProbe(false, "no gateway address on the scoped network")
-        var lastFailure = "no ports tried"
-        for (port in GATEWAY_PROBE_PORTS) {
-            val startedAt = android.os.SystemClock.elapsedRealtime()
-            val socket =
-                try {
-                    // The Wi-Fi Direct group has no Network: its subnet is directly reachable.
-                    net?.socketFactory?.createSocket() ?: java.net.Socket()
-                } catch (error: java.io.IOException) {
-                    // netd answers EPERM when a VPN owns our UID and forbids binding elsewhere.
-                    val message = error.message ?: error.javaClass.simpleName
-                    val detail =
-                        if (message.contains("EPERM")) {
-                            "cannot bind to the hotspot network ($message): a VPN is capturing this app"
-                        } else {
-                            "cannot bind to the hotspot network: $message"
-                        }
-                    SoftApTrace.failure("gateway_probe", "gateway" to gateway, "result" to detail)
-                    return GatewayProbe(false, detail)
-                }
-            try {
-                socket.connect(java.net.InetSocketAddress(gateway, port), timeoutMs)
-                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
-                SoftApTrace.stage("gateway_probe", "gateway" to gateway, "port" to port, "result" to "connected", "ms" to elapsed)
-                return GatewayProbe(true, "tcp $gateway:$port connected in ${elapsed}ms")
-            } catch (error: java.net.ConnectException) {
-                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
-                val message = error.message ?: ""
-                if (message.contains("refused", ignoreCase = true)) {
-                    SoftApTrace.stage("gateway_probe", "gateway" to gateway, "port" to port, "result" to "refused", "ms" to elapsed)
-                    return GatewayProbe(true, "tcp $gateway:$port refused (host answered) in ${elapsed}ms")
-                }
-                lastFailure = "tcp $gateway:$port $message"
-            } catch (error: java.net.SocketTimeoutException) {
-                lastFailure = "tcp $gateway:$port timed out after ${timeoutMs}ms"
-            } catch (error: java.io.IOException) {
-                lastFailure = "tcp $gateway:$port ${error.message ?: error.javaClass.simpleName}"
-            } finally {
-                runCatching { socket.close() }
-            }
-        }
-        SoftApTrace.failure("gateway_probe", "gateway" to gateway, "result" to lastFailure)
-        return GatewayProbe(false, lastFailure)
     }
 
     /**
@@ -625,8 +567,6 @@ class ScopedSoftApNetwork(private val context: Context) {
          * dnsmasq (DHCP/DNS) on the hotspot, then the glasses' local HTTP servers. Any answer —
          * accept or refuse — proves the path; only silence fails it.
          */
-        private val GATEWAY_PROBE_PORTS = intArrayOf(53, 8089, 80)
-        private const val GATEWAY_PROBE_TIMEOUT_MS = 2_000
 
         /**
          * How long the address is given to appear in the kernel table after the callbacks agree.

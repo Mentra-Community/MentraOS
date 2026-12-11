@@ -51,16 +51,32 @@ internal class WifiDirectJoin(context: Context) {
     private var onLost: (() -> Unit)? = null
     private var releases = 0
 
-    /** Whether the phone and the connected glasses can hold this link now, once the glasses have said what they support. */
-    fun available(): Boolean {
-        val blocker = blocker() ?: return true
-        if (blocker == PHONE_HOTSPOT_ON) SoftApTrace.stage("wifi_direct_skipped_phone_hotspot_on")
-        return false
+    /** Which link the connected glasses get, and why. */
+    data class Choice(val wifiDirect: Boolean, val reason: String)
+
+    /**
+     * The link kind for the connected glasses, decided once they have said what they support in
+     * their `version_info`: Wi-Fi Direct when they advertise it, unless this phone can't hold a group
+     * (Android 9, or its own hotspot on: asked for a group then, Samsung offers to turn the person's
+     * hotspot off, and the glasses' hotspot works beside it). Throws when the glasses never say.
+     */
+    @Throws(ScopedNetworkError::class)
+    fun choose(): Choice {
+        val version = GlassesWifiDirect.awaitVersion(CAPABILITY_WAIT_MS)
+            ?: throw ScopedNetworkError.RequestFailed("glasses_capability_unknown")
+        val choice = when {
+            version < 1 -> Choice(false, "the glasses don't advertise Wi-Fi Direct")
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> Choice(false, "Android ${Build.VERSION.SDK_INT} can't join a Wi-Fi Direct group")
+            phoneHotspotOn() -> Choice(false, "this phone's own hotspot is on")
+            else -> Choice(true, "the glasses advertise wifi_direct_version $version")
+        }
+        SoftApTrace.stage("link_kind", "wifiDirect" to choice.wifiDirect, "reason" to choice.reason)
+        return choice
     }
 
     @Throws(ScopedNetworkError::class)
     fun join(onLost: () -> Unit): Joined {
-        blocker()?.let { throw ScopedNetworkError.RequestFailed("wifi_direct_$it") }
+        choose().takeUnless { it.wifiDirect }?.let { throw ScopedNetworkError.RequestFailed("wifi_direct_unavailable: ${it.reason}") }
         val releasesAtStart = synchronized(lock) { releases }
         val cancelled = { synchronized(lock) { releases != releasesAtStart } }
 
@@ -208,20 +224,6 @@ internal class WifiDirectJoin(context: Context) {
         synchronized(lock) { if (wake === latch) wake = null }
         if (cancelled()) throw ScopedNetworkError.Cancelled("the Wi-Fi Direct group")
         if (!done) throw ScopedNetworkError.RequestFailed(timeoutReason)
-    }
-
-    /** Why the phone can't use Wi-Fi Direct with these glasses now, or null. */
-    private fun blocker(): String? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "android_too_old"
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) return "unsupported"
-        val wifi = context.getSystemService(WifiManager::class.java)
-        if (wifi == null || !wifi.isWifiEnabled) return "wifi_off"
-        // Many phones can't hold a Wi-Fi Direct group while their own hotspot is on: asked for one,
-        // Samsung offers to turn the person's hotspot off. The glasses' hotspot works beside it.
-        if (phoneHotspotOn()) return PHONE_HOTSPOT_ON
-        if (context.checkSelfPermission(nearbyPermission()) != PackageManager.PERMISSION_GRANTED) return "permission"
-        if (GlassesWifiDirect.awaitVersion(CAPABILITY_WAIT_MS) < 1) return "glasses_unsupported"
-        return null
     }
 
     /**
@@ -452,7 +454,6 @@ internal class WifiDirectJoin(context: Context) {
         fun sharesOverWifi(tethered: List<String>): Boolean = tethered.any { !NOT_WIFI_TETHER.containsMatchIn(it) }
 
         private val NOT_WIFI_TETHER = Regex("^(rndis|usb|ncm|bt-pan|eth|p2p)")
-        const val PHONE_HOTSPOT_ON = "phone_hotspot_on"
         // TetheringManager's ACTION_TETHER_STATE_CHANGED and EXTRA_ACTIVE_TETHER, which are system API.
         const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
         const val EXTRA_ACTIVE_TETHER = "tetherArray"
@@ -485,6 +486,7 @@ internal class WifiDirectJoin(context: Context) {
         /** How long the OS gets to answer a group query or removal; it answers within milliseconds. */
         const val OS_ANSWER_TIMEOUT_MS = 5_000L
         /** The glasses answer `request_version` within a few seconds of connecting. */
-        const val CAPABILITY_WAIT_MS = 10_000L
+        /** The glasses answer `version_info` within seconds of connecting; Live 2 can take longer. */
+        const val CAPABILITY_WAIT_MS = 30_000L
     }
 }

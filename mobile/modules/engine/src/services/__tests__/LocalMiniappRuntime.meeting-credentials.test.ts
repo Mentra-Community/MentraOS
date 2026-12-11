@@ -45,7 +45,7 @@ function fixture() {
     parseAcsOutgoingVideo: () => undefined,
     softapTrace: () => {},
     softapTraceFailure: () => {},
-    SoftapCallError: class extends Error {},
+    MeetingJoinError: class extends Error {},
     acsMeetingService: {leaveIfOwner: async () => {}},
   }
   const Host = new Function(...Object.keys(scope), `${compiled}; return Host`)(...Object.values(scope))
@@ -57,7 +57,7 @@ function fixture() {
     requireManifestPermission: () => true,
     requireOsPermission: async () => true,
     sendResult: (...args: unknown[]) => results.push(args),
-    joinSoftapMeeting: async (_pkg: string, args: unknown) => {
+    joinGlassesVideoMeeting: async (_pkg: string, args: unknown) => {
       joined.push(args)
       return {state: "connected"}
     },

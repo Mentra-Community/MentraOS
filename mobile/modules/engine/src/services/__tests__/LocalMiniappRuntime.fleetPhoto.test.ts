@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs"
 
 import {fleetEvents, type FleetPhotoEvent} from "../fleet/fleetEvents"
 
-// Same approach as LocalMiniappRuntime.softap.test.ts: run the shipped handlePhoto against faked I/O instead of
+// Same approach as LocalMiniappRuntime.meeting.test.ts: run the shipped handlePhoto against faked I/O instead of
 // loading the Expo app singleton and every hardware service behind it.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
 // From the permission check and option parsing handlePhoto shares with camera.capture().
