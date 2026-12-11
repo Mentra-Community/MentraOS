@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, it, mock, spyOn} from "bun:test"
+import {afterEach, beforeEach, describe, expect, it, jest, mock, spyOn} from "bun:test"
 
 import {cloudClientService} from "./cloudClientServiceTestMock"
 
@@ -33,6 +33,10 @@ class FakeWebSocket {
   }
   close() {
     this.closed = true
+  }
+  /** A text frame as it arrives. */
+  receive(data: string) {
+    this.onmessage?.({data})
   }
   /** The laptop sends a frame. */
   serve(frame: object) {
@@ -74,6 +78,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  jest.useRealTimers()
   devServerBridge.disconnect(PACKAGE)
   devServerBridge.onCheck(null)
   ;(globalThis as {WebSocket: unknown}).WebSocket = realWebSocket
@@ -181,8 +186,72 @@ describe("DevServerBridge: whether the dev server is away", () => {
   })
 })
 
+describe("DevServerBridge: a connection that never answers", () => {
+  it("is dropped once, counted from its creation, and opened again", () => {
+    jest.useFakeTimers()
+    devServerBridge.connect(PACKAGE, CONSOLE)
+    const first = FakeWebSocket.last!
+    // It never opens, and never closes on its own.
+    jest.advanceTimersByTime(1_000)
+    expect(first.closed).toBe(true)
+    first.onclose?.()
+    expect(devServerBridge.isServerAway(PACKAGE)).toBe(true)
+    expect(logSpy.mock.calls.filter(([line]) => String(line).includes("reconnect in"))).toHaveLength(1)
+    jest.advanceTimersByTime(2_000)
+    expect(FakeWebSocket.opened).toEqual([CONSOLE, CONSOLE])
+  })
+})
+
 describe("DevServerBridge: through Mentra's dev relay", () => {
   const RELAY_CONSOLE = "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev"
+  const RELAY_PACKAGE = `${PACKAGE}@dev`
+
+  /** Connect through the relay, then switch to fake timers before the server answers hello. */
+  async function connectRelay(): Promise<FakeWebSocket> {
+    cloudClientService.getMiniappAuthToken = async () => ({
+      token: "dev-token",
+      mentraUserId: "user",
+      tenantId: "mentra",
+      expiresAt: 0,
+    })
+    devServerBridge.connect(RELAY_PACKAGE, RELAY_CONSOLE)
+    for (let i = 0; i < 50 && !FakeWebSocket.opened.length; i++) await Bun.sleep(1)
+    const ws = FakeWebSocket.last!
+    jest.useFakeTimers()
+    ws.onopen?.()
+    ws.serve({type: "hello-ack", protocol: "mentra-dev/1"})
+    return ws
+  }
+
+  it("pings the relay and keeps a connection that answers", async () => {
+    try {
+      const ws = await connectRelay()
+      for (let i = 0; i < 8; i++) {
+        jest.advanceTimersByTime(15_000)
+        ws.receive("mentra-relay-pong")
+      }
+      expect(ws.sent.filter((frame) => frame === "mentra-relay-ping")).toHaveLength(8)
+      expect(ws.closed).toBe(false)
+      expect(devServerBridge.isServerAway(RELAY_PACKAGE)).toBe(false)
+    } finally {
+      devServerBridge.disconnect(RELAY_PACKAGE)
+    }
+  })
+
+  it("drops a connection that went silent without closing, and opens a new one", async () => {
+    try {
+      const ws = await connectRelay()
+      jest.advanceTimersByTime(75_000)
+      expect(ws.closed).toBe(true)
+      expect(devServerBridge.isServerAway(RELAY_PACKAGE)).toBe(true)
+      jest.advanceTimersByTime(2_000)
+      jest.useRealTimers()
+      for (let i = 0; i < 100 && FakeWebSocket.opened.length < 2; i++) await Bun.sleep(25)
+      expect(FakeWebSocket.opened).toEqual([RELAY_CONSOLE, RELAY_CONSOLE])
+    } finally {
+      devServerBridge.disconnect(RELAY_PACKAGE)
+    }
+  })
 
   it("carries the build's local-build token, which a local address never gets", async () => {
     const asked: unknown[] = []

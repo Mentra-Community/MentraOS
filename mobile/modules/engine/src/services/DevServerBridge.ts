@@ -25,7 +25,12 @@
  * miss when re-launching the dev server.
  *
  * At Mentra's dev relay (`mentra dev`, signed in) the connection carries the build's local-build miniapp token, as
- * every request there does: the relay lets only the build's developer through.
+ * every request there does: the relay lets only the build's developer through. There a connection can die without a
+ * close (a phone network that changed or slept), so it pings the relay, which answers by itself, and one that hears
+ * nothing for a while is dropped and opened again, as `mentra dev`'s own connection is (sdk/miniapp-cli relay-protocol).
+ *
+ * A connection has until the server's hello-ack to answer, counted from when it is created: one that never opens is
+ * dropped too.
  */
 
 import {getUiSeams} from "../runtime/bootstrap"
@@ -37,6 +42,11 @@ const PROTOCOL_VERSION = "mentra-dev/1"
 const HELLO_TIMEOUT_MS = 1_000
 /** Through the relay the answer crosses the internet twice, from wherever the phone is. */
 const RELAY_HELLO_TIMEOUT_MS = 10_000
+/** The relay's heartbeat, as `mentra dev` sends it (sdk/miniapp-cli/src/relay-protocol.ts). */
+const RELAY_PING = "mentra-relay-ping"
+const RELAY_PONG = "mentra-relay-pong"
+const RELAY_PING_INTERVAL_MS = 15_000
+const RELAY_DEAD_AFTER_MS = 60_000
 const BACKOFF_MIN_MS = 1_000
 const BACKOFF_MAX_MS = 30_000
 const RING_BUFFER_MAX_ENTRIES = 100
@@ -229,8 +239,7 @@ class DevServerBridge {
   private openSocket(packageName: string, entry: BridgeEntry): void {
     if (entry.state === "closed") return
     entry.state = "connecting"
-    if (!isDevelopmentRelayUrl(entry.url))
-      return this.attach(packageName, entry, new WebSocket(entry.url), HELLO_TIMEOUT_MS)
+    if (!isDevelopmentRelayUrl(entry.url)) return this.attach(packageName, entry, new WebSocket(entry.url), false)
     // Loaded here: only a relay build needs Mentra's sign-in.
     void import("./CloudClientService")
       .then(({cloudClientService}) =>
@@ -248,7 +257,7 @@ class DevServerBridge {
           packageName,
           entry,
           new RNWebSocket(entry.url, undefined, {headers: {Authorization: `Bearer ${token}`}}),
-          RELAY_HELLO_TIMEOUT_MS,
+          true,
         )
       })
       .catch((error) => {
@@ -260,16 +269,29 @@ class DevServerBridge {
       })
   }
 
-  private attach(packageName: string, entry: BridgeEntry, ws: WebSocket, helloTimeoutMs: number): void {
+  private attach(packageName: string, entry: BridgeEntry, ws: WebSocket, relay: boolean): void {
     entry.ws = ws
 
-    let helloTimer: ReturnType<typeof setTimeout> | null = null
     let helloAcked = false
+    let heard = Date.now()
+    let pinger: ReturnType<typeof setInterval> | null = null
+    let torndown = false
+    const helloTimeoutMs = relay ? RELAY_HELLO_TIMEOUT_MS : HELLO_TIMEOUT_MS
+    let helloTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      if (!helloAcked) teardown(`no hello-ack within ${helloTimeoutMs}ms`)
+    }, helloTimeoutMs)
 
+    // Once per socket: the close that follows a drop changes nothing.
     const teardown = (reason: string): void => {
+      if (torndown) return
+      torndown = true
       if (helloTimer) {
         clearTimeout(helloTimer)
         helloTimer = null
+      }
+      if (pinger) {
+        clearInterval(pinger)
+        pinger = null
       }
       try {
         ws.close()
@@ -293,20 +315,15 @@ class DevServerBridge {
         ws.send(JSON.stringify({type: "hello", protocol: PROTOCOL_VERSION}))
       } catch {
         teardown("hello send failed")
-        return
       }
-      helloTimer = setTimeout(() => {
-        if (!helloAcked) {
-          teardown("hello-ack timeout")
-        }
-      }, helloTimeoutMs)
     }
 
     ws.onmessage = (ev) => {
       // A socket this entry replaced or closed speaks for nobody any more.
       if (entry.ws !== ws || entry.state === "closed") return
+      heard = Date.now()
       const data = typeof ev.data === "string" ? ev.data : null
-      if (!data) return
+      if (!data || data === RELAY_PONG) return
       let parsed: {type?: string; protocol?: string} | null = null
       try {
         parsed = JSON.parse(data)
@@ -327,6 +344,16 @@ class DevServerBridge {
         }
         entry.state = "connected"
         entry.attempts = 0
+        if (relay) {
+          pinger = setInterval(() => {
+            if (Date.now() - heard > RELAY_DEAD_AFTER_MS) return teardown("the relay went silent")
+            try {
+              ws.send(RELAY_PING)
+            } catch {
+              /* the close that follows tears it down */
+            }
+          }, RELAY_PING_INTERVAL_MS)
+        }
         this.notifyServerChanged()
         console.log(`${LOG_TAG}: ${packageName} connected to ${entry.url}`)
         this.flushRingBuffer(packageName, entry)
