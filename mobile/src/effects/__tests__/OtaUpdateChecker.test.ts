@@ -1,9 +1,17 @@
 import {
   checkBesUpdate,
   checkVersionUpdateAvailable,
+  componentList,
   getPendingUpdatePromptAction,
   getLatestVersionInfo,
 } from "@/effects/OtaUpdateChecker"
+
+describe("componentList", () => {
+  // Tests load no translations, so translate() returns the copy key.
+  it("names each update by its component copy, not its manifest key", () => {
+    expect(componentList(["apk", "mtk", "bes"])).toBe("ota:componentApk, ota:componentMtk, ota:componentBes")
+  })
+})
 
 describe("getPendingUpdatePromptAction", () => {
   it("waits for WiFi status on glasses without hotspot OTA", () => {

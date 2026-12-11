@@ -6,6 +6,17 @@ import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import showAlert, {type AlertButton, dismissAlert} from "@/utils/AlertUtils"
 import {hasAlertHost} from "@/contexts/ModalContext"
 import {translate} from "@/i18n/translate"
+
+/** The updates by what each one is ("System firmware", not the manifest key "mtk"), as on the progress screen. */
+const componentKey: Record<string, "ota:componentApk" | "ota:componentMtk" | "ota:componentBes"> = {
+  apk: "ota:componentApk",
+  mtk: "ota:componentMtk",
+  bes: "ota:componentBes",
+}
+
+export function componentList(updates: string[]): string {
+  return updates.map((update) => (componentKey[update] ? translate(componentKey[update]) : update)).join(", ")
+}
 import {usePathname} from "expo-router"
 import {BgTimer, engine, type VersionInfo} from "@mentra/engine"
 import {fetchVersionInfo} from "@mentra/engine-host-internal"
@@ -295,7 +306,7 @@ export function OtaUpdateChecker() {
     const deviceName = defaultWearable || "Glasses"
     const updateCount = pending.updates.length
     const isDowngrade = pending.isDowngrade
-    const updateList = pending.updates.join(", ").toUpperCase()
+    const updateList = componentList(pending.updates)
     const updateMessage = isDowngrade
       ? translate("ota:downgradeDescriptionShort") + (superMode ? ` (${updateList})` : "")
       : superMode
@@ -455,7 +466,7 @@ export function OtaUpdateChecker() {
           const deviceName = defaultWearable || "Glasses"
           // Super mode shows technical details (APK, MTK, BES), normal mode shows simple count
           const updateCount = updates.length
-          const updateList = updates.join(", ").toUpperCase() // "APK, MTK, BES"
+          const updateList = componentList(updates)
           const updateMessage = isApkDowngrade
             ? translate("ota:downgradeDescriptionShort") + (superMode ? ` (${updateList})` : "")
             : superMode
