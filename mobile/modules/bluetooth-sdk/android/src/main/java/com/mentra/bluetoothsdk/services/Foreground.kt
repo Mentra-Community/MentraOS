@@ -1,5 +1,6 @@
 package com.mentra.bluetoothsdk.services
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -9,7 +10,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.mentra.bluetoothsdk.Bridge
@@ -21,6 +24,8 @@ class ForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "MentraServiceChannel"
         const val NOTIFICATION_ID = 1001
+        // Android drops notification updates that arrive too quickly, so wait for the state to settle.
+        private const val NOTIFICATION_REFRESH_DELAY_MS = 500L
         const val ACTION_REFRESH_TYPES =
                 "com.mentra.bluetoothsdk.services.action.REFRESH_FOREGROUND_SERVICE_TYPES"
 
@@ -73,6 +78,18 @@ class ForegroundService : Service() {
     }
 
     private var locationTypeRequested = false
+    private var currentServiceType = 0
+    private var storeListenerId: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // notify() replaces the text without re-running Android's foreground-service type checks,
+    // which can reject startForeground() while the app is in the background.
+    private val refreshNotification = Runnable {
+        if (storeListenerId != null) {
+            getSystemService(NotificationManager::class.java)
+                    .notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
 
     private val declaredServiceTypes: Int by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -87,6 +104,12 @@ class ForegroundService : Service() {
         super.onCreate()
         Bridge.log("ForegroundService: onCreate() called")
         BleTraceLogger.logLifecycle(this, "ForegroundService", "service_create")
+        storeListenerId = DeviceStore.store.addListener { category, changes ->
+            if (category == "glasses" && "connected" in changes) {
+                mainHandler.removeCallbacks(refreshNotification)
+                mainHandler.postDelayed(refreshNotification, NOTIFICATION_REFRESH_DELAY_MS)
+            }
+        }
         // Enter the foreground immediately using a type allowed by the host manifest.
         // onStartCommand() replaces this bootstrap type with the
         // eligible long-running types, deliberately omitting dataSync so Android 15's
@@ -149,15 +172,8 @@ class ForegroundService : Service() {
 
     private fun startForegroundWithType(serviceType: Int) {
         createNotificationChannel()
-
-        val notification =
-                NotificationCompat.Builder(this, CHANNEL_ID)
-                        .setContentTitle("Mentra Connected")
-                        .setContentText(getNotificationText(serviceType))
-                        .setSmallIcon(android.R.drawable.ic_dialog_info)
-                        .setPriority(NotificationCompat.PRIORITY_LOW)
-                        .setOngoing(true)
-                        .build()
+        currentServiceType = serviceType
+        val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             Bridge.log(
@@ -168,6 +184,20 @@ class ForegroundService : Service() {
             Bridge.log("ForegroundService: Starting foreground (pre-Q, no service types)")
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+    private fun buildNotification(): Notification {
+        val connected = DeviceStore.get("glasses", "connected") == true
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(if (connected) "Mentra Connected" else "Mentra")
+                .setContentText(
+                        if (connected) getNotificationText(currentServiceType)
+                        else "Glasses not connected"
+                )
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .build()
     }
 
     private fun detectServiceType(): Int {
@@ -331,6 +361,11 @@ class ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        storeListenerId?.let { DeviceStore.store.removeListener(it) }
+        storeListenerId = null
+        mainHandler.removeCallbacks(refreshNotification)
+        // A refresh between stopService() and onDestroy() outlives the service's own notification.
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         BleTraceLogger.logLifecycle(this, "ForegroundService", "service_destroy")
         super.onDestroy()
     }
