@@ -12,6 +12,7 @@ import com.mentra.acsmeeting.video.VideoProfile
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
+import kotlin.concurrent.thread
 
 class AcsMeetingModule : Module() {
   private var session: AcsMeetingSession? = null
@@ -78,24 +79,34 @@ class AcsMeetingModule : Module() {
      * Sign in to ACS before the glasses link is up, so [join] after it is a media bind, not another
      * `createCallAgent`. Internet traffic uses the phone's default network, whatever it is.
      */
-    AsyncFunction("prepareAgent") { options: Map<String, Any?> ->
-      traced("prepare_agent", "hasSession" to (session != null)) {
-        val token = options["token"] as? String ?: throw IllegalArgumentException("token is required")
-        val displayName = options["displayName"] as? String
-        val context = appContext.reactContext ?: throw IllegalStateException("no react context")
-        val meeting = session ?: AcsMeetingSession(
-          context.applicationContext,
-          onState = { sendEvent("onState", it) },
-          onIncomingPcm = { base64, rate, channels ->
-            sendEvent(
-              "onIncomingPcm",
-              mapOf("base64" to base64, "sampleRate" to rate, "channels" to channels),
-            )
-          },
-          scopedNetwork = getOrCreateScopedNetwork(context),
-        ).also { session = it }
-        meeting.prepareAgent(token, displayName, options["identityMode"] as? String ?: "guest")
-        meeting.snapshot()
+    AsyncFunction("prepareAgent") { options: Map<String, Any?>, promise: Promise ->
+      val hadSession = session != null
+      val token = options["token"] as? String ?: throw IllegalArgumentException("token is required")
+      val displayName = options["displayName"] as? String
+      val context = appContext.reactContext ?: throw IllegalStateException("no react context")
+      val meeting = session ?: AcsMeetingSession(
+        context.applicationContext,
+        onState = { sendEvent("onState", it) },
+        onIncomingPcm = { base64, rate, channels ->
+          sendEvent(
+            "onIncomingPcm",
+            mapOf("base64" to base64, "sampleRate" to rate, "channels" to channels),
+          )
+        },
+        scopedNetwork = getOrCreateScopedNetwork(context),
+      ).also { session = it }
+      // Signing in takes seconds. Expo runs every module's AsyncFunction on one shared thread, so
+      // waiting on it would hold up the glasses Wi-Fi link that comes up alongside the sign-in.
+      thread(name = "acs-prepare-agent") {
+        try {
+          val snapshot = traced("prepare_agent", "hasSession" to hadSession) {
+            meeting.prepareAgent(token, displayName, options["identityMode"] as? String ?: "guest")
+            meeting.snapshot()
+          }
+          promise.resolve(snapshot)
+        } catch (error: Throwable) {
+          promise.reject("PREPARE_AGENT_FAILED", error.message ?: error.javaClass.simpleName, error)
+        }
       }
     }
 
