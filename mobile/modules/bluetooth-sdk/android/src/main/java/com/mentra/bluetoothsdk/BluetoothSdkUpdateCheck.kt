@@ -88,13 +88,22 @@ internal class BluetoothSdkUpdateCheck(
 ) {
     private val appContext = context.applicationContext
     private val lock = Any()
+    private var started = false
     private var stopped = false
+    private var generation = 0L
     private var reprint: ScheduledFuture<*>? = null
 
     fun start() {
+        val ticket = synchronized(lock) {
+            if (started && !stopped) return
+            started = true
+            stopped = false
+            generation += 1
+            generation
+        }
         if (!isCheckable(sdkVersion)) return
         try {
-            executor.execute { runCatching { check() } }
+            executor.execute { runCatching { check(ticket) } }
         } catch (_: RejectedExecutionException) {
         }
     }
@@ -102,21 +111,22 @@ internal class BluetoothSdkUpdateCheck(
     fun stop() {
         synchronized(lock) {
             stopped = true
+            generation += 1
             reprint?.cancel(false)
             reprint = null
         }
     }
 
-    private fun check() {
+    private fun check(ticket: Long) {
         val response = transport(requestBody().toString()) ?: return
         val result = BluetoothSdkUpdateCheckResult.parse(response) ?: return
         val banner = BluetoothSdkUpdateNotice.banner(sdkVersion, result, surface) ?: return
         synchronized(lock) {
-            if (stopped) return
+            if (stopped || ticket != generation) return
             onNotice(banner, result)
             reprint =
                 executor.scheduleAtFixedRate(
-                    { synchronized(lock) { if (!stopped) onNotice(banner, result) } },
+                    { synchronized(lock) { if (!stopped && ticket == generation) onNotice(banner, result) } },
                     REPRINT_INTERVAL_MINUTES,
                     REPRINT_INTERVAL_MINUTES,
                     TimeUnit.MINUTES,
