@@ -2,7 +2,7 @@
 
 import {afterEach, describe, expect, test} from "bun:test"
 import {createHash} from "node:crypto"
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {dirname, join} from "node:path"
 import JSZip from "jszip"
@@ -11,6 +11,7 @@ import {
   buildDevUrl,
   createBuildQueue,
   createDevRequestHandler,
+  runBuild,
   servedZipName,
   type DevRequestHandlerOptions,
 } from "./dev"
@@ -425,5 +426,21 @@ describe("createBuildQueue: one build at a time", () => {
     await next
     expect(count).toBe(2)
     expect(await settled(queue.idle())).toBe(true)
+  })
+})
+
+describe("runBuild: the project's build.ts", () => {
+  test("sees an environment variable the dev script set after it started", async () => {
+    const root = project()
+    write(root, "build.ts", 'await Bun.write("build-env.txt", process.env.MENTRA_DEV_TEST_API_URL ?? "unset")\n')
+    const previous = process.env.MENTRA_DEV_TEST_API_URL
+    process.env.MENTRA_DEV_TEST_API_URL = "http://192.168.1.5:8787"
+    try {
+      await runBuild(root)
+    } finally {
+      if (previous === undefined) delete process.env.MENTRA_DEV_TEST_API_URL
+      else process.env.MENTRA_DEV_TEST_API_URL = previous
+    }
+    expect(readFileSync(join(root, "build-env.txt"), "utf-8")).toBe("http://192.168.1.5:8787")
   })
 })
