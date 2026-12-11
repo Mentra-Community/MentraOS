@@ -254,7 +254,9 @@ bunx @mentra/cli@dev dev --backend-port 3150   # --backend-port: your backend, i
 It also opens your build at a Mentra address, `https://mentra.run/<tunnel>/`,
 and prints a link that opens it in the Mentra App from any network the phone
 has, cellular included. Saves reload through it, and your backend is at
-`<address>__backend/`: point the miniapp at that URL. Only your own Mentra
+`<address>__backend/`. When your `backendUrl` setting's default names a
+variable (`"${EXAMPLE_BACKEND_URL}"`), `dev` sets it to that address for the
+build. Only your own Mentra
 account reaches that address, from the Mentra App you're signed in to: the
 relay checks every request, and your computer opens no port. The address stays
 the same for you and that package, so the phone keeps its install.

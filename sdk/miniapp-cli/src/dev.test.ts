@@ -13,6 +13,7 @@ import {
   createDevRequestHandler,
   servedZipName,
   type DevRequestHandlerOptions,
+  runBuild,
 } from "./dev"
 import {buildBundle, iconFromArchive, pack} from "./pack"
 import {generatePackageSigningKey} from "./package-signing-key"
@@ -425,5 +426,20 @@ describe("createBuildQueue: one build at a time", () => {
     await next
     expect(count).toBe(2)
     expect(await settled(queue.idle())).toBe(true)
+  })
+})
+
+describe("runBuild", () => {
+  test("gives build.ts the environment as it is now, with the backend address dev set after starting", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-build-"))
+    writeFileSync(join(dir, "build.ts"), 'await Bun.write("out.txt", process.env.RUN_BUILD_TEST_URL ?? "unset")\n')
+    process.env.RUN_BUILD_TEST_URL = "https://relay.test/abc/__backend"
+    try {
+      await runBuild(dir)
+      expect(await Bun.file(join(dir, "out.txt")).text()).toBe("https://relay.test/abc/__backend")
+    } finally {
+      delete process.env.RUN_BUILD_TEST_URL
+      rmSync(dir, {recursive: true, force: true})
+    }
   })
 })

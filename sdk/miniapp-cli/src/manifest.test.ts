@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {validateManifest, withEnvironmentDefaults, withHostVersion} from './manifest';
+import {backendUrlVariable, validateManifest, withEnvironmentDefaults, withHostVersion} from './manifest';
 
 const minimalValid = {
   packageName: 'com.example.app',
@@ -454,5 +454,17 @@ describe('withEnvironmentDefaults', () => {
   test('a manifest without one is the same object', () => {
     const plain = {packageName: 'com.example.app', configuration: [{key: 'mode', type: 'string', default: 'auto'}]};
     expect(withEnvironmentDefaults(plain, {})).toBe(plain);
+  });
+});
+
+describe('backendUrlVariable', () => {
+  test('names the variable the backendUrl default reads, the one `dev` fills with the relay', () => {
+    const config = (entries: unknown[]) => ({configuration: entries});
+    expect(backendUrlVariable(config([{key: 'backendUrl', type: 'url', default: '${EXAMPLE_BACKEND_URL}'}]))).toBe(
+      'EXAMPLE_BACKEND_URL',
+    );
+    expect(backendUrlVariable(config([{key: 'backendUrl', type: 'url', default: 'https://api.example.com'}]))).toBeNull();
+    expect(backendUrlVariable(config([{key: 'other', type: 'url', default: '${OTHER_URL}'}]))).toBeNull();
+    expect(backendUrlVariable({})).toBeNull();
   });
 });

@@ -59,7 +59,9 @@ everything.
 `bunx @mentra/cli@dev dev` instead. It runs this same `dev` and also opens it
 through Mentra's dev relay at `https://mentra.run/<tunnel>/`, which only your
 Mentra account reaches, and prints the link that opens it in the Mentra App.
-`--backend-port <port>` carries your local backend too, at `<address>__backend/`.
+`--backend-port <port>` carries your local backend too, at `<address>__backend/`,
+and gives the build that address in the variable your `backendUrl` setting's
+default names.
 See [Build against your own machine](/app-devs/getting-started/publish#build-against-your-own-machine).
 
 `dev` runs your miniapp the way an installed one runs: the Mentra App installs

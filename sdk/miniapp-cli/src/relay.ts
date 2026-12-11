@@ -9,6 +9,10 @@ import {
   encodeFrame,
   FRAME_BODY,
   FRAME_END,
+  RELAY_DEAD_AFTER_MS,
+  RELAY_PING,
+  RELAY_PING_INTERVAL_MS,
+  RELAY_PONG,
   RELAY_REPLACED,
   FRAME_WS_BINARY,
   FRAME_WS_TEXT,
@@ -47,18 +51,26 @@ export function relayConnectUrl(relay: string, packageName: string): string {
   return url.href;
 }
 
-/** Keep the tunnel open, reconnecting with backoff, until `stop()`. `onReady` gets its address each time it opens. */
+/**
+ * Keep the tunnel open, reconnecting with backoff, until `stop()`. `onReady` gets its address each time it opens. A
+ * connection the heartbeat finds dead (`relay-protocol.ts`) is dropped and opened again, as a closed one is.
+ */
 export function openRelayTunnel(options: {
   relay: RelayOptions;
   packageName: string;
   devPort: number;
   onReady: (address: string) => void;
   onError: (message: string) => void;
+  /** The heartbeat's timing; tests shorten it. */
+  heartbeat?: {intervalMs: number; deadAfterMs: number};
 }): RelayTunnel {
+  const heartbeat = options.heartbeat ?? {intervalMs: RELAY_PING_INTERVAL_MS, deadAfterMs: RELAY_DEAD_AFTER_MS};
   let stopped = false;
   let socket: WebSocket | null = null;
   let delay = RECONNECT_MIN_MS;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // An outage is reported once, and its end too, however many retries it takes.
+  let unreachable = false;
 
   const connect = async () => {
     let token: string;
@@ -75,11 +87,36 @@ export function openRelayTunnel(options: {
     ws.binaryType = 'arraybuffer';
     socket = ws;
     const session = relaySession(ws, options.devPort, options.relay.backendPort);
+    let heard = Date.now();
+    let ready = false;
+    // Each tick sends a ping; a connection that answered nothing since, ping included, is dead.
+    const pinger = setInterval(() => {
+      if (stopped) return drop();
+      if (Date.now() - heard > heartbeat.deadAfterMs) return drop('Relay: the connection went silent; reconnecting');
+      if (ws.readyState === WebSocket.OPEN) ws.send(RELAY_PING);
+    }, heartbeat.intervalMs);
+    // Once: a close after a drop, or a drop after a close, changes nothing.
+    const drop = (warning?: string) => {
+      clearInterval(pinger);
+      if (socket !== ws) return;
+      socket = null;
+      session.closeAll();
+      if (warning) {
+        options.onError(warning);
+        ws.close();
+      }
+      schedule();
+    };
     ws.addEventListener('message', (event) => {
+      heard = Date.now();
       if (typeof event.data !== 'string') return session.frame(event.data as ArrayBuffer);
+      if (event.data === RELAY_PONG) return;
       const message = JSON.parse(event.data) as RelayToDev;
       if (message.type === 'ready') {
+        ready = true;
         delay = RECONNECT_MIN_MS;
+        if (unreachable) options.onError('Relay: connected again');
+        unreachable = false;
         options.onReady(message.url);
       } else if (message.type === 'error') {
         options.onError(`Relay: ${message.message}`);
@@ -88,14 +125,17 @@ export function openRelayTunnel(options: {
       }
     });
     ws.addEventListener('close', (event) => {
-      session.closeAll();
-      if (socket === ws) socket = null;
       // Another `mentra dev` for this miniapp and account took the tunnel: taking it back would only fight it.
-      if (event.code === RELAY_REPLACED) {
+      if (event.code === RELAY_REPLACED && socket === ws) {
         stopped = true;
-        return options.onError('Relay: another `mentra dev` of this miniapp took over its tunnel');
+        options.onError('Relay: another `mentra dev` of this miniapp took over its tunnel');
+      } else if (!ready && !stopped && !unreachable) {
+        unreachable = true;
+        options.onError(
+          `Relay: can't connect to ${options.relay.url} (${event.reason || event.code}); retrying until it answers`,
+        );
       }
-      schedule();
+      drop();
     });
   };
 
@@ -147,7 +187,14 @@ export function relaySession(relay: WebSocket, devPort: number, backendPort: num
         // The bytes as the server sent them, so they match its Content-Encoding.
         decompress: false,
       } as RequestInit);
-      send({type: 'response', id, status: response.status, headers: forwardedHeaders(response.headers.entries())});
+      const length = response.headers.get('content-length');
+      send({
+        type: 'response',
+        id,
+        status: response.status,
+        headers: forwardedHeaders(response.headers.entries()),
+        ...(length && message.method !== 'HEAD' ? {length: Number(length)} : {}),
+      });
       const reader = response.body?.getReader();
       for (let read = await reader?.read(); read && !read.done; read = await reader!.read()) {
         for (const frame of bodyFrames(id, read.value)) sendFrame(frame);
