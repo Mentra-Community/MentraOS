@@ -11,8 +11,11 @@ export interface LogEntry {
 
 class LogRingBuffer {
   private logs: LogEntry[] = []
-  private maxAgeMs = 10 * 60 * 1000
-  private maxEntries = 10000
+  // A report attaches this buffer as its phone log: it must reach back past the
+  // problem, which a person often reports several minutes later. About 150
+  // entries a minute is usual; the cap bounds a noisy stretch (~6 MB of JSON).
+  private maxAgeMs = 30 * 60 * 1000
+  private maxEntries = 30000
   private isIntercepting = false
 
   append(entry: Omit<LogEntry, "timestamp">) {
@@ -39,11 +42,12 @@ class LogRingBuffer {
   }
 
   private prune() {
+    // Entries are appended in time order, so the expired ones are a prefix.
     const cutoff = Date.now() - this.maxAgeMs
-    this.logs = this.logs.filter((l) => l.timestamp > cutoff)
-    if (this.logs.length > this.maxEntries) {
-      this.logs = this.logs.slice(-this.maxEntries)
-    }
+    let expired = 0
+    while (expired < this.logs.length && this.logs[expired].timestamp <= cutoff) expired++
+    const drop = Math.max(expired, this.logs.length - this.maxEntries)
+    if (drop > 0) this.logs.splice(0, drop)
   }
 
   startConsoleInterception() {
