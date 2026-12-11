@@ -9,14 +9,17 @@
 // in the release is left out. The phone resolves its glasses' entry, checks its
 // sha256 and hands the glasses that manifest (mobile/modules/engine/src/
 // services/otaManifestUrl.ts modelManifestUrl): glasses never read the index.
-// A file without those keys is a model manifest itself (every release before
-// the index, and self-hosted ones): Mentra Live 2's carries product
-// "mentra-live-2", any other is Mentra Live's.
+// An index holds nothing but those keys. Any other file is a model manifest
+// itself (every release before the index, and self-hosted ones): Mentra Live
+// 2's carries product "mentra-live-2", any other is Mentra Live's.
 //
-// Usage: ota-index.mjs <releaseVersion> <model> <manifest.json> <url> [<model> <manifest.json> <url>]
-//   prints the index.
+// Usage: ota-index.mjs [--extend <index.json> <index url>] <releaseVersion> <model> <manifest.json> <url> [...]
+//   prints the index. With --extend, the index read from <index url> into
+//   <index.json> (absent: none yet) keeps every model it names and gains
+//   these: a PR build adds each model's manifest as soon as that model's
+//   firmware exists, whichever comes first (.github/ci/publish-pr-ota-model.sh).
 import {createHash} from "node:crypto"
-import {readFileSync} from "node:fs"
+import {existsSync, readFileSync} from "node:fs"
 
 export const OTA_MODELS = ["mentra_live", "mentra_live_2"]
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
@@ -39,11 +42,14 @@ function parse(bytes, where) {
 }
 
 /**
- * An index always names Mentra Live's manifest. Releases before the index pinned Mentra Live's manifest with a
- * nested mentra_live_2 pointer: that file is Mentra Live's manifest, not an index.
+ * An index names at least one model and holds nothing else. Releases before the index pinned Mentra Live's manifest
+ * with a nested mentra_live_2 pointer: that file, with its firmware keys, is Mentra Live's manifest, not an index.
  */
 export function isOtaIndex(file) {
-  return Boolean(file && typeof file === "object" && Object.hasOwn(file, "mentra_live"))
+  if (!file || typeof file !== "object" || Array.isArray(file)) return false
+  const keys = Object.keys(file)
+  return keys.some((key) => OTA_MODELS.includes(key)) &&
+    keys.every((key) => key === "releaseVersion" || OTA_MODELS.includes(key))
 }
 
 /**
@@ -101,19 +107,40 @@ export function otaIndex(releaseVersion, entries) {
     )
     index[model] = {url, sha256: sha256(bytes)}
   }
-  check("mentra_live" in index, "An index names Mentra Live's manifest")
+  check(entries.length > 0, "An index names at least one model's manifest")
   return index
 }
 
+/**
+ * The index read from `url` (its `bytes`, undefined when there is none yet) with `entries` added. Each model it
+ * already names keeps its manifest, whose bytes must still match; naming one again is refused, so an entry never
+ * changes once published.
+ */
+export async function extendOtaIndex({url, bytes}, releaseVersion, entries, fetchImpl = fetch) {
+  if (bytes === undefined) return otaIndex(releaseVersion, entries)
+  if (!isOtaIndex(parse(bytes, url))) throw new Error(`${url} is not an OTA index`)
+  const published = []
+  for (const model of OTA_MODELS) {
+    const resolved = await resolveModelManifest({url, bytes}, model, fetchImpl)
+    if (resolved) published.push({model, bytes: resolved.bytes, url: resolved.url})
+  }
+  return otaIndex(releaseVersion, [...published, ...entries])
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const [releaseVersion, ...rest] = process.argv.slice(2)
+  const args = process.argv.slice(2)
+  const extend = args[0] === "--extend" ? args.splice(0, 3).slice(1) : undefined
+  const [releaseVersion, ...rest] = args
   if (!releaseVersion || rest.length === 0 || rest.length % 3 !== 0) {
-    console.error("Usage: ota-index.mjs <releaseVersion> <model> <manifest.json> <url> [...]")
+    console.error("Usage: ota-index.mjs [--extend <index.json> <index url>] <releaseVersion> <model> <manifest.json> <url> [...]")
     process.exit(2)
   }
   const entries = []
   for (let i = 0; i < rest.length; i += 3) {
     entries.push({model: rest[i], bytes: readFileSync(rest[i + 1]), url: rest[i + 2]})
   }
-  process.stdout.write(`${JSON.stringify(otaIndex(releaseVersion, entries), null, 2)}\n`)
+  const read = extend && existsSync(extend[0]) ? readFileSync(extend[0]) : undefined
+  const index = extend ? await extendOtaIndex({url: extend[1], bytes: read}, releaseVersion, entries)
+    : otaIndex(releaseVersion, entries)
+  process.stdout.write(`${JSON.stringify(index, null, 2)}\n`)
 }

@@ -399,6 +399,7 @@ async function main() {
       name: args.name,
       file: path.resolve(args.file),
       replace: args.replace === "true",
+      replaces: args.replaces,
       fingerprint: args.fingerprint,
     })
     return

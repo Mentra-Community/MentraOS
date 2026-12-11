@@ -74,14 +74,17 @@ internal object OtaManifestChecker {
      * Mentra Live's manifest from [otaVersionUrl], and the URL the glasses must get in ota_start,
      * or null when it names none. Releases pin an OTA index, `{mentra_live: {url, sha256},
      * mentra_live_2: {...}}`: the manifest is Mentra Live's entry, checked against its sha256.
-     * A file without a mentra_live entry is a manifest itself (an older release, including its
+     * An index names one model or both and holds nothing else (a PR build's may name Mentra Live 2
+     * alone for a while: no update). Any other file is a manifest itself (an older release, including its
      * nested mentra_live_2 pointer, a self-hosted bundle, an
      * override); Mentra Live 2's (`product: "mentra-live-2"`) is not Mentra Live's. The SDK only
      * updates Mentra Live: its checker reads Mentra Live's keys (ASG APK, MTK, BES).
      */
     fun resolve(otaVersionUrl: String, fetch: (String) -> ByteArray = ::fetchBytes): ResolvedOtaManifest? {
         val file = JSONObject(String(fetch(otaVersionUrl), Charsets.UTF_8))
-        if (!file.has(MODEL_KEY)) {
+        val keys = file.keys().asSequence().toList()
+        val isIndex = keys.any { it in INDEX_MODELS } && keys.all { it == "releaseVersion" || it in INDEX_MODELS }
+        if (!isIndex) {
             return if (file.optString("product") == "mentra-live-2") null else ResolvedOtaManifest(otaVersionUrl, file)
         }
         val entry = file.opt(MODEL_KEY) ?: return null
@@ -99,6 +102,7 @@ internal object OtaManifestChecker {
     }
 
     private const val MODEL_KEY = "mentra_live"
+    private val INDEX_MODELS = setOf(MODEL_KEY, "mentra_live_2")
 
     fun hasUpdate(
         currentBuildNumber: String,

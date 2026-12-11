@@ -33,6 +33,12 @@ final class OtaIndexResolveTests: XCTestCase {
         XCTAssertEqual(resolved?.manifest.apps?[OtaManifestChecker.asgClientPackage]?.versionCode, 40)
     }
 
+    func testAnIndexNamingOnlyMentraLive2OffersNoUpdate() async throws {
+        let only2 = #"{"releaseVersion":"pr-1-a","mentra_live_2":{"url":"https://cdn/live2.json","sha256":"\#(sha(live2))"}}"#
+        let resolved = try await resolve(["https://cdn/pin.json": only2])
+        XCTAssertNil(resolved)
+    }
+
     func testAShaMismatchIsAnInvalidManifest() async throws {
         do {
             _ = try await resolve(["https://cdn/pin.json": index(String(repeating: "0", count: 64)), "https://cdn/live.json": live])

@@ -105,6 +105,14 @@ test("a release without a model's entry offers that model nothing", async () => 
   expect(hasConfiguredModernOtaManifestPin()).toBe(true)
 })
 
+test("an index may name Mentra Live 2 alone, as a PR build's before its Mentra Live entry lands", async () => {
+  settings.ota_version_url = null
+  const index = JSON.stringify({releaseVersion: "1", mentra_live_2: {url: LIVE2_URL, sha256: sha256(LIVE2_BODY)}})
+  expect(await refreshOtaManifestUrl(null, "40", fakeFetch({[PIN]: index}))).toBeNull()
+  profile = "live2_sw5100"
+  expect(await refreshOtaManifestUrl(null, "1", fakeFetch({[PIN]: index, [LIVE2_URL]: LIVE2_BODY}))).toBe(LIVE2_URL)
+})
+
 test("a pin or override that is a model manifest itself serves that model only", async () => {
   // An older release's Mentra Live manifest, as the lab's downgrades set.
   const older = "https://ota.example.com/older-set.json"

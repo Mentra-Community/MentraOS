@@ -210,6 +210,34 @@ test("OTA indexes are compared by what each model's manifest installs", async ()
   assert.equal(await findUnchangedBuild(h.args), undefined)
 })
 
+test("an index still missing a model is waited for, and never reused across", async () => {
+  const h = harness("android", {asgStatus: "in_progress"})
+  indexed(h, earlier)
+  indexed(h, head)
+  const whole = h.state.files[ota(head)]
+  const {mentra_live_2: pending, ...partial} = whole
+  h.state.files[ota(head)] = partial
+  let clock = now
+  h.args.now = () => clock
+  h.args.wait = async (ms) => {
+    h.waits.push(ms)
+    clock += ms
+    if (h.waits.length === 2) h.state.files[ota(head)] = whole
+  }
+  assert.equal(await findUnchangedBuild(h.args), androidName)
+  assert.deepEqual(h.waits, [15_000, 15_000])
+  assert.ok(pending)
+  // Its run ended without Mentra Live 2's entry, and the earlier push lacks it too: no reuse.
+  const ended = harness("android")
+  indexed(ended, earlier)
+  indexed(ended, head)
+  for (const sha of [earlier, head]) {
+    const {mentra_live_2: dropped, ...rest} = ended.state.files[ota(sha)]
+    ended.state.files[ota(sha)] = rest
+  }
+  assert.equal(await findUnchangedBuild(ended.args), undefined)
+})
+
 test("waits for this head's manifest while its ASG run is in progress", async () => {
   const h = harness("android", {asgStatus: "in_progress"})
   const published = h.state.files[ota(head)]

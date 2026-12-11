@@ -103,7 +103,8 @@ enum OtaManifestChecker {
     /// Mentra Live's manifest from `otaVersionUrl`, and the URL the glasses must get in ota_start,
     /// or nil when it names none. Releases pin an OTA index, `{mentra_live: {url, sha256},
     /// mentra_live_2: {...}}`: the manifest is Mentra Live's entry, checked against its sha256.
-    /// A file without a mentra_live entry is a manifest itself (an older release with its nested
+    /// An index names one model or both and holds nothing else (a PR build's may name Mentra Live 2
+    /// alone for a while: no update). Any other file is a manifest itself (an older release with its nested
     /// mentra_live_2 pointer, a self-hosted bundle, an
     /// override); Mentra Live 2's (`product: "mentra-live-2"`) is not Mentra Live's. The SDK only
     /// updates Mentra Live: its checker reads Mentra Live's keys (ASG APK, MTK, BES).
@@ -113,11 +114,15 @@ enum OtaManifestChecker {
     ) async throws -> (url: String, manifest: OtaManifest)? {
         let data = try await fetch(otaVersionUrl)
         let file = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        guard file[modelKey] != nil else {
+        let indexModels: Set<String> = [modelKey, "mentra_live_2"]
+        let isIndex = file.keys.contains { indexModels.contains($0) }
+            && file.keys.allSatisfy { $0 == "releaseVersion" || indexModels.contains($0) }
+        guard isIndex else {
             if file["product"] as? String == "mentra-live-2" { return nil }
             return (otaVersionUrl, try JSONDecoder().decode(OtaManifest.self, from: data))
         }
-        guard let entry = file[modelKey] as? [String: Any],
+        guard let value = file[modelKey] else { return nil }
+        guard let entry = value as? [String: Any],
               let url = entry["url"] as? String, url.hasPrefix("https://"),
               let sha256 = entry["sha256"] as? String,
               sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil

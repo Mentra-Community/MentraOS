@@ -10,7 +10,7 @@ import {isDeepStrictEqual} from "node:util"
 import {NO_BUILD_RUN_NAME} from "./notify-pr-builds.mjs"
 import {androidReceiptName, validateAndroidReceipt} from "./pr-android-artifacts.mjs"
 import {iosReceiptName, validateIosReceipt} from "./pr-ios-artifacts.mjs"
-import {download, resolveModelManifest} from "./ota-index.mjs"
+import {OTA_MODELS, download, isOtaIndex, resolveModelManifest} from "./ota-index.mjs"
 import {packagingFingerprint, prApp} from "./pr-mobile-build.mjs"
 import {artifactUrl, readArtifactIndex} from "./release-artifact-storage.mjs"
 
@@ -93,7 +93,13 @@ export async function otaContent(pin, fetchImpl = fetch) {
   return {mentra_live: live && liveContent(live.manifest), mentra_live_2: live2 && live2Content(live2.manifest)}
 }
 
-/** This head's pinned OTA file's bytes, once mentra-asg-client-build.yml publishes it; undefined if it never does. */
+const complete = (file) => !isOtaIndex(file) || OTA_MODELS.every((model) => model in file)
+
+/**
+ * This head's pinned OTA file's bytes once mentra-asg-client-build.yml has published all it will: an index gains each
+ * model's entry as that model's firmware is built, so it waits for every model or for the run's end. Undefined if it
+ * is not published by then.
+ */
 export async function waitForOtaManifest({github, context, env, fetchImpl = fetch, wait = sleep, now = Date.now}) {
   const asgStatus = async () => {
     try {
@@ -118,8 +124,10 @@ export async function waitForOtaManifest({github, context, env, fetchImpl = fetc
       cache: "no-store",
       signal: AbortSignal.timeout(60_000),
     })
-    if (response.ok) return Buffer.from(await response.arrayBuffer())
-    if (status === "completed") return undefined
+    if (response.ok) {
+      const bytes = Buffer.from(await response.arrayBuffer())
+      if (status === "completed" || complete(JSON.parse(bytes.toString("utf8")))) return bytes
+    } else if (status === "completed") return undefined
     await wait(15_000)
   }
   return undefined
@@ -188,6 +196,11 @@ async function earlierPublication(options) {
   // Each model's manifest names this head, so the indexes always differ: compare what they install.
   const current = await otaContent({url: env.PR_OTA_MANIFEST_URL, bytes}, fetchImpl)
   const earlier = await otaContent({url: found.receipt.app.otaManifestUrl}, fetchImpl)
+  // An index without a model's entry may still gain it, a build of that head's own: no reuse across it.
+  if (isOtaIndex(JSON.parse(bytes.toString("utf8"))) && OTA_MODELS.some((model) => !current[model] || !earlier[model])) {
+    core.info("A model's glasses software is missing from this head's or the earlier push's OTA index: no reuse.")
+    return undefined
+  }
   if (!isDeepStrictEqual(current, earlier)) {
     core.info(`The glasses software changed since ${found.receipt.headSha.slice(0, 10)}: no reuse.`)
     return undefined

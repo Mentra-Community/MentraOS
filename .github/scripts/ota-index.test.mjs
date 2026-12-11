@@ -8,7 +8,7 @@ import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {fileURLToPath} from "node:url"
 
-import {otaIndex, resolveModelManifest} from "./ota-index.mjs"
+import {extendOtaIndex, otaIndex, resolveModelManifest} from "./ota-index.mjs"
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const json = (value) => Buffer.from(JSON.stringify(value))
@@ -63,11 +63,11 @@ test("a release before the index, with its nested mentra_live_2 pointer, is Ment
   assert.deepEqual(requests, [])
 })
 
-test("an index names Mentra Live's manifest", () => {
-  assert.throws(
-    () => otaIndex("3.6.0-dev.1", [{model: "mentra_live_2", bytes: json({releaseVersion: "3.6.0-dev.1"}), url: url("l2.json")}]),
-    /names Mentra Live's manifest/,
-  )
+test("an index may name either model alone", async () => {
+  const index = json(otaIndex("3.6.0-dev.1", [{model: "mentra_live_2", bytes: live2, url: url("l2.json")}]))
+  const {fetchImpl} = store({[url("l2.json")]: live2})
+  assert.equal(await resolveModelManifest({bytes: index}, "mentra_live", fetchImpl), null)
+  assert.equal((await resolveModelManifest({bytes: index}, "mentra_live_2", fetchImpl)).url, url("l2.json"))
 })
 
 test("a plain manifest is its own model's, by product", async () => {
@@ -112,6 +112,25 @@ test("a model without firmware is left out; bad entries are refused", () => {
   assert.throws(() => otaIndex(version, [{...entry, model: "mentra_live_3"}]))
   assert.throws(() => otaIndex(version, [{...entry, url: "http://example.test/a.json"}]))
   assert.throws(() => otaIndex("3.6.0-dev.1812", [entry]), /release/)
+})
+
+test("extendOtaIndex adds a model in either order and never changes an entry", async () => {
+  const live1 = {model: "mentra_live", bytes: indexLive, url: cdn("l.json")}
+  const live2 = {model: "mentra_live_2", bytes: indexLive2, url: cdn("l2.json")}
+  const files = store({[cdn("l.json")]: indexLive, [cdn("l2.json")]: indexLive2}).fetchImpl
+  const at = (index) => ({url: cdn("i.json"), bytes: index && json(index)})
+  const both = otaIndex(version, [live1, live2])
+  for (const [first, second] of [[live1, live2], [live2, live1]]) {
+    const one = await extendOtaIndex(at(), version, [first], files)
+    assert.deepEqual(one, otaIndex(version, [first]))
+    assert.deepEqual(await extendOtaIndex(at(one), version, [second], files), both)
+    await assert.rejects(extendOtaIndex(at(one), version, [{...first, url: cdn("other.json")}], files), /Two/)
+  }
+  const moved = store({[cdn("l.json")]: indexLive2}).fetchImpl
+  await assert.rejects(extendOtaIndex(at(otaIndex(version, [live1])), version, [live2], moved), /not the index's/)
+  const other = store({[cdn("l.json")]: live}).fetchImpl
+  await assert.rejects(extendOtaIndex(at(otaIndex("3.6.0-dev.1", [{...live1, bytes: live}])), version, [live2], other), /release/)
+  await assert.rejects(extendOtaIndex({url: cdn("i.json"), bytes: live}, version, [live2], files), /not an OTA index/)
 })
 
 test("the CLI prints the index", () => {

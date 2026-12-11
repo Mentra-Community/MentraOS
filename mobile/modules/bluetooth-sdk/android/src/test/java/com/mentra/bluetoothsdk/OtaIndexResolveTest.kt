@@ -42,6 +42,14 @@ class OtaIndexResolveTest {
         assertEquals("3.6.0", resolved.manifest.getString("releaseVersion"))
     }
 
+    @Test fun anIndexNamingOnlyMentraLive2OffersNoUpdate() {
+        val only2 = JSONObject()
+            .put("releaseVersion", "pr-1-a")
+            .put("mentra_live_2", JSONObject().put("url", "https://cdn/live2.json").put("sha256", sha(live2)))
+            .toString()
+        assertNull(resolve(mapOf("https://cdn/pin.json" to only2)))
+    }
+
     @Test fun aShaMismatchIsAnInvalidManifest() {
         val error = assertThrows(BluetoothSdkException::class.java) {
             resolve(mapOf("https://cdn/pin.json" to index("0".repeat(64)), "https://cdn/live.json" to live))

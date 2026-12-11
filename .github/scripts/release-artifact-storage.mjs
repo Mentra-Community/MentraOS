@@ -482,6 +482,9 @@ export async function publishR2Artifact({
   file,
   store,
   replace = false,
+  // With replace: the sha256 of the bytes the writer read and changed ("none": it read no file). Anything else
+  // there is refused, and the upload's ETag condition makes that check atomic: a compare-and-swap.
+  replaces,
   fingerprint,
   verify = downloadAsset,
   log = console.log,
@@ -491,7 +494,10 @@ export async function publishR2Artifact({
 }) {
   if (usesPrivateArtifactStorage(release))
     throw new Error("Refusing to publish private draft artifacts in the public R2 bucket")
-  if (replace && release.tag_name === "pr-builds" && /^(?:asg-pr-|ota-pr-)/.test(name))
+  // A PR head's OTA index alone grows: each model's job adds its manifest when that model's firmware exists
+  // (ota-index.mjs --extend, with `replaces`). The manifests and APKs it names never change.
+  if (replace && release.tag_name === "pr-builds" && /^(?:asg-pr-|ota-pr-)/.test(name) &&
+    !/^ota-pr-[1-9]\d*-[0-9a-f]{40}\.json$/.test(name))
     throw new Error("Exact PR ASG artifacts cannot be replaced; reuse the committed publication")
   if (replace && !["pr-builds", "oem-app-builds"].includes(release.tag_name))
     throw new Error("Replacement is only allowed for rolling PR/OEM builds")
@@ -505,6 +511,8 @@ export async function publishR2Artifact({
   const matches = (head) => head && head.ContentLength === size && head.Metadata?.sha256 === digest
   if (existing && !matches(existing) && !replace)
     throw new Error(`Refusing to overwrite immutable R2 artifact ${name} with different bytes`)
+  if (replaces !== undefined && (existing?.Metadata?.sha256 ?? "none") !== replaces && !matches(existing))
+    throw new Error(`${name} changed since it was read: read it again`)
   if (!matches(existing) || replace) {
     try {
       await phase("upload object", () => store.upload(key, file, digest, {replace, etag: existing?.ETag, fingerprint}))

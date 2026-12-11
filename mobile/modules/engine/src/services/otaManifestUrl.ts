@@ -13,8 +13,8 @@ import {sha256Hex} from "../utils/sha256"
  * The apps pin a release's OTA index (public/mentraos/.github/scripts/ota-index.mjs), which names each glasses model's own
  * manifest: `{releaseVersion, mentra_live: {url, sha256}, mentra_live_2: {url, sha256}}`. Both models
  * resolve it the same way: fetch the developer override (super mode) or else the release pin, take
- * their model's entry and check its sha256; the glasses get that manifest. A file without a
- * mentra_live entry is a model manifest itself (a release before the index, a self-hosted deployment's, or an
+ * their model's entry and check its sha256; the glasses get that manifest. An index names one model or
+ * both and holds nothing else; any other file is a model manifest itself (a release before the index, a self-hosted deployment's, or an
  * override pointing straight at one): Mentra Live 2's carries `product: "mentra-live-2"`, any other
  * is Mentra Live's. Pre-39 Live 1 glasses take their legacy manifest as it is (otaManifestPolicy).
  * `refreshOtaManifestUrl` resolves before each check; the rest read the result.
@@ -90,9 +90,12 @@ export async function modelManifestUrl(
   fetchImpl: typeof fetch,
 ): Promise<string | null> {
   const record = file && typeof file === "object" ? (file as Record<string, unknown>) : {}
-  // An index always names Mentra Live's manifest. Releases before the index pinned Mentra Live's manifest with a
-  // nested mentra_live_2 pointer: that file is Mentra Live's manifest, not an index.
-  const isIndex = "mentra_live" in record
+  // An index names one model or both and holds nothing else. Releases before the index pinned Mentra Live's
+  // manifest with a nested mentra_live_2 pointer: that file, with its firmware keys, is Mentra Live's manifest.
+  const keys = Object.keys(record)
+  const isIndex =
+    keys.some((key) => key === "mentra_live" || key === "mentra_live_2") &&
+    keys.every((key) => key === "releaseVersion" || key === "mentra_live" || key === "mentra_live_2")
   if (!isIndex) {
     const live2Manifest = record.product === "mentra-live-2"
     if (live2Manifest === (model === "mentra_live_2")) return source

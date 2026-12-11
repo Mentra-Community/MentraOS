@@ -336,11 +336,24 @@ test("concurrent publishers preserve both artifact records through conditional i
 
 test("exact PR ASG artifacts reject replacement before storage access", async (t) => {
   const options = await fixture(t)
-  for (const name of ['asg-pr-12-source-digest.apk', 'ota-pr-12-source.json']) {
+  for (const name of ['asg-pr-12-source-digest.apk', 'ota-pr-12-source.json', `ota-pr-12-${'a'.repeat(40)}-mentra-live.json`]) {
     await assert.rejects(publishR2Artifact({...options, release: {...release, tag_name: 'pr-builds'}, name,
       replace: true}), /cannot be replaced/)
   }
   assert.equal(options.store.uploads, 0)
+})
+
+test("a PR head's OTA index may grow; its model manifests may not", async (t) => {
+  const options = await fixture(t)
+  const scope = {...options, release: {...release, tag_name: 'pr-builds'}, name: `ota-pr-12-${'a'.repeat(40)}.json`}
+  await publishR2Artifact({...scope, replace: true, replaces: 'none'})
+  const read = await sha256File(options.file)
+  await writeFile(options.file, 'index with a second model')
+  await assert.rejects(publishR2Artifact({...scope, replace: true, replaces: 'none'}), /changed since it was read/)
+  await assert.rejects(publishR2Artifact({...scope, replace: true, replaces: 'f'.repeat(64)}), /changed since it was read/)
+  await publishR2Artifact({...scope, replace: true, replaces: read})
+  const committed = await options.store.head(artifactKey(repository, 'pr-builds', scope.name))
+  assert.equal(committed.Metadata.sha256, await sha256File(options.file))
 })
 
 test("concurrent PR manifest publishers cannot replace the first committed different bytes", async (t) => {
