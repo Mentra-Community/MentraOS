@@ -885,10 +885,10 @@ class AcsMeetingService {
   }
 
   /**
-   * On Android, sign in before the glasses link exists.
+   * On Android, sign in on the phone's own internet while the glasses link comes up.
    *
-   * SoftAP DNS cannot resolve Teams hosts. Doing this on the phone's existing internet is what
-   * stops `createCallAgent` from hanging until the hotspot is torn down.
+   * SoftAP DNS cannot resolve Teams hosts, so `createCallAgent` must not wait for a phone that has
+   * already joined the glasses' hotspot: it hangs until the hotspot is torn down.
    */
   async prepareAgent(args: {
     token: string

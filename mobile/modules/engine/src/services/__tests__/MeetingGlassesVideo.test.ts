@@ -76,8 +76,10 @@ describe("the meeting's glasses video", () => {
       ready: async () => BINDING,
       release: async () => {},
     }
+    const beforeJoin = async () => {}
     const deps: MeetingVideoDeps = {
       holdWifi: mock(async () => hold),
+      beforeJoin,
       joinMeeting: mock(async () => {}),
       ingestUrl: () => "http://192.168.43.20:9000/whip",
       rebindIngest: mock(async () => "http://192.168.43.20:9001/whip"),
@@ -96,7 +98,7 @@ describe("the meeting's glasses video", () => {
       onPhotoPauseExpired: () => {},
     })
     await stream.start()
-    expect((deps.holdWifi as ReturnType<typeof mock>).mock.calls[0][0]).toMatchObject({consumer: "mentra-call"})
+    expect((deps.holdWifi as ReturnType<typeof mock>).mock.calls[0][0]).toMatchObject({consumer: "mentra-call", beforeJoin})
     expect((deps.joinMeeting as ReturnType<typeof mock>).mock.calls[0][0]).toBe("192.168.43.20")
     expect((deps.startPublishing as ReturnType<typeof mock>).mock.calls[0][0]).toEqual({
       streamUrl: "http://192.168.43.20:9000/whip",

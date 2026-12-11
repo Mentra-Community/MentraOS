@@ -132,6 +132,8 @@ export function meetingJoinFailure(error: unknown): MeetingJoinError {
 export interface MeetingVideoDeps {
   /** Tests pass a fake glasses Wi-Fi service. */
   holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
+  /** Runs before the phone joins the glasses' hotspot, which takes its internet. */
+  beforeJoin?: GlassesWifiHoldOptions["beforeJoin"]
   /** The ACS join, with its WHIP listener bound to [bindAddress]; resolves once it is bound. */
   joinMeeting(bindAddress: string | undefined, report: StreamReport): Promise<void>
   /** The bound listener's URL. */
@@ -173,6 +175,7 @@ export function createMeetingGlassesStream(args: {
   return new GlassesStream(
     {
       consumer: "mentra-call",
+      beforeJoin: deps.beforeJoin,
       receiver: {
         async open(phoneAddress, report) {
           generation++

@@ -5195,28 +5195,33 @@ class LocalMiniappRuntime {
     // Native trace lines carry this call's trace id, and the glasses get it with `start_stream`.
     attempt.traceId = beginSoftapTrace()
     await acsMeetingService.beginTrace()
-    // Sign in on the phone's current internet *before* the glasses' link can take it. On device,
-    // createCallAgent after the scoped join timed out at 20s and only finished once SoftAP was
-    // released. The wearer is told one honest thing about the whole window rather than nothing.
+    // Sign in to Teams while the glasses' Wi-Fi link comes up: only the meeting join needs it, and
+    // it needs the phone's own internet. Wi-Fi Direct leaves that alone; joining the glasses'
+    // hotspot takes the phone's DNS, so that join waits for the sign-in (`beforeJoin` below).
     this.narrateMeetingPreflight(attempt, "Signing in to Teams…")
     const prepareStartedAt = Date.now()
     softapTrace("softap_prepare_agent_begin", {attempt: attempt.id})
-    try {
-      await acsMeetingService.prepareAgent({
+    const agentPrepared = acsMeetingService
+      .prepareAgent({
         token: args.token,
         displayName: args.displayName,
         identityMode: args.identity?.identityMode,
       })
-    } catch (error) {
-      softapTraceFailure("softap_prepare_agent_failed", {
-        attempt: attempt.id,
-        reason: error instanceof Error ? error.message : String(error),
-        durationMs: Date.now() - prepareStartedAt,
-      })
-      throw error
-    }
-    softapTrace("softap_prepare_agent_done", {attempt: attempt.id, durationMs: Date.now() - prepareStartedAt})
-    this.checkpointMeetingAttempt(attempt, "prepareAgent")
+      .then(
+        () => {
+          softapTrace("softap_prepare_agent_done", {attempt: attempt.id, durationMs: Date.now() - prepareStartedAt})
+        },
+        (error: unknown) => {
+          softapTraceFailure("softap_prepare_agent_failed", {
+            attempt: attempt.id,
+            reason: error instanceof Error ? error.message : String(error),
+            durationMs: Date.now() - prepareStartedAt,
+          })
+          throw error
+        },
+      )
+    // Read by the meeting join; a call that fails before it must not leave this unhandled.
+    agentPrepared.catch(() => undefined)
     // What the wearer has been reading for the last minute, so the first snapshot does not blank it.
     const preflight = attempt.progress.steps
     const progressOf = (state: GlassesStreamState) =>
@@ -5225,7 +5230,11 @@ class LocalMiniappRuntime {
       traceId: attempt.traceId,
       video: args.video,
       deps: {
+        // A failed sign-in is the meeting join's to report, not the link's.
+        beforeJoin: () => agentPrepared.catch(() => undefined),
         joinMeeting: async (bindAddress) => {
+          await agentPrepared
+          this.checkpointMeetingAttempt(attempt, "prepareAgent")
           await acsMeetingService.join(packageName, {
             meetingUrl: args.meetingUrl,
             token: args.token,
