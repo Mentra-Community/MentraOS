@@ -60,6 +60,20 @@ constructor(
          * track underruns into audible chop, which is worse than the delay it buys back.
          */
         private const val MIN_TRACK_BUFFER_MS = 80
+
+        /**
+         * Silence played when the track starts, before the first real audio.
+         *
+         * Some phones fade in every new output track: a Samsung S23 starts it about 16 dB down and
+         * ramps to full level over 60-80 ms, so the first syllable of a line or the first note of a
+         * chime played quieter than the rest (OS-2294, OS-2298). Leading with silence lets the fade
+         * run on nothing. 100 ms was enough on the S23; this leaves a margin.
+         */
+        internal const val TRACK_LEAD_IN_MS = 150
+
+        /** Bytes of [TRACK_LEAD_IN_MS] silence for this format, whole frames only. */
+        internal fun leadInBytes(sampleRate: Int, bytesPerFrame: Int): Int =
+                sampleRate * TRACK_LEAD_IN_MS / 1000 * bytesPerFrame
     }
 
     /**
@@ -83,8 +97,11 @@ constructor(
     private val queue = ArrayDeque<ByteArray>()
     private var queuedBytes = 0L
 
-    /** Total frames handed to AudioTrack.write. Guarded by [lock]. */
+    /** Total frames handed to AudioTrack.write, lead-in included. Guarded by [lock]. */
     private var framesWritten = 0L
+
+    /** Frames of lead-in silence written when the track started. Guarded by [lock]. */
+    private var leadInFrames = 0L
 
     private var closing = false
     private var aborted = false
@@ -244,7 +261,9 @@ constructor(
             releaseInternals()
         }
         // Silence padding a short stream may have played past the real audio.
-        return lock.withLock { minOf(playedMsLocked(), framesWritten * 1000L / sampleRate) }
+        return lock.withLock {
+            minOf(playedMsLocked(), (framesWritten - leadInFrames) * 1000L / sampleRate)
+        }
     }
 
     /**
@@ -321,7 +340,7 @@ constructor(
                         } catch (e: Exception) {
                             framesWritten
                         }
-        return played * 1000L / sampleRate
+        return max(0L, played - leadInFrames) * 1000L / sampleRate
     }
 
     private fun feedLoop() {
@@ -341,6 +360,7 @@ constructor(
                 if (!playbackStarted) {
                     audioTrack.play()
                     playbackStarted = true
+                    writeLeadIn()
                 }
                 // Blocking write OUTSIDE the lock so write()/abort() stay responsive.
                 var off = 0
@@ -369,6 +389,22 @@ constructor(
             }
         } finally {
             lock.withLock { queueChanged.signalAll() }
+        }
+    }
+
+    /** Write [TRACK_LEAD_IN_MS] of silence ahead of the first chunk. Feeder thread only. */
+    private fun writeLeadIn() {
+        val silence = ByteArray(leadInBytes(sampleRate, bytesPerFrame))
+        var off = 0
+        while (off < silence.size) {
+            val n = audioTrack.write(silence, off, silence.size - off)
+            if (n < 0) throw IllegalStateException("AudioTrack.write error $n")
+            off += n
+        }
+        lock.withLock {
+            val frames = (silence.size / bytesPerFrame).toLong()
+            framesWritten += frames
+            leadInFrames = frames
         }
     }
 

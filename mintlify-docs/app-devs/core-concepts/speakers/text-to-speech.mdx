@@ -206,6 +206,12 @@ await cue.close()
 
 Android and iOS treat `jitterMs` the same way.
 
+On Android every stream, and every `play()`, starts with 150 ms of silence.
+Some phones fade in each new audio output over its first 60 to 80 ms, which
+made the start of a short sound quieter than the rest. Don't add silence of
+your own for this. A stream with a `jitterMs` of 150 or more starts no later
+for it, because the silence counts toward the audio queued before playback.
+
 ### Prewarming a stream
 
 Opening an audio stream takes time. When you know a sound is coming, for

@@ -1,3 +1,33 @@
+diff --git a/android/src/main/java/expo/modules/audio/AudioModule.kt b/android/src/main/java/expo/modules/audio/AudioModule.kt
+index 6c81fce..dc0a257 100644
+--- a/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -400,7 +400,11 @@ class AudioModule : Module() {
+       shouldPlayInBackground = mode.shouldPlayInBackground
+       interruptionMode = mode.interruptionMode ?: previousInterruptionMode
+       playsInSilentMode = mode.playsInSilentMode
+-      updatePlaySoundThroughEarpiece(mode.shouldRouteThroughEarpiece ?: false)
++      // Mentra: only touch the platform audio route when the caller names one.
++      // The stock code runs setMode(NORMAL) + setSpeakerphoneOn(true) on every call, which
++      // makes the phone loudspeaker the communication device and pulls call audio off the
++      // glasses' Bluetooth route. A caller that says nothing leaves the route to Android.
++      mode.shouldRouteThroughEarpiece?.let { updatePlaySoundThroughEarpiece(it) }
+       allowsBackgroundRecording = mode.allowsBackgroundRecording
+ 
+       recorders.values.forEach { recorder ->
+diff --git a/android/src/main/java/expo/modules/audio/AudioPlayer.kt b/android/src/main/java/expo/modules/audio/AudioPlayer.kt
+index fb2d0b5..2da9b3b 100644
+--- a/android/src/main/java/expo/modules/audio/AudioPlayer.kt
++++ b/android/src/main/java/expo/modules/audio/AudioPlayer.kt
+@@ -33,7 +33,7 @@ class AudioPlayer(
+   updateInterval: Double,
+   bufferDurationMs: Long = 0
+ ) : BaseAudioPlayer(
+-  player = ExoPlayer.Builder(context)
++  player = ExoPlayer.Builder(context, LeadInRenderersFactory(context))
+     .setLooper(context.mainLooper)
+     .setAudioAttributes(AudioAttributes.DEFAULT, false)
+     .setHandleAudioBecomingNoisy(true)
 diff --git a/android/src/main/java/expo/modules/audio/AudioUtils.kt b/android/src/main/java/expo/modules/audio/AudioUtils.kt
 index 81819c1..9c7b675 100644
 --- a/android/src/main/java/expo/modules/audio/AudioUtils.kt
@@ -24,19 +54,99 @@ index 81819c1..9c7b675 100644
 +    })
      .build()
  }
-diff --git a/android/src/main/java/expo/modules/audio/AudioModule.kt b/android/src/main/java/expo/modules/audio/AudioModule.kt
---- a/android/src/main/java/expo/modules/audio/AudioModule.kt
-+++ b/android/src/main/java/expo/modules/audio/AudioModule.kt
-@@ -400,7 +400,11 @@
-       shouldPlayInBackground = mode.shouldPlayInBackground
-       interruptionMode = mode.interruptionMode ?: previousInterruptionMode
-       playsInSilentMode = mode.playsInSilentMode
--      updatePlaySoundThroughEarpiece(mode.shouldRouteThroughEarpiece ?: false)
-+      // Mentra: only touch the platform audio route when the caller names one.
-+      // The stock code runs setMode(NORMAL) + setSpeakerphoneOn(true) on every call, which
-+      // makes the phone loudspeaker the communication device and pulls call audio off the
-+      // glasses' Bluetooth route. A caller that says nothing leaves the route to Android.
-+      mode.shouldRouteThroughEarpiece?.let { updatePlaySoundThroughEarpiece(it) }
-       allowsBackgroundRecording = mode.allowsBackgroundRecording
- 
-       recorders.values.forEach { recorder ->
+diff --git a/android/src/main/java/expo/modules/audio/TrackLeadIn.kt b/android/src/main/java/expo/modules/audio/TrackLeadIn.kt
+new file mode 100644
+index 0000000..3d84279
+--- /dev/null
++++ b/android/src/main/java/expo/modules/audio/TrackLeadIn.kt
+@@ -0,0 +1,90 @@
++package expo.modules.audio
++
++import android.content.Context
++import androidx.media3.common.C
++import androidx.media3.common.audio.AudioProcessor
++import androidx.media3.common.audio.BaseAudioProcessor
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.DefaultRenderersFactory
++import androidx.media3.exoplayer.audio.AudioSink
++import androidx.media3.exoplayer.audio.DefaultAudioSink
++import androidx.media3.exoplayer.audio.ForwardingAudioSink
++import java.nio.ByteBuffer
++
++// Mentra: some phones fade in every new output track. A Samsung S23 starts it
++// about 16 dB down and ramps to full level over 60-80 ms, so the first note of a
++// short chime played quieter than the second (OS-2294, OS-2298). The sink below
++// leads each new AudioTrack with silence so the fade runs on nothing. Mentra's
++// PcmStreamPlayer does the same for streamed audio; keep the lengths equal.
++private const val TRACK_LEAD_IN_MS = 150
++
++/**
++ * Prepends [TRACK_LEAD_IN_MS] of silence to the first input after [arm]. Runs
++ * after DefaultAudioSink's conversion to 16-bit PCM.
++ */
++@UnstableApi
++internal class LeadInAudioProcessor : BaseAudioProcessor() {
++  private var armed = true
++
++  /** Called when the sink is about to use a new AudioTrack. */
++  fun arm() {
++    armed = true
++  }
++
++  override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
++    if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) inputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
++
++  override fun queueInput(inputBuffer: ByteBuffer) {
++    val remaining = inputBuffer.remaining()
++    if (remaining == 0) return
++    var leadBytes = 0
++    if (armed) {
++      armed = false
++      leadBytes = outputAudioFormat.sampleRate * TRACK_LEAD_IN_MS / 1000 * outputAudioFormat.bytesPerFrame
++    }
++    val output = replaceOutputBuffer(leadBytes + remaining)
++    for (i in 0 until leadBytes) output.put(0)
++    output.put(inputBuffer)
++    output.flip()
++  }
++}
++
++/**
++ * DefaultAudioSink releases its AudioTrack on every flush and reset, and the next
++ * buffer opens a new one, so those are when the lead-in is armed. Its other
++ * pipeline flushes (timing resyncs, playback-parameter changes) keep the track
++ * and add no silence.
++ */
++@UnstableApi
++internal class LeadInAudioSink private constructor(
++  sink: AudioSink,
++  private val leadIn: LeadInAudioProcessor
++) : ForwardingAudioSink(sink) {
++  constructor(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean, leadIn: LeadInAudioProcessor) : this(
++    DefaultAudioSink.Builder(context)
++      .setEnableFloatOutput(enableFloatOutput)
++      .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
++      .setAudioProcessors(arrayOf(leadIn))
++      .build(),
++    leadIn
++  )
++
++  override fun flush() {
++    leadIn.arm()
++    super.flush()
++  }
++
++  override fun reset() {
++    leadIn.arm()
++    super.reset()
++  }
++}
++
++@UnstableApi
++internal class LeadInRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
++  override fun buildAudioSink(
++    context: Context,
++    enableFloatOutput: Boolean,
++    enableAudioOutputPlaybackParams: Boolean
++  ): AudioSink = LeadInAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams, LeadInAudioProcessor())
++}
