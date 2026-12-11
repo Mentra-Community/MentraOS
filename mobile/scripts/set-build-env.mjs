@@ -84,6 +84,17 @@ export function localAppVersion({
   return version
 }
 
+// The release channel whose OTA manifest this build pins (MENTRAOS_OTA_CHANNEL),
+// read from the environment alone. An explicit EXPO_PUBLIC_ASG_OTA_VERSION_URL
+// there too is two pins.
+export function requestedOtaChannel(env = process.env) {
+  const channel = env.MENTRAOS_OTA_CHANNEL?.trim()
+  if (channel && env.EXPO_PUBLIC_ASG_OTA_VERSION_URL?.trim()) {
+    throw new Error("Set MENTRAOS_OTA_CHANNEL or EXPO_PUBLIC_ASG_OTA_VERSION_URL, not both")
+  }
+  return channel || null
+}
+
 async function localBuildVars() {
   const buildTime = new Date()
     .toLocaleString("en-US", {
@@ -137,6 +148,9 @@ export async function setBuildEnv({syncAutolinking = true} = {}) {
   // win clobbered them with empty strings and silently downgraded staging
   // release builds to debug signing (broken Play internal uploads, June 2026).
   const inheritedEnv = new Set(Object.keys(process.env))
+  // Before .env loads: it holds the URL the last channel build pinned, which
+  // this one replaces.
+  const otaChannel = requestedOtaChannel()
 
   // Load existing .env
   const existingEnv = config().parsed || {}
@@ -167,11 +181,7 @@ export async function setBuildEnv({syncAutolinking = true} = {}) {
   // manifest (ota-channel-pin.mjs): the same explicit, immutable opt-in as
   // EXPO_PUBLIC_ASG_OTA_VERSION_URL, looked up for the developer. A failed
   // lookup stops the build rather than leave it unpinned.
-  const otaChannel = process.env.MENTRAOS_OTA_CHANNEL?.trim()
   if (otaChannel) {
-    if (process.env.EXPO_PUBLIC_ASG_OTA_VERSION_URL?.trim()) {
-      throw new Error("Set MENTRAOS_OTA_CHANNEL or EXPO_PUBLIC_ASG_OTA_VERSION_URL, not both")
-    }
     const {latestChannelOtaPin} = await import("./ota-channel-pin.mjs")
     const pin = await latestChannelOtaPin({channel: otaChannel, baseVersion: familyBaseVersion()})
     envOverrides.EXPO_PUBLIC_ASG_OTA_VERSION_URL = pin.url

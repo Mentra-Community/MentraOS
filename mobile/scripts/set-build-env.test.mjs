@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import {localAppVersion, resolveBuildUser} from "./set-build-env.mjs"
+import {localAppVersion, requestedOtaChannel, resolveBuildUser} from "./set-build-env.mjs"
 
 test("uses the GitHub actor for CI build metadata", () => {
   assert.equal(
@@ -68,4 +68,13 @@ test("rejects a package.json version that is not X.Y.Z", () => {
 
 test("reads the repository root's package.json", () => {
   assert.match(localAppVersion({env: {}}), /^\d+\.\d+\.\d+$/)
+})
+
+test("an OTA channel comes from the environment, and refuses a second pin there", () => {
+  assert.equal(requestedOtaChannel({MENTRAOS_OTA_CHANNEL: " dev "}), "dev")
+  assert.equal(requestedOtaChannel({}), null)
+  assert.throws(
+    () => requestedOtaChannel({MENTRAOS_OTA_CHANNEL: "dev", EXPO_PUBLIC_ASG_OTA_VERSION_URL: "https://cdn.example/ota.json"}),
+    /not both/,
+  )
 })
