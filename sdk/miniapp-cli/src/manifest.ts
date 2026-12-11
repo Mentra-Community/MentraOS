@@ -475,6 +475,13 @@ export function withHostVersion(manifest: Record<string, unknown>, cwd: string):
 /** A configuration default the build fills from its environment: `"${NAME}"`, the whole string. */
 const ENV_DEFAULT_RE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
 
+/** The variable the manifest's `backendUrl` configuration default names (`"${NAME}"`), or null. */
+export function backendUrlVariable(manifest: Record<string, unknown>): string | null {
+  if (!Array.isArray(manifest.configuration)) return null;
+  const entry = manifest.configuration.find((item) => item?.key === 'backendUrl');
+  return (typeof entry?.default === 'string' && ENV_DEFAULT_RE.exec(entry.default)?.[1]) || null;
+}
+
 /**
  * The manifest a build ships with each configuration `default` written as `"${NAME}"` filled from the build's
  * environment: a value only the build knows, like the backend a deployment's build talks to, shipped as the setting's

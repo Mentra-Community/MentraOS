@@ -23,6 +23,8 @@ import {
   FRAME_WS_TEXT,
   forwardedHeaders,
   MAX_FRAME_PAYLOAD,
+  RELAY_PING,
+  RELAY_PONG,
   RELAY_REPLACED,
   type DevToRelay,
   type RelayTarget,
@@ -114,6 +116,12 @@ interface PendingResponse {
 export class Tunnel extends DurableObject<Env> {
   private readonly pending = new Map<number, PendingResponse>()
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    // `mentra dev`'s heartbeat, answered without waking the tunnel.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(RELAY_PING, RELAY_PONG))
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (request.headers.has(OWNER)) return this.openTunnel(request)
     const record = await this.ctx.storage.get<TunnelRecord>("tunnel")
@@ -194,7 +202,9 @@ export class Tunnel extends DurableObject<Env> {
       address: request.headers.get(ADDRESS)!,
     }
     await this.ctx.storage.put("tunnel", record)
-    for (const old of this.ctx.getWebSockets("dev")) {
+    // Only open ones: a socket closed toward a dead computer stays listed, closing, until its TCP times out, and a
+    // send or close on it throws.
+    for (const old of this.openSockets("dev")) {
       send(old, {type: "error", message: "Another `mentra dev` of yours opened this miniapp's tunnel"})
       old.close(RELAY_REPLACED, "replaced")
     }
@@ -247,9 +257,16 @@ export class Tunnel extends DurableObject<Env> {
         clearTimeout(pending.timer)
         const nullBody = message.status === 204 || message.status === 304
         if (nullBody) this.pending.delete(message.id)
-        const body = nullBody
+        const frames = nullBody
           ? null
           : new ReadableStream<Uint8Array>({start: controller => void (pending.controller = controller)})
+        // A stream that errors goes out as a complete response; one of known length fails when cut short.
+        let body: ReadableStream<Uint8Array> | null = frames
+        if (frames && message.length !== undefined) {
+          const fixed = new FixedLengthStream(message.length)
+          frames.pipeTo(fixed.writable).catch(() => {})
+          body = fixed.readable
+        }
         // The body is as the developer's server encoded it, which its Content-Encoding says: send it as it is.
         pending.resolve(new Response(body, {status: message.status, headers: forwardedHeaders(message.headers), encodeBody: "manual"}))
         return
@@ -293,11 +310,15 @@ export class Tunnel extends DurableObject<Env> {
   }
 
   private devSocket(): WebSocket | undefined {
-    return this.ctx.getWebSockets("dev").find(ws => ws.readyState === WebSocket.OPEN)
+    return this.openSockets("dev")[0]
+  }
+
+  private openSockets(tag?: string): WebSocket[] {
+    return this.ctx.getWebSockets(tag).filter(ws => ws.readyState === WebSocket.OPEN)
   }
 
   private phoneSocket(id: number): WebSocket | undefined {
-    return this.ctx.getWebSockets(`phone:${id}`)[0]
+    return this.openSockets(`phone:${id}`)[0]
   }
 
   private phoneId(ws: WebSocket): number | null {
@@ -306,7 +327,7 @@ export class Tunnel extends DurableObject<Env> {
   }
 
   private closePhones(code: number, reason: string): void {
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.openSockets()) {
       if (this.phoneId(ws) !== null) ws.close(code, reason)
     }
   }

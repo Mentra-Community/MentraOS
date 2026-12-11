@@ -24,8 +24,12 @@ export type RelayToDev =
 
 /** `mentra dev` → relay. */
 export type DevToRelay =
-  /** The answer to a `request`. Its body follows as `body` frames and one `end` frame. */
-  | {type: 'response'; id: number; status: number; headers: [string, string][]}
+  /**
+   * The answer to a `request`. Its body follows as `body` frames and one `end` frame. `length` is the body's size when
+   * the server gave one: the relay then sends exactly that many bytes, so a body cut short by a lost connection fails
+   * on the phone instead of passing as complete.
+   */
+  | {type: 'response'; id: number; status: number; headers: [string, string][]; length?: number}
   /** The local WebSocket for a `ws-open` is open. */
   | {type: 'ws-opened'; id: number}
   /** The local side closed, or could not be reached. */
@@ -101,3 +105,15 @@ export function forwardedHeaders(headers: Iterable<[string, string]>): [string, 
 
 /** The close code the relay gives a `mentra dev` connection another one replaced. */
 export const RELAY_REPLACED = 4001;
+
+/**
+ * The heartbeat: `mentra dev` sends {@link RELAY_PING} as a text frame every {@link RELAY_PING_INTERVAL_MS}, and the
+ * relay answers {@link RELAY_PONG} without waking the tunnel (a Durable Object auto-response). A connection that
+ * carries nothing for {@link RELAY_DEAD_AFTER_MS} is dead on both sides: after a network change or sleep, a dropped
+ * TCP connection often never reports its close. A ping queued behind a large upload on a slow link waits its turn, so
+ * the dead time leaves room for that.
+ */
+export const RELAY_PING = 'mentra-relay-ping';
+export const RELAY_PONG = 'mentra-relay-pong';
+export const RELAY_PING_INTERVAL_MS = 15_000;
+export const RELAY_DEAD_AFTER_MS = 60_000;

@@ -3,7 +3,7 @@ import { readFileSync, existsSync, statSync, unlinkSync } from 'fs';
 import { join, resolve } from 'path';
 import { printQR, writeQRPng } from './qr.js';
 import { warnIfPlaceholderIcon } from './icon.js';
-import { validateManifest } from './manifest.js';
+import { backendUrlVariable, validateManifest } from './manifest.js';
 import {
   buildProjectSnapshot,
   startDevSidecar,
@@ -355,7 +355,7 @@ function pickDevPort(start: number): number {
  * The sidecar's `bundle.zip` endpoint reads from disk, so the build must
  * finish before the phone fetches.
  */
-async function runBuild(cwd: string): Promise<void> {
+export async function runBuild(cwd: string): Promise<void> {
   const buildScript = resolve(cwd, 'build.ts');
   if (!existsSync(buildScript)) {
     throw new Error(
@@ -366,6 +366,8 @@ async function runBuild(cwd: string): Promise<void> {
   }
   const proc = Bun.spawn(['bun', 'run', 'build.ts'], {
     cwd,
+    // As it is now: `dev` may have set the backend's relay address (Bun.spawn's default is the environment at start).
+    env: process.env,
     stdout: 'inherit',
     stderr: 'inherit',
   });
@@ -444,6 +446,39 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   );
   if (port !== requestedPort) {
     console.log(`Port ${requestedPort} was unavailable; using ${port} instead.`);
+  }
+
+  // Signed in: the developer's own phone also reaches it through the relay,
+  // from any network.
+  let relayAddress: string | null = null;
+  let relayOpened: (address: string) => void = () => {};
+  const relayReady = new Promise<string>((resolve) => (relayOpened = resolve));
+  const relayTunnel: RelayTunnel | null = options.relay
+    ? openRelayTunnel({
+        relay: options.relay,
+        packageName,
+        devPort: port,
+        onReady: (address) => {
+          relayOpened(address);
+          if (address === relayAddress) return;
+          relayAddress = address;
+          console.log(`Anywhere (your Mentra account only): ${address}`);
+          console.log(`Open it on your phone, from any network: ${miniappOpenLink(address)}`);
+          if (options.relay?.backendPort) {
+            console.log(`Backend: ${address}__backend/ → http://localhost:${options.relay.backendPort}/`);
+          }
+          console.log('');
+        },
+        onError: (message) => console.warn(message),
+      })
+    : null;
+  // With the backend on this computer, the build talks to it through the relay: the manifest's
+  // `backendUrl` default names the variable the build reads, and the relay gives its value.
+  const backendVariable = options.relay?.backendPort ? backendUrlVariable(manifest) : null;
+  if (backendVariable) {
+    console.log('Waiting for the relay, which gives the build its backend address...');
+    process.env[backendVariable] = `${await relayReady}__backend`;
+    console.log(`${backendVariable}=${process.env[backendVariable]}\n`);
   }
 
   // Every build goes through one queue, so the server can hold requests until
@@ -649,27 +684,6 @@ export async function dev(options: DevOptions = {}): Promise<void> {
   // tunnel came up. The QR is the plain miniapp URL and carries no credential.
   const devHost = usbActive ? USB_LOOPBACK_HOST : lanIp!;
   await emitQR(buildDevUrl(devHost, port));
-  // Signed in: the developer's own phone also reaches it through the relay,
-  // from any network.
-  let relayAddress: string | null = null;
-  const relayTunnel: RelayTunnel | null = options.relay
-    ? openRelayTunnel({
-        relay: options.relay,
-        packageName,
-        devPort: port,
-        onReady: (address) => {
-          if (address === relayAddress) return;
-          relayAddress = address;
-          console.log(`Anywhere (your Mentra account only): ${address}`);
-          console.log(`Open it on your phone, from any network: ${miniappOpenLink(address)}`);
-          if (options.relay?.backendPort) {
-            console.log(`Backend: ${address}__backend/ → http://localhost:${options.relay.backendPort}/`);
-          }
-          console.log('');
-        },
-        onError: (message) => console.warn(message),
-      })
-    : null;
   if (devtools) {
     console.log(
       `DevTools: http://127.0.0.1:${devtools.port}/json lists the page once the build is open on the phone.\n`,
