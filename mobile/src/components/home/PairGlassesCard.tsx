@@ -43,24 +43,29 @@ export const PairGlassesCard = ({style}: {style?: ViewStyle}) => {
     <GlassView className="p-5 bg-primary-foreground" style={style}>
       <Text tx="onboarding:phoneMode" className="text-lg font-semibold text-secondary-foreground mb-2" />
       <Text tx="onboarding:phoneModeDescription" className="text-xs font-semibold text-muted-foreground mb-9" />
-      <View className="flex-row gap-4">
-        <Button
-          flex
-          className="w-1/2"
-          tx="home:start"
-          preset="primary"
-          onPress={() => {
-            engine.glasses.connectSimulated()
-          }}
-        />
-        <Button
-          flex
-          className="w-1/2"
-          tx="home:connectGlasses"
-          preset="secondary"
-          style={{backgroundColor: theme.colors.background}}
-          onPress={() => push("/pairing/select-glasses-model")}
-        />
+      {/* Half the row each while "Connect glasses" fits in its half. On a narrow phone or in a longer language it
+          takes the width its label needs and Start the rest: a label squeezed into a half that is a hair too narrow
+          is measured as two lines and drawn as one, off-centre. */}
+      <View className="flex-row">
+        <View className="grow pr-2">
+          <Button
+            flex
+            tx="home:start"
+            preset="primary"
+            onPress={() => {
+              engine.glasses.connectSimulated()
+            }}
+          />
+        </View>
+        <View className="shrink min-w-1/2 pl-2">
+          <Button
+            flex
+            tx="home:connectGlasses"
+            preset="secondary"
+            style={{backgroundColor: theme.colors.background}}
+            onPress={() => push("/pairing/select-glasses-model")}
+          />
+        </View>
       </View>
     </GlassView>
   )
