@@ -372,7 +372,7 @@ print("Camera ready at \(cameraFov.fov)°")
   </Tab>
 </Tabs>
 
-Use `setGalleryModeEnabled(false)` when you want the action button to report events without triggering local gallery capture while the glasses are connected.
+Use `setGalleryModeEnabled(false)` when you want the action button's short press to reach your app without a local photo while the glasses are connected. A long press still records a video on the glasses, and a press during a video stops it.
 
 Action-button photos emitted by the glasses use the same `photo_status` metadata shape when the phone SDK is connected. These local captures report `resolvedConfig.source: "button"` and `resolvedConfig.transferMethod: "local"`, then expose `requestedCaptureConfig` / `meteredPreview` on `capturing` and `captureMetadata` on `captured`.
 
