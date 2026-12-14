@@ -104,6 +104,11 @@ const setLink = (state: string, fullyBooted = state === "connected") => {
   mockState.connection = {state, fullyBooted}
   mockState.statusListeners.forEach((listener) => listener({connection: mockState.connection}))
 }
+/** The glasses restart or leave: Bluetooth drops and the phone leaves their network. */
+const glassesGone = () => {
+  setLink("disconnected")
+  mockState.lostListeners.forEach((listener) => listener("the phone left the glasses network"))
+}
 const hotspotReport = (state: string) => mockState.hotspotListeners.forEach((listener) => listener({state}))
 
 let now = 1_000_000
@@ -397,7 +402,7 @@ describe("losing and restoring the link", () => {
     const stop = onGlassesWifiUp((up) => heard.push(up))
     const hold = await holdGlassesWifi({consumer: "app fast link"})
     expect(glassesWifiUp()).toBe(true)
-    setLink("disconnected")
+    glassesGone()
     setLink("connected", true)
     await settle()
     await hold.release()
@@ -405,6 +410,46 @@ describe("losing and restoring the link", () => {
     stop()
     expect(heard).toEqual([true, false, true, false])
     expect(glassesWifiUp()).toBe(false)
+  })
+
+  test("Bluetooth dropping while a held link carries traffic is no loss: holders hear nothing and the link stays", async () => {
+    const hold = await holdGlassesWifi({consumer: "ota"})
+    const events: string[] = []
+    hold.onChange((event) => events.push(event.type))
+    const transfer = hold.ready()
+    // The BES restarts after its update: Bluetooth goes, the Wi-Fi link does not.
+    setLink("disconnected")
+    await settle()
+    expect(events).toEqual([])
+    expect(glassesWifiUp()).toBe(true)
+    expect(mockState.disconnects).toBe(0)
+    expect(await transfer).toEqual(hold.binding)
+    setLink("connected", true)
+    await settle()
+    expect(events).toEqual([])
+    expect(mockState.joins).toBe(1)
+    await hold.release()
+    await lingerOut()
+  })
+
+  test("a join still waiting when Bluetooth drops is ended: it can't finish without the glasses", async () => {
+    let fail: (error: Error) => void = () => {}
+    mockState.joinAnswers = [new Promise<string>((_, reject) => (fail = reject))]
+    mockState.onLeave = () => fail(new Error("join stopped"))
+    const holding = holdGlassesWifi({consumer: "gallery"})
+    await settle()
+    setLink("disconnected")
+    await expect(holding).rejects.toThrow("join stopped")
+    expect(glassesWifiUp()).toBe(false)
+  })
+
+  test("a link released while Bluetooth is away still goes down", async () => {
+    const hold = await holdGlassesWifi({consumer: "gallery"})
+    setLink("disconnected")
+    await hold.release()
+    await lingerOut()
+    expect(glassesWifiUp()).toBe(false)
+    expect(mockState.disconnects).toBe(1)
   })
 
   test("glasses that restart are asked again once ready, and holders hear lost then restored", async () => {
@@ -415,7 +460,7 @@ describe("losing and restoring the link", () => {
     )
     mockState.joinAnswers = ["192.168.43.40"]
 
-    setLink("disconnected")
+    glassesGone()
     expect(events).toEqual(["lost"])
     setLink("connected", false)
     await settle()
@@ -471,7 +516,7 @@ describe("losing and restoring the link", () => {
     const hold = await holdGlassesWifi({consumer: "relay"})
     const events: string[] = []
     hold.onChange((event) => events.push(event.type))
-    setLink("disconnected")
+    glassesGone()
     const ready = hold.ready().catch((error: Error) => error.message)
     now += RESTORE_DEADLINE_MS + 1
     setLink("connected", true)
@@ -486,7 +531,7 @@ describe("losing and restoring the link", () => {
     const hold = await holdGlassesWifi({consumer: "gallery"})
     const events: string[] = []
     hold.onChange((event) => events.push(event.type))
-    setLink("disconnected")
+    glassesGone()
     now += RESTORE_DEADLINE_MS + 1
     await settle()
     expect(events).toEqual(["lost", "ended"])
@@ -497,7 +542,7 @@ describe("losing and restoring the link", () => {
 
   test("a released link is not restored", async () => {
     const hold = await holdGlassesWifi({consumer: "gallery"})
-    setLink("disconnected")
+    glassesGone()
     await hold.release()
     await lingerOut()
     setLink("connected", true)
@@ -584,7 +629,7 @@ describe("the Wi-Fi Direct link", () => {
     mockState.wifiDirect = true
     const hold = await holdGlassesWifi({consumer: "ota"})
     mockState.wifiDirect = false
-    setLink("disconnected")
+    glassesGone()
     setLink("connected", true)
     await settle()
     expect(mockState.directJoins).toBe(1)

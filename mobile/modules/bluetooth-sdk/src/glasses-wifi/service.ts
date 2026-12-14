@@ -23,8 +23,10 @@ import * as native from "./native"
  * miniapp that restarts, or a fetch that follows a photo, doesn't take the link down and wait for
  * it to come back.
  *
- * When the link goes down (the phone leaves the network, the glasses turn the AP off, restart, or
- * leave Bluetooth), holders hear `lost`; the service asks for the link again once the glasses are
+ * The link's own state decides when it is lost: the phone leaves the network, the interface goes
+ * down, the glasses stop answering on it, or they turn their AP off. Bluetooth dropping alone is no
+ * loss: the BES restarting after its update drops Bluetooth while the link and its traffic go on.
+ * When the link goes down, holders hear `lost`; the service asks for the link again once the glasses are
  * back and ready, and holders hear `restored` with the new binding. Glasses that do not come back
  * within [RESTORE_DEADLINE_MS] end it: holders hear `ended` and still release.
  */
@@ -644,9 +646,9 @@ async function watch(): Promise<void> {
 
 function onConnection(next: GlassesConnectionStatus): void {
   if (!isConnectedGlassesConnectionStatus(next)) {
-    // A join still waiting cannot finish without the glasses: end it, as a loss does.
+    // A join still waiting cannot finish without the glasses: end it. A link that is up stays:
+    // only its own state ends it.
     if (bringingUp) void native.leave().catch(() => undefined)
-    lose("the glasses left Bluetooth")
   } else if (lostAt !== null && isReadyGlassesConnectionStatus(next)) scheduleRestore()
 }
 

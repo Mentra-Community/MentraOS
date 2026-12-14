@@ -51,14 +51,17 @@ object GlassesWifiDirect {
         this.listener = listener
     }
 
-    /** A `wifi_direct_status` from the glasses, or a synthetic `stopped` when they disconnect. */
+    /** A `wifi_direct_status` from the glasses. */
     fun onGlassesStatus(json: JSONObject) {
         listener?.invoke(json)
     }
 
-    /** The glasses left Bluetooth: no group survives that. */
+    /**
+     * The glasses left Bluetooth: what they advertise is unknown until they are back. A group that
+     * is up stays: only its own state ends it (the phone leaves it, or the glasses stop answering
+     * on it). A join waiting for the glasses' answer is ended by the glasses Wi-Fi service.
+     */
     fun onGlassesDisconnected() {
         version = 0
-        onGlassesStatus(JSONObject().put("type", "wifi_direct_status").put("state", "stopped").put("error", "glasses_disconnected"))
     }
 }
