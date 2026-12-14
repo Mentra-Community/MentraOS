@@ -18,7 +18,12 @@ describe("island bootstrap front door", () => {
     const analytics = jest.fn()
     bootstrap.configure({auth, config: {coreUrl: "http://core", oemId: "mentra"}, analytics})
     expect(bootstrap.getAuth()).toBe(auth)
-    expect(bootstrap.getConfigValues()).toEqual({coreUrl: "http://core", oemId: "mentra"})
+    // With the engine's own hostVersion, which the host didn't name.
+    expect(bootstrap.getConfigValues()).toEqual({
+      coreUrl: "http://core",
+      oemId: "mentra",
+      hostVersion: expect.any(String),
+    })
     expect(bootstrap.getAnalytics()).toBe(analytics)
   })
 

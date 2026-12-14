@@ -23,6 +23,7 @@ const context = (request: Request) => ({ request, env, next: async () => staticP
 test("relays exactly the provider's routes and the password reset calls; everything else is the static page", () => {
   for (const path of [
     "/.well-known/openid-configuration",
+    "/.well-known/oauth-authorization-server",
     "/.well-known/jwks.json",
     "/oidc/auth",
     "/oidc/token",
@@ -38,7 +39,7 @@ test("relays exactly the provider's routes and the password reset calls; everyth
     expect(isRelayedPath(path)).toBe(true);
   }
   // `/connections` is the site's own page; only its calls under `/oidc/` go to Core.
-  for (const path of ["/", "/login", "/consent", "/connections", "/signout", "/api/account/login", "/api/admin/me", "/.well-known/other", "/oidc"]) {
+  for (const path of ["/", "/login", "/consent", "/connections", "/signout", "/api/account/login", "/api/admin/me", "/.well-known/other", "/oidc", "/mcp", "/.well-known/oauth-protected-resource"]) {
     expect(isRelayedPath(path)).toBe(false);
   }
 });
@@ -47,6 +48,7 @@ test("the Pages routes file sends the same paths to the Function", () => {
   expect(routes.include.sort()).toEqual(
     [
       "/.well-known/openid-configuration",
+      "/.well-known/oauth-authorization-server",
       "/.well-known/jwks.json",
       "/oidc/*",
       "/interaction/*",

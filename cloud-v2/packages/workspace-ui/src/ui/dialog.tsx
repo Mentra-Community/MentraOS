@@ -9,6 +9,9 @@ import { Button } from "./button";
  * A modal dialog on the platform's `<dialog>`: `showModal()` makes the rest of the page inert, keeps focus
  * inside, closes on Escape and returns focus to the opener, all natively. The content renders only while
  * the dialog is open, so a form inside starts fresh each time. A click on the backdrop closes it too.
+ *
+ * A dialog that is not `dismissible` (a value shown only once) has no close button and ignores Escape and the
+ * backdrop: only its own buttons end it.
  */
 export function Dialog({
   open,
@@ -17,6 +20,7 @@ export function Dialog({
   description,
   className,
   locked = false,
+  dismissible = true,
   children,
 }: {
   open: boolean;
@@ -27,11 +31,14 @@ export function Dialog({
   className?: string;
   /** A request is out and the dialog must stay until it answers: Escape, the backdrop and the close button do nothing. */
   locked?: boolean;
+  /** False: no close button, and Escape and the backdrop do nothing, so only the content's own buttons close it. */
+  dismissible?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descriptionId = useId();
+  const held = locked || !dismissible;
 
   useEffect(() => {
     const dialog = ref.current;
@@ -47,12 +54,12 @@ export function Dialog({
       aria-describedby={description ? descriptionId : undefined}
       // Escape closes the dialog natively (unless it is locked); `close` also fires when `open` turns false, which is harmless.
       onCancel={(event) => {
-        if (locked) event.preventDefault();
+        if (held) event.preventDefault();
       }}
       onClose={() => onClose()}
       onClick={(event) => {
         // The content fills the dialog, so only a click on the backdrop lands on the dialog itself.
-        if (event.target === event.currentTarget && !locked) onClose();
+        if (event.target === event.currentTarget && !held) onClose();
       }}
       className={cn(
         // The Store's dialog: 24px corners, a soft shadow over a dimmed, blurred page.
@@ -73,17 +80,19 @@ export function Dialog({
                 </p>
               ) : null}
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground -mt-1.5 -mr-2"
-              aria-label={t.dialog.close}
-              disabled={locked}
-              onClick={onClose}
-            >
-              <XIcon />
-            </Button>
+            {dismissible ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground -mt-1.5 -mr-2"
+                aria-label={t.dialog.close}
+                disabled={locked}
+                onClick={onClose}
+              >
+                <XIcon />
+              </Button>
+            ) : null}
           </div>
           {children}
         </div>

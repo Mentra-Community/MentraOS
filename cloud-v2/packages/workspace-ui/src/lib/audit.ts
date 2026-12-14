@@ -8,8 +8,16 @@
  * does not know shows its readable changes instead.
  */
 
-import { OWNS_MINIAPPS_HOLD_REASON, WORKSPACE_ROLES, type AuditEventView, type WorkspaceRole } from "@mentra/workspace-contract";
+import {
+  MEMBER_POLICY_CHANGED_ACTION,
+  MEMBER_POLICY_KEYS,
+  OWNS_MINIAPPS_HOLD_REASON,
+  WORKSPACE_ROLES,
+  type AuditEventView,
+  type WorkspaceRole,
+} from "@mentra/workspace-contract";
 import { ROLE_LABELS } from "../roles";
+import { MEMBER_POLICY_COPY } from "../strings/member-policy";
 import { formatDate, formatDateTime } from "./format";
 
 /** A sentence in runs; `strong` marks the names in it (people, workspaces, keys, roles). */
@@ -26,6 +34,7 @@ type Snapshot = Record<string, unknown>;
 const ACTION_LABELS: Record<string, string> = {
   "workspace.created": "Workspace created",
   "workspace.renamed": "Workspace renamed",
+  [MEMBER_POLICY_CHANGED_ACTION]: "Member settings changed",
   "workspace.deleted": "Workspace deleted",
   "workspace.deletion_hold_set": "Deletion hold set",
   "workspace.deletion_hold_cleared": "Deletion hold cleared",
@@ -41,6 +50,7 @@ const ACTION_LABELS: Record<string, string> = {
   "invitation.revoked": "Invitation revoked",
   "credential.created": "Key created",
   "credential.revoked": "Key revoked",
+  "credential.scopes_changed": "Key permissions changed",
   "license.written": "Subscriptions bought or changed",
   "license.ended": "Subscriptions ended",
   "seat.assigned": "Subscription assigned",
@@ -54,13 +64,19 @@ export function actionLabel(action: string): string {
 
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** Who did it, in words. */
+/**
+ * Who did it, in words. An operator key is named by its name (its id when an older Core sent none) and the
+ * person who created it, who answers for what it does: "Key Sales tooling, created by alex@acme.test".
+ */
 export function actorLabel(actor: AuditEventView["actor"]): string {
   switch (actor.kind) {
     case "user":
       return actor.email ?? "A user";
-    case "credential":
-      return actor.credentialId ? `Key ${actor.credentialId}` : "A key";
+    case "credential": {
+      const name = actor.credentialName?.trim() || actor.credentialId;
+      const key = name ? `Key ${name}` : "A key";
+      return actor.email ? `${key}, created by ${actor.email}` : key;
+    }
     case "service": {
       const service = actor.service ? `${capitalize(actor.service)} service` : "A service";
       return actor.email ? `${service}, for ${actor.email}` : service;
@@ -110,13 +126,28 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
   switch (event.action) {
     case "workspace.created": {
       const name = text(after.name);
-      return done(name ? ["Created the workspace ", strong(name)] : ["Created the workspace"]);
+      const created: AuditText = name ? ["Created the workspace ", strong(name)] : ["Created the workspace"];
+      // Made for someone else (by an Organization Admin or a key), the event names its first Owner. A key's
+      // `email` is its creator's, never the owner's, so a key's event always names the owner.
+      const owner = text(target.email);
+      const ownCreation = event.actor.kind === "user" && sameAddress(owner, text(event.actor.email));
+      if (owner && !ownCreation) {
+        return done([...created, " with ", strong(owner), " as ", strong(ROLE_LABELS.owner)]);
+      }
+      return done(created);
     }
     case "workspace.renamed": {
       const from = text(before.name);
       const to = text(after.name);
       if (from && to) return done(["Renamed the workspace from ", strong(from), " to ", strong(to)]);
       return done(to ? ["Renamed the workspace to ", strong(to)] : ["Renamed the workspace"]);
+    }
+    case MEMBER_POLICY_CHANGED_ACTION: {
+      // One note per setting that changed, in the words of its switch.
+      const notes = MEMBER_POLICY_KEYS.filter((key) => typeof after[key] === "boolean").map(
+        (key) => `${MEMBER_POLICY_COPY[key].label}: turned ${after[key] ? "on" : "off"}.`,
+      );
+      return done(["Changed what members can do"], notes);
     }
     case "workspace.deleted": {
       const name = text(before.name);
@@ -185,12 +216,16 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     }
     case "credential.created": {
       const name = text(target.name);
-      const packages = strings(after.packageNames);
       const expires = text(after.expiresAt);
-      const scope = [packages.length ? packages.join(", ") : "all packages", expires ? `expires ${formatDate(expires)}` : null]
-        .filter(Boolean)
-        .join(", ");
-      return done(name ? ["Created the key ", strong(name), ` (${scope})`] : [`Created a key (${scope})`]);
+      const details = [keyAccess(after.scopes), expires ? `expires ${formatDate(expires)}` : null].filter(Boolean).join(", ");
+      const suffix = details ? ` (${details})` : "";
+      return done(name ? ["Created the key ", strong(name), suffix] : [`Created a key${suffix}`]);
+    }
+    case "credential.scopes_changed": {
+      const name = text(target.name);
+      const access = keyAccess(after.scopes);
+      const which: AuditText = name ? ["the key ", strong(name)] : ["a key"];
+      return done(access ? ["Changed ", ...which, ` to ${access}`] : ["Changed the permissions of ", ...which]);
     }
     case "credential.revoked": {
       const name = text(target.name);
@@ -199,6 +234,14 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     default:
       return done([actionLabel(event.action)], readableChanges(event));
   }
+}
+
+/** A workspace key's stored access in words: "Read" or "Read/Write"; null for anything else (an older key's scopes). */
+function keyAccess(scopes: unknown): string | null {
+  const access = strings(scopes);
+  if (access.length === 1 && access[0] === "read") return "Read";
+  if (access.length === 2 && access[0] === "read" && access[1] === "write") return "Read/Write";
+  return null;
 }
 
 // --- Changes, for actions without a sentence of their own and for the details ------------------------

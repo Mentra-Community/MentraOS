@@ -29,6 +29,7 @@ import DebugSettings from "@/app/miniapps/settings/debug"
 import DeviceInfoScreen from "@/app/miniapps/settings/device-info"
 import FeedbackScreen from "@/app/miniapps/settings/feedback"
 import GlassesMenuSettings from "@/app/miniapps/settings/glasses-menu"
+import LanguageSettings from "@/app/miniapps/settings/language"
 import LayoutSettings from "@/app/miniapps/settings/layout"
 import MainSettings from "@/app/miniapps/settings/main"
 import MicrophoneSettings from "@/app/miniapps/settings/microphone"
@@ -63,6 +64,7 @@ const settingsRoutes: Record<string, ComponentType<any>> = {
   "/miniapps/settings/device-info": DeviceInfoScreen,
   "/miniapps/settings/feedback": FeedbackScreen,
   "/miniapps/settings/glasses-menu": GlassesMenuSettings,
+  "/miniapps/settings/language": LanguageSettings,
   "/miniapps/settings/layout": LayoutSettings,
   "/miniapps/settings/microphone": MicrophoneSettings,
   "/miniapps/settings/mic-tuning": MicTuningSettings,

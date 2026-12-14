@@ -55,7 +55,7 @@ class FetchBridgeTest {
     private val utf8Bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
         "{\"a\":\"é😀\"}".toByteArray(Charsets.UTF_8) + byteArrayOf(0x00, 0x7F)
 
-    /** Two MB of valid UTF-8 text: arrayBuffer() re-encodes it inside the 32 MB miniapp heap. */
+    /** Two MB of valid UTF-8 text: arrayBuffer() re-encodes it inside the miniapp heap. */
     private val largeUtf8Text: ByteArray =
         "héllo 😀 中文 chunk of reply text ".repeat(52_000).toByteArray(Charsets.UTF_8)
 
@@ -177,6 +177,27 @@ class FetchBridgeTest {
         val expected = ByteArray(600) { ((it * 37 + 11) and 255).toByte() }.copyOfRange(44, 600)
         assertArrayEquals(expected, upload.body.readByteArray())
         assertEquals("audio/L16; rate=24000", upload.getHeader("Content-Type"))
+    }
+
+    /**
+     * A miniapp holding its session (12 MB here) that posts photos as base64 in a JSON body
+     * with non-Latin text, as Docs sends a form to fill: the body is built and crosses the
+     * bridge as several copies of a few MB each, which must fit the miniapp heap.
+     */
+    @Test fun `a JSON body of several MB of photos is sent while the miniapp holds its session`() {
+        val result = runMiniapp(
+            """
+            globalThis.session = new Uint8Array(12 * 1024 * 1024).fill(1)
+            // Eight 375 KB photos in base64, 3 MB in all, as Docs reads them for the model.
+            const images = Array.from({length: 8}, (_, at) => ({at, data: "BwcH".repeat(128 * 1024)}))
+            const body = JSON.stringify({form: {name: "Service check — ДВІ"}, images})
+            const response = await fetch(BASE + "/upload", {method: "POST", headers: {"Content-Type": "application/json"}, body})
+            return {status: response.status, length: body.length}
+            """,
+        )
+        assertEquals(200, result["status"])
+        val upload = server.takeRequest()
+        assertEquals((result["length"] as Number).toLong(), upload.bodySize - 5) // "— ДВІ" is 5 bytes longer in UTF-8
     }
 
     @Test fun `string request bodies keep their UTF-8 text and content type`() {

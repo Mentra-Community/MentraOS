@@ -15,7 +15,12 @@
  * workspace joined manages the phone, and the Fleet notice follows. Only an older Core still refuses a join while the
  * person is in a workspace (`already_in_workspace`): the leave confirm then comes first, as before.
  */
-import {getFleetManagementState, onFleetManagementStateChanged} from "@mentra/engine-host-internal"
+import {
+  fleetMiniappsLeavingWith,
+  getFleetManagementState,
+  type LeavingMiniapp,
+  onFleetManagementStateChanged,
+} from "@mentra/engine-host-internal"
 import {useEffect} from "react"
 import {AppState, View} from "react-native"
 import {createMMKV, type MMKV} from "react-native-mmkv"
@@ -156,16 +161,55 @@ async function present(request: Parameters<typeof showAlert>[0]): Promise<number
   return showAlert(request)
 }
 
-/** "Leave <workspace>?" Resolves true when the person confirms. */
-export async function presentLeaveConfirm(workspaceName: string): Promise<boolean> {
+/** The miniapps the leave takes off this phone, one name per line under the confirm's message. */
+function LeavingMiniapps({miniapps}: {miniapps: LeavingMiniapp[]}) {
+  return (
+    <View className="gap-1.5" testID="fleet.leavingMiniapps">
+      {miniapps.map((miniapp) => (
+        <Text
+          key={miniapp.packageName}
+          text={miniapp.name}
+          weight="semibold"
+          className="text-center text-[15px] text-secondary-foreground"
+        />
+      ))}
+    </View>
+  )
+}
+
+/** What leaving `workspaceId` takes off this phone, or null when the phone could not read what is installed. */
+function leavingMiniapps(workspaceId: string): LeavingMiniapp[] | null {
+  try {
+    return fleetMiniappsLeavingWith(workspaceId)
+  } catch (error) {
+    console.warn("Fleet: could not list the miniapps a leave removes", error)
+    return null
+  }
+}
+
+/**
+ * "Leave <workspace>?", naming the miniapps the workspace installed on this phone, which come off it (or saying that
+ * none do). Resolves true when the person confirms.
+ */
+export async function presentLeaveConfirm(workspace: Pick<MyWorkspace, "workspaceId" | "name">): Promise<boolean> {
+  const miniapps = leavingMiniapps(workspace.workspaceId)
   const answer = await present({
-    title: translate("fleet:leaveConfirmTitle", {workspace: workspaceName}),
-    message: translate("fleet:leaveConfirmMessage"),
+    title: translate("fleet:leaveConfirmTitle", {workspace: workspace.name}),
+    message: translate(
+      miniapps === null
+        ? "fleet:leaveConfirmMessage"
+        : miniapps.length > 0
+          ? "fleet:leaveConfirmMiniapps"
+          : "fleet:leaveConfirmNoMiniapps",
+    ),
     buttons: [
       {text: translate("fleet:leaveConfirmCancel"), style: "cancel"},
       {text: translate("fleet:leaveConfirmLeave"), style: "destructive"},
     ],
-    options: {allowDismiss: true},
+    options: {
+      ...(miniapps && miniapps.length > 0 ? {content: <LeavingMiniapps miniapps={miniapps} />} : {}),
+      allowDismiss: true,
+    },
   })
   return answer === 1
 }
@@ -223,7 +267,7 @@ function presentInvitation(invitation: InvitationPreview, current: MyWorkspace |
 
 // ---- Flow ------------------------------------------------------------------------------------------------
 
-function toast(key: "fleet:invitationExpired" | "fleet:somethingWentWrong"): void {
+function toast(key: "fleet:invitationExpired" | "fleet:joinNotAllowed" | "fleet:somethingWentWrong"): void {
   Toast.show({type: "error", text1: translate(key)})
 }
 
@@ -277,19 +321,22 @@ function leftWorkspace(): void {
 }
 
 /** How a leave through its confirm sheet ended. */
-export type LeaveOutcome = "left" | "cancelled" | "last_owner" | "failed"
+export type LeaveOutcome = "left" | "cancelled" | "last_owner" | "not_allowed" | "failed"
 
 /**
  * Leaves the current workspace: the confirm sheet, then Core, then at once Fleet's desired state. The caller
- * words `last_owner` (the only Owner cannot leave from the phone); a failure has already been toasted.
+ * words `last_owner` (the only Owner cannot leave from the phone) and `not_allowed` (the workspace's Owners don't
+ * let members leave); a failure has already been toasted.
  */
 export async function leaveWithConfirm(current: MyWorkspace): Promise<LeaveOutcome> {
-  if (!(await presentLeaveConfirm(current.name))) return "cancelled"
+  if (!(await presentLeaveConfirm(current))) return "cancelled"
   try {
     // The workspace the sheet named, not whatever the store holds once the person answers.
     await getWorkspaceApi().leave(current.workspaceId)
   } catch (error) {
-    if (workspaceErrorCode(error) === WORKSPACE_ERROR.lastOwner) return "last_owner"
+    const code = workspaceErrorCode(error)
+    if (code === WORKSPACE_ERROR.lastOwner) return "last_owner"
+    if (code === WORKSPACE_ERROR.leaveNotAllowed) return "not_allowed"
     toast("fleet:somethingWentWrong")
     return "failed"
   }
@@ -365,6 +412,11 @@ async function handleInvitation(invitation: InvitationPreview): Promise<void> {
       const code = workspaceErrorCode(error)
       if (code === WORKSPACE_ERROR.invitationExpired || code === WORKSPACE_ERROR.invitationNotFound) {
         toast("fleet:invitationExpired")
+        return
+      }
+      if (code === WORKSPACE_ERROR.joinNotAllowed) {
+        // A workspace the person is in doesn't let its members join others. Core stops offering the invitation.
+        toast("fleet:joinNotAllowed")
         return
       }
       if (code === WORKSPACE_ERROR.alreadyInWorkspace) {

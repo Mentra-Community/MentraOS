@@ -25,13 +25,14 @@
 
 import {Redis} from "ioredis"
 import {workerData} from "node:worker_threads"
-import type {TranscriptionToken} from "@mentra/cloud-protocol"
+import {transcriptBehindMs, type AudioPosition, type TranscriptionToken} from "@mentra/cloud-protocol"
 import {createLogger} from "@mentra/cloud-shared"
 import {AUDIO_STREAM_GROUP, audioStreamKey} from "../../session/stream"
 import {CONTROL_STREAM_GROUP, controlStreamKey} from "../../session/control-stream"
 import type {SubscriptionRecord} from "../../session/subscriptions-store"
 import {resolveWorkerIdentity} from "./identity"
 import {LC3Decoder} from "./lc3"
+import {Lc3Decoders} from "./decoders"
 import {createMockProvider} from "../providers/mock"
 import {createSonioxProvider} from "../providers/soniox"
 import type {TranscriptionProvider, TranscriptEvent} from "../providers/provider"
@@ -171,8 +172,11 @@ export type WorkerOutMessage = TranscriptStubMessage | TranscriptMessage | UdpLi
 // === Worker state ===
 
 const ownedUsers = new Set<string>()
-/** Per-user LC3 decoder. Created on ATTACH_USER, disposed on DETACH_USER. */
-const decoders = new Map<string, LC3Decoder>()
+/** Per-user LC3 decoder, for the frame size SET_CODEC names. Built on ATTACH_USER, dropped on DETACH_USER. */
+const decoders = new Lc3Decoders<LC3Decoder>(
+  (frameBytes) => LC3Decoder.create(frameBytes),
+  (err) => logger.error({err}, "LC3Decoder.create failed"),
+)
 /**
  * Per-user transcription providers, keyed by subscription identity. A user
  * can have multiple active subscriptions; we keep one provider instance per
@@ -191,7 +195,8 @@ const userSubs = new Map<string, AudioSubscription[]>()
  * providers without decoding. Set from the client's connection.init.
  */
 const userCodecs = new Map<string, AudioCodec>()
-const userLc3FrameSizes = new Map<string, Lc3FrameSizeBytes>()
+/** Each user's latest audio received, its end: what a final's delay is measured against. */
+const receivedPositions = new Map<string, AudioPosition>()
 let running = true
 
 /**
@@ -266,13 +271,7 @@ async function handleAttach(mentraUserId: string): Promise<void> {
   // first packet has somewhere to land. Providers are NOT created until the
   // subscription set names one (or never, if the session only wants raw audio
   // routing).
-  if (!decoders.has(mentraUserId)) {
-    try {
-      decoders.set(mentraUserId, await LC3Decoder.create(userLc3FrameSizes.get(mentraUserId) ?? 20))
-    } catch (err) {
-      logger.error({err}, "LC3Decoder.create failed")
-    }
-  }
+  await decoders.attach(mentraUserId)
   const ok = await ensureConsumerGroup(mentraUserId)
   // Control-stream group too, so subscription-change nudges for this user land
   // in our consumer once we own them. Independent of the audio group result;
@@ -416,6 +415,10 @@ async function createProvider(mentraUserId: string, sub: AudioSubscription): Pro
       : undefined
 
   const onTranscript = (event: TranscriptEvent) => {
+    if (event.isFinal && event.tokens) {
+      const behindMs = transcriptBehindMs(receivedPositions.get(mentraUserId), event.tokens)
+      if (behindMs !== undefined) logger.info({mentraUserId, kind: sub.kind, behindMs}, "final behind audio")
+    }
     const out: TranscriptMessage = {
       type: "TRANSCRIPT",
       kind: sub.kind,
@@ -477,27 +480,15 @@ self.onmessage = (e: MessageEvent<WorkerInMessage>) => {
       break
     case "SET_CODEC":
       userCodecs.set(msg.mentraUserId, msg.codec)
-      if (msg.frameSizeBytes) {
-        userLc3FrameSizes.set(msg.mentraUserId, msg.frameSizeBytes)
-        const existing = decoders.get(msg.mentraUserId)
-        if (existing && existing.frameBytes !== msg.frameSizeBytes) {
-          void LC3Decoder.create(msg.frameSizeBytes)
-            .then((decoder) => {
-              decoders.set(msg.mentraUserId, decoder)
-            })
-            .catch((err) => {
-              logger.error({err}, "LC3Decoder.create failed")
-            })
-        }
-      }
+      if (msg.frameSizeBytes) void decoders.setFrameBytes(msg.mentraUserId, msg.frameSizeBytes)
       break
     case "DETACH_USER": {
       ownedUsers.delete(msg.mentraUserId)
       readyUsers.delete(msg.mentraUserId)
       controlReadyUsers.delete(msg.mentraUserId)
-      decoders.delete(msg.mentraUserId)
-      userLc3FrameSizes.delete(msg.mentraUserId)
+      decoders.detach(msg.mentraUserId)
       userSubs.delete(msg.mentraUserId)
+      receivedPositions.delete(msg.mentraUserId)
       userCodecs.delete(msg.mentraUserId)
       userProviderCreates.delete(msg.mentraUserId)
       const providers = userProviders.get(msg.mentraUserId)
@@ -809,18 +800,16 @@ async function processBatch(
       let pcmBytesLen = 0
       if (pcm) {
         pcmBytesLen = pcm.byteLength
+        const offsetMs = map.offsetMs === "" || map.offsetMs == null ? NaN : Number(map.offsetMs)
+        const sessionTag = Number(map.sessionTag)
+        const position =
+          Number.isFinite(offsetMs) && offsetMs >= 0 && Number.isInteger(sessionTag) ? {sessionTag, offsetMs} : undefined
+        if (position) receivedPositions.set(mentraUserId, {sessionTag, offsetMs: offsetMs + pcm.length / 16})
         const providers = userProviders.get(mentraUserId)
         if (providers) {
           for (const provider of providers.values()) {
             try {
-              const offsetMs = map.offsetMs === "" || map.offsetMs == null ? NaN : Number(map.offsetMs)
-              const sessionTag = Number(map.sessionTag)
-              provider.writeAudio(
-                pcm,
-                Number.isFinite(offsetMs) && offsetMs >= 0 && Number.isInteger(sessionTag)
-                  ? {sessionTag, offsetMs}
-                  : undefined,
-              )
+              provider.writeAudio(pcm, position)
             } catch (err) {
               logger.error({err}, "provider.writeAudio failed")
             }
@@ -838,7 +827,7 @@ async function processBatch(
             seq,
             payloadBytes: payloadLen,
             codec,
-            hasDecoder: decoders.has(mentraUserId),
+            frameBytes: decoders.get(mentraUserId)?.frameBytes,
             pcmBytes: pcmBytesLen,
             providers: userProviders.get(mentraUserId)?.size ?? 0,
           },

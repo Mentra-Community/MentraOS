@@ -304,27 +304,6 @@ data class StreamRequest @JvmOverloads constructor(
     }
 }
 
-internal data class StreamKeepAliveRequest @JvmOverloads constructor(
-    val streamId: String,
-    val ackId: String,
-) {
-    fun toMap(): Map<String, Any> =
-        mapOf(
-            "type" to "keep_stream_alive",
-            "streamId" to streamId,
-            "ackId" to ackId,
-        )
-
-    companion object {
-        @JvmStatic
-        fun fromMap(values: Map<String, Any>): StreamKeepAliveRequest =
-            StreamKeepAliveRequest(
-                streamId = values["streamId"] as? String ?: "",
-                ackId = values["ackId"] as? String ?: "",
-            )
-    }
-}
-
 enum class StreamState(val value: String) {
     INITIALIZING("initializing"),
     STREAMING("streaming"),
@@ -579,25 +558,5 @@ data class StreamStatusEvent(
             errorDetails?.let { put("errorDetails", it) }
             stats?.let { put("stats", it.toMap()) }
             willRetry?.let { put("willRetry", it) }
-        }
-}
-
-data class KeepAliveAckEvent(
-    val streamId: String,
-    val ackId: String,
-    val timestamp: Long?,
-) {
-    constructor(values: Map<String, Any>) : this(
-        streamId = stringValue(values, "streamId").orEmpty(),
-        ackId = stringValue(values, "ackId").orEmpty(),
-        timestamp = longValue(values, "timestamp"),
-    )
-
-    val values: Map<String, Any>
-        get() = buildMap {
-            put("type", "keep_alive_ack")
-            put("streamId", streamId)
-            put("ackId", ackId)
-            timestamp?.let { put("timestamp", it) }
         }
 }

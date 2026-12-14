@@ -15,7 +15,8 @@ const ota = (sha) => url(`ota-pr-7-${sha}.json`)
 const now = Date.parse("2026-11-05T12:00:00Z")
 const daysAgo = (days) => new Date(now - days * 86400000).toISOString()
 const env = {GITHUB_REPOSITORY: repository, PR_NUMBER: "7", PR_HEAD_SHA: head, MENTRA_MOBILE_FINGERPRINT: fingerprint,
-  EXPO_PUBLIC_BUILD_ENV: "dev", PR_OTA_MANIFEST_URL: ota(head), GITHUB_RUN_ID: "200", GITHUB_RUN_ATTEMPT: "1"}
+  EXPO_PUBLIC_BUILD_ENV: "dev", PR_OTA_MANIFEST_URL: ota(head), GITHUB_RUN_ID: "200", GITHUB_RUN_ATTEMPT: "1",
+  MENTRAOS_PINNED_BUILD_NUMBER: "305000100"}
 
 const androidName = androidReceiptName(7, earlier, 100, 1)
 const androidReceipt = () => ({schemaVersion: 1, pr: 7, headSha: earlier, baseSha: "e".repeat(40), buildSha: "f".repeat(40),
@@ -30,7 +31,7 @@ const iosReceipt = () => {
   return {schemaVersion: 2, pr: 7, headSha: earlier, buildSha: "f".repeat(40), runId: 100, runAttempt: 2, buildAttempt: 1,
     packagingFingerprint: packaging,
     app: {bundleId: "com.mentra.mentra", headSha: earlier, backend: "dev", otaManifestUrl: ota(earlier), profileUUID: profile,
-      mobileFingerprint: fingerprint, macPackageVersion: 2, macInstaller: "Install Mentra.app", version: "3.5.0", build: "305"},
+      mobileFingerprint: fingerprint, macPackageVersion: 2, macInstaller: "Install Mentra.app", version: "3.5.0", build: "305000100"},
     macInstaller: {bundleId: "com.mentra.mac-installer", teamId: "T5XXXL6N36", notarizationStatus: "Accepted", stapled: true,
       notarizationId: "01234567-89ab-cdef-0123-456789abcdef"},
     artifacts: Object.fromEntries(Object.entries(files).map(([kind, ext]) =>
@@ -122,6 +123,17 @@ test("any difference, or anything unreadable, falls back to packaging this head"
     assert.equal(await findUnchangedBuild(h.args), undefined, label)
     assert.deepEqual(h.outputs, {unchanged: "false"}, label)
     assert.equal(h.warnings.length, warns ? 1 : 0, label)
+  }
+})
+
+test("an earlier push's build is reused only at this head's number", async () => {
+  // The receipts carry 305000100. A release since then moves this head to 305000103.
+  for (const [platform, name] of [["android", androidName], ["ios", iosName]]) {
+    for (const [pinned, reused] of [["305000100", true], ["305000103", false], ["305000099", false]]) {
+      const h = harness(platform)
+      h.args.env = {...h.args.env, MENTRAOS_PINNED_BUILD_NUMBER: pinned}
+      assert.equal(await findUnchangedBuild(h.args), reused ? name : undefined, `${platform} ${pinned}`)
+    }
   }
 })
 
@@ -251,4 +263,34 @@ test("iOS: this head's receipt keeps the earlier build attempt with its origin",
     change(value)
     assert.throws(() => validateIosReceipt(value, coordinates))
   }
+})
+
+test("iOS: the Bluetooth example app reuses only its own earlier publication", async () => {
+  const exampleEnv = {...env, MENTRA_PR_APP: "example"}
+  const h = harness("ios")
+  h.args.env = exampleEnv
+  // Only the Mentra App's publication.
+  assert.equal(await findUnchangedBuild(h.args), undefined)
+  const name = iosReceiptName(7, earlier, 100, 2, "example")
+  const original = iosReceipt()
+  const receipt = {...original,
+    app: {...original.app, bundleId: "com.mentra.bluetoothsdkexample", macInstaller: "Install Mentra Example.app"},
+    macInstaller: {...original.macInstaller, bundleId: "com.mentra.mac-installer.example"},
+    artifacts: Object.fromEntries(Object.entries(original.artifacts).map(([kind, file]) =>
+      [kind, {...file, name: file.name.replace("mentra-", "mentra-example-")}]))}
+  h.state.files[url(name)] = receipt
+  h.state.assets.push({name, created_at: daysAgo(1)},
+    ...Object.values(receipt.artifacts).map((file) => ({name: file.name, size: file.size, created_at: daysAgo(1)})))
+  assert.equal(await findUnchangedBuild(h.args), name)
+
+  const calls = []
+  const exec = (command, args) => {
+    if (command === "gh") return "10\n"
+    calls.push(args[args.indexOf("--name") + 1])
+    return ""
+  }
+  const published = await publishUnchangedReceipt("ios", name, exampleEnv, {exec, fetchImpl: h.args.fetchImpl})
+  assert.deepEqual(calls, [`mentra-example-ios-pr-7-${head}-200-1.json`])
+  assert.equal(validateIosReceipt(published, {pr: 7, sha: head, runId: 200, attempt: 1, app: "example"}), published.artifacts)
+  assert.deepEqual(published.artifacts, receipt.artifacts)
 })

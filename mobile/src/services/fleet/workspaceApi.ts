@@ -18,14 +18,18 @@ export interface WorkspaceApi {
   mine(): Promise<MyWorkspace | null>
   /** `GET /api/client/workspaces/invitations/mine`: invitations addressed to the person that they can accept. */
   invitations(): Promise<InvitationPreview[]>
-  /** `POST .../invitations/:invitationId/accept`: join the workspace. Rejects `already_in_workspace`, `invitation_expired`. */
+  /**
+   * `POST .../invitations/:invitationId/accept`: join the workspace. Rejects `already_in_workspace`,
+   * `invitation_expired`, and `join_not_allowed` while a workspace the person is in doesn't let its members join others.
+   */
   accept(invitationId: string): Promise<MyWorkspace>
   /** `POST .../invitations/:invitationId/decline`: turn the invitation down (idempotent). */
   decline(invitationId: string): Promise<void>
   /**
    * `POST /api/client/workspaces/leave`, naming `workspaceId` (the workspace the person confirmed leaving), else the
-   * stored workspace. Rejects `last_owner` for the workspace's only Owner, and `membership_changed` when the person is
-   * no longer in the named workspace, so a confirm that went stale never leaves another workspace.
+   * stored workspace. Rejects `last_owner` for the workspace's only Owner, `leave_not_allowed` while the workspace's
+   * Owners don't let members leave, and `membership_changed` when the person is no longer in the named workspace, so
+   * a confirm that went stale never leaves another workspace.
    */
   leave(workspaceId?: string): Promise<void>
   /**
@@ -101,6 +105,8 @@ export const WORKSPACE_ERROR = {
   invitationExpired: "invitation_expired",
   invitationNotFound: "invitation_not_found",
   alreadyInWorkspace: "already_in_workspace",
+  leaveNotAllowed: "leave_not_allowed",
+  joinNotAllowed: "join_not_allowed",
   /** The client's own code: the answer came for an account that is no longer signed in. */
   sessionChanged: "session_changed",
 } as const

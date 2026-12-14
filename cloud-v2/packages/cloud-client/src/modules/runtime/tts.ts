@@ -3,8 +3,9 @@
  *
  * The host owns the actual playback device (phone speaker / glasses audio
  * route), but the cloud-client owns the runtime endpoint, auth, and fast
- * validation. Callers receive a playable audio source only after the runtime
- * confirms the route exists and returns audio.
+ * validation. An MP3 source is returned only after the runtime confirms the
+ * route exists and returns audio. A PCM source is returned at once: the
+ * streaming player checks the status and content type of the response itself.
  */
 import type { HttpClient } from "../../http";
 
@@ -17,16 +18,16 @@ const TTS_PATH = "/api/tts/speak";
  */
 export type RuntimeTtsFormat = "mp3" | "pcm_24000";
 
-/** Content-type prefix the runtime must return for each format. */
-const FORMAT_CONTENT_TYPE: Record<RuntimeTtsFormat, string> = {
-  mp3: "audio/",
-  pcm_24000: "audio/pcm",
-};
+/** Content type of a `pcm_24000` source. */
+const PCM_CONTENT_TYPE = "audio/pcm;encoding=s16le;rate=24000;channels=1";
 
 export interface RuntimeTtsSpeakOptions {
-  /** Reuse a successful runtime readiness check for 30 seconds. */
+  /** MP3 only: reuse a successful runtime readiness check for 30 seconds. */
   reusePreflight?: boolean;
-  /** Audio encoding to request. Default `mp3`. */
+  /**
+   * Audio encoding to request. Default `mp3`. `pcm_24000` sends no readiness
+   * check: its player must refuse a non-2xx or non-PCM response itself.
+   */
   format?: RuntimeTtsFormat;
   voiceId?: string;
   voice_id?: string;
@@ -48,7 +49,7 @@ export interface TtsDeps {
 
 export class Tts {
   private readonly http: HttpClient;
-  private ready?: { endpoint: string; format: RuntimeTtsFormat; contentType: string; expiresAt: number };
+  private ready?: { endpoint: string; contentType: string; expiresAt: number };
 
   constructor(deps: TtsDeps) {
     this.http = deps.http;
@@ -69,29 +70,25 @@ export class Tts {
 
     const format = options.format ?? "mp3";
     const path = this.buildTtsPath(text, options);
+    // A streaming PCM player opens the URL itself and fails at once on an HTTP
+    // error or a compressed body, so a readiness check would only add a round
+    // trip before every line.
+    if (format === "pcm_24000") {
+      return { audioUrl: this.http.url(path), contentType: PCM_CONTENT_TYPE, source: "cloud" };
+    }
+
     const endpoint = this.http.url(TTS_PATH);
     let contentType: string;
     const ready = this.ready;
-    if (
-      options.reusePreflight &&
-      ready?.endpoint === endpoint &&
-      ready.format === format &&
-      ready.expiresAt > Date.now()
-    ) {
+    if (options.reusePreflight && ready?.endpoint === endpoint && ready.expiresAt > Date.now()) {
       contentType = ready.contentType;
     } else {
       const res = await this.http.head(path, { idempotent: true });
       contentType = res.headers.get("content-type") ?? "";
-      const normalized = contentType.toLowerCase();
-      if (!normalized.startsWith("audio/")) {
+      if (!contentType.toLowerCase().startsWith("audio/")) {
         throw new Error(`Runtime TTS returned non-audio content-type: ${contentType || "missing"}`);
       }
-      // A runtime that predates `format` ignores it and answers MP3. Playing
-      // those bytes as PCM would be noise, so refuse before playback.
-      if (!normalized.startsWith(FORMAT_CONTENT_TYPE[format])) {
-        throw new Error(`Runtime TTS does not support format ${format} (returned ${contentType})`);
-      }
-      if (options.reusePreflight) this.ready = { endpoint, format, contentType, expiresAt: Date.now() + 30_000 };
+      if (options.reusePreflight) this.ready = { endpoint, contentType, expiresAt: Date.now() + 30_000 };
     }
 
     return {

@@ -2,6 +2,9 @@
  * @fileoverview Core's sign-in server, on Core's HTTP server.
  *
  *   GET  /.well-known/openid-configuration   discovery
+ *   GET  /.well-known/oauth-authorization-server   the same, under the name OAuth clients (AI clients) ask for
+ *   POST /oidc/register                       an AI client registers itself (`services/oidc/mcp-clients.service.ts`),
+ *                                             20 an hour per IP
  *   *    /oidc/*                              authorization, token, revocation, end-session
  *   *    /interaction/*                       the provider's sign-in steps
  *   *    /oidc/connections*                   Connected apps (`connections.api.ts`)
@@ -30,9 +33,11 @@
 
 import {createLogger} from "@mentra/cloud-shared"
 import {Hono, type Context} from "hono"
+import {bodyLimit} from "hono/body-limit"
 
 import {BRIDGE_SECRET_HEADER, oidcBridge} from "../../services/oidc/bridge"
-import {OIDC_DISCOVERY_PATH, OIDC_ROUTES} from "../../services/oidc/config"
+import {MCP_REGISTRATION_PATH, OIDC_DISCOVERY_PATH, OIDC_ROUTES, oidcIssuer} from "../../services/oidc/config"
+import {McpRegistrationError, registerMcpClient} from "../../services/oidc/mcp-clients.service"
 import {undoTokenExchange, type SpentCredential} from "../../services/oidc/mongo-adapter"
 import {verifyCoreAccessToken} from "../../services/oidc/core-access-token"
 import {hashWebsiteClientSecret, isWebsiteClientId} from "../../services/oidc/website-clients.service"
@@ -47,6 +52,10 @@ import "./interaction.api"
 const logger = createLogger("core").child({service: "oidc-relay"})
 
 const TOKEN_LIMIT_PER_MINUTE = 120
+const REGISTRATIONS_PER_HOUR = 20
+const REGISTRATION_BODY_LIMIT_BYTES = 16 * 1024
+/** RFC 8414's name for the provider's discovery document, which OAuth clients ask for first. */
+const OAUTH_METADATA_PATH = "/.well-known/oauth-authorization-server"
 const RATE_LIMITED_PATHS: ReadonlySet<string> = new Set([OIDC_ROUTES.token, OIDC_ROUTES.revocation])
 
 /** The client a token or revocation request names: `client_id` in the form, or the Basic credential's user. */
@@ -164,7 +173,7 @@ async function websiteTokenAnswer(
   return {status: 400, body: {error: answer.error}}
 }
 
-async function relay(c: Context<AppEnv>): Promise<Response> {
+async function relay(c: Context<AppEnv>, upstreamPath?: string): Promise<Response> {
   const bridge = await oidcBridge().catch(err => {
     logger.error({errorName: (err as Error)?.name}, "sign-in server unavailable")
     return undefined
@@ -204,7 +213,7 @@ async function relay(c: Context<AppEnv>): Promise<Response> {
   }
   let response: Response
   try {
-    response = await fetch(`${bridge.origin}${source.pathname}${source.search}`, {method, headers, body, redirect: "manual"})
+    response = await fetch(`${bridge.origin}${upstreamPath ?? source.pathname}${source.search}`, {method, headers, body, redirect: "manual"})
   } catch (err) {
     logger.error({errorName: (err as Error)?.name}, "sign-in server relay failed")
     return unavailable(c)
@@ -254,11 +263,42 @@ async function userinfo(c: Context<AppEnv>): Promise<Response> {
   })
 }
 
+/** An AI client's registration (RFC 7591). */
+async function registerClient(c: Context<AppEnv>): Promise<Response> {
+  c.header("cache-control", "no-store")
+  if (!oidcIssuer()) return c.json({error: "not_found"}, 404)
+  const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
+  try {
+    if (!(await consumeRateLimit(`mcp-register:ip:${ip}`, REGISTRATIONS_PER_HOUR, 60 * 60))) {
+      return c.json({error: "too_many_requests", error_description: "too many registrations from this address"}, 429)
+    }
+  } catch (err) {
+    logger.error({errorName: (err as Error)?.name}, "client registration rate limit unavailable")
+    return unavailable(c)
+  }
+  let metadata: unknown
+  try {
+    metadata = JSON.parse(await c.req.text())
+  } catch {
+    return c.json({error: "invalid_client_metadata", error_description: "the body must be JSON"}, 400)
+  }
+  try {
+    const registered = await registerMcpClient(metadata)
+    logger.info({clientId: registered.client_id, name: registered.client_name}, "an AI client registered")
+    return c.json(registered, 201)
+  } catch (err) {
+    if (err instanceof McpRegistrationError) return c.json({error: err.error, error_description: err.message}, 400)
+    throw err
+  }
+}
+
 export function createOidcApi(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
   app.on(["GET", "POST"], OIDC_ROUTES.userinfo, userinfo)
-  app.get(OIDC_DISCOVERY_PATH, relay)
-  app.all("/oidc/*", relay)
-  app.all("/interaction/*", relay)
+  app.get(OIDC_DISCOVERY_PATH, c => relay(c))
+  app.get(OAUTH_METADATA_PATH, c => relay(c, OIDC_DISCOVERY_PATH))
+  app.post(MCP_REGISTRATION_PATH, bodyLimit({maxSize: REGISTRATION_BODY_LIMIT_BYTES, onError: c => c.json({error: "invalid_client_metadata"}, 413)}), registerClient)
+  app.all("/oidc/*", c => relay(c))
+  app.all("/interaction/*", c => relay(c))
   return app
 }

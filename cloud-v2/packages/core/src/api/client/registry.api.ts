@@ -25,19 +25,20 @@ import {
   RegistryStatusRequestSchema,
   type RegistryRegisterResponse,
 } from "@mentra/cloud-protocol"
+import {normalizeMiniappUrl} from "@mentra/cloud-protocol"
 import {Hono} from "hono"
 import type {MiddlewareHandler} from "hono"
 import {bodyLimit} from "hono/body-limit"
 import type {z} from "zod"
 import {accountIsVerified} from "../../services/account/verified-account.service"
 import {
-  answerWithoutReading,
-  consumeRegistration,
-  registerMiniappUrl,
+  registerForPerson,
   registryStatus,
   RegistryRequestError,
+  type PersonRegistration,
   type RegisterMiniappUrlResult,
 } from "../../services/registry/registry.service"
+import {recordInstalls} from "../../services/registry/installs.service"
 import {isDeletedAccountId} from "../../services/user.service"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 import {InvalidGrant, InvalidRequest} from "../../types/oauth.types"
@@ -99,44 +100,30 @@ app.post("/register", limitBody(REGISTER_BODY_LIMIT_BYTES), async (c) => {
   if (!body) return invalidRequest(c, "body must be {url, reported?: {packageName, name, version, ageRating?}}")
   const registrant = {mentraUserId: user.mentraUserId, tenantId: user.tenantId}
 
-  // Archived, or not a miniapp URL at all: answered for every signed-in phone, before the gates on reading a URL.
-  let early: RegisterMiniappUrlResult | null
+  // Archived, or not a miniapp URL at all, is answered for every signed-in phone, before the gates on reading a URL.
+  let registration: PersonRegistration
   try {
-    early = await answerWithoutReading({url: body.url, reportedPackageName: body.reported?.packageName, registrant})
+    registration = await registerForPerson({url: body.url, reported: body.reported, registrant})
   } catch (error) {
     if (error instanceof RegistryRequestError) return invalidRequest(c, error.message)
     throw error
   }
-  if (early) {
-    c.header("cache-control", "no-store")
-    return c.json(toResponse(early))
+  switch (registration.kind) {
+    case "account_unavailable":
+      return c.json({error: "unavailable", error_description: "could not confirm your email; try again"}, 503)
+    case "email_unverified":
+      return c.json({error: "email_unverified", error_description: "registering a miniapp needs a verified email"}, 403)
+    case "rate_limited":
+      c.header("retry-after", String(registration.retryAfterSeconds))
+      return c.json({error: "rate_limited", error_description: "too many miniapps registered in the last hour"}, 429)
+    case "answered": {
+      const result = registration.result
+      // The person has this miniapp now: the Mentra MCP lists its tools to them. Never delays the answer.
+      if (result.result === "accepted" || result.result === "accepted_unverified") void recordInstalls(user.mentraUserId, [result.entry.url])
+      c.header("cache-control", "no-store")
+      return c.json(toResponse(result))
+    }
   }
-
-  let verified: boolean
-  try {
-    verified = await accountIsVerified(registrant)
-  } catch {
-    return c.json({error: "unavailable", error_description: "could not confirm your email; try again"}, 503)
-  }
-  if (!verified) {
-    return c.json({error: "email_unverified", error_description: "registering a miniapp needs a verified email"}, 403)
-  }
-
-  const retryAfter = await consumeRegistration(user.mentraUserId)
-  if (retryAfter !== null) {
-    c.header("retry-after", String(retryAfter))
-    return c.json({error: "rate_limited", error_description: "too many miniapps registered in the last hour"}, 429)
-  }
-
-  let result: RegisterMiniappUrlResult
-  try {
-    result = await registerMiniappUrl({url: body.url, reported: body.reported, registrant})
-  } catch (error) {
-    if (error instanceof RegistryRequestError) return invalidRequest(c, error.message)
-    throw error
-  }
-  c.header("cache-control", "no-store")
-  return c.json(toResponse(result))
 })
 
 app.post("/status", limitBody(STATUS_BODY_LIMIT_BYTES), async (c) => {
@@ -152,6 +139,11 @@ app.post("/status", limitBody(STATUS_BODY_LIMIT_BYTES), async (c) => {
     caller,
     reverify: await accountIsVerified(caller).catch(() => false),
   })
+  // The phone lists every miniapp it has: each one the registry knows and hasn't archived is still installed.
+  void recordInstalls(
+    user.mentraUserId,
+    answer.statuses.filter((entry) => entry.status === "active").map((entry) => normalizeMiniappUrl(entry.url)?.url).filter((url): url is string => !!url),
+  )
   c.header("cache-control", "no-store")
   return c.json(answer)
 })

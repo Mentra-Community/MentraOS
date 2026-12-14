@@ -1,15 +1,17 @@
 /**
- * @fileoverview Connected apps: the miniapp websites a person has allowed to sign them in with Mentra, for
- * the sign-in site's `/connections` page. These run inside the provider, on the issuer's origin, and know
+ * @fileoverview Connected apps: the miniapp websites a person has allowed to sign them in with Mentra, and the AI
+ * clients they have allowed to use their miniapps through the Mentra MCP, for the sign-in site's `/connections` page. These run inside the provider, on the issuer's origin, and know
  * the person by the provider's own session cookie: no token is involved.
  *
  *   GET  /oidc/connections
- *        `{connections: [{clientId, name, scopes, grantedAt}]}`, one per website, oldest grant first; 401
+ *        `{connections: [{clientId, name, kind, scopes, access, grantedAt}], mcpUrl}`, one per website or AI client, oldest
+ *        grant first; `kind` is `website` or `mcp`, and `access` is an AI client's `read` or `read_write` over every
+ *        miniapp the Mentra MCP lists the person (`services/mcp/grants.ts`), null for a website. 401
  *        `{error: "sign_in_required"}` without a session Core still accepts. First-party clients are not
  *        listed: the person never granted them anything.
  *   POST /oidc/connections/revoke   `{clientId}`
- *        Ends every grant the person gave that website, with its codes and refresh tokens: the site's next
- *        refresh fails, and its next sign-in asks for consent again. `{revoked: true}` whether or not there
+ *        Ends every grant the person gave that website or AI client, with its codes and refresh tokens: the site's
+ *        next refresh fails, an AI client's next call to the Mentra MCP fails, and the next sign-in asks again. `{revoked: true}` whether or not there
  *        was a grant, so the answer says nothing about which websites exist.
  *   GET  /oidc/connections/sign-in
  *        Sends a browser without a session through sign-in and back to `/connections`, as the sign-in
@@ -26,7 +28,9 @@ import type Provider from "oidc-provider"
 import {loadAccount} from "../../services/oidc/account"
 import {extendProvider} from "../../services/oidc/bridge"
 import {ACCOUNT_CLIENT_ID, CONNECTIONS_PATH} from "../../services/oidc/clients"
-import {OIDC_ROUTES, oidcIssuer} from "../../services/oidc/config"
+import {mcpResource, OIDC_ROUTES, oidcIssuer} from "../../services/oidc/config"
+import {grantedAccessOf} from "../../services/mcp/grants"
+import {mcpClientNames, isMcpClientId} from "../../services/oidc/mcp-clients.service"
 import {listGrants, revokeGrantsOfClient} from "../../services/oidc/mongo-adapter"
 import {isWebsiteClientId, websiteClientNames} from "../../services/oidc/website-clients.service"
 import {s256} from "../../services/signin/random"
@@ -41,7 +45,10 @@ const SIGN_IN_LIMIT_PER_MINUTE = 20
 export interface Connection {
   clientId: string
   name: string
+  kind: "website" | "mcp"
   scopes: string[]
+  /** For an AI client: Read, or Read/Write, over every miniapp the Mentra MCP lists the person. Null for a website. */
+  access: "read" | "read_write" | null
   /** When the person first allowed the website, among the grants still alive. */
   grantedAt: string | null
 }
@@ -54,18 +61,36 @@ async function signedInPerson(provider: Provider, ctx: KoaContext): Promise<stri
   return (await loadAccount(accountId, session.loginTs)) ? accountId : null
 }
 
-/** The websites a person has allowed, one entry each, however many times they signed in. */
+/** The websites and AI clients a person has allowed, one entry each, however many times they signed in. */
 export async function connectionsOf(mentraUserId: string): Promise<Connection[]> {
-  const grants = (await listGrants(mentraUserId)).filter(grant => isWebsiteClientId(grant.clientId))
-  const names = await websiteClientNames([...new Set(grants.map(grant => grant.clientId))])
+  const grants = (await listGrants(mentraUserId)).filter(grant => isWebsiteClientId(grant.clientId) || isMcpClientId(grant.clientId))
+  const clientIds = [...new Set(grants.map(grant => grant.clientId))]
+  const [websiteNames, mcpNames] = await Promise.all([
+    websiteClientNames(clientIds.filter(isWebsiteClientId)),
+    mcpClientNames(clientIds.filter(isMcpClientId)),
+  ])
+  const resource = mcpResource()
+  const writes = (grant: (typeof grants)[number]) => (resource ? grantedAccessOf(grant.resources[resource] ?? []).write : false)
   const byClient = new Map<string, Connection>()
   for (const grant of grants) {
-    // A website that was removed has no name to show and no tokens to end.
-    const name = names.get(grant.clientId)
+    const kind = isMcpClientId(grant.clientId) ? "mcp" : "website"
+    // A client that was removed or expired has no name to show and no tokens to end.
+    const name = (kind === "mcp" ? mcpNames : websiteNames).get(grant.clientId)
     if (name === undefined) continue
     const existing = byClient.get(grant.clientId)
-    if (existing) existing.scopes = [...new Set([...existing.scopes, ...grant.scopes])]
-    else byClient.set(grant.clientId, {clientId: grant.clientId, name, scopes: grant.scopes, grantedAt: grant.grantedAt?.toISOString() ?? null})
+    if (existing) {
+      existing.scopes = [...new Set([...existing.scopes, ...grant.scopes])]
+      if (kind === "mcp" && writes(grant)) existing.access = "read_write"
+    } else {
+      byClient.set(grant.clientId, {
+        clientId: grant.clientId,
+        name,
+        kind,
+        scopes: grant.scopes,
+        access: kind === "mcp" ? (writes(grant) ? "read_write" : "read") : null,
+        grantedAt: grant.grantedAt?.toISOString() ?? null,
+      })
+    }
   }
   return [...byClient.values()]
 }
@@ -73,7 +98,8 @@ export async function connectionsOf(mentraUserId: string): Promise<Connection[]>
 async function list(provider: Provider, ctx: KoaContext): Promise<void> {
   const mentraUserId = await signedInPerson(provider, ctx)
   if (!mentraUserId) return json(ctx, 401, {error: "sign_in_required"})
-  return json(ctx, 200, {connections: await connectionsOf(mentraUserId)})
+  // `mcpUrl`: what the person adds to an AI client to connect it, shown on the page with the steps.
+  return json(ctx, 200, {connections: await connectionsOf(mentraUserId), mcpUrl: mcpResource()})
 }
 
 async function revoke(provider: Provider, ctx: KoaContext, issuer: string): Promise<void> {
@@ -84,9 +110,9 @@ async function revoke(provider: Provider, ctx: KoaContext, issuer: string): Prom
   const mentraUserId = await signedInPerson(provider, ctx)
   if (!mentraUserId) return json(ctx, 401, {error: "sign_in_required"})
   const clientId = typeof body?.clientId === "string" ? body.clientId : ""
-  if (!isWebsiteClientId(clientId) || clientId.length > 64) return json(ctx, 400, {error: "invalid_request"})
+  if (!(isWebsiteClientId(clientId) || isMcpClientId(clientId)) || clientId.length > 64) return json(ctx, 400, {error: "invalid_request"})
   const ended = await revokeGrantsOfClient(mentraUserId, clientId)
-  if (ended > 0) logger.info({mentraUserId, clientId, grants: ended}, "a person revoked a website")
+  if (ended > 0) logger.info({mentraUserId, clientId, grants: ended}, "a person revoked a connected app")
   return json(ctx, 200, {revoked: true})
 }
 

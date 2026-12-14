@@ -3,7 +3,7 @@
 import {beforeEach, describe, expect, test} from "bun:test"
 import {readFileSync} from "node:fs"
 
-import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, VOICE_CALL_PACKAGES} from "../micPolicy"
+import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, VOICE_CALL_PACKAGES, isVoiceCallPackage} from "../micPolicy"
 
 /**
  * Who may ask the host for which microphone.
@@ -55,7 +55,7 @@ function createHost(options: {micPermission?: boolean; acquireThrows?: Error} = 
     "micSessionManager",
     "MIC_SOURCE_CONFLICT",
     "MIC_USE_CASES",
-    "VOICE_CALL_PACKAGES",
+    "isVoiceCallPackage",
     "ENGINE_ONLY_USE_CASES",
     "logPermissionNotDeclared",
     "LOG_TAG",
@@ -66,7 +66,7 @@ function createHost(options: {micPermission?: boolean; acquireThrows?: Error} = 
     micSessionManager,
     MIC_SOURCE_CONFLICT,
     MIC_USE_CASES,
-    VOICE_CALL_PACKAGES,
+    isVoiceCallPackage,
     ENGINE_ONLY_USE_CASES,
     () => {},
     "TEST",
@@ -176,11 +176,20 @@ describe("meeting join gate", () => {
    * Read from the source rather than retyped: the whole point is that Mentra Call cannot start a
    * call without a microphone session, while other joiners keep working without one.
    */
-  const handler = source.slice(source.search(/^  private async handleMeetingJoin\(/m))
+  // As one line, with no trailing commas: the formatter may wrap a call over several.
+  const handler = source
+    .slice(source.search(/^  private async handleMeetingJoin\(/m))
+    .replace(/\(\s*\n\s*/g, "(")
+    .replace(/,?\s*\n\s*\)/g, ")")
+    .replace(/,\s*\n\s*/g, ", ")
 
   test("an allowlisted package without a session is refused", () => {
     expect(handler).toContain("micSessionManager.hasGlassesSession(packageName)")
-    expect(handler).toContain("VOICE_CALL_PACKAGES.includes(packageName) && !glassesSession")
+    // Layout aside: the formatter wraps the call, with a trailing comma, when its line grows.
+    expect(handler.replace(/\s+/g, "").replace(/,\)/g, ")")).toContain(
+      "isVoiceCallPackage(packageName,this.connectedApps.get(packageName)?.installedManifest?.variant?.of)",
+    )
+    expect(handler).toContain("if (voiceCall && !glassesSession)")
     expect(handler).toContain("MiniappErrorCode.MIC_SESSION_REQUIRED")
   })
 

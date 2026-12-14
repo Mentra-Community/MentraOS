@@ -21,14 +21,19 @@ mock.module("../../services/AppRegistry", () => ({
     subscribe: () => () => {},
   },
 }))
-mock.module("../../services/MiniappLauncher", () => ({miniappLauncher: {ensureRunning}}))
+mock.module("../../services/MiniappLauncher", () => ({
+  miniappLauncher: {ensureRunning, waitForUpdate: async () => true, cancelStart: () => {}},
+}))
 mock.module("../../services/MiniappRunningRegistry", () => ({
   miniappRunningRegistry: {subscribe: () => () => {}, getAll: () => []},
 }))
 mock.module("../../services/LocalDisplayManager", () => ({default: {onCoreAppChange: () => {}}}))
 mock.module("../../services/NotificationsEmitter", () => ({islandNotifications: {emit: () => {}}}))
 mock.module("../../services/STTModelManager", () => ({default: {isModelAvailable: async () => true}}))
-mock.module("../../utils/hardware/hardware", () => ({HardwareCompatibility: {checkCompatibility: () => compatible}}))
+mock.module("../../utils/hardware/hardware", () => ({
+  HardwareCompatibility: {checkCompatibility: () => compatible},
+  declaresPhoneCamera: () => false,
+}))
 mock.module("../../types/hardware", () => ({getModelCapabilities: () => ({})}))
 mock.module("../../utils/storage/storage", () => ({
   storage: {load: () => ({is_ok: () => false}), save: () => ({is_ok: () => true})},

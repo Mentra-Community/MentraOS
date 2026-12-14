@@ -1,22 +1,42 @@
 /// <reference types="bun-types" />
 
-import {beforeEach, describe, expect, spyOn, test} from "bun:test"
+import {beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
 
-import {
-  releaseCameraFovOverride,
-  resetAudioTestMocks,
-  restoreLegacyCameraFov,
-  setCameraFovOverride,
-  setLegacyCameraFov,
-} from "./audioTestMocks"
+import {releaseCameraFovOverride, resetAudioTestMocks, setCameraFovOverride, setLegacyCameraFov} from "./audioTestMocks"
+
+// The real glasses store drags react-native, which bun can't parse.
+let glassesState = {connection: {state: "connected"}}
+mock.module("../../stores/glasses", () => ({useGlassesStore: {getState: () => glassesState}}))
+mock.module("../GlassesReadiness", () => ({
+  isGlassesConnected: (connection: {state?: string} | undefined) => connection?.state === "connected",
+}))
 
 const {PhoneCameraFovCoordinator} = await import("../PhoneCameraFovCoordinator")
 
+function setGlassesConnected(connected: boolean) {
+  glassesState = {connection: {state: connected ? "connected" : "disconnected"}}
+}
+
 beforeEach(() => {
   resetAudioTestMocks()
+  setGlassesConnected(true)
 })
 
 describe("PhoneCameraFovCoordinator", () => {
+  test("a crop set while the glasses are disconnected is sent on connect, never as the camera-restarting FOV command", async () => {
+    setGlassesConnected(false)
+    const coordinator = new PhoneCameraFovCoordinator()
+    const result = await coordinator.setOverride("com.docs", {fov: 102, roiPosition: "center"})
+    expect(result).toMatchObject({fov: 102, roiPosition: "center"})
+    expect(setCameraFovOverride).not.toHaveBeenCalled()
+    expect(setLegacyCameraFov).not.toHaveBeenCalled()
+
+    setGlassesConnected(true)
+    await coordinator.reapplyEffectiveOverride()
+    expect(setCameraFovOverride).toHaveBeenCalledWith(expect.objectContaining({fov: 102, roiPosition: "center"}))
+    expect(setLegacyCameraFov).not.toHaveBeenCalled()
+  })
+
   test("waits for capture teardown and reserves cleanup ahead of a respawn's new crop", async () => {
     const coordinator = new PhoneCameraFovCoordinator()
     await coordinator.setOverride("com.a", {fov: 82})
@@ -118,6 +138,28 @@ describe("PhoneCameraFovCoordinator", () => {
     await coordinator.releaseForApp("com.b")
   })
 
+  test("resolves a miniapp's FOV only with the Bluetooth SDK's camera-ready result", async () => {
+    // The Bluetooth SDK resolves setCameraFovOverride on the glasses' ready ack: FOV set and the
+    // restarted camera accepting photos. The miniapp's setFov is that same promise, nothing earlier.
+    let ready!: (result: Record<string, unknown>) => void
+    setCameraFovOverride.mockImplementationOnce(
+      () => new Promise<Record<string, unknown>>((resolve) => (ready = resolve)) as never,
+    )
+    const coordinator = new PhoneCameraFovCoordinator()
+    let resolved = false
+    const set = coordinator.setOverride("com.a", {fov: 102}).then((result) => {
+      resolved = true
+      return result
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(setCameraFovOverride).toHaveBeenCalledTimes(1)
+    expect(resolved).toBe(false)
+
+    ready({requestId: "ack-ready", fov: 102, roiPosition: "center", timestamp: 2})
+    await expect(set).resolves.toMatchObject({requestId: "ack-ready", fov: 102})
+    await coordinator.releaseForApp("com.a")
+  })
+
   test("serializes concurrent HAL-changing requests", async () => {
     const coordinator = new PhoneCameraFovCoordinator()
     await Promise.all([coordinator.setOverride("com.a", {fov: 82}), coordinator.setOverride("com.b", {fov: 102})])
@@ -167,43 +209,6 @@ describe("PhoneCameraFovCoordinator", () => {
     expect(releaseCameraFovOverride.mock.calls).toEqual([[leaseId], [leaseId]])
   })
 
-  test("falls back to the acknowledgement-free staging command when override support is unavailable", async () => {
-    setCameraFovOverride.mockRejectedValueOnce(new Error("timed out waiting for glasses response"))
-    const coordinator = new PhoneCameraFovCoordinator(0)
-
-    await expect(coordinator.setOverride("com.a", {fov: 62, roiPosition: "center"})).resolves.toMatchObject({
-      fov: 62,
-      roiPosition: "center",
-    })
-    expect(setLegacyCameraFov).toHaveBeenCalledWith({fov: 62, roiPosition: "center"})
-
-    await coordinator.setOverride("com.a", {fov: 82})
-    expect(setCameraFovOverride).toHaveBeenCalledTimes(1)
-    expect(setLegacyCameraFov).toHaveBeenCalledTimes(2)
-
-    await coordinator.releaseForApp("com.a")
-    expect(restoreLegacyCameraFov).toHaveBeenCalledTimes(1)
-
-    // A completed ownership cycle probes the modern lease path again, allowing
-    // recovery after a transient timeout or a glasses reconnect/upgrade.
-    await coordinator.setOverride("com.a", {fov: 102})
-    expect(setCameraFovOverride).toHaveBeenCalledTimes(2)
-    await coordinator.releaseForApp("com.a")
-  })
-
-  test("does not latch legacy mode when the fallback itself fails", async () => {
-    setCameraFovOverride.mockRejectedValueOnce(new Error("timed out waiting for glasses response"))
-    setLegacyCameraFov.mockRejectedValueOnce(new Error("not_connected"))
-    const coordinator = new PhoneCameraFovCoordinator(0)
-
-    await expect(coordinator.setOverride("com.a", {fov: 62})).rejects.toThrow("not_connected")
-    await coordinator.setOverride("com.a", {fov: 82})
-
-    expect(setCameraFovOverride).toHaveBeenCalledTimes(2)
-    expect(setLegacyCameraFov).toHaveBeenCalledTimes(1)
-    await coordinator.releaseForApp("com.a")
-  })
-
   test("re-applies the effective override with its full geometry", async () => {
     const coordinator = new PhoneCameraFovCoordinator()
     await coordinator.setOverride("com.mentra.call", {fov: 102, roiPosition: "bottom"})
@@ -241,29 +246,17 @@ describe("PhoneCameraFovCoordinator", () => {
     await coordinator.releaseForApp("com.a")
   })
 
-  test("re-apply is a no-op with no lease and in legacy mode", async () => {
-    const coordinator = new PhoneCameraFovCoordinator(0)
+  test("re-apply is a no-op with no lease", async () => {
+    const coordinator = new PhoneCameraFovCoordinator()
     await coordinator.reapplyEffectiveOverride()
     expect(setCameraFovOverride).not.toHaveBeenCalled()
-
-    setCameraFovOverride.mockRejectedValueOnce(new Error("timed out waiting for glasses response"))
-    await coordinator.setOverride("com.a", {fov: 62})
-    setCameraFovOverride.mockClear()
-    setLegacyCameraFov.mockClear()
-
-    // Legacy commands restart the camera HAL; far too costly per reconnect.
-    await coordinator.reapplyEffectiveOverride()
-    expect(setCameraFovOverride).not.toHaveBeenCalled()
-    expect(setLegacyCameraFov).not.toHaveBeenCalled()
-    await coordinator.releaseForApp("com.a")
   })
 
-  test("does not treat a generic native rejection as legacy compatibility", async () => {
-    setCameraFovOverride.mockRejectedValueOnce(new Error("native request has been rejected: camera busy"))
-    const coordinator = new PhoneCameraFovCoordinator(0)
+  test("a timeout is reported, never answered with the camera-restarting FOV command", async () => {
+    setCameraFovOverride.mockRejectedValueOnce(new Error("timed out waiting for glasses response"))
+    const coordinator = new PhoneCameraFovCoordinator()
 
-    await expect(coordinator.setOverride("com.a", {fov: 62})).rejects.toThrow("camera busy")
-
+    await expect(coordinator.setOverride("com.a", {fov: 62})).rejects.toThrow("timed out")
     expect(setLegacyCameraFov).not.toHaveBeenCalled()
   })
 })

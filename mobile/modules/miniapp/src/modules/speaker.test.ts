@@ -52,6 +52,7 @@ describe("SpeakerModule.speak", () => {
     const result = await speaker.speak("First sentence. Second sentence.", {
       processing: "localOnly",
       stopOtherAudio: false,
+      language: "en",
     })
 
     expect(result).toEqual({completed: false})
@@ -65,6 +66,7 @@ describe("SpeakerModule.speak", () => {
         stopOtherAudio: false,
         enableSanitization: true,
         processing: "localOnly",
+        language: "en",
         forceLocal: true,
       },
     ])

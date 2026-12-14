@@ -21,6 +21,14 @@ class MentraLiveOwnerLossPolicyTest {
     }
 
     @Test
+    fun aRefusedBondIsStaleOnlyWhilePairingAnew() {
+        assertTrue(MentraLiveOwnerLossPolicy.isStaleBondDuringPairing(5, manualPairing = true, bonded = true))
+        assertFalse(MentraLiveOwnerLossPolicy.isStaleBondDuringPairing(5, manualPairing = false, bonded = true))
+        assertFalse(MentraLiveOwnerLossPolicy.isStaleBondDuringPairing(5, manualPairing = true, bonded = false))
+        assertFalse(MentraLiveOwnerLossPolicy.isStaleBondDuringPairing(19, manualPairing = true, bonded = true))
+    }
+
+    @Test
     fun legacyFirmwareRejectionsAreNeverOwnerLoss() {
         assertFalse(gattRejection(5, secureFirmware = false))
         assertFalse(gattRejection(15, secureFirmware = false))
@@ -225,36 +233,15 @@ class MentraLiveOwnerLossPolicyTest {
     }
 
     @Test
-    fun automaticReconnectStandsDownWhileTheSavedGlassesAdvertisePairingMode() {
-        assertTrue(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = true,
-                        savedGlasses = true,
-                        explicitPairing = false,
-                )
-        )
-        assertFalse(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = true,
-                        savedGlasses = true,
-                        explicitPairing = true,
-                )
-        )
-        assertFalse(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = false,
-                        savedGlasses = true,
-                        explicitPairing = false,
-                )
-        )
-        assertFalse(
-                MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                        pairingMode = true,
-                        savedGlasses = false,
-                        explicitPairing = false,
-                )
-        )
+    fun automaticLinkStandsDownWhenPairingInfoShowsAnOpenWindow() {
+        fun open(explicit: Boolean = false, transfer: Boolean = true, committed: Boolean = false) =
+                MentraLiveOwnerLossPolicy.pairingInfoShowsOpenWindow(explicit, true, transfer, committed)
+        assertTrue(open())
+        assertFalse(open(explicit = true))
+        assertFalse(open(committed = true))
+        assertFalse(open(transfer = false))
     }
+
 
     @Test
     fun secureTargetIsNotReadyUntilBondedAndOwnerCommitted() {
@@ -371,4 +358,25 @@ class MentraLiveOwnerLossPolicyTest {
                     msSinceAutoReconnectLink = msSinceAutoReconnectLink,
                     secureFirmware = secureFirmware,
             )
+
+    @Test
+    fun onlyADeclineEndsASecurePairAtOnce() {
+        // auth failed (Samsung's Cancel), rejected, cancelled, remote auth cancelled
+        for (reason in listOf(1, 2, 3, 8)) {
+            assertTrue(MentraLiveOwnerLossPolicy.isSecurePairingDeclined(reason))
+        }
+    }
+
+    @Test
+    fun aStaleBondRemovedWhileRebondingIsNotADecline() {
+        assertFalse(MentraLiveOwnerLossPolicy.isSecurePairingDeclined(9))
+    }
+
+    @Test
+    fun otherBondEndingsWaitForTheSecureBondWait() {
+        // remote device down, timeout, repeated attempts, no reason
+        for (reason in listOf(4, 6, 7, -1)) {
+            assertFalse(MentraLiveOwnerLossPolicy.isSecurePairingDeclined(reason))
+        }
+    }
 }

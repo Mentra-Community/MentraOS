@@ -1,5 +1,4 @@
 import {
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkVersionUpdateAvailable,
   getPendingUpdatePromptAction,
@@ -27,41 +26,6 @@ describe("getPendingUpdatePromptAction", () => {
   it("prompts for install when WiFi or hotspot OTA is available", () => {
     expect(getPendingUpdatePromptAction(true, true, true, false)).toBe("install")
     expect(getPendingUpdatePromptAction(true, true, false, true)).toBe("install")
-  })
-})
-
-describe("findMatchingMtkPatch", () => {
-  const patches = [
-    {start_firmware: "MentraLive_20260101", end_firmware: "MentraLive_20260201", url: "https://cdn/patch1.zip"},
-    {start_firmware: "MentraLive_20260201", end_firmware: "MentraLive_20260301", url: "https://cdn/patch2.zip"},
-  ]
-
-  it("returns null for undefined patches", () => {
-    expect(findMatchingMtkPatch(undefined, "20260101")).toBeNull()
-  })
-
-  it("returns null for undefined current version", () => {
-    expect(findMatchingMtkPatch(patches, undefined)).toBeNull()
-  })
-
-  it("returns null when no patch matches", () => {
-    expect(findMatchingMtkPatch(patches, "20250101")).toBeNull()
-  })
-
-  it("matches exact server format", () => {
-    expect(findMatchingMtkPatch(patches, "MentraLive_20260101")).toBe(patches[0])
-  })
-
-  it("matches date-only glasses format against server prefixed format", () => {
-    expect(findMatchingMtkPatch(patches, "20260101")).toBe(patches[0])
-  })
-
-  it("matches second patch for sequential update", () => {
-    expect(findMatchingMtkPatch(patches, "20260201")).toBe(patches[1])
-  })
-
-  it("returns null for empty patches array", () => {
-    expect(findMatchingMtkPatch([], "20260101")).toBeNull()
   })
 })
 
@@ -134,15 +98,9 @@ describe("checkVersionUpdateAvailable", () => {
     expect(checkVersionUpdateAvailable("100", newFormatJson)).toBe(false)
   })
 
-  it("does not flag a downgrade below the shipped floor", () => {
-    // Synthetic build 100 predates the oldest supported downgrade target.
-    expect(checkVersionUpdateAvailable("200", newFormatJson)).toBe(false)
-  })
-
-  it("flags a downgrade when the floor is enabled at/below the pin", () => {
-    // With a positive floor at/below the pinned versionCode (100), the lower-than-installed pin
-    // is an actionable version change.
-    expect(checkVersionUpdateAvailable("200", newFormatJson, 100)).toBe(true)
+  it("flags a downgrade to a lower pin", () => {
+    // The lower-than-installed pin (100) is an actionable version change.
+    expect(checkVersionUpdateAvailable("200", newFormatJson)).toBe(true)
   })
 
   it("detects update available in legacy format", () => {

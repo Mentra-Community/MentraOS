@@ -2,6 +2,7 @@ import {describe, expect, it, mock} from "bun:test"
 
 import {fakeCreateMMKV} from "../fleet/__tests__/fakeMmkv"
 import {LocalMiniappStorage, type LocalMiniappStorageBackend} from "../LocalMiniappStorage"
+import {packageNameOfApp} from "../miniappAppId"
 import type {MiniappDataContext, MiniappDataPartition} from "../miniappDataPartition"
 
 mock.module("react-native-mmkv", () => ({createMMKV: fakeCreateMMKV}))
@@ -33,23 +34,24 @@ class MemoryBackend implements LocalMiniappStorageBackend {
 
 const CORE = "https://core.mentra.glass"
 
-function partitionOf(context: MiniappDataContext): MiniappDataPartition {
+function partitionOf(context: MiniappDataContext, appId: string): MiniappDataPartition {
   return {
     id: partitionIdOf(context),
+    dataName: packageNameOfApp(appId),
     personalUserId: context.workspaceId || context.localBuild ? null : context.mentraUserId,
   }
 }
 
 function personal(mentraUserId: string, coreUrl = CORE) {
-  return async () => partitionOf({coreUrl, mentraUserId, workspaceId: null})
+  return async (appId: string) => partitionOf({coreUrl, mentraUserId, workspaceId: null}, appId)
 }
 
 function workspace(workspaceId: string, mentraUserId = "mu_1", coreUrl = CORE) {
-  return async () => partitionOf({coreUrl, mentraUserId, workspaceId})
+  return async (appId: string) => partitionOf({coreUrl, mentraUserId, workspaceId}, appId)
 }
 
 function localBuild(mentraUserId = "mu_1", coreUrl = CORE) {
-  return async () => partitionOf({coreUrl, mentraUserId, workspaceId: null, localBuild: true})
+  return async (appId: string) => partitionOf({coreUrl, mentraUserId, workspaceId: null, localBuild: true}, appId)
 }
 
 describe("LocalMiniappStorage", () => {
@@ -63,6 +65,13 @@ describe("LocalMiniappStorage", () => {
     // the same Mentra user id.
     const restartedRuntime = new LocalMiniappStorage({backend, getPartition: personal("mu_123")})
     expect(await restartedRuntime.get("com.mentra.translation", "targetLanguage")).toBe("fr")
+  })
+
+  it("gives a package's dev and local apps the package's development data", async () => {
+    const backend = new MemoryBackend()
+    const storage = new LocalMiniappStorage({backend, getPartition: localBuild()})
+    await storage.set("com.acme.notes@dev", "draft", "from the dev server")
+    expect(await storage.get("com.acme.notes@local", "draft")).toBe("from the dev server")
   })
 
   it("isolates values by user and package", async () => {

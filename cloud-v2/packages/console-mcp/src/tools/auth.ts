@@ -23,6 +23,9 @@ export function registerAuthTools(server: McpServer, config: ConsoleMcpConfig): 
           reports:
             "Set MENTRA_ADMIN_TOKEN: an operator key with the organization.incidents.read scope (mak_..., or an " +
             "allowlisted msk_... admin key). Operator keys belong to one Core deployment — match MENTRA_CORE_URL/MENTRA_ENV.",
+          workspaceSettings:
+            "Set MENTRA_WORKSPACE_KEY (a workspace key created in Mentra Portal > Keys with \"Can read and change miniapp " +
+            "settings\") and MENTRA_WORKSPACE_ID (the workspace it belongs to), on the same deployment as MENTRA_ENV.",
         },
       };
 

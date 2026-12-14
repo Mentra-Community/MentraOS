@@ -40,6 +40,22 @@ class MentraLivePairingStateMachineTest {
     }
 
     @Test
+    fun refusedGlassesOpeningAWindowOfferATakeBackThenRefuseAgain() {
+        val machine = MentraLivePairingStateMachine()
+        machine.restore(mapOf(MentraLivePairingStateMachine.KEY_STATE to "pairing_rejected"), device, t0)
+        // Pair Again is already the explicit choice: its scan seeing the window changes nothing.
+        assertEquals(
+                MentraLivePairingEffect.NONE,
+                machine.onAdvertisement(true, false, null, t0, explicitAttempt = true).effect,
+        )
+        val opened = machine.onAdvertisement(pairingMode = true, ownerChanged = false, generation = null, nowMs = t0)
+        assertEquals(MentraLivePairingEffect.PAUSE, opened.effect)
+        assertTrue(machine.isPaused)
+        assertEquals(MentraLivePairingEffect.REJECT, machine.onTick(t0 + 150_000L).effect)
+        assertEquals(MentraLivePairingState.Rejected, machine.state)
+    }
+
+    @Test
     fun publicStateMapsMatchTheTypeScriptContract() {
         assertEquals(mapOf("state" to "normal"), MentraLivePairingState.Normal.toMap())
         assertEquals(mapOf("state" to "pairing_rejected"), MentraLivePairingState.Rejected.toMap())
@@ -202,7 +218,8 @@ class MentraLivePairingStateMachineTest {
             advertising.onAdvertisement(true, false, 3, at)
             assertEquals(MentraLivePairingEffect.NONE, reject(advertising, at + 1_000L).effect)
         }
-        assertEquals(MentraLivePairingState.Normal, advertising.state)
+        // An advertised window pauses this phone, as the notice would.
+        assertTrue(advertising.isPaused)
         // The streak starts fresh once pairing mode is no longer advertised.
         advertising.onAdvertisement(false, false, 3, t0 + 200_000L)
         assertEquals(MentraLivePairingEffect.NONE, reject(advertising, t0 + 200_500L).effect)

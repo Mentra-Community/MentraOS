@@ -34,6 +34,7 @@ export type {IslandNotification, IslandNotificationKind} from "./facades/notific
 export type {WifiSearchResult} from "./facades/glassesWifi"
 export type {IdentitySnapshot} from "./services/PairingIdentity"
 export type {PendingRunningUpdatePrompt, RunningUpdateFailure} from "./services/runningUpdatePrompt"
+export type {MiniappStartWait} from "./services/MiniappLauncher"
 // engine.miniapps.install: its options, its result and its error codes.
 export {
   InstallMiniappError,
@@ -42,7 +43,16 @@ export {
   type InstallMiniappResult,
   type InstallMiniappSource,
   type MiniappInstallPreview,
+  type MiniappListing,
 } from "./services/installMiniapp"
+// engine.miniapps.installFromLink: its options and the codes of a link that names nothing to install. The link
+// reader itself is `@mentra/engine/miniapp-links`, which needs no engine runtime.
+export {
+  MiniappLinkError,
+  type InstallMiniappFromLinkOptions,
+  type MiniappLinkErrorCode,
+} from "./services/installMiniappFromLink"
+export type {MiniappLink, MiniappLinkOptions} from "./miniapp-links"
 export type {DisplayMirrorEvent} from "./facades/displayMirror"
 export type {
   AgeRestrictionNotice,
@@ -51,8 +61,11 @@ export type {
   IslandConfigValues,
   IslandAnalytics,
   IslandUiSeams,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  PhonePhotoOptions,
+  PhonePhotoResult,
+  ScanCodeOptions,
+  ScanCodeResult,
   SubjectTokenType,
   LocalMiniappPolicy,
   ManagedMiniappPolicyEntry,
@@ -204,16 +217,16 @@ export {
   type OrderMap,
 } from "./stores/apps"
 
-// Pure dev-miniapp launch-route decision (registration itself is internal).
-export {
-  decideDevLaunchRoute,
-  type DecideDevLaunchOptions,
-  type DevLaunchResult,
-  type DevManifest,
-} from "./utils/devMiniappLaunch"
-export {decideDevOpenRoute, type DevOpenDecision} from "./utils/devMiniappSnapshot"
 export {HardwareCompatibility, type CompatibilityResult} from "./utils/hardware"
 export {getAppBuildInfo} from "./utils/appBuildInfo"
+export {deleteMiniappDataOfAccount, isMiniappKeyKeptAtSignOut} from "./services/miniappAccountData"
+export {
+  isDevelopmentApp,
+  miniappAppId,
+  miniappAppOrigin,
+  packageNameOfApp,
+  type MiniappAppOrigin,
+} from "./services/miniappAppId"
 export {BgTimer, throttle, debounce} from "./utils/timers"
 export {default as glassesMicProbe, parseMicProbeParams} from "./services/GlassesMicProbe"
 export type {MicProbeA2dpMode, MicProbeOptions, MicProbeSample} from "./services/GlassesMicProbe"

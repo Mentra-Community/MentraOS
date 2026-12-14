@@ -9,6 +9,7 @@ import {iosInstallationFiles} from "./pr-ios-artifacts-install.mjs"
 import {
   iosBuildRequired,
   prBuildPost as buildPost,
+  changedMiniappBackends,
   matchingBuildRun,
   NO_BUILD_RUN_NAME,
   notifyPrBuilds,
@@ -217,7 +218,9 @@ function harness(options = {}) {
             ? "bad bytes!"
             : (state.textArtifacts[url.endsWith(".html") ? "install" : "manifest"] ?? "test bytes")
           : JSON.stringify(url.includes("mentra-ios-pr-") ? state.receipt
-            : url.includes("mentra-android-pr-") ? state.androidReceipt : manifest),
+            : url.includes("mentra-android-pr-") ? state.androidReceipt
+            : url.includes("mentra-example-android-pr-") ? state.exampleReceipt
+            : url.includes("mentra-example-ios-pr-") ? state.exampleIosReceipt : manifest),
       {
         status:
           (state.missingMac && url.endsWith(".zip")) || (state.missingInstall && url.endsWith(".html")) ||
@@ -268,7 +271,7 @@ test("publishes direct iPhone installation and a shareable Safari link without t
   await notifyPrBuilds(ready.args)
   // One row of buttons, each to an HTTPS page: Slack refuses an itms-services button.
   const buttons = installButtonsOf(ready.posts[0])
-  assert.deepEqual(buttons.map((button) => button.text.text), [":robot_face: Install Mentra", ":apple: Install Mentra", ":computer: Install Mentra"])
+  assert.deepEqual(buttons.map((button) => button.text.text), ["Install Mentra on Android", "Install Mentra on iOS", "Install Mentra on macOS"])
   assert.ok(buttons.every((button) => new URL(button.url).protocol === "https:" && button.style === "primary"))
   assert.equal(buttons[1].url, ready.requests.find((url) => url.endsWith(".html")))
   assert.match(buttons[2].url, /-3-1\.zip$/)
@@ -331,7 +334,7 @@ test("advertises HTTPS Mac handoff only from a verified capable page and uses th
     ios: {...iosRun, run_attempt: 2},
   })
   await notifyPrBuilds(ready.args)
-  const mac = installButtonsOf(ready.posts[0]).find((button) => button.text.text.startsWith(":computer: Install"))
+  const mac = installButtonsOf(ready.posts[0]).find((button) => button.text.text.endsWith(" on macOS"))
   const handoff = new URL(mac.url)
   assert.equal(handoff.protocol, "https:")
   assert.equal(handoff.search, "?platform=mac&attempt=2")
@@ -452,18 +455,19 @@ test("iOS path applicability matches its filtered workflow", () => {
     assert.equal(iosBuildRequired([{filename}]), true)
 })
 
-test("the monorepo maps its layout to MentraOS's paths, and every bundled miniapp requires iOS", () => {
+test("the monorepo maps its layout to MentraOS's paths, and no miniapp requires iOS: the app bundles none", () => {
   const monorepo = "Mentra-Community/Mentra"
   for (const filename of ["public/mentraos/mobile/src/app.tsx", "mentra_live/asg_client/app/build.gradle",
-    "miniapps/public/captions/src/index.ts", ".github/workflows/mentra-app-ios-build.yml",
+    ".github/workflows/mentra-app-ios-build.yml",
     "public/mentraos/.github/scripts/pr-ios-artifacts.mjs", "mentra_live/bes/src/main.c", ".github/workflows/bes.yml",
-    ".github/ci/pack-miniapps.sh", ".github/ci/bundled-miniapps.sh", ".github/ci/asg-build-identity.mjs",
-    "testing/routines/example.md", "public/mentraos/sdk/miniapp-cli/src/pack.ts", "public/mentraos/cloud-v2/packages/auth/src/index.ts",
-    "public/mentraos/cloud-v2/packages/miniapp-tools/src/index.ts", "public/mentraos/cloud-v2/packages/protocol/tsconfig.json",
-    "public/mentraos/cloud-v2/tsconfig.base.json"])
+    ".github/ci/asg-build-identity.mjs", "testing/routines/example.md",
+    "public/mentraos/cloud-v2/packages/protocol/src/index.ts", "public/mentraos/examples/bluetooth/react-native/src/App.tsx",
+    "public/mentraos/examples/bun.lock"])
     assert.equal(iosBuildRequired([{filename}], monorepo), true, filename)
   for (const filename of ["public/mentraos/README.md", "internal_tools/app.ts",
-    "public/mentraos/cloud-v2/packages/core/src/service.ts"])
+    "public/mentraos/cloud-v2/packages/core/src/service.ts", "miniapps/public/captions/src/index.ts",
+    ".github/ci/pack-miniapps.sh", ".github/ci/bundled-miniapps.sh", "public/mentraos/sdk/miniapp-cli/src/pack.ts",
+    "public/mentraos/cloud-v2/packages/auth/src/index.ts", "public/mentraos/cloud-v2/packages/miniapp-tools/src/index.ts"])
     assert.equal(iosBuildRequired([{filename}], monorepo), false, filename)
   // MentraOS keeps its own layout.
   assert.equal(iosBuildRequired([{filename: "miniapps/public/captions/src/index.ts"}], "Mentra-Community/MentraOS"), false)
@@ -578,7 +582,7 @@ test("iOS failure, missing downloads or stale receipts never advertise Apple dow
     const h = harness({...options, files: [{filename: "mobile/app.config.ts"}]})
     await notifyPrBuilds(h.args)
     assert.match(h.posts[0].text, /incomplete/)
-    assert.deepEqual(installButtonsOf(h.posts[0]).map((button) => button.text.text), [":robot_face: Install Mentra"])
+    assert.deepEqual(installButtonsOf(h.posts[0]).map((button) => button.text.text), ["Install Mentra on Android"])
     assert.match(JSON.stringify(h.posts[0]), /iPhone \/ Mac:/)
     assert.doesNotMatch(h.written[0].body, /Download iPhone IPA|Download Mac app/)
     assert.match(h.written[0].body, /Download Android APK/)
@@ -781,7 +785,7 @@ test("a same-head retarget never relabels retained builds for the new destinatio
   await notifyPrBuilds(rebuilt.args)
   assert.doesNotMatch(rebuilt.posts[0].text, /incomplete/)
   assert.match(slack(rebuilt.posts[0]), /Staging backend/)
-  assert.match(links(rebuilt.posts[0]), /:robot_face: Install Mentra/)
+  assert.match(links(rebuilt.posts[0]), /Install Mentra on Android/)
 })
 
 test("platforms completing separately are each checked against the same destination", async () => {
@@ -793,7 +797,7 @@ test("platforms completing separately are each checked against the same destinat
   const text = slack(h.posts[0])
   assert.match(text, /Staging backend/)
   assert.match(text, /iOS \/ macOS was built for the Dev backend/)
-  assert.match(links(h.posts[0]), /:robot_face: Install Mentra/)
+  assert.match(links(h.posts[0]), /Install Mentra on Android/)
   assert.doesNotMatch(links(h.posts[0]), /iPhone|Mac/)
 })
 
@@ -811,7 +815,7 @@ test("an unavailable Android receipt keeps downloads but does not claim their ba
   const h = harness({files: [{filename: "mobile/app.config.ts"}], androidReceipt: {unavailable: true}})
   await notifyPrBuilds(h.args)
   assert.match(slack(h.posts[0]), /Dev backend \(Android not verified\)/)
-  assert.match(links(h.posts[0]), /:robot_face: Install Mentra/)
+  assert.match(links(h.posts[0]), /Install Mentra on Android/)
   assert.match(h.written[0].body, /:android-receipt-unavailable -->/)
   const androidOnly = harness({androidReceipt: {unavailable: true}})
   await notifyPrBuilds(androidOnly.args)
@@ -846,35 +850,85 @@ test("a staging PR with a missing Android receipt stays idempotent", async () =>
   const text = slack(h.posts[0])
   assert.doesNotMatch(h.posts[0].text, /incomplete/)
   assert.match(text, /Staging backend \(Android not verified\)/)
-  assert.match(links(h.posts[0]), /:robot_face: Install Mentra/)
+  assert.match(links(h.posts[0]), /Install Mentra on Android/)
   await notifyPrBuilds(h.args)
   assert.equal(h.posts.length, 1)
   assert.equal(h.written.length, 1)
 })
 
+test("names the miniapps whose backend a PR changes, once each", () => {
+  assert.deepEqual(
+    changedMiniappBackends([
+      {filename: "miniapps/notes/backend/src/a.ts"},
+      {filename: "miniapps/notes/backend/src/b.ts"},
+      {filename: "miniapps/public/captions/backend/c.ts"},
+      {filename: "miniapps/notes/miniapp/d.tsx"},
+      {filename: "public/mentraos/mobile/e.ts"},
+    ]),
+    ["captions", "notes"],
+  )
+})
 
 test("the Bluetooth example's buttons follow the Mentra App's, and its failure is its own problem", () => {
   const post = (example, base = "dev") => buildPost({pr: {...pr, base: {ref: base}}, sha, androidUrl: "https://example.com/a.apk",
     targets: readOtaTargets(manifest, 123, sha), androidRunUrl: run.html_url, ios: {}, backend: "dev", example, hasExample: true})
   const ready = post({androidUrl: "https://example.com/example.apk", iphoneUrl: "https://example.com/example.html"})
   assert.deepEqual(installButtonsOf(ready).map((button) => [button.text.text, button.style]),
-    [[":robot_face: Install Mentra", "primary"], [":robot_face: Install Bluetooth example", undefined], [":apple: Install Bluetooth example", undefined]])
+    [["Install Mentra on Android", "primary"], ["Install Bluetooth example on Android", undefined], ["Install Bluetooth example on iOS", undefined]])
   assert.doesNotMatch(ready.text, /incomplete/)
   // Each app has the same slots: one without an install shows as missing, with why.
   const missing = (post) => JSON.stringify(post.blocks.find((block) => /Missing:/.test(block.elements?.[0].text ?? "")))
-  assert.match(missing(ready), /Missing: :apple: Mentra \(not built for this PR\)"/)
+  assert.match(missing(ready), /Missing: Mentra on iOS \(not built for this PR\)"/)
   const notBuilt = post(undefined)
-  assert.deepEqual(installButtonsOf(notBuilt).map((button) => button.text.text), [":robot_face: Install Mentra"])
-  assert.match(missing(notBuilt), /Missing: :apple: Mentra \(not built for this PR\) · :robot_face: Bluetooth example \(not built for this PR\) · :apple: Bluetooth example/)
+  assert.deepEqual(installButtonsOf(notBuilt).map((button) => button.text.text), ["Install Mentra on Android"])
+  assert.match(missing(notBuilt), /Missing: Mentra on iOS \(not built for this PR\) · Bluetooth example on Android \(not built for this PR\) · Bluetooth example on iOS/)
   // The Docs button opens the docs root of the channel the PR merges into.
   const docs = (base) => post(undefined, base).blocks.find((block) => block.type === "actions").elements.at(-1)
   assert.deepEqual([docs("dev").text.text, docs("dev").url], [":books: Docs", "https://docs-dev.mentraglass.com"])
   assert.equal(docs("staging").url, "https://docs-beta.mentraglass.com")
   assert.equal(docs("main").url, "https://docs.mentraglass.com")
   const failed = post({error: "Android build failure; no download is available.", runUrl: run.html_url})
-  assert.match(missing(failed), /:robot_face: Bluetooth example \(failed, see Details\)/)
+  assert.match(missing(failed), /Bluetooth example on Android \(failed, see Details\)/)
   assert.match(failed.text, /incomplete/)
   const problem = failed.blocks.find((block) => /Bluetooth example:/.test(block.text?.text ?? ""))
   assert.equal(problem.accessory.url, run.html_url)
-  assert.deepEqual(installButtonsOf(failed).map((button) => button.text.text), [":robot_face: Install Mentra"])
+  assert.deepEqual(installButtonsOf(failed).map((button) => button.text.text), ["Install Mentra on Android"])
+})
+
+test("the monorepo lists the Bluetooth example app's downloads right after the Mentra App's", async () => {
+  const ota = `https://artifactscdn.mentraglass.com/Mentra-Community/Mentra/releases/pr-builds/ota-pr-123-${sha}.json`
+  const options = (androidResult, iosResult = "success") => ({
+    files: [{filename: "public/mentraos/examples/bluetooth/react-native/src/App.tsx"}],
+    androidReceipt: {...androidReceipt(), app: {...androidReceipt().app, otaManifestUrl: ota}},
+    exampleReceipt: {...androidReceipt("dev", "f".repeat(64)), app: {...androidReceipt().app, packageId: "com.mentra.bluetoothsdkexample", otaManifestUrl: ota},
+      artifacts: {android: {...androidReceipt("dev", "f".repeat(64)).artifacts.android, name: `mentra-example-android-pr-123-${sha}-2-1.apk`}}},
+    exampleIosReceipt: {...iosReceipt, artifacts: Object.fromEntries(Object.entries(iosReceipt.artifacts).map(([kind, asset]) =>
+      [kind, {...asset, name: asset.name.replace("mentra-", "mentra-example-")}]))},
+    jobs: {2: [job("build"), job("example", androidResult)], 3: [job("build"), job("publish"), job("example"), job("example-publish", iosResult)]},
+  })
+  const inMonorepo = (h) => ({...h.args, context: {...h.args.context, repo: {owner: "Mentra-Community", repo: "Mentra"}}})
+  const ready = harness(options("success"))
+  await notifyPrBuilds(inMonorepo(ready))
+  assert.match(ready.posts[0].text, /ready to test/)
+  const buttons = installButtonsOf(ready.posts[0])
+  assert.deepEqual(buttons.map((button) => button.text.text), ["Install Mentra on Android", "Install Mentra on iOS", "Install Mentra on macOS",
+    "Install Bluetooth example on Android", "Install Bluetooth example on iOS", "Install Bluetooth example on macOS"])
+  assert.match(buttons[3].url, new RegExp(`mentra-example-android-pr-123-${sha}-2-1\\.apk$`))
+  assert.match(buttons[5].url, new RegExp(`mentra-example-ios-mac-pr-123-${sha}-3-1\\.zip$`))
+  assert.match(ready.written[0].body, /\*\*Bluetooth example:\*\* \[Download Android APK\]\(.*mentra-example-android-pr-123-.*\) · \[Install on iPhone\]/)
+  assert.match(ready.written[0].body, /:example-f{64} -->/)
+
+  // Each failure shows as the example's, and the Mentra App's downloads stay.
+  for (const [failed, message] of [[harness(options("failure")), /Bluetooth example:\* Android build failure/],
+    [harness(options("success", "failure")), /Bluetooth example:\* iPhone \/ Mac: iOS failure/]]) {
+    await notifyPrBuilds(inMonorepo(failed))
+    assert.match(failed.posts[0].text, /incomplete/)
+    assert.match(JSON.stringify(failed.posts[0]), message)
+    assert.deepEqual(installButtonsOf(failed.posts[0]).slice(0, 3).map((button) => button.text.text), ["Install Mentra on Android", "Install Mentra on iOS", "Install Mentra on macOS"])
+  }
+
+  // MentraOS has no example jobs.
+  const mentraos = harness()
+  await notifyPrBuilds(mentraos.args)
+  assert.doesNotMatch(JSON.stringify(mentraos.posts[0]), /Bluetooth example/)
 })

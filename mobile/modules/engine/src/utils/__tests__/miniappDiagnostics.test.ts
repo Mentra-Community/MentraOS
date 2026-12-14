@@ -48,7 +48,6 @@ describe("miniapp diagnostics", () => {
         packageName: "com.mentra.ai",
         name: "Mentra AI",
         version: "1.4.9",
-        sdkVersion: "0.3.0",
         minHostVersion: "2.12.0",
         type: "standard",
         entry: {background: "background/index.js", ui: "ui/index.html"},
@@ -65,7 +64,6 @@ describe("miniapp diagnostics", () => {
       packageName: "com.mentra.ai",
       name: "Mentra AI",
       version: "1.4.9",
-      sdkVersion: "0.3.0",
       minHostVersion: "2.12.0",
       type: "standard",
       entry: {background: "background/index.js", ui: "ui/index.html"},
@@ -90,9 +88,8 @@ describe("miniapp diagnostics", () => {
       app({
         packageName: "com.example.dev",
         name: "Dev Miniapp",
-        version: undefined,
+        version: "dev-1800000000000",
         isMiniappDev: true,
-        devUrl: "http://192.168.1.2:3140",
       }),
     ]
     const runtimeSnapshot = runtime({
@@ -116,7 +113,6 @@ describe("miniapp diagnostics", () => {
             {
               packageName: "com.example.dev",
               version: "0.4.0",
-              sdkVersion: "0.3.0",
               actions: [{id: "dev_action"}],
             },
             {packageName: "com.example.dev"},
@@ -138,7 +134,7 @@ describe("miniapp diagnostics", () => {
         candidate.packageName === "com.mentra.notes" ? 300 : candidate.packageName === "com.mentra.ai" ? 200 : 100,
       getManifest: (candidate) =>
         candidate.packageName === "com.mentra.ai"
-          ? {packageName: candidate.packageName, version: candidate.version, sdkVersion: "0.3.0"}
+          ? {packageName: candidate.packageName, version: candidate.version}
           : undefined,
       getReleaseIdentity: (candidate) =>
         candidate.packageName === "com.mentra.ai"
@@ -165,18 +161,18 @@ describe("miniapp diagnostics", () => {
       version: "1.4.9",
       executionMode: "installed_bundle",
       foregrounded: true,
-      manifest: {packageName: "com.mentra.ai", version: "1.4.9", sdkVersion: "0.3.0"},
+      manifest: {packageName: "com.mentra.ai", version: "1.4.9"},
       releaseIdentity: {source: "preinstalled_registry", bundleSha256: "abc123", channel: "stable"},
       runtime: {handshakeComplete: true, subscriptions: ["button_press", "transcription:auto"]},
     })
     expect(context.runningMiniapps[1]).toMatchObject({
       packageName: "com.example.dev",
-      version: "0.4.0",
-      executionMode: "dev_server",
+      // A development build's version is its own; its manifest says what it was built as.
+      version: "dev-1800000000000",
+      executionMode: "dev_snapshot",
       manifest: {
         packageName: "com.example.dev",
         version: "0.4.0",
-        sdkVersion: "0.3.0",
         actionIds: ["dev_action"],
       },
     })

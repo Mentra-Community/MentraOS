@@ -47,6 +47,7 @@ const ja = {
   home: {
     developmentBuild: "開発ビルド",
     pairAgain: "もう一度ペアリング",
+    connectedToAnotherPhone: "別のスマートフォンに接続中",
     hardwareIncompatible: "ハードウェア非対応",
     hardwareIncompatibleMessage: "{{app}}は接続されたグラスで利用できないハードウェアが必要です: {{missing}}",
   },
@@ -58,6 +59,7 @@ const ja = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "グラスをペアリングモードにしてください",
+    livePairingScanInstructions: "グラスの電源を入れてから、電源ボタンを3回押してペアリングモードにします。",
     livePairingScanBody: "電源ボタンを3回押して、ペアリングモードにします。",
     livePairingScanSearching: "グラスを探しています",
     pairingModeAlertTitle: "グラスはペアリングモードです",
@@ -158,7 +160,7 @@ const ja = {
         "お気に入りのエピソードがまだありません。エピソードにあるハートマークにタップして、お気に入りに追加しましょう！",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "QRコードをスキャン",
     defaultHint: "カメラをQRコードに向けてください",
     checkingPermission: "カメラの許可を確認しています\u2026",

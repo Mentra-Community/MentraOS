@@ -144,10 +144,9 @@ private final class PausedDisplay: SGCManager {
     }
 
     func sendJson(_: [String: Any], wakeUp _: Bool, requireAck _: Bool) {}
-    func requestPhoto(_: PhotoRequest) {}
+    func uploadPhoto(_: PhotoRequest) {}
     func startStream(_: [String: Any]) {}
     func stopStream() {}
-    func sendStreamKeepAlive(_: [String: Any]) {}
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
     func stopVideoRecording(requestId _: String) {}
     func sendButtonPhotoSettings() {}

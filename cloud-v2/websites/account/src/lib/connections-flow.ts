@@ -10,7 +10,8 @@ import { CONNECTIONS_SIGN_IN_PATH, type Connection, type ConnectionsApi } from "
 export type ConnectionsState =
   | { kind: "loading" }
   | { kind: "redirecting" }
-  | { kind: "list"; connections: Connection[]; notice: "none" | "revoke-failed" | "rate-limited" }
+  /** `mcpUrl`: the Mentra MCP's URL for the page's "use Mentra in an AI client" steps; null where Core has none. */
+  | { kind: "list"; connections: Connection[]; mcpUrl: string | null; notice: "none" | "revoke-failed" | "rate-limited" }
   /** Back from sign-in and still not signed in: say so instead of going round again. */
   | { kind: "sign-in-failed" }
   | { kind: "error" };
@@ -32,7 +33,7 @@ export function isSignInReturn(search: string): boolean {
 
 export async function loadConnections(deps: ConnectionsDeps, returnedFromSignIn: boolean): Promise<ConnectionsState> {
   const result = await deps.api.list();
-  if (result.kind === "ok") return { kind: "list", connections: result.connections, notice: "none" };
+  if (result.kind === "ok") return { kind: "list", connections: result.connections, mcpUrl: result.mcpUrl, notice: "none" };
   if (result.kind === "error") return { kind: "error" };
   if (returnedFromSignIn) return { kind: "sign-in-failed" };
   deps.navigate(CONNECTIONS_SIGN_IN_PATH);
@@ -42,16 +43,16 @@ export async function loadConnections(deps: ConnectionsDeps, returnedFromSignIn:
 /** Revoke one website and answer the list as it now stands. */
 export async function revokeConnection(
   deps: ConnectionsDeps,
-  connections: Connection[],
+  list: Extract<ConnectionsState, { kind: "list" }>,
   clientId: string,
 ): Promise<ConnectionsState> {
   const result = await deps.api.revoke(clientId);
   if (result.kind === "ok") {
-    return { kind: "list", connections: connections.filter((entry) => entry.clientId !== clientId), notice: "none" };
+    return { ...list, connections: list.connections.filter((entry) => entry.clientId !== clientId), notice: "none" };
   }
   if (result.kind === "signed-out") {
     deps.navigate(CONNECTIONS_SIGN_IN_PATH);
     return { kind: "redirecting" };
   }
-  return { kind: "list", connections, notice: result.kind === "rate-limited" ? "rate-limited" : "revoke-failed" };
+  return { ...list, notice: result.kind === "rate-limited" ? "rate-limited" : "revoke-failed" };
 }

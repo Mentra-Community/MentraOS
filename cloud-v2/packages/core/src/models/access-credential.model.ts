@@ -1,9 +1,9 @@
 /**
  * @fileoverview `access_credentials` collection. One document per API key.
  *
- * Workspace credentials (`msk_<env>_<ulid>.<secret>`, `credentialKind:
- * "workspace"`) belong to a workspace and are minted by a member, or by a
- * trusted service such as the Store for package keys. Organization operator
+ * Workspace keys (`msk_<env>_<ulid>.<secret>`, `credentialKind: "workspace"`)
+ * belong to a workspace and are created by a member, whom they act as: their
+ * `scopes` are their access, `["read"]` or `["read", "write"]`. Organization operator
  * credentials (`credentialKind: "organization"`) have no workspace; Core issues
  * them as `mak_<env>_<ulid>.<secret>`, and an admin API key made before operator
  * keys is one that keeps its `msk_` token. `prefix` is the prefix the token
@@ -33,14 +33,12 @@ const AccessCredentialSchema = new Schema(
     env: {type: String, required: true},
     hash: {type: String, required: true},
     last4: {type: String, required: true},
+    /** A workspace key's access (`["read"]` or `["read", "write"]`); an operator key's operator scopes. */
     scopes: {type: [String], default: []},
-    packageNames: {type: [String], default: []},
-    /** Workspace credentials minted by a member. */
+    /** The member a workspace key acts as. */
     createdByMembershipId: {type: String, default: null},
     createdByMentraUserId: {type: String, default: null},
     createdByEmail: {type: String, default: null},
-    /** Set for service-issued keys, e.g. `"store"` for staff-issued package keys. */
-    issuedByService: {type: String, default: null},
     expiresAt: {type: Date, default: null},
     lastUsedAt: {type: Date, default: null},
     revokedAt: {type: Date, default: null},

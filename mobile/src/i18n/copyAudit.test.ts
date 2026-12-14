@@ -5,10 +5,11 @@ import fr from "./fr"
 import hi from "./hi"
 import ja from "./ja"
 import ko from "./ko"
+import uk from "./uk"
 
 type Tree = {[key: string]: string | Tree}
 
-const locales: Record<string, Tree> = {en, ar, es, fr, hi, ja, ko} as unknown as Record<string, Tree>
+const locales: Record<string, Tree> = {en, ar, es, fr, hi, ja, ko, uk} as unknown as Record<string, Tree>
 const translated = Object.entries(locales).filter(([code]) => code !== "en")
 
 const flatten = (tree: Tree, prefix = ""): [string, string][] =>
@@ -19,15 +20,18 @@ const flatten = (tree: Tree, prefix = ""): [string, string][] =>
 const get = (tree: Tree, path: string): unknown => path.split(".").reduce<any>((node, key) => node?.[key], tree)
 
 // "owner" and its everyday translations: the pairing flow never talks about ownership.
-const OWNER_WORDS = /owner|propietari|dueñ|propriétaire|proprietaire|مالك|मालिक|स्वामी|オーナー|所有者|소유자|오너/i
+const OWNER_WORDS =
+  /owner|propietari|dueñ|propriétaire|proprietaire|مالك|मालिक|स्वामी|オーナー|所有者|소유자|오너|власник|власниц/i
 
 const NEW_KEYS = [
   "pairing.livePairingScanTitle",
+  "pairing.livePairingScanInstructions",
   "pairing.livePairingScanBody",
   "pairing.livePairingScanSearching",
   "pairing.pairingModeAlertTitle",
   "pairing.pairingModeAlertBody",
   "home.pairAgain",
+  "home.connectedToAnotherPhone",
   "onboarding.btClassicStep1",
   "onboarding.btClassicStep2",
   "onboarding.btClassicStep3",
@@ -86,11 +90,15 @@ describe("pairing copy audit", () => {
 
   it("keeps the exact English copy for the new screens", () => {
     expect(en.pairing.livePairingScanTitle).toBe("Put your glasses in pairing mode")
+    expect(en.pairing.livePairingScanInstructions).toBe(
+      "Turn your glasses on, then press the power button three times to enter pairing mode.",
+    )
     expect(en.pairing.livePairingScanBody).toBe("Press the power button 3 times to enter pairing mode.")
     expect(en.pairing.livePairingScanSearching).toBe("Looking for your glasses")
     expect(en.pairing.pairingModeAlertTitle).toBe("Your glasses are in pairing mode")
     expect(en.pairing.pairingModeAlertBody).toBe("Press the power button 3 times to exit.")
     expect(en.home.pairAgain).toBe("Pair Again")
+    expect(en.home.connectedToAnotherPhone).toBe("Connected to another phone")
     expect(en.onboarding.btClassicStep1).toBe("Tap Open Settings")
     expect(en.onboarding.btClassicStep2).toBe("Tap Bluetooth")
     expect(en.onboarding.btClassicStep3).toBe('Tap "{{name}}" under My Devices or Other Devices')

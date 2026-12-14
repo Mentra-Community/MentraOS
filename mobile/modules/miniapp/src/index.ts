@@ -8,14 +8,8 @@
  *   import {MiniappRequestType} from "@mentra/miniapp/protocol"
  */
 
-import {installDevReloadListenerIfDevMode} from "./dev-reload"
-
-// Auto-install the dev-reload listener on module import so authors get live
-// reload for free in dev builds. No-op in production (gated on
-// window.MentraOS.miniappDeveloperMode).
-installDevReloadListenerIfDevMode()
-
 export {MiniappSession, NotConnectedError} from "./session"
+export {NeedsNewerMentraAppError} from "./needsNewerApp"
 export type {
   AuthUpdatePayload,
   ConnectAckPayload,
@@ -29,7 +23,18 @@ export type {
 } from "./session"
 export type {AuthFetchOptions, AuthModule} from "./modules/auth"
 export {MiniappConfigurationError} from "./modules/configuration"
-export type {ConfigurationModule} from "./modules/configuration"
+export type {
+  ConfigurationFile,
+  ConfigurationModule,
+  ConfigurationIcon,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+  FormCondition,
+  FormVariant,
+} from "./modules/configuration"
+export {CONFIGURATION_ICONS, CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
@@ -46,6 +51,8 @@ export {
   MiniappValidationError,
   SUPPORTED_LANGUAGE_HINTS,
   SUPPORTED_TRANSCRIPTION_LANGUAGES,
+  inLanguage,
+  languageNames,
   isTranscriptionLanguage,
 } from "./modules/languages"
 export type {LanguageHint, TranscriptionLanguage} from "./modules/languages"
@@ -114,11 +121,25 @@ export type {
   CameraFovRequest,
   CameraFovResult,
   CameraRoiPosition,
+  CameraSession,
+  CameraWarmUp,
+  CameraLightHold,
+  CloudPhotoTaken,
+  CaptureOptions,
+  PhotoCapture,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoThumbnail,
+  PhotoSize,
   PhotoTaken,
+  SessionPhotoOptions,
   SetCameraFovOptions,
   StartVideoRecordingOptions,
   StopVideoRecordingOptions,
+  TakeCloudPhotoOptions,
   TakePhotoOptions,
+  PhotoOptions,
+  CameraSource,
   VideoRecordingStarted,
 } from "./modules/camera"
 export type {DashboardMode} from "./modules/dashboard"
@@ -147,9 +168,11 @@ export type {
   ShareResult,
   DownloadOptions,
   DownloadResult,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  ScanCodeOptions,
+  ScanCodeResult,
 } from "./modules/system"
+export {CODE_TYPES} from "./modules/system"
 export type {
   MiniappInfo,
   MiniappActionInfo,
@@ -207,6 +230,8 @@ export type {PhoneModule, PhoneNotificationsModule, PhoneCalendarModule} from ".
 export type {
   TranscriptionModule,
   TranscriptionConfig,
+  IntentOptions,
+  IntentMatch,
   TranscriptionModelStatus,
   TranscriptionOptions,
 } from "./modules/transcription"

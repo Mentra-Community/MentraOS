@@ -20,7 +20,6 @@ const methods = [
   "buildMiniappInfo",
   "currentInstallCompatibilityPolicy",
   "evaluateInstallCompatibility",
-  "hasDevelopmentSelection",
   "handleMiniappsInstall",
   "handleMiniappsInstallCheck",
   "uninstallRefusal",
@@ -73,9 +72,8 @@ interface Host {
 
 let identities: Record<string, {source: string; storePackageName?: string; sourceUrl?: string} | null>
 /** Packages whose context started as a local or development build. */
-const localBuilds = new Set<string>()
 let reasons: Record<string, string[]>
-let devRecords: Array<{packageName: string}>
+/** Packages a development build of is installed for. */
 let installs: Array<{url: string; options: InstallMiniappOptions}>
 let installImplementation: (url: string, options: InstallMiniappOptions) => Promise<InstallMiniappResult>
 let uninstalled: string[]
@@ -86,7 +84,6 @@ const HostClass = new Function(
   "SYSTEM_MINIAPP_PACKAGE_SET",
   "MiniappErrorCode",
   "appRegistry",
-  "getDevAppRecords",
   "installMiniapp",
   "InstallMiniappError",
   "useAppStatusStore",
@@ -99,7 +96,6 @@ const HostClass = new Function(
   "isSystemMiniappPackage",
   "isHostTrustedSystemMiniapp",
   "projectSystemActions",
-  "isLocalBuildContext",
   `${compiled}; return Host`,
 )(
   SYSTEM_MINIAPP_PACKAGE_SET,
@@ -108,9 +104,7 @@ const HostClass = new Function(
     getActiveReleaseVersion: (pkg: string) => (identities[pkg] ? "1.0.0" : null),
     getReleaseIdentity: (pkg: string) => identities[pkg] ?? null,
     getInstallReasons: (pkg: string) => reasons[pkg] ?? (identities[pkg] ? ["explicit"] : []),
-    getSelectedDevSnapshot: () => null,
   },
-  () => devRecords,
   async (target: string, options: InstallMiniappOptions) => {
     installs.push({url: target, options})
     return installImplementation(target, options)
@@ -139,7 +133,6 @@ const HostClass = new Function(
   isSystemMiniappPackage,
   isHostTrustedSystemMiniapp,
   projectSystemActions,
-  (packageName: string) => localBuilds.has(packageName),
 ) as new () => Host
 
 function app(packageName: string, overrides: Partial<ClientApp> = {}): ClientApp {
@@ -186,15 +179,12 @@ beforeEach(() => {
   configure({
     auth: {},
     config: {
-      bundledSystemMiniappPackages: [ai, notes],
+      systemMiniappPackages: [ai, notes],
       hostVersion: "3.4.0",
-      supportedMiniappSdkRange: ">=0.3.0 <4.0.0",
     },
   })
   identities = {[ai]: {source: "bundled_asset"}, [notes]: {source: "bundled_asset"}}
   reasons = {}
-  localBuilds.clear()
-  devRecords = []
   installs = []
   installImplementation = async () => ({status: "installed", packageName: weather, version: "1.2.0"})
   uninstalled = []
@@ -348,7 +338,7 @@ describe("compatibility checks", () => {
   test("answer a system-list miniapp, and refuse any other caller", () => {
     const h = harness([app(ai), app(weather)])
     h.host.handleMiniappsInstallCheck(ai, {minHostVersion: "9.0.0"}, "r1")
-    h.host.handleMiniappsInstallCheck(ai, {minHostVersion: "3.2.1", sdkVersion: "3.2.1"}, "r2")
+    h.host.handleMiniappsInstallCheck(ai, {minHostVersion: "3.2.1"}, "r2")
     h.host.handleMiniappsInstallCheck(weather, {}, "r3")
     expect(h.results[0]).toMatchObject({ok: true, data: {compatible: false, blocker: "host"}})
     expect(h.results[1]).toEqual({ok: true, data: {compatible: true}, error: undefined})
@@ -407,15 +397,6 @@ describe("uninstalling from a system miniapp", () => {
     expect(uninstalled).toEqual([])
   })
 
-  test("a development build of a URL install stays", async () => {
-    identities[weather] = {source: "url", sourceUrl: url}
-    devRecords = [{packageName: weather}]
-    const h = harness([app(ai), app(weather)])
-    await h.host.handleMiniappsUninstall(ai, {packageName: weather}, "r1")
-    expect(h.results[0].error?.code).toBe(MiniappErrorCode.NOT_PERMITTED)
-    expect(uninstalled).toEqual([])
-  })
-
   test("a package that isn't installed is APP_NOT_FOUND, and a missing name INVALID_ARGUMENT", async () => {
     const h = harness()
     await h.host.handleMiniappsUninstall(ai, {packageName: weather}, "r1")
@@ -458,15 +439,11 @@ describe("what a system miniapp sees", () => {
     expect(host.buildMiniappInfo(app(weather))).not.toHaveProperty("storeOwnerPackageName")
   })
 
-  test("a local or development build never gets system privileges, whatever name it claims", async () => {
-    const h = harness([app(ai), app(weather, {isMiniappDev: true})])
+  test("a dev or local app never gets system privileges, whatever package it builds", async () => {
+    const h = harness([app(ai), app(`${ai}@dev`, {isMiniappDev: true})])
     expect(h.host.isSystemPackage(ai)).toBe(true)
-    // A dev build of an ordinary package is an ordinary caller.
-    expect(h.host.isSystemPackage(weather)).toBe(false)
-    // A local build claiming a system package's name, even over its bundled release and a trusted context.
-    localBuilds.add(ai)
-    expect(h.host.isSystemPackage(ai)).toBe(false)
-    await h.host.handleMiniappsInstall(ai, {url}, "r1")
+    expect(h.host.isSystemPackage(`${ai}@dev`)).toBe(false)
+    await h.host.handleMiniappsInstall(`${ai}@dev`, {url}, "r1")
     expect(h.results[0].error?.code).toBe(MiniappErrorCode.NOT_PERMITTED)
     expect(installs).toEqual([])
   })
@@ -480,9 +457,19 @@ describe("what a system miniapp sees", () => {
 
 describe("what every miniapp is told", () => {
   test("each CONNECT_ACK advertises miniappInstall and telemetry, so a miniapp knows install({url}) and capture are there", () => {
-    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}\n]*\}),$/gm)]
+    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}]*\}),$/gm)]
     expect(declared).toHaveLength(1)
-    const features = new Function(`return (${declared[0]![1]})`)() as Record<string, unknown>
-    expect(features).toEqual({captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true})
+    const evaluate = (os: string) =>
+      new Function("Platform", `return (${declared[0]![1]})`)({OS: os}) as Record<string, unknown>
+    const everywhere = {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true}
+    expect(evaluate("android")).toEqual({...everywhere, videoPassthrough: true})
+  })
+
+  test("video passthrough is advertised on Android only, where the native relay has the codecs", () => {
+    const declared = [...source.matchAll(/^\s*hostFeatures: (\{[^}]*\}),$/gm)]
+    const evaluate = (os: string) =>
+      new Function("Platform", `return (${declared[0]![1]})`)({OS: os}) as Record<string, unknown>
+    expect(evaluate("ios").videoPassthrough).toBe(false)
+    expect(evaluate("android").videoPassthrough).toBe(true)
   })
 })

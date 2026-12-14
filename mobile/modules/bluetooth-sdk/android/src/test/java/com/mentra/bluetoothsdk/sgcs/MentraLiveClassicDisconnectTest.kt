@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
@@ -65,6 +67,10 @@ class MentraLiveClassicDisconnectTest {
         val live = MentraLive()
         try {
             live.connectById("MENTRA_LIVE_TEST")
+            shadowOf(Looper.getMainLooper()).idle()
+            // Connect listens for the glasses; their advertisement starts the GATT connect.
+            shadowOf(adapter.bluetoothLeScanner).activeScans.single().scanCallback()!!
+                    .onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, ScanResult(target, null, -50, 0))
             shadowOf(Looper.getMainLooper()).idle()
             shadowOf(target).simulateGattConnectionChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
             shadowOf(Looper.getMainLooper()).idle()

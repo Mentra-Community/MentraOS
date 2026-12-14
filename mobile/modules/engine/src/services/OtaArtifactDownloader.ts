@@ -112,7 +112,11 @@ export function planArtifacts(result: OtaCheckCurrentGlassesResult): OtaArtifact
   }
 
   if (result.updates.includes("mtk") && result.mtkPatch) {
-    const candidates = [...(manifest.mtk_patches ?? []), ...(manifest.mtk_full_ota ? [manifest.mtk_full_ota] : [])]
+    const candidates = [
+      ...(manifest.mtk_patches ?? []),
+      ...(manifest.mtk_full_ota ? [manifest.mtk_full_ota] : []),
+      ...(manifest.mtk_downgrade_patches ?? []),
+    ]
     const raw = candidates.find((entry) => firmwareUrl(entry) === firmwareUrl(result.mtkPatch!)) as unknown as
       | Record<string, unknown>
       | undefined
@@ -317,9 +321,10 @@ async function downloadResumable(
         bytesWritten: written,
         contentLength: 0,
       })
-      // While Android switches networks, sockets abort and there can briefly be no route at all. On a slow
-      // link the server can also close the body early, or the read can stall past its timeout.
-      if (resumes >= MAX_DOWNLOAD_RESUMES || written === 0 || !RESUMABLE.has(category)) {
+      // While Android switches networks, sockets abort and there can briefly be no route at all, even before the
+      // first byte (no DNS). On a slow link the server can also close the body early, or the read can stall past
+      // its timeout. With nothing written, the next request asks for the whole file again.
+      if (resumes >= MAX_DOWNLOAD_RESUMES || !RESUMABLE.has(category)) {
         throw error
       }
       console.warn(`[OTA_PROGRESS] artifact download dropped at ${written} bytes, resuming (${resumes + 1})`)
@@ -393,6 +398,9 @@ export function rewriteManifestForLocalServer(
   }
   if (manifest.mtk_full_ota) {
     rewriteFirmwareEntry(manifest.mtk_full_ota as unknown as Record<string, unknown>, byUrl, localUrl)
+  }
+  for (const downgrade of manifest.mtk_downgrade_patches ?? []) {
+    rewriteFirmwareEntry(downgrade as unknown as Record<string, unknown>, byUrl, localUrl)
   }
   if (manifest.bes_firmware) {
     rewriteFirmwareEntry(manifest.bes_firmware as unknown as Record<string, unknown>, byUrl, localUrl)

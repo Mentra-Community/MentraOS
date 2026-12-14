@@ -46,6 +46,7 @@ const ar = {
   home: {
     developmentBuild: "إصدار تطوير",
     pairAgain: "اقتران مرة أخرى",
+    connectedToAnotherPhone: "متصلة بهاتف آخر",
     hardwareIncompatible: "الأجهزة غير متوافقة",
     hardwareIncompatibleMessage: "{{app}} يتطلب أجهزة غير متوفرة في النظارات المتصلة: {{missing}}",
   },
@@ -57,6 +58,7 @@ const ar = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "ضع نظارتك في وضع الاقتران",
+    livePairingScanInstructions: "شغّل نظارتك، ثم اضغط على زر التشغيل ثلاث مرات للدخول إلى وضع الاقتران.",
     livePairingScanBody: "اضغط على زر التشغيل 3 مرات للدخول إلى وضع الاقتران.",
     livePairingScanSearching: "جارٍ البحث عن نظارتك",
     pairingModeAlertTitle: "نظارتك في وضع الاقتران",
@@ -149,7 +151,7 @@ const ar = {
       content: "لم تتم اضافة اي مفضلات حتى الان. اضغط على القلب في إحدى الحلقات لإضافته الى المفضلة.",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "مسح رمز QR",
     defaultHint: "وجّه الكاميرا نحو رمز QR",
     checkingPermission: "جارٍ التحقق من إذن الكاميرا\u2026",

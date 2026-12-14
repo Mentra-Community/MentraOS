@@ -599,13 +599,12 @@ final class Ar99: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SGCM
 
     // MARK: - Camera & Media
 
-    func requestPhoto(_: PhotoRequest) {
-        Bridge.log("AR99: requestPhoto not implemented")
+    func uploadPhoto(_: PhotoRequest) {
+        Bridge.log("AR99: uploadPhoto not implemented")
     }
 
     func startStream(_: [String: Any]) {}
     func stopStream() {}
-    func sendStreamKeepAlive(_: [String: Any]) {}
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
     func stopVideoRecording(requestId _: String) {}
     func sendButtonPhotoSettings() {}

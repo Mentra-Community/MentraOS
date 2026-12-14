@@ -47,6 +47,7 @@ const hi = {
   home: {
     developmentBuild: "डेवलपमेंट बिल्ड",
     pairAgain: "फिर से पेयर करें",
+    connectedToAnotherPhone: "किसी दूसरे फ़ोन से कनेक्टेड",
     hardwareIncompatible: "हार्डवेयर असंगत",
     hardwareIncompatibleMessage:
       "{{app}} को ऐसे हार्डवेयर की आवश्यकता है जो आपके कनेक्टेड चश्मे में उपलब्ध नहीं है: {{missing}}",
@@ -59,6 +60,7 @@ const hi = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "अपने चश्मे को पेयरिंग मोड में रखें",
+    livePairingScanInstructions: "अपना चश्मा चालू करें, फिर पेयरिंग मोड में जाने के लिए पावर बटन को तीन बार दबाएँ।",
     livePairingScanBody: "पेयरिंग मोड में जाने के लिए पावर बटन को 3 बार दबाएँ।",
     livePairingScanSearching: "आपका चश्मा खोजा जा रहा है",
     pairingModeAlertTitle: "आपका चश्मा पेयरिंग मोड में है",
@@ -157,7 +159,7 @@ const hi = {
         "अभी तक कोई पसंदीदा नहीं जोड़ा गया है। इसे अपने पसंदीदा में जोड़ने के लिए किसी एपिसोड पर दिल पर टैप करें!",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "QR कोड स्कैन करें",
     defaultHint: "कैमरा QR कोड की ओर करें",
     checkingPermission: "कैमरा अनुमति जाँची जा रही है\u2026",

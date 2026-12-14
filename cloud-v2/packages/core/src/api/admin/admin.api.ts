@@ -12,21 +12,26 @@
  *    page has anything to offer;
  *  - `/reports`: `organization.incidents.read`;
  *  - `/support-profiles`: `organization.supportProfiles.read`;
- *  - `/licenses`: `organization.licenses.read`, read-only (an Organization Admin; an operator key cannot hold it);
- *  - `/registry`: `organization.registry.administer`, the miniapp registry (an Organization Admin; an operator key
- *    cannot hold it);
- *  - `/workspaces`: the workspace API, for people, each route gated on the caller's
- *    standing in that workspace (an Organization Admin acts as its owner);
- *  - `/organization`: the organization API (every workspace, ownership
- *    recovery, operator keys), for people holding the organization capability;
- *  - `/website-clients`: the miniapp websites that sign people in with Mentra; an Organization Admin who is a
- *    person;
- *  - `/audit-log`: an Organization Admin who is a person;
- *  - `/fleet`: forwarded to the optional Fleet service, for a person holding
- *    `organization.fleet.administer` (an Organization Admin). The forwarder carries its own gates.
+ *  - `/licenses`: `organization.licenses.read`, read-only;
+ *  - `/registry`: `organization.registry.administer`, the miniapp registry. A person registers URLs as themselves, as
+ *    a phone would; a key registers them for the organization, recorded as the key (`credential:<id>`);
+ *  - `/workspaces`: the workspace API, for people and operator keys, each route gated on the caller's
+ *    standing in that workspace (an Organization Admin, or a key holding `organization.workspaces.administer`,
+ *    acts as its owner);
+ *  - `/organization`: the organization API (every workspace, creating one for a person, ownership recovery,
+ *    operator keys), for a person or key holding the organization capability;
+ *  - `/website-clients`: the miniapp websites that sign people in with Mentra, `organization.credentials.manage`
+ *    (a website's client is how it signs people in). Registering one and replacing its secret create a credential,
+ *    so they need an Organization Admin who is a person;
+ *  - `/audit-log`: `organization.credentials.manage`. The log has no capability of its own; it is how whoever
+ *    oversees keys sees what people and keys did with their admin standing, so it goes with managing them;
+ *  - `/fleet`: forwarded to the optional Fleet service, for a person or an operator key holding
+ *    `organization.fleet.administer` (an Organization Admin, or a key created with the scope); Fleet is told
+ *    which key it is. The forwarder carries its own gates.
  *
  * An Organization Admin holds every organization capability; an operator key
- * holds only the scopes it was created with; a workspace key holds none.
+ * holds the scopes it was created with (any of them, but it never creates a
+ * credential); a workspace key holds none.
  */
 
 import type {OrganizationCapability, PrincipalResponse} from "@mentra/workspace-contract"
@@ -43,10 +48,10 @@ import {adminFleetApi} from "../fleet/fleet-forwarding"
 import {principalAuth, principalLabel, requireOrganizationCapability} from "../middleware/principal.middleware"
 import {createOrganizationApi} from "../organization/organization.api"
 import {createPortalAuthApi} from "../signin/portal-auth.api"
+import {portalSite} from "../../services/signin/portal-signin.service"
 import {createWorkspacesApi} from "../workspaces/workspaces.api"
 import auditLog from "./audit-log.api"
 import licenses from "./licenses.api"
-import workspaceLicenseResets from "./workspace-license-resets.api"
 import registry from "./registry.api"
 import reports from "./reports.api"
 import supportProfiles from "./support-profiles.api"
@@ -70,6 +75,8 @@ export interface AdminMeResponse {
    * licenses learns nothing about them.
    */
   licenses: {available: boolean}
+  /** Mentra Portal, where each workspace is managed: its origin, or null on a Core with no portal configured. */
+  portal: {url: string | null}
 }
 
 const app = new Hono<AppEnv>()
@@ -98,10 +105,18 @@ const QUIET: ConfigLog = {error: () => {}}
  * any license exists. Billing is asked first, so a Core with billing never queries the licenses.
  */
 async function licensesAvailable(principal: CorePrincipal): Promise<boolean> {
-  // Only a person (an Organization Admin) holds it: it is not an operator key scope.
-  if (principal.kind !== "user" || !organizationCapabilities(principal).has("organization.licenses.read")) return false
+  if (!organizationCapabilities(principal).has("organization.licenses.read")) return false
   if (portalModuleConfig("billing", undefined, QUIET).state !== "not_installed") return true
   return anyLicenseExists()
+}
+
+/** Mentra Portal's origin, from `CLOUD_CORE_ENTERPRISE_PORTAL_URL`; null when it is unset or not a URL. */
+function workspacePortalOrigin(): string | null {
+  try {
+    return portalSite("portal")?.origin ?? null
+  } catch {
+    return null
+  }
 }
 
 app.get("/me", async c => {
@@ -125,12 +140,12 @@ app.get("/me", async c => {
     workspaces: principal.kind === "user" ? await listWorkspacesForUser(principal.mentraUserId) : [],
     fleet: {installed: fleetInstalled()},
     licenses: {available: await licensesAvailable(principal)},
+    portal: {url: workspacePortalOrigin()},
   }
   return c.json(body)
 })
 
 app.route("/workspaces", createWorkspacesApi())
-app.route("/workspace-license-resets", workspaceLicenseResets)
 app.route("/organization", createOrganizationApi())
 app.route("/fleet", adminFleetApi)
 

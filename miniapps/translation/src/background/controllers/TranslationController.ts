@@ -29,7 +29,7 @@ import type {
 
 import {CaptionsFormatter} from "../../core/CaptionsFormatter"
 import type {Channels} from "../../shared/channels"
-import type {TranslationEntry, TranslationSettings, TranslationsSnapshot, DisplayPreview} from "../../shared/types"
+import {MY_LANGUAGE, type DisplayPreview, type TranslationEntry, type TranslationSettings, type TranslationsSnapshot} from "../../shared/types"
 
 /** Primary language subtag, lowercased ("fr-FR" -> "fr", "FR" -> "fr"). */
 function primarySubtag(code: string | undefined): string {
@@ -87,12 +87,13 @@ interface InternalTranslationEntry {
 
 // ── Settings defaults (mirror SettingsManager) ─────────────────────────────
 const DEFAULT_SETTINGS: TranslationSettings = {
-  targetLanguage: "en",
+  targetLanguage: MY_LANGUAGE,
   displayLines: 3,
   displayWidth: 1, // 0=Narrow, 1=Medium, 2=Wide
   wordBreaking: false,
   showOriginalText: true,
   glassesDisplayMode: "translation",
+  myLanguage: null,
 }
 
 const STORAGE_KEYS = {
@@ -157,13 +158,22 @@ export class TranslationController {
 
     // Load persisted settings, then subscribe to translation accordingly.
     await this.loadSettings()
+    this.settings.myLanguage = this.session.language
+    this.unsubs.push(
+      this.session.onLanguageChange((language) => {
+        this.settings.myLanguage = language
+        // Following the person's language: translate into the new one.
+        this.subscribeTranslation()
+        this.broadcastSettings()
+      }),
+    )
     this.applySettingsToDisplay()
     this.subscribeTranslation()
     this.subscribeCloudStatus()
 
     this.registerUiHandlers()
     this.registerActions()
-    console.log(`LocalTranslation: started (target=${this.settings.targetLanguage})`)
+    console.log(`LocalTranslation: started (target=${this.target()})`)
   }
 
   stop(): void {
@@ -288,7 +298,13 @@ export class TranslationController {
       throw new Error("Failed to start translation — no active subscription")
     }
 
-    return {targetLanguage: this.settings.targetLanguage, status: "translating"}
+    return {targetLanguage: this.target(), status: "translating"}
+  }
+
+  /** The language translated into: the one picked here, or the person's (English on a Mentra App that sends none). */
+  private target(): string {
+    const picked = this.settings.targetLanguage
+    return picked === MY_LANGUAGE ? (this.session.language ?? "en-US") : picked
   }
 
   private sendSnapshot(): void {
@@ -442,7 +458,7 @@ export class TranslationController {
   // ───────────────────────────────────────────────────────────────────────
 
   private subscribeTranslation(): void {
-    const targetLanguage = this.settings.targetLanguage
+    const targetLanguage = this.target()
     if (this.translationCleanup && this.translationTarget === targetLanguage) return
 
     try {
@@ -549,7 +565,7 @@ export class TranslationController {
       text: data.text,
       originalText: rich.originalText,
       sourceLanguage: rich.sourceLanguage ?? rich.transcribeLanguage,
-      targetLanguage: rich.targetLanguage ?? rich.translateLanguage ?? this.settings.targetLanguage,
+      targetLanguage: rich.targetLanguage ?? rich.translateLanguage ?? this.target(),
       timestamp: data.isFinal ? Date.now() : null,
       isFinal: data.isFinal,
       receivedAt: Date.now(),

@@ -4,7 +4,7 @@ set -euo pipefail
 # Deploys the stack, or previews it. Secrets never pass through this script:
 # signing keys are created in Key Vault and the apps read them from there.
 # --bootstrap-only runs just the ownership step, which also gives whoever runs
-# it access to the deployment's Key Vault.
+# it access to the deployment's Key Vault, and the private network.
 MODE=deploy
 case "${1:-}" in
   --validate-only) MODE=validate; shift ;;
@@ -71,6 +71,18 @@ jq -e '
     type == "object" and
     (keys | length <= 100 and all(package_name)) and
     ([.[]] | all(miniapp_configuration));
+  # Shape only; Runtime checks each pair against its managed bundle at startup
+  # (cloud-v2/packages/runtime/src/services/miniapp-variant.ts).
+  def https_url: type == "string" and test("^https://[^/?#@]+(/[^?#]*)?$");
+  def miniapp_variant:
+    type == "object" and
+    (keys - ["packageName", "backendUrl"] | length == 0) and
+    ((.packageName // "") | . == "" or package_name) and
+    ((.backendUrl // "") | . == "" or https_url);
+  def miniapp_variant_map:
+    type == "object" and
+    (keys | all(package_name)) and
+    ([.[]] | all(miniapp_variant));
   def email_domain:
     type == "string" and length <= 253 and
     test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$") and
@@ -106,10 +118,27 @@ jq -e '
   (.communicationName | nonempty) and
   (.runtimeName | container_app_name) and
   (.coreName | container_app_name) and
+  ((.fleet // false) | type == "boolean") and
+  (.fleetArchive == null or (.fleetArchive | type == "boolean")) and
+  ((.coreAdminEmailDomains // "") | type == "string") and
+  # Mentra Portal and MFM: their images, pinned by digest, and their apps.
+  ((.fleet // false) == false or (
+    (.portalImage | type == "string" and test("^ghcr\\.io/mentra-community/mentra-portal@sha256:[0-9a-f]{64}$")) and
+    (.fleetImage | type == "string" and test("^ghcr\\.io/mentra-community/mentra-fleet@sha256:[0-9a-f]{64}$")) and
+    (.portalName | container_app_name) and (.fleetName | container_app_name) and (.fleetWorkerName | container_app_name) and
+    (.portalIdentityName | nonempty) and (.fleetIdentityName | nonempty) and
+    ([.coreIdentityName, .runtimeIdentityName, .portalIdentityName, .fleetIdentityName] | unique | length == 4))) and
+  ((.portalHostname // "") | . == "" or (type == "string" and length <= 253 and test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"))) and
+  ((.portalHostname // "") == "" or (.fleet // false)) and
+  ((.portalHostname // "") == "" or .portalHostname != (.workspaceHostname // "")) and
+  ((.virtualNetworkName // "") | type == "string" and (. == "" or test("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,52}[a-zA-Z0-9_]$"))) and
+  ((.atlasPrivateLinkServiceId // "") | type == "string" and (. == "" or test("^/subscriptions/[0-9a-f-]{36}/resourcegroups/[^/]+/providers/microsoft\\.network/privatelinkservices/[^/]+$"; "i"))) and
+  ((.atlasPrivateLinkServiceId // "") == "" or (.virtualNetworkName // "") != "") and
   ((.coreAdminEmails // "") | type == "string") and
   ((.verifiedEmailDomains // []) | type == "array" and all(email_domain) and (unique | length) == length) and
   ((.adminPortalSignIn // false) | type == "boolean") and
   ((.miniappConfiguration // {}) | miniapp_configuration_map) and
+  ((.miniappVariants // {}) | miniapp_variant_map) and
   ($minVersion | semver) and
   ($recommendedVersion | semver) and
   (($recommendedVersion | semver_key) >= ($minVersion | semver_key))
@@ -142,6 +171,13 @@ CORE_IDENTITY="$(jq -r .coreIdentityName "$CONFIG")"
 RUNTIME_IDENTITY="$(jq -r .runtimeIdentityName "$CONFIG")"
 TEAMS_CLIENT_ID="$(jq -r '.teamsGraphClientId // ""' "$CONFIG")"
 ADMIN_PORTAL_SIGN_IN="$(jq -r '.adminPortalSignIn // false' "$CONFIG")"
+VIRTUAL_NETWORK="$(jq -r '.virtualNetworkName // ""' "$CONFIG")"
+# Mentra Portal and MFM. Their identities exist whether or not Fleet is installed.
+FLEET="$(jq -r '.fleet // false' "$CONFIG")"
+# MFM's raw-record archive, on by default with Fleet: bootstrap.bicep makes its storage.
+FLEET_ARCHIVE="$(jq -r '(.fleet // false) and .fleetArchive != false' "$CONFIG")"
+PORTAL_IDENTITY="$(jq -r '.portalIdentityName // ("id-" + .deploymentId + "-portal")' "$CONFIG")"
+FLEET_IDENTITY="$(jq -r '.fleetIdentityName // ("id-" + .deploymentId + "-fleet")' "$CONFIG")"
 
 # Wizard calls are bound to an explicit subscription without changing az defaults.
 if [[ -n "${MENTRA_SUBSCRIPTION_ID:-}" ]]; then
@@ -165,20 +201,25 @@ fi
   exit 1
 }
 
-BOOTSTRAP_PARAMETERS=(registryName="$REGISTRY_NAME" coreIdentityName="$CORE_IDENTITY" runtimeIdentityName="$RUNTIME_IDENTITY" keyVaultName="$KEY_VAULT"
+BOOTSTRAP_PARAMETERS=(registryName="$REGISTRY_NAME" coreIdentityName="$CORE_IDENTITY" runtimeIdentityName="$RUNTIME_IDENTITY"
+  portalIdentityName="$PORTAL_IDENTITY" fleetIdentityName="$FLEET_IDENTITY" fleetArchive="$FLEET_ARCHIVE" keyVaultName="$KEY_VAULT"
   operatorPrincipalId="$OPERATOR_ID" operatorPrincipalType="$OPERATOR_TYPE" resourceTags="$(jq -c '.resourceTags // {}' "$CONFIG")")
+NETWORK_PARAMETERS=(virtualNetworkName="$VIRTUAL_NETWORK" atlasPrivateLinkServiceId="$(jq -r '.atlasPrivateLinkServiceId // ""' "$CONFIG")"
+  resourceTags="$(jq -c '.resourceTags // {}' "$CONFIG")")
 ACCESS_PARAMETERS=(keyVaultName="$KEY_VAULT" coreIdentityName="$CORE_IDENTITY" runtimeIdentityName="$RUNTIME_IDENTITY"
-  teamsGraphClientId="$TEAMS_CLIENT_ID" adminPortalSignIn="$ADMIN_PORTAL_SIGN_IN")
+  fleetIdentityName="$FLEET_IDENTITY" teamsGraphClientId="$TEAMS_CLIENT_ID" adminPortalSignIn="$ADMIN_PORTAL_SIGN_IN" fleet="$FLEET")
 
 umask 077
 PARAMETERS="$(mktemp "${TMPDIR:-/tmp}/mentra-private-parameters.XXXXXX")"
 ERRORS="$(mktemp "${TMPDIR:-/tmp}/mentra-private-errors.XXXXXX")"
 trap 'rm -f "$PARAMETERS" "$ERRORS"' EXIT
 
+# Arguments: the Mentra Cloud image, then Mentra Portal's and MFM's (empty without Fleet).
 write_parameters() {
 jq -n \
   --slurpfile config "$CONFIG" \
-  --arg cloudImage "$1" '
+  --arg cloudImage "$1" --arg portalImage "${2:-}" --arg fleetImage "${3:-}" \
+  --arg portalIdentityName "$PORTAL_IDENTITY" --arg fleetIdentityName "$FLEET_IDENTITY" '
   ($config[0]) as $c |
   {
     "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
@@ -193,6 +234,7 @@ jq -n \
       coreApiClientId:{value:$c.coreApiClientId},
       mobileClientId:{value:$c.mobileClientId},
       coreAdminEmails:{value:($c.coreAdminEmails // "")},
+      coreAdminEmailDomains:{value:($c.coreAdminEmailDomains // "")},
       verifiedEmailDomains:{value:($c.verifiedEmailDomains // [])},
       adminPortalSignIn:{value:($c.adminPortalSignIn // false)},
       workspaceHostname:{value:($c.workspaceHostname // "")},
@@ -203,10 +245,17 @@ jq -n \
       deploymentId:{value:$c.deploymentId},
       displayName:{value:$c.displayName},
       environmentName:{value:$c.environmentName},
+      virtualNetworkName:{value:($c.virtualNetworkName // "")},
       runtimeName:{value:$c.runtimeName},
       coreName:{value:$c.coreName},
       coreIdentityName:{value:$c.coreIdentityName},
       runtimeIdentityName:{value:$c.runtimeIdentityName},
+      portalIdentityName:{value:$portalIdentityName},
+      fleetIdentityName:{value:$fleetIdentityName},
+      fleet:{value:($c.fleet // false)},
+      fleetArchive:{value:($c.fleetArchive != false)},
+      portalImage:{value:$portalImage},
+      fleetImage:{value:$fleetImage},
       communicationName:{value:$c.communicationName},
       communicationDataLocation:{value:($c.communicationDataLocation // "United States")},
       teamsGraphTenantId:{value:(if ($c.teamsGraphTenantId // "") == "" then $c.tenantId else $c.teamsGraphTenantId end)},
@@ -215,6 +264,7 @@ jq -n \
       approvedSystemMiniapps:{value:($c.approvedSystemMiniapps // ["com.mentra.settings"])},
       managedMiniapps:{value:($c.managedMiniapps // [])},
       miniappConfiguration:{value:($c.miniappConfiguration // {})},
+      miniappVariants:{value:($c.miniappVariants // {})},
       managedMiniappDirectory:{value:($c.managedMiniappDirectory // "/app/cloud-v2/deploy/azure/enterprise-reference/miniapps")},
       allowedGlassesModels:{value:($c.allowedGlassesModels // ["mentra-live"])},
       telemetryEnabled:{value:($c.telemetryEnabled // false)},
@@ -223,8 +273,10 @@ jq -n \
       documentationUrl:{value:($c.documentationUrl // "")},
       supportUrl:{value:($c.supportUrl // "")}
     }
-  } | if ($c.mongoAccountName // "") != "" then .parameters.mongoAccountName={value:$c.mongoAccountName} else . end
-    | if ($c.reportStorageAccountName // "") != "" then .parameters.reportStorageAccountName={value:$c.reportStorageAccountName} else . end
+  } | if ($c.reportStorageAccountName // "") != "" then .parameters.reportStorageAccountName={value:$c.reportStorageAccountName} else . end
+    | if ($c.fleet // false) then .parameters += {portalName:{value:$c.portalName}, fleetName:{value:$c.fleetName},
+        fleetWorkerName:{value:$c.fleetWorkerName}, portalHostname:{value:($c.portalHostname // "")},
+        portalCertificateName:{value:($c.portalCertificateName // ($c.portalName + "-hostname"))}} else . end
   ' > "$PARAMETERS"
 }
 
@@ -236,11 +288,22 @@ if [[ "$MODE" == what-if ]]; then
       "$RESOURCE_GROUP" "$RESOURCE_GROUP" "$LOCATION" >&2
     exit 1
   }
-  write_parameters "$REGISTRY_NAME.azurecr.io/mentra-cloud-enterprise@${SOURCE_IMAGE##*@}"
+  if [[ "$FLEET" == true ]]; then
+    write_parameters "$REGISTRY_NAME.azurecr.io/mentra-cloud-enterprise@${SOURCE_IMAGE##*@}" \
+      "$REGISTRY_NAME.azurecr.io/mentra-portal@$(jq -r '.portalImage | split("@")[1]' "$CONFIG")" \
+      "$REGISTRY_NAME.azurecr.io/mentra-fleet@$(jq -r '.fleetImage | split("@")[1]' "$CONFIG")"
+  else
+    write_parameters "$REGISTRY_NAME.azurecr.io/mentra-cloud-enterprise@${SOURCE_IMAGE##*@}"
+  fi
   PREVIEWS="$(mktemp -d "${TMPDIR:-/tmp}/mentra-preview.XXXXXX")"
   trap 'rm -rf "$PARAMETERS" "$ERRORS" "$PREVIEWS"' EXIT
   az deployment group what-if --name "$DEPLOYMENT_NAME-bootstrap" --resource-group "$RESOURCE_GROUP" \
     --template-file "$TEMPLATE_DIR/bootstrap.bicep" --parameters "${BOOTSTRAP_PARAMETERS[@]}" --no-pretty-print --output json > "$PREVIEWS/bootstrap"
+  echo null > "$PREVIEWS/network"
+  if [[ -n "$VIRTUAL_NETWORK" ]]; then
+    az deployment group what-if --name "$DEPLOYMENT_NAME-network" --resource-group "$RESOURCE_GROUP" \
+      --template-file "$TEMPLATE_DIR/network.bicep" --parameters "${NETWORK_PARAMETERS[@]}" --no-pretty-print --output json > "$PREVIEWS/network"
+  fi
   az deployment group what-if --name "$DEPLOYMENT_NAME" --resource-group "$RESOURCE_GROUP" \
     --template-file "$TEMPLATE_DIR/main.bicep" --parameters "@$PARAMETERS" --no-pretty-print --output json > "$PREVIEWS/main"
   # Access grants need the vault's secrets. Before the first install they don't
@@ -251,8 +314,8 @@ if [[ "$MODE" == what-if ]]; then
     grep -Eq 'ResourceNotFound|ParentResourceNotFound|SecretNotFound|VaultNotFound' "$ERRORS" || { cat "$ERRORS" >&2; exit 1; }
     echo null > "$PREVIEWS/access"
   fi
-  jq -n --slurpfile bootstrap "$PREVIEWS/bootstrap" --slurpfile main "$PREVIEWS/main" --slurpfile access "$PREVIEWS/access" \
-    '{bootstrap:$bootstrap[0],access:$access[0],main:$main[0]}'
+  jq -n --slurpfile bootstrap "$PREVIEWS/bootstrap" --slurpfile network "$PREVIEWS/network" --slurpfile main "$PREVIEWS/main" \
+    --slurpfile access "$PREVIEWS/access" '{bootstrap:$bootstrap[0],network:$network[0],access:$access[0],main:$main[0]}'
   exit 0
 fi
 
@@ -291,12 +354,38 @@ az deployment group create \
   --parameters "${BOOTSTRAP_PARAMETERS[@]}" \
   --query properties.provisioningState \
   --output tsv | grep --fixed-strings --line-regexp Succeeded >/dev/null
+# The network comes before the database: Atlas's private connection string
+# exists only once the private endpoint is registered with Atlas.
+if [[ -n "$VIRTUAL_NETWORK" ]]; then
+  progress "Preparing the private network..."
+  wait_for_deployment "$DEPLOYMENT_NAME-network"
+  az deployment group create --name "$DEPLOYMENT_NAME-network" --resource-group "$RESOURCE_GROUP" \
+    --template-file "$TEMPLATE_DIR/network.bicep" --parameters "${NETWORK_PARAMETERS[@]}" \
+    --query properties.provisioningState --output tsv | grep --fixed-strings --line-regexp Succeeded >/dev/null
+fi
 if [[ "$MODE" == bootstrap ]]; then
   exit 0
 fi
 
 progress "Checking the signing keys in Key Vault..."
-"$SCRIPT_DIR/ensure-vault-secrets.sh" "$KEY_VAULT" "$RESOURCE_GROUP" "$CORE_NAME"
+if [[ "$FLEET" == true ]]; then
+  "$SCRIPT_DIR/ensure-vault-secrets.sh" --fleet "$KEY_VAULT" "$RESOURCE_GROUP" "$CORE_NAME"
+  # MFM keeps its data in its own database, which setup stores in Key Vault too.
+  az keyvault secret show --vault-name "$KEY_VAULT" --name fleet-mongo-url --query id --output none 2>/dev/null || {
+    printf 'Fleet is on, but Key Vault %s has no fleet-mongo-url, the connection string of MFM'"'"'s own MongoDB database. Run setup again; it asks for it.\n' \
+      "$KEY_VAULT" >&2
+    exit 1
+  }
+else
+  "$SCRIPT_DIR/ensure-vault-secrets.sh" "$KEY_VAULT" "$RESOURCE_GROUP" "$CORE_NAME"
+fi
+# Core's database is the company's own MongoDB replica set (see
+# customer-setup.md); setup stores its connection string in Key Vault.
+az keyvault secret show --vault-name "$KEY_VAULT" --name mongo-url --query id --output none 2>/dev/null || {
+  printf 'Key Vault %s has no mongo-url, the connection string of Core'"'"'s MongoDB database. Run setup again; it asks for it.\n' \
+    "$KEY_VAULT" >&2
+  exit 1
+}
 if [[ -n "$TEAMS_CLIENT_ID" ]]; then
   az keyvault secret show --vault-name "$KEY_VAULT" --name "teams-graph-client-secret-$TEAMS_CLIENT_ID" --query id --output none 2>/dev/null || {
     printf 'Graph meeting creation is configured, but Key Vault %s has no secret for Graph app %s. Run setup.sh configure-teams.\n' \
@@ -337,34 +426,57 @@ IMPORTED_IMAGE="$("$SCRIPT_DIR/import-runtime-image.sh" "$REGISTRY_NAME" "$SOURC
   printf 'Import helper returned an unexpected image reference: %s\n' "$IMPORTED_IMAGE" >&2
   exit 1
 }
-write_parameters "$IMPORTED_IMAGE"
+if [[ "$FLEET" == true ]]; then
+  # Mentra Portal and MFM are private images: SOURCE_REGISTRY_USERNAME and
+  # SOURCE_REGISTRY_PASSWORD carry Mentra's pull credential.
+  progress "Copying Mentra Portal and MFM into your registry..."
+  IMPORTED_PORTAL="$("$SCRIPT_DIR/import-runtime-image.sh" "$REGISTRY_NAME" "$(jq -r .portalImage "$CONFIG")" "$RELEASE_TAG" mentra-portal | tail -n 1)"
+  IMPORTED_FLEET="$("$SCRIPT_DIR/import-runtime-image.sh" "$REGISTRY_NAME" "$(jq -r .fleetImage "$CONFIG")" "$RELEASE_TAG" mentra-fleet | tail -n 1)"
+  [[ "$IMPORTED_PORTAL" =~ ^[a-zA-Z0-9]+\.azurecr\.io/mentra-portal@sha256:[0-9a-f]{64}$ &&
+    "$IMPORTED_FLEET" =~ ^[a-zA-Z0-9]+\.azurecr\.io/mentra-fleet@sha256:[0-9a-f]{64}$ ]] || {
+    printf 'Import helper returned an unexpected image reference: %s %s\n' "$IMPORTED_PORTAL" "$IMPORTED_FLEET" >&2
+    exit 1
+  }
+  write_parameters "$IMPORTED_IMAGE" "$IMPORTED_PORTAL" "$IMPORTED_FLEET"
+else
+  write_parameters "$IMPORTED_IMAGE"
+fi
 
 # Azure requires an unbound hostname on the app before issuing its managed
 # certificate. A fresh custom-domain install first deploys on the generated
 # hostname; add this DNS-verified binding before the certificate deployment.
 # Existing bindings must remain intact on an unchanged rerun.
 WORKSPACE_HOSTNAME="$(jq -r '.workspaceHostname // ""' "$CONFIG")"
-if [[ -n "$WORKSPACE_HOSTNAME" ]]; then
+# Mentra Portal's hostname follows the same two phases, on the portal app.
+PORTAL_HOSTNAME="$(jq -r '.portalHostname // ""' "$CONFIG")"
+if [[ -n "$WORKSPACE_HOSTNAME" || -n "$PORTAL_HOSTNAME" ]]; then
   RUNTIME_NAME="$(jq -r .runtimeName "$CONFIG")"
+  PORTAL_NAME="$(jq -r '.portalName // ""' "$CONFIG")"
   APPS="$(az containerapp list --resource-group "$RESOURCE_GROUP" --output json)"
-  if ! jq -e --arg app "$RUNTIME_NAME" 'any(.name == $app)' <<<"$APPS" >/dev/null; then
+  if { [[ -n "$WORKSPACE_HOSTNAME" ]] && ! jq -e --arg app "$RUNTIME_NAME" 'any(.name == $app)' <<<"$APPS" >/dev/null; } ||
+    { [[ -n "$PORTAL_HOSTNAME" ]] && ! jq -e --arg app "$PORTAL_NAME" 'any(.name == $app)' <<<"$APPS" >/dev/null; }; then
     # The standalone entry point needs the same two-phase DNS handoff as the
     # packaged installer. Azure cannot bind a hostname to an absent app.
     az deployment group validate --name "$DEPLOYMENT_NAME" --resource-group "$RESOURCE_GROUP" \
-      --template-file "$TEMPLATE_DIR/main.bicep" --parameters "@$PARAMETERS" workspaceHostname="" --output none
+      --template-file "$TEMPLATE_DIR/main.bicep" --parameters "@$PARAMETERS" workspaceHostname="" portalHostname="" --output none
     wait_for_deployment "$DEPLOYMENT_NAME"
     az deployment group create --name "$DEPLOYMENT_NAME" --resource-group "$RESOURCE_GROUP" \
-      --template-file "$TEMPLATE_DIR/main.bicep" --parameters "@$PARAMETERS" workspaceHostname="" --output none
+      --template-file "$TEMPLATE_DIR/main.bicep" --parameters "@$PARAMETERS" workspaceHostname="" portalHostname="" --output none
     az deployment group show --name "$DEPLOYMENT_NAME" --resource-group "$RESOURCE_GROUP" \
       --query properties.outputs --output json
-    printf 'Initial app created. Configure DNS for %s using the generated hostname and custom-domain verification ID, then rerun this same command. Signing keys and image pins must remain unchanged.\n' "$WORKSPACE_HOSTNAME" >&2
+    printf 'Initial apps created. Configure DNS for %s using the generated hostnames and custom-domain verification ID, then rerun this same command. Signing keys and image pins must remain unchanged.\n' \
+      "$(printf '%s ' $WORKSPACE_HOSTNAME $PORTAL_HOSTNAME)" >&2
     exit 3
   fi
-  HOSTNAMES="$(az containerapp hostname list --name "$RUNTIME_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
-  if ! jq -e --arg host "$WORKSPACE_HOSTNAME" 'any(.name == $host)' <<<"$HOSTNAMES" >/dev/null; then
-    az containerapp hostname add --name "$RUNTIME_NAME" --resource-group "$RESOURCE_GROUP" \
-      --hostname "$WORKSPACE_HOSTNAME" --output none
-  fi
+  attach_hostname() {
+    local app="$1" host="$2"
+    [[ -n "$host" ]] || return 0
+    az containerapp hostname list --name "$app" --resource-group "$RESOURCE_GROUP" --output json |
+      jq -e --arg host "$host" 'any(.name == $host)' >/dev/null && return 0
+    az containerapp hostname add --name "$app" --resource-group "$RESOURCE_GROUP" --hostname "$host" --output none
+  }
+  attach_hostname "$RUNTIME_NAME" "$WORKSPACE_HOSTNAME"
+  attach_hostname "$PORTAL_NAME" "$PORTAL_HOSTNAME"
 fi
 
 # Provider validation checks permissions, policy and parameters before the
@@ -376,7 +488,7 @@ az deployment group validate \
   --parameters "@$PARAMETERS" \
   --output none
 
-progress "Deploying Core and Runtime (about 10 minutes)..."
+progress "Deploying the services (about 10 minutes)..."
 wait_for_deployment "$DEPLOYMENT_NAME"
 # New Key Vault access can take up to 10 minutes to reach Container Apps, which
 # then cannot read a secret yet. Retry only that.
@@ -399,11 +511,13 @@ for attempt in $(seq 1 "${MENTRA_KEYVAULT_ATTEMPTS:-10}"); do
   sleep "${MENTRA_KEYVAULT_RETRY_SECONDS:-60}"
 done
 
-progress "Waiting for both services to start..."
-# ARM completion precedes Container Apps readiness. Wait until both services run
-# their new revisions; until then the previous Runtime still serves the old
+progress "Waiting for the services to start..."
+# ARM completion precedes Container Apps readiness. Wait until every service runs
+# its new revision; until then the previous Runtime still serves the old
 # manifest (for example the Azure address instead of the custom one).
-for app in "$CORE_NAME" "$(jq -r .runtimeName "$CONFIG")"; do
+APPS_TO_WAIT=("$CORE_NAME" "$(jq -r .runtimeName "$CONFIG")")
+[[ "$FLEET" == true ]] && APPS_TO_WAIT+=($(jq -r '.portalName, .fleetName, .fleetWorkerName' "$CONFIG"))
+for app in "${APPS_TO_WAIT[@]}"; do
   READY=false
   for attempt in $(seq 1 "${MENTRA_READY_ATTEMPTS:-60}"); do
     if az containerapp show --name "$app" --resource-group "$RESOURCE_GROUP" --output json | jq -e '

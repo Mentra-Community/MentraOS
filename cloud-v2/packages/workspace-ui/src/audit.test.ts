@@ -139,18 +139,52 @@ describe("audit events as sentences", () => {
     expect(say(event("workspace.created", { target: { workspaceId: "ws_1", membershipId: "wm_1" }, after: { name: "Acme", role: "owner" } }))).toBe(
       "Created the workspace Acme",
     );
+    // Made for someone else, it names the first Owner; a key's event always does, since its email is its creator's.
+    const forOwner = {
+      target: { workspaceId: "ws_1", membershipId: "wm_1", mentraUserId: "mu_1", email: "dana@acme.test" },
+      after: { name: "Northwind", role: "owner" },
+    };
+    expect(say(event("workspace.created", forOwner))).toBe("Created the workspace Northwind with dana@acme.test as Owner");
+    expect(say(event("workspace.created", { ...forOwner, target: { ...forOwner.target, email: "alex@acme.test" } }))).toBe(
+      "Created the workspace Northwind",
+    );
+    const KEY = { kind: "credential" as const, email: "alex@acme.test", credentialId: "01ABC", credentialName: "Sales", service: null };
+    expect(say(event("workspace.created", { ...forOwner, actor: KEY, target: { ...forOwner.target, email: "alex@acme.test" } }))).toBe(
+      "Created the workspace Northwind with alex@acme.test as Owner",
+    );
     expect(say(event("workspace.renamed", { before: { name: "A" }, after: { name: "B" } }))).toBe("Renamed the workspace from A to B");
+    const policyChange = event("workspace.member_policy_changed", {
+      before: { membersMayLeave: true, membersMayJoinOthers: false },
+      after: { membersMayLeave: false, membersMayJoinOthers: true },
+    });
+    expect(say(policyChange)).toBe("Changed what members can do");
+    expect(notes(policyChange)).toEqual([
+      "Members can leave this workspace: turned off.",
+      "Members can join other workspaces: turned on.",
+    ]);
+    expect(actionLabel("workspace.member_policy_changed")).toBe("Member settings changed");
     expect(say(event("workspace.deleted", { before: { name: "Acme", status: "active" }, after: { status: "deleted" } }))).toBe(
       "Deleted the workspace Acme",
     );
     const key = event("credential.created", {
       target: { credentialId: "01ABC", prefix: "msk", credentialKind: "workspace", workspaceId: "ws_1", name: "CI publisher" },
-      after: { scopes: ["miniapps.publish"], packageNames: [], expiresAt: null, createdByMembershipId: "wm_1", issuedByService: null },
+      after: { scopes: ["read"], expiresAt: null, createdByMembershipId: "wm_1" },
     });
-    expect(say(key)).toBe("Created the key CI publisher (all packages)");
-    expect(
-      say({ ...key, after: { scopes: ["miniapps.publish"], packageNames: ["com.acme.a", "com.acme.b"], expiresAt: "2026-12-31T23:59:59.000Z" } }),
-    ).toBe(`Created the key CI publisher (com.acme.a, com.acme.b, expires ${formatDate("2026-12-31T23:59:59.000Z")})`);
+    expect(say(key)).toBe("Created the key CI publisher (Read)");
+    expect(say({ ...key, after: { scopes: ["read", "write"], expiresAt: "2026-12-31T23:59:59.000Z" } })).toBe(
+      `Created the key CI publisher (Read/Write, expires ${formatDate("2026-12-31T23:59:59.000Z")})`,
+    );
+    // An older key's event, from before keys were Read or Read/Write, still reads.
+    expect(say({ ...key, after: { scopes: ["miniapps.publish"], packageNames: ["com.acme.a"], expiresAt: null } })).toBe(
+      "Created the key CI publisher",
+    );
+    const changed = event("credential.scopes_changed", {
+      target: { credentialId: "01ABC", name: "CI publisher" },
+      before: { scopes: ["tools.read", "tools.write"] },
+      after: { scopes: ["read", "write"], reason: "read_write_keys" },
+    });
+    expect(say(changed)).toBe("Changed the key CI publisher to Read/Write");
+    expect(actionLabel("credential.scopes_changed")).toBe("Key permissions changed");
     expect(say(event("credential.revoked", { target: { credentialId: "01ABC", name: "CI publisher" }, before: { revokedAt: null } }))).toBe(
       "Revoked the key CI publisher",
     );
@@ -246,5 +280,16 @@ describe("who did it", () => {
     expect(actorLabel({ kind: "service", email: null, credentialId: null, service: "store" })).toBe("Store service");
     expect(actorLabel({ kind: "credential", email: null, credentialId: "01ABC", service: null })).toBe("Key 01ABC");
     expect(actorLabel({ kind: "system", email: null, credentialId: null, service: null })).toBe("System");
+  });
+
+  test("an operator key by its name and the person who created it", () => {
+    expect(actorLabel({ kind: "credential", email: "alex@acme.test", credentialId: "01ABC", credentialName: "Sales tooling", service: null })).toBe(
+      "Key Sales tooling, created by alex@acme.test",
+    );
+    // An older Core sends no name: the id stands in for it.
+    expect(actorLabel({ kind: "credential", email: "alex@acme.test", credentialId: "01ABC", service: null })).toBe(
+      "Key 01ABC, created by alex@acme.test",
+    );
+    expect(actorLabel({ kind: "credential", email: null, credentialId: null, credentialName: null, service: null })).toBe("A key");
   });
 });

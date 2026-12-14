@@ -27,6 +27,8 @@ final class MentraLivePairingStateStore {
     var allowsAutomaticReconnect: Bool { machine.allowsAutomaticReconnect }
     var isPaused: Bool { machine.isPaused }
     var isRejected: Bool { machine.state == .rejected }
+    /// Paused or refused: no connect attempts, but the watch scan reads the saved glasses' advertisement.
+    var watchesSavedGlasses: Bool { isPaused || isRejected }
     var verificationArmed: Bool { machine.verificationArmed }
     /// A window this phone paused for ended and its advertisement has not been read yet.
     var awaitingTakeoverCheck: Bool { machine.awaitingTakeoverCheck }

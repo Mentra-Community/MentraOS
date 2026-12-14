@@ -84,6 +84,7 @@ import {
 import {newId, phoneDeviceId} from "./fleetIds"
 import {TELEMETRY_RECORD_PREFIX, type FleetQueue} from "./fleetQueue"
 import {limitEvent, TelemetryRate} from "./telemetryLimits"
+import {isDevelopmentApp} from "../miniappAppId"
 import {appPhoneBattery} from "./phoneBatterySource"
 import {
   glassesProduct,
@@ -643,12 +644,14 @@ class CollectorRun {
       useGlassesStore.subscribe(glassesFingerprint, () => this.guard("glasses change", () => this.onStateChange())),
       miniappRunningRegistry.subscribe(() => this.guard("miniapp change", () => this.onStateChange())),
       nativeMiniappExecution.subscribe(() => this.guard("miniapp change", () => this.onStateChange())),
+      // A developer's own dev and local apps (`<pkg>@dev`) are theirs, not the workspace's: Fleet hears only releases.
       fleetEvents.subscribe({
-        launch: (event) => this.guard("launch", () => this.onLaunch(event)),
+        launch: (event) => this.guard("launch", () => !isDevelopmentApp(event.packageName) && this.onLaunch(event)),
         photo: (event) => this.guard("photo", () => this.onPhoto(event)),
-        telemetry: (event) => this.guard("telemetry", () => this.onTelemetry(event)),
-        crash: (event) => this.guard("crash", () => this.onCrash(event)),
-        install: (event) => this.guard("install", () => this.onInstall(event)),
+        telemetry: (event) =>
+          this.guard("telemetry", () => !isDevelopmentApp(event.packageName) && this.onTelemetry(event)),
+        crash: (event) => this.guard("crash", () => !isDevelopmentApp(event.packageName) && this.onCrash(event)),
+        install: (event) => this.guard("install", () => !isDevelopmentApp(event.packageName) && this.onInstall(event)),
         connection: (event) => this.guard("connection", () => this.onConnection(event)),
       }),
     )
@@ -974,7 +977,7 @@ class CollectorRun {
     // Local miniapps execute while their JS context runs; native built-ins as the apps store derives it.
     for (const name of [...miniappRunningRegistry.getAll(), ...nativeMiniappExecution.getAll()]) {
       const packageName = text(name)
-      if (packageName) wanted.set(`miniapp_execution:${packageName}`, {activity: "miniapp_execution", packageName})
+      if (packageName && !isDevelopmentApp(packageName)) wanted.set(`miniapp_execution:${packageName}`, {activity: "miniapp_execution", packageName})
     }
     return wanted
   }

@@ -1,6 +1,9 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
@@ -26,19 +29,19 @@ class MentraLivePairingTargetTest {
         DeviceStore.set("bluetooth", "pending_device_name", "MENTRA_LIVE_NEW")
     }
 
-    @Test fun `name-only selection scans instead of connecting the previous Live`() {
-        assertTarget("MENTRA_LIVE_OLD", "00:00:00:00:00:01", "", scanExpected = true)
+    @Test fun `name-only selection scans by name and never connects the previous Live`() {
+        assertTarget("MENTRA_LIVE_OLD", "00:00:00:00:00:01", "", filteredAddress = null)
     }
 
-    @Test fun `normal pairing connects the pending Live address`() {
-        assertTarget("MENTRA_LIVE_OLD", "00:00:00:00:00:01", "00:00:00:00:00:02")
+    @Test fun `normal pairing listens for and connects the pending Live address`() {
+        assertTarget("MENTRA_LIVE_OLD", "00:00:00:00:00:01", "00:00:00:00:00:02", filteredAddress = "00:00:00:00:00:02")
     }
 
-    @Test fun `normal saved Live reconnect keeps the matching address`() {
-        assertTarget("MENTRA_LIVE_NEW", "00:00:00:00:00:02", "")
+    @Test fun `normal saved Live reconnect listens for the matching address`() {
+        assertTarget("MENTRA_LIVE_NEW", "00:00:00:00:00:02", "", filteredAddress = "00:00:00:00:00:02")
     }
 
-    private fun assertTarget(savedName: String, savedAddress: String, pendingAddress: String, scanExpected: Boolean = false) {
+    private fun assertTarget(savedName: String, savedAddress: String, pendingAddress: String, filteredAddress: String?) {
         DeviceStore.set("bluetooth", "device_name", savedName)
         DeviceStore.set("bluetooth", "device_address", savedAddress)
         DeviceStore.set("bluetooth", "pending_device_address", pendingAddress)
@@ -51,9 +54,18 @@ class MentraLivePairingTargetTest {
         try {
             live.connectById("MENTRA_LIVE_NEW")
             shadowOf(Looper.getMainLooper()).idle()
+            // Connect listens for the target; nothing connects before it advertises.
+            val scans = shadowOf(adapter.bluetoothLeScanner).activeScans
+            assertEquals(1, scans.size)
+            assertEquals(filteredAddress, scans.single().scanFilters().singleOrNull()?.deviceAddress)
+            assertTrue(shadowOf(selected).bluetoothGatts.isEmpty())
+
+            // Only the selected glasses' advertisement connects.
+            val callback = scans.single().scanCallback()!!
+            advertise(callback, old)
             assertTrue(shadowOf(old).bluetoothGatts.isEmpty())
-            assertEquals(if (scanExpected) 0 else 1, shadowOf(selected).bluetoothGatts.size)
-            assertEquals(if (scanExpected) 1 else 0, shadowOf(adapter.bluetoothLeScanner).scanCallbacks.size)
+            advertise(callback, selected)
+            assertEquals(1, shadowOf(selected).bluetoothGatts.size)
             assertEquals(savedName, DeviceStore.get("bluetooth", "device_name"))
         } finally {
             live.destroy()
@@ -61,5 +73,10 @@ class MentraLivePairingTargetTest {
             // Complete the production teardown timeout before another test connects.
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }
+    }
+
+    private fun advertise(callback: android.bluetooth.le.ScanCallback, device: BluetoothDevice) {
+        callback.onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, ScanResult(device, null, -50, 0))
+        shadowOf(Looper.getMainLooper()).idle()
     }
 }

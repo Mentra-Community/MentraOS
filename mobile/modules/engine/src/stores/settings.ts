@@ -524,9 +524,10 @@ export const SETTINGS: Record<string, Setting> = {
   },
   /*
    * Mentra Live wear detection, audio/media policy, and ~20-minute unworn shutdown
-   * (cs_swit type 11). Off by default, matching the firmware. Re-pushed on
-   * connect, so this default is what a new install sends to the glasses, and
-   * it overwrites a value saved on the glasses.
+   * (cs_swit type 11). Off by default. Re-pushed on connect, so this default is
+   * what a new install sends to the glasses, and it overwrites a value saved on
+   * the glasses. A pair marked persist.mentra.wear_detection_off=1 over adb
+   * keeps it off whatever this says (lab and desk pairs).
    */
   auto_power_off_enabled: {
     key: "auto_power_off_enabled",
@@ -603,6 +604,15 @@ export const SETTINGS: Record<string, Setting> = {
   twelve_hour_time: {
     key: "twelve_hour_time",
     defaultValue: () => true,
+    writable: true,
+    saveOnServer: true,
+    persist: true,
+  },
+  // The person's language, a registry BCP-47 tag ("es-ES"). Empty follows the phone's language. Miniapps read it
+  // through `session.language`, and speech uses it when a miniapp names no language (services/preferredLanguage.ts).
+  preferred_language: {
+    key: "preferred_language",
+    defaultValue: () => "",
     writable: true,
     saveOnServer: true,
     persist: true,
@@ -1292,9 +1302,9 @@ export const useSettingsStore = create<SettingsState>()(
           }
         }
 
-        // Turn wear behavior off once for every install, including those an earlier migration
-        // turned on. A later explicit opt-in remains.
-        const WEAR_DEFAULT_OFF_KEY = "migration:wear_detection_disabled_v3"
+        // Wear detection is off by default for 3.5. Turn it off once for every install, including
+        // those migration:wear_detection_enabled_v4 turned on. A later explicit opt-in remains.
+        const WEAR_DEFAULT_OFF_KEY = "migration:wear_detection_disabled_v5"
         const wearDefaultOffDone = storage.load<boolean>(WEAR_DEFAULT_OFF_KEY)
         if (wearDefaultOffDone.is_error() || !wearDefaultOffDone.value) {
           const result = await get().setSetting(SETTINGS.auto_power_off_enabled.key, false, true)

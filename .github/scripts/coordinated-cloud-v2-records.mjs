@@ -18,7 +18,8 @@ export const CLOUD_V2_TARGETS = Object.freeze({
     porterDeploymentTargetId: "87f939d6-b019-4955-9f4b-1050e8ff57bd",
     porterTarget: "aws-us-west-2-default",
     services: Object.freeze({
-      core: Object.freeze(["core.dev.us-west-2.mentraglass.com"]),
+      // The Mentra MCP's own origin (CLOUD_CORE_MCP_URL) is a domain of Core.
+      core: Object.freeze(["core.dev.us-west-2.mentraglass.com", "mcp.dev.mentraglass.com"]),
       runtime: Object.freeze(["runtime.dev.us-west-2.mentraglass.com"]),
     }),
   }),
@@ -32,7 +33,7 @@ export const CLOUD_V2_TARGETS = Object.freeze({
     porterDeploymentTargetId: "87f939d6-b019-4955-9f4b-1050e8ff57bd",
     porterTarget: "aws-us-west-2-default",
     services: Object.freeze({
-      core: Object.freeze(["core.staging.us-west-2.mentraglass.com"]),
+      core: Object.freeze(["core.staging.us-west-2.mentraglass.com", "mcp.staging.mentraglass.com"]),
       runtime: Object.freeze(["runtime.staging.us-west-2.mentraglass.com"]),
     }),
   }),

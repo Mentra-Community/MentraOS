@@ -10,9 +10,9 @@ MentraOS is an open source operating system, app store, and development framewor
 - Mobile app: `mobile` (React Native with native modules)
 - Android logic: `android_core`
 - iOS native module: `mobile/ios`
-- Backend & web portals: `cloud-v2` (Core, Runtime, Cloud Client, CLI, admin, and portal)
+- Backend & web portals: `cloud-v2` (Core, Runtime, Cloud Client, CLI, admin portal and sign-in site)
 - Android-based smart glasses client: `asg_client` (uses `android_core` as a library)
-- Websites: `cloud-v2/websites/` (admin portal, workspace portal, sign-in site). The Mentra Miniapp Store and Developer Console live in the separate Mentra Miniapp Store service.
+- Websites: `cloud-v2/websites/` (admin portal, sign-in site). The workspace portal (Mentra Portal), the Mentra Miniapp Store and the Developer Console are separate, closed-source sites; Core serves the workspace portal's API (`/api/portal/*`).
 
 ### Established iOS behavior
 
@@ -38,6 +38,8 @@ Consult module-specific AGENTS.md when working within that module.
 ## Project Structure & Module Organization
 
 Core client app lives in `mobile/` (Expo React Native). Backend services, the Cloud Client, protocol package, CLI, web portals, and cloud tests live in `cloud-v2/`. The local Mentra Miniapp SDK is `mobile/modules/miniapp/`; developer tooling is in `sdk/`. Platform SDKs are in `mobile/modules/bluetooth-sdk/` and `sdk_ios/`; hardware tooling lives in `mcu_client/`. Example apps for integrators embedding `@mentra/bluetooth-sdk` and `@mentra/engine`, and the reference miniapp built with the Mentra Miniapp SDK (`examples/miniapp/`), live in `examples/` (see [`examples/README.md`](examples/README.md)). Public Mintlify docs live in `mintlify-docs/`; notes and plans live in `agents/` and `notes/` — see [`notes/README.md`](notes/README.md) for the specs/plans convention.
+
+Changing a Miniapp SDK request (`mobile/modules/miniapp/src/protocol.ts`): a request whose arguments, fields or answer change gets a new name (`..._v2`), because the Mentra App lists the names it implements and the SDK refuses any other. There are no API levels; see "Compatibility" in [`sdk/README.md`](sdk/README.md).
 
 First-party miniapps and their backends also live in `miniapps/`. All of those
 miniapps are part of this repository's source scope, for example
@@ -152,7 +154,7 @@ validates the public Maven artifact dependency shape.
 
 ## Testing Guidelines
 
-Cloud V2 services use Bun tests via `cd cloud-v2 && bun run test`; add suites in `cloud-v2/tests/` or beside the relevant package code and mock external providers. Mobile UI logic uses Jest (`bun test`, `bun test:watch`) with files colocated in `mobile/test/` and snapshots beside components. Device flows rely on Maestro (`bun test:maestro`), so update scripts whenever navigation or pairing shifts. Features touching pairing, BLE, or transcription need unit coverage plus an end-to-end path.
+Cloud V2 services use Bun tests via `cd cloud-v2 && bun run test`; add suites in `cloud-v2/tests/` or beside the relevant package code and mock external providers. Mobile UI logic uses Jest (`bun test`, `bun test:watch`) with files colocated in `mobile/test/` and snapshots beside components. Features touching pairing, BLE, or transcription need unit coverage plus an end-to-end path.
 
 ## GitHub Actions runners
 
@@ -217,10 +219,8 @@ you are otherwise asked to change one of those miniapps:
    branch if it is already available locally.
 2. Make the changes in the external miniapp repository, bump its version, and
    push the changes directly to that repository's `main` branch.
-3. Package the updated miniapp as a ZIP archive.
-4. Add the new ZIP archive to `mobile/assets/miniapps/` in the MentraOS
-   monorepo so the external miniapp update is included in the MentraOS mobile
-   PR.
+3. Publish the new version to Mentra's miniapp hosts. The Mentra App bundles
+   no miniapps: it installs and updates them from its deployment's host.
 
 ## Bug Report Logs
 

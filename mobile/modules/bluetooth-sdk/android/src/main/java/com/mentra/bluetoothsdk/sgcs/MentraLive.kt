@@ -1,6 +1,8 @@
 package com.mentra.bluetoothsdk.sgcs
 
+import com.mentra.bluetoothsdk.status.GlassesAppCapabilities
 import com.mentra.bluetoothsdk.PhotoCompression
+import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 
 // Mentra
 // old augmentos imports:
@@ -36,11 +38,15 @@ import androidx.core.app.ActivityCompat
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
 import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.GlassesHeat
 import com.mentra.bluetoothsdk.DeviceManager
+import com.mentra.bluetoothsdk.PhotoPreview
 import com.mentra.bluetoothsdk.PhotoRequest
 import com.mentra.bluetoothsdk.PhotoSize
 import com.mentra.bluetoothsdk.PhotoMode
 import com.mentra.bluetoothsdk.TouchGesture
+import com.mentra.bluetoothsdk.ConnectedDeviceMatcher
+import com.mentra.bluetoothsdk.DeviceModel
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.ObservableStore
 import com.mentra.bluetoothsdk.incomingGlassesMessageAckId
@@ -164,6 +170,18 @@ class MentraLive : SGCManager() {
         // Longer than the glasses' bounded relay of one report (BES logs, two file transfers,
         // the phone POST), so an unreleased name cannot be reused while its report is in flight.
         internal const val INCIDENT_RELAY_OWNERSHIP_MS = 10 * 60_000L
+        // The BES file arrives first and is older than the MTK ring. Hold it this long so the
+        // MTK log can be uploaded before it; if the MTK file never arrives, upload it anyway.
+        private const val BES_HOLD_MS = 30_000L
+        // A link lost mid-transfer leaves the MTK file incomplete with no terminal event, so stop
+        // waiting after the glasses' own 120 s limit on that transfer.
+        private const val BES_MTK_WAIT_MAX_MS = 150_000L
+        // The glasses delete a BES incident once they receive transfer_complete, so the phone
+        // owns the only copy afterward. Keep that copy on disk and retry the Cloud POST on this
+        // cadence until it is confirmed, surviving a connectivity outage or process death.
+        private const val BES_RETRY_MS = 60_000L
+        // Durable store for held BES logs whose Cloud upload has not yet been confirmed.
+        private const val BES_HELD_DIR = "MentraLive_HeldBes"
         private const val GATT_DISCONNECT_TIMEOUT_MS = 2_000L
         private const val MTU_CALLBACK_TIMEOUT_MS = 3_000L
         private val gattTeardownBarrier = MentraLiveGattTeardownBarrier()
@@ -201,15 +219,14 @@ class MentraLive : SGCManager() {
         private val LC3_READ_UUID: UUID = UUID.fromString("6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
         private val LC3_WRITE_UUID: UUID = UUID.fromString("6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
 
-        // Reconnection parameters
-        private const val BASE_RECONNECT_DELAY_MS =
-                500 // Start with 0.5 seconds (faster initial retry)
-        private const val MAX_RECONNECT_DELAY_MS = 20000 // Max 20 seconds (more aggressive)
-        private const val MAX_RECONNECT_ATTEMPTS = 20 // Increased from 10 for better persistence
-        private const val RECONNECT_SCAN_TIMEOUT_MS =
-                10000 // 10 seconds for reconnection scans (faster than 60s default)
-        private const val POST_SHUTDOWN_RECONNECT_DELAY_MS =
-                10_000L // 10s before first scan after shutdown
+        /**
+         * The one wait in reconnecting, for when listening again at once would only repeat a
+         * refusal: Android refused the reconnect scan (too many scanners, throttled), or the
+         * glasses refused this phone. The owner-rejection streak counts refusals at most once per
+         * 2 s and needs them over 45 s, so refusals retried at once would loop without ever
+         * standing down.
+         */
+        private const val RECONNECT_RETRY_MS = 5_000L
 
         private const val MENTRA_MANUFACTURER_ID = 0xB822
         /** `phone_hello.pairing_protocol`: this SDK speaks ownership transfer v4. */
@@ -491,8 +508,6 @@ class MentraLive : SGCManager() {
             }
         }
 
-        private const val SHUTDOWN_RECENT_MS = 45_000L // Consider "recent shutdown" for 45s
-
         // Keep-alive parameters
         private const val KEEP_ALIVE_INTERVAL_MS = 5000 // 5 seconds
         private const val CONNECTION_TIMEOUT_MS = 30000 // 30 seconds
@@ -531,6 +546,10 @@ class MentraLive : SGCManager() {
 
         // File transfer management
         private const val FILE_SAVE_DIR = "MentraLive_Images"
+        /** Cache folder for photos kept on the phone (`capturePhoto`); the caller moves each file out. */
+        private const val LOCAL_PHOTO_DIR = "mentra_local_photos"
+        /** Stand-in upload target the glasses are given for a local photo. Never contacted. */
+        private const val LOCAL_PHOTO_TARGET = "phone://local-photo"
 
         // Glasses media volume (K900 cs_getvol / cs_vol, sr_getvol / sr_vol)
         private const val GLASSES_MEDIA_VOLUME_TIMEOUT_MS = 2000
@@ -538,6 +557,8 @@ class MentraLive : SGCManager() {
         // Message tracking for reliable delivery
         private const val ACK_TIMEOUT_MS = 2000L // 2 seconds
         private const val MAX_RETRY_ATTEMPTS = 3
+        // The service app answers request_version within a second.
+        private const val VERSION_INFO_ANSWER_MS = 3000L
         private const val RETRY_DELAY_MS = 1000L // 1 second base delay
 
         // Periodic test message for ACK testing
@@ -626,24 +647,16 @@ class MentraLive : SGCManager() {
     // Version info: Flexible parsing - glasses can send any version_info* message with any fields
     // RN accumulates fields via setGlassesInfo({...state, ...info}) - no chunking/merging needed
 
-    private var reconnectAttempts = 0
-    private var isReconnecting = false // Track if we're in reconnection mode
-    // Manual discovery/connect invalidates delayed reconnect work from an earlier GATT failure.
+    /**
+     * The running scan is a reconnect scan: it listens for the saved glasses until they advertise
+     * and then connects (see [handleReconnection]).
+     */
+    private var isReconnecting = false
+    // Manual discovery/connect invalidates a pending reconnect scan retry.
     private var reconnectGeneration = 0
     // Pair Glasses discovery is an explicit no-reconnect zone. It ends only when
     // the user selects a scan result (connectById) or the manager is torn down.
     private var manualDiscoveryActive = false
-    // Set by connectById() so a post-disconnect name scan actually GATT-connects.
-    // Discovery-only scans (findCompatibleDevices) leave this false so a leftover
-    // savedDeviceName cannot auto-connect a spoofed advertiser (iOS parity: iOS
-    // connects on saved-name match because connectById writes that name first).
-    private var explicitConnectByName = false
-    /**
-     * Timestamp when sr_shut (K900 shutdown) was last received; used to delay first reconnect scan
-     * so glasses can reboot.
-     */
-    private var lastShutdownTimeMs = 0L
-
     // State tracking
     private var context: Context? = null
     // private PublishSubject<JSONObject> dataObservable;
@@ -769,10 +782,12 @@ class MentraLive : SGCManager() {
     private data class QueuedBleWrite(
             val data: ByteArray,
             val trace: BleWriteTrace?,
-            val sessionGeneration: Long
     )
 
-    private var sendQueue = ConcurrentLinkedQueue<QueuedBleWrite>()
+    private val sendQueue = BleSendQueue<QueuedBleWrite>()
+
+    override fun afterQueuedWritesSent(callback: () -> Unit) =
+            sendQueue.afterQueuedWritesLeave(callback)
     private val bleWriteTraceSequence = AtomicLong(1)
     private var inFlightBleWriteTrace: BleWriteTrace? = null
     private var inFlightBleWriteStartedAtMs = 0L
@@ -818,9 +833,22 @@ class MentraLive : SGCManager() {
 
     // BLE photo transfer tracking
     private var blePhotoTransfers: MutableMap<String, BlePhotoTransfer> = ConcurrentHashMap()
+    private val lastBleImgNumber = java.util.concurrent.atomic.AtomicLong(0)
+
+    /**
+     * A Bluetooth image ID no other transfer of this process has: the clock's milliseconds, or one
+     * past the last ID when two requests fall in the same millisecond (a burst, concurrent fetches).
+     */
+    private fun nextBleImgId(): String {
+        val number = lastBleImgNumber.updateAndGet { last -> maxOf(System.currentTimeMillis(), last + 1) }
+        return "I" + String.format("%09d", number % 1000000000)
+    }
 
     /** Expected incident log relay files from glasses (B… firmware, L… logcat). */
     private val bleIncidentLogRelays = ConcurrentHashMap<String, BleIncidentLogRelay>()
+    private val heldBesLogs = ConcurrentHashMap<String, HeldBesLog>()
+    // Files with a resume attempt or retry pending, so a reconnect doesn't start a second one.
+    private val resumingBesFiles = ConcurrentHashMap.newKeySet<String>()
 
     // File packet reassembly buffer for handling fragmented BLE notifications
     // Android BLE stack delivers notifications in MTU-sized chunks (253 bytes with default MTU)
@@ -852,7 +880,12 @@ class MentraLive : SGCManager() {
             var requestId: String,
             var webhookUrl: String?
     ) {
-        var isThumbnail: Boolean = false
+        /** A deferred photo's preview, of this size. */
+        var preview: Boolean = false
+        var previewWidth: Int? = null
+        var previewHeight: Int? = null
+        /** The photo stays on the phone as a file instead of being uploaded. */
+        var localFile: Boolean = false
         var authToken: String? = null
         var session: FileTransferSession? = null
         var phoneStartTime: Long = System.currentTimeMillis() // When phone received the request
@@ -869,10 +902,22 @@ class MentraLive : SGCManager() {
             val fileBaseKey: String,
             val incidentId: String,
             val apiBaseUrl: String,
-            val kind: BleIncidentLogKind
+            val kind: BleIncidentLogKind,
+            val tokenOwner: String?
     ) {
         val reservedAtMs: Long = SystemClock.elapsedRealtime()
         var session: FileTransferSession? = null
+    }
+
+    /** BES bytes kept on the phone until the MTK log for the same report has been uploaded. */
+    private class HeldBesLog(
+            val relay: BleIncidentLogRelay,
+            val fileName: String,
+            val bytes: ByteArray,
+    ) {
+        val savedAtMs: Long = SystemClock.elapsedRealtime()
+        @Volatile var uploadStarted: Boolean = false
+        var flush: Runnable? = null
     }
 
     // Inner class to track incoming file transfers
@@ -957,6 +1002,9 @@ class MentraLive : SGCManager() {
         }
 
         fun addPacket(index: Int, data: ByteArray): Boolean {
+            // The first packet seen can be the file's short last one (the ones before it lost on a
+            // link still settling after a reconnect): a larger packet gives the real pack size.
+            if (actualPackSize in 1 until data.size) recalculateTotalPackets(data.size)
             if (dynamicPayload && (index < 0 || index >= totalPackets || actualPackSize <= 0 ||
                             data.size != minOf(actualPackSize, fileSize - index * actualPackSize))) {
                 return false
@@ -1084,6 +1132,57 @@ class MentraLive : SGCManager() {
 
     // Message tracking for reliable delivery
     private val pendingMessages = ConcurrentHashMap<Long, PendingMessage>()
+
+    // Callers waiting until a message was delivered (its msg_ack) or given up on, by mId, and the
+    // outcomes of recently finished messages, for a caller that registers after its message
+    // finished. Guarded by deliveryLock.
+    private val deliveryLock = Any()
+    private val deliveryWaiters = HashMap<Long, MutableList<(Boolean) -> Unit>>()
+    private val recentDeliveries =
+            object : LinkedHashMap<Long, Boolean>() {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>) = size > 64
+            }
+
+    // The message tracked for an ACK while sendForDelivery runs its send on this thread.
+    private class DeliveryCapture {
+        var messageId: Long? = null
+    }
+    private val deliveryCapture = ThreadLocal<DeliveryCapture?>()
+
+    /**
+     * Runs [send], then [delivered] with true once the glasses acknowledged the message it sent
+     * (`msg_ack` for its mId), or false once it was given up on: no ACK after the retries, the BLE
+     * session ended, or nothing was sent. Glasses too old to ACK run it with true at once.
+     */
+    override fun sendForDelivery(send: () -> Unit, delivered: (Boolean) -> Unit) {
+        val capture = DeliveryCapture()
+        deliveryCapture.set(capture)
+        try {
+            send()
+        } finally {
+            deliveryCapture.remove()
+        }
+        val messageId = capture.messageId ?: return delivered(buildNumberInt < 5)
+        val outcome =
+                synchronized(deliveryLock) {
+                    recentDeliveries[messageId]
+                            ?: run {
+                                deliveryWaiters.getOrPut(messageId) { mutableListOf() } += delivered
+                                null
+                            }
+                }
+        outcome?.let(delivered)
+    }
+
+    /** The message left ACK tracking: acknowledged ([delivered]) or given up on. */
+    private fun finishDelivery(messageId: Long, delivered: Boolean) {
+        val waiters =
+                synchronized(deliveryLock) {
+                    recentDeliveries[messageId] = delivered
+                    deliveryWaiters.remove(messageId)
+                }
+        waiters?.forEach { it(delivered) }
+    }
     private val messageIdCounter = AtomicLong(1)
     private val bleSessionGeneration = AtomicLong(0)
 
@@ -1111,7 +1210,9 @@ class MentraLive : SGCManager() {
             val timestamp: Long,
             val retryCount: Int,
             val retryRunnable: Runnable,
-            val sessionGeneration: Long
+            val sessionGeneration: Long,
+            /** A retry is the same message: it wakes the glasses as the first send did. */
+            val wakeup: Boolean,
     )
 
     private var lc3AudioFileStream: FileOutputStream? = null
@@ -1128,6 +1229,14 @@ class MentraLive : SGCManager() {
         this.hasMic = true
         this.context = Bridge.getContext()
         forgetLegacyCoreToken()
+        GlassesWifiDirect.sender = { json ->
+            if (connectionState == ConnTypes.CONNECTED) {
+                sendJson(json, true)
+                true
+            } else {
+                false
+            }
+        }
 
         // Initialize bluetooth adapter
         val bluetoothManager =
@@ -1285,6 +1394,8 @@ class MentraLive : SGCManager() {
         if (state == ConnTypes.DISCONNECTED) {
             wifiAdbPeerIdentity = null
             DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
+            DeviceStore.remove("glasses", "deferredPhotosVersion")
+            GlassesWifiDirect.onGlassesDisconnected()
         }
         val isEqual = state == connectionState
         if (isEqual) {
@@ -1412,13 +1523,22 @@ class MentraLive : SGCManager() {
 
         bluetoothScanner = bluetoothAdapter!!.bluetoothLeScanner
         if (bluetoothScanner == null) {
+            // Bluetooth is off; DeviceManager reconnects when it comes back on.
             Log.e(TAG, "BLE scanner not available")
+            isReconnecting = false
             return
         }
 
         // Configure scan settings
+        // Refused glasses may stay with another phone for days: watch them at low power.
+        val watchingRefused = MentraLivePairingStateStore.isRejected && !isExplicitPairingAttempt()
         val settings =
-                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+                ScanSettings.Builder()
+                        .setScanMode(
+                                if (watchingRefused) ScanSettings.SCAN_MODE_LOW_POWER
+                                else ScanSettings.SCAN_MODE_LOW_LATENCY
+                        )
+                        .build()
 
         // Set up filters for both standard "Xy_A" and K900 "XyBLE_" device names
         val filters = ArrayList<ScanFilter>()
@@ -1437,24 +1557,23 @@ class MentraLive : SGCManager() {
                         .build()
         // filters.add(k900Filter);
 
+        // A reconnect scan listens only for the saved glasses. Filtered by address, Android keeps
+        // it running with the screen off and offloads the matching to the controller.
+        val reconnectAddress = if (isReconnecting) reconnectScanAddress() else null
+        if (reconnectAddress != null) {
+            filters.add(ScanFilter.Builder().setDeviceAddress(reconnectAddress).build())
+        }
+
         // Start scanning
         try {
-            // Use different timeout based on whether we're reconnecting
-            val scanTimeout = if (isReconnecting) RECONNECT_SCAN_TIMEOUT_MS.toLong() else 60000L
+            // A reconnect scan has no timeout: it runs until the saved glasses advertise.
+            val scanTimeout = 60000L
 
             if (isReconnecting) {
-                Log.i(
-                        TAG,
-                        "🔌 ⚡ FAST RECONNECT SCAN - timeout: " +
-                                scanTimeout +
-                                "ms (attempt #" +
-                                reconnectAttempts +
-                                ")"
-                )
                 Bridge.log(
-                        "LIVE: Starting FAST BLE scan for reconnection (timeout: " +
-                                scanTimeout +
-                                "ms)"
+                        "LIVE: 🔌 Reconnect scan listening for the saved glasses until they advertise (" +
+                                (reconnectAddress ?: "by name: $savedDeviceName") +
+                                ")"
                 )
             } else {
                 Bridge.log(
@@ -1470,6 +1589,7 @@ class MentraLive : SGCManager() {
             isScanning = true
             scanCallback = createScanCallback(generation)
             bluetoothScanner!!.startScan(filters, settings, scanCallback)
+            if (isReconnecting) return
 
             // Set a timeout to stop scanning
             handler.postDelayed(
@@ -1481,35 +1601,7 @@ class MentraLive : SGCManager() {
                             if (isScanning) {
                                 stopScan()
                                 emitStopScanEvent()
-
-                                if (isReconnecting) {
-                                    synchronized(connectionLock) {
-                                        // If scanCallback already claimed a connection, don't start
-                                        // another reconnect cycle
-                                        if (isConnecting || isConnected) {
-                                            Log.i(
-                                                    TAG,
-                                                    "🔌 Scan timeout fired but connection already in progress, skipping reconnect"
-                                            )
-                                            return
-                                        }
-                                    }
-                                    // Clear the reconnection latch before scheduling the next
-                                    // attempt.
-                                    // Otherwise handleReconnection() immediately aborts with
-                                    // "already reconnecting".
-                                    isReconnecting = false
-                                    Log.i(
-                                            TAG,
-                                            "🔌 ⏰ Reconnect scan timed out - scheduling next reconnect attempt"
-                                    )
-                                    Bridge.log(
-                                            "LIVE: 🔌 ⏰ Reconnect scan timed out - scheduling next reconnect attempt"
-                                    )
-                                    handleReconnection()
-                                } else {
-                                    startPairingWatchScan()
-                                }
+                                startPairingWatchScan()
                             }
                         }
                     },
@@ -1518,6 +1610,7 @@ class MentraLive : SGCManager() {
         } catch (e: Exception) {
             Log.e(TAG, "Error starting BLE scan", e)
             isScanning = false
+            if (isReconnecting) retryReconnectLater("Reconnect scan failed to start: ${e.message}")
         }
     }
 
@@ -1652,13 +1745,17 @@ class MentraLive : SGCManager() {
                                     deviceName.startsWith("MENTRA_LIVE_BT") ||
                                     deviceName.lowercase().startsWith("mentra_live")
                     ) {
-                        // Connect-by-name only when reconnecting OR connectById() asked for
-                        // this name. A discovery-only pairing scan must not auto-connect just
-                        // because savedDeviceName still matches (spoof risk).
+                        // Only the connect scan connects. A discovery-only pairing scan must not
+                        // auto-connect just because savedDeviceName still matches (spoof risk).
                         val isSavedGlasses =
-                                savedDeviceName.isNotEmpty() && savedDeviceName == deviceName
+                                ConnectedDeviceMatcher.sameSavedName(
+                                        DeviceModel.MENTRA_LIVE,
+                                        savedDeviceName,
+                                        deviceName,
+                                )
                         val isNamedConnectTarget =
-                                isSavedGlasses && (isReconnecting || explicitConnectByName)
+                                isReconnecting &&
+                                        (isSavedGlasses || deviceAddress == reconnectScanAddress())
                         if (MentraLiveOwnerLossPolicy.shouldIgnoreNotPairable(
                                         savedGlasses = isSavedGlasses,
                                         reconnectScan = isReconnecting,
@@ -1672,7 +1769,7 @@ class MentraLive : SGCManager() {
                             Bridge.removeDiscoveredDevice(DeviceTypes.LIVE, deviceName)
                             return
                         }
-                        val glassType = if (deviceName == "Xy_A") "Standard" else "K900"
+                        val glassType = if (deviceName == "Xy_A") "Standard" else "Mentra Live"
                         val (pairingMode, pairingCode, secureCapable) = parseSecurePairingTrailer(result)
                         Bridge.log(
                                 "LIVE: Found compatible " +
@@ -1698,7 +1795,12 @@ class MentraLive : SGCManager() {
                             )
                         }
 
-                        if (savedDeviceName.isNotEmpty() && savedDeviceName == deviceName) {
+                        if (ConnectedDeviceMatcher.sameSavedName(
+                                        DeviceModel.MENTRA_LIVE,
+                                        savedDeviceName,
+                                        deviceName,
+                                )
+                        ) {
                             observeSavedGlassesAdvertisement(result)
                         }
 
@@ -1706,37 +1808,17 @@ class MentraLive : SGCManager() {
                             return
                         }
 
-                        // connectById / reconnect: user (or reconnect) asked for this name —
-                        // GATT-connect. Discovery-only scans never set explicitConnectByName.
-                        // While the saved glasses advertise pairing mode an automatic reconnect
-                        // waits instead of racing the new phone for the single BLE slot.
-                        if (isNamedConnectTarget &&
-                                        MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect(
-                                                pairingMode = secureCapable && pairingMode,
-                                                savedGlasses = true,
-                                                explicitPairing = isExplicitPairingAttempt(),
-                                        )
-                        ) {
-                            return
-                        }
+                        // The connect scan found its target: GATT-connect.
+                        // A pairing-mode advert of the saved glasses already paused automatic
+                        // connects above (observeSavedGlassesAdvertisement).
 
                         if (isNamedConnectTarget) {
-                            Log.i(
-                                    TAG,
-                                    "🔌 🎯 NAMED CONNECT TARGET FOUND - Device: " +
-                                            deviceName +
-                                            " (Attempt #" +
-                                            reconnectAttempts +
-                                            ")"
-                            )
                             Bridge.log(
-                                    "LIVE: 🔌 🎯 Found target device by name, connecting: " +
+                                    "LIVE: 🔌 🎯 Found target device, connecting: " +
                                             deviceName +
-                                            (if (isReconnecting)
-                                                    " (Reconnect attempt #" +
-                                                            reconnectAttempts +
-                                                            ")"
-                                            else " (connectById)")
+                                            " " +
+                                            deviceAddress +
+                                            (if (isReconnecting) " (reconnect)" else " (connectById)")
                             )
                             synchronized(connectionLock) {
                                 if (automaticConnectBlocked() || isConnected || isConnecting) {
@@ -1747,7 +1829,6 @@ class MentraLive : SGCManager() {
                             stopScan()
                             emitStopScanEvent()
                             isReconnecting = false
-                            explicitConnectByName = false
                             connectToDevice(device)
                         }
                     }
@@ -1758,13 +1839,7 @@ class MentraLive : SGCManager() {
                     if (generation != scanGeneration || !isScanning) return
                     Log.e(TAG, "BLE scan failed with error: " + errorCode)
                     isScanning = false
-                    if (isReconnecting && !isKilled) {
-                        isReconnecting = false
-                        Bridge.log(
-                                "LIVE: 🔌 ❌ Reconnect scan failed - scheduling next reconnect attempt"
-                        )
-                        handleReconnection()
-                    }
+                    if (isReconnecting && !isKilled) retryReconnectLater("Reconnect scan failed with error $errorCode")
                 }
             }
 
@@ -1966,7 +2041,6 @@ class MentraLive : SGCManager() {
                     "LIVE: connectToDevice blocked — pairing state ${MentraLivePairingStateStore.describe()}"
             )
             isConnecting = false
-            isReconnecting = false
             return
         }
         val requestEpoch = ++connectionRequestEpoch
@@ -1987,7 +2061,7 @@ class MentraLive : SGCManager() {
         val gattCallback = createGattCallback(epoch)
 
         beginPairingTiming(
-                "connectToDevice addr=${device.address} name=${safeDeviceName(device)} attempt=$reconnectAttempts"
+                "connectToDevice addr=${device.address} name=${safeDeviceName(device)}"
         )
 
         // Cancel any previous connection timeouts
@@ -1998,21 +2072,12 @@ class MentraLive : SGCManager() {
         // Set connection timeout
         connectionTimeoutRunnable = Runnable {
             if (epoch == gattEpoch && isConnecting && !isConnected) {
-                Log.w(
-                        TAG,
-                        "🔌 ⏰ CONNECTION TIMEOUT after " +
-                                CONNECTION_TIMEOUT_MS +
-                                "ms - Reconnect attempt #" +
-                                reconnectAttempts +
-                                " TIMED OUT"
+                Bridge.log(
+                        "LIVE: 🔌 ⏰ Connection timeout after ${CONNECTION_TIMEOUT_MS}ms - closing GATT, listening for the glasses again"
                 )
-                Bridge.log("LIVE: 🔌 ⏰ Connection timeout - closing GATT connection and retrying")
                 isConnecting = false
 
                 closeGattQuietly(true)
-
-                // Try to reconnect with exponential backoff
-                Log.i(TAG, "🔌 🔄 Scheduling next reconnection attempt after timeout...")
                 handleReconnection()
             }
         }
@@ -2031,16 +2096,9 @@ class MentraLive : SGCManager() {
                         device.address +
                         " (" +
                         safeDeviceName(device) +
-                        ") - Reconnect attempt #" +
-                        reconnectAttempts
-        )
-        Bridge.log(
-                "LIVE: 🔌 🔗 Connecting to device: " +
-                        device.address +
-                        " (Attempt #" +
-                        reconnectAttempts +
                         ")"
         )
+        Bridge.log("LIVE: 🔌 🔗 Connecting to device: " + device.address)
 
         // Connect to the device
         try {
@@ -2059,9 +2117,11 @@ class MentraLive : SGCManager() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "🔌 ❌ ERROR connecting to GATT server - Exception: " + e.message, e)
-            Bridge.log("LIVE: 🔌 ❌ Failed to connect to GATT server: " + e.message)
             isConnecting = false
-            // connectionEvent(SmartGlassesConnectionState.DISCONNECTED);
+            bluetoothGatt = null
+            connectionTimeoutRunnable?.let { connectionTimeoutHandler.removeCallbacks(it) }
+            connectionTimeoutRunnable = null
+            retryReconnectLater("connectGatt threw ${e.message}")
         }
     }
 
@@ -2115,6 +2175,9 @@ class MentraLive : SGCManager() {
         if (postGattLifecycle { enterPairingPause() }) return
         if (isKilled) return
         leaveGlassesLink()
+        // The automatic connect that ran into the window is over: Home must offer Connect
+        // glasses, not keep the connect spinner until the watch scan's first stop.
+        DeviceStore.apply("bluetooth", "searching", false)
         armPairingPauseTimer()
         startPairingWatchScan()
     }
@@ -2128,8 +2191,6 @@ class MentraLive : SGCManager() {
             stopScan()
             emitStopScanEvent()
         }
-        reconnectAttempts = 0
-        isReconnecting = false
         handleReconnection()
     }
 
@@ -2151,6 +2212,9 @@ class MentraLive : SGCManager() {
         if (MentraLiveOwnerLossPolicy.removesBondWhenGlassesLetGo(savedGlassesKeepFormerOwnerKeys())) {
             forgetRejectedBond()
         }
+        // No connect attempts, but keep reading the saved glasses' advertisement: their pairing
+        // window is when Home can offer to take them back.
+        startPairingWatchScan()
     }
 
     private fun forgetRejectedBond() {
@@ -2167,7 +2231,7 @@ class MentraLive : SGCManager() {
     /** Drop the link and every pending automatic attempt. Bonds and saved identity stay. */
     private fun leaveGlassesLink() {
         connectionRequestEpoch++
-        // Invalidate delayed reconnect callbacks already on the handler.
+        // Invalidate a reconnect scan retry already on the handler.
         reconnectGeneration++
         isReconnecting = false
         isConnecting = false
@@ -2219,7 +2283,8 @@ class MentraLive : SGCManager() {
      * only reads the saved glasses' advertisement. Restarted when the default scan times out.
      */
     private fun startPairingWatchScan() {
-        if (isKilled || !MentraLivePairingStateStore.isPaused) return
+        if (isKilled) return
+        if (!MentraLivePairingStateStore.isPaused && !MentraLivePairingStateStore.isRejected) return
         try {
             if (!isScanning) startScan()
         } catch (e: SecurityException) {
@@ -2238,6 +2303,7 @@ class MentraLive : SGCManager() {
                             advertisement.ownerChanged,
                             advertisement.pairingGeneration,
                             System.currentTimeMillis(),
+                            isExplicitPairingAttempt(),
                     )
                 }
         )
@@ -2328,9 +2394,11 @@ class MentraLive : SGCManager() {
 
     /** Remember what the connected glasses reported so later rejections can be read correctly. */
     private fun rememberSecureFirmware(secure: Boolean) {
-        if (isSavedGlassesSecureFirmware() == secure) return
+        if (DeviceStore.get("bluetooth", "mentra_live_secure_firmware") as? Boolean == secure) return
         DeviceStore.apply("bluetooth", "mentra_live_secure_firmware", secure)
         Bridge.saveSetting("mentra_live_secure_firmware", secure)
+        // Older firmware, newly known or rolled back to: the app starts its audio.
+        if (!secure) connectedDevice?.let { prepareClassicAudio(it) }
     }
 
     /**
@@ -2356,249 +2424,77 @@ class MentraLive : SGCManager() {
     /** Restore the pairing record once per process and act on it. */
     private fun restorePairingState() {
         val transition = MentraLivePairingStateStore.ensureRestored(savedDeviceName) ?: run {
-            if (MentraLivePairingStateStore.isPaused) {
-                armPairingPauseTimer()
-                startPairingWatchScan()
-            }
+            // Paused or refused: the watch scan reads the saved glasses' advertisement.
+            armPairingPauseTimer()
+            startPairingWatchScan()
             return
         }
         applyPairingTransition(transition)
     }
 
-    /** Handle reconnection with exponential backoff */
+    /**
+     * Get the saved glasses back without a gap: keep a reconnect scan running until they
+     * advertise, and connect the moment they do. No timer, no attempt count: the glasses can come
+     * back at any moment (power on, back in range, BES reset), and whatever moment it is, the
+     * scan hears it. Filtered by address, Android keeps the scan going with the screen off and
+     * manages its duty cycle; a found advertisement leads to a direct connect, which takes
+     * tens of milliseconds. The scan also reads the advertisement's pairing flags, so the
+     * check after a pairing window needs nothing of its own.
+     */
     private fun handleReconnection() {
         if (postGattLifecycle { handleReconnection() }) return
-        // Don't attempt reconnection if we've been killed/forgotten
-        if (isKilled) {
-            Bridge.log("LIVE: 🔌 RECONNECT ABORTED - device has been killed/forgotten")
-            isReconnecting = false
-            return
-        }
-
-        if (manualDiscoveryActive) {
-            Bridge.log(
-                    "LIVE: 🔌 RECONNECT ABORTED - Pair Glasses discovery is active"
-            )
-            isReconnecting = false
-            return
-        }
-
-        if (!MentraLivePairingStateStore.allowsAutomaticReconnect) {
-            Bridge.log(
-                    "LIVE: 🔌 RECONNECT ABORTED - pairing state ${MentraLivePairingStateStore.describe()}"
-            )
-            isReconnecting = false
-            if (MentraLivePairingStateStore.isPaused) startPairingWatchScan()
-            return
-        }
-
-        if (isReconnecting) {
-            Bridge.log("LIVE: 🔌 RECONNECT ABORTED - already reconnecting")
-            return
-        }
-
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            // Keep retrying in cycles until user explicitly forgets/kills the device.
-            Log.w(TAG, "🔌 ♻️ Max reconnect attempts reached - restarting retry cycle")
-            Bridge.log("LIVE: 🔌 ♻️ Max reconnect attempts reached - continuing reconnection cycle")
-            reconnectAttempts = 0
-        }
-
-        // Set reconnecting flag for faster scan timeout
-        isReconnecting = true
-
-        reconnectAttempts++
-        // RN home UI keys off core.searching for "connecting"; auto-reconnect does not set that.
-        // Publish CONNECTING so the app shows reconnecting during backoff (e.g. post-shutdown
-        // delay).
-        updateConnectionState(ConnTypes.CONNECTING)
-        // Calculate delay with exponential backoff
-        var delay =
-                Math.min(
-                        BASE_RECONNECT_DELAY_MS * (1L shl reconnectAttempts),
-                        MAX_RECONNECT_DELAY_MS.toLong()
+        val step =
+                MentraLiveReconnectPolicy.step(
+                        killed = isKilled,
+                        discoveryActive = manualDiscoveryActive,
+                        // An explicit pair (scan list, Pair Again) still connects while automatic ones wait.
+                        automaticConnectBlocked = automaticConnectBlocked(),
+                        connected = isConnected,
+                        // A GATT connect ends in the link or in a callback that comes back here.
+                        gattConnectPending = isConnecting,
+                        connectScanRunning = isScanning && isReconnecting,
+                        hasTarget = reconnectScanAddress() != null || savedDeviceName.isNotEmpty(),
                 )
-        // After K900 shutdown, glasses need time to power cycle before they advertise again
-        if (reconnectAttempts == 1 &&
-                        lastShutdownTimeMs > 0 &&
-                        (System.currentTimeMillis() - lastShutdownTimeMs) < SHUTDOWN_RECENT_MS
-        ) {
-            delay = Math.max(delay, POST_SHUTDOWN_RECONNECT_DELAY_MS)
-            Log.i(
-                    TAG,
-                    "🔌 ⏳ Post-shutdown: waiting " +
-                            (POST_SHUTDOWN_RECONNECT_DELAY_MS / 1000) +
-                            "s before first reconnect scan"
-            )
-            Bridge.log(
-                    "LIVE: 🔌 ⏳ Post-shutdown: waiting for glasses to reboot before first reconnect scan"
-            )
+        when (step) {
+            MentraLiveReconnectStep.STAND_DOWN -> {
+                Bridge.log(
+                        "LIVE: 🔌 RECONNECT ABORTED - killed=$isKilled discovery=$manualDiscoveryActive pairing state ${MentraLivePairingStateStore.describe()}"
+                )
+                if (!isKilled && !manualDiscoveryActive) startPairingWatchScan()
+            }
+            // Readiness, not this, publishes CONNECTED.
+            MentraLiveReconnectStep.CONNECTED -> Unit
+            MentraLiveReconnectStep.PENDING -> updateConnectionState(ConnTypes.CONNECTING)
+            MentraLiveReconnectStep.NO_TARGET -> {
+                Bridge.log("LIVE: 🔌 No saved glasses to reconnect to")
+                updateConnectionState(ConnTypes.DISCONNECTED)
+            }
+            MentraLiveReconnectStep.LISTEN -> {
+                // A pairing watch scan only observes; the connect scan replaces it.
+                if (isScanning) stopScan()
+                // RN home UI keys off core.searching for "connecting"; auto-reconnect does not set that.
+                updateConnectionState(ConnTypes.CONNECTING)
+                isReconnecting = true
+                startScan()
+            }
         }
+    }
 
-        Log.i(
-                TAG,
-                "🔌 📅 SCHEDULING RECONNECT #" +
-                        reconnectAttempts +
-                        "/" +
-                        MAX_RECONNECT_ATTEMPTS +
-                        " in " +
-                        delay +
-                        "ms (base=" +
-                        BASE_RECONNECT_DELAY_MS +
-                        "ms, max=" +
-                        MAX_RECONNECT_DELAY_MS +
-                        "ms, scan_timeout=" +
-                        RECONNECT_SCAN_TIMEOUT_MS +
-                        "ms)"
-        )
-        Bridge.log(
-                "LIVE: 🔌 📅 Scheduling reconnection attempt " +
-                        reconnectAttempts +
-                        "/" +
-                        MAX_RECONNECT_ATTEMPTS +
-                        " in " +
-                        delay +
-                        "ms (fast scan: " +
-                        RECONNECT_SCAN_TIMEOUT_MS +
-                        "ms)"
-        )
+    /** The saved glasses' address for a reconnect scan's filter, or null to match by name. */
+    private fun reconnectScanAddress(): String? {
+        val address = selectedConnectionAddress()?.uppercase()
+                ?: findBondedDeviceByName(savedDeviceName)?.address
+        return address?.takeIf { BluetoothAdapter.checkBluetoothAddress(it) }
+    }
 
-        // Schedule reconnection attempt. A later manual scan/connect invalidates this
-        // callback so stale saved identity cannot hijack user-initiated discovery.
+    /** Listen for the glasses again after [RECONNECT_RETRY_MS]: see there for the two cases. */
+    private fun retryReconnectLater(reason: String) {
+        isReconnecting = false
+        Bridge.log("LIVE: 🔌 $reason - listening for the glasses again in ${RECONNECT_RETRY_MS}ms")
         val generation = reconnectGeneration
         handler.postDelayed(
-                object : Runnable {
-                    override fun run() {
-                        if (generation != reconnectGeneration) {
-                            Bridge.log(
-                                    "LIVE: 🔌 RECONNECT ABORTED - superseded by manual discovery"
-                            )
-                            return
-                        }
-                        if (!MentraLivePairingStateStore.allowsAutomaticReconnect) {
-                            isReconnecting = false
-                            Bridge.log(
-                                    "LIVE: 🔌 RECONNECT ABORTED - pairing state ${MentraLivePairingStateStore.describe()}"
-                            )
-                            return
-                        }
-                        if (!isConnected && !isConnecting && !isKilled) {
-                            // Prefer saved MAC for direct GATT connect (faster and more reliable
-                            // than scanning).
-                            // Falls back to name-based scan if no address is saved. Right after a
-                            // pairing window the scan comes first so the advertisement's
-                            // OWNER_CHANGED bit is read before the first attempt.
-                            val lastDeviceAddress =
-                                    selectedConnectionAddress()
-                            if (lastDeviceAddress != null &&
-                                            !MentraLivePairingStateStore.awaitingTakeoverCheck &&
-                                            !lastDeviceAddress.isEmpty() &&
-                                            bluetoothAdapter != null
-                            ) {
-                                try {
-                                    val device =
-                                            bluetoothAdapter!!.getRemoteDevice(lastDeviceAddress)
-                                    Log.i(
-                                            TAG,
-                                            "🔌 🔁 RECONNECT #" +
-                                                    reconnectAttempts +
-                                                    "/" +
-                                                    MAX_RECONNECT_ATTEMPTS +
-                                                    " - Direct GATT to saved address " +
-                                                    lastDeviceAddress
-                                    )
-                                    Bridge.log(
-                                            "LIVE: 🔌 🔁 Reconnection attempt " +
-                                                    reconnectAttempts +
-                                                    "/" +
-                                                    MAX_RECONNECT_ATTEMPTS +
-                                                    " - connecting to saved BLE address: " +
-                                                    lastDeviceAddress
-                                    )
-                                    // Release latch so connect timeout / GATT error can call
-                                    // handleReconnection() again
-                                    isReconnecting = false
-                                    connectToDevice(device)
-                                    return
-                                } catch (e: IllegalArgumentException) {
-                                    Log.w(
-                                            TAG,
-                                            "🔌 ⚠️ Invalid saved BLE address, falling back to scan: " +
-                                                    lastDeviceAddress,
-                                            e
-                                    )
-                                    Bridge.log(
-                                            "LIVE: 🔌 ⚠️ Invalid saved BLE address, using scan fallback"
-                                    )
-                                }
-                            }
-
-                            if (savedDeviceName != null &&
-                                            !savedDeviceName.isEmpty() &&
-                                            bluetoothAdapter != null
-                            ) {
-                                Log.i(
-                                        TAG,
-                                        "🔌 🔍 STARTING RECONNECT #" +
-                                                reconnectAttempts +
-                                                "/" +
-                                                MAX_RECONNECT_ATTEMPTS +
-                                                " - Fast scan (" +
-                                                RECONNECT_SCAN_TIMEOUT_MS +
-                                                "ms) for device: " +
-                                                savedDeviceName
-                                )
-                                Bridge.log(
-                                        "LIVE: 🔌 🔍 Reconnection attempt " +
-                                                reconnectAttempts +
-                                                "/" +
-                                                MAX_RECONNECT_ATTEMPTS +
-                                                " - Starting FAST BLE scan for: " +
-                                                savedDeviceName
-                                )
-                                startScan()
-                            } else {
-                                Log.w(
-                                        TAG,
-                                        "🔌 ⚠️ RECONNECT #" +
-                                                reconnectAttempts +
-                                                " SKIPPED - No saved address or device id"
-                                )
-                                Bridge.log(
-                                        "LIVE: 🔌 ⚠️ Reconnection attempt " +
-                                                reconnectAttempts +
-                                                " - No saved BLE address or device id, scheduling next attempt"
-                                )
-                                handleReconnection()
-                            }
-                        } else if (isConnected) {
-                            Log.i(
-                                    TAG,
-                                    "🔌 🔗 Reconnect attempt skipped - BLE link already connected (attempt " +
-                                            reconnectAttempts +
-                                            ")"
-                            )
-                            Bridge.log(
-                                    "LIVE: 🔌 🔗 Reconnect attempt skipped - BLE link already connected"
-                            )
-                            reconnectAttempts = 0
-                            isReconnecting = false
-                        } else {
-                            Log.d(
-                                    TAG,
-                                    "🔌 ⏭️ RECONNECT SKIPPED - State changed (connected=" +
-                                            isConnected +
-                                            ", connecting=" +
-                                            isConnecting +
-                                            ", killed=" +
-                                            isKilled +
-                                            ")"
-                            )
-                            isReconnecting = false
-                        }
-                    }
-                },
-                delay
+                { if (generation == reconnectGeneration) handleReconnection() },
+                RECONNECT_RETRY_MS
         )
     }
 
@@ -2707,9 +2603,6 @@ class MentraLive : SGCManager() {
 
                             GlassesLinkDiagnostics.onSessionStart()
 
-                            // Do NOT reset reconnectAttempts here — ephemeral GATT CONNECTED
-                            // followed by status 19 was zeroing the counter every ~1s and
-                            // preventing exponential backoff. Reset at ble_chars_ready instead.
                             isReconnecting = false
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             Log.w(
@@ -2777,14 +2670,7 @@ class MentraLive : SGCManager() {
                         }
                     } else {
                         // Connection error
-                        Log.e(
-                                TAG,
-                                "🔌 ❌ GATT connection error: status=" +
-                                        status +
-                                        " - Reconnect attempt #" +
-                                        reconnectAttempts +
-                                        " FAILED"
-                        )
+                        Log.e(TAG, "🔌 ❌ GATT connection error: status=" + status)
                         Bridge.log(
                                 "LIVE: 🔌 ❌ GATT connection error (status=" +
                                         status +
@@ -2831,6 +2717,15 @@ class MentraLive : SGCManager() {
                         // Clean up resources
                         closeGattQuietly(false)
 
+                        if (MentraLiveOwnerLossPolicy.isStaleBondDuringPairing(
+                                        status,
+                                        isExplicitPairingAttempt(),
+                                        gatt.device.bondState == BluetoothDevice.BOND_BONDED,
+                                )
+                        ) {
+                            removeBond(gatt.device)
+                        }
+
                         // Secure glasses reject a non-owner at connect time with HCI
                         // Authentication Failure. One rejection can also be a glasses reboot or
                         // a stale bond, so the pairing state machine decides: one failed
@@ -2843,6 +2738,8 @@ class MentraLive : SGCManager() {
                                 )
                         ) {
                             if (recordAuthRejection("gatt_auth_status_$status")) return
+                            if (!isKilled) retryReconnectLater("The glasses refused this phone (status $status)")
+                            return
                         } else {
                             MentraLivePairingStateStore.update("connect_failed_$status") {
                                 it.onConnectAttemptFailed()
@@ -2931,17 +2828,6 @@ class MentraLive : SGCManager() {
                                 )
                                 markPairingTiming("ble_chars_ready")
                                 Bridge.log("LIVE: 🔄 Waiting for glasses SOC to become ready...")
-
-                                // GATT stack reached real readiness — safe to clear reconnect
-                                // backoff.
-                                val previousAttempts = reconnectAttempts
-                                reconnectAttempts = 0
-                                Log.i(
-                                        TAG,
-                                        "🔌 ✅ Reconnection counter reset at ble_chars_ready (was at " +
-                                                previousAttempts +
-                                                " attempts)"
-                                )
 
                                 // Don't set connected=true here - wait for SOC to be ready
                                 // (fullyBooted=true)
@@ -3578,18 +3464,17 @@ class MentraLive : SGCManager() {
 
         // Send the next item from this BLE session. A retry can race disconnect teardown and land
         // after sendQueue.clear(); the generation check is the deterministic backstop.
-        var queuedWrite = sendQueue.poll()
         val currentGeneration = bleSessionGeneration.get()
-        while (queuedWrite != null && queuedWrite.sessionGeneration != currentGeneration) {
-            Bridge.log(
-                    "LIVE: Dropping stale queued write from BLE session " +
-                            queuedWrite.sessionGeneration +
-                            " (current: " +
-                            currentGeneration +
-                            ")"
-            )
-            queuedWrite = sendQueue.poll()
-        }
+        val queuedWrite =
+                sendQueue.poll(currentGeneration) { stale ->
+                    Bridge.log(
+                            "LIVE: Dropping stale queued write from BLE session " +
+                                    stale.sessionGeneration +
+                                    " (current: " +
+                                    currentGeneration +
+                                    ")"
+                    )
+                }
         if (queuedWrite != null) {
             // Update last send time before sending
             lastSendTimeMs = currentTimeMs
@@ -3602,24 +3487,26 @@ class MentraLive : SGCManager() {
             )
             logBleWriteTrace(
                     "dequeued",
-                    queuedWrite.trace,
+                    queuedWrite.payload.trace,
                     mapOf(
                             "queueDelayMs" to
-                                    (queuedWrite.trace?.let { currentTimeMs - it.queuedAtMs }),
+                                    (queuedWrite.payload.trace?.let { currentTimeMs - it.queuedAtMs }),
                             "timeSinceLastSendMs" to timeSinceLastSendMs,
                             "queueSizeAfterPoll" to sendQueue.size
                     )
             )
-            sendDataInternal(queuedWrite)
+            sendDataInternal(queuedWrite.payload, queuedWrite.sessionGeneration)
+            // Reply timers start now that the bytes went out, not while they waited in line.
+            queuedWrite.leftQueue()
         }
     }
 
     /** Send data through BLE */
-    private fun sendDataInternal(write: QueuedBleWrite?) {
-        if (!isConnected || write == null) {
+    private fun sendDataInternal(write: QueuedBleWrite, sessionGeneration: Long) {
+        if (!isConnected) {
             return
         }
-        if (write.sessionGeneration != bleSessionGeneration.get()) {
+        if (sessionGeneration != bleSessionGeneration.get()) {
             Bridge.log("LIVE: Dropping stale BLE write before GATT transmission")
             return
         }
@@ -3627,6 +3514,7 @@ class MentraLive : SGCManager() {
         val gatt = bluetoothGatt
         val characteristic = txCharacteristic
         if (gatt == null || characteristic == null) {
+            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
             return
         }
 
@@ -3653,6 +3541,7 @@ class MentraLive : SGCManager() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error sending data via BLE", e)
+            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
             logBleWriteTrace(
                     "write_exception",
                     write.trace,
@@ -3666,11 +3555,15 @@ class MentraLive : SGCManager() {
         }
     }
 
-    /** Queue data to be sent */
+    /**
+     * Queue data to be sent. [onDequeued] runs once the write leaves the queue (sent, or dropped
+     * with its session): a command waiting for a reply starts its timer there.
+     */
     private fun queueData(
             data: ByteArray?,
             trace: BleWriteTrace? = null,
-            sessionGeneration: Long = bleSessionGeneration.get()
+            sessionGeneration: Long = bleSessionGeneration.get(),
+            onDequeued: (() -> Unit)? = null,
     ) {
         if (data != null) {
             val queuedTrace =
@@ -3680,7 +3573,13 @@ class MentraLive : SGCManager() {
                                             trace.queuedAtMs
                                     else System.currentTimeMillis()
                     )
-            sendQueue.add(QueuedBleWrite(data, queuedTrace, sessionGeneration))
+            sendQueue.add(
+                    BleSendQueue.Entry(
+                            QueuedBleWrite(data, queuedTrace),
+                            sessionGeneration,
+                            onDequeued,
+                    )
+            )
             logBleChunkTrace(
                     "queued",
                     queuedTrace,
@@ -3726,10 +3625,11 @@ class MentraLive : SGCManager() {
     }
 
     private fun sendJson(
-            json: JSONObject?, wakeup: Boolean, bridgeLogging: Boolean,
+            json: JSONObject?, wakeRequested: Boolean, bridgeLogging: Boolean,
             sessionGeneration: Long = bleSessionGeneration.get(),
     ): Boolean {
         if (json != null) {
+            val wakeup = wakeRequested && GlassesWakeRule.wakes(json)
             try {
                 if (buildNumberInt < 5) {
                     val jsonStr = json.toString()
@@ -3794,6 +3694,7 @@ class MentraLive : SGCManager() {
                             jsonStr,
                             ackTimeout,
                             sessionGeneration,
+                            wakeup,
                             bridgeLogging,
                     )
 
@@ -3814,8 +3715,16 @@ class MentraLive : SGCManager() {
                             json,
                             jsonStr.length
                     )
-                    val accepted = sendDataToGlasses(jsonStr, wakeup, sessionGeneration, bridgeLogging)
-                    if (!accepted) pendingMessages.remove(messageId)
+                    val accepted =
+                            sendDataToGlasses(jsonStr, wakeup, sessionGeneration, bridgeLogging) {
+                                handler.postDelayed(
+                                        { checkMessageAck(messageId, sessionGeneration) },
+                                        ackTimeout
+                                )
+                            }
+                    if (!accepted && pendingMessages.remove(messageId) != null) {
+                        finishDelivery(messageId, false)
+                    }
                     return accepted
                 }
             } catch (e: JSONException) {
@@ -3827,8 +3736,9 @@ class MentraLive : SGCManager() {
         return false
     }
 
+    /** Sends with wakeup as GlassesWakeRule decides for the message. */
     private fun sendJson(json: JSONObject?) {
-        sendJson(json, false)
+        sendJson(json, true)
     }
 
     fun sendJson(jsonOriginal: Map<String, Any>, wakeUp: Boolean) {}
@@ -3843,6 +3753,7 @@ class MentraLive : SGCManager() {
             messageData: String,
             timeoutMs: Long,
             sessionGeneration: Long,
+            wakeup: Boolean,
             bridgeLogging: Boolean = true,
     ) {
         if (!isConnected || sessionGeneration != bleSessionGeneration.get()) {
@@ -3875,12 +3786,12 @@ class MentraLive : SGCManager() {
                         System.currentTimeMillis(),
                         0,
                         retryRunnable,
-                        sessionGeneration
+                        sessionGeneration,
+                        wakeup,
                 )
+        deliveryCapture.get()?.messageId = messageId
         pendingMessages[messageId] = pendingMessage
-
-        // Schedule ACK timeout with custom timeout
-        handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, timeoutMs)
+        // The ACK timeout starts when the message's last write leaves the send queue (sendJson).
 
         transportLog(
                 "LIVE: 📋 Tracking message " + messageId + " for ACK (timeout: " + timeoutMs + "ms)",
@@ -3904,7 +3815,9 @@ class MentraLive : SGCManager() {
     private fun resetPendingAckState() {
         val nextGeneration = bleSessionGeneration.incrementAndGet()
         val pendingCount = pendingMessages.size
-        pendingMessages.clear()
+        pendingMessages.keys.toList().forEach { id ->
+            if (pendingMessages.remove(id) != null) finishDelivery(id, false)
+        }
         if (pendingCount > 0) {
             Bridge.log(
                     "LIVE: Cleared $pendingCount pending ACK message(s); BLE session is now $nextGeneration"
@@ -3941,19 +3854,11 @@ class MentraLive : SGCManager() {
                 )
                 retryMessage(messageId, sessionGeneration)
             } else {
-                // Max retries reached
-                Log.e(
-                        TAG,
-                        "❌ Message " +
-                                messageId +
-                                " failed after " +
-                                MAX_RETRY_ATTEMPTS +
-                                " attempts"
-                )
-                pendingMessages.remove(messageId, pendingMessage)
+                if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
+                reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             }
         } else if (pendingMessage != null && pendingMessage.sessionGeneration == sessionGeneration) {
-            pendingMessages.remove(messageId, pendingMessage)
+            if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
         }
     }
 
@@ -3967,14 +3872,14 @@ class MentraLive : SGCManager() {
         if (pendingMessage.sessionGeneration != sessionGeneration ||
                         sessionGeneration != bleSessionGeneration.get()
         ) {
-            pendingMessages.remove(messageId, pendingMessage)
+            if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
             Bridge.log("LIVE: Dropping stale ACK retry for message $messageId")
             return
         }
 
         if (pendingMessage.retryCount >= MAX_RETRY_ATTEMPTS) {
-            Log.e(TAG, "Max retries reached for message " + messageId)
-            pendingMessages.remove(messageId, pendingMessage)
+            if (pendingMessages.remove(messageId, pendingMessage)) finishDelivery(messageId, false)
+            reportDeliveryFailed(commandTypeOf(pendingMessage.messageData), messageId, "no_ack")
             return
         }
 
@@ -3985,7 +3890,8 @@ class MentraLive : SGCManager() {
                         System.currentTimeMillis(),
                         pendingMessage.retryCount + 1,
                         pendingMessage.retryRunnable,
-                        sessionGeneration
+                        sessionGeneration,
+                        pendingMessage.wakeup,
                 )
 
         // Replace only the entry inspected above. An ACK or disconnect may have removed it.
@@ -3993,7 +3899,7 @@ class MentraLive : SGCManager() {
             return
         }
         if (sessionGeneration != bleSessionGeneration.get()) {
-            pendingMessages.remove(messageId, retryMessage)
+            if (pendingMessages.remove(messageId, retryMessage)) finishDelivery(messageId, false)
             return
         }
 
@@ -4005,16 +3911,63 @@ class MentraLive : SGCManager() {
                         retryMessage.retryCount +
                         ")"
         )
-        sendDataToGlasses(pendingMessage.messageData, false, sessionGeneration)
+        // Schedule the next ACK check once the retry has left the send queue
+        sendDataToGlasses(
+                pendingMessage.messageData,
+                pendingMessage.wakeup,
+                sessionGeneration,
+        ) {
+            handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, ACK_TIMEOUT_MS)
+        }
+    }
 
-        // Schedule next ACK check
-        handler.postDelayed({ checkMessageAck(messageId, sessionGeneration) }, ACK_TIMEOUT_MS)
+    /** The BLE session whose version_info has arrived; stops [requestVersionInfoUntilAnswered]. */
+    @Volatile private var versionInfoAnsweredSession = -1L
+
+    /**
+     * Asks for version_info until it arrives. Until then the phone can't know whether the service
+     * app ACKs messages, so this request has no ACK to retry on: its answer is the ACK.
+     */
+    private fun requestVersionInfoUntilAnswered(sessionGeneration: Long, attempt: Int) {
+        if (attempt > 0) {
+            // Only this session's answer stops it: a build cached from the previous connection
+            // says nothing about whether this request arrived.
+            if (sessionGeneration != bleSessionGeneration.get() || !isConnected) return
+            if (versionInfoAnsweredSession == sessionGeneration) return
+        }
+        if (attempt > MAX_RETRY_ATTEMPTS) {
+            reportDeliveryFailed("request_version", null, "no_version_info")
+            return
+        }
+        requestVersionInfo()
+        handler.postDelayed(
+                { requestVersionInfoUntilAnswered(sessionGeneration, attempt + 1) },
+                VERSION_INFO_ANSWER_MS,
+        )
+    }
+
+    private fun commandTypeOf(messageData: String): String =
+            try {
+                JSONObject(messageData).optString("type", "unknown")
+            } catch (e: JSONException) {
+                "unknown"
+            }
+
+    /** A message that never reached the glasses: the SDK's listeners hear it, not only the log. */
+    private fun reportDeliveryFailed(commandType: String, messageId: Long?, reason: String) {
+        Bridge.log("LIVE: ❌ $commandType" + (messageId?.let { " (mId $it)" } ?: "") + " not delivered: $reason")
+        val body = HashMap<String, Any>()
+        body["commandType"] = commandType
+        body["reason"] = reason
+        messageId?.let { body["mId"] = it }
+        Bridge.sendTypedMessage("message_delivery_failed", body)
     }
 
     /** Process ACK response from glasses */
     private fun processAckResponse(messageId: Long) {
         val pendingMessage = pendingMessages.remove(messageId)
         if (pendingMessage != null) {
+            finishDelivery(messageId, true)
             Bridge.log(
                     "LIVE: ✅ Received ACK for message " +
                             messageId +
@@ -4497,6 +4450,12 @@ class MentraLive : SGCManager() {
                 val percent = json.optInt("percent", batteryLevel)
                 updateBatteryStatus(percent, isCharging)
             }
+            "glasses_heat" -> {
+                // Sent on every change: "hot" stops and refuses camera work until the glasses cool.
+                val heat = GlassesHeat.fromValue(json.optString("state", "ok"))
+                Bridge.log("LIVE: Glasses heat ${heat.value} (SoC ${json.optDouble("cpuC")} °C)")
+                DeviceStore.apply("glasses", "heat", heat.value)
+            }
             "stream_controller_probe" -> {
                 val values = mapOf("protocolVersion" to json.opt("protocolVersion"),
                     "controllerId" to json.opt("controllerId"), "streamId" to json.opt("streamId"),
@@ -4566,6 +4525,34 @@ class MentraLive : SGCManager() {
                 sessionPairingInfoSecure = secureCapable
                 // Ownership is the separate owner_committed bit, set after the BLE bond.
                 val ownerCommitted = json.optBoolean("owner_committed", false)
+                if (MentraLiveOwnerLossPolicy.pairingInfoShowsOpenWindow(
+                                explicitPairing = isExplicitPairingAttempt(),
+                                securePairingCapable = secureCapable,
+                                ownershipTransfer = json.optBoolean("ownership_transfer", false),
+                                ownerCommitted = ownerCommitted,
+                        )
+                ) {
+                    // A reconnect that joined an open window (it was not connected when the
+                    // window opened, so no entering_pairing_mode reached it): pause as for that
+                    // notice. The glasses keep this phone's keys, so this is never owner loss.
+                    val transition =
+                            MentraLivePairingStateStore.update("pairing_info_window_open") {
+                                it.onEnteringPairingMode(
+                                        windowMs = null,
+                                        windowId = null,
+                                        ownerRetained = true,
+                                        explicitAttempt = false,
+                                        deviceId = savedDeviceName,
+                                        nowMs = System.currentTimeMillis(),
+                                )
+                            }
+                    Bridge.log(
+                            "PAIRFLOW: pairing_info shows an open window on an automatic link " +
+                                    "effect=${transition.effect} (${transition.note})"
+                    )
+                    applyPairingTransition(transition)
+                    return
+                }
                 if (MentraLiveOwnerLossPolicy.pairingInfoConfirmsOwner(ownerCommitted)) {
                     securePairingConfirmed = true
                     if (awaitingSecurePairingConfirmation) {
@@ -4582,6 +4569,7 @@ class MentraLive : SGCManager() {
                     resolveUnknownCapabilityReadiness("pairing_info")
                 }
                 maybeInitiateCtkdAudioAfterBleReady()
+                connectedDevice?.let { prepareClassicAudio(it) }
                 Bridge.sendPairingInfo(
                         json.optBoolean("had_previous_bond", false),
                         jsonNullableString(json, "pairing_code"),
@@ -4670,6 +4658,7 @@ class MentraLive : SGCManager() {
                         error = json.optString("error", "").ifEmpty { null },
                 )
             }
+            "wifi_direct_status" -> GlassesWifiDirect.onGlassesStatus(json)
             "hotspot_status_update" -> {
                 // Process hotspot status information (same pattern as "wifi_status")
                 val hotspotEnabled = json.optBoolean("hotspot_enabled", false)
@@ -5095,6 +5084,8 @@ class MentraLive : SGCManager() {
                 // Set the ready flag to stop any future readiness checks
                 glassesReady = true
                 glassesReadyReceived = true
+                // Deferred photos still waited for are asked again: a restart loses what was queued.
+                Bridge.sendTypedMessage("glasses_ready", emptyMap<String, Any>())
                 armSecureFirmwareRefresh()
                 // Match iOS MentraLive.handleGlassesReady: BLE/SOC ready is enough for
                 // fullyBooted + CONNECTED. CTKD Classic bonding continues in the background
@@ -5145,9 +5136,9 @@ class MentraLive : SGCManager() {
                 // Request version info from ASG client
                 Bridge.log("LIVE: 🔄 Requesting version info from ASG client")
                 try {
-                    val versionRequest = JSONObject()
-                    versionRequest.put("type", "request_version")
-                    sendJson(versionRequest)
+                    // Wi-Fi Direct is unknown, not unsupported, until the answer says.
+                    GlassesWifiDirect.version = null
+                    requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
                 } catch (t: Throwable) {
                     Bridge.log("LIVE: ⚠️ glasses_ready: request_version threw: " + t)
                 }
@@ -5157,6 +5148,14 @@ class MentraLive : SGCManager() {
                     sendCoreTokenToAsgClient()
                 } catch (t: Throwable) {
                     Bridge.log("LIVE: ⚠️ glasses_ready: sendCoreTokenToAsgClient threw: " + t)
+                }
+
+                // Finish any BES log upload that was acknowledged to the glasses but not yet
+                // confirmed by Cloud before a previous process ended.
+                try {
+                    resumePersistedBesUploads()
+                } catch (t: Throwable) {
+                    Bridge.log("LIVE: ⚠️ glasses_ready: resumePersistedBesUploads threw: " + t)
                 }
 
                 // Send stored user email for crash reporting
@@ -5270,17 +5269,6 @@ class MentraLive : SGCManager() {
                     )
                 }
             }
-            "keep_alive_ack" -> {
-                // Process keep-alive ACK from ASG client
-                Bridge.log("LIVE: Received keep-alive ACK from glasses: " + json.toString())
-
-                // Forward to websocket system via Bridge (matches iOS emitKeepAliveAck)
-                try {
-                    Bridge.sendKeepAliveAck(jsonObjectToMap(json))
-                } catch (e: JSONException) {
-                    Log.e(TAG, "Error converting keep_alive_ack to Map", e)
-                }
-            }
 
             // Removed: version_info_1 and version_info_2 cases
             // Now handled by flexible parsing in default case below
@@ -5288,6 +5276,7 @@ class MentraLive : SGCManager() {
             "version_info" -> {
                 // Process version information from ASG client (legacy single-message format)
                 Bridge.log("LIVE: Received version info from ASG client")
+                versionInfoAnsweredSession = bleSessionGeneration.get()
 
                 // Extract version information
                 val appVersionLegacy = json.optString("app_version", "")
@@ -5310,6 +5299,8 @@ class MentraLive : SGCManager() {
                         if (otaVersionUrlLegacy != null) otaVersionUrlLegacy else ""
                 )
                 DeviceStore.apply("glasses", "firmwareVersion", firmwareVersionLegacy)
+                // A service app this old keeps no photos for the phone to fetch.
+                DeviceStore.apply("glasses", "deferredPhotosVersion", 0)
                 btMacAddressLegacy.trim().takeIf { it.isNotEmpty() }?.let {
                     wifiAdbPeerIdentity = bleSessionGeneration.get() to it
                     DeviceStore.apply("glasses", "bluetoothMacAddress", it)
@@ -5500,6 +5491,7 @@ class MentraLive : SGCManager() {
                 // Flexible version_info parsing - handle any version_info* message
                 if (type.startsWith("version_info")) {
                     Bridge.log("LIVE: Received " + type)
+                    versionInfoAnsweredSession = bleSessionGeneration.get()
 
                     // Extract all fields from JSON (except "type")
                     val fields = HashMap<String, Any>()
@@ -5599,11 +5591,10 @@ class MentraLive : SGCManager() {
                             DeviceStore.apply("glasses", "systemTimeMs", v.toLong())
                         }
                     }
-                    if (fields.containsKey("hotspot_ota_version")) {
-                        val version = fields["hotspot_ota_version"]
-                        if (version is Number) {
-                            DeviceStore.apply("glasses", "hotspotOtaVersion", version.toInt())
-                        }
+                    GlassesAppCapabilities.from(fields)?.let {
+                        DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
+                        GlassesWifiDirect.version = it.wifiDirect
+                        DeviceStore.apply("glasses", "hotspotOtaVersion", it.hotspotOta)
                     }
 
                     // Negotiate wire caps from ANY version_info chunk, not only the one
@@ -5754,18 +5745,17 @@ class MentraLive : SGCManager() {
             val bleImgId = json.optString("bleImgId", "")
             val requestId = json.optString("requestId", "")
             val compressionDurationMs = json.optLong("compressionDurationMs", 0)
-            if (json.optBoolean("thumbnail", false) && bleImgId.isNotEmpty() && requestId.isNotEmpty()) {
-                val parent = blePhotoTransfers.values.firstOrNull {
-                    !it.isThumbnail && it.requestId == requestId &&
-                        bleImgId == "T" + it.bleImgId.drop(1)
-                }
-                if (parent == null) {
-                    Log.w(TAG, "Ignoring thumbnail for an unknown photo request")
-                    return
-                }
-                // Duplicate ready messages must not erase packets already received.
+            if (json.optBoolean("deferred", false) && bleImgId.isNotEmpty() && requestId.isNotEmpty()) {
+                // A deferred photo's preview or full photo: the glasses name the file, and a
+                // restart or reconnect since the request doesn't matter. Duplicate ready messages
+                // must not erase packets already received.
                 blePhotoTransfers.getOrPut(bleImgId) {
-                    BlePhotoTransfer(bleImgId, requestId, null).apply { isThumbnail = true }
+                    BlePhotoTransfer(bleImgId, requestId, null).apply {
+                        preview = json.optBoolean("preview", false)
+                        localFile = !preview
+                        previewWidth = json.optInt("width", 0).takeIf { it > 0 }
+                        previewHeight = json.optInt("height", 0).takeIf { it > 0 }
+                    }
                 }
             }
 
@@ -6125,8 +6115,6 @@ class MentraLive : SGCManager() {
             }
             "sr_shut" -> {
                 Bridge.log("LIVE: K900 shutdown command received - glasses shutting down")
-                lastShutdownTimeMs = System.currentTimeMillis()
-                reconnectAttempts = 0 // Fresh reconnection budget after power cycle
                 // Notify the system that glasses are intentionally disconnected
                 updateConnectionState(ConnTypes.DISCONNECTED)
                 glassesReady = false
@@ -6248,6 +6236,8 @@ class MentraLive : SGCManager() {
                     Log.e(TAG, "Error parsing sr_tpevt", e)
                 }
             }
+            // The BES couldn't hand a phone message to the glasses' Android (off, or still booting).
+            "sr_mdfail" -> json.optJSONObject("B").let { Log.d(TAG, "BES couldn't deliver ${it?.optString("type")}: ${it?.optString("reason")}") }
             else -> {
                 Log.d(TAG, "Unknown K900 command: " + command)
 
@@ -6615,16 +6605,18 @@ class MentraLive : SGCManager() {
         if (coreToken.isNullOrBlank()) {
             throw BluetoothSdkException("core_token_unavailable", "Cannot request incident logs without the current Core access token.")
         }
+        // Logs only ever go to the signed-in Core: there is no default to fall back to.
+        val base = apiBaseUrl?.trim().orEmpty()
+        if (base.isEmpty()) {
+            throw BluetoothSdkException("core_url_unavailable", "Cannot request incident logs without the signed-in Core's URL.")
+        }
         val sessionGeneration = bleSessionGeneration.get()
         try {
-            var base = if (apiBaseUrl != null) apiBaseUrl.trim() else ""
-            if (base.isEmpty()) {
-                base = "https://api.mentra.glass"
-            }
             val bKey = IncidentLogBleRelayNaming.bleFileBaseName(incidentId, 'B')
             val lKey = IncidentLogBleRelayNaming.bleFileBaseName(incidentId, 'L')
-            val bRelay = BleIncidentLogRelay(bKey, incidentId, base, BleIncidentLogKind.FIRMWARE)
-            val lRelay = BleIncidentLogRelay(lKey, incidentId, base, BleIncidentLogKind.LOGCAT)
+            val tokenOwner = coreTokenOwner(coreToken)
+            val bRelay = BleIncidentLogRelay(bKey, incidentId, base, BleIncidentLogKind.FIRMWARE, tokenOwner)
+            val lRelay = BleIncidentLogRelay(lKey, incidentId, base, BleIncidentLogKind.LOGCAT, tokenOwner)
             reserveIncidentRelays(bRelay, lRelay)
 
             val auth = JSONObject()
@@ -6634,7 +6626,6 @@ class MentraLive : SGCManager() {
             val json = JSONObject()
             json.put("type", "upload_incident_logs")
             json.put("incidentId", incidentId)
-            json.put("apiBaseUrl", base)
             // Wake ASG with its current token before the upload command enters the same FIFO.
             if (!sendJson(auth, true, true, sessionGeneration) ||
                     sessionGeneration != bleSessionGeneration.get() ||
@@ -7045,9 +7036,8 @@ class MentraLive : SGCManager() {
             stopScan()
         }
         manualDiscoveryActive = true
+        // Discovery-only: isReconnecting false, so a leftover savedDeviceName is no connect target.
         isReconnecting = false
-        // Discovery-only: do not treat leftover savedDeviceName as a connect target.
-        explicitConnectByName = false
 
         if (bluetoothAdapter == null) {
             Log.e(TAG, "Bluetooth not available")
@@ -7110,10 +7100,8 @@ class MentraLive : SGCManager() {
                     "LIVE: connectById deferred — pairing state ${MentraLivePairingStateStore.describe()}"
             )
             savedDeviceName = id
-            if (MentraLivePairingStateStore.isPaused) {
-                armPairingPauseTimer()
-                startPairingWatchScan()
-            }
+            armPairingPauseTimer()
+            startPairingWatchScan()
             return
         }
         reconnectGeneration++
@@ -7124,9 +7112,15 @@ class MentraLive : SGCManager() {
         isReconnecting = false
         Bridge.log("LIVE: Connecting to Mentra Live glasses by ID: " + id)
         savedDeviceName = id
-        // Without this, connectToSmartGlasses() falls back to a name scan with
-        // isReconnecting=false and never GATT-connects (loading screen hangs).
-        explicitConnectByName = true
+        // A pending connect to other glasses is not this target's attempt: drop it.
+        val pendingAddress = bluetoothGatt?.device?.address
+        if (isConnecting && !isConnected && pendingAddress != null && pendingAddress != reconnectScanAddress()) {
+            Bridge.log("LIVE: Dropping the pending connect to $pendingAddress for $id")
+            isConnecting = false
+            connectionTimeoutRunnable?.let { connectionTimeoutHandler.removeCallbacks(it) }
+            connectionTimeoutRunnable = null
+            closeGattQuietly(true)
+        }
         connectToSmartGlasses()
     }
 
@@ -7155,10 +7149,8 @@ class MentraLive : SGCManager() {
         savedDeviceName = ""
 
         // Reset reconnection state
-        reconnectAttempts = 0
         isReconnecting = false
         manualDiscoveryActive = false
-        explicitConnectByName = false
 
         val ctx = context ?: Bridge.getContext()
         val bondedAddress = connectedDevice?.address
@@ -7241,6 +7233,12 @@ class MentraLive : SGCManager() {
         DeviceStore.get("bluetooth", "device_address") as? String,
     )
 
+    /**
+     * Connect glasses, app start and Bluetooth back on all come here, and take the same path as
+     * an automatic reconnect: [handleReconnection]. When an attempt is already pending, this joins
+     * it rather than starting over, so pressing Connect (or Cancel, then Connect) does nothing the
+     * connecting state was not already doing.
+     */
     fun connectToSmartGlasses() {
         if (postGattLifecycle { connectToSmartGlasses() }) return
         if (automaticConnectBlocked()) {
@@ -7250,78 +7248,17 @@ class MentraLive : SGCManager() {
             return
         }
         Bridge.log("LIVE: Connecting to Mentra Live glasses")
-        updateConnectionState(ConnTypes.CONNECTING)
-
-        // Clear reconnection mode when user manually initiates connection
-        isReconnecting = false
-
         if (isConnected) {
             Bridge.log("LIVE: #@32 Already connected to Mentra Live glasses")
             updateConnectionState(ConnTypes.CONNECTED)
             return
         }
-
-        if (bluetoothAdapter == null) {
-            Bridge.log("LIVE: Bluetooth not available")
+        if (bluetoothAdapter?.isEnabled != true) {
+            Bridge.log("LIVE: Bluetooth is not available or not enabled")
             updateConnectionState(ConnTypes.DISCONNECTED)
             return
         }
-
-        if (!bluetoothAdapter!!.isEnabled()) {
-            Bridge.log("LIVE: Bluetooth is not enabled")
-            updateConnectionState(ConnTypes.DISCONNECTED)
-            return
-        }
-
-        // Get last known device address
-        // var context = Bridge.getContext();
-        // SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        // String lastDeviceAddress = prefs.getString(PREF_DEVICE_NAME, null);
-        val lastDeviceAddress = selectedConnectionAddress()
-
-        if (lastDeviceAddress != null && lastDeviceAddress.length > 0) {
-            // Connect to last known device if available
-            Bridge.log("LIVE: Attempting to connect to last known device: " + lastDeviceAddress)
-            try {
-                val device = bluetoothAdapter!!.getRemoteDevice(lastDeviceAddress)
-                if (device != null) {
-                    Bridge.log(
-                            "LIVE: Found saved device, connecting directly: " + lastDeviceAddress
-                    )
-                    prepareClassicBeforeBleConnect(device)
-                    connectToDevice(device)
-                } else {
-                    Bridge.log(
-                            "LIVE: ERROR: Could not create device from address: " +
-                                    lastDeviceAddress
-                    )
-                    updateConnectionState(ConnTypes.DISCONNECTED)
-                    startScan() // Fallback to scanning
-                }
-            } catch (e: Exception) {
-                Bridge.log("LIVE: ERROR: Error connecting to saved device: " + e.message)
-                updateConnectionState(ConnTypes.DISCONNECTED)
-                startScan() // Fallback to scanning
-            }
-        } else {
-            // Pairing may only have a name (or address wasn't stashed). Prefer a bonded
-            // device match over scan — Classic-connected glasses often stop advertising.
-            val bonded = findBondedDeviceByName(savedDeviceName)
-            if (bonded != null) {
-                Bridge.log(
-                        "LIVE: No saved address — using bonded device " +
-                                safeDeviceName(bonded) +
-                                " (" +
-                                bonded.address +
-                                ")"
-                )
-                prepareClassicBeforeBleConnect(bonded)
-                connectToDevice(bonded)
-            } else {
-                Bridge.log("LIVE: No last known device, starting scan")
-                startScan()
-            }
-        }
+        handleReconnection()
     }
 
     private fun findBondedDeviceByName(name: String): BluetoothDevice? {
@@ -7337,27 +7274,6 @@ class MentraLive : SGCManager() {
             Bridge.log("LIVE: Error reading bonded devices: " + e.message)
             null
         }
-    }
-
-    /**
-     * Fresh pairing / discovery may need Classic down so glasses leave a stuck ACL.
-     * Owner reconnect must NOT tear Classic first: BES BLE-PAIR-GUARD historically
-     * admitted Mentra App RPAs only while Classic owner ACL was up — tearing it
-     * caused GATT status=19 reject loops after Mentra App disconnect.
-     */
-    private fun prepareClassicBeforeBleConnect(device: BluetoothDevice) {
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
-            return
-        }
-        // Owner reconnect and connectById both go through connectToSmartGlasses(),
-        // which clears isReconnecting first. Leave Classic up: tearing A2DP/HFP
-        // here historically caused GATT status=19 reject loops. Discovery teardown
-        // lives in releaseStaleClassicForDiscovery() for pairing scans only.
-        Bridge.log(
-                "LIVE: Classic: bonded target — leave A2DP/HFP up for BLE admit (" +
-                        safeDeviceName(device) +
-                        ")"
-        )
     }
 
     override fun setMicEnabled(enabled: Boolean) {
@@ -7430,12 +7346,37 @@ class MentraLive : SGCManager() {
         }
     }
 
-    override fun requestPhoto(request: PhotoRequest) {
+    override fun uploadPhoto(request: PhotoRequest) = sendTakePhoto(request, localFile = false, deferred = false)
+
+    /**
+     * A photo kept on the phone. On glasses with deferred photos ([deferred]) the glasses keep it
+     * and send only its preview, then the full photo on [fetchPhoto]; on older glasses it comes
+     * whole now, as a file.
+     */
+    fun capturePhoto(request: PhotoRequest, deferred: Boolean) = sendTakePhoto(request, localFile = !deferred, deferred)
+
+    /** Ask the glasses for a deferred photo's full size, or ([preview]) its preview again. */
+    fun fetchPhoto(request: PhotoRequest, preview: Boolean) {
+        val json = JSONObject()
+        json.put("type", "fetch_photo")
+        json.put("requestId", request.requestId)
+        json.put("size", request.size.value)
+        json.put("compress", request.compress.value)
+        if (preview) json.put("preview", true)
+        sendJson(json, true)
+    }
+
+    private fun sendTakePhoto(request: PhotoRequest, localFile: Boolean, deferred: Boolean) {
         val requestId = request.requestId
         val size = request.size.value
         val mode = request.mode.value
-        val webhookUrl = request.webhookUrl
-        val authToken = request.authToken
+        // A local photo has no upload target, but the glasses expect one: without it they
+        // route a save-to-gallery request to their gallery and transfer nothing, and reject
+        // a thumbnail request. So it names a stand-in, which the BLE transfer method never
+        // contacts.
+        val webhookUrl = if (localFile) LOCAL_PHOTO_TARGET else request.webhookUrl
+        val transferMethod = if (localFile) "ble" else request.transferMethod
+        val authToken = if (localFile) null else request.authToken
         val compress = request.compress.value
         val save = request.save
         val sound = request.sound
@@ -7469,7 +7410,7 @@ class MentraLive : SGCManager() {
                         request.isoCap
         )
         Bridge.log(
-                "LIVE: PHOTO PIPELINE [5/6] requestPhoto() entry — requestId=" +
+                "LIVE: PHOTO PIPELINE [5/6] uploadPhoto() entry — requestId=" +
                         requestId
         )
 
@@ -7490,7 +7431,6 @@ class MentraLive : SGCManager() {
             json.put("compress", compress)
             json.put("save", save)
             json.put("sound", sound)
-            if (request.presendThumbnail) json.put("presend_thumbnail", true)
             if (exposureTimeNs != null && exposureTimeNs > 0L) {
                 Bridge.log(
                         "LIVE: Using manual exposure time for photo request " +
@@ -7506,24 +7446,37 @@ class MentraLive : SGCManager() {
                 json.put("iso", iso)
             }
             PhotoRequest.appendScanFields(json, request)
+            if (deferred) {
+                // The glasses keep it and name the files they send (preview if asked, then full photo).
+                json.put("deferred", true)
+                if (request.preview) json.put("preview", true)
+                if (request.queue) json.put("queue", true)
+                Bridge.log("LIVE: PHOTO PIPELINE [6/6] Dispatching deferred take_photo " + requestId)
+                sendJson(json, true)
+                return
+            }
 
             // Always generate BLE ID for potential fallback
-            val bleImgId = "I" + String.format("%09d", System.currentTimeMillis() % 1000000000)
+            val bleImgId = nextBleImgId()
             json.put("bleImgId", bleImgId)
 
             // Miniapps may explicitly skip direct Wi-Fi upload and force the
             // phone-relayed BLE path. Auto remains the default.
-            json.put("transferMethod", request.transferMethod)
+            json.put("transferMethod", transferMethod)
 
             // Always prepare for potential BLE transfer
-            if (webhookUrl != null && !webhookUrl.isEmpty()) {
+            if (localFile) {
+                val transfer = BlePhotoTransfer(bleImgId, requestId, null)
+                transfer.localFile = true
+                blePhotoTransfers[bleImgId] = transfer
+            } else if (webhookUrl != null && !webhookUrl.isEmpty()) {
                 // Store the transfer info for BLE route - include authToken
                 val transfer = BlePhotoTransfer(bleImgId, requestId, webhookUrl)
                 transfer.authToken = authToken // Store authToken for BLE transfer
                 blePhotoTransfers[bleImgId] = transfer
             }
 
-            Bridge.log("LIVE: Using " + request.transferMethod + " transfer mode with BLE fallback ID: " + bleImgId)
+            Bridge.log("LIVE: Using " + transferMethod + " transfer mode with BLE fallback ID: " + bleImgId)
             Bridge.log(
                     "LIVE: PHOTO PIPELINE [5b/6] JSON ready mode=" +
                             mode +
@@ -7536,6 +7489,18 @@ class MentraLive : SGCManager() {
             sendJson(json, true)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating photo request JSON", e)
+        }
+    }
+
+    /** Delete deferred photos on the glasses: these, or all of them when [requestIds] is null. */
+    fun releasePhotos(requestIds: List<String>?) {
+        try {
+            val json = JSONObject()
+            json.put("type", "release_photos")
+            if (requestIds == null) json.put("all", true) else json.put("requestIds", JSONArray(requestIds))
+            sendJson(json, true)
+        } catch (e: JSONException) {
+            Log.e(TAG, "Error creating release_photos JSON", e)
         }
     }
 
@@ -7592,6 +7557,25 @@ class MentraLive : SGCManager() {
         sendJson(json, true)
     }
 
+    /** The camera light stays on for [requestId] for [durationMs] unless held again (`camera_light_hold`). */
+    fun holdCameraLight(requestId: String, durationMs: Int) {
+        if (!isConnected) throw IllegalStateException("not_connected")
+        val json = JSONObject()
+        json.put("type", "camera_light_hold")
+        json.put("requestId", requestId)
+        json.put("durationMs", durationMs)
+        sendJson(json, true)
+    }
+
+    /** Ends [requestId]'s hold on the camera light (`camera_light_release`). */
+    fun releaseCameraLight(requestId: String) {
+        if (!isConnected) throw IllegalStateException("not_connected")
+        val json = JSONObject()
+        json.put("type", "camera_light_release")
+        json.put("requestId", requestId)
+        sendJson(json, true)
+    }
+
     override fun replayStreamControlReady() {
         val sid = glassesSessionId ?: return
         if (streamControlVersion != 1) return
@@ -7629,17 +7613,6 @@ class MentraLive : SGCManager() {
             sendJson(json, true)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating RTMP stream stop JSON", e)
-        }
-    }
-
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("LIVE: Sending RTMP stream keep alive")
-
-        try {
-            val json = JSONObject(message as Map<*, *>)
-            sendJson(json)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error sending RTMP stream keep alive", e)
         }
     }
 
@@ -7936,13 +7909,30 @@ class MentraLive : SGCManager() {
                                         audioConnected = false
                                         if (previousBondState == BluetoothDevice.BOND_BONDING &&
                                                         isExplicitPairingAttempt() &&
+                                                        isSecurePairingTarget() &&
+                                                        !MentraLiveOwnerLossPolicy.isSecurePairingDeclined(
+                                                                // AOSP's EXTRA_UNBOND_REASON key is
+                                                                // "extra.REASON".
+                                                                reason
+                                                        )
+                                        ) {
+                                            // Not a decline, such as Android removing a stale bond
+                                            // while it bonds again: no result yet. The owner commit
+                                            // and bond decide, within the secure bond wait.
+                                            Bridge.log(
+                                                    "LIVE: CTKD: secure pairing bond reset (reason=$reason), not declined — waiting for the bond"
+                                            )
+                                            armSecureBondWait()
+                                        } else if (previousBondState == BluetoothDevice.BOND_BONDING &&
+                                                        isExplicitPairingAttempt() &&
                                                         isSecurePairingTarget()
                                         ) {
-                                            // Secure glasses own a phone only through this bond.
-                                            // Re-prompting after a decline only repeats the
-                                            // system dialog; let the pairing screen offer Try again.
+                                            // The person declined Android's pairing request. Secure
+                                            // glasses own a phone only through this bond, and
+                                            // re-prompting only repeats the system dialog; let the
+                                            // pairing screen offer Try again.
                                             Bridge.log(
-                                                    "LIVE: CTKD: secure pairing bond not completed — reporting pairing failure"
+                                                    "LIVE: CTKD: secure pairing declined (reason=$reason) — reporting pairing failure"
                                             )
                                             bondingRetryCount = 0
                                             cancelSecureBondWait()
@@ -8314,6 +8304,15 @@ class MentraLive : SGCManager() {
 
     private fun prepareClassicAudio(device: BluetoothDevice) {
         if (!canConnectClassicAudio(device)) return
+        // Secure glasses (BES 3.4+) connect their owner's A2DP/HFP themselves; starting it here
+        // too races them, and in pairing mode Android shows "Couldn't connect". The app start
+        // below is only for glasses on 3.3 or older: delete it once none remain.
+        val secure = sessionPairingInfoSecure
+                ?: if (isExplicitPairingAttempt()) selectedTargetSecureCapability() ?: false.takeIf { unknownCapabilityWaitExpired }
+                else DeviceStore.get("bluetooth", "mentra_live_secure_firmware") as? Boolean
+        if (secure == true) return refreshClassicAudioConnectionState(device)
+        // Not known yet: pairing_info, or its deadline, calls this again.
+        if (secure == null) return
         val gatt = bluetoothGatt
         classicAudioServiceDiscovery.connectWhenDiscovered(device) {
             if (bluetoothGatt === gatt && canConnectClassicAudio(device)) connectA2dpProfile(device)
@@ -8512,6 +8511,7 @@ class MentraLive : SGCManager() {
                             "after glasses_ready — treating the pairing target as legacy firmware"
             )
             resolveUnknownCapabilityReadiness("unknown_capability_timeout")
+            connectedDevice?.let { prepareClassicAudio(it) }
         }
         unknownCapabilityWaitRunnable = runnable
         handler.postDelayed(
@@ -8856,8 +8856,8 @@ class MentraLive : SGCManager() {
 
         // Mark as killed to prevent reconnection attempts
         isKilled = true
+        clearHeldBesLogs()
         classicAudioServiceDiscovery.cancel()
-        explicitConnectByName = false
         // The pairing state itself lives on in MentraLivePairingStateStore.
         cancelPairingPauseTimer()
         unpairFlushRunnable?.let { handler.removeCallbacks(it) }
@@ -8924,7 +8924,9 @@ class MentraLive : SGCManager() {
         testMessageHandler.removeCallbacksAndMessages(null)
 
         // Clean up message tracking
-        pendingMessages.clear()
+        pendingMessages.keys.toList().forEach { id ->
+            if (pendingMessages.remove(id) != null) finishDelivery(id, false)
+        }
         incomingChunkReassembler.clear()
         Bridge.log("LIVE: Cleared pending message tracking")
 
@@ -8951,7 +8953,6 @@ class MentraLive : SGCManager() {
         fileProcessingThread.quitSafely()
 
         // Reset state variables
-        reconnectAttempts = 0
         isReconnecting = false
         glassesReady = false
         glassesReadyReceived = false
@@ -9277,38 +9278,6 @@ class MentraLive : SGCManager() {
     }
 
     /**
-     * Enable or disable sending custom GATT audio to the glasses speaker.
-     * @param enable True to enable, false to disable.
-     */
-    fun enableCustomAudioRx(enable: Boolean) {
-        try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_custom_audio_rx")
-            cmd.put("B", enable)
-            sendJson(cmd)
-            Bridge.log("LIVE: Setting custom audio RX (speaker) to: " + enable)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error creating enable_custom_audio_rx command", e)
-        }
-    }
-
-    /**
-     * Enable or disable the standard HFP audio service on the glasses.
-     * @param enable True to enable, false to disable.
-     */
-    fun enableHfpAudioServer(enable: Boolean) {
-        try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_hfp_audio_server")
-            cmd.put("B", enable)
-            sendJson(cmd)
-            Bridge.log("LIVE: Setting HFP audio server to: " + enable)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error creating enable_hfp_audio_server command", e)
-        }
-    }
-
-    /**
      * Enable or disable audio playback through phone speakers when receiving LC3 audio from
      * glasses. This allows you to hear what the glasses microphone is picking up in real-time.
      * @param enable True to enable audio playback, false to disable.
@@ -9515,6 +9484,15 @@ class MentraLive : SGCManager() {
         }
     }
 
+    /** Starts the reply timeout once the volume command has left the send queue. */
+    private fun startGlassesMediaVolumeTimeoutOnceSent() {
+        synchronized(glassesMediaVolumeLock) {
+            if (pendingGetGlassesVolumeSuccess != null || pendingSetGlassesVolumeSuccess != null) {
+                scheduleGlassesMediaVolumeTimeoutLocked()
+            }
+        }
+    }
+
     private fun scheduleGlassesMediaVolumeTimeoutLocked() {
         cancelGlassesMediaVolumeTimeoutLocked()
         glassesMediaVolumeTimeoutRunnable = Runnable {
@@ -9560,7 +9538,7 @@ class MentraLive : SGCManager() {
                             k900LengthEndian()
                     )
             Bridge.log("LIVE: AUDIO: Sending cs_getvol command: " + jsonStr)
-            queueData(packedData)
+            queueData(packedData, onDequeued = ::startGlassesMediaVolumeTimeoutOnceSent)
             return true
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating cs_getvol", e)
@@ -9584,7 +9562,7 @@ class MentraLive : SGCManager() {
                             K900ProtocolUtils.CMD_TYPE_STRING,
                             k900LengthEndian()
                     )
-            queueData(packedData)
+            queueData(packedData, onDequeued = ::startGlassesMediaVolumeTimeoutOnceSent)
             return true
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating cs_vol", e)
@@ -9672,7 +9650,6 @@ class MentraLive : SGCManager() {
             }
             pendingGetGlassesVolumeSuccess = onSuccess
             pendingGetGlassesVolumeError = onError
-            scheduleGlassesMediaVolumeTimeoutLocked()
         }
         if (!sendGlassesMediaVolumeGetCommand()) {
             synchronized(glassesMediaVolumeLock) {
@@ -9701,7 +9678,6 @@ class MentraLive : SGCManager() {
             }
             pendingSetGlassesVolumeSuccess = onSuccess
             pendingSetGlassesVolumeError = onError
-            scheduleGlassesMediaVolumeTimeoutLocked()
         }
         if (!sendGlassesMediaVolumeSetCommand(level)) {
             synchronized(glassesMediaVolumeLock) {
@@ -9725,7 +9701,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "shutdown")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating shutdown command", e)
         }
@@ -9737,7 +9713,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "reboot")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating reboot command", e)
         }
@@ -9756,7 +9732,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_single")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU single request", e)
         }
@@ -9774,7 +9750,7 @@ class MentraLive : SGCManager() {
             json.put("type", "imu_stream_start")
             json.put("rate_hz", rateHz)
             json.put("batch_ms", batchMs)
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU stream start request", e)
         }
@@ -9786,7 +9762,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_stream_stop")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU stream stop request", e)
         }
@@ -9803,7 +9779,7 @@ class MentraLive : SGCManager() {
             val json = JSONObject()
             json.put("type", "imu_subscribe_gesture")
             json.put("gestures", JSONArray(gestures))
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU gesture subscription", e)
         }
@@ -9815,7 +9791,7 @@ class MentraLive : SGCManager() {
         try {
             val json = JSONObject()
             json.put("type", "imu_unsubscribe_gesture")
-            sendJson(json, false)
+            sendJson(json)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating IMU gesture unsubscription", e)
         }
@@ -10322,11 +10298,16 @@ class MentraLive : SGCManager() {
         sendDataToGlasses(data, wakeup, bleSessionGeneration.get())
     }
 
+    /**
+     * [onSent] runs once the message's last write has left the send queue: a sender waiting for
+     * a reply starts its timer there, so time spent queued behind other writes doesn't count.
+     */
     private fun sendDataToGlasses(
             data: String?,
             wakeup: Boolean,
             sessionGeneration: Long,
             bridgeLogging: Boolean = true,
+            onSent: (() -> Unit)? = null,
     ): Boolean {
         if (data == null || data.isEmpty()) {
             Log.e(TAG, "Cannot send empty data to glasses")
@@ -10372,6 +10353,7 @@ class MentraLive : SGCManager() {
                         isPhotoRequest,
                         sessionGeneration,
                         bridgeLogging,
+                        onSent,
                 )
             }
 
@@ -10451,7 +10433,12 @@ class MentraLive : SGCManager() {
                     )
 
                     // Queue the chunk for sending
-                    queueData(packedData, trace, sessionGeneration)
+                    queueData(
+                            packedData,
+                            trace,
+                            sessionGeneration,
+                            onSent.takeIf { i == chunks.size - 1 },
+                    )
 
                     // Add small delay between chunks to avoid overwhelming the connection
                     if (i < chunks.size - 1) {
@@ -10496,7 +10483,7 @@ class MentraLive : SGCManager() {
                 )
 
                 // Queue the data for sending
-                queueData(packedData, trace, sessionGeneration)
+                queueData(packedData, trace, sessionGeneration, onSent)
                 if (isPhotoRequest) {
                     Bridge.log(
                             "LIVE: PHOTO PIPELINE BLE handoff — packedLen=" +
@@ -10519,6 +10506,7 @@ class MentraLive : SGCManager() {
             isPhotoRequest: Boolean,
             sessionGeneration: Long,
             bridgeLogging: Boolean,
+            onSent: (() -> Unit)?,
     ): Boolean {
         val payloadBytes = data.toByteArray(StandardCharsets.UTF_8)
         var messageId = 0
@@ -10571,7 +10559,12 @@ class MentraLive : SGCManager() {
                             "wireProtocol" to "v2"
                     )
             )
-            queueData(packedData, trace, sessionGeneration)
+            queueData(
+                    packedData,
+                    trace,
+                    sessionGeneration,
+                    onSent.takeIf { i == fragments.size - 1 },
+            )
 
             if (i < fragments.size - 1) {
                 try {
@@ -11042,11 +11035,11 @@ class MentraLive : SGCManager() {
     }
 
     /** Send a JSON object to the glasses without ACK tracking (for non-critical messages) */
-    private fun sendJsonWithoutAck(json: JSONObject?, wakeup: Boolean) {
+    private fun sendJsonWithoutAck(json: JSONObject?, wakeRequested: Boolean) {
         if (json != null) {
             val jsonStr = json.toString()
             Bridge.log("LIVE: 📤 Sending JSON without ACK tracking: " + jsonStr)
-            sendDataToGlasses(jsonStr, wakeup)
+            sendDataToGlasses(jsonStr, wakeRequested && GlassesWakeRule.wakes(json))
         } else {
             Bridge.log("LIVE: Cannot send JSON to ASG, JSON is null")
         }
@@ -11056,11 +11049,12 @@ class MentraLive : SGCManager() {
         val ack = JSONObject()
         ack.put("type", "msg_ack")
         ack.put("mId", messageId)
-        sendJsonWithoutAck(ack, false)
+        sendJsonWithoutAck(ack)
     }
 
+    /** Sends with wakeup as GlassesWakeRule decides for the message. */
     private fun sendJsonWithoutAck(json: JSONObject?) {
-        sendJsonWithoutAck(json, false)
+        sendJsonWithoutAck(json, true)
     }
 
     /**
@@ -11610,13 +11604,138 @@ class MentraLive : SGCManager() {
             fileName: String,
             jsonUtf8: ByteArray
     ) {
+        handler.post {
+            // A different report now owns this name, so saving or confirming here would mark
+            // ITS file done. Drop the stale completion before it touches Cloud or the glasses.
+            val owner = bleIncidentLogRelays[relay.fileBaseKey]
+            if (owner != null && owner.incidentId != relay.incidentId) {
+                Log.w(TAG, "Dropping stale incident relay callback for " + relay.fileBaseKey)
+                return@post
+            }
+            if (relay.kind == BleIncidentLogKind.FIRMWARE) {
+                saveBesUntilMtkArrives(relay, fileName, jsonUtf8)
+            } else {
+                postIncidentLog(relay, fileName, jsonUtf8, 0) { success, _ ->
+                    finishMtkUpload(relay, fileName, success)
+                }
+            }
+        }
+    }
+
+    /**
+     * The glasses send the BES file first, then wait for transfer_complete before the MTK file.
+     * Keep the BES bytes on the phone and accept the transfer immediately so the MTK log can
+     * arrive and be uploaded first. The BES upload follows that POST.
+     */
+    private fun saveBesUntilMtkArrives(
+            relay: BleIncidentLogRelay,
+            fileName: String,
+            jsonUtf8: ByteArray,
+    ) {
+        val held = HeldBesLog(relay, fileName, jsonUtf8)
+        // The glasses drop their copy once they see this confirmation, so persist the bytes
+        // before acknowledging ownership. A process death or destroy() during the hold/upload
+        // then resumes from disk instead of stranding an already-acknowledged incident. With no
+        // durable copy, the glasses keep theirs and retry.
+        if (!persistHeldBes(held)) {
+            relay.session = null
+            sendTransferCompleteConfirmation(fileName, false)
+            return
+        }
+        val previous = heldBesLogs[relay.incidentId]
+        previous?.flush?.let { handler.removeCallbacks(it) }
+        val flush = Runnable { flushHeldBesIfMtkMissing(relay.incidentId) }
+        held.flush = flush
+        heldBesLogs[relay.incidentId] = held
+        handler.postDelayed(flush, BES_HOLD_MS)
+        sendTransferCompleteConfirmation(fileName, true)
+        Bridge.log("LIVE: Saved BES log until the MTK log is uploaded: " + relay.incidentId)
+    }
+
+    private fun mtkTransferInProgress(incidentId: String): Boolean {
+        for (relay in bleIncidentLogRelays.values) {
+            if (relay.incidentId != incidentId || relay.kind != BleIncidentLogKind.LOGCAT) continue
+            val session = relay.session ?: return false
+            return !session.isComplete
+        }
+        return false
+    }
+
+    private fun flushHeldBesIfMtkMissing(incidentId: String) {
+        val held = heldBesLogs[incidentId] ?: return
+        if (held.uploadStarted) return
+        val waited = SystemClock.elapsedRealtime() - held.savedAtMs
+        if (waited < BES_MTK_WAIT_MAX_MS && mtkTransferInProgress(incidentId)) {
+            val again = Runnable { flushHeldBesIfMtkMissing(incidentId) }
+            held.flush = again
+            handler.postDelayed(again, BES_HOLD_MS)
+            return
+        }
+        startHeldBesUpload(incidentId)
+    }
+
+    private fun finishMtkUpload(relay: BleIncidentLogRelay, fileName: String, success: Boolean) {
+        if (!success) {
+            // Keep the saved BES bytes. The glasses retry the MTK file; it is uploaded first.
+            relay.session = null
+            sendTransferCompleteConfirmation(fileName, false)
+            return
+        }
+        sendTransferCompleteConfirmation(fileName, true)
+        // Release only after the glasses' confirmation is queued, so a report that reuses
+        // this name is ordered behind the owner's completion.
+        bleIncidentLogRelays.remove(relay.fileBaseKey, relay)
+        startHeldBesUpload(relay.incidentId)
+    }
+
+    private fun startHeldBesUpload(incidentId: String) {
+        val held = heldBesLogs[incidentId] ?: return
+        if (held.uploadStarted) return
+        held.uploadStarted = true
+        held.flush?.let { handler.removeCallbacks(it) }
+        held.flush = null
+        // transfer_complete already told the glasses this file arrived, so they will not resend
+        // it. Retry a failed Cloud POST on the phone.
+        postIncidentLog(held.relay, held.fileName, held.bytes, 1) { success, status ->
+            val rejected = IncidentLogBleUploadService.isPermanentRejection(status)
+            if (rejected) {
+                Log.e(TAG, "Cloud refused the BES log for " + incidentId + ": HTTP " + status)
+            }
+            if (success || rejected) {
+                heldBesLogs.remove(incidentId, held)
+                bleIncidentLogRelays.remove(held.relay.fileBaseKey, held.relay)
+                deletePersistedBes(incidentId)
+            } else {
+                Log.e(TAG, "BES log upload failed after the MTK log for " + incidentId)
+                // The flush timer is gone and the MTK relay is released, so nothing else will
+                // retry this acknowledged artifact. Keep the durable copy and schedule another
+                // attempt until Cloud confirms it.
+                held.uploadStarted = false
+                val retry = Runnable { startHeldBesUpload(incidentId) }
+                held.flush = retry
+                handler.postDelayed(retry, BES_RETRY_MS)
+            }
+        }
+    }
+
+    private fun postIncidentLog(
+            relay: BleIncidentLogRelay,
+            fileName: String,
+            jsonUtf8: ByteArray,
+            attemptsLeft: Int,
+            onDone: (Boolean, Int) -> Unit,
+    ) {
         val token = getCoreToken()
+        // After a sign-out or Core switch, the current token must not reach the report's Core.
+        if (coreTokenOwner(token) != relay.tokenOwner) {
+            handler.post { onDone(false, 0) }
+            return
+        }
         IncidentLogBleUploadService.upload(relay.apiBaseUrl, relay.incidentId, token, jsonUtf8) {
                 success,
+                status,
                 message ->
-            Handler(Looper.getMainLooper()).post {
-                // A different report now owns this name (it was admitted after our owner finished),
-                // so a completion here would mark ITS file done. Drop the stale callback.
+            handler.post {
                 val owner = bleIncidentLogRelays[relay.fileBaseKey]
                 if (owner != null && owner.incidentId != relay.incidentId) {
                     Log.w(TAG, "Dropping stale incident relay callback for " + relay.fileBaseKey)
@@ -11629,6 +11748,9 @@ class MentraLive : SGCManager() {
                                     "): " +
                                     relay.incidentId
                     )
+                    onDone(true, status)
+                } else if (attemptsLeft > 0 && !IncidentLogBleUploadService.isPermanentRejection(status)) {
+                    postIncidentLog(relay, fileName, jsonUtf8, attemptsLeft - 1, onDone)
                 } else {
                     Log.e(
                             TAG,
@@ -11637,14 +11759,149 @@ class MentraLive : SGCManager() {
                                     "): " +
                                     message
                     )
-                    // Keep relay entry so glasses can retry after transfer_complete:false.
-                    relay.session = null
+                    onDone(false, status)
                 }
-                sendTransferCompleteConfirmation(fileName, success)
-                // Release only after the glasses' confirmation is queued, so a report that reuses
-                // this name is ordered behind the owner's completion.
-                if (success) {
-                    bleIncidentLogRelays.remove(relay.fileBaseKey, relay)
+            }
+        }
+    }
+
+    /** Who a Core access token speaks for, or null if it isn't a readable token. */
+    private fun coreTokenOwner(token: String?): String? {
+        return try {
+            val payload = token?.split(".")?.getOrNull(1) ?: return null
+            val decoded = android.util.Base64.decode(
+                    payload, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+            val claims = JSONObject(String(decoded, StandardCharsets.UTF_8))
+            claims.optString("iss") + "|" + claims.optString("sub")
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun clearHeldBesLogs() {
+        // Only drop the in-memory timers and cache; the on-disk copies survive so a later
+        // startup can finish uploading an acknowledged incident. Confirmed uploads already
+        // deleted their files.
+        for (held in heldBesLogs.values) {
+            held.flush?.let { handler.removeCallbacks(it) }
+        }
+        heldBesLogs.clear()
+    }
+
+    private fun besHeldDir(): File? {
+        val ctx = context ?: return null
+        val base = ctx.getExternalFilesDir(null) ?: return null
+        val dir = File(base, BES_HELD_DIR)
+        if (!dir.exists() && !dir.mkdirs()) return null
+        return dir
+    }
+
+    private fun besHeldFileName(incidentId: String): String =
+            incidentId.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json"
+
+    /** Durably store a held BES log so its Cloud POST can survive process death or destroy(). */
+    private fun persistHeldBes(held: HeldBesLog): Boolean {
+        try {
+            val dir = besHeldDir() ?: return false
+            val record = JSONObject()
+            record.put("incidentId", held.relay.incidentId)
+            record.put("fileBaseKey", held.relay.fileBaseKey)
+            record.put("apiBaseUrl", held.relay.apiBaseUrl)
+            record.put("tokenOwner", held.relay.tokenOwner ?: JSONObject.NULL)
+            record.put("fileName", held.fileName)
+            record.put(
+                    "bytesBase64",
+                    android.util.Base64.encodeToString(held.bytes, android.util.Base64.NO_WRAP),
+            )
+            val tmp = File(dir, besHeldFileName(held.relay.incidentId) + ".tmp")
+            FileOutputStream(tmp).use {
+                it.write(record.toString().toByteArray(StandardCharsets.UTF_8))
+                it.fd.sync()
+            }
+            // Rename so a reader never observes a partially written record.
+            if (!tmp.renameTo(File(dir, besHeldFileName(held.relay.incidentId)))) {
+                tmp.delete()
+                return false
+            }
+            return true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to persist held BES log for " + held.relay.incidentId, e)
+            return false
+        }
+    }
+
+    private fun deletePersistedBes(incidentId: String) {
+        try {
+            val dir = besHeldDir() ?: return
+            File(dir, besHeldFileName(incidentId)).delete()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to delete persisted BES log for " + incidentId, e)
+        }
+    }
+
+    /**
+     * Re-POST any BES logs that were acknowledged to the glasses but whose Cloud upload never
+     * confirmed before the previous process ended. The glasses no longer hold these, so the
+     * phone is the only source; keep retrying until Cloud accepts each one.
+     */
+    private fun resumePersistedBesUploads() {
+        if (isKilled) return
+        val dir = besHeldDir() ?: return
+        val files = dir.listFiles { file -> file.name.endsWith(".json") } ?: return
+        for (file in files) {
+            // An entry still tracked in memory is being handled by its live flush/upload path.
+            if (heldBesLogs.values.any { besHeldFileName(it.relay.incidentId) == file.name }) continue
+            if (!resumingBesFiles.add(file.name)) continue
+            resumePersistedBesFile(file)
+        }
+    }
+
+    private fun resumePersistedBesFile(file: File) {
+        if (isKilled) {
+            resumingBesFiles.remove(file.name)
+            return
+        }
+        val record =
+                try {
+                    JSONObject(String(file.readBytes(), StandardCharsets.UTF_8))
+                } catch (e: Exception) {
+                    Log.e(TAG, "Dropping unreadable persisted BES log: " + file.name, e)
+                    file.delete()
+                    resumingBesFiles.remove(file.name)
+                    return
+                }
+        val incidentId = record.optString("incidentId")
+        val apiBaseUrl = record.optString("apiBaseUrl")
+        val bytes =
+                try {
+                    android.util.Base64.decode(record.optString("bytesBase64"), android.util.Base64.NO_WRAP)
+                } catch (e: IllegalArgumentException) {
+                    Log.e(TAG, "Dropping persisted BES log with bad payload: " + file.name, e)
+                    file.delete()
+                    resumingBesFiles.remove(file.name)
+                    return
+                }
+        if (incidentId.isEmpty() || apiBaseUrl.isEmpty()) {
+            file.delete()
+            resumingBesFiles.remove(file.name)
+            return
+        }
+        val token = getCoreToken()
+        val tokenOwner = if (record.isNull("tokenOwner")) null else record.optString("tokenOwner")
+        // A different account or Core is signed in: wait for the one this report belongs to.
+        if (coreTokenOwner(token) != tokenOwner) {
+            handler.postDelayed({ resumePersistedBesFile(file) }, BES_RETRY_MS)
+            return
+        }
+        IncidentLogBleUploadService.upload(apiBaseUrl, incidentId, token, bytes) { success, status, message ->
+            handler.post {
+                if (success || IncidentLogBleUploadService.isPermanentRejection(status)) {
+                    Bridge.log("LIVE: Resumed BES log upload finished for " + incidentId + ": HTTP " + status)
+                    file.delete()
+                    resumingBesFiles.remove(file.name)
+                } else if (!isKilled) {
+                    Log.e(TAG, "Resumed BES log upload failed for " + incidentId + ": " + message)
+                    handler.postDelayed({ resumePersistedBesFile(file) }, BES_RETRY_MS)
                 }
             }
         }
@@ -11652,15 +11909,17 @@ class MentraLive : SGCManager() {
 
     /** Process and upload a BLE photo transfer */
     private fun processAndUploadBlePhoto(transfer: BlePhotoTransfer, imageData: ByteArray) {
-        if (transfer.isThumbnail) {
-            Bridge.sendPhotoStatus(mapOf(
-                "type" to "photo_status",
-                "requestId" to transfer.requestId,
-                "status" to "thumbnail_received",
-                "timestamp" to System.currentTimeMillis(),
-                "thumbnailUrl" to ("data:image/jpeg;base64," + android.util.Base64.encodeToString(imageData, android.util.Base64.NO_WRAP)),
-                "fileSizeBytes" to imageData.size,
-            ))
+        if (transfer.preview) {
+            val preview = PhotoPreview(
+                "data:image/jpeg;base64," + android.util.Base64.encodeToString(imageData, android.util.Base64.NO_WRAP),
+                transfer.previewWidth,
+                transfer.previewHeight,
+            )
+            Bridge.sendTypedMessage("photo_preview", preview.values + ("requestId" to transfer.requestId))
+            return
+        }
+        if (transfer.localFile) {
+            saveBlePhotoOnPhone(transfer, imageData)
             return
         }
         Bridge.log("LIVE: Processing BLE photo for upload. RequestId: " + transfer.requestId)
@@ -11723,6 +11982,49 @@ class MentraLive : SGCManager() {
                                 requestId,
                                 "PHONE_UPLOAD_FAILED",
                                 "BLE photo upload failed: " + error
+                        )
+                    }
+                }
+        )
+    }
+
+    /** Keep a BLE photo on the phone as a JPEG file and answer the request with its file URI. */
+    private fun saveBlePhotoOnPhone(transfer: BlePhotoTransfer, imageData: ByteArray) {
+        Bridge.log("LIVE: Saving BLE photo on the phone. RequestId: " + transfer.requestId)
+        val ctx = context
+        if (ctx == null) {
+            Bridge.sendPhotoError(transfer.requestId, "PHONE_SAVE_FAILED", "No app context to save the photo")
+            return
+        }
+        BlePhotoUploadService.processAndSavePhoto(
+                imageData,
+                transfer.requestId,
+                File(ctx.cacheDir, LOCAL_PHOTO_DIR),
+                object : BlePhotoUploadService.SaveCallback {
+                    override fun onSaved(requestId: String, file: File) {
+                        Bridge.log(
+                                "LIVE: ⏱️ Local photo end-to-end duration: " +
+                                        (System.currentTimeMillis() - transfer.phoneStartTime) +
+                                        "ms"
+                        )
+                        val event = HashMap<String, Any>()
+                        event["type"] = "photo_response"
+                        event["state"] = "success"
+                        event["success"] = true
+                        event["requestId"] = requestId
+                        event["uploadUrl"] = ""
+                        event["photoUrl"] = android.net.Uri.fromFile(file).toString()
+                        event["contentType"] = "image/jpeg"
+                        event["fileSizeBytes"] = file.length()
+                        event["timestamp"] = System.currentTimeMillis()
+                        Bridge.sendPhotoResponse(event)
+                    }
+
+                    override fun onError(requestId: String, error: String?) {
+                        Bridge.sendPhotoError(
+                                requestId,
+                                "PHONE_SAVE_FAILED",
+                                "Could not save the photo on the phone: " + error
                         )
                     }
                 }
@@ -11844,7 +12146,7 @@ class MentraLive : SGCManager() {
             json.put("type", "set_ble_mtu")
             json.put("mtu", mtu)
 
-            sendJson(json, false)
+            sendJson(json)
             Bridge.log("LIVE: 📦 Sent BLE MTU config to glasses: " + mtu)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating BLE MTU config message", e)
@@ -12187,6 +12489,9 @@ class MentraLive : SGCManager() {
             cmdObject.put("C", "cs_swit")
             cmdObject.put("V", 1)
             cmdObject.put("B", body.toString())
+            // Wake the MTK like iOS does: the ASG only sees the BES's mirror of this write while
+            // it's awake, and a pair marked persist.mentra.wear_detection_off undoes it there.
+            cmdObject.put("W", 1)
 
             val packedData =
                     K900ProtocolUtils.packDataToK900(

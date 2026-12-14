@@ -39,6 +39,7 @@ import {
   stopMentraJSCrashloopReportService,
 } from "./services/MentraJSCrashloopReportService"
 import {startBesCrashReportService, stopBesCrashReportService} from "./services/BesCrashReportService"
+import {startWifiDirectJoinReportService, stopWifiDirectJoinReportService} from "./services/WifiDirectJoinReportService"
 import {ensureMiniappEngine, stopMiniappEngine} from "./services/MiniappEngine"
 import localMiniappRuntime from "./services/LocalMiniappRuntime"
 import displayProcessor from "./services/DisplayProcessor"
@@ -64,8 +65,11 @@ export const engine = {
   configure,
   /** Merge host-UI seams on a running runtime (scan overlay, wifi setup, …). */
   updateUiSeams,
-  /** Replace a workspace's miniapp catalog on a running runtime. */
-  updateMiniappPolicy,
+  /** Replace a workspace's miniapp catalog on a running runtime; running miniapps get their configuration again. */
+  updateMiniappPolicy(policy: Parameters<typeof updateMiniappPolicy>[0]) {
+    updateMiniappPolicy(policy)
+    localMiniappRuntime.pushAllConfiguration()
+  },
   /** Start the runtime: mark started + construct/connect the cloud client + begin
    * syncing device settings to the glasses. */
   async start() {
@@ -144,6 +148,8 @@ export const engine = {
     // Glasses-detected BES crashes and unexpected resets become one Cloud
     // report per incident; the glasses upload their bundle after the ack.
     if (cloudClientService.hasCore()) startBesCrashReportService()
+    // A failed Wi-Fi Direct join becomes one Cloud report, whichever feature held the link.
+    if (cloudClientService.hasCore()) startWifiDirectJoinReportService()
     // Bring up the local-miniapp engine so a bare OEM can run MentraJS miniapps:
     // the LocalMiniappRuntime (registry + WebView bridge), the MentraJS router
     // (crust-bound spawn/dispatch pump + launcher wiring), the DisplayProcessor
@@ -179,6 +185,7 @@ export const engine = {
     await safely("phone notifications sync", stopPhoneNotificationsSync)
     await safely("mentrajs crashloop report service", stopMentraJSCrashloopReportService)
     await safely("bes crash report service", stopBesCrashReportService)
+    await safely("wifi direct join report service", stopWifiDirectJoinReportService)
     await safely("miniapp engine", stopMiniappEngine)
     await safely("local miniapp runtime", () => localMiniappRuntime.cleanup())
     await safely("display processor", () => displayProcessor.detachFromRuntime())

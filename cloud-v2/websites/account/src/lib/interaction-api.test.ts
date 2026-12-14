@@ -65,8 +65,23 @@ describe("calls to Core's sign-in server", () => {
       scopes: ["openid"],
       redirectUri: "https://notes.example/callback",
       packageName: "com.mentra.notes",
+      clientKind: "first_party",
     });
-    // A Core that sends neither, or sends something else in their place, names no address and no miniapp.
+    // An AI client: its kind. A list of miniapps from an older Core is not read: the grant covers every one.
+    const ai = createInteractionApi(
+      ORIGIN,
+      respond(200, {
+        prompt: "consent",
+        client: { name: "Claude", packageName: null, kind: "mcp" },
+        redirectUri: "https://claude.ai/api/mcp/auth_callback",
+        scopes: [],
+        miniapps: [{ packageName: "com.mentra.notes", name: "Notes", iconUrl: null }],
+      }),
+    );
+    const shown = await ai.details("uid-1234567890");
+    expect(shown).toMatchObject({ clientKind: "mcp" });
+    expect(shown).not.toHaveProperty("miniapps");
+    // A Core that sends neither, or sends something else in their place, names no address.
     const bare = createInteractionApi(ORIGIN, respond(200, { prompt: "consent", client: { name: "Notes", packageName: 7 }, redirectUri: ["x"], scopes: [] }));
     expect(await bare.details("uid-1234567890")).toMatchObject({ redirectUri: "", packageName: null });
     expect(await createInteractionApi(ORIGIN, respond(400, {})).details("uid-1234567890")).toEqual({ kind: "expired" });
@@ -80,5 +95,8 @@ describe("calls to Core's sign-in server", () => {
     });
     expect(fetchImpl.mock.calls[0]![0]).toBe("/interaction/uid-1234567890/consent");
     expect(JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)).toEqual({ decision: "deny" });
+    // An AI client's Allow says whether the person ticked Write.
+    await createInteractionApi(ORIGIN, fetchImpl).decide("uid-1234567890", "allow", true);
+    expect(JSON.parse(fetchImpl.mock.calls[1]![1]!.body as string)).toEqual({ decision: "allow", write: true });
   });
 });

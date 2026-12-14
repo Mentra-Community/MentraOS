@@ -1568,7 +1568,7 @@ class G1 : SGCManager() {
 
     }
 
-    override fun requestPhoto(request: PhotoRequest) {
+    override fun uploadPhoto(request: PhotoRequest) {
 
     }
 
@@ -1577,10 +1577,6 @@ class G1 : SGCManager() {
     }
 
     override fun stopStream() {
-
-    }
-
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
 
     }
 

@@ -26,12 +26,17 @@ export type WorkspaceErrorCode =
   | "user_not_found"
   | "account_deleted"
   | "workspace_has_holds"
+  | "leave_not_allowed"
+  | "join_not_allowed"
   // Licenses (`services/licenses/license.service.ts`).
   | "stale_revision"
   | "owner_not_found"
   | "license_not_found"
   | "license_ended"
   | "no_seats_available"
+  // A form setting's Process (`services/registry/form-process.service.ts`).
+  | "form_not_processed"
+  | "miniapp_unavailable"
 
 const STATUS_BY_CODE: Record<WorkspaceErrorCode, number> = {
   not_found: 404,
@@ -52,11 +57,15 @@ const STATUS_BY_CODE: Record<WorkspaceErrorCode, number> = {
   user_not_found: 404,
   account_deleted: 403,
   workspace_has_holds: 409,
+  leave_not_allowed: 403,
+  join_not_allowed: 403,
   stale_revision: 409,
   owner_not_found: 404,
   license_not_found: 404,
   license_ended: 409,
   no_seats_available: 409,
+  form_not_processed: 422,
+  miniapp_unavailable: 503,
 }
 
 /**

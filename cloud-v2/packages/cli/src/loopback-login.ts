@@ -83,7 +83,7 @@ function listen(handle: (request: Request, port: number) => Promise<Response>): 
       throw error
     }
   }
-  throw new LoginError(`Ports ${portList()} on 127.0.0.1 are all in use. Free one of them and run \`mentra login\` again.`)
+  throw new LoginError(`Ports ${portList()} on 127.0.0.1 are all in use. Free one of them and try again.`)
 }
 
 /** Stop listening once the browser has its answer; never leave the port held. */
@@ -96,8 +96,8 @@ async function shutdown(server: LoopbackServer): Promise<void> {
 
 function authorizationErrorMessage(error: string): string {
   const code = /^[A-Za-z0-9_.-]{1,64}$/.test(error) ? error : "unknown_error"
-  if (code === "access_denied") return "Sign-in was cancelled in the browser. Run `mentra login` to try again."
-  return `Sign-in did not complete (${code}). Run \`mentra login\` to try again.`
+  if (code === "access_denied") return "Sign-in was cancelled in the browser. Try again."
+  return `Sign-in did not complete (${code}). Try again.`
 }
 
 function minutes(ms: number): string {
@@ -113,6 +113,8 @@ export async function loopbackLogin(
     openBrowser: (url: string) => Promise<boolean>
     print: (line: string) => void
     timeoutMs?: number
+    /** `--another-account`: the sign-in server signs the person in again instead of reusing its browser session. */
+    anotherAccount?: boolean
   },
 ): Promise<LoopbackLoginResult> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS
@@ -169,14 +171,14 @@ export async function loopbackLogin(
       })
       return page(200, SIGNED_IN)
     } catch (err) {
-      settle.reject(new LoginError(`Sign-in failed: ${describeOidcError(err)}. Run \`mentra login\` to try again.`))
+      settle.reject(new LoginError(`Sign-in failed: ${describeOidcError(err)}. Try again.`))
       return page(400, NOT_SIGNED_IN)
     }
   }
 
   const {server, port} = listen(handle)
   const timer = setTimeout(
-    () => settle.reject(new LoginError(`Sign-in timed out after ${minutes(timeoutMs)}. Run \`mentra login\` to try again.`)),
+    () => settle.reject(new LoginError(`Sign-in timed out after ${minutes(timeoutMs)}. Try again.`)),
     timeoutMs,
   )
   try {
@@ -188,6 +190,7 @@ export async function loopbackLogin(
         code_challenge_method: "S256",
         state,
         nonce,
+        ...(opts.anotherAccount ? {prompt: "login"} : {}),
       })
       .toString()
     opts.print("Sign in to Mentra in your browser:")

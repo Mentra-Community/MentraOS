@@ -37,6 +37,15 @@ describe("loadConfig", () => {
   });
 });
 
+describe("workspace settings", () => {
+  test("need both MENTRA_WORKSPACE_KEY and MENTRA_WORKSPACE_ID", () => {
+    expect(loadConfig({ MENTRA_WORKSPACE_KEY: "msk_dev_x.y" }).capabilities.workspaceSettings).toBe(false);
+    const config = loadConfig({ MENTRA_WORKSPACE_KEY: "msk_dev_x.y", MENTRA_WORKSPACE_ID: "ws_1" });
+    expect(config.capabilities.workspaceSettings).toBe(true);
+    expect(() => requireCapability(loadConfig({}), "workspaceSettings")).toThrow(/MENTRA_WORKSPACE_KEY/);
+  });
+});
+
 describe("requireCapability", () => {
   test("throws with the env hint when unconfigured", () => {
     expect(() => requireCapability(loadConfig({}), "reports")).toThrow(/MENTRA_ADMIN_TOKEN/);

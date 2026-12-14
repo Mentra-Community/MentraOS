@@ -33,6 +33,11 @@ export interface MyWorkspace {
    * Otherwise it keeps managing the phone when they join another. An older Core leaves it out.
    */
   automatic?: boolean;
+  /**
+   * Whether the person may leave it: false when its Owners don't let members leave and the person cannot change
+   * that. An older Core leaves it out, which means they may.
+   */
+  mayLeave?: boolean;
 }
 
 /** `GET /api/client/workspaces/mine`. */

@@ -47,6 +47,16 @@ describe("createWorkspaceApi: routes", () => {
     expect(rec.calls[0]!.body).toBeUndefined();
   });
 
+  test("lists a workspace's tools and the unassigned miniapps' from GET {base}/:id/tools, none from an older Core", async () => {
+    const items = [{ name: "documentation__get_report" }];
+    const unassigned = [{ miniapp: "notes", packageName: "com.mentra.notes", tools: [] }];
+    const rec = recordingFetch(Response.json({ items, unassigned }), Response.json({ items }));
+    const api = createWorkspaceApi({ basePath: "/api/workspaces", fetch: rec.fetch });
+    expect(await api.listTools("ws_1")).toEqual({ items, unassigned } as never);
+    expect(await api.listTools("ws_1")).toEqual({ items, unassigned: [] } as never);
+    expect(rec.calls.map((call) => call.url)).toEqual(["/api/workspaces/ws_1/tools", "/api/workspaces/ws_1/tools"]);
+  });
+
   test("works under the Store proxy base path and ignores a trailing slash", async () => {
     const rec = recordingFetch(Response.json({ items: [] }), Response.json({}));
     const api = createWorkspaceApi({ basePath: "/api/console/workspaces/", fetch: rec.fetch });
@@ -85,14 +95,16 @@ describe("createWorkspaceApi: routes", () => {
   });
 
   test("reads, renames and deletes a workspace", async () => {
-    const rec = recordingFetch(Response.json({}), Response.json({}), noContent());
+    const rec = recordingFetch(Response.json({}), Response.json({}), Response.json({}), noContent());
     const api = createWorkspaceApi({ basePath: "/api/workspaces", fetch: rec.fetch });
     await api.getWorkspace("ws_1");
     await api.renameWorkspace("ws_1", "Renamed", 4);
+    await api.setMemberPolicy("ws_1", { membersMayLeave: false }, 5);
     expect(await api.deleteWorkspace("ws_1", "Renamed")).toBeUndefined();
     expect(rec.calls).toMatchObject([
       { url: "/api/workspaces/ws_1", method: "GET" },
       { url: "/api/workspaces/ws_1", method: "PATCH", body: { name: "Renamed", expectedRevision: 4 } },
+      { url: "/api/workspaces/ws_1/member-policy", method: "PATCH", body: { membersMayLeave: false, expectedRevision: 5 } },
       { url: "/api/workspaces/ws_1", method: "DELETE", body: { confirmName: "Renamed" } },
     ]);
   });
@@ -178,7 +190,7 @@ describe("createWorkspaceApi: routes", () => {
     const api = createWorkspaceApi({ basePath: "/api/workspaces", fetch: rec.fetch });
     await api.listCredentials("ws_1");
     const expiresAt = new Date("2027-01-01T00:00:00Z").toISOString();
-    expect(await api.createCredential("ws_1", { name: "CI", packageNames: ["com.acme.app"], expiresAt })).toEqual(created as never);
+    expect(await api.createCredential("ws_1", { name: "CI", access: ["read", "write"], expiresAt })).toEqual(created as never);
     await api.createCredential("ws_1", { name: "Bare" });
     await api.revokeCredential("ws_1", "cred_1");
     expect(rec.calls).toMatchObject([
@@ -186,7 +198,7 @@ describe("createWorkspaceApi: routes", () => {
       {
         url: "/api/workspaces/ws_1/credentials",
         method: "POST",
-        body: { name: "CI", packageNames: ["com.acme.app"], expiresAt: "2027-01-01T00:00:00.000Z" },
+        body: { name: "CI", access: ["read", "write"], expiresAt: "2027-01-01T00:00:00.000Z" },
       },
       { url: "/api/workspaces/ws_1/credentials", method: "POST" },
       { url: "/api/workspaces/ws_1/credentials/cred_1", method: "DELETE" },

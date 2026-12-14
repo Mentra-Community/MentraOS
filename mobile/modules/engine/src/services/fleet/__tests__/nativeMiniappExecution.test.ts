@@ -85,7 +85,10 @@ mock.module("../../MiniappLauncher", () => ({miniappLauncher: {ensureRunning: as
 mock.module("../../LocalDisplayManager", () => ({default: {onCoreAppChange: () => {}}}))
 mock.module("../../NotificationsEmitter", () => ({islandNotifications: {emit: () => {}}}))
 mock.module("../../STTModelManager", () => ({default: {isModelAvailable: async () => true}}))
-mock.module("../../../utils/hardware/hardware", () => ({HardwareCompatibility: {checkCompatibility: () => compatible}}))
+mock.module("../../../utils/hardware/hardware", () => ({
+  HardwareCompatibility: {checkCompatibility: () => compatible},
+  declaresPhoneCamera: () => false,
+}))
 mock.module("../../../types/hardware", () => ({getModelCapabilities: () => ({})}))
 mock.module("../../../utils/storage/storage", () => ({
   storage: {load: () => ({is_ok: () => false}), save: () => ({is_ok: () => true})},

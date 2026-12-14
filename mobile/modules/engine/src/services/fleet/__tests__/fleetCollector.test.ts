@@ -1793,6 +1793,13 @@ describe("launches", () => {
     expect(ofKind("miniapp_launch")[0].payload.outcome).toBe("failed")
   })
 
+  test("a dev app's launch is the developer's, never Fleet's", () => {
+    start()
+    fleetEvents.launch({packageName: "com.mentra.notes@dev", start: "user", outcome: "started"})
+    fleetEvents.launch({packageName: "com.mentra.notes@local", start: "user", outcome: "started"})
+    expect(ofKind("miniapp_launch")).toHaveLength(0)
+  })
+
   test("a launch without a package is ignored", () => {
     start()
     fleetEvents.launch({packageName: "  ", start: "user", outcome: "started"})

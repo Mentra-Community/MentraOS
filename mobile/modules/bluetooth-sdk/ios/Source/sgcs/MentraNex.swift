@@ -51,13 +51,11 @@ class MentraNexSGC: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, SG
         }
     }
 
-    func requestPhoto(_: PhotoRequest) {}
+    func uploadPhoto(_: PhotoRequest) {}
 
     func startStream(_: [String: Any]) {}
 
     func stopStream() {}
-
-    func sendStreamKeepAlive(_: [String: Any]) {}
 
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
 

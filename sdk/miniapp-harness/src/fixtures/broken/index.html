@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+  <body>
+    <p>Hello</p>
+    <script>
+      fetch("https://example.com/tracker").catch(() => {})
+      mentra.ready()
+      setTimeout(() => {
+        throw new Error("boom")
+      }, 0)
+    </script>
+  </body>
+</html>

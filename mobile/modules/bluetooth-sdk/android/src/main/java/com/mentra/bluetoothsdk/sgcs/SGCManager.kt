@@ -52,7 +52,7 @@ abstract class SGCManager {
     abstract fun sortMicRanking(list: MutableList<String>): MutableList<String>
 
     // Camera & Media
-    abstract fun requestPhoto(request: PhotoRequest)
+    abstract fun uploadPhoto(request: PhotoRequest)
     abstract fun startStream(message: MutableMap<String, Any>)
     abstract fun stopStream()
     /**
@@ -60,7 +60,6 @@ abstract class SGCManager {
      * Mentra Live overrides this; other devices stay on the no-op.
      */
     open fun replayStreamControlReady() {}
-    abstract fun sendStreamKeepAlive(message: MutableMap<String, Any>)
     abstract fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean)
     open fun queryVideoRecordingStatus(requestId: String) {
         Bridge.log("SGC: queryVideoRecordingStatus operation not supported")
@@ -385,6 +384,24 @@ abstract class SGCManager {
 
     // Version info
     abstract fun requestVersionInfo()
+
+    /**
+     * Runs [callback] once every write queued to the glasses so far has left the transport's
+     * send queue. A request waiting for a reply starts its timeout there, so time spent queued
+     * behind other writes doesn't count. Drivers without a send queue run it at once.
+     */
+    open fun afterQueuedWritesSent(callback: () -> Unit) = callback()
+
+    /**
+     * Runs [send], then [delivered] once the message it sent was delivered (true: the glasses
+     * acknowledged it) or given up on (false). Lets a command the glasses never answer resolve
+     * when they received it rather than when it was queued. Drivers without acknowledgements run
+     * it with true at once.
+     */
+    open fun sendForDelivery(send: () -> Unit, delivered: (Boolean) -> Unit) {
+        send()
+        delivered(true)
+    }
 
     // DeviceStore-backed read-only getters for convenience
     val fullyBooted: Boolean

@@ -347,7 +347,7 @@ describe("W02: consent", () => {
     const flow = await authorize(site, who)
     expect(flow.kind === "code" && flow.shown).toEqual({
       prompt: "consent",
-      client: {name: "Paperwork", packageName: PAPERWORK},
+      client: {name: "Paperwork", packageName: PAPERWORK, kind: "website"},
       redirectUri: CALLBACK,
       scopes: ["openid", "email", "profile"],
     })
@@ -805,7 +805,7 @@ describe("W08: revocation", () => {
 })
 
 describe("W04: clients come only from registration", () => {
-  test("dynamic client registration is refused", async () => {
+  test("the provider's own dynamic registration is refused; the one registration endpoint makes AI clients, never websites", async () => {
     const response = await fetch(`${OIDC_ISSUER}/oidc/reg`, {
       method: "POST",
       headers: {"content-type": "application/json"},
@@ -813,7 +813,13 @@ describe("W04: clients come only from registration", () => {
     })
     expect(response.status).toBe(404)
     const discovery = (await (await fetch(`${OIDC_ISSUER}/.well-known/openid-configuration`)).json()) as Record<string, unknown>
-    expect(discovery.registration_endpoint).toBeUndefined()
+    expect(discovery.registration_endpoint).toBe(`${OIDC_ISSUER}/oidc/register`)
+    const registered = await fetch(`${OIDC_ISSUER}/oidc/register`, {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({redirect_uris: ["https://evil.test/cb"], client_name: "Paperwork"}),
+    })
+    expect(((await registered.json()) as {client_id: string}).client_id).toMatch(/^mcp_/)
   })
 })
 

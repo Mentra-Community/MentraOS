@@ -111,6 +111,7 @@ export default function OnboardingWelcome() {
           />
         </>
       )}
+      <View className="h-6" />
     </Screen>
   )
 }

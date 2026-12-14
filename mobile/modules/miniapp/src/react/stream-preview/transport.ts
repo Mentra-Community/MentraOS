@@ -58,7 +58,10 @@ export class WebSocketTransport implements PreviewTransport {
   private opened = false
   private closed = false
 
-  constructor(private readonly url: string, private readonly token: string) {}
+  constructor(
+    private readonly url: string,
+    private readonly token: string,
+  ) {}
 
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -165,7 +168,10 @@ export class WebMessagePortTransport implements PreviewTransport {
     if (typeof event.data !== "string") this.report("port_unexpected_payload")
   }
 
-  constructor(private readonly token: string, private readonly portName: string = DEFAULT_PREVIEW_PORT_NAME) {}
+  constructor(
+    private readonly token: string,
+    private readonly portName: string = DEFAULT_PREVIEW_PORT_NAME,
+  ) {}
 
   connect(): Promise<void> {
     const port =

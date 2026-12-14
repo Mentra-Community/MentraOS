@@ -60,12 +60,13 @@ export function createFakeInteractions(
         scopes: ["openid", "email"],
         redirectUri: "https://admin.example/api/admin/auth/callback",
         packageName: null,
+        clientKind: "first_party",
       },
     ),
     handOff: mock(async (_interactionId: string, _accessToken: string): Promise<ContinueResult> =>
       overrides.handOff ?? { kind: "continue", url: CONTINUATION },
     ),
-    decide: mock(async (_interactionId: string, _decision: "allow" | "deny"): Promise<ContinueResult> =>
+    decide: mock(async (_interactionId: string, _decision: "allow" | "deny", _write?: boolean): Promise<ContinueResult> =>
       overrides.decide ?? { kind: "continue", url: CONTINUATION },
     ),
   };

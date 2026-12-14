@@ -67,6 +67,13 @@ lookup; the lookup never blocks issuance. Core never takes the email from the
 request. `sub` stays the stable key: backends should store data against it and
 treat the email as a mutable attribute.
 
+Optional `name`: the account's full name, from the same account lookup, when it
+has one (GoTrue's `user_metadata.full_name` or `name`, which Google sign-in
+sets). Omitted when there is none: never empty, never the email. The token goes
+to every miniapp backend, so it carries only the name, nothing else from the
+profile (no avatar or locale); a miniapp that ever needs more would get it from
+an endpoint of its own.
+
 Optional `features`: the licensed feature keys the user holds for this audience's
 package (sorted, unique), omitted when there are none. A failed lookup, or one
 that takes longer than 1.5 s, answers `503 {"error":"features_unavailable"}` and

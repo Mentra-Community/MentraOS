@@ -52,7 +52,7 @@ Use the identifier matching your installation:
 
 | App | Bundle identifier |
 | --- | --- |
-| React Native (TestFlight, or built from this repository) | `com.mentra.bluetoothsdkexample` |
+| React Native (TestFlight, PR builds, or built from this repository) | `com.mentra.bluetoothsdkexample` |
 | Native SwiftUI iOS example | `com.mentra.bluetoothsdk.example.ios` |
 
 Use the returned `sessionId` with `GET /session/<id>/source` to retrieve XML

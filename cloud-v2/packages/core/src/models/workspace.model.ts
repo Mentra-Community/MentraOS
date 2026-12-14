@@ -41,6 +41,19 @@ const DeletionHoldAsOfSchema = new Schema(
   {_id: false},
 )
 
+/**
+ * What the Owners let members do about their own membership (`WorkspaceMemberPolicy` in the contract). Only a
+ * setting an Owner turned off is `false`; anything else, an absent field included, is allowed.
+ */
+const MemberPolicySchema = new Schema(
+  {
+    membersMayLeave: {type: Boolean, default: undefined},
+    membersMayJoinOthers: {type: Boolean, default: undefined},
+    managedMembersMayOptOut: {type: Boolean, default: undefined},
+  },
+  {_id: false},
+)
+
 const WorkspaceSchema = new Schema(
   {
     /** `ws_<ulid>`. */
@@ -69,6 +82,11 @@ const WorkspaceSchema = new Schema(
      * workspace, never searched.
      */
     automatic: {type: Boolean, default: undefined},
+    /**
+     * The member policy. Absent until an Owner changes it, which means everything is allowed. Not indexed: it
+     * is read with the workspace, never searched.
+     */
+    memberPolicy: {type: MemberPolicySchema, default: undefined},
   },
   {timestamps: true, collection: "workspaces"},
 )

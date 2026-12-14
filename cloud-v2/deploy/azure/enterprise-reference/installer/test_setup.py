@@ -322,19 +322,21 @@ class InstallerTests(unittest.TestCase):
             return ''
         with patch.object(setup, 'preflight', return_value={'resourceGroup': 'owned'}), \
              patch.object(setup, 'run', side_effect=run), patch.object(setup, 'ensure_portal_secret'), \
-             patch.object(setup, 'deploy', side_effect=setup.SetupError('interrupted')):
+             patch.object(setup, 'ensure_database'), patch.object(setup, 'deploy', side_effect=setup.SetupError('interrupted')):
             with self.assertRaisesRegex(setup.SetupError, 'interrupted'):
                 setup.install(self.args, self.directory, self.config, self.state)
         with patch.object(setup, 'preflight', return_value={'resourceGroup': 'owned'}), \
              patch.object(setup, 'run', side_effect=run), patch.object(setup, 'deploy'), \
-             patch.object(setup, 'ensure_portal_secret') as portal_secret, \
+             patch.object(setup, 'ensure_portal_secret') as portal_secret, patch.object(setup, 'ensure_database') as database, \
              patch.object(setup, 'verify', return_value={'status': 'infrastructure_verified'}):
             self.assertEqual(setup.install(self.args, self.directory, self.config, self.state)['status'], 'infrastructure_verified')
-        # The admin portal's client secret is in Key Vault before Core is deployed to read it.
+        # The admin portal's client secret and the database's connection string are in Key Vault before Core is
+        # deployed to read them.
         portal_secret.assert_called_once_with(self.directory, self.config, self.state)
+        database.assert_called_once_with(self.args, self.config)
         validate = [argv for argv in calls if '--validate-only' in argv]
         self.assertEqual(len(validate), 2)
-        self.assertEqual(validate[0][-1], str(self.directory / 'deployment.config.json'))
+        self.assertEqual(validate[0][-1], str(self.directory / 'effective.config.json'))
         self.assertFalse(any('secrets' in part for argv in calls for part in argv))
         self.assertEqual(sorted(p.name for p in self.directory.iterdir() if 'secret' in p.name), [])
     def test_dns_handoff_cannot_be_verified_as_final_customer_domain(self):
@@ -342,11 +344,53 @@ class InstallerTests(unittest.TestCase):
         self.state['outputs'] = {'workspaceOrigin': 'https://azure.example.com'}
         with self.assertRaisesRegex(setup.SetupError, 'domain is not deployed'):
             setup.verify(self.args, self.directory, self.config, self.state)
-        self.state['dns'] = [{'value': 'azure.example.com'}, {'value': 'verification'}]
+        self.state['dns'] = [{'type': 'CNAME', 'name': 'mentra.example.com', 'value': 'azure.example.com'},
+                             {'type': 'TXT', 'name': 'asuid.mentra.example.com', 'value': 'verification'}]
         with patch.object(setup.shutil, 'which', return_value='/dig'), \
              patch.object(setup, 'run', side_effect=['wrong.example.com.', '"verification"']):
             with self.assertRaisesRegex(setup.SetupError, 'do not match'):
                 setup.check_dns(self.config, self.state)
+
+    def test_mentra_portal_hostname_joins_the_dns_handoff_and_its_checks(self):
+        self.config.update(workspaceHostname='mentra.example.com', fleet=True, portalHostname='portal.example.com',
+                           runtimeName='ca-acme', deploymentId='acme')
+        apps = {'ca-acme': 'runtime.azure.example', 'ca-acme-portal': 'portal.azure.example'}
+        def azure(config, *args):
+            name = args[args.index('--name') + 1]
+            return {'properties': {'configuration': {'ingress': {'fqdn': apps[name]}}, 'customDomainVerificationId': 'VERIFY'}}
+        with patch.object(setup, 'azure', side_effect=azure):
+            records = setup.dns_records(self.config)
+        self.assertEqual([(r['type'], r['name'], r['value']) for r in records], [
+            ('CNAME', 'mentra.example.com', 'runtime.azure.example'), ('TXT', 'asuid.mentra.example.com', 'VERIFY'),
+            ('CNAME', 'portal.example.com', 'portal.azure.example'), ('TXT', 'asuid.portal.example.com', 'VERIFY')])
+        self.state['dns'] = records
+        answers = {('CNAME', 'mentra.example.com'): 'runtime.azure.example.', ('TXT', 'asuid.mentra.example.com'): '"VERIFY"',
+                   ('CNAME', 'portal.example.com'): 'portal.azure.example.', ('TXT', 'asuid.portal.example.com'): '"VERIFY"'}
+        with patch.object(setup.shutil, 'which', return_value='/dig'), \
+             patch.object(setup, 'run', side_effect=lambda argv: answers[(argv[2], argv[3])]):
+            setup.check_dns(self.config, self.state)
+        answers[('CNAME', 'portal.example.com')] = 'elsewhere.example.'
+        with patch.object(setup.shutil, 'which', return_value='/dig'), \
+             patch.object(setup, 'run', side_effect=lambda argv: answers[(argv[2], argv[3])]):
+            with self.assertRaisesRegex(setup.SetupError, 'do not match'):
+                setup.check_dns(self.config, self.state)
+        # A portal address alone still waits for its DNS step, and for the deployment that binds it.
+        portal_only = dict(self.config, workspaceHostname='')
+        self.state['outputs'] = {'workspaceOrigin': 'https://azure.example.com', 'portalOrigin': 'https://portal.azure.example'}
+        self.state.pop('domainVerified', None)
+        for verified in (False, True):
+            self.state['domainVerified'] = verified
+            with self.assertRaisesRegex(setup.SetupError, 'domain is not deployed'):
+                setup.verify(self.args, self.directory, portal_only, self.state)
+        self.assertFalse(setup.upgradable_phase(portal_only, dict(self.state, phase='deployed', domainVerified=False)))
+        # Without Fleet the portal has no address of its own.
+        self.assertEqual(setup.custom_hostnames(dict(self.config, fleet=False)), [('mentra.example.com', 'ca-acme')])
+        # The first deployment binds neither address.
+        with patch.object(setup, 'run', return_value='{"workspaceOrigin": {"value": "https://x"}}'), \
+             patch.object(setup, 'azure'), patch.object(setup, 'script_config', side_effect=lambda c, **o: dict(c, **o)):
+            setup.deploy(self.directory, self.config, self.state, False)
+        effective = json.loads((self.directory / 'effective.config.json').read_text())
+        self.assertEqual((effective['workspaceHostname'], effective['portalHostname']), ('', ''))
 
     def test_private_image_failure_blocks_resource_creation(self):
         def azure(config, *args):
@@ -636,6 +680,12 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse(setup.admin_key_refused('https://core.example', 'mak_local_x'))
         with patch.object(setup.urllib.request, 'urlopen', side_effect=OSError('offline')):
             self.assertFalse(setup.admin_key_refused('https://core.example', 'mak_local_x'))
+        # A key from before Fleet is refused Fleet's organization view (403), and only that counts there.
+        for code, refused in ((403, True), (404, False), (503, False)):
+            with patch.object(setup.urllib.request, 'urlopen', side_effect=raising(code)) as urlopen:
+                self.assertIs(setup.admin_key_refused('https://core.example', 'mak_local_x', '/api/admin/fleet/overview', 403),
+                              refused)
+            self.assertEqual(urlopen.call_args[0][0].full_url, 'https://core.example/api/admin/fleet/overview')
 
     def test_admin_bootstrap_replaces_a_saved_key_whose_creator_is_not_allowlisted(self):
         calls, azure = self.admin_context(setup.OPERATOR_EMAIL)
@@ -800,6 +850,22 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result['status'], 'infrastructure_verified')
             self.assertEqual(result['teamsSetup']['teamsSubscription'], 'unknown')
             self.assertNotIn('private', json.dumps(result))
+
+
+    def test_miniapp_variant_backends_get_the_pair_their_bundles_carry(self):
+        config = dict(miniappVariants={
+            'com.mentra.call': dict(packageName='com.acme.call', backendUrl='https://call.acme.example/'),
+            'com.mentra.enterprise': dict(backendUrl='https://demo.acme.example'),
+        })
+        self.assertEqual(setup.miniapp_backend_environments(config), {
+            'com.acme.call': dict(PACKAGE_NAME='com.acme.call', PUBLIC_BASE_URL='https://call.acme.example'),
+            'com.mentra.enterprise': dict(PACKAGE_NAME='com.mentra.enterprise', PUBLIC_BASE_URL='https://demo.acme.example'),
+        })
+        self.assertEqual(setup.miniapp_backend_environments(config, 'https://core.acme.example')['com.acme.call'], dict(
+            PACKAGE_NAME='com.acme.call', PUBLIC_BASE_URL='https://call.acme.example',
+            MENTRA_CORE_URL='https://core.acme.example'))
+        self.assertEqual(setup.miniapp_backend_environments({}), {})
+        self.assertIn('miniappVariants', setup.RESTORED_KEYS)
 
 
 if __name__ == '__main__':

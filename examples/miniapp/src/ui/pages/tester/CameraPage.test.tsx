@@ -3,16 +3,17 @@ import {useSyncExternalStore} from "react"
 import {act, fireEvent, render, screen, waitFor} from "@testing-library/react"
 import {MemoryRouter} from "react-router-dom"
 
-import {DEFAULT_WARMUP_DURATION_MS} from "./cameraPageModel"
 
 const photoResult = {
   requestId: "photo-1",
-  photoUrl: "https://example.com/photo.jpg",
+  key: "photo/photo-1",
+  url: "miniapp://com.mentra.example/.mentra/files/photo-1.jpg",
   mimeType: "image/jpeg",
   size: 2048,
+  expiresAt: 1_800_000_000_000,
 }
 const cameraInvokeMock = mock(async () => photoResult)
-const systemInvokeMock = mock(async () => ({success: true}))
+const blobInvokeMock = mock(async (): Promise<{success: boolean; cancelled?: boolean}> => ({success: true}))
 
 // Tiny external store so tests can push tester:event payloads (button
 // presses) into the mocked useTester("input") the same way the real hook
@@ -35,7 +36,7 @@ mock.module("../../hooks/useTester", () => ({
       () => (iface === "input" ? latestInputEvent : null),
     )
     return {
-      invoke: iface === "system" ? systemInvokeMock : cameraInvokeMock,
+      invoke: iface === "blob" ? blobInvokeMock : cameraInvokeMock,
       latest,
       latestByKind: () => null,
       lastError: null,
@@ -60,24 +61,23 @@ describe("CameraPage", () => {
       if (method === "warmUp") return undefined
       return photoResult
     })
-    systemInvokeMock.mockClear()
-    systemInvokeMock.mockImplementation(async () => ({success: true}))
+    blobInvokeMock.mockClear()
+    blobInvokeMock.mockImplementation(async () => ({success: true}))
     latestInputEvent = null
   })
 
-  test("warmUp sends the selected size and duration", async () => {
+  test("warmUp sends the selected size", async () => {
     render(
       <MemoryRouter>
         <CameraPage />
       </MemoryRouter>,
     )
 
-    fireEvent.change(screen.getByLabelText("warmUp durationMs"), {target: {value: "20000"}})
     fireEvent.click(screen.getByRole("button", {name: /warmUp\(/}))
 
     await waitFor(() => {
       expect(cameraInvokeMock).toHaveBeenCalledWith("warmUp", [
-        {size: "medium", mode: "photo", durationMs: 20000},
+        {size: "medium", mode: "photo"},
       ])
     })
   })
@@ -97,7 +97,7 @@ describe("CameraPage", () => {
 
     await waitFor(() => {
       expect(cameraInvokeMock).toHaveBeenCalledWith("warmUp", [
-        {size: "medium", mode: "text", durationMs: DEFAULT_WARMUP_DURATION_MS},
+        {size: "medium", mode: "text"},
       ])
     })
 
@@ -214,7 +214,21 @@ describe("CameraPage", () => {
     expect(cameraInvokeMock).not.toHaveBeenCalled()
   })
 
-  test("shares the latest photo through session.system.download", async () => {
+  test("shows the photo from the URL the phone serves it at", async () => {
+    render(
+      <MemoryRouter>
+        <CameraPage />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole("button", {name: "takePhoto()"}))
+
+    const image = await screen.findByAltText("Photo captured by the glasses camera")
+    expect(image.getAttribute("src")).toBe(photoResult.url)
+    expect(screen.getByText(photoResult.key)).toBeTruthy()
+  })
+
+  test("shares the latest photo from the miniapp's own files, by its key", async () => {
     render(
       <MemoryRouter>
         <CameraPage />
@@ -225,18 +239,41 @@ describe("CameraPage", () => {
     fireEvent.click(await screen.findByRole("button", {name: "Share image"}))
 
     await waitFor(() => {
-      expect(systemInvokeMock).toHaveBeenCalledWith("download", [
-        {
-          url: photoResult.photoUrl,
-          mimeType: photoResult.mimeType,
-          filename: "mentra-photo-photo-1.jpg",
-        },
-      ])
+      expect(blobInvokeMock).toHaveBeenCalledWith("share", [photoResult.key])
     })
   })
 
-  test("surfaces a resolved download failure", async () => {
-    systemInvokeMock.mockImplementationOnce(async () => ({success: false}))
+  test("a photo with no URL can still be shared", async () => {
+    cameraInvokeMock.mockImplementation(async () => ({...photoResult, url: undefined}))
+    render(
+      <MemoryRouter>
+        <CameraPage />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole("button", {name: "takePhoto()"}))
+
+    expect(await screen.findByRole("button", {name: "Share image"})).toBeTruthy()
+    expect(screen.queryByAltText("Photo captured by the glasses camera")).toBeNull()
+  })
+
+  test("closing the share sheet is not an error", async () => {
+    blobInvokeMock.mockImplementationOnce(async () => ({success: false, cancelled: true}))
+    render(
+      <MemoryRouter>
+        <CameraPage />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole("button", {name: "takePhoto()"}))
+    fireEvent.click(await screen.findByRole("button", {name: "Share image"}))
+
+    await waitFor(() => expect(blobInvokeMock).toHaveBeenCalled())
+    expect(screen.queryByText(/The image could not be shared\./)).toBeNull()
+  })
+
+  test("surfaces a share that failed", async () => {
+    blobInvokeMock.mockImplementationOnce(async () => ({success: false}))
     render(
       <MemoryRouter>
         <CameraPage />

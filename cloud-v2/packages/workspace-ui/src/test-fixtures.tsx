@@ -11,6 +11,7 @@ import {
   type WorkspaceCapability,
   type WorkspaceDetail,
   type WorkspaceRole,
+  type WorkspaceToolsResponse,
 } from "@mentra/workspace-contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
@@ -98,10 +99,8 @@ export const CREDENTIALS: CredentialView[] = [
     name: "CI publisher",
     display: "msk_prod_…abcd",
     workspaceId: WORKSPACE_ID,
-    scopes: ["miniapps.publish"],
-    packageNames: ["com.acme.scanner"],
+    scopes: ["read"],
     createdByEmail: "dana@acme.test",
-    issuedByService: null,
     expiresAt: null,
     lastUsedAt: null,
     createdAt: START,
@@ -124,13 +123,7 @@ export const AUDIT_EVENTS: AuditEventView[] = [
     actor: { kind: "service", email: "dana@acme.test", credentialId: null, service: "store" },
     target: { credentialId: "cred_ci", prefix: "msk", credentialKind: "workspace", workspaceId: WORKSPACE_ID, name: "CI publisher" },
     before: null,
-    after: {
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.acme.scanner"],
-      expiresAt: null,
-      createdByMembershipId: null,
-      issuedByService: "store",
-    },
+    after: { scopes: ["read", "write"], expiresAt: null, createdByMembershipId: "wm_dana" },
     occurredAt: "2026-09-01T10:00:00.000Z",
   },
 ];
@@ -170,6 +163,7 @@ export interface Seed {
   members?: MemberView[];
   invitations?: InvitationView[];
   credentials?: CredentialView[];
+  tools?: Required<WorkspaceToolsResponse>;
   licenses?: LicenseView[];
   audit?: { items: AuditEventView[]; next: string | null };
 }
@@ -180,6 +174,7 @@ export function seedClient(api: WorkspaceApi, seed: Seed, client = new QueryClie
   if (seed.members) client.setQueryData(workspaceKeys.members(api, WORKSPACE_ID), seed.members);
   if (seed.invitations) client.setQueryData(workspaceKeys.invitations(api, WORKSPACE_ID), seed.invitations);
   if (seed.credentials) client.setQueryData(workspaceKeys.credentials(api, WORKSPACE_ID), seed.credentials);
+  if (seed.tools) client.setQueryData(workspaceKeys.tools(api, WORKSPACE_ID), seed.tools);
   if (seed.licenses) client.setQueryData(workspaceKeys.licenses(api, WORKSPACE_ID), seed.licenses);
   if (seed.audit) {
     client.setQueryData(workspaceKeys.audit(api, WORKSPACE_ID), { pages: [seed.audit], pageParams: [undefined] });

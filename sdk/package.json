@@ -6,6 +6,7 @@
   "workspaces": [
     "create-mentra-miniapp",
     "miniapp-cli",
+    "miniapp-harness",
     "../cloud-v2/packages/*",
     "!../cloud-v2/packages/workspace-ui",
     "../mobile/modules/miniapp",

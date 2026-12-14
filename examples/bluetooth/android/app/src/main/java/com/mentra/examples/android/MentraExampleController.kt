@@ -1023,7 +1023,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         )
         val responseEvent = try {
             withContext(Dispatchers.IO) {
-                mentraBluetoothSdk.requestPhoto(
+                mentraBluetoothSdk.uploadPhoto(
                     buildPhotoRequest(
                         requestId = requestId,
                         webhookUrl = uploadUrl,
@@ -1061,7 +1061,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         )
         val responseEvent = try {
             withContext(Dispatchers.IO) {
-                mentraBluetoothSdk.requestPhoto(
+                mentraBluetoothSdk.uploadPhoto(
                     buildPhotoRequest(
                         requestId = requestId,
                         webhookUrl = uploadUrl,
@@ -1077,7 +1077,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
             throw error
         }
         handlePhotoResponse(responseEvent)
-        addEvent("TX", "requestPhoto requestId=$requestId webhookUrl=$uploadUrl")
+        addEvent("TX", "uploadPhoto requestId=$requestId webhookUrl=$uploadUrl")
     }
 
     private suspend fun captureToGlassesStorage() {
@@ -1096,7 +1096,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
         )
         val responseEvent = try {
             withContext(Dispatchers.IO) {
-                mentraBluetoothSdk.requestPhoto(
+                mentraBluetoothSdk.uploadPhoto(
                     buildPhotoRequest(requestId = requestId, webhookUrl = "", save = true)
                 )
             }
@@ -2051,7 +2051,7 @@ class MentraExampleController(context: Context) : MentraBluetoothSdkCallback(), 
     fun setWifiAdbState(enabled: Boolean) = runAction(if (enabled) "Enable Wi-Fi ADB" else "Disable Wi-Fi ADB") {
         requireConnected("toggle Wi-Fi ADB")
         val generation = glassesConnectionGeneration
-        withContext(Dispatchers.IO) { invokeSetWifiAdbState(mentraBluetoothSdk, enabled) }
+        mentraBluetoothSdk.setWifiAdbState(enabled)
         // Ignore completions from a prior BLE session after disconnect/reconnect.
         // Do not use galleryConnectionGeneration — hotspot/gallery flows bump that while BLE stays up.
         if (generation != glassesConnectionGeneration || !isGlassesConnected()) {
@@ -3845,7 +3845,7 @@ println("Video stopped: ${'$'}{stopped.status}")
     val saveLine = if (photoDestination == PhotoDestination.GLASSES_STORAGE) "\n      save = true," else ""
     return """
 $prefix
-val photo = mentraBluetoothSdk.requestPhoto(
+val photo = mentraBluetoothSdk.uploadPhoto(
     PhotoRequest(
       size = PhotoSize.${when(size) { "low" -> "LOW"; "high" -> "HIGH"; "max" -> "MAX"; else -> "MEDIUM" }},
       webhookUrl = $webhookLine,$saveLine
@@ -4467,6 +4467,7 @@ private fun videoStatusIsFailure(status: String): Boolean =
         "service_unavailable",
         "json_error",
         "battery_low",
+        "too_hot",
         "camera_busy",
         "storage_unavailable",
         "integrity_failed",
@@ -4546,25 +4547,6 @@ fun durationText(seconds: Int): String {
     val m = (elapsed % 3600) / 60
     val s = elapsed % 60
     return "%02d:%02d:%02d".format(h, m, s)
-}
-
-/**
- * Call [MentraBluetoothSdk.setWifiAdbState] when present. Uses reflection so the example still
- * compiles against published AARs that predate OS-1627.
- */
-private fun invokeSetWifiAdbState(sdk: MentraBluetoothSdk, enabled: Boolean) {
-    val method = try {
-        sdk.javaClass.getMethod("setWifiAdbState", Boolean::class.javaPrimitiveType)
-    } catch (_: NoSuchMethodException) {
-        throw IllegalStateException(
-            "MentraBluetoothSdk.setWifiAdbState is unavailable. Use a Mentra Bluetooth SDK build that includes OS-1627.",
-        )
-    }
-    try {
-        method.invoke(sdk, enabled)
-    } catch (error: java.lang.reflect.InvocationTargetException) {
-        throw error.cause ?: error
-    }
 }
 
 private fun ByteArrayOutputStream.writeAscii(value: String) {

@@ -7,6 +7,18 @@ PKG_PROD="com.mentra.asg_client"
 PKG_THIRDPARTY="com.mentra.asg_client.thirdparty"
 MEDIA_ROOT_CURRENT="/storage/emulated/0/asg_media"
 
+# Git Bash (MSYS) rewrites arguments that look like POSIX paths into Windows
+# paths before handing them to native adb.exe, so an on-glasses path such as
+# /sys/block/mmcblk0/device/cid becomes C:/Program Files/Git/sys/... and the
+# read fails. Exclude the Android filesystem roots so device paths pass through
+# unchanged; host artifact paths (the firmware cache, APKs) still convert as adb
+# needs them to.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*)
+    export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}/sys;/proc;/data;/storage;/sdcard;/mnt;/dev;/system;/vendor;/product;/metadata;/cache;/acct"
+    ;;
+esac
+
 # List serials that are in "device" state (one per line).
 list_ready_serials() {
   adb devices -l | awk 'NR>1 && $2=="device" {print $1}'
@@ -105,4 +117,307 @@ stop_asg() {
   fi
   echo "Force-stopping $PACKAGE …"
   adb -s "$SERIAL" shell am force-stop "$PACKAGE"
+}
+
+PLACEHOLDER_ADB_SERIAL="0123456789ABCDEF"
+
+# Ready devices as "serial<TAB>transport_id", one per line.
+list_ready_transports() {
+  adb devices -l | awk 'NR>1 && $2=="device" {
+    transport=""
+    for (i = 1; i <= NF; i++) {
+      if ($i ~ /^transport_id:/) {
+        split($i, parts, ":")
+        transport = parts[2]
+      }
+    }
+    if (transport != "") print $1 "\t" transport
+  }'
+}
+
+# adb on a transport that just died waits forever. Bound the read.
+_bounded_output() {
+  local limit="$1"
+  shift
+  local pid start out
+  out="$(mktemp)"
+  "$@" </dev/null >"$out" 2>/dev/null &
+  pid=$!
+  start=$SECONDS
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - start)) -ge "$limit" ]; then
+      kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      rm -f "$out"
+      return 124
+    fi
+    /bin/sleep 0.05
+  done
+  wait "$pid" 2>/dev/null || true
+  cat "$out" 2>/dev/null || true
+  rm -f "$out"
+}
+
+device_prop() {
+  local transport="$1"
+  local prop="$2"
+  _bounded_output 5 adb -t "$transport" shell getprop "$prop" | tr -d '\r\n'
+}
+
+device_cid() {
+  local transport="$1"
+  _bounded_output 5 adb -t "$transport" shell cat /sys/block/mmcblk0/device/cid | tr -d '\r\n' | tr '[:upper:]' '[:lower:]'
+}
+
+remove_pinned_adb() {
+  if [ -n "${STOCK_UPDATE_ADB_DIR:-}" ] && [ -d "$STOCK_UPDATE_ADB_DIR" ]; then
+    rm -rf -- "$STOCK_UPDATE_ADB_DIR"
+    STOCK_UPDATE_ADB_DIR=""
+  fi
+}
+
+# Rewrite later adb calls onto one device. Child processes inherit PATH.
+# One path for USB and Wi-Fi ADB alike: the wrapper keeps the device's current
+# transport and, when it's gone, finds the same unit again by eMMC CID, after
+# reconnecting its Wi-Fi ADB address if it had one. adb renumbers transports on
+# every reboot, and a pair can come back on the other connection: April's MTK
+# has no USB adb until a replug, and later firmware turns Wi-Fi adb off.
+pin_adb_transport() {
+  local transport="$1"
+  local serial="${2:-}"
+  local cid="${3:-}"
+  local real dir lower_cid wifi=""
+  real="$(command -v adb)"
+  [ -n "$real" ] || return 1
+  [ -n "$transport" ] || return 1
+  case "$serial" in *:*) wifi="$serial" ;; esac
+  lower_cid="$(printf '%s' "$cid" | tr '[:upper:]' '[:lower:]')"
+  if [ -n "${STOCK_UPDATE_ADB_BIN:-}" ]; then
+    dir="$STOCK_UPDATE_ADB_BIN"
+  else
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/mentra-adb.XXXXXX")"
+    STOCK_UPDATE_ADB_DIR="$dir"
+    export STOCK_UPDATE_ADB_DIR
+  fi
+  mkdir -p "$dir"
+  printf '%s\n' "$transport" > "$dir/selector"
+  {
+    printf '#!/bin/bash\nreal=%q\nwant_cid=%q\nwifi=%q\n' "$real" "$lower_cid" "$wifi"
+    cat << 'WRAPPER'
+state="$(dirname "$0")/selector"
+selector="$(cat "$state")"
+ready_transports() { "$real" devices -l 2>/dev/null | awk 'NR>1 && $2=="device" {for (i=1;i<=NF;i++) if ($i ~ /^transport_id:/) {split($i,p,":"); print p[2]}}'; }
+is_ready() { [ -n "$selector" ] && ready_transports | grep -Fxq "$selector"; }
+# Runs "$@" for at most 5 seconds: adb on a transport that just died waits forever.
+bounded() {
+  "$@" </dev/null >/dev/null 2>&1 &
+  local pid=$! start=$SECONDS
+  while kill -0 "$pid" 2>/dev/null && [ $((SECONDS - start)) -lt 5 ]; do /bin/sleep 0.05; done
+  kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+}
+# The ready transport whose eMMC CID is want_cid, if any.
+find_by_cid() {
+  local candidate probe pid start got
+  for candidate in $(ready_transports); do
+    # A transport still listed as ready can be the one that just died. Do not
+    # let that CID read block the lookup of the unit that came back.
+    probe="$(mktemp)"
+    "$real" -t "$candidate" shell cat /sys/block/mmcblk0/device/cid </dev/null >"$probe" 2>/dev/null &
+    pid=$!
+    start=$SECONDS
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ $((SECONDS - start)) -ge 5 ]; then
+        kill -9 "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        break
+      fi
+      /bin/sleep 0.05
+    done
+    wait "$pid" 2>/dev/null || true
+    got="$(tr -d '\r\n' <"$probe" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    rm -f "$probe"
+    if [ "$got" = "$want_cid" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+if ! is_ready && [ -n "$want_cid" ]; then
+  # A Wi-Fi ADB address doesn't come back by itself after a reboot: adb keeps it
+  # offline or drops it. Reconnect it first, then look on every connection.
+  if [ -n "$wifi" ]; then bounded "$real" disconnect "$wifi"; bounded "$real" connect "$wifi"; fi
+  if found="$(find_by_cid)"; then
+    selector="$found"
+    printf '%s\n' "$selector" > "$state"
+  fi
+fi
+# A missing transport makes adb print "- waiting for device -" and block
+# forever on an id that a replug will not reuse. Fail here so the caller can
+# ask for the cable and follow the saved CID.
+is_ready || exit 1
+args=()
+leading=true
+skip=""
+for arg in "$@"; do
+  if [ -n "$skip" ]; then
+    skip=""
+    continue
+  fi
+  if [ "$leading" = true ]; then
+    case "$arg" in
+      -s|-t) skip=1; continue ;;
+      -*) ;;
+      *) leading=false ;;
+    esac
+  fi
+  args+=("$arg")
+done
+# adb has no client deadline. A transport that dies under a running command
+# blocks that command forever, and so the script around it. Every call gets a
+# deadline sized to the command. Only a log follow and the wait-for-* commands
+# run unbounded; their callers watch them with their own deadline.
+sub=""
+for arg in "${args[@]}"; do
+  case "$arg" in -*) ;; *) sub="$arg"; break ;; esac
+done
+all_args=" ${args[*]} "
+limit=""
+case "$sub" in
+  wait-for-*) limit="" ;;
+  logcat)
+    case "$all_args" in
+      *" -d "*|*" -c "*|*" -g "*|*" -S "*|*" -t "*) limit=60 ;;
+      *) limit="" ;;
+    esac
+    ;;
+  install|install-multiple|push|pull|sideload|bugreport) limit=900 ;;
+  uninstall) limit=120 ;;
+  shell)
+    case "$all_args" in
+      *sha256sum*|*sha1sum*|*md5sum*) limit=600 ;;
+      *) limit=180 ;;
+    esac
+    ;;
+  *) limit=60 ;;
+esac
+if [ -n "${STOCK_UPDATE_ADB_CALL_SECONDS:-}" ] && [ -n "$limit" ]; then
+  limit="$STOCK_UPDATE_ADB_CALL_SECONDS"
+fi
+if [ -z "$limit" ]; then
+  exec "$real" -t "$selector" "${args[@]}"
+fi
+child=""
+trap '[ -z "$child" ] || kill -9 "$child" 2>/dev/null; exit 143' TERM INT HUP
+# <&0 keeps the caller's stdin; a bare background job would read /dev/null.
+"$real" -t "$selector" "${args[@]}" <&0 &
+child=$!
+started=$SECONDS
+while kill -0 "$child" 2>/dev/null; do
+  if [ $((SECONDS - started)) -ge "$limit" ]; then
+    kill -9 "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    # Forget a transport that did not answer so the next call finds this unit
+    # again by its eMMC CID instead of reusing the dead id.
+    : > "$state" 2>/dev/null || true
+    echo "adb ${args[*]:0:4} did not finish within ${limit}s. The USB connection may have dropped." >&2
+    exit 124
+  fi
+  # Absolute path: the refurb fixture replaces `sleep` on PATH with a no-op.
+  /bin/sleep 0.05
+done
+wait "$child"
+exit $?
+WRAPPER
+  } > "$dir/adb"
+  chmod +x "$dir/adb"
+  export PATH="$dir:$PATH"
+  unset ANDROID_SERIAL ADB_SERIAL ADB_TRANSPORT || true
+  # Cleared after an adb call times out, so the next call does not reuse it.
+  export STOCK_UPDATE_ADB_SELECTOR="$dir/selector"
+  # Reboot waits read $SERIAL to tell USB from Wi-Fi ADB and run under `set -u`.
+  SERIAL="$serial"
+  export SERIAL
+  ADB=(adb)
+}
+
+# Select one Mentra Live. A unique real --serial is enough.
+# One ready pair is used even when its serial is the shared placeholder; its
+# eMMC CID is recorded and followed. --cid is required when more than one pair
+# is connected and the serial is missing, duplicated, or the placeholder.
+# Prints a message and returns 11 when the choice is ambiguous or unmatched.
+select_glasses_transport() {
+  local want_serial="${1:-}"
+  local want_cid="${2:-}"
+  local rows count serial transport cid mac model matched=0
+  rows="$(list_ready_transports || true)"
+  count="$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')"
+  if [ "$count" -eq 0 ]; then
+    echo "Error: no adb device in 'device' state." >&2
+    return 11
+  fi
+
+  if [ -n "$want_serial" ] && [ "$want_serial" != "$PLACEHOLDER_ADB_SERIAL" ]; then
+    matched="$(printf '%s\n' "$rows" | awk -F '\t' -v serial="$want_serial" '$1==serial {c++} END{print c+0}')"
+    if [ "$matched" -ne 1 ]; then
+      echo "Error: serial $want_serial matched $matched ready devices." >&2
+      printf '%s\n' "$rows" >&2
+      return 11
+    fi
+    serial="$want_serial"
+    transport="$(printf '%s\n' "$rows" | awk -F '\t' -v serial="$want_serial" '$1==serial {print $2; exit}')"
+  elif [ -n "$want_cid" ]; then
+    local found_serial="" found_transport=""
+    while IFS=$'\t' read -r serial transport; do
+      [ -n "$serial" ] || continue
+      cid="$(device_cid "$transport")"
+      if [ "$cid" = "$(printf '%s' "$want_cid" | tr '[:upper:]' '[:lower:]')" ]; then
+        matched=$((matched + 1))
+        found_serial="$serial"
+        found_transport="$transport"
+      fi
+    done <<< "$rows"
+    if [ "$matched" -ne 1 ]; then
+      echo "Error: eMMC CID matched $matched ready devices. Connected glasses:" >&2
+      while IFS=$'\t' read -r serial transport; do
+        [ -n "$serial" ] || continue
+        cid="$(device_cid "$transport" || true)"
+        mac="$(device_prop "$transport" persist.mentra.live.mac || true)"
+        echo "  serial=$serial cid=${cid:-unreadable} mac=${mac:-unreadable}" >&2
+      done <<< "$rows"
+      return 11
+    fi
+    serial="$found_serial"
+    transport="$found_transport"
+  elif [ "$count" -eq 1 ]; then
+    IFS=$'\t' read -r serial transport <<< "$rows"
+    if [ "$serial" = "$PLACEHOLDER_ADB_SERIAL" ]; then
+      cid="$(device_cid "$transport" || true)"
+      echo "Using the only connected pair, CID ${cid:-unreadable}."
+    fi
+  else
+    echo "Error: multiple adb devices are ready. Pass --serial for a unique serial, or --cid when the serial is shared." >&2
+    echo "More than one pair is connected. To update several pairs, run this command once per pair with --cid, each in its own terminal:" >&2
+    while IFS=$'\t' read -r serial transport; do
+      [ -n "$serial" ] || continue
+      cid="$(device_cid "$transport" || true)"
+      mac="$(device_prop "$transport" persist.mentra.live.mac || true)"
+      echo "  serial=$serial cid=${cid:-unreadable} mac=${mac:-unreadable}" >&2
+      [ -z "$cid" ] || echo "    $0 --cid $cid" >&2
+    done <<< "$rows"
+    return 11
+  fi
+
+  SELECTED_SERIAL="$serial"
+  SELECTED_TRANSPORT="$transport"
+  SELECTED_CID="$(device_cid "$transport")"
+  SELECTED_MAC="$(device_prop "$transport" persist.mentra.live.mac)"
+  SELECTED_MODEL="$(device_prop "$transport" ro.product.model)"
+  # The eMMC CID is the stable identity. Older factory images do not set
+  # persist.mentra.live.mac, so an empty MAC is allowed and recorded as such.
+  if [ -z "$SELECTED_CID" ]; then
+    echo "Error: eMMC CID on transport $transport is unreadable; cannot identify the unit." >&2
+    return 11
+  fi
+  export SELECTED_SERIAL SELECTED_TRANSPORT SELECTED_CID SELECTED_MAC SELECTED_MODEL
 }

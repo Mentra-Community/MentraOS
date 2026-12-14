@@ -26,14 +26,7 @@ export {
   normalizeManifestActions,
   buildHardwareRequirements,
   saveLocalAppRunningState,
-  assertDevBuildAllowed,
-  registerDevApp,
-  unregisterDevApp,
-  getDevAppRecords,
-  DEV_APP_PACKAGE_NAME,
   hasAssignmentReason,
-  SignedMiniappDevBuildError,
-  type DevAppRecord,
   type InstallBundleOptions,
   type MiniappReleaseIdentity,
 } from "./services/AppRegistry"
@@ -51,18 +44,17 @@ export {miniappOrigin, miniappOriginHost, miniappOriginUrl, type MiniappOriginPl
 export {resolveMiniappDataPartition} from "./services/miniappDataPartition"
 export {
   applyMiniappWebStorageOps,
-  fillMiniappWebStorage,
   markMiniappWebStorageLoaded,
   markMiniappWebStorageOriginUnknown,
   MINIAPP_WEB_STORAGE_CAP_BYTES,
   miniappWebStorageEntries,
   openMiniappWebStorage,
-  removedMiniappWebStorageKeys,
   type MiniappWebStorageOp,
   type MiniappWebStorageSession,
 } from "./services/miniappWebStorage"
 export {installMiniappFromJsonUrl} from "./services/manualMiniappInstall"
 export {installMiniapp, InstallMiniappError, isLocalNetworkMiniappUrl} from "./services/installMiniapp"
+export {firstPartyMiniappUrl} from "./services/systemMiniappTrust"
 export {
   installMiniappRelease,
   MiniappInstallCancelledError,
@@ -96,7 +88,13 @@ export {
   type StreamPreviewStartResult,
   type StreamPreviewStatusEvent,
 } from "./services/streamPreviewPort"
-export {acsMeetingPreviewSource, type StreamPreviewMeetingSource} from "./services/streamPreviewMeetingSource"
+export {
+  createStreamPreviewSource,
+  type PreviewOrigin,
+  type StreamPreviewMeetingSource,
+  type StreamPreviewSourceInstance,
+} from "./services/streamPreviewMeetingSource"
+export {streamPreviewSource} from "./services/streamPreviewSource"
 export {
   MentraJSCrashController,
   type CrashState,
@@ -143,6 +141,13 @@ export {default as audioPlaybackService} from "./services/AudioPlaybackService"
 export {default as sttModelManager, STTModelManager} from "./services/STTModelManager"
 export {default as ttsModelManager, TTSModelManager} from "./services/TTSModelManager"
 export {default as offlineSpeechModelService} from "./services/OfflineSpeechModelService"
+export {
+  onPreferredLanguageChange,
+  phoneLanguage,
+  preferredLanguage,
+  registryLanguage,
+} from "./services/preferredLanguage"
+export {SUPPORTED_LANGUAGE_HINTS, languageCode, languageNames} from "@mentra/cloud-protocol/languages"
 export {default as wakeWordModelManager, WakeWordModelManager} from "./services/WakeWordModelManager"
 export type {WakeWordModelInfo} from "./services/WakeWordModelManager"
 
@@ -161,7 +166,6 @@ export {
   fetchVersionInfo,
   checkVersionUpdateAvailable,
   getLatestVersionInfo,
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkForOtaUpdate,
   checkCurrentGlassesForUpdate,
@@ -207,7 +211,12 @@ export type {CredentialLocation, CredentialVault} from "./utils/credentials/cred
 export {cloudClientService} from "./services/CloudClientService"
 export {createCloudUdpSocket} from "./utils/cloudClient/RnUdpAdapter"
 // Fleet: the workspace screens ask the assignment reconciler to read desired state now.
-export {notifyFleetWorkspaceLeft, triggerAssignmentReconcile} from "./services/fleet/assignmentReconcilerHost"
+export {
+  fleetMiniappsLeavingWith,
+  notifyFleetWorkspaceLeft,
+  triggerAssignmentReconcile,
+} from "./services/fleet/assignmentReconcilerHost"
+export type {LeavingMiniapp} from "./services/fleet/leavingMiniapps"
 export {fleetEvents} from "./services/fleet/fleetEvents"
 export {
   getFleetManagementState,

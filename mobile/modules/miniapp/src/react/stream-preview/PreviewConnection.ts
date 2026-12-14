@@ -148,8 +148,8 @@ function defaultListen(target: "document" | "window", type: string, handler: () 
         ? null
         : document
       : typeof window === "undefined"
-      ? null
-      : window
+        ? null
+        : window
   if (!node) return () => {}
   node.addEventListener(type, handler)
   return () => node.removeEventListener(type, handler)

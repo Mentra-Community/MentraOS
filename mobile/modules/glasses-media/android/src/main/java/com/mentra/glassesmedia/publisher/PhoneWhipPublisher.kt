@@ -1,16 +1,19 @@
 package com.mentra.glassesmedia.publisher
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.HandlerThread
-import com.mentra.glassesmedia.network.InternetHold
 import com.mentra.bluetoothsdk.hotspot.SoftApTrace
+import com.mentra.glassesmedia.trace.MediaLog
+import com.mentra.glassesmedia.passthrough.EncodedFrameBuffer
+import com.mentra.glassesmedia.passthrough.PassthroughBridge
+import com.mentra.glassesmedia.passthrough.PassthroughEncoderFactory
 import com.mentra.glassesmedia.source.I420Planes
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -27,17 +30,28 @@ import org.webrtc.audio.JavaAudioDeviceModule
  * ASG WhipStreamingService's full-ICE offer/POST/answer/Location lifecycle, with decoded glasses
  * tracks instead of camera/mic capture. One instance per attempt; the coordinator owns retries.
  */
+private const val TAG = "ManagedRelay"
+private const val MAX_PENDING_ENCODED_FRAMES = 15
+private const val PASSTHROUGH_LOG_INTERVAL_MS = 10_000L
+
 class PhoneWhipPublisher(
   private val context: Context,
   private val endpoint: String,
   private val captureAudio: Boolean,
   private val bitrate: Int,
+  /**
+   * Forward the glasses' encoded H.264 as it arrives instead of encoding decoded pictures. The
+   * receiver feeds [onEncodedFrame] rather than [onVideoFrame] on this route. Null encodes.
+   */
+  private val passthrough: PassthroughBridge? = null,
   private val onState: (String, String) -> Unit,
 ) {
   private val thread = HandlerThread("Mentra WHIP uplink").apply { start() }
   private val queue = Handler(thread.looper)
   private val closed = AtomicBoolean(false)
   private val frameBusy = AtomicBoolean(false)
+  /** Encoded frames waiting on [queue]. See [onEncodedFrame]. */
+  private val pendingEncoded = AtomicInteger(0)
   private val closeDone = CountDownLatch(1)
   @Volatile private var cleanupFailure: Throwable? = null
   private val pcm = RelayPcmBuffer()
@@ -53,7 +67,6 @@ class PhoneWhipPublisher(
   private var client: OkHttpClient? = null
   private var resource: HttpUrl? = null
   private var posted = false
-  private var localSet = false
   private var connected = false
   private var failureSent = false
   private var lastTimestamp = 0L
@@ -65,13 +78,8 @@ class PhoneWhipPublisher(
       try {
         val url = endpoint.toHttpUrl()
         require(url.isHttps) { "Managed WHIP requires HTTPS" }
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        val internet = InternetHold.findValidatedCellular(manager)
-          ?: error("Phone mobile data is unavailable")
-        SoftApTrace.stage("whip_uplink_network", "network" to internet)
-        client = OkHttpClient.Builder().socketFactory(internet.socketFactory)
-          .dns(object : okhttp3.Dns { override fun lookup(hostname: String) = internet.getAllByName(hostname).toList() })
-          .callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build()
+        // The phone's default network is its internet, whatever it is; the glasses link is not.
+        client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build()
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
         egl = EglBase.create()
         adm = JavaAudioDeviceModule.builder(context)
@@ -85,11 +93,15 @@ class PhoneWhipPublisher(
           }
         factory = PeerConnectionFactory.builder()
           .setOptions(PeerConnectionFactory.Options().apply {
-            // The receiver keeps Wi-Fi; this peer uses real cellular handles from the inventory.
-            networkIgnoreMask = 2 or 8 or 16 // WIFI, VPN, LOOPBACK
+            // Whatever the phone's internet is, Wi-Fi included. A candidate on the glasses link
+            // (it has no route out) simply never pairs with Cloudflare.
+            networkIgnoreMask = 8 or 16 // VPN, LOOPBACK
           })
           .setAudioDeviceModule(adm)
-          .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl!!.eglBaseContext, true, true))
+          .setVideoEncoderFactory(
+            if (passthrough != null) PassthroughEncoderFactory(passthrough)
+            else DefaultVideoEncoderFactory(egl!!.eglBaseContext, true, true),
+          )
           .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl!!.eglBaseContext))
           .createPeerConnectionFactory()
         val config = PeerConnection.RTCConfiguration(listOf(
@@ -104,6 +116,12 @@ class PhoneWhipPublisher(
         if (h264.isNotEmpty()) transceiver.setCodecPreferences(h264)
         val parameters = transceiver.sender.parameters
         parameters.encodings.forEach { it.maxBitrateBps = bitrate.coerceIn(250_000, 12_000_000) }
+        // A forwarded stream cannot be resized to match the uplink: the picture is whatever size the
+        // glasses sent. DISABLED stops resolution/framerate adaptation; it does not stop libwebrtc's
+        // bitrate frame dropper, so when the uplink target dips below the glasses rate frames can
+        // still be dropped before the encoder. That is handled downstream: PassthroughH264Encoder
+        // spots the gap and withholds the dependent deltas until the glasses send a fresh key frame.
+        if (passthrough != null) parameters.degradationPreference = RtpParameters.DegradationPreference.DISABLED
         transceiver.sender.parameters = parameters
         if (captureAudio) {
           val constraints = MediaConstraints().apply {
@@ -115,15 +133,58 @@ class PhoneWhipPublisher(
           peer!!.addTransceiver(audioTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
         }
         peer!!.createOffer(sdpObserver(onCreate = { offer ->
-          peer?.setLocalDescription(sdpObserver(onSet = { localSet = true; maybePost() }), offer)
+          peer?.setLocalDescription(sdpObserver(onSet = { post() }), offer)
         }), MediaConstraints())
         queue.postDelayed({ if (!connected && !closed.get()) fail("WHIP connection timed out") }, 35_000)
+        passthrough?.let { bridge ->
+          bridge.onKeyFrameWanted = { reason -> MediaLog.i(TAG, "passthrough waiting for a key frame: $reason") }
+          queue.postDelayed(object : Runnable {
+            override fun run() {
+              if (closed.get()) return
+              MediaLog.i(TAG, "passthrough ${bridge.snapshot()}")
+              queue.postDelayed(this, PASSTHROUGH_LOG_INTERVAL_MS)
+            }
+          }, PASSTHROUGH_LOG_INTERVAL_MS)
+        }
       } catch (error: Exception) { fail(error.message ?: "WHIP startup failed") }
     }
   }
 
   fun onPcm(bytes: ByteArray, rate: Int, channels: Int) {
     if (!closed.get() && captureAudio) pcm.push(bytes, rate, channels)
+  }
+
+  /**
+   * One encoded frame from the receiver, on the passthrough route. Unlike a decoded picture it
+   * cannot be dropped to catch up: every delta frame depends on the ones before it. So frames queue
+   * in order, and only when the queue overflows are they dropped, all of them, followed by a request
+   * for a key frame so the stream starts again from one.
+   */
+  fun onEncodedFrame(frame: EncodedFrameBuffer, receivedAtNs: Long) {
+    val bridge = passthrough ?: return
+    if (closed.get()) return
+    if (pendingEncoded.incrementAndGet() > MAX_PENDING_ENCODED_FRAMES) {
+      pendingEncoded.decrementAndGet()
+      bridge.noteDropped()
+      bridge.wantKeyFrame("publisher queue full")
+      return
+    }
+    frame.retain()
+    val queued = queue.post {
+      try {
+        if (!closed.get()) {
+          lastTimestamp = maxOf(System.nanoTime(), lastTimestamp + 1)
+          videoSource?.capturerObserver?.onFrameCaptured(VideoFrame(frame, 0, lastTimestamp))
+        }
+      } finally {
+        frame.release()
+        pendingEncoded.decrementAndGet()
+      }
+    }
+    if (!queued) {
+      frame.release()
+      pendingEncoded.decrementAndGet()
+    }
   }
 
   fun onVideoFrame(planes: I420Planes) {
@@ -157,9 +218,15 @@ class PhoneWhipPublisher(
     } catch (_: Exception) { buffer.release(); frameBusy.set(false) }
   }
 
-  private fun maybePost() {
+  /**
+   * POST the offer as soon as it is set, without waiting for candidates. The WHIP server is ICE-lite
+   * and its answer carries its own candidates, so this peer checks every local network against them
+   * and the one with a route out wins. Waiting for gathering to complete instead waited on STUN over
+   * links that have no internet, such as the glasses link, which never finishes.
+   */
+  private fun post() {
     val pc = peer ?: return
-    if (closed.get() || posted || !localSet || pc.iceGatheringState() != PeerConnection.IceGatheringState.COMPLETE) return
+    if (closed.get() || posted) return
     posted = true
     val http = client ?: return
     val request = Request.Builder().url(endpoint)
@@ -217,7 +284,7 @@ class PhoneWhipPublisher(
         else -> Unit
       }
     } }
-    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) { queue.post { maybePost() } }
+    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
     override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
     override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
     override fun onIceCandidate(candidate: IceCandidate) = Unit

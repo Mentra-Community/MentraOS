@@ -48,6 +48,7 @@ const fr = {
   home: {
     developmentBuild: "Version de développement",
     pairAgain: "Appairer à nouveau",
+    connectedToAnotherPhone: "Connectées à un autre téléphone",
     hardwareIncompatible: "Matériel Incompatible",
     hardwareIncompatibleMessage:
       "{{app}} nécessite du matériel qui n'est pas disponible sur vos lunettes connectées : {{missing}}",
@@ -60,6 +61,8 @@ const fr = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "Mettez vos lunettes en mode d'appairage",
+    livePairingScanInstructions:
+      "Allumez vos lunettes, puis appuyez trois fois sur le bouton d'alimentation pour passer en mode d'appairage.",
     livePairingScanBody: "Appuyez 3 fois sur le bouton d'alimentation pour passer en mode d'appairage.",
     livePairingScanSearching: "Recherche de vos lunettes",
     pairingModeAlertTitle: "Vos lunettes sont en mode d'appairage",
@@ -160,7 +163,7 @@ const fr = {
         "Aucun favori n'a été ajouté pour le moment. Appuyez sur le cœur d'un épisode pour l'ajouter à vos favoris !",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "Scanner un code QR",
     defaultHint: "Pointez la caméra vers un code QR",
     checkingPermission: "Vérification de l'autorisation caméra\u2026",

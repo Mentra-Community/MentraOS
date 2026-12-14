@@ -1,9 +1,11 @@
 /**
  * @fileoverview Core's fetcher for developers' miniapp URLs.
  *
- * The registry verifies a miniapp URL by reading its `miniapp.json`, and this
- * is the only code in Core that fetches a developer's URL. The developer
- * chooses the URL, so the fetcher guards against server-side request forgery:
+ * The registry verifies a miniapp URL by reading its `miniapp.json`, and a
+ * workspace admin's Process posts a form's source document to the route its
+ * miniapp declares on its backend (`postToMiniappBackend`). This is the only
+ * code in Core that fetches a developer's URL. The developer chooses the URL,
+ * so the fetcher guards against server-side request forgery:
  * - it accepts HTTPS on port 443 only, for the URL and every redirect;
  * - it resolves the host and refuses it unless every answer is public unicast
  *   (address-policy.ts);
@@ -11,7 +13,8 @@
  *   and the certificate check, so a second DNS answer can't move the request;
  * - it follows at most 3 redirects, checking each the same way, and none on a
  *   request that carries a bearer token;
- * - it reads at most 64 KB of body within 5 seconds overall;
+ * - it reads at most 64 KB of body within 5 seconds overall (a backend post:
+ *   1.25 MB within its own wait, and no redirects);
  * - it sends no cookies, and no credential except the bearer token of a
  *   sign-in challenge retry.
  *
@@ -31,6 +34,8 @@ export {isPublicAddress} from "./address-policy"
 
 /** The most body the fetcher reads, in bytes. */
 export const MINIAPP_FETCH_MAX_BYTES = 64 * 1024
+/** The most body a backend post reads, in bytes: a form template and a prepared document of 700 KB, in base64. */
+export const MINIAPP_POST_MAX_BYTES = 1280 * 1024
 /** The whole fetch, redirects included, in milliseconds. */
 export const MINIAPP_FETCH_TIMEOUT_MS = 5_000
 /** Redirects followed before the fetch gives up. */
@@ -129,7 +134,21 @@ interface Settings {
   timeoutMs: number
 }
 
-type HopResult = MiniappFetchResult | {kind: "redirect"; location: string | null}
+/** A backend post's answer: its status and body, whatever the status. */
+export type MiniappPostResult =
+  /** `retryAfter`: a `Retry-After` in seconds, when the answer carries one. */
+  | {kind: "answered"; status: number; body: string; retryAfter: number | null}
+  | {kind: "unreachable"; reason: MiniappUnreachableReason}
+
+type HopResult = MiniappFetchResult | MiniappPostResult | {kind: "redirect"; location: string | null}
+
+/** What one hop sends, and how its answer is read. */
+interface Hop {
+  request: string
+  /** `manifest` reads a `miniapp.json` (redirects, challenges); `post` answers any status with its body. */
+  mode: "manifest" | "post"
+  maxBytes: number
+}
 
 async function fetchManifest(settings: Settings, url: string, options: MiniappFetchOptions): Promise<MiniappFetchResult> {
   const bearer = options.bearer
@@ -143,7 +162,12 @@ async function fetchManifest(settings: Settings, url: string, options: MiniappFe
   const timer = setTimeout(() => deadline.abort(), settings.timeoutMs)
   try {
     for (let redirects = 0; ; redirects++) {
-      const hop = await fetchHop(settings, target, bearer, deadline.signal)
+      const hop = (await fetchHop(
+        settings,
+        target,
+        {request: requestText(target, "GET", bearer), mode: "manifest", maxBytes: MINIAPP_FETCH_MAX_BYTES},
+        deadline.signal,
+      )) as MiniappFetchResult | {kind: "redirect"; location: string | null}
       if (hop.kind !== "redirect") {
         // Only the URL's own server may ask for a token: the retry carrying
         // it goes to the URL and follows no redirect. A 401 to the token is
@@ -160,6 +184,37 @@ async function fetchManifest(settings: Settings, url: string, options: MiniappFe
   } finally {
     clearTimeout(timer)
   }
+}
+
+/**
+ * POST a JSON body to a miniapp backend's URL with the person's miniapp token, through the same guards, and answer
+ * its status and body. It follows no redirect (a redirect is `bad_redirect`) and gives up after `timeoutMs`.
+ */
+export function postToMiniappBackend(
+  url: string,
+  options: {bearer: string; json: string; timeoutMs: number},
+  config: MiniappFetcherConfig = {},
+): Promise<MiniappPostResult> {
+  if (!BEARER_TOKEN.test(options.bearer)) throw new TypeError("postToMiniappBackend: the bearer token isn't a valid token")
+  let target: URL
+  try {
+    target = new URL(url)
+  } catch {
+    return Promise.resolve(postUnreachable("bad_url"))
+  }
+  if (!isFetchable(target)) return Promise.resolve(postUnreachable("bad_url"))
+  const settings: Settings = {
+    resolve: config.resolve ?? resolveSystem,
+    dial: config.dial ?? (address => ({host: address, port: HTTPS_PORT})),
+    ca: config.ca,
+    timeoutMs: options.timeoutMs,
+  }
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), settings.timeoutMs)
+  const hop: Hop = {request: requestText(target, "POST", options.bearer, options.json), mode: "post", maxBytes: MINIAPP_POST_MAX_BYTES}
+  return fetchHop(settings, target, hop, deadline.signal)
+    .then(result => (result.kind === "answered" || result.kind === "unreachable" ? result : postUnreachable("bad_redirect")) as MiniappPostResult)
+    .finally(() => clearTimeout(timer))
 }
 
 /** `<url>/miniapp.json`, or null for a URL the fetcher never requests. */
@@ -198,7 +253,7 @@ function hostOf(url: URL): string {
   return hostname.endsWith(".") ? hostname.slice(0, -1) : hostname
 }
 
-async function fetchHop(settings: Settings, url: URL, bearer: string | undefined, signal: AbortSignal): Promise<HopResult> {
+async function fetchHop(settings: Settings, url: URL, hop: Hop, signal: AbortSignal): Promise<HopResult> {
   const host = hostOf(url)
   if (host === "") return unreachable("bad_url")
   let addresses: string[]
@@ -214,20 +269,20 @@ async function fetchHop(settings: Settings, url: URL, bearer: string | undefined
     return unreachable("private_address")
   }
 
-  const request = requestText(url, host, bearer)
   // IPv4 first: a container often has no IPv6 route even when the host has one.
   const ordered = [...addresses.filter(address => net.isIPv4(address)), ...addresses.filter(address => !net.isIPv4(address))]
   for (const address of ordered) {
     if (signal.aborted) return unreachable("timeout")
-    const result = await exchange(settings, address, host, request, url.href, signal)
+    const result = await exchange(settings, address, host, hop, url.href, signal)
     if (result !== CONNECT_FAILED) return result
   }
   return unreachable("connect")
 }
 
-function requestText(url: URL, host: string, bearer: string | undefined): string {
+function requestText(url: URL, method: "GET" | "POST", bearer: string | undefined, json?: string): string {
+  const host = hostOf(url)
   const lines = [
-    `GET ${url.pathname}${url.search} HTTP/1.1`,
+    `${method} ${url.pathname}${url.search} HTTP/1.1`,
     `Host: ${net.isIPv6(host) ? `[${host}]` : host}`,
     `User-Agent: ${USER_AGENT}`,
     "Accept: application/json",
@@ -235,7 +290,10 @@ function requestText(url: URL, host: string, bearer: string | undefined): string
     "Connection: close",
   ]
   if (bearer !== undefined) lines.push(`Authorization: Bearer ${bearer}`)
-  return `${lines.join("\r\n")}\r\n\r\n`
+  if (json === undefined) return `${lines.join("\r\n")}\r\n\r\n`
+  const body = Buffer.from(json, "utf8")
+  lines.push("Content-Type: application/json", `Content-Length: ${body.byteLength}`)
+  return `${lines.join("\r\n")}\r\n\r\n${body.toString("latin1")}`
 }
 
 const CONNECT_FAILED = Symbol("connect failed")
@@ -248,7 +306,7 @@ function exchange(
   settings: Settings,
   address: string,
   host: string,
-  request: string,
+  hop: Hop,
   finalUrl: string,
   signal: AbortSignal,
 ): Promise<HopResult | typeof CONNECT_FAILED> {
@@ -257,7 +315,7 @@ function exchange(
     const hostIsAddress = net.isIP(host) !== 0
     let phase: "tcp" | "tls" | "http" = "tcp"
     let settled = false
-    const reader = new ResponseReader(finalUrl)
+    const reader = new ResponseReader(finalUrl, hop.mode, hop.maxBytes)
 
     const socket = tls.connect({
       host: target.host,
@@ -292,7 +350,7 @@ function exchange(
       // without SNI, as to an address literal.
       if (identityError(host, socket.getPeerCertificate())) return finish(unreachable("tls"))
       phase = "http"
-      socket.write(request)
+      socket.write(Buffer.from(hop.request, "latin1"))
     })
     socket.on("data", (chunk: Buffer) => {
       if (settled) return
@@ -329,8 +387,14 @@ class ResponseReader {
   private interimBytes = 0
   private body: BodyReader | null = null
   private etag: string | null = null
+  private retryAfter: number | null = null
+  private status = 0
 
-  constructor(private readonly finalUrl: string) {}
+  constructor(
+    private readonly finalUrl: string,
+    private readonly mode: Hop["mode"],
+    private readonly maxBytes: number,
+  ) {}
 
   /** Feeds bytes; answers the hop's result once there is one. */
   push(chunk: Buffer): HopResult | null {
@@ -363,6 +427,13 @@ class ResponseReader {
 
   private onHead(head: ParsedHead, rest: Buffer): HopResult | null {
     const {status, headers} = head
+    this.status = status
+    if (this.mode === "post") {
+      if (REDIRECT_STATUSES.has(status)) return unreachable("bad_redirect")
+      const retryAfter = headers.get("retry-after")?.[0]?.trim() ?? ""
+      this.retryAfter = /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : null
+      return this.readBody(headers, rest)
+    }
     if (REDIRECT_STATUSES.has(status)) {
       const location = headers.get("location")
       return {kind: "redirect", location: location?.length === 1 ? location[0]! : null}
@@ -373,12 +444,15 @@ class ResponseReader {
     }
     if (REFUSED_STATUSES.has(status)) return {kind: "refused", status}
     if (status !== 200) return unreachable("bad_response")
+    this.etag = headers.get("etag")?.[0] ?? null
+    return this.readBody(headers, rest)
+  }
 
+  private readBody(headers: Map<string, string[]>, rest: Buffer): HopResult | null {
     const encoding = (headers.get("content-encoding") ?? []).join(",").trim().toLowerCase()
     if (encoding !== "" && encoding !== "identity") return unreachable("bad_response")
-    const body = bodyReader(headers)
+    const body = bodyReader(headers, this.maxBytes)
     if (body === "too_large" || body === "bad_response") return unreachable(body)
-    this.etag = headers.get("etag")?.[0] ?? null
     this.body = body
     return rest.length > 0 ? this.pushBody(rest) : this.body.done ? this.complete() : null
   }
@@ -393,6 +467,7 @@ class ResponseReader {
   private complete(): HopResult {
     if (!this.body) return unreachable("connect")
     const body = new TextDecoder("utf-8").decode(this.body.bytes())
+    if (this.mode === "post") return {kind: "answered", status: this.status, body, retryAfter: this.retryAfter}
     return {kind: "ok", manifest: {finalUrl: this.finalUrl, status: 200, body, etag: this.etag}}
   }
 }
@@ -433,11 +508,11 @@ interface BodyReader {
   bytes(): Buffer
 }
 
-function bodyReader(headers: Map<string, string[]>): BodyReader | "too_large" | "bad_response" {
+function bodyReader(headers: Map<string, string[]>, maxBytes: number): BodyReader | "too_large" | "bad_response" {
   const transferEncoding = headers.get("transfer-encoding")
   if (transferEncoding) {
     const codings = transferEncoding.join(",").split(",").map(coding => coding.trim().toLowerCase())
-    return codings.length === 1 && codings[0] === "chunked" ? new ChunkedBody() : "bad_response"
+    return codings.length === 1 && codings[0] === "chunked" ? new ChunkedBody(maxBytes) : "bad_response"
   }
   const contentLength = headers.get("content-length")
   if (contentLength) {
@@ -446,9 +521,9 @@ function bodyReader(headers: Map<string, string[]>): BodyReader | "too_large" | 
     const [value] = [...values]
     if (!/^\d{1,15}$/.test(value!)) return "bad_response"
     const length = Number(value)
-    return length > MINIAPP_FETCH_MAX_BYTES ? "too_large" : new LengthBody(length)
+    return length > maxBytes ? "too_large" : new LengthBody(length)
   }
-  return new UntilCloseBody()
+  return new UntilCloseBody(maxBytes)
 }
 
 class LengthBody implements BodyReader {
@@ -478,10 +553,11 @@ class UntilCloseBody implements BodyReader {
   readonly done = false
   private readonly chunks: Buffer[] = []
   private received = 0
+  constructor(private readonly maxBytes: number) {}
 
   push(chunk: Buffer): BodyState {
     this.received += chunk.length
-    if (this.received > MINIAPP_FETCH_MAX_BYTES) return "too_large"
+    if (this.received > this.maxBytes) return "too_large"
     this.chunks.push(chunk)
     return "more"
   }
@@ -501,11 +577,12 @@ class ChunkedBody implements BodyReader {
   private readonly chunks: Buffer[] = []
   private received = 0
   private raw = 0
+  constructor(private readonly maxBytes: number) {}
 
   push(chunk: Buffer): BodyState {
     if (this.done) return "done"
     this.raw += chunk.length
-    if (this.raw > MINIAPP_FETCH_MAX_BYTES + MAX_CHUNK_FRAMING_BYTES) return "too_large"
+    if (this.raw > this.maxBytes + MAX_CHUNK_FRAMING_BYTES) return "too_large"
     this.pending = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk])
     for (;;) {
       if (this.state === "data") {
@@ -542,7 +619,7 @@ class ChunkedBody implements BodyReader {
         continue
       }
       this.received += length
-      if (this.received > MINIAPP_FETCH_MAX_BYTES) return "too_large"
+      if (this.received > this.maxBytes) return "too_large"
       this.remaining = length
       this.state = "data"
     }
@@ -656,6 +733,10 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<{ok:
       },
     )
   })
+}
+
+function postUnreachable(reason: MiniappUnreachableReason): MiniappPostResult {
+  return {kind: "unreachable", reason}
 }
 
 function unreachable(reason: MiniappUnreachableReason): MiniappFetchResult {

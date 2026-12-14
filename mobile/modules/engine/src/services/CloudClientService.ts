@@ -27,7 +27,7 @@ import {Platform} from "react-native"
 import type {
   AudioPosition,
   AudioSubscription,
-  FleetDesiredState,
+  FleetDesiredStateWithPins,
   FleetReport,
   TranscriptionData,
   TranslationData,
@@ -123,6 +123,7 @@ let translationUnsubscribe: (() => void) | null = null
 let authStateUnsubscribe: (() => void) | null = null
 let localDevRuntimeToken: {runtimeUrl: string; token: string; expiresAtMs: number} | null = null
 let lc3FrameSizeUnsubscribe: (() => void) | null = null
+let networkPathUnsubscribe: (() => void) | null = null
 let coreTokenSyncPromise: Promise<string> | null = null
 
 const localMiniappUserIdentity = new LocalMiniappUserIdentity({
@@ -461,6 +462,31 @@ function stopAuthWatch(): void {
   authStateUnsubscribe = null
 }
 
+/**
+ * iOS's native internet-path monitor reports a change that strands sockets opened on the old
+ * path (joining the glasses' hotspot, Wi-Fi to cellular). A WebSocket left on it can sit dead
+ * without closing until the liveness ping notices, tens of seconds later; replace it now.
+ */
+function ensureNetworkPathWatch(): void {
+  if (networkPathUnsubscribe || Platform.OS !== "ios") return
+  try {
+    const subscription = BluetoothSdk.addListener("network_path_changed", ({from, to}) => {
+      const c = client
+      if (!c) return
+      console.log(`${LOG_TAG}: network path changed (${from} -> ${to}); reconnecting runtime now`)
+      c.runtime.reconnectNow(`network path changed: ${from} -> ${to}`)
+    })
+    networkPathUnsubscribe = () => subscription.remove()
+  } catch (err) {
+    console.warn(`${LOG_TAG}: network path watch unavailable: ${(err as Error)?.message ?? err}`)
+  }
+}
+
+function stopNetworkPathWatch(): void {
+  networkPathUnsubscribe?.()
+  networkPathUnsubscribe = null
+}
+
 function emitTranscript(data: TranscriptionData): void {
   for (const l of transcriptListeners) {
     try {
@@ -717,6 +743,7 @@ export const cloudClientService = {
   init(): void {
     if (client) return
     ensureAuthWatch()
+    ensureNetworkPathWatch()
     construct()
   },
 
@@ -816,6 +843,7 @@ export const cloudClientService = {
     }
     stopLc3FrameSizeWatcher()
     stopAuthWatch()
+    stopNetworkPathWatch()
     clearRuntimeEventSubscriptions()
     clearPersistentFailureAlarm()
     const wasConnected = connected
@@ -1027,6 +1055,11 @@ export const cloudClientService = {
         return getCoreClient().fleet.report(...args)
       },
 
+      /** A managed setting's file from the signed-in account's workspace, its bytes unchecked. */
+      configurationFile(sha256: string) {
+        return getCoreClient().fleet.configurationFile(sha256)
+      },
+
       /**
        * Sends a Fleet batch as `expected` and only as it. The current client must have been built for the same Core
        * as `expected.coreUrl` (compared the way Fleet partitions compare Core URLs, so another spelling of one Core
@@ -1073,7 +1106,7 @@ export const cloudClientService = {
       async desiredStateAs(
         expected: {coreUrl: string; mentraUserId: string},
         opts?: {signal?: AbortSignal},
-      ): Promise<FleetDesiredState> {
+      ): Promise<FleetDesiredStateWithPins> {
         const c = client
         if (!c?.core) throw new SessionChangedError("signed_out")
         if (!clientCoreUrl || !sameCoreUrl(clientCoreUrl, expected.coreUrl))

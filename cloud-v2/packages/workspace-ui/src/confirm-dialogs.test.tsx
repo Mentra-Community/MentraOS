@@ -64,6 +64,9 @@ function serve(detail: unknown, members: unknown, world: World, calls: Call[]): 
       world.credentials = world.credentials.filter((other) => other.credentialId !== credential[1]);
       return reply(204);
     }
+    if (method === "POST" && path === `${WS}/invitations`) {
+      return reply(201, { invitationId: "inv_resent", inviteUrl: "https://example.test/join#resent", expiresAt: "2026-12-14T00:00:00.000Z" });
+    }
     if ((method === "POST" && path === `${WS}/leave`) || (method === "DELETE" && path === WS)) return reply(204);
     return reply(404, { error: "not_found" });
   };
@@ -239,6 +242,26 @@ describe("Revoke invitation", () => {
     await until(() => findAll('[role="alert"]', theDialog()).length === 1, "the refusal");
     expect(find('[role="alert"]', theDialog()).textContent).toBe("You do not have permission to do that.");
     expect(document.activeElement).toBe(inDialog("Revoke"));
+  });
+});
+
+describe("Resend invitation", () => {
+  test("shows the new link in a dialog over the row, not on the page; a failure is shown in the row", async () => {
+    const { world } = await mount("owner", (api) => <WorkspacePendingInvitationsPanel api={api} workspaceId={WORKSPACE_ID} />);
+    await click(trigger("More for newbie@acme.test"));
+    await click(byText("Resend", '[role="menuitem"]'));
+    await until(() => openDialogs().length === 1, "the link's dialog");
+    expect(theDialog().textContent).toContain("https://example.test/join#resent");
+    // The dialog is the only place it is shown.
+    expect(document.body.textContent!.split("https://example.test/join#resent")).toHaveLength(2);
+    await click(inDialog("Done"));
+    expect(openDialogs()).toHaveLength(0);
+
+    world.refuse = (call) => (call.method === "POST" ? reply(403, { error: "forbidden" }) : undefined);
+    await click(trigger("More for boss@acme.test"));
+    await click(byText("Resend", '[role="menuitem"]'));
+    await until(() => findAll('[role="alert"]').length === 1, "the refusal");
+    expect(find('[role="alert"]').closest("tr")!.textContent).toContain("boss@acme.test");
   });
 });
 

@@ -128,6 +128,105 @@ export type TranscriptionLanguage =
   | CodeMap[LanguageHint]
   | (typeof EXTRA_REGIONAL_TAGS)[number];
 
+/** Each language's English name and its name in that language ("uk": Ukrainian, Українська). */
+const LANGUAGE_NAMES: Record<
+  LanguageHint,
+  { name: string; nativeName: string }
+> = {
+  af: { name: "Afrikaans", nativeName: "Afrikaans" },
+  am: { name: "Amharic", nativeName: "አማርኛ" },
+  ar: { name: "Arabic", nativeName: "العربية" },
+  az: { name: "Azerbaijani", nativeName: "Azərbaycan" },
+  be: { name: "Belarusian", nativeName: "Беларуская" },
+  bg: { name: "Bulgarian", nativeName: "Български" },
+  bn: { name: "Bengali", nativeName: "বাংলা" },
+  bs: { name: "Bosnian", nativeName: "Bosanski" },
+  ca: { name: "Catalan", nativeName: "Català" },
+  cs: { name: "Czech", nativeName: "Čeština" },
+  cy: { name: "Welsh", nativeName: "Cymraeg" },
+  da: { name: "Danish", nativeName: "Dansk" },
+  de: { name: "German", nativeName: "Deutsch" },
+  el: { name: "Greek", nativeName: "Ελληνικά" },
+  en: { name: "English", nativeName: "English" },
+  es: { name: "Spanish", nativeName: "Español" },
+  et: { name: "Estonian", nativeName: "Eesti" },
+  eu: { name: "Basque", nativeName: "Euskara" },
+  fa: { name: "Persian", nativeName: "فارسی" },
+  fi: { name: "Finnish", nativeName: "Suomi" },
+  fr: { name: "French", nativeName: "Français" },
+  gl: { name: "Galician", nativeName: "Galego" },
+  gu: { name: "Gujarati", nativeName: "ગુજરાતી" },
+  he: { name: "Hebrew", nativeName: "עברית" },
+  hi: { name: "Hindi", nativeName: "हिन्दी" },
+  hr: { name: "Croatian", nativeName: "Hrvatski" },
+  hu: { name: "Hungarian", nativeName: "Magyar" },
+  hy: { name: "Armenian", nativeName: "Հայերեն" },
+  id: { name: "Indonesian", nativeName: "Bahasa Indonesia" },
+  it: { name: "Italian", nativeName: "Italiano" },
+  ja: { name: "Japanese", nativeName: "日本語" },
+  ka: { name: "Georgian", nativeName: "ქართული" },
+  kk: { name: "Kazakh", nativeName: "Қазақ" },
+  kn: { name: "Kannada", nativeName: "ಕನ್ನಡ" },
+  ko: { name: "Korean", nativeName: "한국어" },
+  lt: { name: "Lithuanian", nativeName: "Lietuvių" },
+  lv: { name: "Latvian", nativeName: "Latviešu" },
+  mk: { name: "Macedonian", nativeName: "Македонски" },
+  ml: { name: "Malayalam", nativeName: "മലയാളം" },
+  mr: { name: "Marathi", nativeName: "मराठी" },
+  ms: { name: "Malay", nativeName: "Bahasa Melayu" },
+  nb: { name: "Norwegian Bokmål", nativeName: "Norsk bokmål" },
+  ne: { name: "Nepali", nativeName: "नेपाली" },
+  nl: { name: "Dutch", nativeName: "Nederlands" },
+  no: { name: "Norwegian", nativeName: "Norsk" },
+  pa: { name: "Punjabi", nativeName: "ਪੰਜਾਬੀ" },
+  pl: { name: "Polish", nativeName: "Polski" },
+  pt: { name: "Portuguese", nativeName: "Português" },
+  ro: { name: "Romanian", nativeName: "Română" },
+  ru: { name: "Russian", nativeName: "Русский" },
+  sk: { name: "Slovak", nativeName: "Slovenčina" },
+  sl: { name: "Slovenian", nativeName: "Slovenščina" },
+  sq: { name: "Albanian", nativeName: "Shqip" },
+  sr: { name: "Serbian", nativeName: "Српски" },
+  sv: { name: "Swedish", nativeName: "Svenska" },
+  sw: { name: "Swahili", nativeName: "Kiswahili" },
+  ta: { name: "Tamil", nativeName: "தமிழ்" },
+  te: { name: "Telugu", nativeName: "తెలుగు" },
+  th: { name: "Thai", nativeName: "ไทย" },
+  tl: { name: "Tagalog", nativeName: "Tagalog" },
+  tr: { name: "Turkish", nativeName: "Türkçe" },
+  uk: { name: "Ukrainian", nativeName: "Українська" },
+  ur: { name: "Urdu", nativeName: "اردو" },
+  vi: { name: "Vietnamese", nativeName: "Tiếng Việt" },
+  zh: { name: "Chinese", nativeName: "中文" },
+};
+
+/**
+ * A tag's or code's language names, from its primary subtag ("uk-UA" -> Ukrainian, Українська); null for an unknown
+ * or missing tag.
+ */
+export function languageNames(
+  tag: string | null | undefined,
+): { name: string; nativeName: string } | null {
+  const code = languageCode(tag);
+  return code ? LANGUAGE_NAMES[code] : null;
+}
+
+/**
+ * The registry code of a tag or code: its primary subtag ("uk-UA" -> "uk"), or the code whose canonical tag shares it
+ * ("fil-PH" -> "tl"); null for an unknown or missing tag.
+ */
+export function languageCode(
+  tag: string | null | undefined,
+): LanguageHint | null {
+  if (!tag) return null;
+  const primary = tag.split(/[-_]/)[0].toLowerCase();
+  if (primary in LANGUAGE_NAMES) return primary as LanguageHint;
+  const match = Object.entries(CANONICAL_TAG_BY_CODE).find(
+    ([, canonical]) => canonical.split("-")[0] === primary,
+  );
+  return match ? (match[0] as LanguageHint) : null;
+}
+
 /** Every supported hint code, sorted, deduped. */
 export const SUPPORTED_LANGUAGE_HINTS = Object.freeze(
   [...new Set(Object.keys(CANONICAL_TAG_BY_CODE))].sort(),

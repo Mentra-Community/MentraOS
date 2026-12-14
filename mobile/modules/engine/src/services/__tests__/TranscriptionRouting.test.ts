@@ -120,6 +120,23 @@ describe("what runs", () => {
     expect(needsCloud(listener("localOnly"), "local", "local")).toBe(false)
     expect(needsLocal(listener("localOnly"), null, state())).toBe(true)
   })
+
+  test("no listener runs the picked model in a language it doesn't transcribe", () => {
+    // A Russian localOnly listener with an English model picked would only get English text.
+    const russian = listener("localOnly", "transcription:ru-RU")
+    expect(needsLocal(russian, null, state())).toBe(false)
+    expect(needsLocal(russian, "local", state())).toBe(false)
+    expect(needsLocal(russian, "local", state({pickedLanguage: "ru-RU"}))).toBe(true)
+    expect(needsLocal(listener("preferCloud", "transcription:ru-RU"), null, state({cloudConnected: false}))).toBe(false)
+    expect(needsLocal(listener("preferCloud"), null, state({cloudConnected: false}))).toBe(true)
+  })
+
+  test("hints keep preferLocal from starting on-device, but not from finishing there or from a cloud outage", () => {
+    const hinted = state({hints: ["en", "ja"]})
+    expect(needsLocal(listener("preferLocal"), "cloud", hinted)).toBe(false)
+    expect(needsLocal(listener("preferLocal"), "local", hinted)).toBe(true)
+    expect(needsLocal(listener("preferLocal"), null, {...hinted, cloudConnected: false})).toBe(true)
+  })
 })
 
 describe("utterance tracking", () => {
@@ -134,6 +151,33 @@ describe("utterance tracking", () => {
     // A late result for the same speech can still come from the other recognizer.
     expect(tracker.busy("cloud", "transcription:auto", 200 + SOURCE_QUIET_MS - 1)).toBe(true)
     expect(tracker.busy("cloud", "transcription:auto", 200 + SOURCE_QUIET_MS)).toBe(false)
+  })
+
+  test("every transcript of an utterance opened when its first one came, per source", () => {
+    const tracker = new UtteranceTracker()
+    expect(tracker.openedAt("local", 100)).toBe(100)
+    tracker.note("local", "transcription:en-US", false, 100)
+    expect(tracker.openedAt("local", 900)).toBe(100)
+    tracker.note("local", "transcription:en-US", false, 900)
+    // The other source's utterances are its own; after a final, the next transcript opens one.
+    expect(tracker.openedAt("cloud", 1000)).toBe(1000)
+    tracker.note("local", "transcription:en-US", true, 1500)
+    expect(tracker.openedAt("local", 2000)).toBe(2000)
+    // An open utterance that went stale is over too.
+    tracker.note("local", "transcription:en-US", false, 2000)
+    expect(tracker.openedAt("local", 2000 + UTTERANCE_STALE_MS)).toBe(2000 + UTTERANCE_STALE_MS)
+  })
+
+  test("a cloud utterance keeps its start across a language change, and the next one doesn't inherit it", () => {
+    const tracker = new UtteranceTracker()
+    tracker.note("cloud", "transcription:en-US", false, 100, "u1")
+    // Its language detected anew mid-utterance: another stream, the same utterance.
+    expect(tracker.openedAt("cloud", 600, "u1")).toBe(100)
+    tracker.note("cloud", "transcription:es-ES", false, 600, "u1")
+    expect(tracker.openedAt("cloud", 1200, "u1")).toBe(100)
+    tracker.note("cloud", "transcription:es-ES", true, 1200, "u1")
+    // The next utterance, back in the first language, opens when it comes.
+    expect(tracker.openedAt("cloud", 2000, "u2")).toBe(2000)
   })
 
   test("an utterance whose final never comes ends after the stale window", () => {

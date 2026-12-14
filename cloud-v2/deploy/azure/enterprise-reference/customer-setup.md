@@ -1,8 +1,171 @@
 # Mentra Private Deployment customer setup
 
 Start with the [cloud-neutral contract](../../private-deployment.md). This runbook
-applies it to Azure Container Apps, Cosmos DB's Mongo-compatible API, Entra,
-ACS, and ACR.
+applies it to Azure Container Apps, Entra, ACS, and ACR, with Core's data in a
+MongoDB database the company provides (see [The database](#the-database)).
+
+## The database
+
+Core keeps its data in MongoDB, and needs a **MongoDB 8.0 replica set with
+transactions**: workspace changes are transactions across collections. Setup
+creates no database. The company provides one and gives setup its connection
+string, which setup stores in the deployment's Key Vault as `mongo-url`; only
+Core reads it. The connection string names the database after the host, for
+example `mongodb+srv://USER:PASSWORD@cluster0.example.mongodb.net/mentra-private?retryWrites=true&w=majority`.
+
+- **Recommended: MongoDB Atlas on Azure.** Create an Atlas organization from
+  the Azure portal or Marketplace (MongoDB Atlas, an Azure Native Integration),
+  so Atlas is billed through the Azure subscription, then create a dedicated
+  cluster (M30 or above for production; M10 for a trial) on MongoDB 8.0, in the
+  same Azure region as the deployment. Core reaches it only through a private
+  endpoint ([below](#connecting-atlas-privately)), and the Atlas IP access list
+  stays empty, so the database is never reachable from the internet. Create a
+  database user for Core with `readWrite` on its database only. Atlas runs in
+  MongoDB's Azure account, in the region you choose, and backs it up (Cloud
+  Backup with point-in-time restore, configured in Atlas).
+- **Allowed: a MongoDB replica set you run**, MongoDB 8.0 with at least three
+  members, on Azure Kubernetes Service or virtual machines. Backups, upgrades,
+  monitoring and its network are yours: connect it to the deployment's network
+  (`vnet-<deployment>`) with VNet peering or a private endpoint of your own. Azure Container Apps is not suitable for
+  a database: it has no stable storage or member identity for a replica set.
+- **Not supported: Azure Cosmos DB for MongoDB (RU or vCore) and Azure
+  DocumentDB.** They implement part of MongoDB's API, and Core is built and
+  tested against MongoDB itself. Mentra runs and tests one database everywhere,
+  rather than working around each compatible service's differences.
+
+### Creating MongoDB Atlas on Azure
+
+These are the steps Mentra ran for its own reference stack.
+
+1. In the Azure portal, create **MongoDB Atlas – An Azure Native Integration**
+   (Marketplace offer `mongodb_atlas_azure_native_prod`, plan "Pay as You Go",
+   monthly term). Fill in the subscription, resource group, resource name,
+   region (the deployment's region; Mentra's is West US 2) and a name for a new
+   Atlas organization, which is linked to that subscription for billing. The
+   price shown is $0.00 up front plus metered usage: the clusters are what cost
+   money.
+2. **Create** accepts MongoDB's and Microsoft's terms, authorizes Microsoft to
+   bill the subscription's payment method monthly, and shares the creator's
+   contact details with MongoDB. The deployment takes about 2.5 minutes.
+3. On the new resource, **Go to MongoDB Atlas** creates an Atlas login for the
+   signed-in Azure user's email address and emails it a link to set a password.
+   Do this as an Azure user whose address receives mail: a
+   `*.onmicrosoft.com` user with no mailbox gets no email and cannot get into
+   the organization, and this flow cannot change the address.
+4. If that already happened, invite a person with a real mailbox as a guest in
+   the tenant, give them Contributor on the Atlas resource's resource group, and
+   have them click **Go to MongoDB Atlas** while signed in to Azure. Atlas links
+   their Atlas login, existing or new, to the organization. With the tenant's
+   security defaults on, the guest first enrolls multi-factor sign-in.
+
+Create the Atlas resource as an Azure user who already has a working mailbox.
+MongoDB sends its first email the moment the resource is created, and once an
+address bounces MongoDB suppresses it: no later email reaches it, and Mentra had
+to start over with another user.
+
+### Connecting Atlas privately
+
+Every new deployment's Container Apps environment is created in its own virtual
+network, `vnet-<deployment>` (`network.bicep`): a `/23` subnet delegated to
+the environment and a `/27` for private endpoints, in `10.40.0.0/16`. Core reaches
+Atlas through an Azure private endpoint in that network, which Atlas accepts
+only once it is registered there. The apps stay public. Atlas's private
+hostnames are public DNS records that resolve to the endpoint's private IP, so
+no private DNS zone is needed.
+
+1. In the Atlas project, create the Azure private endpoint service in the
+   deployment's region (with the Atlas CLI, signed in with `atlas auth login`):
+   `atlas privateEndpoints azure create --region US_WEST_2 --projectId PROJECT_ID`.
+   After a minute or two, `atlas privateEndpoints azure describe SERVICE_ID
+   --projectId PROJECT_ID --output json` shows `privateLinkServiceResourceId`.
+   In the Atlas UI this is **Network Access → Private Endpoint → Dedicated
+   Cluster → Add Private Endpoint → Azure**.
+2. Give setup that resource ID when it asks for the Atlas private endpoint
+   service (`atlasPrivateLinkServiceId` in `--config`). Setup creates the
+   network and the endpoint with the registry and Key Vault.
+3. Before deploying Core, setup prints the one Atlas command that registers the
+   endpoint, with its resource ID and private IP:
+   `atlas privateEndpoints azure interfaces create SERVICE_ID --projectId
+   PROJECT_ID --privateEndpointId ... --privateEndpointIpAddress ...`. In the
+   Atlas UI, the same two values go in the last step of the private endpoint
+   dialog. Atlas shows the endpoint as available within a few minutes.
+4. In Atlas, **Connect → Private Endpoint** gives the cluster's private
+   connection string (`mongodb+srv://...-pl-0...mongodb.net`). Add the
+   database name after the host and give it to setup, which stores it as
+   `mongo-url`.
+
+Cost: Azure bills the private endpoint about $7 a month ($0.01 an hour) plus
+$0.01 per GB through it; Atlas bills $0.03 per GB through Private Link. The
+cluster is the main cost (an M10 is about $60 a month, an M30 about $400).
+
+A Container Apps environment cannot be moved into a network, so a deployment
+created before the network (with no `virtualNetworkName` in its configuration)
+keeps its environment outside one, and setup does not move it. Moving it means
+creating the environment again in a network, with Core offline meanwhile; ask
+Mentra before doing so.
+
+To set or change the connection string, run setup again with
+`--mongo-url-stdin` and the string on standard input; guided setup asks for it
+when Key Vault has none. Core reads a changed one within about 30 minutes, when
+Container Apps refreshes its Key Vault references, or at its next restart.
+
+## Fleet
+
+Fleet adds **Mentra Portal**, the workspace portal with Fleet Management and,
+for Organization Admins, the organization view (Overview, People and Devices
+of every account on the deployment), and **MFM** (Mentra Fleet Management), the
+service behind them, to the deployment. Turn it on with `setup.sh --fleet` (or
+`"fleet": true` in `--config`). Both run in the deployment's own Container Apps
+environment, from the release's images imported into its own registry:
+
+- Mentra Portal is its own app, on its own Azure address
+  (`ca-<deployment>-portal`), and relays its API to Core. People sign in to it
+  through Core's sign-in server with their Entra account, as they do to the
+  admin portal.
+- MFM runs as two apps, `ca-<deployment>-fleet` (requests) and
+  `ca-<deployment>-fleet-wk` (aggregation and the 15-minute overview). Its
+  ingress is internal: only Core reaches it, and Core forwards phones' reports
+  and the portals' Fleet requests to it and nowhere else. Fleet data stays in
+  the deployment.
+- MFM keeps its data in **its own database**, never Core's: a second database
+  on the same replica set (or another one), with its own database user that has
+  `readWrite` on that database only, reached the same private way. Setup asks
+  for its connection string (hidden; `--fleet-mongo-url-stdin` for automation)
+  and stores it in Key Vault as `fleet-mongo-url`; only MFM reads it. On Atlas:
+
+  ```bash
+  atlas dbusers create --projectId ATLAS_PROJECT_ID --username mentra-fleet \
+    --password "$(openssl rand -hex 24)" --role readWrite@mentra-fleet --scope CLUSTER_NAME
+  ```
+
+  then use the cluster's private endpoint connection string with that user and
+  `/mentra-fleet` as the database.
+- Core and MFM share two secrets, which setup creates in Key Vault
+  (`fleet-forwarding-secret`, `fleet-service-secret`, and each in the form its
+  reader takes it, `fleet-forwarding-secrets` and `core-service-secrets`).
+- Mentra Portal can have its own web address: with `--fleet`, setup asks for
+  one (`portalHostname`, such as `portal.example.com`; Enter keeps its Azure
+  address). It joins the workspace address's DNS step: a DNS-only CNAME to the
+  portal app and an `asuid.` TXT record, which setup prints, adds itself when
+  the zone is in Azure DNS, and checks before binding the address and its
+  certificate. Setup asks only when Fleet is turned on at installation.
+- Organization Admins are the addresses in `coreAdminEmails` and, for a whole
+  domain, `coreAdminEmailDomains`, each a verified email in one of
+  `verifiedEmailDomains`.
+
+Mentra Portal's and MFM's images are private: set `SOURCE_REGISTRY_USERNAME`
+and `SOURCE_REGISTRY_PASSWORD` to the pull credential Mentra gives you before
+running setup.
+
+MFM keeps every raw record a phone reports, for as long as the account exists,
+in an archive in the deployment's own storage account (`mfm<unique>`, container
+`fleet-archive`), which setup creates. The account takes no keys: only MFM's
+identity may read, write and delete there (Storage Blob Data Contributor on the
+container), and it reaches it with Entra sign-in over the storage account's
+public endpoint. An account deleted in Core is deleted from the archive too. To
+keep no archive, set `"fleetArchive": false`: a raw record then leaves MFM's
+database once aggregated and 15 days old, and every Fleet view still reads the
+aggregates, which it keeps.
 
 ## Customer delivery package
 
@@ -38,9 +201,8 @@ Collect and approve:
   the Organization Admins who sign in to the admin portal;
 - assigned employees/groups, admin consent, MFA, and Conditional Access;
 - official Android/iOS distribution channels and redirect URIs;
-- persistent database, signing-key, refresh-pepper, backup, and rotation policy (Cosmos DB
-  uses Azure's periodic backup: every 4 hours, two copies kept, restored through an Azure
-  support request);
+- the MongoDB database (see [The database](#the-database)) and its backup policy, and the
+  signing-key, refresh-pepper and rotation policy;
 - SYSTEM miniapp/glasses allowlists and managed userland miniapps;
 - branding, privacy, terms, support, wallpapers, and version policy;
 - telemetry policy; and
@@ -57,9 +219,10 @@ its storage mounted. It verifies and unpacks the package, then starts
 `setup.sh` with no command. Running the same command again continues an
 interrupted install, finishes after a handoff, or upgrades. Guided setup:
 
-1. Asks seven questions: subscription, tenant, company name, deployment name,
-   region, an optional custom web address, and the email domains your Entra
-   directory issues. An invalid answer is explained and asked again. A region
+1. Asks eight questions: subscription, tenant, company name, deployment name,
+   region, an optional custom web address, the Atlas private endpoint service
+   (see [Connecting Atlas privately](#connecting-atlas-privately); empty for
+   another database), and the email domains your Entra directory issues. An invalid answer is explained and asked again. A region
    such as `West US 2` and a pasted `https://mentra.example.com/` are accepted;
    a custom address must be a subdomain. Email domains are comma-separated,
    lowercase, each subdomain listed separately, and never a Mentra domain; see
@@ -76,7 +239,10 @@ interrupted install, finishes after a handoff, or upgrades. Guided setup:
    (`configure-entra.sh --installer-owner`), grants tenant-wide consent or
    prints the administrator message for it, and assigns the employees or groups
    the operator names (`--employees`).
-5. Installs with progress lines. Before Core is deployed it adds a client secret
+5. Installs with progress lines. Before Core is deployed it asks for the
+   database's connection string when Key Vault has none (hidden as it is typed,
+   stored only in Key Vault), first printing the Atlas command that registers
+   the private endpoint when there is one, adds a client secret
    to the Core app for admin portal sign-in, stores it in Key Vault and turns on
    `adminPortalSignIn` in the saved configuration. It
    handles DNS (adds the two records when the zone is in Azure DNS in the
@@ -214,27 +380,25 @@ minutes, only while new Key Vault access is still reaching Container Apps.
 
 The templates create:
 
-- one Container Apps environment;
+- one Container Apps environment, in the deployment's virtual network, and
+  the private endpoint to Atlas;
 - separate Core and meetings-only Runtime apps using the same digest;
-- Cosmos DB with MongoDB-compatible API for Core identity/session state, with Azure's
-  periodic backup (continuous backup is not used: on API for MongoDB it forbids the unique
-  indexes Core creates);
 - customer-owned ACS;
 - a managed identity per app, each able to read only its own Key Vault secrets;
 - a purge-protected Key Vault holding the signing keys, refresh pepper,
-  admin portal client secret, administrator key and optional Graph client
-  secret;
+  admin portal client secret, administrator key, the database's connection
+  string and optional Graph client secret;
 - a generated deployment manifest; and
-- Container App secrets that reference Key Vault, plus ACS and Mongo
-  connection strings derived from their resources.
+- Container App secrets that reference Key Vault, plus the ACS connection
+  string derived from its resource.
 
-For customer production, use the customer's normal database, backup, private
-networking, and secret-management requirements. The template's public network
-Cosmos endpoint is an authenticated, customer-owned reference starting point,
-not a universal production network posture. It never connects to Mentra, but a
-customer requiring private data-plane ingress should supply its approved Mongo
-deployment or extend the reference with its standard VNet/private-endpoint
-module before qualification.
+They create no database: Core uses the company's (see [The database](#the-database)).
+
+For customer production, use the customer's normal backup, private networking,
+and secret-management requirements. Core reaches the database only through the
+deployment's network ([Connecting Atlas privately](#connecting-atlas-privately));
+Key Vault and report storage keep authenticated public endpoints. Nothing here
+connects to Mentra.
 
 Replace the reference legal documents and light/dark transparent PNGs. Managed
 miniapp ZIPs may be added as an asset layer or served by customer ingress; each

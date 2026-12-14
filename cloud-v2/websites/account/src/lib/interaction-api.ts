@@ -16,6 +16,8 @@ export type DetailsResult =
       redirectUri: string;
       /** The miniapp whose data a miniapp website reaches; null for any other client. */
       packageName: string | null;
+      /** `mcp` for an AI client of the Mentra MCP, which asks to use the person's miniapps. */
+      clientKind: "mcp" | "website" | "first_party";
     }
   | { kind: "expired" }
   | { kind: "error" };
@@ -31,7 +33,8 @@ export interface InteractionApi {
   details(interactionId: string): Promise<DetailsResult>;
   /** Hand the person's Supabase access token to the provider's sign-in step. */
   handOff(interactionId: string, accessToken: string): Promise<ContinueResult>;
-  decide(interactionId: string, decision: "allow" | "deny"): Promise<ContinueResult>;
+  /** The person's decision; for an AI client, `write` is whether they ticked Write (Read is always allowed). */
+  decide(interactionId: string, decision: "allow" | "deny", write?: boolean): Promise<ContinueResult>;
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -75,7 +78,7 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
       if (!response.ok) return { kind: "error" };
       const body = (await response.json().catch(() => null)) as {
         prompt?: unknown;
-        client?: { name?: unknown; packageName?: unknown };
+        client?: { name?: unknown; packageName?: unknown; kind?: unknown };
         redirectUri?: unknown;
         scopes?: unknown;
       } | null;
@@ -87,13 +90,14 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         scopes: Array.isArray(body.scopes) ? body.scopes.filter((scope): scope is string => typeof scope === "string") : [],
         redirectUri: typeof body.redirectUri === "string" ? body.redirectUri : "",
         packageName: typeof body.client?.packageName === "string" && body.client.packageName ? body.client.packageName : null,
+        clientKind: body.client?.kind === "mcp" || body.client?.kind === "website" ? body.client.kind : "first_party",
       };
     },
     handOff(interactionId, accessToken) {
       return post(path(interactionId, "supabase"), { access_token: accessToken });
     },
-    decide(interactionId, decision) {
-      return post(path(interactionId, "consent"), { decision });
+    decide(interactionId, decision, write) {
+      return post(path(interactionId, "consent"), write === undefined ? { decision } : { decision, write });
     },
   };
 }

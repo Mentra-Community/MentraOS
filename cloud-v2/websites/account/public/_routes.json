@@ -2,6 +2,7 @@
   "version": 1,
   "include": [
     "/.well-known/openid-configuration",
+    "/.well-known/oauth-authorization-server",
     "/.well-known/jwks.json",
     "/oidc/*",
     "/interaction/*",

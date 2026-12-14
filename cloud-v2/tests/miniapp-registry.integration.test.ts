@@ -39,6 +39,7 @@ import {
   MiniappRegistryArchiveRuleModel,
   MiniappRegistryEntryModel,
 } from "../packages/core/src/models/miniapp-registry.model"
+import {MiniappInstallModel} from "../packages/core/src/models/miniapp-install.model"
 import {UserModel} from "../packages/core/src/models/user.model"
 import {WorkspaceAssignedPackagesModel} from "../packages/core/src/models/workspace-assigned-packages.model"
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
@@ -46,6 +47,7 @@ import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
 import * as trustedEmail from "../packages/core/src/services/account/trusted-email.service"
 import * as fetcher from "../packages/core/src/services/registry/miniapp-fetcher"
 import type {MiniappFetchResult} from "../packages/core/src/services/registry/miniapp-fetcher"
+import {installedUrls} from "../packages/core/src/services/registry/installs.service"
 import {
   archive,
   isArchived,
@@ -67,6 +69,7 @@ const MODELS = [
   LicenseModel,
   LicenseSeatModel,
   MiniappRegistryArchiveRuleModel,
+  MiniappInstallModel,
   MiniappRegistryEntryModel,
   UserModel,
   WorkspaceAssignedPackagesModel,
@@ -331,8 +334,9 @@ describe("who may register", () => {
   })
 
   test("an account registers at most 120 URLs an hour, then 429 with Retry-After until the window ends", async () => {
-    setSystemTime(new Date("2026-10-24T12:30:00.000Z"))
-    const windowStart = Date.parse("2026-10-24T12:00:00.000Z")
+    // A window that ends in the future by Mongo's clock too: its TTL index would drop a past one mid-test.
+    setSystemTime(new Date("2099-10-24T12:30:00.000Z"))
+    const windowStart = Date.parse("2099-10-24T12:00:00.000Z")
     await AuthRateLimitModel.create({
       _id: `miniapp-registry:mu_alice:${windowStart}`,
       count: 119,
@@ -392,8 +396,9 @@ describe("who may register", () => {
       applyEnv({SUPABASE_URL: undefined, CLOUD_CORE_OIDC_PROVIDERS: PRIVATE_CLOUD_ENV.CLOUD_CORE_OIDC_PROVIDERS}),
     )
     signedInTenant = "contoso"
-    setSystemTime(new Date("2026-10-24T12:30:00.000Z"))
-    const windowStart = Date.parse("2026-10-24T12:00:00.000Z")
+    // A window that ends in the future by Mongo's clock too: its TTL index would drop a past one mid-test.
+    setSystemTime(new Date("2099-10-24T12:30:00.000Z"))
+    const windowStart = Date.parse("2099-10-24T12:00:00.000Z")
     await AuthRateLimitModel.create({
       _id: `miniapp-registry:mu_contoso_dana:${windowStart}`,
       count: 120,
@@ -845,6 +850,45 @@ describe("the status batch", () => {
     expect((await status([{url: NOTES_URL, version: "2.0.0"}], "mu_carol")).statuses[0].status).toBe("active")
     await reverificationsIdle()
     expect(fetches).toHaveLength(before)
+  })
+})
+
+describe("each person's installed miniapps", () => {
+  /** The URLs recorded for a person, once the registry call's write has landed (it never delays the answer). */
+  async function installedOnceRecorded(mentraUserId: string, count: number): Promise<string[]> {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const urls = await installedUrls(mentraUserId)
+      if (urls.length >= count) return urls.sort()
+      await Bun.sleep(20)
+    }
+    return (await installedUrls(mentraUserId)).sort()
+  }
+
+  test("an install records the URL for the person who installed it", async () => {
+    serve(NOTES_URL, manifest())
+    await register({url: NOTES_URL}, "mu_alice")
+    expect(await installedOnceRecorded("mu_alice", 1)).toEqual([NOTES_URL])
+    expect(await installedUrls("mu_bob")).toEqual([])
+  })
+
+  test("an update check records each URL the registry knows and hasn't archived, for that person only", async () => {
+    serve(NOTES_URL, manifest())
+    await register({url: NOTES_URL}, "mu_alice")
+    serve(ACME_URL, manifest({packageName: ACME_TOOLS}))
+    await register({url: ACME_URL}, "mu_alice")
+    await archive(rule("url", ACME_URL), by)
+    await MiniappInstallModel.deleteMany({})
+
+    await status(
+      [
+        {url: "https://notes.example.com", version: "1.0.0"},
+        {url: ACME_URL, version: "1.0.0"},
+        {url: "https://unknown.example.com/", version: "1.0.0"},
+      ],
+      "mu_bob",
+    )
+    expect(await installedOnceRecorded("mu_bob", 1)).toEqual([NOTES_URL])
+    expect(await installedUrls("mu_alice")).toEqual([])
   })
 })
 

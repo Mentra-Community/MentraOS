@@ -26,7 +26,10 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore' if include_expo_adapter
   s.ios.dependency 'SWCompression', '~> 4.8.0'
   s.ios.dependency 'SwiftProtobuf', '~> 1.0'
-  s.ios.dependency 'onnxruntime-objc', '1.18.0'
+  # onnxruntime's C library, which the vendored sherpa-onnx speech models link against. Its CocoaPods source,
+  # download.onnxruntime.ai, can be unreachable: the config plugin points Expo apps at Mentra's copy
+  # (plugin/src/withIos.ts, ONNXRUNTIME_C_PODSPEC), and the README says how for other apps.
+  s.ios.dependency 'onnxruntime-c', '1.18.0'
   s.ios.dependency 'UltraliteSDK'
 
   # Swift/Objective-C compatibility
@@ -38,10 +41,10 @@ Pod::Spec.new do |s|
   }
 
   # iOS frameworks required by Bluetooth SDK
-  ios_frameworks = ['AVFoundation', 'CoreBluetooth', 'UIKit', 'CoreGraphics', 'ImageIO']
-  ios_frameworks << 'Network' if include_expo_adapter
+  # Network, NetworkExtension and CoreLocation: the glasses hotspot join (Source/hotspot).
+  ios_frameworks = ['AVFoundation', 'CoreBluetooth', 'UIKit', 'CoreGraphics', 'ImageIO', 'Network', 'NetworkExtension', 'CoreLocation']
   s.ios.frameworks = ios_frameworks
-  s.osx.frameworks = ['AVFoundation', 'CoreBluetooth', 'CoreAudio', 'AudioToolbox', 'ImageIO', 'JavaScriptCore', 'Network']
+  s.osx.frameworks = ['AVFoundation', 'CoreBluetooth', 'CoreAudio', 'AudioToolbox', 'ImageIO', 'JavaScriptCore', 'Network', 'CoreLocation']
 
   # System libraries required by MentraOS
   s.ios.libraries = 'bz2', 'z'
@@ -76,7 +79,8 @@ Pod::Spec.new do |s|
     "LocalIPv4.swift",
     "LocalOtaServer.swift",
     "BackgroundOtaArtifactDownloader.swift",
-    "MentraOtaServerModule.swift"
+    "MentraOtaServerModule.swift",
+    "MentraLocalNetworkModule.swift"
   ]
   native_source_files.concat(adapter_source_files) if include_expo_adapter
   s.ios.source_files = native_source_files

@@ -18,6 +18,8 @@ read_env_from_zshrc() {
 }
 
 read_env_from_zshrc MENTRA_ADMIN_TOKEN
+read_env_from_zshrc MENTRA_WORKSPACE_KEY
+read_env_from_zshrc MENTRA_WORKSPACE_ID
 read_env_from_zshrc MENTRA_CORE_URL
 read_env_from_zshrc MENTRA_ENV
 

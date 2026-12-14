@@ -40,6 +40,16 @@ describe("the stock Mentra Live pairing pages", () => {
     expect(controller.continueToScan).toHaveBeenCalled()
   })
 
+  it("shows one pairing-mode instruction while searching", () => {
+    const {getByText, queryByText} = renderPage({page: "scan", status: "searching", scanning: true, glasses: []})
+    expect(getByText("Put your glasses in pairing mode")).toBeTruthy()
+    expect(
+      getByText("Turn your glasses on, then press the power button three times to enter pairing mode."),
+    ).toBeTruthy()
+    expect(queryByText("Press the power button 3 times to enter pairing mode.")).toBeNull()
+    expect(queryByText(/hold the power button/)).toBeNull()
+  })
+
   it("lists glasses as Mentra Live rows under the pairing-mode hint", () => {
     const {controller, getByText, getByLabelText} = renderPage({
       page: "scan",

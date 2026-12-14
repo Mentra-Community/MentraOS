@@ -21,13 +21,10 @@ There is one portal module:
 | --- | --- | --- | --- | --- |
 | `billing` | Data | `/api/portal/billing` | `CLOUD_CORE_BILLING_URL`, `CLOUD_CORE_BILLING_SECRET` | The Mentra Miniapp Store's billing module: what it sells, what each workspace holds, and the hosted pages where they pay. The portal draws the Licenses page and the Members list's licenses from its answers. Hosted Core only; a Private Cloud leaves it unset. |
 
-Billing is a data module. Fleet's is the only UI module: the admin portal mounts
-its bundle from `/api/admin/fleet/ui/entry.js` ([Fleet
-integration](fleet-integration.md#the-fleet-ui-module-contract)), and the workspace
-portal keeps a module host (`websites/portal/src/components/portal-module-host.tsx`)
-for Fleet Management's UI. No workspace portal page mounts it, and the registry
-above lists billing alone. [The UI of a UI module](#the-ui-of-a-ui-module) is the
-contract that host speaks.
+Billing is a data module, and the registry above lists billing alone. Fleet is
+not a portal module ([Fleet integration](fleet-integration.md)). [The UI of a UI
+module](#the-ui-of-a-ui-module) is the contract a workspace portal's module host
+speaks.
 
 How a request is signed and sent, what a module receives, how its answer is mapped
 and how its UI assets are relayed are the same as Fleet's, in code
@@ -198,9 +195,29 @@ The principal on every module route is a user:
  "scope": {"kind": "workspace", "workspaceId": "..."} /* or {"kind": "person"} */}
 ```
 
-`/v1/portal` only ever receives user principals. `organizationCapabilities` is
+`/v1/portal` receives user principals, but for two routes. `organizationCapabilities` is
 empty for anyone who is not an Organization Admin. A module's `email` is a display
 attribute: key records by `mentraUserId`.
+
+Those routes are billing's license grants, which Core forwards from the organization
+API rather than from `/api/portal`: `POST /api/organization/workspaces/:workspaceId/license-grants`
+goes to `${url}/v1/portal/workspaces/:workspaceId/license-grants`, with the
+workspace as its scope and the body Core checked in place of the caller's
+([Granting licenses](licenses.md#granting-licenses)), and
+`POST /api/organization/workspaces/:workspaceId/license-grants/:product/end` goes to
+`${url}/v1/portal/workspaces/:workspaceId/license-grants/:product/end`, with the
+same scope, the product key as Core checked it and no body
+([Ending a grant early](licenses.md#ending-a-grant-early)). Their caller may be a key,
+which is forwarded as a `credential` principal and names no person:
+
+```jsonc
+{"kind": "credential", "credentialId": "...", "label": "...",
+ "createdByEmail": "..." /* the key's creator, or null */,
+ "organizationCapabilities": ["organization.licenses.grant"],
+ "scope": {"kind": "workspace", "workspaceId": "..."}}
+```
+
+Every other module route refuses a `credential` principal.
 
 The module's answer is mapped as Fleet's is, with `module_unavailable` for Core's
 `503`: an upstream `5xx`, a redirect (never followed), a timeout, an oversized body

@@ -112,15 +112,26 @@ enum MentraLiveConnectionAttemptPolicy {
         !pairingYieldActive && matchesActiveAttempt
     }
 
-    /// How long a pending reconnect reports CONNECTING before settling to DISCONNECTED. Matches
-    /// the span of the scan backoff it replaces (1+2+4+8+16 s, then 30 s × 5 attempts).
+    /// How long a pending reconnect reports CONNECTING before settling to DISCONNECTED. The
+    /// connect itself stays armed.
     static let pendingReconnectSettleMs = 181_000
 
     /// Whether an unexpected link loss should re-arm a pending connection to the same
     /// peripheral. iOS completes a pending `connect` whenever the glasses advertise again,
     /// even while the app is suspended (phone locked), and wakes the app to handle it. A scan
-    /// without service filters returns nothing in the background, and the backoff timers that
-    /// drive it stop while the app is suspended, so the scan path alone never reconnects there.
+    /// without service filters returns nothing in the background, so the scan path alone never
+    /// reconnects there.
+    /// Whether `handleReconnection` starts an attempt. A disconnect or connect failure passes the
+    /// peripheral it just cleared and always does. Without one (a refusal retry, a timeout, a
+    /// pairing pause's end), a pending connect or a link may be newer than the caller: join it.
+    static func shouldStartReconnect(
+        forDroppedPeripheral: Bool,
+        isConnecting: Bool,
+        hasLinkedPeripheral: Bool
+    ) -> Bool {
+        forDroppedPeripheral || (!isConnecting && !hasLinkedPeripheral)
+    }
+
     static func shouldReconnectDirectly(
         isKilled: Bool,
         pairingYieldActive: Bool,
@@ -156,15 +167,18 @@ enum MentraLiveConnectionAttemptPolicy {
         (windowMs > 0 ? windowMs : defaultPairingWindowMs) + pairingResumeMarginMs
     }
 
-    /// Automatic reconnect must not take the single BLE slot while the saved glasses advertise
-    /// pairing mode. An explicit pairing attempt (the new phone, or Pair Again) still connects.
-    /// Mirrors Android `MentraLiveOwnerLossPolicy.shouldStandDownInsteadOfReconnect`.
-    static func shouldStandDownInsteadOfReconnect(
-        pairingMode: Bool,
-        savedGlasses: Bool,
-        explicitPairing: Bool
+
+    /// The same stand-down, read from the link instead of the advertisement: ownership-transfer
+    /// glasses leave `owner_committed` false while their window is open and refuse an automatic
+    /// link after 3 s without `pair_select`. Mirrors Android
+    /// `MentraLiveOwnerLossPolicy.pairingInfoShowsOpenWindow`.
+    static func pairingInfoShowsOpenWindow(
+        explicitPairing: Bool,
+        securePairingCapable: Bool,
+        ownershipTransfer: Bool,
+        ownerCommitted: Bool
     ) -> Bool {
-        pairingMode && savedGlasses && !explicitPairing
+        !explicitPairing && securePairingCapable && ownershipTransfer && !ownerCommitted
     }
 
     /// Remaining pause after a process restart. A missing, expired, or implausible deadline (more

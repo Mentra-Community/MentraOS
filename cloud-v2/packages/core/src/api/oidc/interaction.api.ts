@@ -7,18 +7,21 @@
  *   GET  /interaction/:uid
  *        Login, hosted Core: 303 to the sign-in page's `/login?interaction=<uid>`.
  *        Login, Private Cloud: start the code flow at the customer's identity
- *        provider (rate-limited).
+ *        provider (rate-limited). A client's `prompt=login` ("Use another
+ *        account") asks that provider to let the person choose an account.
  *        Consent: a first-party client is granted without a screen; any other
  *        client goes to the sign-in page's `/consent?interaction=<uid>`.
  *   GET  /interaction/:uid/details
- *        `{prompt, client: {name, packageName}, redirectUri, scopes}` for the sign-in page.
+ *        `{prompt, client: {name, packageName, kind}, redirectUri, scopes}` for the sign-in page. For an AI client of
+ *        the Mentra MCP (`kind: "mcp"`), the screen asks for Read, always, and Write (`services/mcp/grants.ts`).
  *   POST /interaction/:uid/supabase   (hosted)
  *        The sign-in page's hand-off: `{access_token}` of the person's Supabase
  *        session. Core verifies it, resolves `("mentra", sub)`, records the
  *        sign-in, ends that Supabase session and answers `{redirectTo}`, the
  *        provider's own continuation.
  *   POST /interaction/:uid/consent
- *        `{decision: "allow" | "deny"}` from the consent screen; `{redirectTo}`.
+ *        `{decision: "allow" | "deny", write?}` from the consent screen; `{redirectTo}`. An AI client is allowed Read
+ *        over every miniapp the Mentra MCP lists the person, now and later, and Write too when `write` is true.
  *   GET  /interaction/callback/:provider   (Private Cloud)
  *        The customer's identity provider's redirect back; finishes the login.
  *
@@ -35,7 +38,7 @@ import type Provider from "oidc-provider"
 import {extendProvider} from "../../services/oidc/bridge"
 import {findClient} from "../../services/oidc/clients"
 import {oidcIssuer} from "../../services/oidc/config"
-import {grantableScopes, recordSignIn, saveGrant} from "../../services/oidc/interactions"
+import {grantableScopes, recordSignIn, saveGrant, saveMcpGrant} from "../../services/oidc/interactions"
 import {renderPage} from "../../services/oidc/pages"
 import {
   finishUpstreamSignIn,
@@ -117,7 +120,7 @@ async function showInteraction(provider: Provider, ctx: KoaContext, issuer: stri
     const source = signInSource()
     if (!source) return notConfiguredPage(ctx)
     if (source.kind === "supabase") return redirect(ctx, `${issuer}/login?interaction=${encodeURIComponent(uid)}`)
-    return startUpstream(ctx, issuer, source, uid)
+    return startUpstream(ctx, issuer, source, uid, String(details.params.prompt ?? "").split(" ").includes("login"))
   }
   if (details.prompt.name === "consent") {
     const client = await findClient(clientId)
@@ -139,7 +142,7 @@ async function describeInteraction(provider: Provider, ctx: KoaContext, uid: str
   return json(ctx, 200, {
     prompt: details.prompt.name,
     // `packageName` is set for a miniapp website: the consent screen says whose data the site will reach.
-    client: {name: client.name, packageName: client.website?.packageName ?? null},
+    client: {name: client.name, packageName: client.website?.packageName ?? null, kind: client.kind === "mcp" ? "mcp" : client.website ? "website" : "first_party"},
     // Where the person is sent back to. The provider has already matched it against the client's registration.
     redirectUri: String(details.params.redirect_uri ?? ""),
     scopes: grantableScopes(details.params.scope).split(" ").filter(Boolean),
@@ -195,18 +198,25 @@ async function consentDecision(provider: Provider, ctx: KoaContext, issuer: stri
   if (!(await withinLimit(`oidc-consent:ip:${clientIp(ctx)}`, CONSENT_LIMIT_PER_MINUTE))) return json(ctx, 429, {error: "too_many_requests"})
   const decision = body?.decision
   if (decision !== "allow" && decision !== "deny") return json(ctx, 400, {error: "invalid_request"})
+  const write = body?.write ?? false
+  if (typeof write !== "boolean") return json(ctx, 400, {error: "invalid_request", error_description: "write must be true or false"})
   const details = await interactionFor(provider, ctx, uid)
   const accountId = details?.session?.accountId
   if (!details || details.prompt.name !== "consent" || !accountId) return json(ctx, 400, {error: "interaction_expired"})
-  const result =
-    decision === "allow"
-      ? {consent: {grantId: await saveGrant(provider, accountId, String(details.params.client_id), grantableScopes(details.params.scope))}}
-      : {error: "access_denied", error_description: "the person declined"}
+  const clientId = String(details.params.client_id)
+  let result: Record<string, unknown>
+  if (decision === "deny") {
+    result = {error: "access_denied", error_description: "the person declined"}
+  } else if ((await findClient(clientId))?.kind === "mcp") {
+    result = {consent: {grantId: await saveMcpGrant(provider, accountId, clientId, grantableScopes(details.params.scope), write)}}
+  } else {
+    result = {consent: {grantId: await saveGrant(provider, accountId, clientId, grantableScopes(details.params.scope))}}
+  }
   const redirectTo = await provider.interactionResult(ctx.req, ctx.res, result, {mergeWithLastSubmission: true})
   return json(ctx, 200, {redirectTo})
 }
 
-async function startUpstream(ctx: KoaContext, issuer: string, source: WebIdentityProvider, uid: string): Promise<void> {
+async function startUpstream(ctx: KoaContext, issuer: string, source: WebIdentityProvider, uid: string, chooseAccount: boolean): Promise<void> {
   if (!(await withinLimit(`oidc-upstream-start:ip:${clientIp(ctx)}`, UPSTREAM_START_LIMIT_PER_MINUTE))) return tooManyPage(ctx)
   let authorizationUrl: URL
   let cookieValue: string
@@ -217,6 +227,7 @@ async function startUpstream(ctx: KoaContext, issuer: string, source: WebIdentit
       state: started.tx.state,
       nonce: started.tx.nonce,
       codeChallenge: s256(started.tx.pkceVerifier),
+      chooseAccount,
     })
   } catch (err) {
     logger.error({errorName: (err as Error)?.name}, "could not start the identity provider sign-in")

@@ -71,6 +71,7 @@ import clientReports from "./client/reports.api";
 import clientSupportProfile from "./client/support-profile.api";
 import clientWorkspaces from "./client/workspaces.api";
 import clientMiniapps from "./client/miniapps.api";
+import clientDeployment from "./client/deployment.api";
 import clientRegistry from "./client/registry.api";
 import clientBluetoothSdk from "./client/bluetooth-sdk.api";
 import { clientFleetApi } from "./fleet/fleet-forwarding";
@@ -89,6 +90,8 @@ import { WorkspaceError } from "../services/workspaces/workspace-error";
 import wellKnown from "./well-known.api";
 import { createAdminStaticApp } from "./admin-static";
 import { createOidcApi } from "./oidc/oidc.api";
+import { createMcpApi } from "./mcp/mcp.api";
+import { createToolsApi } from "./tools/tools.api";
 
 const logger = createLogger("core").child({ service: "app" });
 
@@ -120,6 +123,9 @@ export function createApp(opts: CreateAppOptions): Hono<AppEnv> {
   // Core's sign-in server (OpenID Connect provider): discovery, /oidc/* and
   // /interaction/*. Answers 404 unless CLOUD_CORE_OIDC_ISSUER is set.
   app.route("/", createOidcApi());
+
+  // The Mentra MCP: /mcp and its protected resource metadata, on the issuer's origin. 404 unless the sign-in server is on.
+  app.route("/", createMcpApi());
 
   // Per-request context (reqId, logger) for everything under /api/*.
   app.use("/api/*", requestContext);
@@ -192,12 +198,16 @@ export function createApp(opts: CreateAppOptions): Hono<AppEnv> {
   // LEGACY: released Mentra App versions install their preinstalled miniapps
   // from here until supported versions install only from the Store's backend.
   app.route("/api/client/miniapps", clientMiniapps);
+  // The default miniapps every phone of this deployment gets.
+  app.route("/api/client/deployment", clientDeployment);
   app.route("/api/account", accountApi);
   app.route("/api/account/oauth", accountOauth);
   app.route("/api/portal", portalEnterprise);
   app.route("/api/admin", adminApi);
   app.route("/api/workspaces", createWorkspacesApi());
   app.route("/api/organization", createOrganizationApi());
+  // The Mentra MCP's tools over REST, for a workspace key with `tools.read` (api/tools/tools.api.ts).
+  app.route("/api/tools", createToolsApi());
 
   // A Private Cloud serves the admin portal from Core itself, on Core's host.
   // Mounted last: it answers only GET/HEAD outside /api and /.well-known.

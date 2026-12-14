@@ -42,14 +42,55 @@ export interface DownloadResult {
   cancelled?: boolean
 }
 
-export interface ScanQrOptions {
-  /** Header title on the phone scanner overlay. */
+/**
+ * A kind of code the phone's scanner reads: QR and Aztec codes, Data Matrix, PDF417, and the 1D
+ * barcodes (EAN, UPC, Code 39, 93 and 128, ITF-14, Codabar).
+ */
+export type CodeType =
+  | "qr"
+  | "aztec"
+  | "datamatrix"
+  | "pdf417"
+  | "ean13"
+  | "ean8"
+  | "upc_a"
+  | "upc_e"
+  | "code39"
+  | "code93"
+  | "code128"
+  | "itf14"
+  | "codabar"
+
+/** Every {@link CodeType}: what {@link SystemModule.scanCode} reads when it isn't given `types`. */
+export const CODE_TYPES: readonly CodeType[] = [
+  "qr",
+  "aztec",
+  "datamatrix",
+  "pdf417",
+  "ean13",
+  "ean8",
+  "upc_a",
+  "upc_e",
+  "code39",
+  "code93",
+  "code128",
+  "itf14",
+  "codabar",
+]
+
+export interface ScanCodeOptions {
+  /** The kinds of code to read. Default: every one ({@link CODE_TYPES}). */
+  types?: readonly CodeType[]
+  /** Header title on the phone's scanner. */
   title?: string
   /** Hint shown over the camera viewfinder. */
   hint?: string
 }
 
-export type ScanQrResult = {data: string; cancelled?: false} | {cancelled: true; data?: undefined}
+/** The first code the scanner read, its text and its kind, or `{cancelled: true}` when the person closed it. */
+export type ScanCodeResult =
+  | {data: string; type: CodeType; cancelled?: false}
+  | {cancelled: true; data?: undefined; type?: undefined}
 
 export class SystemModule {
   constructor(private readonly session: MiniappSession) {}
@@ -89,18 +130,19 @@ export class SystemModule {
   }
 
   /**
-   * Open the phone camera QR scanner as a host overlay. Does not unmount the
-   * miniapp (so live sessions survive the scan). Resolves with the raw QR
-   * payload, or `{cancelled: true}` if the user dismisses the scanner.
+   * Scan a QR code or a barcode with the phone's camera, which the Mentra App shows over the miniapp.
+   * Does not unmount the miniapp (so live sessions survive the scan). Resolves with the first code
+   * read, or `{cancelled: true}` if the person closes the scanner.
    */
-  async scanQr(options: ScanQrOptions = {}): Promise<ScanQrResult> {
-    const result = await this.session.sendRequest<ScanQrResult>(
+  async scanCode(options: ScanCodeOptions = {}): Promise<ScanCodeResult> {
+    const result = await this.session.sendRequest<ScanCodeResult>(
       {
-        type: MiniappRequestType.SCAN_QR,
+        type: MiniappRequestType.SCAN_CODE,
         ...options,
+        types: [...(options.types ?? CODE_TYPES)],
       },
       {timeoutMs: 0},
     )
-    return result ?? { cancelled: true }
+    return result ?? {cancelled: true}
   }
 }

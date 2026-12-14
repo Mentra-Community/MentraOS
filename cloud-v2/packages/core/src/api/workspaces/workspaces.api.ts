@@ -6,13 +6,24 @@
  *  - `/api/admin/workspaces`, for the admin portal's session.
  * Each route group reads only its own session cookie (`principal.middleware`).
  *
- * Workspace administration is done by signed-in people: a Core credential
- * (`msk_` / `mak_`) is refused on every route here (403 `{error: "forbidden"}`)
- * before anything else runs. Each route then has a capability gate
- * (`requireWorkspaceCapability`), which decides from the caller's role in the
- * workspace; the services behind it enforce the finer rules (who may change
- * which role, the last-owner guard, who may revoke a credential), so the gates
- * here are deliberately the coarse "may you be looking at this at all".
+ * Who may call. A workspace key (`msk_` of a workspace) is refused on every
+ * route here (403 `{error: "forbidden"}`) before anything else runs. The routes
+ * about the caller's own standing are for signed-in people only, and an
+ * operator key gets 403 there too: the caller's workspaces (`GET`/`POST /`,
+ * `/ensure`), the invitations addressed to them (`/invitations/mine`, `peek`,
+ * `accept`, `decline`), and leaving. Creating a workspace key is a person's
+ * too: a key never creates a credential. Every other route administers one
+ * workspace and accepts a person or an operator key; an operator key holding
+ * `organization.workspaces.administer` acts there as an Owner, as an
+ * Organization Admin does, and one without it is refused (403 `not_a_member`).
+ *
+ * Each workspace route has a capability gate (`requireWorkspaceCapability`),
+ * which decides from the caller's standing in the workspace; the services
+ * behind it enforce the finer rules (who may change which role, the last-owner
+ * guard, who may revoke a credential), so the gates here are deliberately the
+ * coarse "may you be looking at this at all". The services act for the person
+ * or the key (`requestActor`), and the audit log names the key and the person
+ * who created it.
  *
  * Bodies are validated by hand (`request.ts`), failures of an expected kind
  * arrive as `WorkspaceError` and are rendered by the app's error handler.
@@ -22,6 +33,10 @@
  * (credentials, invitation links) is 201 with `cache-control: no-store`, and a
  * DELETE (or any other call with nothing to say) is 204. The response types are
  * the contract's (`@mentra/workspace-contract`), shared with the portals and the Developer Console.
+ *
+ * Tools: `GET /:workspaceId/tools` answers every member the tools a workspace key they made would reach, read and
+ * write, by their role there (`services/mcp/catalog.ts`), each as `GET /api/tools` lists it (`items`), and apart
+ * (`unassigned`) the deployment's default miniapps with tools that the workspace doesn't assign, which no key reaches.
  *
  * Members: `GET /:workspaceId/members` names each member with the last name a sign-in through Core's
  * provider carried, trimmed (`name`, null when none has), all of them read in one query.
@@ -39,12 +54,18 @@
  * oldest membership or 201 with a new automatic one (`automatic-workspace.service`), as a `WorkspaceDetail`.
  * `GET /` marks each workspace `replaceable` while it is the caller's own automatic workspace holding nothing.
  *
+ * The member policy: `PATCH /:workspaceId/member-policy` sets what the workspace's Owners let its members do
+ * about their own membership (leave, join other workspaces, opt out of being managed by it), with
+ * `workspace.memberPolicy.manage` (Owners). A `WorkspaceDetail` carries it as `memberPolicy`.
+ *
  * Route order matters: `/ensure` and `/invitations/...` are registered before `/:workspaceId`
  * so a literal segment is never read as a workspace id.
  */
 
 import {
   capabilitiesForRole,
+  DEFAULT_MEMBER_POLICY,
+  MEMBER_POLICY_KEYS,
   WORKSPACE_ROLES,
   type AuditEventView,
   type InvitationPreview,
@@ -52,11 +73,15 @@ import {
   type LicenseView,
   type SeatAssignmentsResponse,
   type WorkspaceDetail,
+  type WorkspaceMemberPolicy,
   type WorkspaceRole,
   type WorkspaceSummary,
+  type WorkspaceToolsResponse,
 } from "@mentra/workspace-contract"
 import {Hono} from "hono"
 import type {WorkspaceAuditEventRow} from "../../models/workspace-audit-event.model"
+import {unassignedWorkspaceTools, workspaceTools} from "../../services/mcp/catalog"
+import {listed, unassignedListed} from "../tools/tools.api"
 import {
   assignSeat,
   assignSeats,
@@ -65,6 +90,7 @@ import {
   releaseSeat,
 } from "../../services/licenses/license.service"
 import {listWorkspaceAudit, redactSecrets} from "../../services/workspaces/audit.service"
+import {organizationCapabilities} from "../../services/workspaces/authorization.service"
 import {ensureWorkspace} from "../../services/workspaces/automatic-workspace.service"
 import {
   createWorkspaceCredential,
@@ -91,15 +117,23 @@ import {
   createWorkspace,
   deleteWorkspace,
   getActiveMembership,
+  getMemberPolicy,
   isWorkspaceRole,
   leaveWorkspace,
   listMembers,
   listWorkspacesForUser,
   removeMember,
   renameWorkspace,
+  setMemberPolicy,
 } from "../../services/workspaces/workspace.service"
 import type {AppContext, AppEnv} from "../../types/hono.types"
-import {requireUserPrincipal, requireWorkspaceCapability, userActor} from "../middleware/principal.middleware"
+import {
+  requestActor,
+  requirePersonOrOperatorKey,
+  requireUserPrincipal,
+  requireWorkspaceCapability,
+  userActor,
+} from "../middleware/principal.middleware"
 import {
   expectedRevision,
   optionalDate,
@@ -114,17 +148,19 @@ import {
 export function createWorkspacesApi(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
 
-  // People only. This also authenticates the request (401 without a principal), so no route is open.
-  app.use("*", requireUserPrincipal())
+  // People and operator keys; a workspace key is refused. This also authenticates the request (401 without a
+  // principal), so no route is open. The routes about the caller's own standing add `person`.
+  app.use("*", requirePersonOrOperatorKey())
+  const person = requireUserPrincipal()
 
   // --- The caller's workspaces -----------------------------------------------
 
-  app.get("/", async (c) => {
+  app.get("/", person, async (c) => {
     const items = await listWorkspacesForUser(userActor(c).mentraUserId)
     return c.json({items})
   })
 
-  app.post("/", async (c) => {
+  app.post("/", person, async (c) => {
     const actor = userActor(c)
     const body = await readJsonObject(c)
     const summary = await createWorkspace(actor, {name: requiredString(body, "name")})
@@ -136,13 +172,14 @@ export function createWorkspacesApi(): Hono<AppEnv> {
       organizationAdmin: actor.isOrganizationAdmin,
       // Nothing can hold a workspace that did not exist a moment ago.
       deletionHolds: [],
+      memberPolicy: DEFAULT_MEMBER_POLICY,
     }
     return c.json(detail, 201)
   })
 
   // The caller's workspace, made for them when they have none: 201 and the new automatic workspace, or 200
   // and the workspace of their oldest membership. No body. Two at once, or a retry, still make one.
-  app.post("/ensure", async (c) => {
+  app.post("/ensure", person, async (c) => {
     const actor = userActor(c)
     const {created, workspace, membership} = await ensureWorkspace(actor)
     const detail: WorkspaceDetail = {
@@ -152,6 +189,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
       capabilities: [...capabilitiesForRole(actor.isOrganizationAdmin ? "owner" : membership.role)],
       organizationAdmin: actor.isOrganizationAdmin,
       deletionHolds: created ? [] : await listDeletionHolds(workspace.workspaceId),
+      memberPolicy: created ? DEFAULT_MEMBER_POLICY : await getMemberPolicy(workspace.workspaceId),
     }
     return c.json(detail, created ? 201 : 200)
   })
@@ -162,13 +200,13 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   // never a workspace id, which all start `ws_`.)
 
   // The invitations addressed to the caller's verified email that they can accept now.
-  app.get("/invitations/mine", async (c) => {
+  app.get("/invitations/mine", person, async (c) => {
     const items: InvitationPreview[] = await listInvitationsForPerson(userActor(c))
     c.header("cache-control", "no-store")
     return c.json({items})
   })
 
-  app.post("/invitations/peek", async (c) => {
+  app.post("/invitations/peek", person, async (c) => {
     const body = await readJsonObject(c)
     const invitation: InvitationPreview | null = await peekInvitation(requiredString(body, "token"))
     if (!invitation) fail("invitation_not_found", "invitation not found")
@@ -177,7 +215,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   })
 
   // Accept by the link's `token`, or by `invitationId` (one of `/invitations/mine`): the same checks either way.
-  app.post("/invitations/accept", async (c) => {
+  app.post("/invitations/accept", person, async (c) => {
     const actor = userActor(c)
     const body = await readJsonObject(c)
     if ((body.token === undefined) === (body.invitationId === undefined)) {
@@ -191,7 +229,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   })
 
   // Turn down one of `/invitations/mine` by its id (idempotent; no membership changes). Authorized as accepting is.
-  app.post("/invitations/decline", async (c) => {
+  app.post("/invitations/decline", person, async (c) => {
     const body = await readJsonObject(c)
     c.header("cache-control", "no-store")
     return c.json(await declineInvitation(userActor(c), requiredString(body, "invitationId")))
@@ -204,7 +242,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   app.patch("/:workspaceId", requireWorkspaceCapability("workspace.settings.manage"), async (c) => {
     const body = await readJsonObject(c)
     const summary = await renameWorkspace(
-      userActor(c),
+      requestActor(c),
       c.req.param("workspaceId"),
       requiredString(body, "name"),
       expectedRevision(body),
@@ -212,10 +250,22 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     return c.json(await workspaceDetail(c, summary))
   })
 
+  // What members may do about their own membership: the body names the settings to change, each a boolean.
+  app.patch("/:workspaceId/member-policy", requireWorkspaceCapability("workspace.memberPolicy.manage"), async (c) => {
+    const body = await readJsonObject(c)
+    const {summary, memberPolicy} = await setMemberPolicy(
+      requestActor(c),
+      c.req.param("workspaceId"),
+      memberPolicyChanges(body),
+      expectedRevision(body),
+    )
+    return c.json(await workspaceDetail(c, summary, memberPolicy))
+  })
+
   // Refused with 409 `workspace_has_holds` (and the holds) while any service holds the workspace.
   app.delete("/:workspaceId", requireWorkspaceCapability("workspace.delete"), async (c) => {
     const body = await readJsonObject(c)
-    await deleteWorkspace(userActor(c), c.req.param("workspaceId"), {confirmName: requiredString(body, "confirmName")})
+    await deleteWorkspace(requestActor(c), c.req.param("workspaceId"), {confirmName: requiredString(body, "confirmName")})
     return c.body(null, 204)
   })
 
@@ -229,7 +279,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   app.patch("/:workspaceId/members/:membershipId", requireWorkspaceCapability("workspace.read"), async (c) => {
     const body = await readJsonObject(c)
     const summary = await changeRole(
-      userActor(c),
+      requestActor(c),
       c.req.param("workspaceId"),
       c.req.param("membershipId"),
       workspaceRole(body),
@@ -240,11 +290,11 @@ export function createWorkspacesApi(): Hono<AppEnv> {
 
   app.delete("/:workspaceId/members/:membershipId", requireWorkspaceCapability("workspace.read"), async (c) => {
     const body = await readJsonObject(c)
-    await removeMember(userActor(c), c.req.param("workspaceId"), c.req.param("membershipId"), expectedRevision(body))
+    await removeMember(requestActor(c), c.req.param("workspaceId"), c.req.param("membershipId"), expectedRevision(body))
     return c.body(null, 204)
   })
 
-  app.post("/:workspaceId/leave", requireWorkspaceCapability("workspace.read"), async (c) => {
+  app.post("/:workspaceId/leave", person, requireWorkspaceCapability("workspace.read"), async (c) => {
     await leaveWorkspace(userActor(c), c.req.param("workspaceId"))
     return c.body(null, 204)
   })
@@ -258,7 +308,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
 
   app.post("/:workspaceId/invitations", requireWorkspaceCapability("workspace.members.manage"), async (c) => {
     const body = await readJsonObject(c)
-    const created = await createInvitation(userActor(c), c.req.param("workspaceId"), {
+    const created = await createInvitation(requestActor(c), c.req.param("workspaceId"), {
       email: requiredString(body, "email"),
       role: workspaceRole(body),
     })
@@ -274,15 +324,15 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     "/:workspaceId/invitations/:invitationId",
     requireWorkspaceCapability("workspace.members.manage"),
     async (c) => {
-      await revokeInvitation(userActor(c), c.req.param("workspaceId"), c.req.param("invitationId"))
+      await revokeInvitation(requestActor(c), c.req.param("workspaceId"), c.req.param("invitationId"))
       return c.body(null, 204)
     },
   )
 
   // --- Credentials -----------------------------------------------------------
 
-  // Everyone who may revoke any key sees every key; a developer sees only their own (publishing access
-  // is not directory access, so other creators' emails stay hidden).
+  // Everyone who may revoke any key sees every key; a developer sees only their own (making keys is not
+  // directory access, so other creators' emails stay hidden).
   app.get("/:workspaceId/credentials", requireWorkspaceCapability("miniapps.credentials.create"), async (c) => {
     const workspaceId = c.req.param("workspaceId")
     const decision = c.get("workspaceAuthorization")
@@ -292,14 +342,18 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     return c.json({items})
   })
 
-  app.post("/:workspaceId/credentials", requireWorkspaceCapability("miniapps.credentials.create"), async (c) => {
+  // A person only: a key never creates a credential, so a leaked key cannot outlive its own revocation.
+  app.post("/:workspaceId/credentials", person, requireWorkspaceCapability("miniapps.credentials.create"), async (c) => {
     const body = await readJsonObject(c)
-    const input: {name: string; packageNames?: string[]; expiresAt: Date | null} = {
+    // Keys made before Read and Write had scopes and packages; a client still sending them is refused rather than
+    // given a key it did not ask for.
+    if ("scopes" in body || "packageNames" in body) fail("invalid_request", 'a key has access ["read"] or ["read", "write"], not scopes or packages')
+    const input: {name: string; access?: string[]; expiresAt: Date | null} = {
       name: requiredString(body, "name"),
       expiresAt: optionalDate(body, "expiresAt"),
     }
-    const packageNames = optionalStringArray(body, "packageNames")
-    if (packageNames) input.packageNames = packageNames
+    const access = optionalStringArray(body, "access")
+    if (access) input.access = access
     const created = await createWorkspaceCredential(userActor(c), c.req.param("workspaceId"), input)
     // The token is shown exactly once.
     c.header("cache-control", "no-store")
@@ -315,8 +369,26 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     if (owner?.credentialKind !== "workspace" || owner.workspaceId !== workspaceId) {
       fail("not_found", "credential not found")
     }
-    await revokeCredential(userActor(c), credentialId)
+    await revokeCredential(requestActor(c), credentialId)
     return c.body(null, 204)
+  })
+
+  // --- Tools -----------------------------------------------------------------
+
+  // What a key the caller made here would reach, read and write: the tools of the workspace's assigned miniapps that
+  // their role is shown (`items`, the list `GET /api/tools` gives such a key), and, apart, the deployment's default
+  // miniapps with tools that the workspace doesn't assign (`unassigned`): no key reaches those until it does. Every
+  // member sees their own. An Organization Admin or operator key that isn't a member acts as an Owner
+  // (`authorization.service`).
+  app.get("/:workspaceId/tools", requireWorkspaceCapability("workspace.read"), async (c) => {
+    const workspaceId = c.req.param("workspaceId")
+    const role = c.get("workspaceAuthorization")?.membership?.role ?? "owner"
+    const [tools, unassigned] = await Promise.all([
+      workspaceTools({workspaceId, role, read: true, write: true}),
+      unassignedWorkspaceTools({workspaceId, role}),
+    ])
+    const body: WorkspaceToolsResponse = {items: tools.map(listed), unassigned: unassignedListed(unassigned)}
+    return c.json(body)
   })
 
   // --- Licenses --------------------------------------------------------------
@@ -337,7 +409,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     requireWorkspaceCapability("workspace.licenses.assign"),
     async (c) => {
       const license: LicenseView = await assignSeat(
-        userActor(c),
+        requestActor(c),
         c.req.param("workspaceId"),
         c.req.param("licenseId"),
         c.req.param("membershipId"),
@@ -351,7 +423,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
     "/:workspaceId/licenses/:licenseId/seats/:membershipId",
     requireWorkspaceCapability("workspace.licenses.assign"),
     async (c) => {
-      await releaseSeat(userActor(c), c.req.param("workspaceId"), c.req.param("licenseId"), c.req.param("membershipId"))
+      await releaseSeat(requestActor(c), c.req.param("workspaceId"), c.req.param("licenseId"), c.req.param("membershipId"))
       return c.body(null, 204)
     },
   )
@@ -360,7 +432,7 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   app.post("/:workspaceId/seat-assignments", requireWorkspaceCapability("workspace.licenses.assign"), async (c) => {
     const assignments = parseSeatAssignments(await readJsonObject(c))
     const answer: SeatAssignmentsResponse = {
-      licenses: await assignSeats(userActor(c), c.req.param("workspaceId"), assignments),
+      licenses: await assignSeats(requestActor(c), c.req.param("workspaceId"), assignments),
     }
     return c.json(answer)
   })
@@ -389,7 +461,11 @@ export function createWorkspacesApi(): Hono<AppEnv> {
  * mutation) with the caller's membership and capabilities from the gate's decision, and what holds it
  * from deletion, so a screen can say why it cannot be deleted before anyone tries.
  */
-async function workspaceDetail(c: AppContext, summary?: WorkspaceSummary): Promise<WorkspaceDetail> {
+async function workspaceDetail(
+  c: AppContext,
+  summary?: WorkspaceSummary,
+  memberPolicy?: WorkspaceMemberPolicy,
+): Promise<WorkspaceDetail> {
   const decision = c.get("workspaceAuthorization")
   const workspace = summary ?? decision?.workspace
   if (!decision?.allowed || !workspace) throw new Error("a workspace route ran without its authorization decision")
@@ -398,10 +474,28 @@ async function workspaceDetail(c: AppContext, summary?: WorkspaceSummary): Promi
     ...workspace,
     membership: decision.membership ?? null,
     capabilities: decision.capabilities,
-    // The caller's own standing, so a screen can say why they hold more than their membership's role.
-    organizationAdmin: principal?.kind === "user" && principal.isOrganizationAdmin,
+    // The caller's own standing, so a screen can say why they hold more than their membership's role: an
+    // Organization Admin, or an operator key that administers workspaces.
+    organizationAdmin:
+      !!principal && organizationCapabilities(principal).has("organization.workspaces.administer"),
     deletionHolds: await listDeletionHolds(workspace.workspaceId),
+    memberPolicy: memberPolicy ?? (await getMemberPolicy(workspace.workspaceId)),
   }
+}
+
+/** The settings a `PATCH /:workspaceId/member-policy` body names: at least one, each a boolean. */
+function memberPolicyChanges(body: JsonObject): Partial<WorkspaceMemberPolicy> {
+  const changes: Partial<WorkspaceMemberPolicy> = {}
+  for (const key of MEMBER_POLICY_KEYS) {
+    const value = body[key]
+    if (value === undefined) continue
+    if (typeof value !== "boolean") fail("invalid_request", `${key} must be a boolean`)
+    changes[key] = value
+  }
+  if (Object.keys(changes).length === 0) {
+    fail("invalid_request", `send at least one of ${MEMBER_POLICY_KEYS.join(", ")}`)
+  }
+  return changes
 }
 
 async function ownerMembership(workspaceId: string, mentraUserId: string): Promise<WorkspaceDetail["membership"]> {
@@ -438,6 +532,7 @@ function auditEventView(row: WorkspaceAuditEventRow): AuditEventView {
       kind: row.actor.kind,
       email: row.actor.email ?? null,
       credentialId: row.actor.credentialId ?? null,
+      credentialName: row.actor.credentialName ?? null,
       service: row.actor.service ?? null,
     },
     target: snapshot(row.target),

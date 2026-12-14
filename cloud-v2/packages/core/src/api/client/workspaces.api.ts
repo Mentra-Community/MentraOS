@@ -7,7 +7,9 @@
  *   POST /invitations/:invitationId/decline  turn it down (idempotent; changes no membership)
  *   POST /leave                              leave the managing workspace (the only Owner cannot); an optional
  *                                            `{workspaceId}` body names it, and is 409 `membership_changed`
- *                                            when the person is no longer in that workspace
+ *                                            when the person is no longer in that workspace, and 403
+ *                                            `leave_not_allowed` while the workspace's Owners don't let
+ *                                            members leave
  *
  * The gate is the phone's access token (`userAuth`), which carries no email. The person's verified email
  * comes from Core's copy of the account directory's answer (`accountEmail`), so the invitation checks (a
@@ -45,7 +47,13 @@ import {
   listInvitationsForPerson,
 } from "../../services/workspaces/invitation.service"
 import {managingWorkspaceOf} from "../../services/workspaces/managing-workspace.service"
-import {leaveWorkspace, listWorkspacesForUser, type Actor} from "../../services/workspaces/workspace.service"
+import {
+  boundByMemberPolicy,
+  getMemberPolicy,
+  leaveWorkspace,
+  listWorkspacesForUser,
+  type Actor,
+} from "../../services/workspaces/workspace.service"
 import {fail} from "../../services/workspaces/workspace-error"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 import {InvalidGrant, InvalidRequest} from "../../types/oauth.types"
@@ -96,16 +104,21 @@ async function requireActor(c: AppContext): Promise<UserActor | Response> {
   }
 }
 
-/** The workspace the phone shows: the one managing the person's device (`managingWorkspaceOf`). */
-async function workspaceOf(mentraUserId: string): Promise<MyWorkspace | null> {
-  const managing = await managingWorkspaceOf(mentraUserId)
+/**
+ * The workspace the phone shows: the one managing the person's device (`managingWorkspaceOf`). `mayLeave` is what
+ * `POST /leave` would decide, so the phone offers Leave only where it works.
+ */
+async function workspaceOf(actor: UserActor): Promise<MyWorkspace | null> {
+  const managing = await managingWorkspaceOf(actor.mentraUserId)
   if (!managing) return null
+  const held = !actor.isOrganizationAdmin && boundByMemberPolicy(managing.membership.role)
   return {
     workspaceId: managing.workspace.workspaceId,
     name: managing.workspace.name,
     role: managing.membership.role,
     membershipId: managing.membership.membershipId,
     automatic: managing.automatic,
+    mayLeave: !held || (await getMemberPolicy(managing.workspace.workspaceId)).membersMayLeave,
   }
 }
 
@@ -133,7 +146,7 @@ app.use("*", phoneAuth)
 app.get("/mine", async c => {
   const actor = await requireActor(c)
   if (actor instanceof Response) return actor
-  const body: MyWorkspaceResponse = {workspace: await workspaceOf(actor.mentraUserId)}
+  const body: MyWorkspaceResponse = {workspace: await workspaceOf(actor)}
   c.header("cache-control", "no-store")
   return c.json(body)
 })
@@ -152,7 +165,7 @@ app.post("/invitations/:invitationId/accept", async c => {
   // The service yields an empty automatic workspace of the person's own before joining. The answer is what
   // `/mine` now says: the joined workspace when it manages the phone, else the one that still does.
   await acceptInvitationById(actor, c.req.param("invitationId"))
-  const workspace = await workspaceOf(actor.mentraUserId)
+  const workspace = await workspaceOf(actor)
   // The membership was just written in the accepting transaction; a missing one means it was removed since.
   if (!workspace) fail("membership_changed", "your membership changed; try again")
   const body: AcceptInvitationResult = {workspace}
@@ -181,7 +194,7 @@ app.post("/leave", async c => {
     await leaveWorkspace(actor, workspaceId)
     return c.body(null, 204)
   }
-  const workspace = await workspaceOf(actor.mentraUserId)
+  const workspace = await workspaceOf(actor)
   if (!workspace) fail("not_found", "not a member of any workspace")
   await leaveWorkspace(actor, workspace.workspaceId)
   return c.body(null, 204)

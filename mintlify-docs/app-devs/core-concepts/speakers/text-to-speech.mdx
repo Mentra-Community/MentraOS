@@ -91,12 +91,28 @@ if (!result.completed) {
 | `voice_id`           | `string?`                  | Voice to use.                                     |
 | `voice_settings`     | `Record<string, unknown>?` | Provider-specific voice tuning.                   |
 | `volume`             | `number?`                  | Playback volume.                                  |
-| `stopOtherAudio`     | `boolean?`                 | Stop other audio first. Defaults to `false`.      |
+| `stopOtherAudio`     | `boolean?`                 | Interrupt, don't queue. Defaults to `false`.      |
 | `enableSanitization` | `boolean?`                 | Normalize markup and symbols. Defaults to `true`. |
 | `processing`         | `SpeechProcessing?`        | Cloud or on-device. Defaults to `"preferCloud"`.  |
+| `language`           | `string?`                  | The text's language, for the on-device voice.     |
 
 `SpeakResult` has one field, `completed`: `true` if playback finished, `false`
 if it was interrupted.
+
+### Queued by default
+
+Each `speak()` waits for your miniapp's earlier speech to finish, so calling it
+three times in a row says all three sentences in order:
+
+```typescript
+void session.speaker.speak("Report saved.")
+void session.speaker.speak("Starting the next section.") // said after the first
+```
+
+To interrupt instead, as for a new answer that replaces the one being said,
+pass `stopOtherAudio: true`: it cuts off your miniapp's speech in progress and
+queued, stops other audio, and speaks at once. The cut-off calls resolve with
+`{completed: false}`. `speaker.stop()` also clears the queue.
 
 ### Cloud or on-device
 
@@ -112,6 +128,17 @@ if it was interrupted.
 ```typescript
 await session.speaker.speak("Battery low", {processing: "preferLocal"})
 ```
+
+The on-device voice speaks the person's language
+([`session.language`](/app-devs/core-concepts/session#the-persons-language)): write your text in it. Text in another
+language says which with `language`, such as a miniapp whose lines are always English. Cloud TTS reads the language
+from the text.
+
+```typescript
+await session.speaker.speak("Battery low", {processing: "preferLocal", language: "en"})
+```
+
+<Note>Mentra Apps before 3.5 ignore `language`; their on-device voice doesn't follow the person's language either.</Note>
 
 <Note>
   `processing` replaces `{forceLocal: true}`, which still works as `processing: "localOnly"` until SDK 4.0. When both
@@ -178,6 +205,12 @@ await cue.close()
 ```
 
 Android and iOS treat `jitterMs` the same way.
+
+On Android every stream, and every `play()`, starts with 150 ms of silence.
+Some phones fade in each new audio output over its first 60 to 80 ms, which
+made the start of a short sound quieter than the rest. Don't add silence of
+your own for this. A stream with a `jitterMs` of 150 or more starts no later
+for it, because the silence counts toward the audio queued before playback.
 
 ### Prewarming a stream
 

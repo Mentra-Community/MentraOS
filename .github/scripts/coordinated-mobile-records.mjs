@@ -6,10 +6,14 @@ import {fileURLToPath} from "node:url"
 
 import {prepareDownloads} from "./coordinated-install-downloads.mjs"
 import {artifactUrl} from "./release-artifact-storage.mjs"
-import {serializeReleaseRecord} from "./release-family.mjs"
+import {appIdOf, serializeReleaseRecord} from "./release-family.mjs"
 import {validateMentraosTestflightDistribution} from "./mentraos-testflight-distribution.mjs"
 
 const STATUSES = new Set(["built", "published", "reused"])
+// Google Play's outcome, recorded apart from the CDN's: held while the
+// repository variable PLAY_HOLD_REVIEW holds uploads (release-android.yml),
+// failed when Play didn't take it. Neither unpublishes the CDN downloads.
+export const PLAY_STATUSES = new Set([...STATUSES, "held", "failed"])
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, "utf8"))
@@ -37,8 +41,8 @@ function validatePlan(plan) {
   }
 }
 
-function publication({status, coordinate, url, provenanceUrl, file}) {
-  if (!STATUSES.has(status)) throw new Error(`Unsupported mobile publication status ${JSON.stringify(status)}`)
+function publication({status, coordinate, url, provenanceUrl, file, statuses = STATUSES}) {
+  if (!statuses.has(status)) throw new Error(`Unsupported mobile publication status ${JSON.stringify(status)}`)
   return {
     status,
     coordinate,
@@ -54,12 +58,12 @@ function publication({status, coordinate, url, provenanceUrl, file}) {
 // certificate fingerprint Play reports describe the artifact Play generated
 // from the AAB, so they travel with the publication as Play's evidence next to
 // the built AAB's own digest.
-function internalSharingPublication({playTrack, storeStatus, internalSharing}) {
+function internalSharingPublication({playTrack, playStatus, internalSharing}) {
   if (playTrack !== "internal-app-sharing") {
     if (internalSharing) throw new Error(`Internal App Sharing evidence does not belong to the ${playTrack} track`)
     return {url: "https://play.google.com/console/"}
   }
-  if (storeStatus === "built") return {url: "https://play.google.com/console/"}
+  if (!["published", "reused"].includes(playStatus)) return {url: "https://play.google.com/console/"}
   if (!/^https:\/\//.test(internalSharing?.downloadUrl || "")) {
     throw new Error("Internal App Sharing evidence has no HTTPS download URL")
   }
@@ -81,6 +85,8 @@ export function createAndroidRecord({
   aabUrl,
   playTrack,
   storeStatus,
+  // Google Play's outcome; the CDN's (storeStatus) when not given.
+  playStatus = storeStatus,
   provenanceUrl,
   internalSharing,
   androidBuildNumber = plan.native?.buildNumber,
@@ -97,8 +103,11 @@ export function createAndroidRecord({
   const uploadGooglePlay = plan.native.googlePlayUpload !== false
   if (!uploadGooglePlay && plan.channel !== "dev") throw new Error("Only dev may skip Google Play publication")
   if (uploadGooglePlay && !playTrack) throw new Error("Google Play track is required")
+  if (uploadGooglePlay && playStatus === "none") {
+    throw new Error("The plan uploads to Google Play: its outcome is required")
+  }
   const {url, playArtifact} = uploadGooglePlay
-    ? internalSharingPublication({playTrack, storeStatus, internalSharing})
+    ? internalSharingPublication({playTrack, playStatus, internalSharing})
     : {}
   return {
     schemaVersion: 1,
@@ -109,8 +118,9 @@ export function createAndroidRecord({
         ? {
             "google-play": {
               ...publication({
-                status: storeStatus,
-                coordinate: `com.mentra.mentra:${androidBuildNumber}:${playTrack}`,
+                status: playStatus,
+                statuses: PLAY_STATUSES,
+                coordinate: `${appIdOf(plan)}:${androidBuildNumber}:${playTrack}`,
                 url,
                 provenanceUrl,
                 file: aab,
@@ -164,7 +174,7 @@ export function createIosRecord({
         "app-store-connect": {
           ...publication({
             status: storeStatus,
-            coordinate: `com.mentra.mentra:${plan.native.marketingVersion}:${plan.native.buildNumber}:${testflightGroup}`,
+            coordinate: `${appIdOf(plan)}:${plan.native.marketingVersion}:${plan.native.buildNumber}:${testflightGroup}`,
             url: "https://appstoreconnect.apple.com/apps",
             provenanceUrl,
             file: ipa,
@@ -237,6 +247,7 @@ function main() {
       aabUrl: args["aab-url"],
       playTrack: args["play-track"],
       storeStatus: args.status,
+      ...(args["play-status"] ? {playStatus: args["play-status"]} : {}),
       provenanceUrl: args["provenance-url"],
       internalSharing: args["internal-sharing"] ? readJson(path.resolve(args["internal-sharing"])) : undefined,
       ...(args["android-build-number"] ? {androidBuildNumber: Number(args["android-build-number"])} : {}),

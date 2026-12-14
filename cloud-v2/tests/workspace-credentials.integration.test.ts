@@ -37,7 +37,6 @@ import {
   isCredentialToken,
   listOperatorKeys,
   listWorkspaceCredentials,
-  mintServiceCredential,
   revokeCredential,
   validateCredentialToken,
 } from "../packages/core/src/services/workspaces/credential.service"
@@ -52,6 +51,7 @@ import {
   WorkspaceError,
   type Actor,
 } from "../packages/core/src/services/workspaces/workspace.service"
+import {OPERATOR_KEY_SCOPES, ORGANIZATION_CAPABILITIES} from "../packages/workspace-contract/src/index"
 import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
 import {membershipRow} from "./support/membership-row"
 
@@ -168,7 +168,7 @@ async function seedKey(fields: Record<string, unknown> = {}) {
     env,
     hash: sha256Hex(secret),
     last4: secret.slice(-4),
-    scopes: ["miniapps.publish"],
+    scopes: ["read"],
     ...fields,
   })
   return {credentialId, secret, token: `${prefix}_${env}_${credentialId}.${secret}`}
@@ -253,10 +253,8 @@ describe("createWorkspaceCredential", () => {
       name: "CI key",
       display: `msk_local_…${parts.secret.slice(-4)}`,
       workspaceId,
-      scopes: ["miniapps.publish"],
-      packageNames: [],
+      scopes: ["read"],
       createdByEmail: "mu_developer@example.test",
-      issuedByService: null,
       expiresAt: null,
       lastUsedAt: null,
       createdAt: expect.any(String),
@@ -273,12 +271,10 @@ describe("createWorkspaceCredential", () => {
       env: "local",
       hash: sha256Hex(parts.secret),
       last4: parts.secret.slice(-4),
-      scopes: ["miniapps.publish"],
-      packageNames: [],
+      scopes: ["read"],
       createdByMembershipId: await membershipIdOf(workspaceId, "mu_developer"),
       createdByMentraUserId: "mu_developer",
       createdByEmail: "mu_developer@example.test",
-      issuedByService: null,
       revokedAt: null,
     })
     expect(JSON.stringify(row)).not.toContain(parts.secret)
@@ -288,9 +284,11 @@ describe("createWorkspaceCredential", () => {
       credentialId: parts.credentialId,
       credentialKind: "workspace",
       workspaceId,
-      scopes: ["miniapps.publish"],
-      packageNames: [],
+      // A Read key, acting as a Developer: the read capabilities a Developer holds.
+      scopes: ["tools.read"],
       label: "CI key",
+      createdByEmail: "mu_developer@example.test",
+      createdByMentraUserId: "mu_developer",
     })
     // Keys do not change who holds which role, so they leave the revision alone.
     expect(await revisionOf(workspaceId)).toBe(before)
@@ -301,7 +299,7 @@ describe("createWorkspaceCredential", () => {
 
     const {credential, token} = await createWorkspaceCredential(developer, workspaceId, {
       name: "CI key",
-      packageNames: ["com.acme.app"],
+      access: ["read", "write"],
     })
 
     const events = (await listWorkspaceAudit(workspaceId, {limit: 50})).filter(e => e.action === "credential.created")
@@ -338,7 +336,7 @@ describe("createWorkspaceCredential", () => {
     await expectError(() => createWorkspaceCredential(system, workspaceId, {name: "no"}), "forbidden", 403)
     expect(await AccessCredentialModel.countDocuments({})).toBe(0)
 
-    // A member-role organization admin would hold a key that can never publish.
+    // A member-role organization admin cannot make keys.
     await addMember(workspaceId, orgAdmin.mentraUserId, "member")
     await expectError(() => createWorkspaceCredential(orgAdmin, workspaceId, {name: "no"}), "forbidden", 403)
 
@@ -358,7 +356,7 @@ describe("createWorkspaceCredential", () => {
     await expectError(() => createWorkspaceCredential(developer, workspaceId, {name: "k"}), "workspace_deleted", 410)
   })
 
-  test("validates the name, package names and expiry", async () => {
+  test("validates the name, access and expiry", async () => {
     const {workspaceId, developer} = await newWorkspace()
     const create = (input: Parameters<typeof createWorkspaceCredential>[2]) =>
       createWorkspaceCredential(developer, workspaceId, input)
@@ -366,48 +364,34 @@ describe("createWorkspaceCredential", () => {
     await expectError(() => create({name: "   "}), "invalid_request", 400)
     await expectError(() => create({name: "x".repeat(81)}), "invalid_request", 400)
     await expectError(() => create({name: 5 as unknown as string}), "invalid_request", 400)
-    await expectError(() => create({name: "k", packageNames: ["Com.Acme.App"]}), "invalid_request", 400)
-    await expectError(() => create({name: "k", packageNames: ["acme"]}), "invalid_request", 400)
-    await expectError(() => create({name: "k", packageNames: ["com..acme"]}), "invalid_request", 400)
-    await expectError(
-      () => create({name: "k", packageNames: ["com.acme.app", 7 as unknown as string]}),
-      "invalid_request",
-      400,
-    )
-    await expectError(
-      () => create({name: "k", packageNames: "com.acme.app" as unknown as string[]}),
-      "invalid_request",
-      400,
-    )
-    await expectError(() => create({name: "k", packageNames: [`com.${"a".repeat(125)}`]}), "invalid_request", 400)
-    const tooMany = Array.from({length: 51}, (_, i) => `com.acme.app${i}`)
-    await expectError(() => create({name: "k", packageNames: tooMany}), "invalid_request", 400)
+    for (const access of [[], ["write"], ["read", "nonsense"], ["tools.read"], ["miniapps.publish"], "read" as unknown as string[], [7 as unknown as string]]) {
+      await expectError(() => create({name: "k", access}), "invalid_request", 400)
+    }
     await expectError(() => create({name: "k", expiresAt: new Date(Date.now() - 1000)}), "invalid_request", 400)
     await expectError(() => create({name: "k", expiresAt: new Date("not a date")}), "invalid_request", 400)
     await expectError(() => create({name: "k", expiresAt: "2999-01-01" as unknown as Date}), "invalid_request", 400)
     expect(await AccessCredentialModel.countDocuments({})).toBe(0)
 
-    const maxed = Array.from({length: 50}, (_, i) => `com.acme.app${i}`)
     const expiresAt = new Date(Date.now() + 3_600_000)
-    const {credential} = await create({name: "k", packageNames: maxed, expiresAt})
-    expect(credential.packageNames).toEqual(maxed)
+    const {credential} = await create({name: "k", access: ["read", "write"], expiresAt})
+    expect(credential.scopes).toEqual(["read", "write"])
     expect(credential.expiresAt).toBe(expiresAt.toISOString())
-    // Duplicates collapse; the order of first appearance is kept.
-    const deduped = await create({name: "k", packageNames: ["com.acme.b", "com.acme.a", "com.acme.b"]})
-    expect(deduped.credential.packageNames).toEqual(["com.acme.b", "com.acme.a"])
+    // Duplicates collapse, and the order is always read then write.
+    const deduped = await create({name: "k", access: ["write", "read", "write"]})
+    expect(deduped.credential.scopes).toEqual(["read", "write"])
     expect(await create({name: "k", expiresAt: null})).toBeTruthy()
   })
 
-  test("a package-restricted key carries its package names on the principal", async () => {
-    const {workspaceId, developer} = await newWorkspace()
-    const {token} = await createWorkspaceCredential(developer, workspaceId, {
-      name: "app key",
-      packageNames: ["com.acme.app", "com.acme.other"],
-    })
-    expect(await validateCredentialToken(token)).toMatchObject({
-      packageNames: ["com.acme.app", "com.acme.other"],
-      scopes: ["miniapps.publish"],
-    })
+  test("a key acts as its creator: Read and Write each authorize what the creator's role holds, never more", async () => {
+    const {workspaceId, developer, admin, owner} = await newWorkspace()
+    const scopes = async (actor: UserActor, access: string[]) =>
+      (await validateCredentialToken((await createWorkspaceCredential(actor, workspaceId, {name: "k", access})).token))?.scopes
+    expect(await scopes(developer, ["read"])).toEqual(["tools.read"])
+    // A Developer's Write adds tool writes only: their role has no Fleet changes.
+    expect(await scopes(developer, ["read", "write"])).toEqual(["tools.read", "tools.write"])
+    expect(await scopes(admin, ["read"])).toEqual(["fleet.read", "tools.read"])
+    expect(await scopes(admin, ["read", "write"])).toEqual(["fleet.read", "miniapps.assign", "tools.read", "tools.write"])
+    expect(await scopes(owner, ["read", "write"])).toEqual(["fleet.read", "miniapps.assign", "tools.read", "tools.write"])
   })
 
   test("creating a key concurrently with the creator leaving leaves no working key", async () => {
@@ -588,36 +572,28 @@ describe("validateCredentialToken", () => {
     expect(await validateCredentialToken(operator.token)).not.toBeNull()
   })
 
-  test("a key of a workspace that is no longer active is null, member and service keys alike", async () => {
+  test("a key of a workspace that is no longer active is null", async () => {
     const {workspaceId, developer} = await newWorkspace()
     const member = await createWorkspaceCredential(developer, workspaceId, {name: "member key"})
-    const service = await mintServiceCredential("store", {
-      workspaceId,
-      name: "Publish com.acme.app",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
     expect(await validateCredentialToken(member.token)).not.toBeNull()
-    expect(await validateCredentialToken(service.token)).not.toBeNull()
 
     // Deletion revokes every key; a row written around it must still not resolve.
     await WorkspaceModel.updateOne({workspaceId}, {$set: {status: "deleted", deletedAt: new Date()}})
 
     expect(await validateCredentialToken(member.token)).toBeNull()
-    expect(await validateCredentialToken(service.token)).toBeNull()
+  })
+
+  test("a key with no creating member is null, whatever it stores (a service-minted key from before Read and Write)", async () => {
+    const {workspaceId} = await newWorkspace()
+    const serviceKey = await seedKey({workspaceId, scopes: ["read", "write"], createdByEmail: "staff@example.test"})
+    expect(await validateCredentialToken(serviceKey.token)).toBeNull()
   })
 
   test("a key a person created is null once their account is deleted, before anything revokes it", async () => {
     const {workspaceId, developer} = await newWorkspace()
     const workspaceKey = await createWorkspaceCredential(developer, workspaceId, {name: "k"})
     const operatorKey = await createOperatorKey(orgAdmin, {name: "ops", scopes: ["organization.incidents.read"]})
-    const storeKey = await mintServiceCredential("store", {
-      workspaceId,
-      name: "Store key",
-      packageNames: ["com.acme.app"],
-      actorEmail: developer.email!,
-    })
-    for (const key of [workspaceKey, operatorKey, storeKey]) expect(await validateCredentialToken(key.token)).not.toBeNull()
+    for (const key of [workspaceKey, operatorKey]) expect(await validateCredentialToken(key.token)).not.toBeNull()
 
     // What account deletion does first: the users row becomes a tombstone. Revocation comes after.
     await UserModel.insertMany(
@@ -632,8 +608,6 @@ describe("validateCredentialToken", () => {
     expect(await validateCredentialToken(workspaceKey.token)).toBeNull()
     expect(await validateCredentialToken(operatorKey.token)).toBeNull()
     expect(await AccessCredentialModel.countDocuments({revokedAt: {$ne: null}})).toBe(0)
-    // A key the Store issued belongs to the service and the workspace, not to the person who asked for it.
-    expect(await validateCredentialToken(storeKey.token)).not.toBeNull()
   })
 
   test("a revoked key is null", async () => {
@@ -662,15 +636,15 @@ describe("validateCredentialToken", () => {
     expect(await validateCredentialToken(token)).toBeNull()
   })
 
-  test("demoting the creator to member makes the key invalid, and restoring the role revives it", async () => {
+  test("demoting the creator narrows the key, and restoring the role widens it again", async () => {
     const {workspaceId, owner, developer} = await newWorkspace()
     const {token} = await createWorkspaceCredential(developer, workspaceId, {name: "k"})
     const membershipId = await membershipIdOf(workspaceId, "mu_developer")
     expect(await validateCredentialToken(token)).not.toBeNull()
 
     await changeRole(owner, workspaceId, membershipId, "member", await revisionOf(workspaceId))
-    // `miniapps.publish` is no longer in the role, so the intersection is empty.
-    expect(await validateCredentialToken(token)).toBeNull()
+    // A member holds tools.read, so a Read key keeps working as far as that goes.
+    expect((await validateCredentialToken(token))?.scopes).toEqual(["tools.read"])
 
     // Same membership generation, so the permissions are live again.
     await changeRole(owner, workspaceId, membershipId, "developer", await revisionOf(workspaceId))
@@ -684,21 +658,21 @@ describe("validateCredentialToken", () => {
       workspaceId,
       createdByMembershipId: membershipId,
       createdByMentraUserId: "mu_admin",
-      scopes: ["miniapps.publish", "workspace.credentials.revoke"],
+      scopes: ["read", "write"],
     })
     const scopes = async () => (await validateCredentialToken(token))?.scopes ?? null
 
-    // An admin holds both.
-    expect(await scopes()).toEqual(["miniapps.publish", "workspace.credentials.revoke"])
-    // A developer can publish but not revoke other people's keys: the key narrows to match.
+    // An admin's Read/Write key reads and changes Fleet and tools.
+    expect(await scopes()).toEqual(["fleet.read", "miniapps.assign", "tools.read", "tools.write"])
+    // A developer cannot change Fleet settings: the key narrows to tools.
     await changeRole(owner, workspaceId, membershipId, "developer", await revisionOf(workspaceId))
-    expect(await scopes()).toEqual(["miniapps.publish"])
-    // A member holds neither: nothing is left.
+    expect(await scopes()).toEqual(["tools.read", "tools.write"])
+    // A member uses tools but has no Fleet capability.
     await changeRole(owner, workspaceId, membershipId, "member", await revisionOf(workspaceId))
-    expect(await scopes()).toBeNull()
-    // Promoted again within the same membership, the key never exceeds what it was created with.
+    expect(await scopes()).toEqual(["tools.read", "tools.write"])
+    // Promoted again within the same membership, the key follows the role.
     await changeRole(owner, workspaceId, membershipId, "owner", await revisionOf(workspaceId))
-    expect(await scopes()).toEqual(["miniapps.publish", "workspace.credentials.revoke"])
+    expect(await scopes()).toEqual(["fleet.read", "miniapps.assign", "tools.read", "tools.write"])
   })
 
   test("removing the creator invalidates the key and a later rejoin does not revive it", async () => {
@@ -724,12 +698,6 @@ describe("validateCredentialToken", () => {
     const mine = await createWorkspaceCredential(developer, workspaceId, {name: "mine"})
     const second = await createWorkspaceCredential(developer, workspaceId, {name: "mine too"})
     const theirs = await createWorkspaceCredential(admin, workspaceId, {name: "theirs"})
-    const storeKey = await mintServiceCredential("store", {
-      workspaceId,
-      name: "Publish com.acme.app",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
     const membershipId = await membershipIdOf(workspaceId, developer.mentraUserId)
 
     await leaveWorkspace(developer, workspaceId)
@@ -741,7 +709,6 @@ describe("validateCredentialToken", () => {
       })
     }
     expect(await validateCredentialToken(theirs.token)).not.toBeNull()
-    expect(await validateCredentialToken(storeKey.token)).not.toBeNull()
     const left = (await listWorkspaceAudit(workspaceId, {limit: 50})).find(e => e.action === "membership.left")!
     expect(left).toMatchObject({target: {membershipId}, after: {status: "ended", endedReason: "left"}})
     expect(((left.after as {revokedCredentialIds: string[]}).revokedCredentialIds ?? []).sort()).toEqual(
@@ -773,7 +740,7 @@ describe("validateCredentialToken", () => {
     expect(row?.revokedAt).toBeInstanceOf(Date)
   })
 
-  test("a key with neither a creator nor a service is invalid", async () => {
+  test("a key without a creating member is invalid", async () => {
     const {workspaceId} = await newWorkspace()
     const {token} = await seedKey({workspaceId})
     expect(await validateCredentialToken(token)).toBeNull()
@@ -790,57 +757,22 @@ describe("validateCredentialToken", () => {
     expect(await validateCredentialToken(crossed.token)).toBeNull()
   })
 
-  test("the key is limited to what the creator's role grants, never more than its own scopes", async () => {
-    const {workspaceId, developer} = await newWorkspace()
-    const membershipId = await membershipIdOf(workspaceId, developer.mentraUserId)
-    // Scopes beyond the creator's role (or unknown to any role) drop out of the intersection.
-    const {token} = await seedKey({
-      workspaceId,
-      createdByMembershipId: membershipId,
-      scopes: ["miniapps.publish", "workspace.delete", "organization.workspaces.administer"],
-    })
-    expect(await validateCredentialToken(token)).toMatchObject({scopes: ["miniapps.publish"]})
-
-    const none = await seedKey({workspaceId, createdByMembershipId: membershipId, scopes: ["workspace.delete"]})
-    expect(await validateCredentialToken(none.token)).toBeNull()
-  })
-
-  test("a service credential is limited to its package names and ignores memberships", async () => {
+  test("a key whose stored access is not Read or Read/Write grants nothing", async () => {
     const {workspaceId, owner} = await newWorkspace()
-    const {credential, token} = await mintServiceCredential("store", {
-      workspaceId,
-      name: "Publish com.acme.app",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
-
-    expect(await validateCredentialToken(token)).toEqual({
-      kind: "credential",
-      credentialId: credential.credentialId,
-      credentialKind: "workspace",
-      workspaceId,
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.acme.app"],
-      label: "Publish com.acme.app",
-    })
-
-    // The key does not depend on anyone's membership.
-    await removeMember(
-      owner,
-      workspaceId,
-      await membershipIdOf(workspaceId, "mu_developer"),
-      await revisionOf(workspaceId),
-    )
-    expect(await validateCredentialToken(token)).not.toBeNull()
-
-    // A service key without package names is not a valid service key.
-    const unrestricted = await seedKey({workspaceId, issuedByService: "store", packageNames: []})
-    expect(await validateCredentialToken(unrestricted.token)).toBeNull()
+    const membershipId = await membershipIdOf(workspaceId, owner.mentraUserId)
+    // Old capability names, or anything else, never reach a capability: only the migration converts them.
+    for (const scopes of [["tools.write"], ["miniapps.publish"], ["workspace.delete"], ["write"], []]) {
+      const {token} = await seedKey({workspaceId, createdByMembershipId: membershipId, scopes})
+      expect(await validateCredentialToken(token)).toBeNull()
+    }
   })
 
   test("the label falls back to credential:<id> when the stored name is empty", async () => {
     const {workspaceId} = await newWorkspace()
-    const {credentialId, token} = await seedKey({workspaceId, issuedByService: "store", packageNames: ["com.a.b"]})
+    const {credentialId, token} = await seedKey({
+      workspaceId,
+      createdByMembershipId: await membershipIdOf(workspaceId, "mu_developer"),
+    })
     // `name` is required on insert, so blank it afterwards, as a hand-edited row would be.
     await AccessCredentialModel.updateOne({credentialId}, {$set: {name: ""}})
     expect(await validateCredentialToken(token)).toMatchObject({label: `credential:${credentialId}`})
@@ -942,69 +874,6 @@ describe("validateCredentialToken", () => {
   })
 })
 
-describe("mintServiceCredential", () => {
-  test("records the service and the staff member, has no membership, and audits as the service", async () => {
-    const {workspaceId} = await newWorkspace()
-    const before = await revisionOf(workspaceId)
-
-    const {credential, token} = await mintServiceCredential("store", {
-      workspaceId,
-      name: "Publish com.acme.app",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
-
-    expect(credential).toMatchObject({
-      prefix: "msk",
-      workspaceId,
-      scopes: ["miniapps.publish"],
-      packageNames: ["com.acme.app"],
-      createdByEmail: "staff@example.test",
-      issuedByService: "store",
-      expiresAt: null,
-    })
-    expect(await AccessCredentialModel.findOne({credentialId: credential.credentialId}).lean()).toMatchObject({
-      credentialKind: "workspace",
-      createdByMembershipId: null,
-      createdByMentraUserId: null,
-      issuedByService: "store",
-      hash: sha256Hex(parse(token).secret),
-    })
-    expect(await revisionOf(workspaceId)).toBe(before)
-
-    const events = (await listWorkspaceAudit(workspaceId, {limit: 50})).filter(e => e.action === "credential.created")
-    expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({
-      workspaceId,
-      actor: {kind: "service", service: "store", email: "staff@example.test"},
-      target: {credentialId: credential.credentialId, prefix: "msk", workspaceId},
-    })
-    expect(JSON.stringify(events[0])).not.toContain(parse(token).secret)
-  })
-
-  test("validates its inputs and the workspace", async () => {
-    const {workspaceId, owner} = await newWorkspace()
-    const input = {workspaceId, name: "k", packageNames: ["com.acme.app"], actorEmail: "staff@example.test"}
-
-    await expectError(() => mintServiceCredential("", input), "invalid_request", 400)
-    await expectError(() => mintServiceCredential("  ", input), "invalid_request", 400)
-    await expectError(() => mintServiceCredential(undefined as unknown as string, input), "invalid_request", 400)
-    await expectError(() => mintServiceCredential("store", {...input, packageNames: []}), "invalid_request", 400)
-    await expectError(
-      () => mintServiceCredential("store", {...input, packageNames: ["Not A Package"]}),
-      "invalid_request",
-      400,
-    )
-    await expectError(() => mintServiceCredential("store", {...input, name: " "}), "invalid_request", 400)
-    await expectError(() => mintServiceCredential("store", {...input, actorEmail: ""}), "invalid_request", 400)
-    await expectError(() => mintServiceCredential("store", {...input, workspaceId: "ws_missing"}), "not_found", 404)
-    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
-
-    await deleteWorkspace(owner, workspaceId, {confirmName: "Acme"})
-    await expectError(() => mintServiceCredential("store", input), "workspace_deleted", 410)
-  })
-})
-
 describe("createOperatorKey", () => {
   test("an organization admin gets a mak_ key that validates with exactly its scopes", async () => {
     const {credential, token} = await createOperatorKey(orgAdmin, {
@@ -1021,9 +890,7 @@ describe("createOperatorKey", () => {
       display: `mak_local_…${parts.secret.slice(-4)}`,
       workspaceId: null,
       scopes: ["organization.incidents.read", "organization.supportProfiles.read"],
-      packageNames: [],
       createdByEmail: ADMIN_EMAIL,
-      issuedByService: null,
       expiresAt: null,
       lastUsedAt: null,
       createdAt: expect.any(String),
@@ -1036,7 +903,6 @@ describe("createOperatorKey", () => {
       createdByMentraUserId: "mu_org_admin",
       createdByEmail: ADMIN_EMAIL,
       createdByMembershipId: null,
-      issuedByService: null,
     })
 
     expect(await validateCredentialToken(token)).toEqual({
@@ -1045,8 +911,9 @@ describe("createOperatorKey", () => {
       credentialKind: "organization",
       workspaceId: null,
       scopes: ["organization.incidents.read", "organization.supportProfiles.read"],
-      packageNames: [],
       label: "Incident reader",
+      createdByEmail: ADMIN_EMAIL,
+      createdByMentraUserId: null,
     })
   })
 
@@ -1069,8 +936,8 @@ describe("createOperatorKey", () => {
   })
 
   test("creating, using and revoking an operator key never opens a transaction", async () => {
-    // A Private Cloud may run on a database without multi-document transactions
-    // (Cosmos DB for MongoDB, a standalone mongod). Operator keys must still work there.
+    // A database without multi-document transactions (a standalone mongod) must
+    // still run operator keys.
     const startSession = spyOn(AccessCredentialModel.db, "startSession").mockImplementation(() => {
       throw new Error("Transaction numbers are only allowed on a replica set member or mongos")
     })
@@ -1181,18 +1048,13 @@ describe("createOperatorKey", () => {
     )
   })
 
-  test("scopes must be a non-empty subset of the operator scopes: no workspace administration", async () => {
+  test("scopes must be a non-empty subset of the operator scopes, every organization capability", async () => {
     const create = (scopes: string[]) =>
       createOperatorKey(orgAdmin, {name: "ops", scopes: scopes as Parameters<typeof createOperatorKey>[1]["scopes"]})
 
-    await expectError(() => create(["organization.workspaces.administer"]), "invalid_request", 400)
-    await expectError(
-      () => create(["organization.incidents.read", "organization.workspaces.administer"]),
-      "invalid_request",
-      400,
-    )
-    await expectError(() => create(["organization.credentials.manage"]), "invalid_request", 400)
-    await expectError(() => create(["miniapps.publish"]), "invalid_request", 400)
+    await expectError(() => create(["tools.read"]), "invalid_request", 400)
+    await expectError(() => create(["organization.incidents.read", "workspace.delete"]), "invalid_request", 400)
+    await expectError(() => create(["organization.everything"]), "invalid_request", 400)
     await expectError(() => create([]), "invalid_request", 400)
     await expectError(() => create("organization.incidents.read" as unknown as string[]), "invalid_request", 400)
     await expectError(
@@ -1208,6 +1070,10 @@ describe("createOperatorKey", () => {
       "organization.supportProfiles.read",
     ])
     expect(credential.scopes).toEqual(["organization.incidents.read", "organization.supportProfiles.read"])
+
+    // Workspace administration and managing keys are scopes like any other.
+    const all = await create([...OPERATOR_KEY_SCOPES])
+    expect(all.credential.scopes).toEqual([...ORGANIZATION_CAPABILITIES])
   })
 
   test("expiry must be in the future and is enforced", async () => {
@@ -1246,13 +1112,60 @@ describe("createOperatorKey", () => {
       scopes: ["organization.incidents.read"],
     })
     expect(await validateCredentialToken(mislabelled.token)).toBeNull()
-    const other = await seedKey({
-      prefix: "msk",
-      credentialKind: "organization",
-      issuedByService: "store",
-      packageNames: ["com.a.b"],
+  })
+})
+
+describe("an operator key as the actor", () => {
+  const keyActor = (organizationCapabilities: Array<(typeof OPERATOR_KEY_SCOPES)[number]>): Actor => ({
+    kind: "operatorKey",
+    credentialId: "01KEYKEYKEYKEYKEYKEYKEYKEY",
+    name: "Sales tooling",
+    createdByEmail: ADMIN_EMAIL,
+    organizationCapabilities,
+  })
+  const everything = keyActor([...OPERATOR_KEY_SCOPES])
+
+  test("never creates a credential, whatever it holds", async () => {
+    const {workspaceId} = await newWorkspace()
+    await expectError(() => createWorkspaceCredential(everything, workspaceId, {name: "k"}), "forbidden", 403)
+    await expectError(
+      () => createOperatorKey(everything as never, {name: "child", scopes: ["organization.incidents.read"]}),
+      "forbidden",
+      403,
+    )
+    expect(await AccessCredentialModel.countDocuments({})).toBe(0)
+  })
+
+  test("revokes an operator key only with organization.credentials.manage, recorded as the key and its creator", async () => {
+    const {credential, token} = await createOperatorKey(orgAdmin, {name: "ops", scopes: ["organization.incidents.read"]})
+    await expectError(
+      () => revokeCredential(keyActor(["organization.workspaces.administer"]), credential.credentialId),
+      "forbidden",
+      403,
+    )
+    expect(await validateCredentialToken(token)).not.toBeNull()
+
+    await revokeCredential(keyActor(["organization.credentials.manage"]), credential.credentialId)
+    expect(await validateCredentialToken(token)).toBeNull()
+    const event = await WorkspaceAuditEventModel.findOne({action: "credential.revoked"}).lean()
+    expect(event!.actor).toEqual({
+      kind: "credential",
+      credentialId: "01KEYKEYKEYKEYKEYKEYKEYKEY",
+      credentialName: "Sales tooling",
+      email: ADMIN_EMAIL,
     })
-    expect(await validateCredentialToken(other.token)).toBeNull()
+  })
+
+  test("revokes a workspace key as the workspace's Owner with organization.workspaces.administer", async () => {
+    const {workspaceId, developer} = await newWorkspace()
+    const {credential, token} = await createWorkspaceCredential(developer, workspaceId, {name: "k"})
+    await expectError(
+      () => revokeCredential(keyActor(["organization.credentials.manage"]), credential.credentialId),
+      "forbidden",
+      403,
+    )
+    await revokeCredential(keyActor(["organization.workspaces.administer"]), credential.credentialId)
+    expect(await validateCredentialToken(token)).toBeNull()
   })
 })
 
@@ -1276,17 +1189,11 @@ describe("revokeCredential", () => {
     expect(await revisionOf(workspaceId)).toBe(before)
   })
 
-  test("a pending role change keeps its expected revision across a key mint, a service mint and a revoke", async () => {
+  test("a pending role change keeps its expected revision across a key mint and a revoke", async () => {
     const {workspaceId, owner, developer, member} = await newWorkspace()
     const revision = await revisionOf(workspaceId)
 
     const {credential} = await createWorkspaceCredential(developer, workspaceId, {name: "k"})
-    await mintServiceCredential("store", {
-      workspaceId,
-      name: "Publish com.acme.app",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
     await revokeCredential(developer, credential.credentialId)
 
     const memberId = await membershipIdOf(workspaceId, member.mentraUserId)
@@ -1312,14 +1219,9 @@ describe("revokeCredential", () => {
     expect(await AccessCredentialModel.findOne({credentialId: keep}).lean()).toMatchObject({revokedAt: null})
   })
 
-  test("an admin can revoke a service-issued key; a developer cannot", async () => {
+  test("an admin can revoke a key no member created; a developer cannot", async () => {
     const {workspaceId, admin, developer} = await newWorkspace()
-    const {credential} = await mintServiceCredential("store", {
-      workspaceId,
-      name: "k",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
+    const credential = await seedKey({workspaceId, createdByEmail: "staff@example.test"})
 
     await expectError(() => revokeCredential(developer, credential.credentialId), "forbidden", 403)
     await revokeCredential(admin, credential.credentialId)
@@ -1417,7 +1319,7 @@ describe("listing", () => {
   test("listWorkspaceCredentials lists live keys, newest first, without secrets", async () => {
     const {workspaceId, developer, admin} = await newWorkspace()
     const first = await createWorkspaceCredential(developer, workspaceId, {name: "first"})
-    const second = await createWorkspaceCredential(admin, workspaceId, {name: "second", packageNames: ["com.acme.app"]})
+    const second = await createWorkspaceCredential(admin, workspaceId, {name: "second", access: ["read", "write"]})
     const revoked = await createWorkspaceCredential(developer, workspaceId, {name: "revoked"})
     await revokeCredential(developer, revoked.credential.credentialId)
     const elsewhere = await createWorkspace(user("mu_other"), {name: "Other"})
@@ -1469,12 +1371,7 @@ describe("listing", () => {
     const {workspaceId, developer, admin} = await newWorkspace()
     const mine = await createWorkspaceCredential(developer, workspaceId, {name: "mine"})
     await createWorkspaceCredential(admin, workspaceId, {name: "theirs"})
-    await mintServiceCredential("store", {
-      workspaceId,
-      name: "Publish com.acme.app",
-      packageNames: ["com.acme.app"],
-      actorEmail: "staff@example.test",
-    })
+    await seedKey({workspaceId, name: "imported"})
 
     const own = await listWorkspaceCredentials(workspaceId, {
       createdByMembershipId: await membershipIdOf(workspaceId, developer.mentraUserId),

@@ -3,7 +3,7 @@ package com.mentra.bluetoothsdk
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.sgcs.G1PairingTest
 import com.mentra.bluetoothsdk.sgcs.MentraLive
-import java.util.concurrent.ConcurrentLinkedQueue
+import com.mentra.bluetoothsdk.sgcs.BleSendQueue
 import com.mentra.bluetoothsdk.utils.K900ProtocolUtils
 import com.mentra.bluetoothsdk.utils.K900LengthCodec
 import org.robolectric.annotation.Implementation
@@ -44,7 +44,7 @@ class TouchGestureCommandTest {
         val connection = MentraLive::class.java.getDeclaredField("isConnected").apply { isAccessible = true }
         connection.setBoolean(live, true)
         val queue = MentraLive::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }
-            .get(live) as ConcurrentLinkedQueue<*>
+            .get(live) as BleSendQueue<*>
         val generation = MentraLive::class.java.getDeclaredField("bleSessionGeneration").apply { isAccessible = true }
             .get(live) as AtomicLong
         val admittedGeneration = generation.get()
@@ -57,8 +57,7 @@ class TouchGestureCommandTest {
         }
         try {
             live.sendTouchGestureDefaultBehaviorEnabled("old-session", TouchGesture.DOUBLE_TAP, false)
-            val queued = queue.poll()!!
-            val queuedGeneration = queued.javaClass.getDeclaredField("sessionGeneration").apply { isAccessible = true }.getLong(queued)
+            val queuedGeneration = queue.snapshot().single().sessionGeneration
             assertEquals(admittedGeneration, queuedGeneration)
             assertNotEquals(generation.get(), queuedGeneration)
         } finally { ShadowK900Encoder.beforeEncode = null }
@@ -71,7 +70,7 @@ class TouchGestureCommandTest {
         val connection = MentraLive::class.java.getDeclaredField("isConnected").apply { isAccessible = true }
         connection.setBoolean(live, true)
         val queue = MentraLive::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }
-            .get(live) as ConcurrentLinkedQueue<*>
+            .get(live) as BleSendQueue<*>
         val receive = MentraLive::class.java.getDeclaredMethod("processK900JsonMessage", JSONObject::class.java)
             .apply { isAccessible = true }
         val events = mutableListOf<Map<String, Any>>()
@@ -79,7 +78,8 @@ class TouchGestureCommandTest {
         try {
             for (gesture in TouchGesture.entries) for (enabled in listOf(false, true)) {
                 live.sendTouchGestureDefaultBehaviorEnabled("request-${gesture.wireName}-$enabled", gesture, enabled)
-                val queued = queue.poll()!!
+                val queued = queue.snapshot().single().payload!!
+                queue.clear()
                 val bytes = queued.javaClass.getDeclaredField("data").apply { isAccessible = true }.get(queued) as ByteArray
                 assertEquals('#'.code.toByte(), bytes[0])
                 assertEquals('$'.code.toByte(), bytes.last())

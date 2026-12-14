@@ -208,9 +208,12 @@ export async function createSonioxProvider(
   // the "Speaker N" label; a speaker change does NOT close an utterance, because
   // Soniox re-diarizes its rolling window and the per-token speaker flickers
   // mid-utterance (see handleResult for the full rationale).
-  // `max_endpoint_delay_ms` is the v2 SDK's analogue of v1's
-  // `max_non_final_tokens_duration_ms` (both bound how long Soniox waits before
-  // finalizing after speech ends); v1 used 2000ms.
+  // End of turn is Soniox's own semantic endpointing, set to its most patient:
+  // people describing what they see pause mid-sentence, and every miniapp acts
+  // on the final as the end of their turn. Lowest `endpoint_sensitivity` (-1,
+  // fewer endpoints), latency level left at 0 (Soniox advises against raising
+  // it with a negative sensitivity), and the longest `max_endpoint_delay_ms`
+  // (3000, the hard cap after speech ends).
   const sessionConfig: SttSessionConfig = {
     audio_format: "pcm_s16le",
     sample_rate: 16_000,
@@ -219,7 +222,9 @@ export async function createSonioxProvider(
     enable_language_identification: true,
     enable_endpoint_detection: true,
     enable_speaker_diarization: true,
-    max_endpoint_delay_ms: 2_000,
+    endpoint_sensitivity: -1,
+    endpoint_latency_adjustment_level: 0,
+    max_endpoint_delay_ms: 3_000,
     // Soniox hints take bare ISO 639-1 codes ("en"), but subscriptions carry
     // BCP-47 tags ("en-US") — strip the region like v1's SonioxSdkStream did,
     // or the hint is unrecognized and does nothing. For a specific language the

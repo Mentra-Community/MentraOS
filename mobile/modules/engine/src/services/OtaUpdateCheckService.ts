@@ -4,23 +4,10 @@ import {otaDeviceSessionRevision} from "./OtaDeviceSession"
 import {ENGINE_RELEASE_METADATA} from "../generated/releaseMetadata"
 import {getGlassesSystemTimeMs, isGlassesConnected, useGlassesStore, waitForGlassesState} from "../stores/glasses"
 import {maybeFixGlassesClockFromVersionInfo} from "./glassesClockSync"
-import {hasConfiguredModernOtaManifestPin, isLegacyOtaManifestSelected, resolveOtaManifestUrl} from "./otaManifestUrl"
+import {hasConfiguredModernOtaManifestPin, isHeldByOtaOverride, isLegacyOtaManifestSelected, resolveOtaManifestUrl} from "./otaManifestUrl"
 import {resolveOtaReleaseVersion} from "./otaReleaseVersion"
+import {selectMtkUpdate} from "./mtkUpdate"
 import {observeManifestNativeErrors} from "./otaNativeNetworkDiagnostics"
-
-/**
- * Phone-side mirror of ASG's `DOWNGRADE_FLOOR_VERSION_CODE`. Set to the versionCode of the first
- * release shipping the shared media root (the first downgrade-safe build). A non-positive value
- * means downgrades are disabled, so the phone must NOT offer them — offering a downgrade the
- * glasses' `DowngradeGate` will refuse leaves the version-change session with no install and the
- * glasses reporting a bare "complete", which would otherwise present as false success. Keep this
- * in lockstep with the ASG/recovery constant at release time.
- */
-// Mentra 3.0: matches OtaConstants and RecoveryConstants on the glasses.
-// Coordinated releases guarantee higher supported ASG builds can downgrade; no source gate is needed.
-// The shipped floor may increase, never decrease, and must stay aligned across all checkers.
-// See asg_client/docs/mentra-live-spec.md#ota-and-updates.
-export const DOWNGRADE_FLOOR_VERSION_CODE = 51518114
 
 export interface VersionInfo {
   versionCode: number
@@ -49,6 +36,7 @@ export interface MtkFullOta {
 
 export type MtkUpdate = MtkPatch | MtkFullOta
 
+
 export interface BesFirmware {
   version: string
   url: string
@@ -62,6 +50,8 @@ export interface VersionJson {
   }
   mtk_patches?: MtkPatch[]
   mtk_full_ota?: MtkFullOta
+  /** Added by this app on a downgrade: the older release's manifest predates the newer MTK. */
+  mtk_downgrade_patches?: MtkPatch[]
   bes_firmware?: BesFirmware
   versionCode?: number
   versionName?: string
@@ -128,8 +118,6 @@ export interface OtaCheckCurrentGlassesOptions {
   waitForLegacyMigrationMs?: number
   refreshVersionInfo?: boolean
   fixClockBeforeCheck?: boolean
-  /** Downgrade floor override (defaults to DOWNGRADE_FLOOR_VERSION_CODE); for tests. */
-  floorVersionCode?: number
 }
 
 function emptyCheckResult(
@@ -231,9 +219,8 @@ export async function fetchVersionInfo(url: string): Promise<VersionJson | null>
 export function checkVersionUpdateAvailable(
   currentBuildNumber: string | undefined,
   versionJson: VersionJson | null,
-  floorVersionCode: number = DOWNGRADE_FLOOR_VERSION_CODE,
 ): boolean {
-  return getApkUpdateDirection(currentBuildNumber, versionJson, floorVersionCode) !== null
+  return getApkUpdateDirection(currentBuildNumber, versionJson) !== null
 }
 
 /**
@@ -245,7 +232,6 @@ export function checkVersionUpdateAvailable(
 export function getApkUpdateDirection(
   currentBuildNumber: string | undefined,
   versionJson: VersionJson | null,
-  floorVersionCode: number = DOWNGRADE_FLOOR_VERSION_CODE,
 ): "upgrade" | "downgrade" | null {
   if (!currentBuildNumber || !versionJson) {
     return null
@@ -274,10 +260,8 @@ export function getApkUpdateDirection(
   if (serverVersion > currentVersion) {
     return "upgrade"
   }
-  // Downgrades require an exact pin AND a target at/above the enabled floor. A non-positive floor
-  // disables downgrades entirely, matching ASG's fail-closed DowngradeGate — so the phone never
-  // offers what the glasses would refuse.
-  if (serverVersion < currentVersion && exactPin && floorVersionCode > 0 && serverVersion >= floorVersionCode) {
+  // Downgrades require an exact pin.
+  if (serverVersion < currentVersion && exactPin) {
     return "downgrade"
   }
   return null
@@ -306,55 +290,6 @@ export function getLatestVersionInfo(versionJson: VersionJson | null): VersionIn
   return null
 }
 
-export function findMatchingMtkPatch(
-  patches: MtkPatch[] | undefined,
-  currentVersion: string | undefined,
-): MtkPatch | null {
-  if (!patches || !currentVersion) {
-    return null
-  }
-
-  return (
-    patches.find((patch) => {
-      return normalizeMtkVersion(patch.start_firmware) === normalizeMtkVersion(currentVersion)
-    }) || null
-  )
-}
-
-function normalizeMtkVersion(version: string): string {
-  return version.trim().split("_").pop() ?? ""
-}
-
-/** Full OTAs are not rollback packages. Unknown versions must not grant eligibility. */
-export function selectMtkUpdate(
-  manifest: VersionJson | undefined,
-  currentVersion: string | undefined,
-): MtkUpdate | null {
-  const patch = findMatchingMtkPatch(manifest?.mtk_patches, currentVersion)
-  if (patch) return patch
-  const full = manifest?.mtk_full_ota
-  if (!full || !currentVersion || typeof full.end_firmware !== "string") return null
-  const current = normalizeMtkVersion(currentVersion)
-  const target = normalizeMtkVersion(full.end_firmware)
-  const versionPattern = /^\d{8}(?:\.\d{1,9})?$/
-  if (!versionPattern.test(current) || !versionPattern.test(target)) return null
-  const [currentDate, currentRevision = 0] = current.split(".").map(Number)
-  const [targetDate, targetRevision = 0] = target.split(".").map(Number)
-  if (targetDate < currentDate || (targetDate === currentDate && targetRevision <= currentRevision)) return null
-  if (
-    full.start_firmware !== undefined ||
-    typeof full.url !== "string" ||
-    !/^https?:\/\/[^/\s]+\//.test(full.url) ||
-    typeof full.sha256 !== "string" ||
-    !/^[a-fA-F0-9]{64}$/.test(full.sha256) ||
-    !Number.isSafeInteger(full.size) ||
-    full.size <= 0 ||
-    full.size > 1024 * 1024 * 1024
-  )
-    return null
-  return full
-}
-
 /**
  * Whether the manifest's BES firmware applies: its version differs from the installed one, in
  * either direction, or the installed one is unknown, mirroring the glasses-side `BesUpdateGate`.
@@ -376,7 +311,6 @@ export async function checkForOtaUpdate(
   currentBuildNumber: string,
   currentMtkVersion?: string,
   currentBesVersion?: string,
-  floorVersionCode: number = DOWNGRADE_FLOOR_VERSION_CODE,
 ): Promise<OtaCheckResult> {
   try {
     console.log("OTA: Checking for OTA update - URL: " + otaVersionUrl + ", current build: " + currentBuildNumber)
@@ -431,7 +365,7 @@ export async function checkForOtaUpdate(
       }
     }
 
-    const apkDirection = getApkUpdateDirection(currentBuildNumber, versionJson, floorVersionCode)
+    const apkDirection = getApkUpdateDirection(currentBuildNumber, versionJson)
     const apkUpdateAvailable = apkDirection !== null
     console.log(
       `OTA: APK update available: ${apkUpdateAvailable} (current: ${currentBuildNumber}, direction: ${
@@ -439,7 +373,7 @@ export async function checkForOtaUpdate(
       })`,
     )
 
-    const mtkPatch = selectMtkUpdate(versionJson, currentMtkVersion)
+    const mtkPatch = await selectMtkUpdate(versionJson, currentMtkVersion)
     const mtkUpdateAvailable = mtkPatch !== null
     if (!currentMtkVersion && versionJson?.mtk_patches?.length) {
       console.log(`OTA: MTK current version unknown - skipping MTK patch check`)
@@ -564,7 +498,6 @@ export async function checkCurrentGlassesForUpdate(
     waitForLegacyMigrationMs = 0,
     refreshVersionInfo = true,
     fixClockBeforeCheck = true,
-    floorVersionCode = DOWNGRADE_FLOOR_VERSION_CODE,
   } = options
 
   if (deviceChanged() || !glassesConnectedNow()) {
@@ -651,17 +584,16 @@ export async function checkCurrentGlassesForUpdate(
 
   if (deviceChanged()) return emptyCheckResult("disconnected")
   const manifestUrl = resolveOtaManifestUrl(useGlassesStore.getState().otaVersionUrl, buildNumber)
+  if (!manifestUrl && isHeldByOtaOverride(buildNumber)) {
+    // The override took these glasses to its set and they can't follow it further: up to date there.
+    console.log("OTA: glasses are at the developer override's set; nothing to install until it is cleared")
+    return {...emptyCheckResult(), hasCheckCompleted: true}
+  }
   if (!manifestUrl) {
     console.log("OTA: check skipped - no OTA manifest pin resolved")
     return emptyCheckResult("dev_build")
   }
-  const result = await checkForOtaUpdate(
-    manifestUrl,
-    buildNumber,
-    mtkFirmwareVersion,
-    besFirmwareVersion,
-    floorVersionCode,
-  )
+  const result = await checkForOtaUpdate(manifestUrl, buildNumber, mtkFirmwareVersion, besFirmwareVersion)
 
   if (deviceChanged()) return emptyCheckResult("disconnected")
   if (!result.hasCheckCompleted) {

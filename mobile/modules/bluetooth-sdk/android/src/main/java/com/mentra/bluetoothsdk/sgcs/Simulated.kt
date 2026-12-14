@@ -33,8 +33,8 @@ class Simulated : SGCManager() {
     }
 
     // Camera & Media
-    override fun requestPhoto(request: PhotoRequest) {
-        Bridge.log("requestPhoto save=${request.save}, sound=${request.sound}")
+    override fun uploadPhoto(request: PhotoRequest) {
+        Bridge.log("uploadPhoto save=${request.save}, sound=${request.sound}")
     }
 
     override fun startStream(message: MutableMap<String, Any>) {
@@ -43,10 +43,6 @@ class Simulated : SGCManager() {
 
     override fun stopStream() {
         Bridge.log("stopStream")
-    }
-
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
-        Bridge.log("sendStreamKeepAlive")
     }
 
     override fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean) {

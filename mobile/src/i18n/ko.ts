@@ -47,6 +47,7 @@ const ko = {
   home: {
     developmentBuild: "개발 빌드",
     pairAgain: "다시 페어링",
+    connectedToAnotherPhone: "다른 휴대폰에 연결됨",
     hardwareIncompatible: "하드웨어 비호환",
     hardwareIncompatibleMessage: "{{app}}은(는) 연결된 안경에서 사용할 수 없는 하드웨어가 필요합니다: {{missing}}",
   },
@@ -58,6 +59,7 @@ const ko = {
   pairing: {
     ...en.pairing,
     livePairingScanTitle: "안경을 페어링 모드로 전환하세요",
+    livePairingScanInstructions: "안경을 켠 다음 전원 버튼을 3번 눌러 페어링 모드로 전환하세요.",
     livePairingScanBody: "전원 버튼을 3번 눌러 페어링 모드로 전환하세요.",
     livePairingScanSearching: "안경을 찾는 중",
     pairingModeAlertTitle: "안경이 페어링 모드입니다",
@@ -154,7 +156,7 @@ const ko = {
       content: "즐겨찾기가 없습니다. 에피소드에 있는 하트를 눌러서 즐겨찾기에 추가하세요.",
     },
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "QR 코드 스캔",
     defaultHint: "카메라를 QR 코드에 맞춰 주세요",
     checkingPermission: "카메라 권한을 확인하는 중\u2026",

@@ -48,7 +48,7 @@ class MentraLiveWifiCredentialLogTest {
 
     private fun queuedWrites(live: MentraLive): List<ByteArray> {
         val queue = MentraLive::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }.get(live)
-        return (queue as Iterable<*>).map { write ->
+        return (queue as BleSendQueue<*>).snapshot().map { it.payload }.map { write ->
             write!!.javaClass.getDeclaredField("data").apply { isAccessible = true }.get(write) as ByteArray
         }
     }

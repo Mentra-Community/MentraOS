@@ -39,12 +39,11 @@ other service Core knows: it adds a `"fleet"` list, with `x-mentra-service: flee
 
 | Route | Answers |
 | --- | --- |
-| `POST /authorize` | `AuthorizeResponse`: may this principal do `capability` in `workspaceId`, for `packageName`? |
+| `POST /authorize` | `AuthorizeResponse`: may this principal do `capability` in `workspaceId`? |
 | `POST /principal` | `PrincipalResponse`: the principal behind a bearer token and its workspaces, or `401 invalid_token`. |
 | `POST /memberships/check` | `{memberships}`: one person's role and capabilities in up to 100 workspaces, `null` where they are not a member. |
 | `GET /workspaces/:workspaceId` | `WorkspaceSummary` (name, status, authorization revision), or `404 workspace_not_found`. |
 | `GET /changes?after=&limit=` | The change feed: workspace events and `user.deleted` tombstones in commit order, for the Store and Fleet ([Fleet integration](fleet-integration.md#the-change-feed)). |
-| `POST /credentials` | `{credentialId, token}`: a workspace key limited to the named packages, minted for the Store on behalf of a staff member (`issuedBy.actorEmail`). The token is returned once. |
 | `POST /users/resolve-email` | `{mentraUserId}` of the Mentra account whose confirmed email this is (the Core user is created on first use), or `404 user_not_found`. |
 | `PUT /workspaces/:workspaceId/deletion-holds/:service` | `{workspaceId, holds, ignored}`: the calling service holds the workspace from deletion, replacing its previous hold ([Deletion holds](#deletion-holds)). |
 | `DELETE /workspaces/:workspaceId/deletion-holds/:service` | `{workspaceId, holds, ignored}`: the calling service's hold is cleared. |
@@ -64,14 +63,12 @@ The license routes, for the Store only, sit beside these at `/api/internal/licen
   refused. A `mentra_user` credential is the Store vouching for a
   person it already authenticated; that person is never an Organization Admin
   here.
-- **Package scope.** A key limited to some packages is refused
-  (`package_out_of_scope`) for any other package, but only when `packageName`
-  is sent: without it the capability is granted workspace-wide. Send
-  `packageName` on every route that reads or changes one package, and filter
-  package lists by the principal's `packageNames`.
+- **Keys.** A workspace key's `scopes` in a principal are the capabilities it
+  holds now: its access (Read, or Read/Write) within its creator's current role.
+  No key publishes, and none is limited to packages.
 - **Denials** never throw: `allowed` is false and `reason` says why
   (`unauthenticated`, `not_a_member`, `capability_missing`,
-  `workspace_not_found`, `workspace_deleted`, `package_out_of_scope`,
+  `workspace_not_found`, `workspace_deleted`,
   `credential_invalid`). A key that does not validate is `credential_invalid`.
 - **Outages.** When the identity provider cannot be asked, `/authorize` and
   `/principal` answer `503 {"error": "temporarily_unavailable"}`. Treat it as
@@ -225,14 +222,28 @@ else await core.clearDeletionHold(workspaceId, {asOf})
 
 The directory reads [Core's registry](registry.md) and archives through it, at
 `/api/internal/registry/*`, signed the same way. It never reads a developer's
-URL itself. Both routes are the Store's only: Fleet is `403 forbidden`. The
-types and the client methods (`getRegistryEntry`, `archiveRegistry`) are in
-`@mentra/workspace-contract`.
+URL itself. These routes are the Store's only: Fleet is `403 forbidden`. The
+types and the client methods (`getRegistryEntry`, `archiveRegistry`,
+`registerRegistryUrl`) are in `@mentra/workspace-contract`.
 
 | Route | Answers |
 | --- | --- |
 | `GET /entries?url=` | `{entry}`: the registry's entry for a miniapp URL (in any spelling `normalizeMiniappUrl` accepts) and Core's verified `miniapp.json` as `manifest`, or `404 not_found`. |
 | `POST /archive` | `{rule, created, entriesArchived}`: archives `{rule: {kind, value}, reason, actorEmail}` for a staff member. |
+| `POST /register` | `{outcome}`: registers `{token, url}` for the person whose Core access token `token` is, as their own install would. |
+
+- **Registering.** A person's submission to the directory. Core verifies the
+  token itself, so the Store's signature alone registers nothing, then
+  registers the URL through the same gates as the phone's install
+  (`registerForPerson`): an archived URL or one that can't be a miniapp is
+  answered at once; reading it needs a verified account and counts against the
+  account's hourly allowance. `outcome` is `accepted`, `accepted_unverified`,
+  `archived`, `invalid_manifest`, `domain_mismatch`, `not_https`,
+  `local_network_url` or `unreachable` (Core couldn't read it and no phone has
+  reported it). A token Core doesn't accept is `401 invalid_token`; a key is
+  `403 forbidden` with `reason: "not_a_person"`, an unverified account `403`
+  with `reason: "email_unverified"`; the allowance used up is `429
+  rate_limited` with `retryAfterSeconds` and `Retry-After`.
 
 - **What an entry shows.** `entry` is a `RegistryEntryView` with `manifest`.
   `status` is `archived` when an archive rule covers the entry, whatever the

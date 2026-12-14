@@ -3,11 +3,11 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} 
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 
-import {DEFAULT_CORE_URL, getConfig} from "./config"
+import {ENVIRONMENTS} from "./config"
 import {clearCredentials, loadStoredLogin, saveCredentials, type CliCredentials} from "./credentials"
 
+const DEFAULT_CORE_URL = ENVIRONMENTS.prod.coreUrl
 const ENV = [
-  "MENTRA_CORE_URL",
   "MENTRA_CLI_OIDC_ISSUER",
   "MENTRA_CLI_CLIENT_ID",
   "MENTRA_CLI_HOME",
@@ -70,39 +70,6 @@ function login(coreUrl: string, overrides: Partial<CliCredentials> = {}): CliCre
     ...overrides,
   }
 }
-
-describe("what the CLI talks to", () => {
-  test("production Core by default", () => {
-    expect(DEFAULT_CORE_URL).toBe("https://core.mentraglass.com")
-    expect(getConfig()).toEqual({coreUrl: DEFAULT_CORE_URL, oidcIssuer: "", cliClientId: ""})
-  })
-
-  test("MENTRA_CORE_URL selects another Core, and plain HTTP only on this machine", () => {
-    process.env.MENTRA_CORE_URL = "https://core.acme.example/"
-    expect(getConfig().coreUrl).toBe("https://core.acme.example")
-    process.env.MENTRA_CORE_URL = "http://localhost:8002/"
-    expect(getConfig().coreUrl).toBe("http://localhost:8002")
-    for (const url of ["http://core.example.test", "https://user:password@core.example.test", "file:///tmp/core"]) {
-      process.env.MENTRA_CORE_URL = url
-      expect(getConfig).toThrow("MENTRA_CORE_URL must be an HTTPS URL")
-    }
-  })
-
-  test("the Store's settings are not read: the CLI never talks to it", () => {
-    process.env.MENTRA_STORE_URL = "https://api.apps.mentraglass.com"
-    try {
-      expect(getConfig()).toEqual({coreUrl: DEFAULT_CORE_URL, oidcIssuer: "", cliClientId: ""})
-    } finally {
-      delete process.env.MENTRA_STORE_URL
-    }
-  })
-
-  test("the sign-in server comes from MENTRA_CLI_OIDC_ISSUER and MENTRA_CLI_CLIENT_ID", () => {
-    process.env.MENTRA_CLI_OIDC_ISSUER = "https://account.example.test"
-    process.env.MENTRA_CLI_CLIENT_ID = "mentra-cli"
-    expect(getConfig()).toMatchObject({oidcIssuer: "https://account.example.test", cliClientId: "mentra-cli"})
-  })
-})
 
 describe("stored logins", () => {
   test("a login is stored in the keychain and read back for its Core", async () => {

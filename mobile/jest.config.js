@@ -16,6 +16,8 @@ module.exports = {
     "^@mentra/engine-host-internal/devtools$": "<rootDir>/modules/engine-host-internal/src/devtools.ts",
     "^@mentra/engine/ota$": "<rootDir>/modules/engine/src/react/index.ts",
     "^@mentra/engine/pairing$": "<rootDir>/modules/engine/src/react/pairing.ts",
+    "^@mentra/engine/miniapp-view$": "<rootDir>/modules/engine/src/miniapp-view/index.ts",
+    "^@mentra/engine/miniapp-links$": "<rootDir>/modules/engine/src/miniapp-links/index.ts",
     "^@mentra/cloud-protocol/(.*)$": "<rootDir>/../cloud-v2/packages/protocol/src/$1.ts",
     "^expo/virtual/env$": "<rootDir>/src/test-utils/expoVirtualEnvMock.ts",
     "^react-native$": "<rootDir>/node_modules/react-native",
@@ -34,7 +36,7 @@ module.exports = {
     "<rootDir>/src/services/streaming/",
     // bun:test suites — run via `bun test`, not Jest (cannot resolve "bun:test").
     "<rootDir>/src/stores/settings.test.ts",
-    "<rootDir>/src/services/qrScanRequest.test.ts",
+    "<rootDir>/src/services/phoneCameraRequest.test.ts",
     "<rootDir>/src/services/mentraJsBootstrap.test.ts",
     "<rootDir>/src/services/streamPreview/StreamPreviewCoordinator.test.ts",
     "<rootDir>/src/__tests__/app/miniapps/settings/camera.test.tsx",

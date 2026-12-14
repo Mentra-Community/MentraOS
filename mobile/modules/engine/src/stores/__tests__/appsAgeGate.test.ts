@@ -31,6 +31,8 @@ mock.module("../../services/MiniappLauncher", () => ({
       launcherCalls.push(`spawn ${packageName}`)
       return ensureRunning(packageName)
     },
+    waitForUpdate: async () => true,
+    cancelStart: () => {},
     stop: async (packageName: string) => {
       launcherCalls.push(`stop ${packageName}`)
       stopped.push(packageName)
@@ -49,7 +51,10 @@ mock.module("../../services/LocalDisplayManager", () => ({default: {onCoreAppCha
 mock.module("../../services/NotificationsEmitter", () => ({islandNotifications: {emit: () => {}}}))
 mock.module("../../services/STTModelManager", () => ({default: {isModelAvailable: async () => true}}))
 mock.module("../../services/SystemMiniappPolicy", () => ({isStoreMiniappPackage: () => false}))
-mock.module("../../utils/hardware/hardware", () => ({HardwareCompatibility: {checkCompatibility: () => compatible}}))
+mock.module("../../utils/hardware/hardware", () => ({
+  HardwareCompatibility: {checkCompatibility: () => compatible},
+  declaresPhoneCamera: () => false,
+}))
 mock.module("../../types/hardware", () => ({getModelCapabilities: () => ({})}))
 mock.module("../../utils/storage/storage", () => ({
   storage: {load: () => ({is_ok: () => false}), save: () => ({is_ok: () => true})},

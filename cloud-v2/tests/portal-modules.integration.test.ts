@@ -277,7 +277,7 @@ async function operatorKey(scopes: readonly string[]): Promise<string> {
 async function workspaceKey(owner: Person, workspaceId: string): Promise<string> {
   const credential = await send("POST", `/api/workspaces/${workspaceId}/credentials`, {
     headers: {authorization: `Bearer ${owner.bearer}`, "content-type": "application/json"},
-    body: JSON.stringify({name: "ci", packageNames: ["com.acme.app"]}),
+    body: JSON.stringify({name: "ci"}),
   })
   expect(credential.status).toBe(201)
   return credential.json.token

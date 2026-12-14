@@ -20,10 +20,12 @@ import type {
   SeatAssignmentsRequest,
   SeatAssignmentsResponse,
   WorkspaceDetail,
+  WorkspaceMemberPolicy,
   WorkspaceRole,
   WorkspaceSummary,
+  WorkspaceToolsResponse,
 } from "@mentra/workspace-contract";
-import { isWorkspaceDeletionHold, WORKSPACE_HAS_HOLDS_ERROR, type WorkspaceDeletionHold } from "@mentra/workspace-contract";
+import { isWorkspaceDeletionHold, WORKSPACE_HAS_HOLDS_ERROR, type WorkspaceDeletionHold, type WorkspaceKeyAccess } from "@mentra/workspace-contract";
 import { WorkspaceApiError } from "./errors";
 
 /** One row of the caller's workspace list: the workspace, their membership and what they may do there. */
@@ -46,8 +48,11 @@ export interface AcceptedInvitation {
 
 export interface CreateCredentialInput {
   name: string;
-  /** Restricts the credential to these packages. Omit for every package of the workspace. */
-  packageNames?: string[];
+  /**
+   * `["read"]` (the default) or `["read", "write"]`. The key acts as its creator: what it may do is also capped by
+   * the creator's role, now and on every later use.
+   */
+  access?: WorkspaceKeyAccess[];
   /** An ISO 8601 date-time (`Date.toISOString()`). Omit or null for a credential that never expires. */
   expiresAt?: string | null;
 }
@@ -77,6 +82,12 @@ export interface WorkspaceApi {
   ensureWorkspace(): Promise<WorkspaceDetail>;
   getWorkspace(workspaceId: string): Promise<WorkspaceDetail>;
   renameWorkspace(workspaceId: string, name: string, expectedRevision: number): Promise<WorkspaceDetail>;
+  /** Change what the workspace's members may do about their own membership: `changes` names the settings to set. */
+  setMemberPolicy(
+    workspaceId: string,
+    changes: Partial<WorkspaceMemberPolicy>,
+    expectedRevision: number,
+  ): Promise<WorkspaceDetail>;
   deleteWorkspace(workspaceId: string, confirmName: string): Promise<void>;
   leaveWorkspace(workspaceId: string): Promise<void>;
 
@@ -105,6 +116,12 @@ export interface WorkspaceApi {
   listCredentials(workspaceId: string): Promise<CredentialView[]>;
   createCredential(workspaceId: string, input: CreateCredentialInput): Promise<CreatedCredential>;
   revokeCredential(workspaceId: string, credentialId: string): Promise<void>;
+  /**
+   * What a workspace key the caller made would reach, read and write, by their role (`items`, the list `GET /api/tools`
+   * gives it), and the miniapps with tools the workspace doesn't assign, which no key reaches (`unassigned`, empty from
+   * an older Core).
+   */
+  listTools(workspaceId: string): Promise<Required<WorkspaceToolsResponse>>;
 
   listAudit(workspaceId: string, page?: { before?: string; limit?: number }): Promise<AuditPage>;
 
@@ -183,6 +200,8 @@ export function createWorkspaceApi(opts: {
     getWorkspace: (workspaceId) => json("GET", workspace(workspaceId)),
     renameWorkspace: (workspaceId, name, expectedRevision) =>
       json("PATCH", workspace(workspaceId), { name, expectedRevision }),
+    setMemberPolicy: (workspaceId, changes, expectedRevision) =>
+      json("PATCH", `${workspace(workspaceId)}/member-policy`, { ...changes, expectedRevision }),
     deleteWorkspace: (workspaceId, confirmName) => empty("DELETE", workspace(workspaceId), { confirmName }),
     leaveWorkspace: (workspaceId) => empty("POST", `${workspace(workspaceId)}/leave`),
 
@@ -206,10 +225,14 @@ export function createWorkspaceApi(opts: {
 
     listCredentials: async (workspaceId) =>
       (await json<{ items: CredentialView[] }>("GET", `${workspace(workspaceId)}/credentials`)).items,
+    listTools: async (workspaceId) => {
+      const { items, unassigned = [] } = await json<WorkspaceToolsResponse>("GET", `${workspace(workspaceId)}/tools`);
+      return { items, unassigned };
+    },
     createCredential: (workspaceId, input) => {
       // Absent optional fields stay out of the body: the server reads a missing field as "none".
       const body: Record<string, unknown> = { name: input.name };
-      if (input.packageNames !== undefined) body.packageNames = input.packageNames;
+      if (input.access !== undefined) body.access = input.access;
       if (input.expiresAt !== undefined) body.expiresAt = input.expiresAt;
       return json("POST", `${workspace(workspaceId)}/credentials`, body);
     },

@@ -15,7 +15,7 @@ import UltraliteSDK
 class Mach1: UltraliteBaseViewController, SGCManager {
     func sendIncidentId(_: String, apiBaseUrl _: String?) {}
 
-    func requestPhoto(_: PhotoRequest) {}
+    func uploadPhoto(_: PhotoRequest) {}
 
     func sendGalleryMode() {}
 
@@ -82,8 +82,6 @@ class Mach1: UltraliteBaseViewController, SGCManager {
     func startStream(_: [String: Any]) {}
 
     func stopStream() {}
-
-    func sendStreamKeepAlive(_: [String: Any]) {}
 
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
 

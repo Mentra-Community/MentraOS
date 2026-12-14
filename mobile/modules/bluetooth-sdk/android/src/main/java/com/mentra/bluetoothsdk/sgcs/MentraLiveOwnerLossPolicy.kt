@@ -52,6 +52,17 @@ internal object MentraLiveOwnerLossPolicy {
     ): Boolean = secureFirmware && !manualPairing && isOwnerRejectionStatus(status)
 
     /**
+     * Pairing anew with glasses this phone is bonded with, and they refuse its keys: they have
+     * bonded elsewhere since. The phone keeps offering those keys until the bond goes, and glasses
+     * in pairing mode can't accept it until then.
+     */
+    fun isStaleBondDuringPairing(
+            status: Int,
+            manualPairing: Boolean,
+            bonded: Boolean,
+    ): Boolean = manualPairing && bonded && isOwnerRejectionStatus(status)
+
+    /**
      * Android deletes its BLE keys when the glasses answer an encryption request without them.
      * Right after an automatic reconnect that can mean the glasses forgot this phone. Like
      * [isOwnerRejectionOnGattError] this is one observation, not yet owner loss.
@@ -130,16 +141,20 @@ internal object MentraLiveOwnerLossPolicy {
         return remaining
     }
 
+
     /**
-     * Automatic reconnect must not take the single BLE slot while the saved glasses advertise
-     * pairing mode. An explicit pairing attempt (the new phone, or Pair Again) still connects.
-     * Mirrors iOS `MentraLiveConnectionAttemptPolicy.shouldStandDownInsteadOfReconnect`.
+     * The same stand-down, read from the link instead of the advertisement. An automatic
+     * reconnect that dials the saved address directly never sees the pairing flag, but the
+     * glasses' `pairing_info` says it: ownership-transfer glasses leave `owner_committed` false
+     * while their window is open, and refuse this link with `0x14` after 3 s without
+     * `pair_select`. Reading it as the window's start stops the connect/refuse loop.
      */
-    fun shouldStandDownInsteadOfReconnect(
-            pairingMode: Boolean,
-            savedGlasses: Boolean,
+    fun pairingInfoShowsOpenWindow(
             explicitPairing: Boolean,
-    ): Boolean = pairingMode && savedGlasses && !explicitPairing
+            securePairingCapable: Boolean,
+            ownershipTransfer: Boolean,
+            ownerCommitted: Boolean,
+    ): Boolean = !explicitPairing && securePairingCapable && ownershipTransfer && !ownerCommitted
 
     /**
      * A discovery scan neither lists nor connects to other secure glasses that are not in pairing
@@ -185,6 +200,23 @@ internal object MentraLiveOwnerLossPolicy {
             securePairingTarget &&
                     (bondState != BluetoothDevice.BOND_BONDED ||
                             !pairingInfoConfirmsOwner(ownerCommitted))
+
+    /**
+     * Android's hidden unbond reasons for a person declining a pairing request: auth failed (1),
+     * rejected (2), cancelled (3) and remote auth cancelled (8). Samsung reports Cancel on its
+     * pairing request as 1. Hidden constants with stable values; the bond-state broadcast carries
+     * them under `android.bluetooth.device.extra.REASON`.
+     */
+    private val DECLINE_UNBOND_REASONS = setOf(1, 2, 3, 8)
+
+    /**
+     * Whether a bond that went BONDING→NONE during an explicit secure pair was declined. Only a
+     * decline ends the attempt at once. Success comes from the glasses (`pairing_info`
+     * `owner_committed`) with the bond reaching BONDED. Any other reason, such as 9 (removed:
+     * Android dropping a stale bond while it bonds again), is not a result: the attempt stays
+     * bounded by [SECURE_BOND_WAIT_MS].
+     */
+    fun isSecurePairingDeclined(unbondReason: Int): Boolean = unbondReason in DECLINE_UNBOND_REASONS
 
     /** How long an explicit secure pair may wait for a bond result before the attempt fails. */
     const val SECURE_BOND_WAIT_MS = 40_000L

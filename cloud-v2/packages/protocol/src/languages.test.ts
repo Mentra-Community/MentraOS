@@ -13,6 +13,8 @@ import {
   toTranscriptionLanguage,
   toLanguageHint,
   suggestTranscriptionLanguage,
+  languageNames,
+  languageCode,
 } from "./languages";
 
 describe("language registry", () => {
@@ -80,5 +82,27 @@ describe("language registry", () => {
     expect(suggestTranscriptionLanguage("EN-us")).toBe("en-US");
     expect(suggestTranscriptionLanguage("FR")).toBe("fr-FR");
     expect(suggestTranscriptionLanguage("banana")).toBeNull();
+  });
+});
+
+describe("languageNames", () => {
+  test("names a tag or code in English and in its own language, and nothing for an unknown one", () => {
+    expect(languageNames("uk-UA")).toEqual({
+      name: "Ukrainian",
+      nativeName: "Українська",
+    });
+    expect(languageNames("es")).toEqual({
+      name: "Spanish",
+      nativeName: "Español",
+    });
+    expect(languageNames("xx-YY")).toBeNull();
+    expect(languageNames(null)).toBeNull();
+  });
+
+  test("names every supported tag, a canonical tag whose subtag isn't its code included", () => {
+    for (const tag of SUPPORTED_TRANSCRIPTION_LANGUAGES)
+      expect(languageNames(tag)).not.toBeNull();
+    expect(languageCode("fil-PH")).toBe("tl");
+    expect(languageNames("fil-PH")?.name).toBe("Tagalog");
   });
 });

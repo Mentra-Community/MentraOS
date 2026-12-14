@@ -159,3 +159,34 @@ test("the Android record carries the version code it was built with, never below
   })
   assert.deepEqual(mergeMobileRecords({plan, android: floored, ios}).native, {androidBuildNumber: 310000213})
 })
+
+test("Google Play's outcome is recorded apart from the CDN downloads", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "coordinated-mobile-records-play-"))
+  const apk = path.join(root, "app.apk")
+  const aab = path.join(root, "app.aab")
+  writeFileSync(apk, "apk")
+  writeFileSync(aab, "aab")
+  const base = "https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-builds-v3.1.0"
+  const input = {
+    plan,
+    apk,
+    apkUrl: `${base}/${plan.artifactNames.androidApp}`,
+    aab,
+    aabUrl: `${base}/${plan.artifactNames.androidStoreApp}`,
+    playTrack: "beta",
+    storeStatus: "published",
+    provenanceUrl: "https://github.com/Mentra-Community/Mentra/actions/runs/123",
+  }
+  for (const playStatus of ["held", "failed"]) {
+    const record = createAndroidRecord({...input, playStatus})
+    assert.equal(record.publications.mentraos["google-play"].status, playStatus)
+    assert.equal(record.publications.mentraos["google-play"].url, "https://play.google.com/console/")
+    // The APK and AAB are on the CDN whatever Play did.
+    assert.deepEqual(record.artifacts.map((artifact) => artifact.status), ["published", "published"])
+  }
+  assert.equal(createAndroidRecord(input).publications.mentraos["google-play"].status, "published")
+  assert.throws(() => createAndroidRecord({...input, playStatus: "none"}), /outcome is required/)
+  assert.throws(() => createAndroidRecord({...input, storeStatus: "held"}), /Unsupported/)
+  const dev = {...plan, channel: "dev", native: {...plan.native, googlePlayUpload: false}}
+  assert.deepEqual(createAndroidRecord({...input, plan: dev, playStatus: "none"}).publications.mentraos, {})
+})

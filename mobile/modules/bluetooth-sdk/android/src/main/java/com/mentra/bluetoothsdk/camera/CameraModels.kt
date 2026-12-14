@@ -9,7 +9,16 @@ internal fun generatedCameraRequestId(prefix: String): String =
 internal fun nonBlankRequestId(requestId: String?): String? =
     requestId?.trim()?.takeIf { it.isNotEmpty() }
 
+/**
+ * A photo's size. [AUTO] is a size for the link the photo is sent over, which the glasses decide
+ * when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+ * 2560x1920 (5 MP) over the glasses Wi-Fi link. [LOW] is 640x480, [MEDIUM] 1280x960, [HIGH] 2560x1920 and [MAX]
+ * the full sensor, 4032x3024, except that over Bluetooth [HIGH] arrives at 1600x1200 and [MAX] at
+ * 1920x1440. Glasses from before [AUTO]
+ * take it as [MEDIUM].
+ */
 enum class PhotoSize(val value: String) {
+    AUTO("auto"),
     LOW("low"),
     MEDIUM("medium"),
     HIGH("high"),
@@ -202,8 +211,9 @@ enum class PhotoMode(val value: String) {
 
 data class PhotoRequest @JvmOverloads constructor(
     val requestId: String = generatedCameraRequestId("photo"),
-    val size: PhotoSize,
-    val webhookUrl: String,
+    val size: PhotoSize = PhotoSize.AUTO,
+    /** Where the glasses (or the phone, over BLE) upload the photo; ignored by `capturePhoto`. */
+    val webhookUrl: String = "",
     val authToken: String? = null,
     val compress: PhotoCompression = PhotoCompression.NONE,
     val save: Boolean = false,
@@ -224,7 +234,13 @@ data class PhotoRequest @JvmOverloads constructor(
     val mode: PhotoMode = PhotoMode.PHOTO,
     /** `direct` disables BLE fallback; `ble` skips direct upload; `auto` tries both. */
     val transferMethod: String = "auto",
-    val presendThumbnail: Boolean = false,
+    /** `capturePhoto` only: the glasses send a small preview after the capture ([PhotoCapture.preview]). */
+    val preview: Boolean = false,
+    /**
+     * `capturePhoto` only: wait in the glasses camera's queue while another photo is being taken,
+     * instead of being refused (`CAMERA_BUSY`); up to 10 wait. For back-to-back photos, not presses.
+     */
+    val queue: Boolean = false,
 ) {
     companion object {
         private fun transferMethodFromValue(value: Any?): String {
@@ -268,7 +284,7 @@ data class PhotoRequest @JvmOverloads constructor(
             return PhotoRequest(
                 requestId = nonBlankRequestId(stringValue(values, "requestId", "request_id"))
                     ?: generatedCameraRequestId("photo"),
-                size = PhotoSize.fromValue(stringValue(values, "size") ?: "medium"),
+                size = PhotoSize.fromValue(stringValue(values, "size") ?: PhotoSize.AUTO.value),
                 webhookUrl = stringValue(values, "webhookUrl", "webhook_url").orEmpty(),
                 authToken = stringValue(values, "authToken", "auth_token")?.takeIf { it.isNotBlank() },
                 compress = if (values.containsKey("compress")) PhotoCompression.fromValue(values["compress"]) else PhotoCompression.NONE,
@@ -276,7 +292,6 @@ data class PhotoRequest @JvmOverloads constructor(
                 sound = boolValue(values, "sound") ?: true,
                 mode = PhotoMode.fromValue(stringValue(values, "mode")),
                 transferMethod = transferMethodFromValue(values["transferMethod"]),
-                presendThumbnail = boolValue(values, "presend_thumbnail") ?: false,
                 exposureTimeNs = exposureTimeNs,
                 iso = iso,
                 aeExposureDivisor = aeDivisor,
@@ -287,6 +302,8 @@ data class PhotoRequest @JvmOverloads constructor(
                 zsl = boolValue(values, "zsl"),
                 ispDigitalGain = ispDigitalGain,
                 ispAnalogGain = ispAnalogGain,
+                preview = boolValue(values, "preview") ?: false,
+                queue = boolValue(values, "queue") ?: false,
             )
         }
 
@@ -475,20 +492,31 @@ private fun Map<String, Any>.withOptionalPhotoMetadata(
         success.fileSizeBytes?.let { this["fileSizeBytes"] = it }
     }
 
+/** A photo's preview: the glasses' at most 500 px JPEG, as a `data:image/jpeg;base64,` URL. */
+data class PhotoPreview(val url: String, val width: Int?, val height: Int?) {
+    val values: Map<String, Any>
+        get() = buildMap {
+            put("url", url)
+            width?.let { put("width", it) }
+            height?.let { put("height", it) }
+        }
+}
+
 data class PhotoResponseEvent(
     val response: PhotoResponse,
+    /** A full photo kept on the phone ([PhotoCapture.photo]): its small copy, made on the phone. */
+    val thumbnail: PhotoThumbnail? = null,
 ) {
     constructor(values: Map<String, Any>) : this(PhotoResponse.fromMap(values))
 
     val requestId: String get() = response.requestId
-    val values: Map<String, Any> get() = response.toEventMap()
+    val values: Map<String, Any>
+        get() = response.toEventMap().let { map -> thumbnail?.let { map + ("thumbnail" to it.values) } ?: map }
 }
 
 data class PhotoStatusEvent(
     val values: Map<String, Any>,
 ) {
-    val thumbnailUrl: String? get() = stringValue(values, "thumbnailUrl")
-    val fileSizeBytes: Long? get() = longValue(values, "fileSizeBytes")
     val requestId: String get() = stringValue(values, "requestId").orEmpty()
     val status: String get() = stringValue(values, "status").orEmpty()
     val timestamp: Long get() = longValue(values, "timestamp") ?: System.currentTimeMillis()

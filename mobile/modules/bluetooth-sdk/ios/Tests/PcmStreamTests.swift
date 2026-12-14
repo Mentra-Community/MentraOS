@@ -68,10 +68,24 @@ private final class StubPcmURLProtocol: URLProtocol {
         var failure: Error?
         /// Leave the response open after the chunks until the task is cancelled.
         var hang = false
+        /// Fail before any response, like a DNS, TLS or connection failure.
+        var unreachable: Error?
+        /// Only the first request fails this way (before any response); later ones are served.
+        var unreachableOnce: Error?
+        /// Only the first request never answers, like one sent on a dead pooled connection.
+        var stallOnce = false
     }
 
     private static let lock = NSLock()
     private static var scripts: [String: Script] = [:]
+    private static var counts: [String: Int] = [:]
+
+    /// How many requests reached `path`.
+    static func requests(_ path: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[path] ?? 0
+    }
 
     static func serve(_ path: String, _ script: Script) -> URL {
         lock.lock()
@@ -89,9 +103,21 @@ private final class StubPcmURLProtocol: URLProtocol {
     }
 
     override func startLoading() {
+        let path = request.url?.path ?? ""
         Self.lock.lock()
-        let script = Self.scripts[request.url?.path ?? ""] ?? Script(status: 404)
+        let script = Self.scripts[path] ?? Script(status: 404)
+        Self.counts[path, default: 0] += 1
+        let first = Self.counts[path] == 1
         Self.lock.unlock()
+        if first, script.stallOnce { return }
+        if first, let failure = script.unreachableOnce {
+            client?.urlProtocol(self, didFailWithError: failure)
+            return
+        }
+        if let unreachable = script.unreachable {
+            client?.urlProtocol(self, didFailWithError: unreachable)
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: script.status,
@@ -243,6 +269,30 @@ final class PcmUrlPlaybackTests: XCTestCase {
         XCTAssertTrue(sink.written.isEmpty)
     }
 
+    func testCaptivePortalPageIsRejectedInsteadOfPlayedAsNoise() async {
+        let url = StubPcmURLProtocol.serve("/portal", .init(contentType: "text/html", chunks: [Data("<html>".utf8)]))
+        let sink = RecordingSink()
+        do {
+            _ = try await makeLoader().start(url: url, sink: sink).wait()
+            XCTFail("Expected an HTML body to be rejected")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("unsupported_format"), error.localizedDescription)
+        }
+        XCTAssertTrue(sink.written.isEmpty)
+    }
+
+    func testNoResponseRejectsAsUnreachable() async {
+        let url = StubPcmURLProtocol.serve("/unreachable", .init(unreachable: URLError(.cannotConnectToHost)))
+        let sink = RecordingSink()
+        do {
+            _ = try await makeLoader().start(url: url, sink: sink).wait()
+            XCTFail("Expected the failed connection to reject")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("unreachable:"), error.localizedDescription)
+        }
+        XCTAssertTrue(sink.written.isEmpty)
+    }
+
     func testDroppedConnectionPlaysWhatArrivedThenRejects() async {
         let failure = URLError(.networkConnectionLost)
         let url = StubPcmURLProtocol.serve("/dropped", .init(chunks: [Data([1, 2, 3, 4, 5])], failure: failure))
@@ -251,10 +301,76 @@ final class PcmUrlPlaybackTests: XCTestCase {
             _ = try await makeLoader().start(url: url, sink: sink).wait()
             XCTFail("Expected the dropped connection to reject")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("download failed"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.hasPrefix("network_error:"), error.localizedDescription)
         }
         XCTAssertEqual(sink.written, Data([1, 2, 3, 4]))
         XCTAssertEqual(sink.closeCount, 1, "What arrived plays out before the error")
+    }
+
+    func testConnectionLostBeforeAnyAnswerIsSentAgainOnce() async throws {
+        let body = Data([1, 2, 3, 4, 5, 6])
+        let url = StubPcmURLProtocol.serve("/lost-once", .init(chunks: [body], unreachableOnce: URLError(.networkConnectionLost)))
+        let sink = RecordingSink()
+        _ = try await makeLoader().start(url: url, sink: sink).wait()
+        XCTAssertEqual(sink.written, body)
+        XCTAssertEqual(StubPcmURLProtocol.requests("/lost-once"), 2)
+    }
+
+    func testARequestIsRetriedOnlyOnce() async {
+        let url = StubPcmURLProtocol.serve("/lost-always", .init(unreachable: URLError(.networkConnectionLost)))
+        let sink = RecordingSink()
+        do {
+            _ = try await makeLoader().start(url: url, sink: sink).wait()
+            XCTFail("Expected the lost connection to reject after its retry")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("unreachable:"), error.localizedDescription)
+        }
+        XCTAssertEqual(StubPcmURLProtocol.requests("/lost-always"), 2)
+    }
+
+    func testRefusedConnectionIsNotRetried() async {
+        let url = StubPcmURLProtocol.serve("/refused", .init(unreachable: URLError(.cannotConnectToHost)))
+        _ = try? await makeLoader().start(url: url, sink: RecordingSink()).wait()
+        XCTAssertEqual(StubPcmURLProtocol.requests("/refused"), 1)
+    }
+
+    /// After the network path changes, a request still waiting on a connection from the old
+    /// path goes again on a new session instead of waiting out its timeout.
+    func testResetResendsARequestStillWaitingForItsAnswer() async throws {
+        let body = Data([9, 8, 7, 6])
+        let url = StubPcmURLProtocol.serve("/stalled", .init(chunks: [body], stallOnce: true))
+        let sink = RecordingSink()
+        let loader = makeLoader()
+        let playback = loader.start(url: url, sink: sink)
+        let sent = expectation(description: "first request sent")
+        func poll() {
+            loader.queue.asyncAfter(deadline: .now() + 0.01) {
+                if StubPcmURLProtocol.requests("/stalled") > 0 { sent.fulfill() } else { poll() }
+            }
+        }
+        poll()
+        await fulfillment(of: [sent], timeout: 5)
+        loader.resetConnections(reason: "test")
+        _ = try await playback.wait()
+        XCTAssertEqual(sink.written, body)
+        XCTAssertEqual(StubPcmURLProtocol.requests("/stalled"), 2)
+    }
+
+    /// Speech already playing finishes on its own connection: sending it again would repeat it.
+    func testResetLeavesAStreamingRequestAlone() async {
+        let url = StubPcmURLProtocol.serve("/streaming", .init(chunks: [Data([1, 2])], hang: true))
+        let firstWrite = expectation(description: "first write")
+        let sink = RecordingSink()
+        sink.onWrite = { firstWrite.fulfill() }
+        let loader = makeLoader()
+        let playback = loader.start(url: url, sink: sink)
+        await fulfillment(of: [firstWrite], timeout: 5)
+        loader.resetConnections(reason: "test")
+        // The reset runs on the loader's queue; wait for it before counting.
+        loader.queue.sync {}
+        XCTAssertEqual(StubPcmURLProtocol.requests("/streaming"), 1)
+        playback.cancel()
+        _ = try? await playback.wait()
     }
 
     func testCancelRejectsWithAborted() async {

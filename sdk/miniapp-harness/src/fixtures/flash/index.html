@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+  <body>
+    <button id="go" type="button">Go</button>
+    <p id="shown"></p>
+    <script>
+      // A tap shows "Loading" for a moment, then "Done".
+      const shown = document.getElementById("shown")
+      document.getElementById("go").addEventListener("click", () => {
+        shown.textContent = "Loading"
+        setTimeout(() => (shown.textContent = "Done"), 50)
+      })
+      mentra.ready()
+    </script>
+  </body>
+</html>

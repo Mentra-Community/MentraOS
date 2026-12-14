@@ -78,7 +78,15 @@ export {
   type BadgeTone,
 } from "./components/common";
 export { CreateWorkspaceForm, useCreateWorkspace } from "./components/create-workspace";
-export { expiryFromDateInput, SecretDialog, WorkspaceCredentialsPanel } from "./components/credentials-panel";
+export { expiryFromDateInput, WorkspaceCredentialsPanel } from "./components/credentials-panel";
+export {
+  INTEGRATIONS_TABS,
+  WorkspaceIntegrationsPanel,
+  type IntegrationsTab,
+  type IntegrationUrls,
+  type MiniappsLink,
+} from "./components/integrations-panel";
+export { KeySecretDialog, SecretDialog } from "./components/secret-dialog";
 export {
   acceptErrorMessage,
   InvitationAcceptCard,
@@ -131,8 +139,11 @@ export {
   AppShell,
   type AppShellProps,
   type ExternalNavItem,
+  type HeaderTab,
+  HeaderTabs,
   type NavGroup,
   type NavItem,
+  ShellMenuButton,
 } from "./shell/app-shell";
 export { BrandPage, MentraLogo, MentraMark } from "./shell/brand";
 export { CenteredLayout } from "./shell/centered-layout";
@@ -195,8 +206,10 @@ export {
   BuyDialog,
   canBuy,
   CatalogCard,
+  choosesPeriod,
   CatalogDialog,
   CatalogGrid,
+  plansOf,
   type BuyableEntry,
   type BuyDialogProps,
   type BuyingHost,

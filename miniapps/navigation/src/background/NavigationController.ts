@@ -277,7 +277,11 @@ export class NavigationController {
     // Place search routes through the SDK → host → v2 cloud maps (Mapbox Search
     // Box). No Worker, no provider key in this bundle.
     this.places = new PlacesManager(session)
-    this.audioGuidance = new AudioGuidanceManager(session.speaker, (message) => this.appendLog(message))
+    this.audioGuidance = new AudioGuidanceManager(
+      session.speaker,
+      (message) => this.appendLog(message),
+      () => session.language,
+    )
   }
 
   start(): void {

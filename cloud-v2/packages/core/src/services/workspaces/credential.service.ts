@@ -15,14 +15,15 @@
  *  - an operator key (`credentialKind: "organization"`): allowed only while the
  *    creator's email is still an Organization Admin, so removing the address from
  *    the allowlist ends the key on the next request. Scopes are the operator
- *    scopes the key was created with, which never include workspace administration.
- *  - a workspace credential issued by a service (the Store, for package keys): its
- *    own scopes, limited to its package names. It does not depend on anyone's
- *    membership.
- *  - a workspace credential created by a member: its scopes intersected with what the creator's
- *    membership role grants now. Demoting the creator narrows the key, removing
- *    them ends it (the membership row ends, and removal also revokes the key),
- *    and rejoining is a new membership row, so it never revives the old key.
+ *    scopes the key was created with: any organization capability.
+ *  - a workspace key, created by a member: its access, `["read"]` or
+ *    `["read", "write"]`, and it acts as its creator. What it may do is
+ *    `keyCapabilities(access, the creator's membership role now)`: every read
+ *    capability a key can exercise (`tools.read`, `fleet.read`) that the role
+ *    holds, and with Write every write one too (`tools.write`, `miniapps.assign`).
+ *    Demoting the creator narrows the key, removing them ends it (the membership
+ *    row ends, and removal also revokes the key), and rejoining is a new
+ *    membership row, so it never revives the old key.
  *
  * A workspace key also needs its workspace to be active: deletion revokes every
  * key, and a row written around it still never resolves. A key a person created
@@ -34,6 +35,11 @@
  * and revoking one is a single write without a transaction, followed by its
  * audit event (`recordOrganizationEvent`): a Private Cloud database that cannot
  * run a transaction across collections still mints and revokes them.
+ *
+ * Only a person creates a credential: an operator key may revoke keys (with
+ * `organization.credentials.manage`, or in a workspace it administers) but
+ * never creates one, so a leaked key cannot mint another that outlives its own
+ * revocation.
  *
  * Workspace credential mutations follow the shape of `workspace.service`: one transaction that
  * checks the actor, writes the workspace document (workspace credentials only;
@@ -49,7 +55,10 @@ import {createHash, randomBytes, timingSafeEqual} from "node:crypto"
 import {createLogger} from "@mentra/cloud-shared"
 import {
   capabilitiesForRole,
+  isWorkspaceKeyAccess,
+  keyCapabilities,
   OPERATOR_KEY_SCOPES,
+  WORKSPACE_KEY_ACCESS,
   type CorePrincipal,
   type CredentialView,
   type OrganizationCapability,
@@ -68,6 +77,7 @@ import {credentialEnvironmentLabels} from "./organization"
 import {fail} from "./workspace-error"
 import {
   actingRole,
+  actsForOrganization,
   auditActor,
   isId,
   loadActiveWorkspace,
@@ -84,51 +94,47 @@ const TOKEN_PREFIXES = ["msk", "mak"] as const
 const TOKEN_PATTERN = new RegExp(
   `^(${TOKEN_PREFIXES.join("|")})_([a-z0-9]+)_([0-9A-HJKMNP-TV-Z]{26})\\.([A-Za-z0-9_-]{43})$`,
 )
-const PACKAGE_NAME_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/
-const PACKAGE_NAME_MAX_LENGTH = 128
-const PACKAGE_NAMES_MAX = 50
 /** `lastUsedAt` is refreshed at most this often per credential. */
 const LAST_USED_THROTTLE_MS = 60_000
-const PUBLISH_SCOPE = "miniapps.publish"
 
-export type ValidatedCredential = Extract<CorePrincipal, {kind: "credential"}>
+/** A key as validation resolves it: the contract's principal, and the address of the person who created it. */
+export type ValidatedCredential = Extract<CorePrincipal, {kind: "credential"}> & {
+  createdByEmail: string | null
+  /** The member who created a workspace key, as their membership says now; null for any other key. */
+  createdByMentraUserId: string | null
+}
 
 type CredentialRow = AccessCredentialRow
 
 // --- Creating --------------------------------------------------------------
 
 /**
- * Create a workspace credential for the actor. The actor needs
- * `miniapps.credentials.create` in the workspace (Organization Admins and the
- * system act as owner) and an active membership of their own: the key is bound
- * to that membership, and a key with no creator and no service never validates.
- * The scope is `miniapps.publish`; `packageNames` optionally restricts it to
- * those packages.
+ * Create a workspace key for the actor. The actor needs `miniapps.credentials.create` in the workspace
+ * (Organization Admins and the system act as owner) and an active membership of their own: the key acts as
+ * that member, and a key with no creator never validates. `access` is `["read"]` (when left out) or
+ * `["read", "write"]`: what the key may do is always also capped by the creator's role (`keyCapabilities`).
  */
 export async function createWorkspaceCredential(
   actor: Actor,
   workspaceId: string,
-  input: {name: string; packageNames?: string[]; expiresAt?: Date | null},
+  input: {name: string; access?: string[]; expiresAt?: Date | null},
 ): Promise<{credential: CredentialView; token: string}> {
   const name = validateName(input?.name)
-  const packageNames = validatePackageNames(input?.packageNames ?? [])
+  const access = validateKeyAccess(input?.access ?? ["read"])
   const expiresAt = validateExpiry(input?.expiresAt)
   if (!isId(workspaceId)) fail("not_found", "workspace not found")
   const env = issuingEnvironment()
 
   return withTransaction(async session => {
     await loadActiveWorkspace(session, workspaceId)
-    const role = await actingRole(session, actor, workspaceId)
-    if (!role || !capabilitiesForRole(role).has("miniapps.credentials.create")) {
-      fail("forbidden", "creating credentials requires the developer role")
-    }
     const membership =
       actor.kind === "user" ? await findActiveMembership(session, workspaceId, actor.mentraUserId) : null
     if (actor.kind !== "user" || !membership) {
       fail("forbidden", "a workspace credential is tied to its creator's membership; join the workspace to create one")
     }
-    if (!capabilitiesForRole(membership.role as WorkspaceRole).has(PUBLISH_SCOPE)) {
-      fail("forbidden", "your role in this workspace cannot publish, so a credential from it would be unusable")
+    // The key acts as this membership, so its own role decides, not an Organization Admin's standing.
+    if (!capabilitiesForRole(membership.role as WorkspaceRole).has("miniapps.credentials.create")) {
+      fail("forbidden", "creating credentials requires the developer role")
     }
 
     await touchWorkspace(session, workspaceId)
@@ -138,12 +144,10 @@ export async function createWorkspaceCredential(
       workspaceId,
       name,
       env,
-      scopes: [PUBLISH_SCOPE],
-      packageNames,
+      scopes: access,
       createdByMembershipId: membership.membershipId,
       createdByMentraUserId: actor.mentraUserId,
       createdByEmail: actor.email?.trim() || null,
-      issuedByService: null,
       expiresAt,
     })
     await recordCreated(session, row, auditActor(actor))
@@ -152,53 +156,9 @@ export async function createWorkspaceCredential(
 }
 
 /**
- * Mint a package-restricted workspace credential on behalf of a trusted
- * service (the Store, for staff-issued package keys). The key belongs to the
- * service rather than to a member, so it does not depend on anyone's role;
- * `actorEmail` is the person who asked for it and is recorded for the audit
- * trail. `packageNames` must be non-empty.
- */
-export async function mintServiceCredential(
-  service: string,
-  input: {workspaceId: string; name: string; packageNames: string[]; actorEmail: string},
-): Promise<{credential: CredentialView; token: string}> {
-  const issuer = typeof service === "string" ? service.trim() : ""
-  if (!issuer) fail("invalid_request", "service is required")
-  const name = validateName(input?.name)
-  const packageNames = validatePackageNames(input?.packageNames)
-  if (packageNames.length === 0) fail("invalid_request", "a service credential must name at least one package")
-  const actorEmail = typeof input?.actorEmail === "string" ? input.actorEmail.trim() : ""
-  if (!actorEmail) fail("invalid_request", "actorEmail is required")
-  const workspaceId = input?.workspaceId
-  if (!isId(workspaceId)) fail("not_found", "workspace not found")
-  const env = issuingEnvironment()
-
-  return withTransaction(async session => {
-    await loadActiveWorkspace(session, workspaceId)
-    await touchWorkspace(session, workspaceId)
-    const {row, token} = await insertCredential(session, {
-      prefix: "msk",
-      credentialKind: "workspace",
-      workspaceId,
-      name,
-      env,
-      scopes: [PUBLISH_SCOPE],
-      packageNames,
-      createdByMembershipId: null,
-      createdByMentraUserId: null,
-      createdByEmail: actorEmail,
-      issuedByService: issuer,
-      expiresAt: null,
-    })
-    await recordCreated(session, row, {kind: "service", service: issuer, email: actorEmail})
-    return {credential: toView(row), token}
-  })
-}
-
-/**
- * Create an organization operator key. Only an Organization Admin may, the
- * scopes must be a non-empty subset of {@link OPERATOR_KEY_SCOPES} (never
- * workspace administration), and the creator's email is recorded: the key works
+ * Create an organization operator key. Only an Organization Admin who is a
+ * person may (never a key), the scopes must be a non-empty subset of
+ * {@link OPERATOR_KEY_SCOPES}, and the creator's email is recorded: the key works
  * only while that email stays on the admin allowlist.
  */
 export async function createOperatorKey(
@@ -223,11 +183,9 @@ export async function createOperatorKey(
     name,
     env,
     scopes,
-    packageNames: [],
     createdByMembershipId: null,
     createdByMentraUserId: actor.mentraUserId,
     createdByEmail: email,
-    issuedByService: null,
     expiresAt,
   })
   await recordOrganizationEvent(createdEvent(row, auditActor(actor)))
@@ -288,8 +246,10 @@ export async function listOperatorKeys(): Promise<CredentialView[]> {
 /**
  * Revoke a credential. A workspace key can be revoked by the member who created
  * it (while they still hold `miniapps.credentials.create`) or by anyone with
- * `workspace.credentials.revoke` in that workspace; an operator key only by an
- * Organization Admin. Revoking a revoked key changes nothing.
+ * `workspace.credentials.revoke` in that workspace (an operator key that
+ * administers workspaces included); an operator key by an Organization Admin or
+ * an operator key holding `organization.credentials.manage`. Revoking a revoked
+ * key changes nothing.
  */
 export async function revokeCredential(actor: Actor, credentialId: string): Promise<void> {
   if (!isId(credentialId)) fail("not_found", "credential not found")
@@ -297,7 +257,7 @@ export async function revokeCredential(actor: Actor, credentialId: string): Prom
   if (!found) fail("not_found", "credential not found")
 
   if (found.credentialKind === "organization") {
-    if (!(actor.kind === "system" || (actor.kind === "user" && actor.isOrganizationAdmin))) {
+    if (!actsForOrganization(actor, "organization.credentials.manage")) {
       fail("forbidden", "only an organization admin can revoke an operator key")
     }
     // One document, so no transaction: the audit event follows on its own.
@@ -407,44 +367,59 @@ export async function validateCredentialToken(token: string): Promise<ValidatedC
     credentialKind: row.credentialKind as ValidatedCredential["credentialKind"],
     workspaceId: row.workspaceId ?? null,
     scopes: grant.scopes,
-    packageNames: grant.packageNames,
     label: row.name || `credential:${row.credentialId}`,
+    createdByEmail: row.createdByEmail ?? null,
+    createdByMentraUserId: grant.createdByMentraUserId,
   }
 }
 
+/**
+ * Whether the operator key `credentialId` would still be granted `capability` now: it exists, is an
+ * operator key, is neither revoked nor expired, still validates (its creator is an Organization Admin
+ * whose account is not deleted), and holds the capability among its operator scopes. What a key set in
+ * motion and is checked again later (an invitation it sent) asks this.
+ */
+export async function operatorKeyHolds(
+  credentialId: string | null | undefined,
+  capability: OrganizationCapability,
+  session: ClientSession | null = null,
+): Promise<boolean> {
+  if (!isId(credentialId)) return false
+  const row = await AccessCredentialModel.findOne({credentialId}).session(session).lean<CredentialRow>()
+  if (!row || row.credentialKind !== "organization" || row.revokedAt) return false
+  if (row.expiresAt && row.expiresAt.getTime() <= Date.now()) return false
+  const grant = await effectiveGrant(row)
+  return !!grant && OPERATOR_KEY_SCOPES.includes(capability) && grant.scopes.includes(capability)
+}
+
 /** What the credential may do right now, or null when it may do nothing. */
-async function effectiveGrant(row: CredentialRow): Promise<{scopes: string[]; packageNames: string[]} | null> {
+async function effectiveGrant(row: CredentialRow): Promise<{scopes: string[]; createdByMentraUserId: string | null} | null> {
   if (row.credentialKind === "organization") {
     if (row.workspaceId) return null
     // Checked on every call: an operator key is only as good as its creator's admin status today.
     if (!isOrganizationAdminEmail({email: row.createdByEmail ?? null, verified: true})) return null
     // Deletion revokes a deleted account's keys; one that slipped past that is refused here.
     if (row.createdByMentraUserId && (await isDeletedAccountId(row.createdByMentraUserId))) return null
-    return {scopes: [...row.scopes], packageNames: []}
+    return {scopes: [...row.scopes], createdByMentraUserId: null}
   }
 
   if (row.credentialKind !== "workspace" || !row.workspaceId) return null
+  // Workspace keys are only ever minted as msk_. (An operator key may be msk_ too: a converted legacy admin key.)
+  if (row.prefix !== "msk") return null
+  // A key with no creating membership has nobody to act as.
+  if (!row.createdByMembershipId) return null
   // A deleted workspace's keys were revoked with it; one written around that must not resolve either.
   if (!(await WorkspaceModel.exists({workspaceId: row.workspaceId, status: "active"}))) return null
-  if (row.issuedByService) {
-    // Minted with at least one package; a service key without any would be unrestricted.
-    if (row.packageNames.length === 0) return null
-    return {scopes: [...row.scopes], packageNames: [...row.packageNames]}
-  }
-  if (row.createdByMembershipId) {
-    const membership = await WorkspaceMembershipModel.findOne({
-      membershipId: row.createdByMembershipId,
-      status: "active",
-    }).lean<WorkspaceMembershipRow>()
-    if (!membership || membership.workspaceId !== row.workspaceId) return null
-    if (await isDeletedAccountId(membership.mentraUserId)) return null
-    const granted = capabilitiesForRole(membership.role as WorkspaceRole) as ReadonlySet<string>
-    const scopes = row.scopes.filter(scope => granted.has(scope))
-    if (scopes.length === 0) return null
-    return {scopes, packageNames: [...row.packageNames]}
-  }
-  // A key with neither a creating membership nor an issuing service: nothing to stand on.
-  return null
+  const membership = await WorkspaceMembershipModel.findOne({
+    membershipId: row.createdByMembershipId,
+    status: "active",
+  }).lean<WorkspaceMembershipRow>()
+  if (!membership || membership.workspaceId !== row.workspaceId) return null
+  if (await isDeletedAccountId(membership.mentraUserId)) return null
+  // The one rule for what a key may do: its access, capped by its creator's role now.
+  const scopes = keyCapabilities(row.scopes, membership.role as WorkspaceRole)
+  if (scopes.length === 0) return null
+  return {scopes, createdByMentraUserId: membership.mentraUserId ?? null}
 }
 
 function secretMatches(storedHash: string, secret: string): boolean {
@@ -499,11 +474,9 @@ type NewCredential = Pick<
   | "name"
   | "env"
   | "scopes"
-  | "packageNames"
   | "createdByMembershipId"
   | "createdByMentraUserId"
   | "createdByEmail"
-  | "issuedByService"
   | "expiresAt"
 >
 
@@ -542,16 +515,14 @@ export function createdEvent(row: CredentialRow, actor: WorkspaceAuditEventInput
     target: auditTarget(row),
     after: {
       scopes: row.scopes,
-      packageNames: row.packageNames,
       expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
       createdByMembershipId: row.createdByMembershipId ?? null,
-      issuedByService: row.issuedByService ?? null,
     },
   }
 }
 
-/** Identifies the credential without any of its secret material. */
-function auditTarget(row: CredentialRow): Record<string, unknown> {
+/** Identifies the credential without any of its secret material: the target of every event about it. */
+export function auditTarget(row: CredentialRow): Record<string, unknown> {
   return {
     credentialId: row.credentialId,
     prefix: row.prefix,
@@ -569,9 +540,7 @@ function toView(row: CredentialRow): CredentialView {
     display: `${row.prefix}_${row.env}_…${row.last4}`,
     workspaceId: row.workspaceId ?? null,
     scopes: [...row.scopes],
-    packageNames: [...row.packageNames],
     createdByEmail: row.createdByEmail ?? null,
-    issuedByService: row.issuedByService ?? null,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
@@ -589,17 +558,14 @@ async function findActiveMembership(
     .lean<WorkspaceMembershipRow>()
 }
 
-/** Package identifiers, deduplicated in order of first appearance. */
-function validatePackageNames(value: unknown): string[] {
-  if (!Array.isArray(value)) fail("invalid_request", "packageNames must be an array of package names")
-  if (value.length > PACKAGE_NAMES_MAX)
-    fail("invalid_request", `at most ${PACKAGE_NAMES_MAX} package names are allowed`)
-  for (const entry of value) {
-    if (typeof entry !== "string" || entry.length > PACKAGE_NAME_MAX_LENGTH || !PACKAGE_NAME_PATTERN.test(entry)) {
-      fail("invalid_request", "each package name must be a package identifier such as com.example.app")
-    }
+/** A workspace key's access: `["read"]` or `["read", "write"]` (Read is always given; Write is the choice). */
+function validateKeyAccess(value: unknown): string[] {
+  if (Array.isArray(value) && value.every(entry => typeof entry === "string")) {
+    const given = new Set(value as string[])
+    const access = WORKSPACE_KEY_ACCESS.filter(entry => given.has(entry))
+    if (access.length === given.size && isWorkspaceKeyAccess(access)) return access
   }
-  return [...new Set(value as string[])]
+  fail("invalid_request", 'access must be ["read"] or ["read", "write"]')
 }
 
 /** An expiry, when given, must be a real date in the future. */

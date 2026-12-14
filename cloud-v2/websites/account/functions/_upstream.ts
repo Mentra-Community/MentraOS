@@ -5,7 +5,8 @@
  * site's origin, and its routes run in Core. This relay forwards exactly those
  * routes, so the provider's cookies are first-party on this origin and its
  * redirects come back here:
- *  - `/.well-known/openid-configuration` and `/.well-known/jwks.json`;
+ *  - `/.well-known/openid-configuration` (also as `/.well-known/oauth-authorization-server`)
+ *    and `/.well-known/jwks.json`;
  *  - `/oidc/*`: authorization, token, revocation, end-session and userinfo;
  *  - `/interaction/*`: the provider's sign-in steps;
  *  - `/api/account/password/forgot` and `/api/account/password/reset`:
@@ -28,6 +29,7 @@ export interface RelayContext {
 
 const RELAYED_PATHS = new Set([
   "/.well-known/openid-configuration",
+  "/.well-known/oauth-authorization-server",
   "/.well-known/jwks.json",
   "/api/account/password/forgot",
   "/api/account/password/reset",

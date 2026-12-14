@@ -134,6 +134,9 @@ const en = {
     connectionErrorDescription: "Could not connect to the server. Please check your connection and try again.",
     connectionErrorCustomUrl:
       "Could not connect to the custom server. Please try using the default server or check your connection.",
+    missingVersionTitle: "App Version Missing",
+    missingVersionDescription:
+      "This build of the Mentra App has no version number, so it cannot check for updates. Rebuild it with its version set.",
     upToDateTitle: "Up to Date",
     upToDateDescription: "The Mentra App is up to date. Returning to the home screen…",
     managedUpdateDescription:
@@ -239,7 +242,7 @@ const en = {
     liveChooseGlassesHintTitle: "Not on the list?",
     liveChooseGlassesHint: "Press the power button 3 times to enter pairing mode.",
     livePairingScanTitle: "Put your glasses in pairing mode",
-    livePairingScanPowerOn: "Turn your glasses on: hold the power button for 5 seconds.",
+    livePairingScanInstructions: "Turn your glasses on, then press the power button three times to enter pairing mode.",
     livePairingScanBody: "Press the power button 3 times to enter pairing mode.",
     livePairingScanSearching: "Looking for your glasses",
     pairingModeAlertTitle: "Your glasses are in pairing mode",
@@ -382,7 +385,7 @@ const en = {
     r1Connected: "Even Realities R1 connected",
     nimoConnected: "NIMO connected",
     osWelcomeTitle: "Welcome to Mentra",
-    osWelcomeSubtitle: "Learn how to use apps on your glasses",
+    osWelcomeSubtitle: "Learn how to use miniapps on your glasses",
     osEndTitle: "You're all set",
     osEndSubtitle: "Enjoy MentraOS on your smart glasses",
     osStartStopApps: "Start and stop apps",
@@ -397,12 +400,6 @@ const en = {
     osForegroundAndBackgroundApps: "Foreground and Background Apps",
     osForegroundAndBackgroundAppsBullet1: "Foreground apps take over your screen and show info most of the time.",
     osForegroundAndBackgroundAppsBullet2: "Background apps run in the background and only show info when needed.",
-    osMentraAi: "Mentra AI",
-    osMentraAiBullet1: "TODO1",
-    osMentraAiBullet2: "TODO2",
-    osEnd: "End",
-    osEndBullet1: "TODO1",
-    osEndBullet2: "TODO2",
     osEndOnboardingTitle: "Skip onboarding tutorials?",
     osEndOnboardingMessage: "Are you sure you want to skip the onboarding tutorial?",
     osStartMiniappTitle: "Start using a miniapp",
@@ -495,7 +492,6 @@ const en = {
     componentBes: "Bluetooth firmware",
     updateFile: "File {{current}} of {{total}} · {{component}}",
     updatePart: "Update {{current}} of {{total}} · {{component}}",
-    phoneFileProgress: "Each file downloads separately. Progress is for the current file.",
     checkingForUpdates: "Checking for updates",
     checkingForUpdatesMessage:
       "Connected devices will perform automatic updates. Automatic updates can be disabled in Device Settings.",
@@ -504,7 +500,7 @@ const en = {
     updateAvailable: "{{deviceName}} Update Available",
     batteryRequiredTitle: "Charge {{deviceName}} to Update",
     batteryRequiredMessage:
-      "{{deviceName}} is currently at {{batteryLevel}}%. Charge it to at least {{minimumBatteryLevel}}% before updating.",
+      "{{deviceName}} is currently at {{batteryLevel}}% battery. Charge it to at least {{minimumBatteryLevel}}% before updating.",
     batteryRequiredLiveUpdate: "This screen will update automatically as the battery charges.",
     updateReadyToInstall: "Version {{version}} for {{deviceName}} is ready to install.",
     updateConnectWifi: "Connect your {{deviceName}} to Wi-Fi to install the update.",
@@ -616,8 +612,13 @@ const en = {
     errorPhoneDownload: "The update could not be downloaded to your phone. Please try again.",
     errorPhoneVerify: "The update file could not be verified. Please try again later.",
     errorPhoneNearbyPermission: "Allow nearby devices access so your phone can connect to your glasses.",
+    errorPhoneLocationPermission: "Allow location access so your phone can connect to your glasses.",
     errorPhoneWifiOff: "Turn on your phone’s Wi-Fi so it can connect to your glasses, then try again.",
+    errorMacLocation:
+      "This Mac needs Location access to find your glasses’ Wi-Fi. In System Settings, open Privacy & Security, turn on Location Services and allow Mentra, then try again.",
     errorGlassesHotspotStart: "Your glasses could not start the connection needed for the update. Please try again.",
+    errorGlassesRestartRequired:
+      "Your glasses need to restart before they can update. Restart your glasses, then try again.",
     errorPhoneHotspotJoin: "Your phone could not connect to your glasses for the update. Please try again.",
     errorPhoneOtherGlasses:
       "Your phone reached another pair of glasses instead of yours. Move away from other glasses or turn them off, then try again.",
@@ -632,6 +633,11 @@ const en = {
     title: "MentraOS",
     developmentBuild: "Development build",
     miniappUpdating: "Updating…",
+    miniappInstalling: "Installing…",
+    miniappInstallingLabel: "{{app}}, installing",
+    miniappWaitingForConnection: "Waiting for a connection…",
+    miniappInstallFailed: "{{app}} couldn't be installed.",
+    miniappsWaitingForConnection: "Your miniapps will install when you're back online.",
     miniappUpdatingLabel: "{{app}} is updating",
     miniappUpdatingTitle: "Miniapp updating",
     miniappUpdatingMessage: "This miniapp is updating. Please try again shortly.",
@@ -646,6 +652,7 @@ const en = {
     setupWithoutGlasses: "Set up without glasses",
     connectGlasses: "Connect glasses",
     pairAgain: "Pair Again",
+    connectedToAnotherPhone: "Connected to another phone",
     connectRing: "Connect ring",
     connectController: "Connect ring",
     start: "Start",
@@ -726,6 +733,7 @@ const en = {
   },
   glasses: {
     title: "Glasses",
+    tooHot: "Glasses are too hot. Camera paused until they cool down.",
     gallery: "Gallery",
     galleryDescription: "View your recorded videos and photos.",
     capturing: "Capturing…",
@@ -810,7 +818,14 @@ const en = {
     privacySettings: "Privacy",
     transcriptionSettings: "Transcription",
     speechSettings: "Speech",
-    speechToTextLanguage: "Speech-to-text language",
+    language: "Language",
+    phoneLanguage: "Phone language ({{name}})",
+    languageSearch: "Search languages",
+    languageNoMatch: "No language matches “{{query}}”",
+    languageFooter: "Miniapps use this language to listen, speak and show their screens.",
+    speechRecognitionModel: "Speech recognition on this phone",
+    voiceModel: "Voice on this phone",
+    noOnDeviceModel: "{{name}}: no on-device model, Mentra's cloud does it",
     wakeWordModel: "Wake word",
     wakeWordModelDownloadedHint: "Downloaded · Tap to delete",
     speechModelDownloadFailed: "Download Failed",
@@ -913,7 +928,6 @@ const en = {
       "Automatically attempt to reconnect to glasses when the app comes back to the foreground.",
     powerSavingMode: "Power Saving Mode",
     powerSavingModeSubtitle: 'Allows the display to fully turn off. May briefly show "Even AI Listening".',
-    powerSavingModeSubtitle2: "TODO",
     newUi: "New UI",
     newUiSubtitle: "Enable the new home screen UI. Requires restarting the app.",
     loggingOutMessage: "We're logging you out…",
@@ -965,30 +979,12 @@ const en = {
     miniappScanPermissionDeniedTitle: "Permission Denied",
     miniappScanPermissionDeniedBody: "Please enable camera access in Settings to scan QR codes.",
     miniappScanCheckingPermission: "Checking camera permission\u2026",
-    miniappScanInvalidQrTitle: "Invalid QR",
-    miniappScanInvalidQrBody: "Expected a miniapp:// or http:// URL",
-    miniappScanInvalidQrNoUrl: "No URL found in QR code",
     miniappScanLoading: "Loading miniapp…",
     miniappScanInstalledTitle: "Installed",
     miniappScanInstalledBody: "{{name}} v{{version}} is on your home screen.",
     miniappScanPermissionsRequiredTitle: "Required permissions denied",
     miniappScanPermissionsRequiredBody:
       "{{name}} can't run without these permissions: {{permissions}}. Open Settings to enable them, then try again.",
-    miniappDevSignedInstallTitle: "Uninstall required",
-    miniappDevSignedInstallBody:
-      "{{packageName}} is installed with a publisher signature. Uninstall it before running a development build.",
-    miniappDevLoadErrorTitle: "Could not load dev miniapp",
-    miniappLocalInstallFailedTitle: "Couldn't install this miniapp",
-    miniappLocalInstallNotAMiniapp:
-      "{{address}} didn't serve a miniapp the Mentra App can install. Serve it with the latest `mentra dev`, then scan its QR code again.",
-    miniappLocalInstallNetwork:
-      "Couldn't reach {{address}}. Check that your phone is on the same network as the computer serving it.",
-    miniappLocalInstallAccessDenied:
-      "This Mentra App doesn't allow development builds, or the server refused the install.",
-    miniappLocalInstallNeedsNewerApp: "This miniapp needs a newer version of the Mentra App.",
-    miniappLocalInstallIntegrity: "The miniapp's files didn't match what its server described. Try again.",
-    miniappLocalInstallSignature:
-      "This miniapp is installed with a publisher signature. Uninstall it before installing a development build of it.",
     miniappUrlTitle: "Load Miniapp from URL",
     miniappUrlGroupTitle: "Dev Server URL",
     miniappUrlLabel: "URL",
@@ -998,22 +994,24 @@ const en = {
     miniappUrlLoadingButton: "Loading\u2026",
     miniappUrlEmptyTitle: "Empty URL",
     miniappUrlEmptyBody: "Please enter a dev server URL.",
-    miniappUrlInvalidTitle: "Invalid URL",
-    miniappUrlInvalidBody: "URL must start with http:// or https://",
-    miniappUrlFetchErrorTitle: "Error",
-    miniappUrlFetchErrorBody: "Could not fetch miniapp.json from {{url}}",
-    miniappUrlRecentTitle: "Recent",
   },
-  qrScan: {
+  phoneCamera: {
     defaultTitle: "Scan QR code",
     defaultHint: "Point the camera at a QR code",
+    scanTitle: "Scan a code",
+    scanHint: "Point the camera at a QR code or barcode",
+    photoTitle: "Take a photo",
+    takePhoto: "Take photo",
+    close: "Close camera",
+    photoFailed: "Couldn't take the photo. Try again.",
     checkingPermission: "Checking camera permission\u2026",
     permissionTitle: "Camera access needed",
-    permissionBody: "We need your camera to scan QR codes. The camera is only used while this screen is open.",
+    permissionBody:
+      "We need your camera to scan codes and take photos. The camera is only used while this screen is open.",
     grantAccess: "Grant Camera Access",
     openSettings: "Open Settings",
     permissionDeniedTitle: "Permission Denied",
-    permissionDeniedBody: "Please enable camera access in Settings to scan QR codes.",
+    permissionDeniedBody: "Please enable camera access in Settings to use the camera.",
   },
   miniappDevSettings: {
     title: "Miniapp Developer",
@@ -1402,6 +1400,8 @@ const en = {
   navigation: {
     minimizeMiniapp: "Minimize miniapp",
     closeMiniapp: "Close miniapp",
+    devBuild: "Dev",
+    devBuildLastSnapshot: "Dev · last snapshot",
     home: "Home",
     glasses: "Glasses",
     mirror: "Mirror",
@@ -1491,6 +1491,11 @@ const en = {
     cantSeeSpeech: "What you say and hear",
     cantSeePasswords: "Your passwords",
     leaveConfirmTitle: "Leave {{workspace}}?",
+    // The leave confirm names the miniapps the workspace installed here (not drawn on the board, which says only
+    // "Its miniapps come off this phone."): the list follows the first, the second stands alone, and the third is
+    // for when the phone could not read what is installed.
+    leaveConfirmMiniapps: "These miniapps come off this phone:",
+    leaveConfirmNoMiniapps: "No miniapps come off this phone.",
     leaveConfirmMessage: "Its miniapps come off this phone.",
     leaveConfirmLeave: "Leave",
     leaveConfirmCancel: "Cancel",
@@ -1507,6 +1512,10 @@ const en = {
     lastOwner:
       "You're this workspace's only Owner. Hand over ownership or delete the workspace in Mentra Portal first.",
     somethingWentWrong: "Something went wrong. Try again.",
+    // Not drawn on the board: what a member sees when their workspace's Owners turned off leaving, or joining
+    // other workspaces (the workspace's member settings in Mentra Portal).
+    leaveNotAllowed: "This workspace's Owners don't let members leave. Ask an Owner.",
+    joinNotAllowed: "A workspace you're in doesn't let its members join other workspaces.",
     // The update prompt for a running miniapp (UPDATE-2026-10-20.md); the Fleet Phase 11 plan fixes the wording.
     updatePromptTitle: "Update {{name}}?",
     updatePromptMessage: "{{name}} will restart.",
@@ -1654,6 +1663,9 @@ const en = {
     superMode: "Super mode",
     superModeActivated: "Super mode activated! 🚀",
     resetOtaManifestUrl: "Reset OTA manifest URL",
+    otaFactorySets: "Mentra Live factory sets",
+    otaPresetBatch3April: "Batch 3 factory set (April 2026)",
+    otaPresetDay1January: "Day 1 factory set (January 2026)",
     superModeDeactivated: "Super mode deactivated",
     versionInfo: "Version info",
     versionInfoCopied: "Version info copied to clipboard",
@@ -1673,6 +1685,8 @@ const en = {
 export default en
 export type Translations = typeof en
 export type TranslationResource = DeepPartial<Translations> & Record<string, unknown>
+/** A whole translation, as scripts/i18n-translate.ts writes it: every English key, plus the plural forms its language adds. */
+export type LocaleTranslations = {[Section in keyof Translations]: Translations[Section] & Record<string, unknown>}
 
 type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K]

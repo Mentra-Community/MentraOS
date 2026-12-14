@@ -1,11 +1,12 @@
 import type {NavStatus, UnitSystem, VoiceGuidanceMode} from "../../shared/types"
+import {guidanceLanguage, guidanceLines, type GuidanceLines} from "./guidanceLines"
 
 export type AudioTravelMode = "walking" | "driving" | "cycling" | "two_wheeler"
 
 type SpeakerPort = {
   speak(
     text: string,
-    options?: {stopOtherAudio?: boolean; voice_settings?: Record<string, unknown>},
+    options?: {stopOtherAudio?: boolean; voice_settings?: Record<string, unknown>; language?: string},
   ): Promise<{completed: boolean}>
   stop(): void
 }
@@ -90,7 +91,13 @@ export class AudioGuidanceManager {
   constructor(
     private readonly speaker: SpeakerPort,
     private readonly log: (message: string) => void = () => {},
+    /** The person's language now (`session.language`), which guidance is spoken in. */
+    private readonly language: () => string | null = () => null,
   ) {}
+
+  private say(): GuidanceLines {
+    return guidanceLines(this.language())
+  }
 
   setAvailable(available: boolean): void {
     this.available = available
@@ -123,7 +130,7 @@ export class AudioGuidanceManager {
     if (this.canSpeak()) {
       const destination = cleanSpokenText(destinationName)
       this.enqueue({
-        text: destination ? `Navigation started to ${destination}.` : "Navigation started.",
+        text: this.say().started(destination),
         // Lead the first maneuver cue, but still allow arrival to interrupt.
         priority: 100,
         expiresAt: Date.now() + 12_000,
@@ -172,12 +179,12 @@ export class AudioGuidanceManager {
     if (enteredRerouting || deferredStartupReroute) {
       this.discardStaleManeuverPrompts()
       this.currentManeuverKey = null
-      this.currentRepeatPhrase = "Rerouting."
+      this.currentRepeatPhrase = this.say().rerouting
       if (startupOffRouteGraceActive) {
         this.startupRerouteSuppressed = true
       } else {
         this.startupRerouteSuppressed = false
-        this.enqueue({text: "Off route. Rerouting.", priority: 100, expiresAt: Date.now() + 10_000})
+        this.enqueue({text: this.say().offRouteRerouting, priority: 100, expiresAt: Date.now() + 10_000})
       }
     } else if (input.status !== "rerouting") {
       this.startupRerouteSuppressed = false
@@ -185,8 +192,7 @@ export class AudioGuidanceManager {
 
     if (input.status === "arrived" && this.lastStatus !== "arrived") {
       const destination = cleanSpokenText(input.destinationName)
-      const side = input.arrivalSide ? `, on your ${input.arrivalSide}` : ""
-      const phrase = destination ? `You have arrived at ${destination}${side}.` : `You have arrived${side}.`
+      const phrase = this.say().arrived(destination, input.arrivalSide)
       this.currentManeuverKey = null
       this.currentRepeatPhrase = phrase
       this.enqueue({text: phrase, priority: 110, expiresAt: Date.now() + 20_000})
@@ -218,7 +224,7 @@ export class AudioGuidanceManager {
     if (input.offRoute) {
       this.startupOffRouteSuppressed = false
       if (!this.lastOffRoute) {
-        const phrase = "You are off route. Go back to the route."
+        const phrase = this.say().offRoute
         this.discardStaleManeuverPrompts()
         this.currentManeuverKey = null
         this.currentRepeatPhrase = phrase
@@ -276,12 +282,13 @@ export class AudioGuidanceManager {
     const maneuverKey = this.currentManeuverKey
     if (!maneuverKey) return
 
-    const preparePhrase = buildPreparationPhrase(instruction, distance, input.unitSystem)
-    const nowPhrase = buildNowPhrase(instruction, maneuverType)
+    const say = this.say()
+    const preparePhrase = buildPreparationPhrase(say, instruction, distance, input.unitSystem)
+    const nowPhrase = buildNowPhrase(say, instruction, maneuverType)
 
     if (maneuverType === "ARRIVE") {
       const approachPhrase =
-        distance == null ? "Approaching your destination." : `Destination in ${formatSpokenDistance(distance, input.unitSystem)}.`
+        distance == null ? say.approaching : say.destinationIn(formatSpokenDistance(say, distance, input.unitSystem))
       this.currentRepeatPhrase = approachPhrase
       const approachStage = `${maneuverKey}|prepare`
       if (
@@ -443,6 +450,7 @@ export class AudioGuidanceManager {
         // miniapp streams merely to deliver a short navigation cue.
         stopOtherAudio: false,
         voice_settings: {speed: 1.05},
+        language: guidanceLanguage(this.language()),
       })
       .catch((err) => {
         this.log(`VOICE failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -530,30 +538,35 @@ function cleanSpokenText(value: string | null | undefined): string {
     .trim()
 }
 
-function buildPreparationPhrase(instruction: string, distanceMeters: number | null, unit: UnitSystem): string {
+function buildPreparationPhrase(
+  say: GuidanceLines,
+  instruction: string,
+  distanceMeters: number | null,
+  unit: UnitSystem,
+): string {
   if (distanceMeters == null) return `${capitalize(instruction)}.`
-  return `In ${formatSpokenDistance(distanceMeters, unit)}, ${lowercaseFirst(instruction)}.`
+  return say.inDistance(formatSpokenDistance(say, distanceMeters, unit), lowercaseFirst(instruction))
 }
 
-function buildNowPhrase(instruction: string, maneuverType: string): string {
-  if (maneuverType === "CROSS_STREET") return "Cross the street now."
-  if (maneuverType === "U_TURN") return "Turn around now."
-  return `${capitalize(instruction)} now.`
+function buildNowPhrase(say: GuidanceLines, instruction: string, maneuverType: string): string {
+  if (maneuverType === "CROSS_STREET") return say.crossNow
+  if (maneuverType === "U_TURN") return say.turnAroundNow
+  return say.now(capitalize(instruction))
 }
 
-function formatSpokenDistance(meters: number, unit: UnitSystem): string {
+function formatSpokenDistance(say: GuidanceLines, meters: number, unit: UnitSystem): string {
   if (unit === "imperial") {
     const feet = meters * 3.28084
-    if (feet < 528) return `${Math.max(10, Math.round(feet / 10) * 10)} feet`
+    if (feet < 528) return say.feet(Math.max(10, Math.round(feet / 10) * 10))
     const miles = feet / 5280
-    return `${miles.toFixed(1)} ${miles >= 0.95 && miles < 1.05 ? "mile" : "miles"}`
+    return say.miles(miles.toFixed(1), miles >= 0.95 && miles < 1.05)
   }
   if (meters < 1000) {
     const rounded = meters < 100 ? Math.max(5, Math.round(meters / 5) * 5) : Math.round(meters / 10) * 10
-    return `${rounded} meters`
+    return say.meters(rounded)
   }
   const kilometers = meters / 1000
-  return `${kilometers.toFixed(1)} ${kilometers >= 0.95 && kilometers < 1.05 ? "kilometer" : "kilometers"}`
+  return say.kilometers(kilometers.toFixed(1), kilometers >= 0.95 && kilometers < 1.05)
 }
 
 function capitalize(value: string): string {

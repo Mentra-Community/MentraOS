@@ -24,7 +24,8 @@ describe("the consent route (third-party clients only)", () => {
   test("the sign-in scopes are one line; any other scope is shown by its name", () => {
     expect(describeScopes(["openid", "email", "profile"])).toEqual(["Read basic information"]);
     expect(describeScopes(["openid"])).toEqual(["Read basic information"]);
-    expect(describeScopes(["openid", "email", "offline_access"])).toEqual(["Read basic information", "offline_access"]);
+    // offline_access changes nothing the person would notice, so it isn't shown.
+    expect(describeScopes(["openid", "email", "offline_access"])).toEqual(["Read basic information"]);
     expect(describeScopes(["something_new"])).toEqual(["something_new"]);
     expect(describeScopes([])).toEqual([]);
   });
@@ -46,6 +47,7 @@ describe("the consent route (third-party clients only)", () => {
         scopes: ["openid"],
         redirectUri: "https://notes.example/auth/callback?x=1",
         packageName: "com.example.notes",
+        clientKind: "website",
       },
     });
     const navigate = mock((_url: string) => undefined);
@@ -58,6 +60,49 @@ describe("the consent route (third-party clients only)", () => {
     expect(await decideConsent({ api, navigate }, "uid-1234567890", "deny")).toEqual({ kind: "redirecting" });
     expect(api.decide.mock.calls).toEqual([["uid-1234567890", "deny"]]);
     expect(navigate.mock.calls).toEqual([[CONTINUATION]]);
+  });
+
+  test("an AI client: its name beside the host it returns to, Read always, Write unticked, Allow sends the choice", async () => {
+    const api = createFakeInteractions({
+      details: {
+        kind: "ok",
+        prompt: "consent",
+        clientName: "Claude",
+        scopes: [],
+        redirectUri: "https://claude.ai/api/mcp/auth_callback",
+        packageName: null,
+        clientKind: "mcp",
+      },
+    });
+    const navigate = mock((_url: string) => undefined);
+    const state = await startConsent({ api, navigate }, "?interaction=uid-1234567890");
+    if (state.kind !== "consent") throw new Error(state.kind);
+    expect(state.consent.aiClient).toEqual({ host: "claude.ai" });
+    const html = renderToStaticMarkup(<ConsentView consent={state.consent} busy={false} onDecision={() => undefined} />);
+    expect(html).toContain("Let Claude (claude.ai) use your Mentra miniapps?");
+    expect(html).toContain("including ones you install or your workspace gives you later");
+    expect(html).toContain("Read: see what your miniapps hold");
+    expect(html).toContain("Write: change things in your miniapps");
+    // Read is checked and can't be unticked; Write starts unticked.
+    expect(html).toMatch(/<input type="checkbox" disabled="" checked=""\/><span>Read/);
+    expect(html).toMatch(/<input type="checkbox"\/><span>Write/);
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Allow<\/button>/);
+    expect(await decideConsent({ api, navigate }, "uid-1234567890", "allow", true)).toEqual({ kind: "redirecting" });
+    expect(api.decide.mock.calls).toEqual([["uid-1234567890", "allow", true]]);
+  });
+
+  test("an AI client's screen lists Read and Write, not the sign-in scopes it also asks for", () => {
+    const html = renderToStaticMarkup(
+      <ConsentView
+        consent={{ clientName: "Claude", scopes: ["openid", "email", "profile", "offline_access"], aiClient: { host: "claude.ai" } }}
+        busy={false}
+        onDecision={() => undefined}
+      />,
+    );
+    expect(html).not.toContain("will be able to:");
+    expect(html).not.toContain("Read basic information");
+    expect(html).not.toContain("offline_access");
+    expect(html).toContain("Write: change things in your miniapps");
   });
 
   test("an interaction that is not waiting for consent is an error", async () => {

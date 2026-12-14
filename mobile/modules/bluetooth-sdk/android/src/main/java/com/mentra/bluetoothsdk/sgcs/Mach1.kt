@@ -167,7 +167,7 @@ class Mach1 : SGCManager() {
         return list
     }
 
-    override fun requestPhoto(request: PhotoRequest) {
+    override fun uploadPhoto(request: PhotoRequest) {
 
     }
 
@@ -176,10 +176,6 @@ class Mach1 : SGCManager() {
     }
 
     override fun stopStream() {
-
-    }
-
-    override fun sendStreamKeepAlive(message: MutableMap<String, Any>) {
 
     }
 

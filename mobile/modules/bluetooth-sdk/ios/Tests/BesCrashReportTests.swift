@@ -11,7 +11,8 @@ private final class BesCrashTransport: MentraLive {
         ready
     }
 
-    override func queueSend(_ data: Data, id _: String, trace: BleWriteTrace?) {
+    override func queueSend(_ data: Data, id _: String, trace: BleWriteTrace?, onDequeued: (() -> Void)?) {
+        defer { onDequeued?() }
         writes.append((data, trace))
     }
 }

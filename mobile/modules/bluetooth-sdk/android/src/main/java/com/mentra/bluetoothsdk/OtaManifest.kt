@@ -72,14 +72,8 @@ internal object OtaManifestChecker {
         currentMtkVersion: String,
         currentBesVersion: String,
         manifest: JSONObject,
-        // Mentra 3.0 is the oldest downgrade-safe target, matching Engine, ASG, and recovery.
-        // Coordinated releases guarantee higher supported ASG builds can downgrade; no source gate is needed.
-        // The shipped floor may increase, never decrease, and must stay aligned across all checkers.
-        // See asg_client/docs/mentra-live-spec.md#ota-and-updates.
-        // An explicit non-positive override still disables downgrades.
-        downgradeFloorVersionCode: Long = 51518114L,
     ): Boolean =
-        hasApkUpdate(currentBuildNumber, manifest, downgradeFloorVersionCode) ||
+        hasApkUpdate(currentBuildNumber, manifest) ||
             hasMtkUpdate(manifest, currentMtkVersion) ||
             hasBesUpdate(manifest.optJSONObject("bes_firmware"), currentBesVersion)
 
@@ -106,7 +100,6 @@ internal object OtaManifestChecker {
     private fun hasApkUpdate(
         currentBuildNumber: String,
         manifest: JSONObject,
-        downgradeFloorVersionCode: Long,
     ): Boolean {
         val currentVersion =
             currentBuildNumber.toLongOrNull()
@@ -137,40 +130,33 @@ internal object OtaManifestChecker {
             }
             return false
         }
-        if (serverVersion > currentVersion) {
-            return true
-        }
         // Exact match: already on the pin, no update.
-        if (serverVersion == currentVersion) {
-            return false
-        }
-        // Downgrade: only actionable at/above the enabled floor; a non-positive floor disables
-        // downgrades (fail closed, matching ASG and the engine).
-        return downgradeFloorVersionCode > 0 && serverVersion >= downgradeFloorVersionCode
+        return serverVersion != currentVersion
     }
 
-    private fun hasMtkUpdate(manifest: JSONObject, currentVersion: String): Boolean {
-        if (currentVersion.isBlank()) return false
-        val current = currentVersion.trim().substringAfterLast('_')
+    private fun normalizeMtk(version: String): String = version.trim().substringAfterLast('_')
+
+    /** The MTK this manifest pins: its full OTA's version, or else the one version its patches all end at. */
+    internal fun mtkTarget(manifest: JSONObject): String? {
+        (manifest.optJSONObject("mtk_full_ota")?.opt("end_firmware") as? String)?.let { return normalizeMtk(it) }
+        var target: String? = null
         val patches = manifest.optJSONArray("mtk_patches")
         for (index in 0 until (patches?.length() ?: 0)) {
-            val patch = patches?.optJSONObject(index) ?: continue
-            val startFirmware = patch.optString("start_firmware", "")
-            if (startFirmware.trim().substringAfterLast('_') == current) return true
+            val end = normalizeMtk(patches?.optJSONObject(index)?.optString("end_firmware", "") ?: "")
+            if (target != null && target != end) return null
+            target = end
         }
-        val full = manifest.optJSONObject("mtk_full_ota") ?: return false
-        val target = (full.opt("end_firmware") as? String)?.trim()?.substringAfterLast('_') ?: return false
-        val pattern = Regex("[0-9]{8}(\\.[0-9]{1,9})?")
-        if (!pattern.matches(current) || !pattern.matches(target)) return false
-        val currentParts = current.split('.').map { it.toLong() }
-        val targetParts = target.split('.').map { it.toLong() }
-        val newer = targetParts[0] > currentParts[0] ||
-            (targetParts[0] == currentParts[0] && targetParts.getOrElse(1) { 0 } > currentParts.getOrElse(1) { 0 })
-        return newer && !full.has("start_firmware") &&
-            Regex("https?://[^/\\s]+/.*").matches(full.optString("url", "")) &&
-            Regex("[a-fA-F0-9]{64}").matches(full.optString("sha256", "")) &&
-            (full.opt("size") is Int || full.opt("size") is Long) &&
-            full.optLong("size", 0) in 1..(1024L * 1024 * 1024)
+        return target
+    }
+
+    /**
+     * Whether the glasses would install the manifest's MTK: it differs from theirs, in either
+     * direction. They take the patch from theirs, or else the full OTA, which installs over any build.
+     */
+    internal fun hasMtkUpdate(manifest: JSONObject, currentVersion: String): Boolean {
+        val current = normalizeMtk(currentVersion)
+        val target = mtkTarget(manifest) ?: return false
+        return Regex("[0-9]{8}(\\.[0-9]{1,9})?").matches(current) && current != target
     }
 
     private fun hasBesUpdate(besFirmware: JSONObject?, currentVersion: String): Boolean {

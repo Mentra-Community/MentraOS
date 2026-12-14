@@ -7,6 +7,7 @@
  */
 
 import {isTrustedSystemMiniappRelease} from "../services/systemMiniappTrust"
+import {packageNameOfApp} from "../services/miniappAppId"
 
 export type SubjectTokenType = "supabase" | "authing" | (string & {})
 
@@ -54,17 +55,17 @@ export interface IslandConfigValues {
    * Omitted allows both.
    */
   isMiniappAvailable?: (packageName: string, mode: MiniappAvailabilityMode) => boolean
-  /** User-facing Mentra App version, compared with a release's `minHostVersion`. */
+  /** User-facing Mentra App version, compared with a release's `minHostVersion`. Defaults to the engine's version. */
   hostVersion?: string
-  /** Semver range of Mentra Miniapp SDK versions (`sdkVersion`) this host runs. */
-  supportedMiniappSdkRange?: string
-  /** Package identities backed by miniapp ZIPs shipped in this host build. */
-  bundledSystemMiniappPackages?: readonly string[]
+  /**
+   * The system miniapps this host build declares, like an Android system image's system apps: the packages it owns,
+   * whatever any manifest says. They install and update from `firstPartyMiniappsUrl`.
+   */
+  systemMiniappPackages?: readonly string[]
   /**
    * Where Mentra hosts its own miniapps for this deployment, for example
-   * `https://miniapps.mentraglass.com/`. Each bundled miniapp updates from
-   * `<firstPartyMiniappsUrl><packageName>/`. Null or omitted keeps bundled
-   * miniapps on the versions the build or deployment ships.
+   * `https://miniapps.mentraglass.com/`. Each system miniapp installs and updates from
+   * `<firstPartyMiniappsUrl><packageName>/`. Null or omitted: none installs, and an installed one keeps its version.
    */
   firstPartyMiniappsUrl?: string | null
   /**
@@ -80,6 +81,12 @@ export interface IslandConfigValues {
    */
   isHostLink?: (url: string) => boolean
   /**
+   * The `originWhitelist` patterns of the host app's own URL schemes (for example `"myapp:*"`). A miniapp's
+   * `MiniappView` lists them so their links reach `isHostLink`, which refuses them, instead of the WebView handing
+   * them to the system, which would open the host app.
+   */
+  hostLinkPatterns?: readonly string[]
+  /**
    * The host app's own App Store age rating, for example `"12+"`. A miniapp whose `ageRating` is above it installs or
    * opens only for a person whose declared age is old enough: the engine asks once through the `askDeclaredAge` seam
    * and keeps the answer on the person's Core account. A miniapp without a rating is never gated. Omitted, nothing is
@@ -87,7 +94,7 @@ export interface IslandConfigValues {
    */
   hostAgeRating?: string | null
   /** Optional per-package configuration supplied by the host deployment. */
-  miniappConfiguration?: Readonly<Record<string, Readonly<Record<string, string>>>>
+  miniappConfiguration?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
   /** Deployment-scoped key for the persisted Core refresh token. */
   cloudAuthStorageKey?: string
   /** Deployment-pinned Mentra Live OTA manifest; explicit null disables remote OTA. */
@@ -103,11 +110,6 @@ export interface IslandConfigValues {
    * cloud on connect (20 for G1, 40 for G2, …). Defaults to 20 if unset.
    */
   audioFrameSizeBytes?: number
-  /**
-   * Dev-only live Metro/LAN host used to repair persisted local-miniapp dev URLs
-   * after the laptop changes networks. Omitted in production/OEM builds.
-   */
-  devServerHost?: () => string | undefined
 }
 
 export interface ManagedMiniappPolicyEntry {
@@ -145,11 +147,18 @@ export interface IslandUiSeams {
   /** Host prompt + system settings round trip. Keep the requesting miniapp mounted. */
   requestPhoneWifiEnable?: (reason?: string) => Promise<{enabled: boolean | null; cancelled: boolean}>
   /**
-   * `session.system.scanQr` — open a phone-camera QR scanner overlay. Must NOT
+   * `session.system.scanCode` — open the phone-camera code scanner over the miniapp. Must NOT
    * clear miniapp foreground: UI_CLOSE on a live call hangs it up. Absent ⇒
    * miniapps get NOT_IMPLEMENTED.
    */
-  scanQr?: (options?: ScanQrOptions) => Promise<ScanQrResult>
+  scanCode?: (options: ScanCodeOptions) => Promise<ScanCodeResult>
+  /**
+   * A photo with the phone's camera (`camera.takePhoto` from the phone): the host shows the camera
+   * full screen over the miniapp, one tap on its shutter takes the photo, and it resolves with the
+   * photo's JPEG file in the app's cache folder, upright, or `{cancelled: true}` when the camera is
+   * closed. No review step: retaking is the miniapp's. Absent ⇒ phone photos fail with NOT_IMPLEMENTED.
+   */
+  takePhonePhoto?: (options: PhonePhotoOptions) => Promise<PhonePhotoResult>
   /**
    * Ask the person how old they are, once: a miniapp rated above `hostAgeRating` is installing or opening and their
    * Core account has no declared age yet. Resolve the whole number of years they give, or null when they cancel. The
@@ -159,6 +168,11 @@ export interface IslandUiSeams {
   askDeclaredAge?: () => Promise<number | null>
   /** A miniapp the person was installing or opening was stopped by its age rating. The host says why. */
   showAgeRestricted?: (notice: AgeRestrictionNotice) => void
+  /**
+   * The app's screen as the person sees it now, as a base64 JPEG; rejects when it isn't on screen. Only a development
+   * build's DevTools ask for it (`Page.captureScreenshot` from the developer's computer). Absent ⇒ they get an error.
+   */
+  captureMiniappScreen?: (appId: string) => Promise<string>
 }
 
 /** Why the age gate stopped a miniapp the person was installing or opening. */
@@ -172,12 +186,37 @@ export interface AgeRestrictionNotice {
   reason: "too_young" | "unavailable"
 }
 
-export interface ScanQrOptions {
+/** A kind of code the phone's scanner reads; the names are expo-camera's `BarcodeType`. */
+export type CodeType =
+  | "qr"
+  | "aztec"
+  | "datamatrix"
+  | "pdf417"
+  | "ean13"
+  | "ean8"
+  | "upc_a"
+  | "upc_e"
+  | "code39"
+  | "code93"
+  | "code128"
+  | "itf14"
+  | "codabar"
+
+export interface ScanCodeOptions {
+  /** The kinds of code to read: at least one. */
+  types: CodeType[]
   title?: string
   hint?: string
 }
 
-export type ScanQrResult = {data: string} | {cancelled: true}
+export type ScanCodeResult = {data: string; type: CodeType} | {cancelled: true}
+
+export interface PhonePhotoOptions {
+  /** The photo's longest side in pixels at most; absent for the camera's full size. */
+  maxLongSide?: number
+}
+
+export type PhonePhotoResult = {fileUri: string; width: number; height: number; size: number} | {cancelled: true}
 
 export interface IslandConfigureOptions {
   /** REQUIRED — the only must-have seam. The host owns login; engine owns the rest. */
@@ -187,9 +226,14 @@ export interface IslandConfigureOptions {
   ui?: IslandUiSeams
 }
 
+/*
+ * The deployment's policy is about packages. Each check below takes an app id (`miniappAppId.ts`) or a package name and
+ * decides for the package: a dev app (`<pkg>@dev`) runs where its package may, while development is allowed.
+ */
+
 /** Whether the host currently offers this miniapp for user launches or invisible maintenance. */
-export function isMiniappAvailable(packageName: string, mode: MiniappAvailabilityMode = "interactive"): boolean {
-  return options?.config?.isMiniappAvailable?.(packageName, mode) ?? true
+export function isMiniappAvailable(appId: string, mode: MiniappAvailabilityMode = "interactive"): boolean {
+  return options?.config?.isMiniappAvailable?.(packageNameOfApp(appId), mode) ?? true
 }
 
 /** What, besides a release's provenance, decides whether a package or release may run. */
@@ -204,9 +248,10 @@ export interface InstalledMiniappContext {
 /**
  * The deployment lets this package run at all: launches check it before its release. Under a workspace policy, a
  * package its system list or its manifest names, or one the account's current workspace assigned through Fleet that
- * this build doesn't bundle (a bundled package follows the system list).
+ * isn't one of this build's system packages (a system package follows the system list).
  */
-export function isLocalMiniappPackageAllowed(packageName: string, context: InstalledMiniappContext = {}): boolean {
+export function isLocalMiniappPackageAllowed(appId: string, context: InstalledMiniappContext = {}): boolean {
+  const packageName = packageNameOfApp(appId)
   if (options?.config?.isLocalMiniappAllowed?.(packageName) === false) return false
   const policy = options?.config?.localMiniappPolicy
   if (policy) {
@@ -214,14 +259,15 @@ export function isLocalMiniappPackageAllowed(packageName: string, context: Insta
       policy.systemPackageNames === null ||
       policy.systemPackageNames.includes(packageName) ||
       policy.managed.some((entry) => entry.packageName === packageName) ||
-      (context.assigned === true && !options?.config?.bundledSystemMiniappPackages?.includes(packageName))
+      (context.assigned === true && !options?.config?.systemMiniappPackages?.includes(packageName))
     )
   }
   const allowlist = options?.config?.localMiniappAllowlist
   return allowlist == null || allowlist.includes(packageName)
 }
 
-export function isOfflineSystemMiniappAllowed(packageName: string): boolean {
+export function isOfflineSystemMiniappAllowed(appId: string): boolean {
+  const packageName = packageNameOfApp(appId)
   if (options?.config?.isLocalMiniappAllowed?.(packageName) === false) return false
   const policy = options?.config?.localMiniappPolicy
   if (!policy) return isLocalMiniappPackageAllowed(packageName)
@@ -232,8 +278,8 @@ export function isOfflineSystemMiniappAllowed(packageName: string): boolean {
 const MINIAPP_DEVELOPER_PACKAGE_NAME = "com.mentra.miniappdev"
 
 /**
- * Whether this deployment allows miniapp development: developer servers,
- * scanned release QRs and authoring snapshots, of any package. It follows the
+ * Whether this deployment allows miniapp development: builds from a local
+ * address (a developer's server, a release QR or the authoring link), of any package. It follows the
  * deployment's approval of the Miniapp Developer tools; Super Mode never
  * overrides it.
  */
@@ -265,21 +311,34 @@ export function isInstalledMiniappAllowed(
 
   const systemApproved = policy.systemPackageNames === null || policy.systemPackageNames.includes(packageName)
   if (systemApproved && releaseIdentity?.source === "bundled_asset") return true
-  // A compatible update of an approved bundled package, from Mentra's own host
-  // (or, for an older install, the retired Mentra Store), keeps the visibility
-  // of the bundled release it replaced.
+  // An approved system package from Mentra's own host (or, for an older
+  // install, the retired Mentra Store) has the visibility of the bundled
+  // release builds before 3.5 shipped.
   if (isTrustedSystemMiniappRelease(options?.config ?? {}, packageName, releaseIdentity)) return true
-  // An explicit install: from the scanner's release QR, or from a miniapp URL. A package this build bundles follows
+  // An explicit install: from the scanner's release QR, or from a miniapp URL. A system package of this build follows
   // the system policy above whatever URL it came from: a deployment that leaves it out doesn't get it from a URL.
   if (releaseIdentity?.source === "direct_download") return isMiniappDevelopmentAllowed()
   if (releaseIdentity?.source === "url") {
-    if (options?.config?.bundledSystemMiniappPackages?.includes(packageName)) return false
+    if (options?.config?.systemMiniappPackages?.includes(packageName)) return false
     // A workspace's Fleet assignment is its admins' deployment, not development: it runs where the developer tools
     // are off. It rewrites no deployment trust, so a package the deployment's manifest pins stays the manifest's.
     if (context.assigned && !policy.managed.some((entry) => entry.packageName === packageName)) return true
     return isMiniappDevelopmentAllowed()
   }
-  if (!version || releaseIdentity?.source !== "deployment_manifest") return false
+  return isDeploymentManagedRelease(packageName, version, releaseIdentity)
+}
+
+/**
+ * Whether this install is the exact release the current deployment's manifest
+ * manages: its package, version and digest, installed from that deployment.
+ */
+export function isDeploymentManagedRelease(
+  packageName: string,
+  version: string | undefined,
+  releaseIdentity: {source: string; bundleSha256?: string; deploymentId?: string; deploymentOrigin?: string} | null,
+): boolean {
+  const policy = options?.config?.localMiniappPolicy
+  if (!policy || !version || releaseIdentity?.source !== "deployment_manifest") return false
 
   return policy.managed.some(
     (entry) =>
@@ -292,18 +351,17 @@ export function isInstalledMiniappAllowed(
 }
 
 /**
- * A developer build (live server or `dev-*` snapshot) under `packageName`.
- * Where development is allowed it may add a package or stand in for an
- * installed one, managed or not.
+ * A dev or local app of a package (`<pkg>@dev`, `<pkg>@local`), from a local address: where development is allowed, it
+ * installs and runs beside any release of the package, managed or not.
  */
-export function isDevMiniappAllowed(packageName: string): boolean {
-  if (options?.config?.isLocalMiniappAllowed?.(packageName) === false) return false
+export function isDevMiniappAllowed(appId: string): boolean {
+  if (options?.config?.isLocalMiniappAllowed?.(packageNameOfApp(appId)) === false) return false
   return isMiniappDevelopmentAllowed()
 }
 
 /** Read a defensive package-scoped configuration snapshot. */
-export function getMiniappConfiguration(packageName: string): Record<string, string> {
-  const configuration = options?.config?.miniappConfiguration?.[packageName]
+export function getMiniappConfiguration(appId: string): Record<string, unknown> {
+  const configuration = options?.config?.miniappConfiguration?.[packageNameOfApp(appId)]
   return configuration ? {...configuration} : {}
 }
 
@@ -312,6 +370,9 @@ export function isFeatureEnabled(feature: IslandFeatureName): boolean {
 }
 
 let options: IslandConfigureOptions | null = null
+
+/** The engine's release family version, the same at this depth under src/ and build/. */
+const ENGINE_VERSION = (require("../../package.json") as {version: string}).version
 let started = false
 
 /**
@@ -328,10 +389,11 @@ export function configure(opts: IslandConfigureOptions): void {
     console.warn("engine.configure() called after engine.start(); ignored — stop() the runtime before reconfiguring")
     return
   }
-  options = {
-    ...opts,
-    config: opts.config ? {...opts.config, ...frozenMiniappPolicy(opts.config)} : undefined,
+  const config = {
+    ...opts.config,
+    hostVersion: opts.config?.hostVersion ?? ENGINE_VERSION,
   }
+  options = {...opts, config: {...config, ...frozenMiniappPolicy(config)}}
 }
 
 function frozenMiniappPolicy(

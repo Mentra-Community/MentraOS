@@ -61,7 +61,7 @@ Declare the platform permissions your app uses:
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 ```
 
-Request runtime permissions before scanning. Some Android 12+ devices require Location permission and Location services before BLE scan callbacks are delivered.
+Request runtime permissions before scanning. The SDK declares `BLUETOOTH_SCAN` with `neverForLocation`, so on Android 12+ scans need neither Location permission nor Location services, including while your app is in the background. Android 11 and older still need Location permission to scan.
 
 ## Basic Flow
 

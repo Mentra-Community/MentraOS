@@ -203,7 +203,7 @@ async function seedKey(workspaceId: string, membershipId: string, fields: Record
     env: "local",
     hash: sha256Hex(secret),
     last4: secret.slice(-4),
-    scopes: ["miniapps.publish"],
+    scopes: ["read"],
     createdByMembershipId: membershipId,
     ...fields,
   })
@@ -460,12 +460,12 @@ describe("hosted Core: Supabase behind Core's sign-in server", () => {
     expect(await membership(duplicate)).toMatchObject({status: "ended", endedReason: "removed", mentraUserId: null})
     expect((await WorkspaceModel.findOne({workspaceId: "ws_m"}).lean())?.authorizationRevision).toBe(4)
     expect(await countActiveOwners("ws_m")).toBe(1)
-    // Its live key now belongs to the kept membership and keeps publishing; the revoked one stays history.
+    // Its live key now belongs to the kept membership and keeps working, as an Owner now; the revoked one stays history.
     expect(await AccessCredentialModel.findOne({credentialId: live.credentialId}).lean()).toMatchObject({
       createdByMembershipId: "wm_held",
       createdByMentraUserId: merged,
     })
-    expect(await validateCredentialToken(live.token)).toMatchObject({workspaceId: "ws_m", scopes: ["miniapps.publish"]})
+    expect(await validateCredentialToken(live.token)).toMatchObject({workspaceId: "ws_m", scopes: ["fleet.read", "tools.read"]})
     expect(await AccessCredentialModel.findOne({credentialId: revoked.credentialId}).lean()).toMatchObject({
       createdByMembershipId: duplicate,
       createdByMentraUserId: merged,

@@ -47,6 +47,8 @@ export {
   MiniappValidationError,
   SUPPORTED_LANGUAGE_HINTS,
   SUPPORTED_TRANSCRIPTION_LANGUAGES,
+  inLanguage,
+  languageNames,
   isTranscriptionLanguage,
 } from "../modules/languages"
 export type {LanguageHint, TranscriptionLanguage} from "../modules/languages"
@@ -78,6 +80,8 @@ export type {
   CameraFovResult,
   CameraModule,
   CameraRoiPosition,
+  CameraSource,
+  PhotoOptions,
   SetCameraFovOptions,
 } from "../modules/camera"
 export type {
@@ -170,9 +174,11 @@ export type {
   ShareResult,
   DownloadOptions,
   DownloadResult,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  ScanCodeOptions,
+  ScanCodeResult,
 } from "../modules/system"
+export {CODE_TYPES} from "../modules/system"
 export type {TranscriptionConfig, TranscriptionModelStatus, TranscriptionOptions} from "../modules/transcription"
 export type {SpeechProcessing} from "../modules/speechProcessing"
 export type {PermissionErrorEvent} from "../modules/permissions"
@@ -189,7 +195,17 @@ export type {
 } from "../session"
 export type {AuthFetchOptions, AuthModule} from "../modules/auth"
 export {MiniappConfigurationError} from "../modules/configuration"
-export type {ConfigurationModule} from "../modules/configuration"
+export {NeedsNewerMentraAppError} from "../needsNewerApp"
+export type {
+  ConfigurationFile,
+  ConfigurationIcon,
+  ConfigurationModule,
+  ConfigurationSource,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+} from "../modules/configuration"
 export type {MiniappColorScheme} from "../globals"
 // Navigation — exported as a single block since the types reference each other.
 export type {

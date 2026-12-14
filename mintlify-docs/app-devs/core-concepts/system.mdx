@@ -1,6 +1,6 @@
 ---
 title: "System"
-description: "Phone-side OS actions: share sheet, downloads, clipboard, open URL."
+description: "Phone-side OS actions: share sheet, downloads, clipboard, open URL, code scanning."
 icon: "share-nodes"
 ---
 
@@ -9,8 +9,9 @@ import BetaNote from '/snippets/beta-note.mdx'
 <BetaNote />
 
 `session.system` runs OS-level actions on the phone: open the native share sheet,
-save a file through the system downloader, copy text to the clipboard, or open a
-URL in the phone browser. None of these need a permission or any hardware.
+save a file through the system downloader, copy text to the clipboard, open a
+URL in the phone browser, or scan a QR code or barcode with the phone's camera.
+None of these need a permission or any hardware.
 
 ```typescript src/background/index.ts
 const result = await session.system.share({ text: "Check out my run", url: "https://maps.app/abc" });
@@ -113,9 +114,37 @@ It never opens local files, content URIs or scripts (`file:`, `content:`,
 session.system.openUrl("https://docs.mentra.glass");
 ```
 
+## Scan a code
+
+`scanCode(options)` opens the phone's camera over your miniapp, which keeps
+running underneath (a live call stays up), and resolves with the first code it
+reads, or `{cancelled: true}` when the person closes the scanner. It reads the
+kinds of code you name in `types`, and every kind without it. It waits as long
+as the person takes.
+
+```typescript
+const result = await session.system.scanCode({
+  types: ["code39", "code128", "datamatrix"],
+  title: "Scan the VIN",
+  hint: "Point the camera at the VIN barcode",
+});
+if (!result.cancelled) {
+  console.log(result.type, result.data); // "code39" "1HGCM82633A004352"
+}
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `types` | `CodeType[]` | every kind | The kinds to read: `"qr"`, `"aztec"`, `"datamatrix"`, `"pdf417"`, `"ean13"`, `"ean8"`, `"upc_a"`, `"upc_e"`, `"code39"`, `"code93"`, `"code128"`, `"itf14"`, `"codabar"`. `CODE_TYPES` lists them all. |
+| `title` | `string` | "Scan a code" | The scanner's header. |
+| `hint` | `string` | "Point the camera at a QR code or barcode" | The line shown over the camera. |
+
+`scanCode` replaces `scanQr`: `scanQr(options)` is `scanCode({...options, types: ["qr"]})`.
+
 | Method | Returns | Notes |
 |---|---|---|
 | `share(options)` | `Promise<ShareResult>` | Opens the native share sheet. |
 | `download(options)` | `Promise<DownloadResult>` | Saves a file via the system downloader. |
 | `copyToClipboard(text)` | `Promise<void>` | Copies text to the clipboard. |
 | `openUrl(url)` | `void` | Opens a URL in the phone browser. Never opens `file:`, `content:`, `javascript:` or `data:` URLs. |
+| `scanCode(options?)` | `Promise<ScanCodeResult>` | Scans a QR code or barcode with the phone's camera. |

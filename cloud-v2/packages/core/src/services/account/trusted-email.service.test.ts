@@ -3,7 +3,7 @@ import {afterEach, beforeEach, expect, spyOn, test} from "bun:test"
 import {UserModel} from "../../models/user.model"
 import {AccountError} from "./account-error"
 import * as gotrue from "./gotrue.client"
-import {trustedAccountEmail} from "./trusted-email.service"
+import {trustedAccount, trustedAccountEmail} from "./trusted-email.service"
 
 const savedSupabaseUrl = process.env.SUPABASE_URL
 const mocks: Array<{mockRestore(): void}> = []
@@ -34,6 +34,20 @@ test("returns the verified email of a first-party account", async () => {
 
   expect(await trustedAccountEmail("mu_01TEST")).toBe("wearer@example.com")
   expect(lookup).toHaveBeenCalledWith("supabase-id", undefined, undefined)
+})
+
+test("gives the account's full name beside its email, and none when it has none or only spaces", async () => {
+  givenUser({tenantId: "mentra", tenantUserId: "supabase-id"})
+  givenIdentity({id: "supabase-id", email: "wearer@example.com", emailVerified: true, emailConfirmed: true, name: " Ada Lovelace "})
+  expect(await trustedAccount("mu_01TEST")).toEqual({email: "wearer@example.com", name: "Ada Lovelace"})
+
+  for (const mock of mocks.splice(0)) mock.mockRestore()
+  for (const name of [undefined, "  "]) {
+    givenUser({tenantId: "mentra", tenantUserId: "supabase-id"})
+    givenIdentity({id: "supabase-id", email: "wearer@example.com", emailVerified: true, emailConfirmed: true, name})
+    expect(await trustedAccount("mu_01TEST")).toEqual({email: "wearer@example.com", name: null})
+    for (const mock of mocks.splice(0)) mock.mockRestore()
+  }
 })
 
 test("passes the caller's signal to the account directory", async () => {

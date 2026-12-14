@@ -119,7 +119,8 @@ const ENGLISH_COPY: Record<string, string> = {
   "pairing:liveScanHelpInfo": "Make sure your glasses are charged and powered on.",
   "pairing:liveUpdatedGlassesHint": "Already updated your glasses?",
   "pairing:livePairingModeInfo": "Press the power button 3 times to enter pairing mode.",
-  "pairing:livePairingScanPowerOn": "Turn your glasses on: hold the power button for 5 seconds.",
+  "pairing:livePairingScanInstructions":
+    "Turn your glasses on, then press the power button three times to enter pairing mode.",
   "pairing:livePairingScanBody": "Press the power button 3 times to enter pairing mode.",
   "pairing:livePairingScanSearching": "Looking for your glasses",
   "pairing:noGlassesFoundHint": "Make sure you pressed the power button 3 times, then try again.",
@@ -349,10 +350,7 @@ function ScanPage({context, state}: {context: PageContext; state: Extract<Mentra
     body = (
       <View style={styles.searchingBlock}>
         <Body colors={colors} medium>
-          {translate("pairing:livePairingScanPowerOn")}
-        </Body>
-        <Body colors={colors} medium>
-          {translate("pairing:livePairingScanBody")}
+          {translate("pairing:livePairingScanInstructions")}
         </Body>
         <View style={styles.searchingRow}>
           <ActivityIndicator color={colors.foreground} size="small" testID="live-scan-searching-spinner" />

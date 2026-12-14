@@ -21,7 +21,7 @@ const setFleetInventorySource = step("inventory.set")
 const fleetDesiredStateClient = {fetch: async () => ({})}
 const registryInventorySource = {list: () => null, subscribe: () => () => {}}
 
-mock.module("@mentra/glasses-media", () => ({installNativeLogConsole: () => {}, glassesHotspot: {}}))
+mock.module("@mentra/glasses-media", () => ({installNativeLogConsole: () => {}}))
 mock.module("../runtime/bootstrap", () => ({
   configure: step("configure"),
   getConfigValues: () => ({runtimeRealtimeSession: false}),
@@ -80,6 +80,10 @@ mock.module("../services/MentraJSCrashloopReportService", () => ({
 mock.module("../services/BesCrashReportService", () => ({
   startBesCrashReportService: step("besCrash.start"),
   stopBesCrashReportService: step("besCrash.stop"),
+}))
+mock.module("../services/WifiDirectJoinReportService", () => ({
+  startWifiDirectJoinReportService: step("wifiDirectJoinReport.start"),
+  stopWifiDirectJoinReportService: step("wifiDirectJoinReport.stop"),
 }))
 mock.module("../services/MiniappEngine", () => ({
   ensureMiniappEngine: step("miniappEngine.ensure"),

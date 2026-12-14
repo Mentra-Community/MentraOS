@@ -4,7 +4,7 @@ import {beforeEach, describe, expect, mock, test} from "bun:test"
 
 import type {MiniappReleaseIdentity} from "../AppRegistry"
 import {DeviceTypes, getModelCapabilities} from "../../types"
-import {assertMiniappUpdateVersion, miniappInstallIdentityError} from "../miniappInstallIdentity"
+import {miniappInstallIdentityError} from "../miniappInstallIdentity"
 import {missingRequiredHardware} from "../miniappInstallCompatibility"
 import type {ReleaseInstallOptions} from "../miniappReleaseInstall"
 import {MiniappRunningError} from "../../utils/storeInstallRuntime"
@@ -25,10 +25,11 @@ mock.module("../miniappReleaseInstall", () => ({
 }))
 mock.module("../localBuildInstall", () => ({
   installLocalBuild: async () => {},
-  restoreInstalledRelease: async () => {},
 }))
 
-const {createMiniappInstaller, InstallMiniappError, withFleetReport} = await import("../installMiniapp")
+const {createMiniappInstaller, InstallMiniappError, readMiniappListing, withFleetReport} = await import(
+  "../installMiniapp"
+)
 const {fleetEvents} = await import("../fleet/fleetEvents")
 const {fetchMiniappBundle, fetchMiniappJson} = await import("../miniappFetch")
 type InstallMiniappDependencies = import("../installMiniapp").InstallMiniappDependencies
@@ -78,12 +79,17 @@ let ageVerdict: () => Promise<AgeGateVerdict>
 let ageChecks: AgeRatedMiniapp[]
 /** Every step, in order, for the tests that check where the age gate comes. */
 let steps: string[]
-let developmentSelected: boolean
+/** The package's dev or local app, from a developer's computer, or null. */
+let development: {version: string; identity: MiniappReleaseIdentity | null} | null
+const developmentBuild = {
+  version: "dev-1000",
+  identity: {source: "local", sourceUrl: "http://192.168.1.20:8080/", bundleSha256: "c".repeat(64)},
+} as const
 let developmentAllowed: boolean
 let localInstalls: Array<{bundleUrl: string; install: LocalBuildInstall}>
 let localInstallFailure: Error | undefined
-let restored: string[]
-let restoreFailure: Error | undefined
+/** The pins the phone holds, by package. */
+let pins: Map<string, {version: string; sha256: string}>
 
 function manifest(overrides: Record<string, unknown> = {}) {
   return {
@@ -92,7 +98,6 @@ function manifest(overrides: Record<string, unknown> = {}) {
     name: "Acme Tools",
     icon: "icon.png",
     ageRating: "4+",
-    sdkVersion: "3.3.0",
     minHostVersion: "3.3.0",
     hardwareRequirements: [],
     bundle: {url: `${pkg}-1.2.0.zip`, sha256: zipSha},
@@ -132,20 +137,18 @@ function deps(overrides: Partial<InstallMiniappDependencies> = {}): InstallMinia
       registrations.push(request)
       return registryAnswer()
     },
-    activeRelease: (packageName) => (packageName === pkg ? installed : null),
-    hasDevelopmentSelection: () => developmentSelected,
+    activeRelease: (appId) => (appId === pkg ? installed : appId.includes("@") ? development : null),
+    pinFor: (packageName) => pins.get(packageName) ?? null,
     developmentAllowed: () => developmentAllowed,
     updateUrl: (_packageName, identity) => (identity?.source === "url" ? identity.sourceUrl : undefined),
-    assertCanInstallVersion: (packageName, version) =>
-      assertMiniappUpdateVersion(packageName, version, installed && packageName === pkg ? [installed.version] : []),
     allowsRelease: () => allowed,
     checkAge: async (miniapp) => {
       ageChecks.push(miniapp)
       steps.push("age gate")
       return ageVerdict()
     },
-    compatibilityPolicy: () => ({hostVersion, supportedSdkRange: ">=3.0.0 <4.0.0"}),
-    missingHardware: (requirements) => missingRequiredHardware(requirements, getModelCapabilities(glasses)),
+    compatibilityPolicy: () => ({hostVersion}),
+    missingHardware: (release) => missingRequiredHardware(release, getModelCapabilities(glasses)),
     install: async (bundleUrl, options) => {
       // Like the installer: download through the caller's downloader, then read the identity, then the ZIP's manifest.
       const bytes = await options.downloadBundle!(bundleUrl)
@@ -167,12 +170,6 @@ function deps(overrides: Partial<InstallMiniappDependencies> = {}): InstallMinia
       localInstalls.push({bundleUrl, install: local})
       if (local.isCancelled?.()) throw new CancelledError()
       if (localInstallFailure) throw localInstallFailure
-    },
-    restoreRelease: async (packageName, isCancelled) => {
-      if (isCancelled()) throw new CancelledError()
-      if (restoreFailure) throw restoreFailure
-      restored.push(packageName)
-      developmentSelected = false
     },
     keepVersions: async (_packageName, versions) => {
       kept.push(versions)
@@ -223,12 +220,11 @@ beforeEach(async () => {
   ageVerdict = async () => "allowed"
   ageChecks = []
   steps = []
-  developmentSelected = false
+  development = null
   developmentAllowed = true
   localInstalls = []
   localInstallFailure = undefined
-  restored = []
-  restoreFailure = undefined
+  pins = new Map()
   cloudClientService.hasCore = () => true
   cloudClientService.getMiniappAuthToken = async (packageName: string) => {
     tokens.push(packageName)
@@ -254,6 +250,7 @@ describe("installing from a miniapp URL", () => {
         url,
         host: "tools.acme.com",
         local: false,
+        development: false,
         packageName: pkg,
         name: "Acme Tools",
         iconUrl: `${url}icon.png`,
@@ -521,7 +518,6 @@ describe("what stops an install", () => {
     expect(result.status).toBe("installed")
     expect(previews[0]!.missingHardware).toEqual(["CAMERA"])
     expect(installs).toHaveLength(1)
-    expect("hardwareCapabilities" in installs[0]!.options.compatibilityPolicy!).toBe(false)
   })
 
   test("the sheet names nothing when the paired glasses have what it needs", async () => {
@@ -654,6 +650,69 @@ describe("cancelling", () => {
   })
 })
 
+describe("a pinned package", () => {
+  const LATEST = "f".repeat(64)
+  const assignment = {
+    assignmentId: "asg_1",
+    assignmentRevision: 1,
+    workspaceId: "ws_1",
+    coreUrl: "https://core.example.com",
+    mentraUserId: "mu_1",
+    url,
+  }
+
+  beforeEach(() => {
+    // Latest is 1.2.0, which this phone never downloads; 1.1.0 is the build the pin chose.
+    served = manifest({
+      bundle: {url: `${pkg}-1.2.0.zip`, sha256: LATEST},
+      versions: [
+        {version: "1.2.0", url: `${pkg}-1.2.0.zip`, sha256: LATEST},
+        {version: "1.1.0", url: `old/${pkg}-1.1.0.zip`, sha256: zipSha},
+      ],
+    })
+    route(`${url}old/${pkg}-1.1.0.zip`, {status: 200, body: zipBytes})
+    zipManifest = {packageName: pkg, version: "1.1.0"}
+    pins.set(pkg, {version: "1.1.0", sha256: zipSha})
+  })
+
+  test("installs the pinned version's entry, over a newer release, and checks its hash", async () => {
+    installed = {version: "1.2.0", identity: {source: "url", sourceUrl: url, bundleSha256: LATEST}}
+    const result = await install(url, {source: "assignment", confirm: undefined, assignment})
+    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.1.0"})
+    expect(installs).toHaveLength(1)
+    expect(installs[0]!.bundleUrl).toBe(`${url}old/${pkg}-1.1.0.zip`)
+    expect(installs[0]!.options).toMatchObject({expectedVersion: "1.1.0", expectedBundleSha256: zipSha})
+    expect(installs[0]!.identity).toEqual({source: "url", sourceUrl: url, bundleSha256: zipSha})
+    expect(kept).toEqual([["1.1.0", "1.2.0"]])
+  })
+
+  test("the top-level minHostVersion describes latest, so it doesn't refuse the pinned build", async () => {
+    served = {...served, minHostVersion: "9.0.0"}
+    const result = await install()
+    expect(result).toMatchObject({status: "installed", version: "1.1.0"})
+    installed = null
+    pins.clear()
+    expect(await failure(install())).toBe("needs_newer_app")
+  })
+
+  test.each([
+    ["pin_unlisted", {version: "1.0.0", sha256: zipSha}],
+    ["pin_hash_changed", {version: "1.1.0", sha256: "0".repeat(64)}],
+  ])("a pin that can't be met (%s) installs nothing and keeps what is installed", async (reason, pin) => {
+    installed = {version: "1.2.0", identity: {source: "url", sourceUrl: url, bundleSha256: LATEST}}
+    pins.set(pkg, pin)
+    expect(await failure(install(url, {source: "assignment", confirm: undefined, assignment}))).toBe(reason)
+    expect(installs).toEqual([])
+    expect(installed?.version).toBe("1.2.0")
+  })
+
+  test("a miniapp installed from this URL still opens while its pin can't be met", async () => {
+    installed = {version: "1.2.0", identity: {source: "url", sourceUrl: url, bundleSha256: LATEST}}
+    pins.set(pkg, {version: "1.0.0", sha256: zipSha})
+    expect(await install()).toEqual({status: "opened", packageName: pkg, version: "1.2.0"})
+  })
+})
+
 describe("what is already installed", () => {
   test("a miniapp installed from this URL opens, without registering or asking", async () => {
     installed = {version: "1.0.0", identity: {source: "url", sourceUrl: url}}
@@ -690,98 +749,31 @@ describe("what is already installed", () => {
     expect(kept).toEqual([["1.2.0", "1.0.0"]])
   })
 
-  test("a newer release installed from elsewhere stays, and opens", async () => {
+  test("a newer release installed from elsewhere is replaced by what the URL serves: versions are not compared", async () => {
     installed = {version: "2.0.0", identity: {source: "direct_download"}}
     const result = await install()
-    expect(result).toEqual({status: "opened", packageName: pkg, version: "2.0.0"})
-    expect(installs).toEqual([])
+    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
+    expect(installs.map((entry) => entry.identity)).toEqual([{source: "url", sourceUrl: url, bundleSha256: zipSha}])
+    expect(installed).toEqual({version: "1.2.0", identity: {source: "url", sourceUrl: url, bundleSha256: zipSha}})
+    // The release it replaced is kept beside it.
+    expect(kept).toEqual([["1.2.0", "2.0.0"]])
   })
 
-  test("another install that commits a newer release first is what opens", async () => {
-    installed = {version: "1.0.0", identity: {source: "direct_download"}}
-    const result = await install(
-      url,
-      {},
-      {
-        install: async () => {
-          installed = {version: "3.0.0", identity: {source: "url", sourceUrl: url}}
-          throw new Error(`Cannot install ${pkg}: version 3.0.0 is already installed`)
-        },
-      },
-    )
-    expect(result).toEqual({status: "opened", packageName: pkg, version: "3.0.0"})
+  test("the same version installed from elsewhere is replaced too, and updates from this URL from then on", async () => {
+    installed = {version: "1.2.0", identity: {source: "direct_download", bundleSha256: "a".repeat(64)}}
+    const result = await install()
+    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
+    expect(installed?.identity).toEqual({source: "url", sourceUrl: url, bundleSha256: zipSha})
   })
 
-  test("a newer release standing behind a development build of its name comes back, after the sheet, and opens", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    developmentSelected = true
-    const previews: MiniappInstallPreview[] = []
-    const result = await install(url, {
-      confirm: async (preview) => {
-        previews.push(preview)
-        return true
-      },
-    })
-    expect(result).toEqual({status: "opened", packageName: pkg, version: "2.0.0"})
-    expect(previews.map((preview) => preview.alreadyInstalled)).toEqual([true])
-    expect(restored).toEqual([pkg])
-    // Nothing downgrades.
-    expect(installs).toEqual([])
-  })
-
-  test("bringing a release back from behind a development build meets the age gate before its sheet", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    developmentSelected = true
-    served = manifest({ageRating: "18+"})
-    ageVerdict = async () => "too_young"
-    let sheets = 0
-    const pending = install(url, {
-      confirm: async () => {
-        sheets += 1
-        return true
-      },
-    })
-    expect(await failure(pending)).toBe("age_restricted")
-    expect(sheets).toBe(0)
-    expect(restored).toEqual([])
-  })
-
-  test("declining the sheet leaves the development build running", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    developmentSelected = true
-    expect(await failure(install(url, {confirm: async () => false}))).toBe("cancelled")
-    expect(restored).toEqual([])
-  })
-
-  test("a headless install brings the newer release back too; a Fleet assignment leaves that to the reconciler", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    developmentSelected = true
-    expect((await install(url, {source: "system", confirm: undefined})).status).toBe("opened")
-    expect(restored).toEqual([pkg])
-    developmentSelected = true
-    restored = []
+  test("a Fleet assignment replaces a higher release installed from its own URL: the reconciler decided", async () => {
+    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url, bundleSha256: "a".repeat(64)}}
     const assignment = {workspaceId: "ws_1", coreUrl: "https://core.example", mentraUserId: "mu_1"} as never
-    expect((await install(url, {source: "assignment", assignment, confirm: undefined})).status).toBe("opened")
-    expect(restored).toEqual([])
+    const result = await install(url, {source: "assignment", assignment, confirm: undefined})
+    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
   })
 
-  test("a session that ends before the release comes back is cancelled", async () => {
-    installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
-    developmentSelected = true
-    expect(
-      await failure(
-        install(url, {
-          confirm: async () => {
-            session = 2
-            return true
-          },
-        }),
-      ),
-    ).toBe("cancelled")
-    expect(restored).toEqual([])
-  })
-
-  test("with no development build in its place, a newer release just opens", async () => {
+  test("a release installed from this URL just opens, whatever its version", async () => {
     installed = {version: "2.0.0", identity: {source: "url", sourceUrl: url}}
     let asked = false
     const result = await install(url, {
@@ -790,17 +782,16 @@ describe("what is already installed", () => {
         return true
       },
     })
-    expect(result.status).toBe("opened")
+    expect(result).toEqual({status: "opened", packageName: pkg, version: "2.0.0"})
     expect(asked).toBe(false)
-    expect(restored).toEqual([])
+    expect(installs).toEqual([])
   })
 
-  test("installed from this URL, but standing behind a development build of its name, it installs again over that build", async () => {
+  test("installed from this URL, it opens though a dev app of its package is installed beside it", async () => {
     installed = {version: "1.2.0", identity: {source: "url", sourceUrl: url}}
-    developmentSelected = true
-    const result = await install()
-    expect(result).toEqual({status: "installed", packageName: pkg, version: "1.2.0"})
-    expect(installs.map((entry) => entry.identity)).toEqual([{source: "url", sourceUrl: url, bundleSha256: zipSha}])
+    development = developmentBuild
+    expect(await install()).toEqual({status: "opened", packageName: pkg, version: "1.2.0"})
+    expect(installs).toEqual([])
   })
 })
 
@@ -857,9 +848,7 @@ describe("headless installs", () => {
       onlyIfStopped: true,
       askIfRunning: true,
       firstInstall: true,
-      compatibilityPolicy: {hostVersion: "3.4.0", supportedSdkRange: ">=3.0.0 <4.0.0"},
     })
-    expect("hardwareCapabilities" in installs[0]!.options.compatibilityPolicy!).toBe(false)
   })
 
   test("an assignment of a package installed from its URL still installs: the reconciler decides", async () => {
@@ -1064,7 +1053,7 @@ describe("a local-network address", () => {
     route(localZipUrl, {status: 200, body: zipBytes})
   }
 
-  test("installs as a local build over HTTP: never registered, and its name checked against no domain", async () => {
+  test("installs as the package's local app over HTTP: never registered, and its name checked against no domain", async () => {
     serveLocal()
     const previews: MiniappInstallPreview[] = []
     const result = await install(localUrl, {
@@ -1074,7 +1063,7 @@ describe("a local-network address", () => {
         return true
       },
     })
-    expect(result).toEqual({status: "installed", packageName: claimed, version: "1.2.0"})
+    expect(result).toEqual({status: "installed", packageName: `${claimed}@local`, version: "1.2.0"})
     expect(registrations).toEqual([])
     expect(installs).toEqual([])
     expect(previews).toEqual([
@@ -1082,6 +1071,7 @@ describe("a local-network address", () => {
         url: localUrl,
         host: "192.168.1.20",
         local: true,
+        development: true,
         packageName: claimed,
         name: "Notes",
         iconUrl: `${localUrl}icon.png`,
@@ -1094,8 +1084,8 @@ describe("a local-network address", () => {
     expect(localInstalls).toHaveLength(1)
     const {bundleUrl, install: local} = localInstalls[0]!
     expect(bundleUrl).toBe(localZipUrl)
-    expect(local).toMatchObject({packageName: claimed, version: "1.2.0", sourceUrl: localUrl, sha256: zipSha})
-    expect(local.server).toBeUndefined()
+    expect(local).toMatchObject({packageName: claimed, app: "local", version: "1.2.0", sourceUrl: localUrl, sha256: zipSha})
+    expect(local.reloadUrl).toBeUndefined()
     expect(sent.map((request) => request.url)).toEqual([localManifestUrl, localZipUrl])
   })
 
@@ -1113,34 +1103,40 @@ describe("a local-network address", () => {
     expect(localInstalls).toHaveLength(1)
   })
 
-  test("names its development server: live from its URL, reloading over its channel, by its .local name too", async () => {
-    serveLocal({
-      development: {reload: "ws://192.168.1.20:8081/__mentra_dev", mdns: "laptop.local"},
-      type: "standard",
-      permissions: [{type: "MICROPHONE", required: true}],
-      hardwareRequirements: [{type: "MICROPHONE", level: "REQUIRED"}],
-      actions: [{id: "open", description: "Open."}],
-    })
+  test("records the console connection its miniapp.json names, as mentra dev serves it", async () => {
+    serveLocal({development: {reload: "ws://192.168.1.20:8081/__mentra_dev", mdns: "laptop.local"}})
     await install(localUrl, {source: "local"})
-    expect(localInstalls[0]!.install.server).toEqual({
-      name: "Notes",
-      iconUrl: `${localUrl}icon.png`,
-      devUrl: "http://192.168.1.20:8080",
-      devPort: 8081,
-      mdnsHost: "laptop.local",
-      type: "standard",
-      permissions: [{type: "MICROPHONE", required: true}],
-      hardwareRequirements: [{type: "MICROPHONE", level: "REQUIRED"}],
-      actions: [{id: "open", description: "Open."}],
-    })
+    // Its dev app, which updates from that server on every save.
+    expect(localInstalls[0]!.install).toMatchObject({app: "dev", reloadUrl: "ws://192.168.1.20:8081/__mentra_dev"})
   })
 
-  test("a development field it can't read leaves out what it can't", async () => {
-    serveLocal({development: {reload: "http://192.168.1.20:8081/", mdns: "laptop.example.com"}})
+  test.each([
+    ["not a WebSocket", "http://192.168.1.20:8081/"],
+    ["off the local network", "ws://laptop.example.com:8081/__mentra_dev"],
+  ])("records no console connection that is %s", async (_name, reload) => {
+    serveLocal({development: {reload}})
     await install(localUrl, {source: "local"})
-    const server = localInstalls[0]!.install.server!
-    expect(server.devPort).toBeUndefined()
-    expect(server.mdnsHost).toBe("")
+    expect(localInstalls[0]!.install.reloadUrl).toBeUndefined()
+  })
+
+  test("the local app installed from this address, with the build it serves now, just opens", async () => {
+    serveLocal()
+    development = {version: "dev-1000", identity: {source: "local", sourceUrl: localUrl, bundleSha256: zipSha}}
+    let asked = false
+    const result = await install(localUrl, {
+      source: "scanner",
+      confirm: async () => {
+        asked = true
+        return true
+      },
+    })
+    expect(result).toEqual({status: "opened", packageName: `${claimed}@local`, version: "dev-1000"})
+    expect(asked).toBe(false)
+    expect(localInstalls).toEqual([])
+    // Another build from that address installs over it.
+    serveLocal()
+    development = {version: "dev-1000", identity: {source: "local", sourceUrl: localUrl, bundleSha256: "c".repeat(64)}}
+    expect((await install(localUrl, {source: "scanner"})).status).toBe("installed")
   })
 
   test("is never installed for Fleet or by a system miniapp, and nothing is fetched", async () => {
@@ -1203,7 +1199,7 @@ describe("a local-network address", () => {
     expect(await failure(install(localUrl, {source: "local"}))).toBe("integrity")
   })
 
-  test("the sheet says the package is installed already when a release or a development build of it is", async () => {
+  test("the sheet says it is installed already when the package's local app is, not when only its release is", async () => {
     const previews: MiniappInstallPreview[] = []
     const confirm = async (preview: MiniappInstallPreview) => {
       previews.push(preview)
@@ -1213,10 +1209,10 @@ describe("a local-network address", () => {
     installed = {version: "1.0.0", identity: {source: "url", sourceUrl: url}}
     await install(localUrl, {source: "local", confirm})
     installed = null
-    developmentSelected = true
+    development = developmentBuild
     serveLocal({packageName: pkg})
     await install(localUrl, {source: "local", confirm})
-    expect(previews.map((preview) => preview.alreadyInstalled)).toEqual([true, true])
+    expect(previews.map((preview) => preview.alreadyInstalled)).toEqual([false, true])
   })
 
   test("declining the sheet is cancelled, and nothing downloads", async () => {
@@ -1272,6 +1268,111 @@ describe("a local-network address", () => {
       isCancelled: () => cancel,
     })
     expect(await failure(promise)).toBe("cancelled")
+    expect(localInstalls).toEqual([])
+  })
+})
+
+describe("reading a miniapp's listing", () => {
+  test("reads its name, icon and version from miniapp.json, and installs, registers and downloads nothing", async () => {
+    requireRegistry = true
+    const listing = await readMiniappListing(url, deps())
+    expect(listing).toEqual({packageName: pkg, name: "Acme Tools", iconUrl: `${url}icon.png`, version: "1.2.0"})
+    expect(sent.map((request) => request.url)).toEqual([manifestUrl])
+    expect(registrations).toEqual([])
+    expect(installs).toEqual([])
+  })
+
+  test("refuses what isn't an HTTPS miniapp, and a URL that serves none", async () => {
+    expect(await failure(readMiniappListing("http://tools.acme.com/app/", deps()))).toBe("not_a_miniapp")
+    route(manifestUrl, {status: 404})
+    expect(await failure(readMiniappListing(url, deps()))).toBe("not_a_miniapp")
+  })
+})
+
+describe("mentra dev through Mentra's dev relay", () => {
+  // A developer's computer, reached through its tunnel at the relay.
+  const devUrl = "https://staging.mentra.run/abcdefghijklmnop/"
+  const devManifestUrl = `${devUrl}miniapp.json`
+  const devZipUrl = `${devUrl}bundle.zip`
+  // Its domain owns no Mentra name, yet a development build may claim any.
+  const claimed = "com.mentra.notes"
+
+  function serveDev(overrides: Record<string, unknown> = {}): void {
+    route(devManifestUrl, {
+      status: 200,
+      body: JSON.stringify(
+        manifest({
+          packageName: claimed,
+          name: "Notes",
+          bundle: {url: "bundle.zip", sha256: zipSha},
+          development: {reload: "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev"},
+          ...overrides,
+        }),
+      ),
+    })
+    route(devZipUrl, {status: 200, body: zipBytes})
+  }
+
+  test("installs as the package's dev app, asked like a local one: never registered, no domain rule", async () => {
+    serveDev()
+    const previews: MiniappInstallPreview[] = []
+    const result = await install(devUrl, {
+      source: "link",
+      confirm: async (preview) => {
+        previews.push(preview)
+        return true
+      },
+    })
+    expect(result).toEqual({status: "installed", packageName: `${claimed}@dev`, version: "1.2.0"})
+    expect(registrations).toEqual([])
+    expect(installs).toEqual([])
+    expect(previews[0]).toMatchObject({url: devUrl, local: false, development: true, packageName: claimed})
+    expect(localInstalls).toHaveLength(1)
+    expect(localInstalls[0]!.bundleUrl).toBe(devZipUrl)
+    expect(localInstalls[0]!.install).toMatchObject({
+      app: "dev",
+      sourceUrl: devUrl,
+      reloadUrl: "wss://staging.mentra.run/abcdefghijklmnop/__mentra_dev",
+    })
+  })
+
+  test.each([
+    ["no console", undefined],
+    ["a console on another host", {reload: "wss://elsewhere.example.com/__mentra_dev"}],
+    ["a console in another tunnel", {reload: "wss://staging.mentra.run/bbbbbbbbbbbbbbbb/__mentra_dev"}],
+  ])("a tunnel that serves %s installs nothing", async (_case, development) => {
+    serveDev({development})
+    expect(await failure(install(devUrl, {source: "link"}))).toBe("not_a_miniapp")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("any other HTTPS address that names a console is a release, held to the domain rule", async () => {
+    const elsewhere = "https://laptop.tail1234.ts.net:8443/"
+    route(`${elsewhere}miniapp.json`, {
+      status: 200,
+      body: JSON.stringify(
+        manifest({
+          packageName: claimed,
+          name: "Notes",
+          bundle: {url: "bundle.zip", sha256: zipSha},
+          development: {reload: "wss://laptop.tail1234.ts.net:8443/__mentra_dev"},
+        }),
+      ),
+    })
+    expect(await failure(install(elsewhere, {source: "link"}))).toBe("domain_mismatch")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("a bundle on another host installs nothing", async () => {
+    serveDev({bundle: {url: "https://cdn.example.com/bundle.zip", sha256: zipSha}})
+    expect(await failure(install(devUrl, {source: "link"}))).toBe("not_a_miniapp")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("is never installed for Fleet or by a system miniapp", async () => {
+    serveDev()
+    expect(await failure(install(devUrl, {source: "assignment", assignment: {} as never}))).toBe("not_a_miniapp")
+    expect(await failure(install(devUrl, {source: "system"}))).toBe("not_a_miniapp")
     expect(localInstalls).toEqual([])
   })
 })

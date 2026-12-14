@@ -77,6 +77,24 @@ describe("loopbackLogin", () => {
     for (const name of ["state", "nonce", "code_challenge"]) expect(first!.get(name)).not.toBe(second!.get(name))
   })
 
+  test("a plain login reuses the browser's session; --another-account asks to sign in again", async () => {
+    const prompts: (string | null)[] = []
+    for (const anotherAccount of [false, true]) {
+      let browser: Promise<unknown> | undefined
+      await loopbackLogin(await oidc(), {
+        openBrowser: async url => {
+          prompts.push(new URL(url).searchParams.get("prompt"))
+          browser = idp.approveInBrowser(url, {sub: "mu_1"})
+          return true
+        },
+        print: () => {},
+        anotherAccount,
+      })
+      await browser
+    }
+    expect(prompts).toEqual([null, "login"])
+  })
+
   test("with its first port taken, login uses the next one", async () => {
     releases.push(await occupy(free[0]!))
     let browser: Promise<unknown> | undefined
@@ -166,7 +184,7 @@ describe("loopbackLogin", () => {
       print: () => {},
     }).catch(caught => caught)
     expect(error).toBeInstanceOf(LoginError)
-    expect((error as Error).message).toBe("Sign-in was cancelled in the browser. Run `mentra login` to try again.")
+    expect((error as Error).message).toBe("Sign-in was cancelled in the browser. Try again.")
     const page = await browser!
     expect(page.status).toBe(400)
     expect(page.text).not.toContain("access_denied")
@@ -188,7 +206,7 @@ describe("loopbackLogin", () => {
       },
       print: () => {},
     }).catch(caught => caught)
-    expect((error as Error).message).toBe("Sign-in did not complete (unknown_error). Run `mentra login` to try again.")
+    expect((error as Error).message).toBe("Sign-in did not complete (unknown_error). Try again.")
   })
 
   test("a code the issuer refuses ends the login", async () => {

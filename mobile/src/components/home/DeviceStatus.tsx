@@ -1,7 +1,7 @@
 import {DeviceTypes, getModelCapabilities} from "@mentra/engine"
 import type {GlassesNotReadyEvent} from "@mentra/engine"
 import {useState, useEffect, type ReactNode} from "react"
-import {ActivityIndicator, Image, TouchableOpacity, View, type ImageSourcePropType, type ViewStyle} from "react-native"
+import {ActivityIndicator, Image, Pressable, TouchableOpacity, View, type ImageSourcePropType, type ViewStyle} from "react-native"
 import GlassView from "@/components/ui/GlassView"
 import {Button, Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -37,25 +37,52 @@ const getBatteryIcon = (batteryLevel: number): string => {
 
 /**
  * Shared shell for device status cards (glasses, controllers, etc).
- * Renders the outer touchable + GlassView + image column, and slots
- * the right-hand content via children.
+ * Renders the outer touchable + GlassView + image column, and slots the right-hand content.
+ *
+ * Accessibility, the same for every card: the card's info (`children`: name, status, battery) is one element that
+ * opens the card's settings, and each action button (`actions`) is its own element. iOS and macOS merge an accessible
+ * touchable's children into it, which would hide the buttons from VoiceOver and the Mac driver, so the outer
+ * touchable, which still takes a tap anywhere on the card, is not an accessibility element.
  */
 type DeviceStatusProps = {
   onPress: () => void
   image: ImageSourcePropType
   children: ReactNode
+  /** The card's own buttons: below the info, or beside it with `actionsBeside`. */
+  actions?: ReactNode
+  actionsBeside?: boolean
   className?: string
 }
 
-export const DeviceStatus = ({onPress, image, children, className = "h-28"}: DeviceStatusProps) => {
+/** The card's height comes from its contents and its padding, so a longer status grows it without losing its margins. */
+export const DeviceStatus = ({onPress, image, children, actions, actionsBeside = false, className}: DeviceStatusProps) => {
+  const info = (
+    <Pressable
+      onPress={onPress}
+      onAccessibilityTap={onPress}
+      accessibilityRole="button"
+      className="items-end flex-col gap-3">
+      {children}
+    </Pressable>
+  )
   return (
-    <TouchableOpacity onPress={onPress} className={className}>
-      <GlassView className="px-6 justify-center flex-1 rounded-2xl flex-row gap-2 h-full">
-        <View className="w-[42%] max-w-40 shrink-0 self-start justify-center h-full">
-          <Image source={image} className="w-full max-w-40 h-28 self-start" style={{resizeMode: "contain"}} />
+    <TouchableOpacity onPress={onPress} className={className} accessible={false}>
+      <GlassView className="px-6 py-3 rounded-2xl flex-row items-center gap-2">
+        <View className="w-[42%] max-w-40 shrink-0">
+          <Image source={image} className="w-full h-[88px]" style={{resizeMode: "contain"}} />
         </View>
-        <View className="flex-1 min-w-0 justify-center">
-          <View className="items-end flex-col gap-3 justify-center flex-1">{children}</View>
+        <View className="flex-1 min-w-0 items-end flex-col gap-3">
+          {actionsBeside ? (
+            <View className="flex-row items-end gap-3">
+              {info}
+              {actions}
+            </View>
+          ) : (
+            <>
+              {info}
+              {actions}
+            </>
+          )}
         </View>
       </GlassView>
     </TouchableOpacity>
@@ -261,69 +288,76 @@ export const GlassesStatus = ({style}: {style?: ViewStyle}) => {
   const features = getModelCapabilities(displayModel as DeviceTypes)
   const onPress = () => push("/miniapps/settings/main", {transition: "simple_push"})
 
-  // The SDK reports `pairing_rejected` when another phone took the glasses over.
-  // The card still opens glasses settings (Unpair lives there). Only Pair Again starts pairing.
-  if (pairingRejected) {
-    return (
-      <View style={style}>
-        <DeviceStatus className="h-28" onPress={onPress} image={getCurrentGlassesImage()}>
-          <View className="flex-row items-center gap-3">
-            <Icon name="bluetooth-off" size={18} color={theme.colors.foreground} />
-            <Text className="font-semibold text-secondary-foreground text-end self-end" text={displayName} />
-          </View>
-          <Button
-            flex
-            compact
-            className="max-h-10"
-            tx="home:pairAgain"
-            preset="primary"
-            onPress={() => push("/pairing/prep", {deviceModel: DeviceTypes.LIVE})}
-          />
-        </DeviceStatus>
-      </View>
-    )
-  }
-
-  if (!glassesConnected || !glassesFullyBooted || isSearching) {
+  // The SDK reports `pairing_rejected` when another phone took the glasses over. It connects nothing, and switches
+  // to pairing mode (Connect glasses) once the glasses open a window. The card says so under the name and offers Pair
+  // Again, whose pairing screens say how to take the glasses back; it still opens glasses settings (Unpair lives there).
+  if (pairingRejected || !glassesConnected || !glassesFullyBooted || isSearching) {
     return (
       <DeviceStatus
         onPress={onPress}
         image={getCurrentGlassesImage()}
-        className={glassesStatus.g2MissingArm ? "min-h-40" : "h-28"}>
+        actions={
+          pairingRejected ? (
+            <Button
+              flex
+              compact
+              className="max-h-10"
+              tx="home:pairAgain"
+              preset="primary"
+              onPress={() => push("/pairing/prep", {deviceModel: DeviceTypes.LIVE})}
+            />
+          ) : isSearching ? (
+            <Button
+              flex
+              compact
+              className="w-[80%] max-h-10 items-center justify-center"
+              preset="alternate"
+              onPress={handleConnectOrDisconnect}>
+              <View className="flex-row items-center gap-2 flex-1">
+                <ActivityIndicator size="small" color={theme.colors.foreground} />
+                <Text className="text-secondary-foreground" style={{fontSize: 14}} text={translate("common:cancel")} />
+              </View>
+            </Button>
+          ) : (
+            <Button
+              flex
+              compact
+              className="max-h-10"
+              tx="home:connectGlasses"
+              preset="primary"
+              onPress={connectGlasses}
+            />
+          )
+        }>
         <View className="flex-row items-center gap-3">
           <Icon name="bluetooth-off" size={18} color={theme.colors.foreground} />
           <Text className="font-semibold text-secondary-foreground text-end self-end" text={displayName} />
         </View>
-        <G2ConnectionProgress missingArm={glassesStatus.g2MissingArm} />
-        {!isSearching && (
-          <Button
-            flex
-            compact
-            className="max-h-10"
-            tx="home:connectGlasses"
-            preset="primary"
-            onPress={connectGlasses}
-          />
-        )}
-        {isSearching && (
-          <Button
-            flex
-            compact
-            className="w-[80%] max-h-10 items-center justify-center"
-            preset="alternate"
-            onPress={handleConnectOrDisconnect}>
-            <View className="flex-row items-center gap-2 flex-1">
-              <ActivityIndicator size="small" color={theme.colors.foreground} />
-              <Text className="text-secondary-foreground" style={{fontSize: 14}} text={translate("common:cancel")} />
-            </View>
-          </Button>
+        {pairingRejected ? (
+          <Text className="text-sm text-secondary-foreground text-right" tx="home:connectedToAnotherPhone" />
+        ) : (
+          <G2ConnectionProgress missingArm={glassesStatus.g2MissingArm} />
         )}
       </DeviceStatus>
     )
   }
 
   return (
-    <DeviceStatus onPress={onPress} image={getCurrentGlassesImage()}>
+    <DeviceStatus
+      onPress={onPress}
+      image={getCurrentGlassesImage()}
+      actionsBeside
+      actions={
+        features?.hasWifi && (
+          <Button
+            compactIcon
+            className="bg-transparent -m-2"
+            accessibilityLabel={translate("wifi:wifi")}
+            onPress={() => push("/wifi/scan", {transition: "simple_push"})}>
+            <Icon name={wifiConnected ? "wifi" : "wifi-off"} size={18} color={theme.colors.foreground} />
+          </Button>
+        )
+      }>
       <Text className="font-semibold text-secondary-foreground text-base" text={displayName} />
       <View className="flex-row items-center gap-3">
         {batteryLevel !== -1 && (
@@ -338,22 +372,6 @@ export const GlassesStatus = ({style}: {style?: ViewStyle}) => {
         )}
         <MicIcon width={18} height={18} />
         <Icon name="bluetooth-connected" size={22} color={theme.colors.foreground} />
-        {features?.hasWifi &&
-          (wifiConnected ? (
-            <Button
-              compactIcon
-              className="bg-transparent -m-2"
-              onPress={() => push("/wifi/scan", {transition: "simple_push"})}>
-              <Icon name="wifi" size={18} color={theme.colors.foreground} />
-            </Button>
-          ) : (
-            <Button
-              compactIcon
-              className="bg-transparent -m-2"
-              onPress={() => push("/wifi/scan", {transition: "simple_push"})}>
-              <Icon name="wifi-off" size={18} color={theme.colors.foreground} />
-            </Button>
-          ))}
       </View>
     </DeviceStatus>
   )
@@ -391,40 +409,44 @@ export const ControllerStatus = ({style: _style}: {style?: ViewStyle}) => {
 
   if (!controllerConnected || !controllerFullyBooted) {
     return (
-      <DeviceStatus onPress={onPress} image={getCurrentGlassesImage()} className="h-28 mt-2">
+      <DeviceStatus
+        onPress={onPress}
+        image={getCurrentGlassesImage()}
+        className="mt-2"
+        actions={
+          isSearching ? (
+            <Button
+              flex
+              compact
+              className="w-[80%] max-h-10 items-center justify-center"
+              preset="alternate"
+              onPress={handleConnectOrDisconnect}>
+              <View className="flex-row items-center gap-2 flex-1">
+                <ActivityIndicator size="small" color={theme.colors.foreground} />
+                <Text className="text-secondary-foreground" style={{fontSize: 14}} text={translate("common:cancel")} />
+              </View>
+            </Button>
+          ) : (
+            <Button
+              flex
+              compact
+              className="max-h-10"
+              tx="home:connectRing"
+              preset="primary"
+              onPress={handleConnectOrDisconnect}
+            />
+          )
+        }>
         <View className="flex-row items-center gap-3">
           <Icon name="bluetooth-off" size={18} color={theme.colors.foreground} />
           <Text className="font-semibold text-secondary-foreground text-end self-end" text={defaultController} />
         </View>
-        {!isSearching && (
-          <Button
-            flex
-            compact
-            className="max-h-10"
-            tx="home:connectRing"
-            preset="primary"
-            onPress={handleConnectOrDisconnect}
-          />
-        )}
-        {isSearching && (
-          <Button
-            flex
-            compact
-            className="w-[80%] max-h-10 items-center justify-center"
-            preset="alternate"
-            onPress={handleConnectOrDisconnect}>
-            <View className="flex-row items-center gap-2 flex-1">
-              <ActivityIndicator size="small" color={theme.colors.foreground} />
-              <Text className="text-secondary-foreground" style={{fontSize: 14}} text={translate("common:cancel")} />
-            </View>
-          </Button>
-        )}
       </DeviceStatus>
     )
   }
 
   return (
-    <DeviceStatus onPress={onPress} image={getCurrentGlassesImage()} className="h-28 mt-2">
+    <DeviceStatus onPress={onPress} image={getCurrentGlassesImage()} className="mt-2">
       <Text className="font-semibold text-secondary-foreground text-base" text={defaultController} />
       <View className="flex-row items-center gap-3">
         {controllerBatteryLevel !== -1 && (

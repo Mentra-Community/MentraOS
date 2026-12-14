@@ -1,26 +1,37 @@
 /**
- * Workspace settings: the name and ID, then a danger zone to leave or delete.
+ * Workspace settings: the name and ID, what members may do on their own, then a danger zone to leave or delete.
  *
  * Rename needs `workspace.settings.manage`, delete needs `workspace.delete` and the workspace's name
  * typed back, and leaving is offered to anyone who is a member (an organization admin acting from
  * outside the workspace has nothing to leave). The only owner cannot leave, so for them Leave is
- * disabled and says why. A workspace a service holds (`deletionHolds`, such as the Store's while it
+ * disabled and says why. The member policy (three switches, each saved as it is flipped) is shown to
+ * whoever holds `workspace.memberPolicy.manage`, the owners; while it keeps members from leaving, Leave
+ * is disabled for everyone else and says why. A workspace a service holds (`deletionHolds`, such as the Store's while it
  * owns a miniapp) cannot be deleted by anyone, so for them Delete is disabled and says why.
  * A host adds what deleting means in its context with `deleteNotice`. Leaving and deleting each ask in
  * a dialog (`ConfirmDialog`), and a refused one says why there, with the dialog still open.
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { describeDeletionHolds, type WorkspaceDeletionHold, type WorkspaceDetail } from "@mentra/workspace-contract";
+import {
+  describeDeletionHolds,
+  MEMBER_POLICY_KEYS,
+  memberPolicyOf,
+  type WorkspaceDeletionHold,
+  type WorkspaceDetail,
+  type WorkspaceMemberPolicy,
+} from "@mentra/workspace-contract";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import type { WorkspaceApi } from "../api";
 import { membersQuery, settingsDetailQuery, useWorkspaceMutation } from "../queries";
 import { can } from "../roles";
 import { licenseStrings } from "../strings/licenses";
+import { MEMBER_POLICY_COPY } from "../strings/member-policy";
 import { Button } from "../ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Switch } from "../ui/switch";
 import { CopyButton, ErrorNotice, Panel, QueryGate } from "./common";
 import { ConfirmDialog, useAsking } from "./confirm-dialog";
 
@@ -76,6 +87,9 @@ function SettingsForms({
   const rename = useWorkspaceMutation(api, workspaceId, (next: { name: string; expectedRevision: number }) =>
     api.renameWorkspace(workspaceId, next.name, next.expectedRevision),
   );
+  const setPolicy = useWorkspaceMutation(api, workspaceId, (changes: Partial<WorkspaceMemberPolicy>) =>
+    api.setMemberPolicy(workspaceId, changes, detail.authorizationRevision),
+  );
   const leave = useWorkspaceMutation(api, workspaceId, () => api.leaveWorkspace(workspaceId), {
     workspaceGone: true,
   });
@@ -85,12 +99,14 @@ function SettingsForms({
 
   const canRename = can(detail, "workspace.settings.manage");
   const canDelete = can(detail, "workspace.delete");
+  const canSetPolicy = can(detail, "workspace.memberPolicy.manage");
+  const policy = memberPolicyOf(detail.memberPolicy);
   const isMember = detail.membership !== null;
   // An owner may read the member list, so whether they are its only owner is known before they try.
   const isOwner = detail.membership?.role === "owner";
   const members = useQuery({ ...membersQuery(api, workspaceId), enabled: isOwner });
   const onlyOwner = isOwner && members.data !== undefined && members.data.filter((m) => m.role === "owner").length === 1;
-  const busy = rename.isPending || leave.isPending || remove.isPending;
+  const busy = rename.isPending || setPolicy.isPending || leave.isPending || remove.isPending;
   const trimmed = name.trim();
 
   function submitRename(event: FormEvent<HTMLFormElement>) {
@@ -141,6 +157,18 @@ function SettingsForms({
         </div>
       </Panel>
 
+      {canSetPolicy ? (
+        <MemberPolicyPanel
+          policy={policy}
+          busy={busy}
+          error={setPolicy.error}
+          onChange={(changes) => {
+            rename.reset();
+            setPolicy.mutate(changes);
+          }}
+        />
+      ) : null}
+
       {isMember || canDelete ? (
         <Card role="region" aria-label="Danger zone" className="gap-0 py-0">
           <CardHeader className="border-b py-6">
@@ -152,9 +180,11 @@ function SettingsForms({
               <LeaveSection
                 workspaceName={detail.name}
                 onlyOwner={onlyOwner}
+                notAllowed={!policy.membersMayLeave && !canSetPolicy}
                 busy={busy}
                 onLeave={async () => {
                   rename.reset();
+                  setPolicy.reset();
                   await leave.mutateAsync(undefined);
                   onLeft?.();
                 }}
@@ -184,17 +214,69 @@ function SettingsForms({
 }
 
 /**
- * Leaving: asked in a dialog, and disabled (saying why) for the workspace's only owner. `onLeave` rejects with the
- * refusal, which the dialog shows.
+ * What members may do on their own: one switch per setting, all on until an owner turns one off. Flipping a switch
+ * saves it. Owners are never held by these.
+ */
+export function MemberPolicyPanel({
+  policy,
+  busy,
+  error,
+  onChange,
+}: {
+  policy: WorkspaceMemberPolicy;
+  busy: boolean;
+  error: unknown;
+  onChange(changes: Partial<WorkspaceMemberPolicy>): void;
+}) {
+  const baseId = useId();
+  return (
+    <Panel title="Members" description="What members can do on their own. Owners can always do these.">
+      <ul className="divide-y">
+        {MEMBER_POLICY_KEYS.map((key) => {
+          const inputId = `${baseId}-${key}`;
+          const noteId = `${inputId}-note`;
+          return (
+            <li key={key} className="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0">
+              <div className="max-w-xl space-y-1">
+                <Label htmlFor={inputId} className="text-[15px] font-semibold">
+                  {MEMBER_POLICY_COPY[key].label}
+                </Label>
+                <p id={noteId} className="text-muted-foreground text-sm">
+                  {MEMBER_POLICY_COPY[key].note}
+                </p>
+              </div>
+              <Switch
+                id={inputId}
+                aria-describedby={noteId}
+                checked={policy[key]}
+                disabled={busy}
+                onChange={(event) => onChange({ [key]: event.target.checked })}
+              />
+            </li>
+          );
+        })}
+      </ul>
+      <ErrorNotice error={error} />
+    </Panel>
+  );
+}
+
+/**
+ * Leaving: asked in a dialog, and disabled (saying why) for the workspace's only owner, and for a member while the
+ * workspace's owners don't let members leave (`notAllowed`). `onLeave` rejects with the refusal, which the dialog
+ * shows.
  */
 export function LeaveSection({
   workspaceName,
   onlyOwner,
+  notAllowed = false,
   busy,
   onLeave,
 }: {
   workspaceName: string;
   onlyOwner: boolean;
+  /** The workspace's owners don't let members leave, and the viewer is held by that. */
+  notAllowed?: boolean;
   busy: boolean;
   onLeave(): Promise<void>;
 }) {
@@ -208,7 +290,9 @@ export function LeaveSection({
         <p id={noteId} className="text-muted-foreground text-sm">
           {onlyOwner
             ? "You're the only owner, so you can't leave. Make someone else an owner first."
-            : "You lose access to this workspace. The last owner cannot leave: make someone else an owner first."}
+            : notAllowed
+              ? "This workspace's owners don't let members leave. Ask an owner."
+              : "You lose access to this workspace. The last owner cannot leave: make someone else an owner first."}
         </p>
       </div>
       <Button
@@ -216,8 +300,8 @@ export function LeaveSection({
         type="button"
         variant="destructive-secondary"
         aria-label="Leave workspace"
-        aria-describedby={onlyOwner ? noteId : undefined}
-        disabled={busy || onlyOwner}
+        aria-describedby={onlyOwner || notAllowed ? noteId : undefined}
+        disabled={busy || onlyOwner || notAllowed}
         onClick={() => ask.ask("leave")}
       >
         Leave workspace

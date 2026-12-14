@@ -9,7 +9,7 @@ import {prepareTtsSentences} from "../TtsTextSanitizer"
 // Exercise the real handlers without booting the engine's native dependencies,
 // following LocalMiniappRuntime.mic.test.ts.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
-const methods = ["handleSpeak", "cancelSpeech"]
+const methods = ["handleSpeak", "startNextSpeech", "cancelSpeech"]
   .map((name) => {
     const start = source.search(new RegExp(`^  private (?:async )?${name}\\(`, "m"))
     if (start < 0) throw new Error(`Missing runtime method ${name}`)
@@ -43,14 +43,16 @@ type PcmUrlRequest = {
   suppressCloudUplink?: boolean
 }
 
-function createHost(options: {offlineAvailable?: boolean; cloudSpeak?: () => Promise<{audioUrl: string}>} = {}) {
-  const {offlineAvailable = true} = options
+function createHost(
+  options: {offlineAvailable?: boolean; cloudSpeak?: () => Promise<{audioUrl: string}>; person?: string} = {},
+) {
+  const {offlineAvailable = true, person = "en-US"} = options
   const plays: Array<{request: PlayRequest; complete: Completion}> = []
   const streams: Array<{request: PcmUrlRequest; complete: Completion}> = []
   const cleanup = mock(async () => {})
   const ttsModelManager = {
     isModelAvailable: mock(async () => offlineAvailable),
-    getAvailableLanguages: () => [{code: "en"}],
+    getAvailableLanguages: () => [{code: "en"}, {code: "es"}],
     synthesizeToFile: mock(async () => ({audioUrl: "file://offline.wav", cleanup})),
   }
   const audioPlaybackService = {
@@ -72,6 +74,7 @@ function createHost(options: {offlineAvailable?: boolean; cloudSpeak?: () => Pro
     "isFeatureEnabled",
     "MiniappErrorCode",
     "LOG_TAG",
+    "preferredLanguage",
     `${compiled}; return Host`,
   )(
     prepareTtsSentences,
@@ -82,9 +85,11 @@ function createHost(options: {offlineAvailable?: boolean; cloudSpeak?: () => Pro
     () => true,
     {INTERNAL: "INTERNAL", TTS_UPSTREAM_ERROR: "TTS_UPSTREAM_ERROR", TTS_LOCAL_UNAVAILABLE: "TTS_LOCAL_UNAVAILABLE"},
     "TEST",
+    () => person,
   )
   const host = new Host()
   host.speechRuns = new Map()
+  host.queuedSpeech = new Map()
   host.setSpeakerState = mock(() => {})
   host.sendResult = mock(() => {})
   return {host, plays, streams, ttsModelManager, ttsSpeak, audioPlaybackService}
@@ -97,7 +102,7 @@ describe("cloud speech streams into the PCM player", () => {
     test(`every miniapp streams raw PCM with the shared startup buffer (${appId})`, async () => {
       const {host, streams, plays, ttsSpeak} = createHost()
       await host.handleSpeak(appId, {text: "A laptop and phone on a wooden desk.", volume: 0.6}, "speech")
-      expect(ttsSpeak.mock.calls[0]?.[1]).toMatchObject({reusePreflight: true, format: "pcm_24000"})
+      expect(ttsSpeak.mock.calls[0]?.[1]).toEqual({format: "pcm_24000"})
       expect(plays).toHaveLength(0)
       expect(streams).toHaveLength(1)
       expect(streams[0].request).toEqual({
@@ -107,7 +112,7 @@ describe("cloud speech streams into the PCM player", () => {
         sampleRate: 24000,
         volume: 0.6,
         jitterMs: 250,
-        stopOtherAudio: true,
+        stopOtherAudio: false,
         suppressCloudUplink: false,
       })
       await settle()
@@ -133,6 +138,45 @@ describe("cloud speech streams into the PCM player", () => {
     // The aborted stream's own completion can't send a second result.
     streams[0].complete("old", true, null, 300, "interrupted")
     expect(host.sendResult).toHaveBeenCalledTimes(1)
+  })
+
+  test("a sentence asked for while speaking waits for the one being said", async () => {
+    const {host, streams} = createHost()
+    await host.handleSpeak("com.example.speech", {text: "Done, report saved."}, "first")
+    const second = host.handleSpeak("com.example.speech", {text: "Next line."}, "second")
+    await settle()
+    expect(streams).toHaveLength(1)
+    streams[0].complete("first", true, null, 900, "completed")
+    await second
+    expect(streams.map((stream) => stream.request.requestId)).toEqual(["first", "second"])
+    expect(host.sendResult).toHaveBeenCalledWith(
+      "com.example.speech",
+      "first",
+      true,
+      {completed: true, duration: 900},
+      undefined,
+    )
+  })
+
+  test("stopOtherAudio cuts off the sentence being said and the ones queued", async () => {
+    const {host, streams, audioPlaybackService} = createHost()
+    await host.handleSpeak("com.example.speech", {text: "Old answer."}, "old")
+    void host.handleSpeak("com.example.speech", {text: "Queued line."}, "queued")
+    await settle()
+    await host.handleSpeak("com.example.speech", {text: "New answer.", stopOtherAudio: true}, "new")
+    expect(audioPlaybackService.cancelPlayback).toHaveBeenCalledWith("old")
+    for (const id of ["old", "queued"])
+      expect(host.sendResult).toHaveBeenCalledWith(
+        "com.example.speech",
+        id,
+        true,
+        {completed: false, duration: null},
+        undefined,
+      )
+    expect(streams.map((stream) => stream.request)).toMatchObject([
+      {requestId: "old"},
+      {requestId: "new", stopOtherAudio: true},
+    ])
   })
 
   test("a connection lost mid-sentence ends speech with an error, not an offline restart", async () => {
@@ -178,8 +222,13 @@ describe("cloud speech streams into the PCM player", () => {
     expect(plays[0].request.audioUrl).toBe("file://offline.wav")
   })
 
-  test("native refusal codes and an output change before the first byte also fall back", async () => {
-    for (const error of ["http_error: HTTP 429", "unsupported_format: audio/mpeg", "pcm stream speech is not open"]) {
+  test("no response, native refusal codes and an output change before the first byte also fall back", async () => {
+    for (const error of [
+      "unreachable: PCM stream request failed: Unable to resolve host",
+      "http_error: HTTP 429",
+      "unsupported_format: audio/mpeg",
+      "pcm stream speech is not open",
+    ]) {
       const {host, streams, plays} = createHost()
       await host.handleSpeak("com.example.speech", {text: "An answer."}, "speech")
       streams[0].complete("speech", false, error, 0, "error")
@@ -248,6 +297,20 @@ describe("processing", () => {
     expect(ttsSpeak).not.toHaveBeenCalled()
     expect(streams).toHaveLength(0)
     expect(plays[0].request.audioUrl).toBe("file://offline.wav")
+  })
+
+  test("the on-device voice speaks the text's language when the miniapp names it, else the person's", async () => {
+    // The voice keeps the last language it spoke, so speech that names none still says the person's after English.
+    const {host, ttsModelManager} = createHost({person: "es-ES"})
+    for (const [app, payload, languageCode] of [
+      ["com.example.english", {language: "en-US"}, "en"],
+      ["com.example.speech", {}, "es"],
+      ["com.example.other", {language: "xx"}, "es"],
+    ] as const) {
+      ttsModelManager.synthesizeToFile.mockClear()
+      await host.handleSpeak(app, {text: "Hello.", processing: "preferLocal", ...payload}, "lang")
+      expect(ttsModelManager.synthesizeToFile).toHaveBeenCalledWith("Hello.", expect.objectContaining({languageCode}))
+    }
   })
 
   test("preferLocal uses cloud speech when the on-device model is missing or can't say it", async () => {

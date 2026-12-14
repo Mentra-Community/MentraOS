@@ -6,6 +6,7 @@ const mockNative: Record<string, jest.Mock | undefined> = {}
 jest.mock("expo", () => ({
   NativeModule: class {},
   requireNativeModule: () => mockNative,
+  requireOptionalNativeModule: () => null,
 }))
 
 function resetNative(): void {
@@ -18,7 +19,7 @@ function resetNative(): void {
     "displayText",
     "connectDefault",
     "stopScan",
-    "requestPhoto",
+    "uploadPhoto",
     "warmUpCamera",
   ]) {
     mockNative[name] = jest.fn()

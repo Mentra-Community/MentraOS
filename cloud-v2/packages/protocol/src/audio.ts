@@ -76,6 +76,28 @@ export const transcriptionTokenSchema = z.object({
 });
 export type TranscriptionToken = z.infer<typeof transcriptionTokenSchema>;
 
+/**
+ * How far a result trails the audio: the latest audio `sent` (its end, on the
+ * same stream) minus where the result's last positioned token ends. Measured on
+ * the cloud against the audio received, it is the recognizer's own delay; on the
+ * phone against the audio sent, it adds the network both ways. Undefined when the
+ * result has no position on that stream.
+ */
+export function transcriptBehindMs(
+  sent: AudioPosition | null | undefined,
+  tokens: readonly TranscriptionToken[],
+): number | undefined {
+  if (!sent) return undefined;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    const at = token.audioPosition;
+    if (!at) continue;
+    if (at.sessionTag !== sent.sessionTag) return undefined;
+    return Math.round(sent.offsetMs - (at.offsetMs + token.endMs - token.startMs));
+  }
+  return undefined;
+}
+
 export const transcriptionDataSchema = z.object({
   userId: z.string(),
   subscription: transcriptionSubscriptionSchema,

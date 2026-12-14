@@ -37,6 +37,7 @@ export const workspaceKeys = {
   credentials: (api: ApiScope, workspaceId: string) =>
     [...workspaceKeys.workspace(api, workspaceId), "credentials"] as const,
   licenses: (api: ApiScope, workspaceId: string) => [...workspaceKeys.workspace(api, workspaceId), "licenses"] as const,
+  tools: (api: ApiScope, workspaceId: string) => [...workspaceKeys.workspace(api, workspaceId), "tools"] as const,
   audit: (api: ApiScope, workspaceId: string) => [...workspaceKeys.workspace(api, workspaceId), "audit"] as const,
   invitationPreview: (api: ApiScope, token: string) =>
     [...workspaceKeys.root(api), "invitation-preview", token] as const,
@@ -112,6 +113,14 @@ export const credentialsQuery = (api: WorkspaceApi, workspaceId: string) =>
   queryOptions({
     queryKey: workspaceKeys.credentials(api, workspaceId),
     queryFn: () => api.listCredentials(workspaceId),
+    retry: shouldRetry,
+  });
+
+/** The tools a key the viewer made here would reach (`WorkspaceApi.listTools`). */
+export const toolsQuery = (api: WorkspaceApi, workspaceId: string) =>
+  queryOptions({
+    queryKey: workspaceKeys.tools(api, workspaceId),
+    queryFn: () => api.listTools(workspaceId),
     retry: shouldRetry,
   });
 

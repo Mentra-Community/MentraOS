@@ -34,6 +34,9 @@ export const loadDateFnsLocale = () => {
     case "ja":
       dateFnsLocale = require("date-fns/locale/ja").default
       break
+    case "uk":
+      dateFnsLocale = require("date-fns/locale/uk").default
+      break
     default:
       dateFnsLocale = require("date-fns/locale/en-US").default
       break

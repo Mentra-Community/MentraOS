@@ -1,11 +1,30 @@
 const packageJson = require("../../../package.json")
 const {
+  applyBluetoothSdkEntitlements,
   applyBluetoothSdkInfoPlist,
   INFO_SDK_VERSION,
   INFO_ANALYTICS_ENVIRONMENT,
+  ONNXRUNTIME_C_PODSPEC,
+  ensureOnnxRuntimePod,
 } = require("../withIos")
 
 describe("Bluetooth SDK iOS config", () => {
+  it("adds the fast link's entitlements beside the app's own", () => {
+    expect(applyBluetoothSdkEntitlements({"keychain-access-groups": ["group"]})).toEqual({
+      "keychain-access-groups": ["group"],
+      "com.apple.developer.networking.HotspotConfiguration": true,
+      "com.apple.developer.networking.wifi-info": true,
+    })
+  })
+
+  it("explains Local Network access unless the app already does", () => {
+    expect(applyBluetoothSdkInfoPlist({}, undefined).NSLocalNetworkUsageDescription).toBeTruthy()
+    expect(
+      applyBluetoothSdkInfoPlist({NSLocalNetworkUsageDescription: "The app's own words"}, undefined)
+        .NSLocalNetworkUsageDescription,
+    ).toBe("The app's own words")
+  })
+
   it("stamps the package version into Info.plist for workspace builds", () => {
     const infoPlist = applyBluetoothSdkInfoPlist({}, undefined)
 
@@ -60,5 +79,18 @@ describe("Bluetooth SDK iOS config", () => {
     expect(() => applyBluetoothSdkInfoPlist({UIBackgroundModes: "audio"}, undefined)).toThrow(
       "UIBackgroundModes must be an array",
     )
+  })
+
+  it("takes onnxruntime-c from Mentra's copy of the pod, once, inside the app's target", () => {
+    const podfile = "platform :ios, '15.1'\n\ntarget 'App' do\n  use_expo_modules!\nend\n"
+    const once = ensureOnnxRuntimePod(podfile)
+    expect(once).toContain(`target 'App' do\n  # The Bluetooth SDK's speech models`)
+    expect(once).toContain(`  pod 'onnxruntime-c', :podspec => '${ONNXRUNTIME_C_PODSPEC}'\n`)
+    expect(ensureOnnxRuntimePod(once)).toBe(once)
+  })
+
+  it("leaves an app that names its own onnxruntime-c source as it is", () => {
+    const podfile = "target 'App' do\n  pod 'onnxruntime-c', :path => '../vendor/onnxruntime-c'\nend\n"
+    expect(ensureOnnxRuntimePod(podfile)).toBe(podfile)
   })
 })

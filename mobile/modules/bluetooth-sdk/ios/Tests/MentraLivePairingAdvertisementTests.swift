@@ -268,20 +268,18 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         XCTAssertTrue(streak.record(nowMs: span + 10_000))
     }
 
-    func testAutomaticReconnectStandsDownWhileTheSavedGlassesAdvertisePairingMode() {
-        typealias Policy = MentraLiveConnectionAttemptPolicy
-        XCTAssertTrue(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: true, savedGlasses: true, explicitPairing: false
-        ))
-        XCTAssertFalse(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: true, savedGlasses: true, explicitPairing: true
-        ))
-        XCTAssertFalse(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: false, savedGlasses: true, explicitPairing: false
-        ))
-        XCTAssertFalse(Policy.shouldStandDownInsteadOfReconnect(
-            pairingMode: true, savedGlasses: false, explicitPairing: false
-        ))
+
+    func testAutomaticLinkStandsDownWhenPairingInfoShowsAnOpenWindow() {
+        func open(explicit: Bool = false, transfer: Bool = true, committed: Bool = false) -> Bool {
+            MentraLiveConnectionAttemptPolicy.pairingInfoShowsOpenWindow(
+                explicitPairing: explicit, securePairingCapable: true,
+                ownershipTransfer: transfer, ownerCommitted: committed
+            )
+        }
+        XCTAssertTrue(open())
+        XCTAssertFalse(open(explicit: true))
+        XCTAssertFalse(open(committed: true))
+        XCTAssertFalse(open(transfer: false))
     }
 
     func testPauseIsTheWindowPlusTheCloseMarginWithNo300sClamp() {
@@ -351,6 +349,17 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
             NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue)
         ))
         XCTAssertFalse(MentraLive.isPairingAuthFailure(nil))
+    }
+
+    func testALinkTheGlassesEndBeforeItsServiceIsTheirRefusal() {
+        let disconnected = NSError(domain: CBErrorDomain, code: CBError.peripheralDisconnected.rawValue)
+        XCTAssertTrue(MentraLive.isRefusedBeforeService(disconnected, droppedBeforeService: true))
+        // An owner's session finds the service first; a timeout is the radio; nil is our own cancel.
+        XCTAssertFalse(MentraLive.isRefusedBeforeService(disconnected, droppedBeforeService: false))
+        XCTAssertFalse(MentraLive.isRefusedBeforeService(
+            NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue), droppedBeforeService: true
+        ))
+        XCTAssertFalse(MentraLive.isRefusedBeforeService(nil, droppedBeforeService: true))
     }
 
     func testReadsTheOwnerChangedFlagAndWindowIdFromTheV4Trailer() {

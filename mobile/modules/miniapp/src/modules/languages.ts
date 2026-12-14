@@ -19,6 +19,7 @@
 
 import {
   isTranscriptionLanguage,
+  languageNames,
   suggestTranscriptionLanguage,
   toLanguageHint,
   toTranscriptionLanguage,
@@ -27,8 +28,18 @@ import {
 } from "@mentra/cloud-protocol/languages"
 import type {LanguageHint, TranscriptionLanguage} from "@mentra/cloud-protocol/languages"
 
-export {SUPPORTED_LANGUAGE_HINTS, SUPPORTED_TRANSCRIPTION_LANGUAGES, isTranscriptionLanguage}
+export {SUPPORTED_LANGUAGE_HINTS, SUPPORTED_TRANSCRIPTION_LANGUAGES, isTranscriptionLanguage, languageNames}
 export type {LanguageHint, TranscriptionLanguage}
+
+/**
+ * The text for a language, from texts keyed by language code (`en`, `es`, `uk`…): the one for `language`'s primary
+ * subtag, else English. Pass `session.language`, which is `null` from a Mentra App that doesn't say:
+ *
+ *   const lines = inLanguage({en: EN, es: ES, uk: UK}, session.language)
+ */
+export function inLanguage<T>(texts: {en: T} & Partial<Record<string, T>>, language: string | null | undefined): T {
+  return texts[language?.split("-")[0].toLowerCase() ?? "en"] ?? texts.en
+}
 
 /**
  * Thrown synchronously by SDK methods when a parameter fails validation.

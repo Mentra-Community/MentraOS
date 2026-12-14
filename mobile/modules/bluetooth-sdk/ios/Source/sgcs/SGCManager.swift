@@ -66,12 +66,11 @@ protocol SGCManager {
 
     // MARK: - Camera & Media
 
-    func requestPhoto(_ request: PhotoRequest)
+    func uploadPhoto(_ request: PhotoRequest)
     func startStream(_ message: [String: Any])
     func stopStream()
     /// Re-advertise glasses-owned stream control after the phone SDK remounts.
     func replayStreamControlReady()
-    func sendStreamKeepAlive(_ message: [String: Any])
     func startVideoRecording(requestId: String, save: Bool, sound: Bool)
     func queryVideoRecordingStatus(requestId: String)
     /// Start video recording with optional per-recording resolution/fps. A width,
@@ -262,11 +261,30 @@ protocol SGCManager {
     // MARK: - Version Info
 
     func requestVersionInfo()
+
+    /// Runs `callback` once every write queued to the glasses so far has left the transport's
+    /// send queue. A request waiting for a reply starts its timeout there, so time spent queued
+    /// behind other writes doesn't count. Drivers without a send queue run it at once.
+    func afterQueuedWritesSent(_ callback: @escaping () -> Void)
+
+    /// Runs `callback` once the last message queued to the glasses was delivered (true: the
+    /// glasses acknowledged it) or given up on (false). Lets a command the glasses never answer
+    /// resolve when they received it rather than when it was queued. Drivers without
+    /// acknowledgements run it with true at once.
+    func afterQueuedMessagesDelivered(_ callback: @escaping (Bool) -> Void)
 }
 
 /// doesn't seem to work for concurrency reasons :(
 /// we can make read-only getters for convienence though:
 extension SGCManager {
+    func afterQueuedWritesSent(_ callback: @escaping () -> Void) {
+        callback()
+    }
+
+    func afterQueuedMessagesDelivered(_ callback: @escaping (Bool) -> Void) {
+        callback(true)
+    }
+
     var showBrightnessConfirmation: Bool {
         true
     }
@@ -609,5 +627,9 @@ extension SGCManager {
 
     var hotspotGatewayIp: String {
         DeviceStore.shared.get("glasses", "hotspotGatewayIp") as? String ?? ""
+    }
+
+    var hotspotFrequency: Int {
+        DeviceStore.shared.get("glasses", "hotspotFrequency") as? Int ?? 0
     }
 }

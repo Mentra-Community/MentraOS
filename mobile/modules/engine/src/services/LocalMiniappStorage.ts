@@ -86,7 +86,7 @@ export class LocalMiniappStorage {
   private async prefix(packageName: string): Promise<string> {
     const partition = await this.hooks.getPartition(packageName)
     if (!partition.id) throw new Error("Mentra user identity is unavailable")
-    const prefix = `${KEY_ROOT}${partition.id}/${packageName}/`
+    const prefix = `${KEY_ROOT}${partition.id}/${partition.dataName}/`
     if (partition.personalUserId) this.migrateLegacy(partition.personalUserId, packageName, prefix)
     return prefix
   }

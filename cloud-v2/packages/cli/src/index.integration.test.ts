@@ -44,47 +44,20 @@ function fixture() {
   return { cwd, preload };
 }
 
-async function cli(
-  f: ReturnType<typeof fixture>,
-  args: string[],
-  env: Record<string, string> = {},
-  scriptName?: string,
-  { mayFail = false }: { mayFail?: boolean } = {},
-) {
-  const cloudDir = new URL("../../../", import.meta.url).pathname;
-  const bin = join(f.cwd, "bin");
-  let script: string | undefined;
-  if (scriptName) {
-    script = JSON.parse(readFileSync(join(cloudDir, "package.json"), "utf8")).scripts[scriptName];
-    expect(typeof script).toBe("string");
-    mkdirSync(bin);
-    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    // Run the actual package shortcut with the same isolated CLI fixture. A
-    // regression must not load real Doppler credentials or access the network.
-    writeFileSync(join(bin, "bun"), `#!/bin/sh\nexec ${quote(process.execPath)} --preload ${quote(f.preload)} "$@"\n`, { mode: 0o755 });
-    writeFileSync(join(bin, "doppler"), "#!/bin/sh\necho 'Unexpected Doppler access' >&2\nexit 86\n", { mode: 0o755 });
-  }
-  const child = spawnSync(
-    script ? "/bin/sh" : process.execPath,
-    script
-      ? ["-c", `${script} "$@"`, "mentra-script", ...args]
-      : ["--preload", f.preload, new URL("./index.ts", import.meta.url).pathname, ...args],
-    {
-      cwd: script ? cloudDir : f.cwd,
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        MENTRA_CORE_URL: "https://core.example.test",
-        MENTRA_CLI_HOME: join(f.cwd, "keys"),
-        MENTRA_CLI_OIDC_ISSUER: "",
-        MENTRA_CLI_CLIENT_ID: "",
-        MENTRA_MINIAPP_SIGNING_KEY_FILE: "",
-        MENTRA_MINIAPP_SIGNING_KEY_JSON: "",
-        ...env,
-      },
-      encoding: "utf8",
+async function cli(f: ReturnType<typeof fixture>, args: string[], env: Record<string, string> = {}, { mayFail = false } = {}) {
+  const child = spawnSync(process.execPath, ["--preload", f.preload, new URL("./index.ts", import.meta.url).pathname, ...args], {
+    cwd: f.cwd,
+    env: {
+      ...process.env,
+      MENTRA_CLI_HOME: join(f.cwd, "keys"),
+      MENTRA_CLI_OIDC_ISSUER: "",
+      MENTRA_CLI_CLIENT_ID: "",
+      MENTRA_MINIAPP_SIGNING_KEY_FILE: "",
+      MENTRA_MINIAPP_SIGNING_KEY_JSON: "",
+      ...env,
     },
-  );
+    encoding: "utf8",
+  });
   const { status: code, stdout, stderr } = child;
   if (mayFail) return `${stdout}${stderr}`;
   if (code !== 0) throw new Error(`CLI exited ${code}: ${stdout} ${stderr}`);
@@ -92,21 +65,54 @@ async function cli(
   return stdout;
 }
 
+const requests = (f: ReturnType<typeof fixture>) =>
+  existsSync(join(f.cwd, "requests.txt")) ? readFileSync(join(f.cwd, "requests.txt"), "utf8") : "";
+
 describe("CLI targets and packing", () => {
   test.each([
-    ["mentra", "https://core.mentraglass.com"],
-    ["mentra:local", "http://localhost:3000"],
-    ["mentra:dev", "https://core.dev.us-west-2.mentraglass.com"],
-    ["mentra:staging", "https://core.staging.us-west-2.mentraglass.com"],
-    ["mentra:prod", "https://core.mentraglass.com"],
-  ])("%s signs in at %s without Doppler", async (scriptName, core) => {
+    ["prod", "https://core.mentraglass.com"],
+    ["staging", "https://core.staging.us-west-2.mentraglass.com"],
+    ["dev", "https://core.dev.us-west-2.mentraglass.com"],
+  ])("login --env %s signs in at %s", async (env, core) => {
     const f = fixture();
-    // A shortcut wins over a Core a developer may have exported; plain `mentra` uses the default.
-    const exported = scriptName === "mentra" ? { MENTRA_CORE_URL: "" } : { MENTRA_CORE_URL: "https://exported-core.example.test" };
     // The fixture refuses every request, so sign-in stops at its first one: asking that Core for its sign-in server.
-    const output = await cli(f, ["login", "--no-browser"], exported, scriptName, { mayFail: true });
+    const output = await cli(f, ["login", "--env", env, "--no-browser"], {}, { mayFail: true });
     expect(output).toContain(`Could not reach ${core}`);
-    expect(readFileSync(join(f.cwd, "requests.txt"), "utf8")).toBe(`${core}/api/cli/config\n`);
+    expect(requests(f)).toBe(`${core}/api/cli/config\n`);
+  });
+
+  test("--core-url names any other Core, such as a local one", async () => {
+    const f = fixture();
+    const output = await cli(f, ["login", "--core-url", "http://localhost:3000/", "--no-browser"], {}, { mayFail: true });
+    expect(output).toContain("Could not reach http://localhost:3000");
+    expect(requests(f)).toBe("http://localhost:3000/api/cli/config\n");
+  });
+
+  test.each(["login", "whoami", "logout", "workspace show", "dev"])(
+    "%s has no default environment: without --env it says how to choose, and asks nothing",
+    async (command) => {
+      const f = fixture();
+      const output = await cli(f, command.split(" "), {}, { mayFail: true });
+      expect(output).toContain("Choose the environment: --env prod (the Mentra App everyone uses), --env staging or --env dev.");
+      expect(requests(f)).toBe("");
+    },
+  );
+
+  test("--env and --core-url together, or an unknown --env, are refused", async () => {
+    const f = fixture();
+    const both = await cli(f, ["whoami", "--env", "prod", "--core-url", "https://core.example.test"], {}, { mayFail: true });
+    expect(both).toContain("Give --env or --core-url, not both.");
+    const unknown = await cli(f, ["whoami", "--env", "production"], {}, { mayFail: true });
+    expect(unknown).toContain("Allowed choices are prod, staging, dev.");
+    expect(requests(f)).toBe("");
+  });
+
+  test("dev signed out without a terminal says how to sign in to its environment, and serves nothing", async () => {
+    const f = fixture();
+    const output = await cli(f, ["dev", "--env", "staging"], {}, { mayFail: true });
+    expect(output).toContain("Not signed in to staging: run `mentra login --env staging`");
+    expect(output).not.toContain("Miniapp URL");
+    expect(requests(f)).toBe("");
   });
 
   test("pack leaves the bundle unsigned and never reads the configured signing keys without --sign", async () => {
@@ -115,7 +121,10 @@ describe("CLI targets and packing", () => {
       MENTRA_MINIAPP_SIGNING_KEY_JSON: "must-not-be-read",
       MENTRA_MINIAPP_SIGNING_KEY_FILE: join(f.cwd, "must-not-be-read.json"),
     });
-    const bundle = readFileSync(join(f.cwd, "build/com.example.fixture-1.0.0.zip"));
+    // The ZIP's name carries its hash; the served miniapp.json names it.
+    const served = JSON.parse(readFileSync(join(f.cwd, "build/miniapp.json"), "utf8")) as { bundle: { url: string } };
+    expect(served.bundle.url).toMatch(/^com\.example\.fixture-1\.0\.0-[0-9a-f]{8}\.zip$/);
+    const bundle = readFileSync(join(f.cwd, "build", served.bundle.url));
     expect((await JSZip.loadAsync(bundle)).file("META-INF/MENTRA.SIG")).toBeNull();
     expect(existsSync(join(f.cwd, "publisher-key-access.txt"))).toBe(false);
     expect(existsSync(join(f.cwd, "requests.txt"))).toBe(false);

@@ -4,14 +4,15 @@
  * Each miniapp's screen loads from its package's own origin. On iOS, WebKit's tracking prevention deletes an
  * origin's script-written storage when the origin had no user interaction in its last seven days of WebView use, and
  * WKWebView has no public setting to stop it. So the host keeps a copy of each screen's `localStorage`, and the
- * Mentra App's keeper script (`webStorageMigration.ts`) restores it before the miniapp's own scripts run and reports
+ * Mentra App's keeper script (`webStorageKeeper.ts` in the app) restores it before the miniapp's own scripts run and reports
  * the page's changes back here.
  *
  * - **Where it lives.** In the miniapp's data partition (`miniappDataPartition.ts`), beside its SDK storage, in the
  *   default MMKV instance: one account on one Core, personal or one workspace's, and a local or development build's
  *   own `.local` space. So it follows SDK storage's rules: one package never sees another's copy, a local build never
- *   sees the installed package's, logout's `clearAll()` of the default instance clears it, and an uninstall keeps it
- *   in its partition for a later reinstall, as it keeps the package's SDK storage and blobs.
+ *   sees the installed package's, signing out keeps it for the account's next sign-in and deleting the account
+ *   erases it (`miniappAccountData.ts`), and an uninstall keeps it in its partition for a later reinstall, as it
+ *   keeps the package's SDK storage and blobs.
  * - **The cap.** At most {@link MINIAPP_WEB_STORAGE_CAP_BYTES} per package, counted as browsers count their
  *   `localStorage` quota: two bytes per UTF-16 code unit of every key and value. A write that doesn't fit isn't kept
  *   (the key drops out of the copy, so the copy never restores an older value of it); the page itself is unaffected.
@@ -20,7 +21,7 @@
  *   leaves alone), and marks it unknown while a screen that hasn't confirmed its load may have changed it. Only an
  *   origin the host has never opened is adopted as it is. When an origin holds the current copy, a load restores the keys it lost and takes the values it
  *   has that the copy lacks (the origin's value wins: a lost report, or a write the keeper didn't see). When it holds
- *   another copy (another account's, another workspace's, or one cleared by logout since), the load replaces the
+ *   another copy (another account's, another workspace's, or one deleted with its account since), the load replaces the
  *   origin's storage with the current copy, so no account's page ever starts with another's data.
  *
  * Only `localStorage` is kept. `sessionStorage` lasts for one WebView, as in a browser tab; IndexedDB, Cache Storage
@@ -49,7 +50,7 @@ export type MiniappWebStorageOp = ["set", string, string] | ["remove", string] |
 
 /**
  * One screen's link to its package's copy, from {@link openMiniappWebStorage}. Its changes go to the copy it was
- * opened on, and are dropped once that copy is gone (cleared by logout).
+ * opened on, and are dropped once that copy is gone (deleted with its account).
  */
 export interface MiniappWebStorageSession {
   packageName: string
@@ -62,16 +63,12 @@ export interface MiniappWebStorageSession {
    * the origin's values win. `replace`: the origin holds another copy, so its load clears it and writes this one.
    */
   mode: "merge" | "replace"
-  /** Keys whose removal the copy remembers, so {@link fillMiniappWebStorage} never brings them back. */
-  rememberRemoved: readonly string[]
 }
 
 interface CopyMeta {
   id: string
   /** The origin this copy was last loaded into, or null before any. */
   origin: string | null
-  /** Keys of {@link MiniappWebStorageSession.rememberRemoved} the page removed. */
-  removed: string[]
 }
 
 interface CachedEntries {
@@ -117,7 +114,6 @@ function loadMeta(partitionId: string, packageName: string): CopyMeta | null {
   return {
     id: value.id,
     origin: typeof value.origin === "string" ? value.origin : null,
-    removed: Array.isArray(value.removed) ? value.removed.filter((key): key is string => typeof key === "string") : [],
   }
 }
 
@@ -184,8 +180,9 @@ function logNotKept(packageName: string, keys: string[]): void {
   if (keys.length === 0 || overCapLogged.has(packageName)) return
   overCapLogged.add(packageName)
   console.warn(
-    `MiniappWebStorage: ${packageName}'s localStorage is over the ${MINIAPP_WEB_STORAGE_CAP_BYTES / (1024 * 1024)} MB ` +
-      `the host keeps; ${keys.length} key(s) aren't kept, so they may not survive on iOS`,
+    `MiniappWebStorage: ${packageName}'s localStorage is over the ${
+      MINIAPP_WEB_STORAGE_CAP_BYTES / (1024 * 1024)
+    } MB ` + `the host keeps; ${keys.length} key(s) aren't kept, so they may not survive on iOS`,
   )
 }
 
@@ -197,12 +194,11 @@ export function openMiniappWebStorage(input: {
   packageName: string
   origin: string
   partitionId: string
-  rememberRemoved?: readonly string[]
 }): MiniappWebStorageSession {
   const {packageName, origin, partitionId} = input
   let meta = loadMeta(partitionId, packageName)
   if (!meta) {
-    meta = {id: newCopyId(), origin: null, removed: []}
+    meta = {id: newCopyId(), origin: null}
     saveMeta(partitionId, packageName, meta)
   }
   const holds = records().getString(originRecordKey(origin))
@@ -217,7 +213,6 @@ export function openMiniappWebStorage(input: {
     partitionId,
     copyId: meta.id,
     mode: merge ? "merge" : "replace",
-    rememberRemoved: input.rememberRemoved ?? [],
   }
 }
 
@@ -225,11 +220,6 @@ export function openMiniappWebStorage(input: {
 export function miniappWebStorageEntries(session: MiniappWebStorageSession): Record<string, string> {
   const copy = loadCopy(session)
   return copy ? Object.fromEntries(copy.cached.entries) : {}
-}
-
-/** Keys of the session's {@link MiniappWebStorageSession.rememberRemoved} that the page removed. */
-export function removedMiniappWebStorageKeys(session: MiniappWebStorageSession): string[] {
-  return loadCopy(session)?.meta.removed ?? []
 }
 
 /** The screen's keeper ran: its origin now holds `session`'s copy, so later loads merge. */
@@ -261,63 +251,23 @@ export function applyMiniappWebStorageOps(
   const copy = loadCopy(session)
   if (!copy || ops.length === 0) return {notKept: []}
   const cached: CachedEntries = {...copy.cached, entries: new Map(copy.cached.entries)}
-  const remembered = new Set(session.rememberRemoved)
-  const removed = new Set(copy.meta.removed)
   const notKept = new Set<string>()
   for (const op of ops) {
     if (op[0] === "clear") {
       cached.entries = new Map()
       cached.bytes = 0
-      for (const key of remembered) removed.add(key)
       notKept.clear()
     } else if (op[0] === "remove") {
       dropEntry(cached, op[1])
-      if (remembered.has(op[1])) removed.add(op[1])
       notKept.delete(op[1])
     } else {
-      removed.delete(op[1])
       if (putEntry(cached, op[1], op[2])) notKept.delete(op[1])
       else notKept.add(op[1])
     }
   }
   saveEntries(session, cached)
-  const removedList = [...removed]
-  if (removedList.length !== copy.meta.removed.length || removedList.some((key) => !copy.meta.removed.includes(key))) {
-    saveMeta(session.partitionId, session.packageName, {...copy.meta, removed: removedList})
-  }
   logNotKept(session.packageName, [...notKept])
   return {notKept: [...notKept]}
-}
-
-/**
- * Adds `entries` the copy knows nothing about: keys it neither holds nor remembers as removed. For moving data the
- * package kept elsewhere before (it never replaces what the page wrote since). `removed` are keys that store
- * remembers as removed, which the copy then remembers too.
- */
-export function fillMiniappWebStorage(
-  session: MiniappWebStorageSession,
-  entries: Record<string, string>,
-  removed: readonly string[] = [],
-): void {
-  const copy = loadCopy(session)
-  if (!copy) return
-  const cached: CachedEntries = {...copy.cached, entries: new Map(copy.cached.entries)}
-  const remembered = new Set(copy.meta.removed)
-  const notKept: string[] = []
-  let changed = false
-  for (const [key, value] of Object.entries(entries)) {
-    if (typeof value !== "string" || remembered.has(key) || cached.entries.has(key)) continue
-    if (putEntry(cached, key, value)) changed = true
-    else notKept.push(key)
-  }
-  if (changed) saveEntries(session, cached)
-  const newlyRemoved = removed.filter(
-    (key) => session.rememberRemoved.includes(key) && !remembered.has(key) && !cached.entries.has(key),
-  )
-  if (newlyRemoved.length > 0) {
-    saveMeta(session.partitionId, session.packageName, {...copy.meta, removed: [...copy.meta.removed, ...newlyRemoved]})
-  }
-  logNotKept(session.packageName, notKept)
 }
 
 /** Tests only. */

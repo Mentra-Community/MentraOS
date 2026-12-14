@@ -6,6 +6,9 @@
 //   laptop → phone : {type: "respawn-bg"}              (background JSContext respawn — filesystem watcher fired in src/background)
 //   phone  → laptop: {type: "log", level, args, ...}  (forwarded console calls)
 //
+//   phone  ↔ laptop: {type: "cdp" | "cdp-ready" | "cdp-gone" | "screenshot", ...}
+//                                                   (the page's DevTools, see devtools.ts)
+//
 // Plus a hello handshake (`{type: "hello", protocol: "mentra-dev/1"}` →
 // `{type: "hello-ack"}`) so a phone connecting to the wrong sidecar (or an
 // older one) can detect mismatch.
@@ -19,8 +22,10 @@
 import {createHash} from "node:crypto"
 import {readdirSync, readFileSync, statSync, watch} from "fs"
 import {join, relative, sep} from "path"
-import JSZip from "jszip"
-import type {ServerWebSocket} from "bun"
+import {withHostVersion, withEnvironmentDefaults} from "./manifest.js"
+import type {Server, ServerWebSocket, WebSocketHandler} from "bun"
+import {buildReproducibleZip, type ZipFile} from "./reproducible-zip.js"
+import {withDevtoolsAgent, type DevtoolsHub, type PageLink} from "./devtools.js"
 
 export interface DevServerOptions {
   port: number
@@ -42,9 +47,17 @@ export interface DevServerOptions {
    * fresh code. Rejection is caught + logged; the broadcast still fires.
    */
   onBeforeBroadcast?: (type: "reload" | "respawn-bg") => Promise<void>
+  /**
+   * The ZIP `/__mentra_dev/bundle.zip` serves. Default: a snapshot of the
+   * project in `watchDir`. `dev --production` passes its production bundle,
+   * so both servers serve the one build.
+   */
+  bundleZip?: () => Promise<Uint8Array>
+  /** The page's DevTools on this computer: the phone's DevTools frames go to it (`devtools.ts`). */
+  devtools?: DevtoolsHub
 }
 
-interface ClientWsData {
+export interface ClientWsData {
   packageName: string | null
   remoteAddress: string
 }
@@ -179,13 +192,91 @@ export function reloadSignalsForBatch(events: Iterable<"reload" | "respawn-bg" |
   return signals
 }
 
+/** A running sidecar. */
+export interface DevSidecar {
+  stop: () => void
+  port: number
+  /**
+   * Take a `/__mentra_dev` WebSocket that reached another server of this
+   * process (the static server, through Mentra's dev relay, which carries
+   * one port): that server passes `websocket` as its own handlers, and the
+   * socket joins this sidecar's.
+   */
+  upgrade: (req: Request, server: Server<ClientWsData>) => Response | undefined
+  websocket: WebSocketHandler<ClientWsData>
+}
+
 /**
  * Start the sidecar. Returns a handle with `stop()` so dev.ts can clean up on
  * SIGINT.
  */
-export function startDevSidecar(options: DevServerOptions): {stop: () => void; port: number} {
+export function startDevSidecar(options: DevServerOptions): DevSidecar {
   const sockets = new Set<ServerWebSocket<ClientWsData>>()
+  const pageLinks = new WeakMap<ServerWebSocket<ClientWsData>, PageLink>()
+  const pageLink = (ws: ServerWebSocket<ClientWsData>): PageLink => {
+    let link = pageLinks.get(ws)
+    if (!link) {
+      link = {send: (frame) => ws.send(JSON.stringify(frame))}
+      pageLinks.set(ws, link)
+    }
+    return link
+  }
   const log = options.silent ? () => {} : (...args: unknown[]) => console.log(...args)
+
+  const websocket: WebSocketHandler<ClientWsData> = {
+    open(ws) {
+      sockets.add(ws)
+      // Quiet on connect — the `reload` line tells the dev their
+      // device is plugged into the sidecar. Otherwise normal HMR
+      // cycles (which respawn the JSContext + WebView) spam
+      // connected/disconnected pairs per filesystem change.
+    },
+    message(ws, message) {
+      let parsed: Inbound
+      try {
+        parsed = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Inbound
+      } catch {
+        return
+      }
+      if (options.devtools?.fromPhone(pageLink(ws), parsed as Record<string, unknown>)) return
+      switch (parsed.type) {
+        case "hello": {
+          // Echo back so the phone confirms the right server.
+          ws.send(JSON.stringify({type: "hello-ack", protocol: PROTOCOL_VERSION}))
+          return
+        }
+        case "log": {
+          const color = colorForLevel(parsed.level)
+          // Source-prefix lets devs tell UI ↔ background apart at a
+          // glance. UI cyan, MentraJS magenta.
+          const sourceTag =
+            parsed.source === "ui"
+              ? `${COLOR.cyan}[UI]${COLOR.reset}`
+              : `${COLOR.magenta}[MentraJS]${COLOR.reset}`
+          const tag = `${color}${parsed.level}${COLOR.reset}`
+          const body = formatLogArgs(parsed.args ?? [])
+          log(
+            `${COLOR.dim}${fmtTime(parsed.timestamp ?? Date.now())}${COLOR.reset} ${sourceTag} ${tag} ${body}`,
+          )
+          return
+        }
+      }
+    },
+    close(ws) {
+      sockets.delete(ws)
+      const link = pageLinks.get(ws)
+      if (link) options.devtools?.phoneClosed(link)
+      // Quiet on disconnect — see open(); steady-state HMR cycles
+      // through this constantly and there's nothing the dev does
+      // with the signal.
+    },
+  }
+  const upgrade = (req: Request, srv: Server<ClientWsData>): Response | undefined => {
+    const upgraded = srv.upgrade(req, {
+      data: {packageName: null, remoteAddress: srv.requestIP(req)?.address ?? "unknown"},
+    })
+    return upgraded ? undefined : new Response("WebSocket upgrade required", {status: 400})
+  }
 
   const server = Bun.serve<ClientWsData>({
     hostname: "0.0.0.0",
@@ -206,7 +297,7 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
         // Files are placed at the zip root (no enclosing folder). The
         // unpacker on the phone side requires miniapp.json to be at the
         // top level. Flat structure makes that contract clean.
-        return buildProjectZip(options.watchDir).then((buf) => {
+        return (options.bundleZip ?? (() => buildProjectZip(options.watchDir)))().then((buf) => {
           // `bun-types` typed Response body as ArrayBuffer / Blob / etc.
           // — but NOT a raw Uint8Array view. Pass the underlying buffer
           // slice instead so the response stream gets the exact bytes.
@@ -219,60 +310,10 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
           })
         })
       }
-      if (url.pathname === "/__mentra_dev") {
-        const upgraded = srv.upgrade(req, {
-          data: {packageName: null, remoteAddress: srv.requestIP(req)?.address ?? "unknown"},
-        })
-        if (upgraded) return undefined
-        return new Response("WebSocket upgrade required", {status: 400})
-      }
+      if (url.pathname === "/__mentra_dev") return upgrade(req, srv)
       return new Response("Not found", {status: 404})
     },
-    websocket: {
-      open(ws) {
-        sockets.add(ws)
-        // Quiet on connect — the `reload` line tells the dev their
-        // device is plugged into the sidecar. Otherwise normal HMR
-        // cycles (which respawn the JSContext + WebView) spam
-        // connected/disconnected pairs per filesystem change.
-      },
-      message(ws, message) {
-        let parsed: Inbound
-        try {
-          parsed = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Inbound
-        } catch {
-          return
-        }
-        switch (parsed.type) {
-          case "hello": {
-            // Echo back so the phone confirms the right server.
-            ws.send(JSON.stringify({type: "hello-ack", protocol: PROTOCOL_VERSION}))
-            return
-          }
-          case "log": {
-            const color = colorForLevel(parsed.level)
-            // Source-prefix lets devs tell UI ↔ background apart at a
-            // glance. UI cyan, MentraJS magenta.
-            const sourceTag =
-              parsed.source === "ui"
-                ? `${COLOR.cyan}[UI]${COLOR.reset}`
-                : `${COLOR.magenta}[MentraJS]${COLOR.reset}`
-            const tag = `${color}${parsed.level}${COLOR.reset}`
-            const body = formatLogArgs(parsed.args ?? [])
-            log(
-              `${COLOR.dim}${fmtTime(parsed.timestamp ?? Date.now())}${COLOR.reset} ${sourceTag} ${tag} ${body}`,
-            )
-            return
-          }
-        }
-      },
-      close(ws) {
-        sockets.delete(ws)
-        // Quiet on disconnect — see open(); steady-state HMR cycles
-        // through this constantly and there's nothing the dev does
-        // with the signal.
-      },
-    },
+    websocket,
   })
 
   // Filesystem watcher → broadcast reload or respawn-bg depending on which
@@ -346,6 +387,8 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
 
   return {
     port: options.port,
+    upgrade,
+    websocket,
     stop() {
       try {
         watcher?.close()
@@ -482,14 +525,6 @@ export function listProjectFiles(rootDir: string): ProjectFile[] {
   return out
 }
 
-/**
- * Every entry's timestamp, folders included: the earliest a ZIP can record.
- * With the entries in a fixed order too, the same files always make the same
- * ZIP, so the SHA-256 a served miniapp.json names still matches when the phone
- * fetches the ZIP a moment later.
- */
-const ZIP_ENTRY_DATE = new Date(Date.UTC(1980, 0, 1))
-
 /** The project as a phone installs it from the dev server. */
 export interface ProjectSnapshot {
   zip: Uint8Array
@@ -507,28 +542,63 @@ export interface ProjectSnapshot {
  * to be at the zip's top level. Flat structure keeps the contract clean
  * — the unpacker can fail loudly if the zip is malformed instead of
  * tolerating multiple shapes.
+ *
+ * The same files always make the same ZIP (`buildReproducibleZip`, as `pack`
+ * uses), so the SHA-256 a served miniapp.json names still matches when the
+ * phone fetches the ZIP a moment later.
  */
 export async function buildProjectSnapshot(rootDir: string): Promise<ProjectSnapshot> {
-  const zip = new JSZip()
   let manifest: string | null = null
-  const files = listProjectFiles(rootDir).sort((a, b) => (a.entry < b.entry ? -1 : a.entry > b.entry ? 1 : 0))
-  for (const {disk, entry} of files) {
+  const files: ZipFile[] = []
+  for (const {disk, entry} of listProjectFiles(rootDir)) {
     const abs = join(rootDir, disk)
     try {
-      const buf = readFileSync(abs)
-      zip.file(entry, buf, {date: ZIP_ENTRY_DATE})
-      if (entry === "miniapp.json") manifest = buf.toString("utf-8")
+      let buf: Buffer = readFileSync(abs)
+      if (entry === "miniapp.json") {
+        // The Mentra App release and the environment's defaults, as `pack` writes them: a development build is refused
+        // where its release would be, and reads the same settings.
+        // One that doesn't parse ships as it is, for the dev server to refuse.
+        manifest = buf.toString("utf-8")
+        let parsed: Record<string, unknown> | null = null
+        try {
+          parsed = JSON.parse(manifest) as Record<string, unknown>
+        } catch {}
+        if (parsed) {
+          let stamped = withHostVersion(parsed, rootDir)
+          try {
+            stamped = withEnvironmentDefaults(stamped)
+          } catch (error) {
+            // Shipped as written, the default doesn't match its setting and the Mentra App says so.
+            console.error(`[__mentra_dev] ${(error as Error).message}`)
+          }
+          if (stamped !== parsed) {
+            manifest = `${JSON.stringify(stamped, null, 2)}\n`
+            buf = Buffer.from(manifest, "utf-8")
+          }
+        }
+      }
+      files.push({entry, bytes: buf})
     } catch (err) {
       console.warn(`[__mentra_dev] failed to read ${disk}, skipping:`, err)
     }
   }
-  // JSZip dates the folders it adds for nested entries with the current time.
-  zip.forEach((_path, file) => {
-    file.date = ZIP_ENTRY_DATE
-  })
-  // STORE (no compression) — small project trees, deterministic, fast.
-  const bytes = await zip.generateAsync({type: "uint8array", compression: "STORE"})
+  // The page runs the DevTools agent first (`devtools.ts`): a development build is always inspectable.
+  const uiEntry = (uiEntryOf(manifest) ?? "").replace(/^(\.?\/)+/, "")
+  const page = files.find((file) => file.entry === uiEntry)
+  if (page) page.bytes = Buffer.from(withDevtoolsAgent(Buffer.from(page.bytes).toString("utf-8")), "utf-8")
+  // STORE (no compression) — small project trees, fast.
+  const bytes = await buildReproducibleZip(files, "STORE")
   return {zip: bytes, sha256: createHash("sha256").update(bytes).digest("hex"), manifest}
+}
+
+/** The `entry.ui` a miniapp.json's text names, if any. */
+function uiEntryOf(manifest: string | null): string | null {
+  try {
+    const ui = (JSON.parse(manifest ?? "null") as {entry?: {ui?: unknown}} | null)?.entry?.ui
+    return typeof ui === "string" ? ui : null
+  } catch {
+    return null
+  }
 }
 
 /** {@link buildProjectSnapshot}'s ZIP alone. */

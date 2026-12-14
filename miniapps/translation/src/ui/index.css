@@ -1,5 +1,30 @@
-@import url("https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@400;500;600;700&display=swap");
 @import "tailwindcss";
+
+/* Red Hat Display (SIL Open Font License), bundled: the miniapp's page loads nothing from other hosts. */
+@font-face {
+  font-family: "Red Hat Display";
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/RedHatDisplay-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Red Hat Display";
+  font-weight: 500;
+  font-display: swap;
+  src: url("./assets/fonts/RedHatDisplay-Medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Red Hat Display";
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/RedHatDisplay-SemiBold.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Red Hat Display";
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/RedHatDisplay-Bold.ttf") format("truetype");
+}
 
 /* Class-based dark mode: `dark:` utilities apply when `<html class="dark">` is
    set (synced from the host color scheme by MentraProvider). */

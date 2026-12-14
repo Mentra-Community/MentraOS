@@ -8,18 +8,21 @@
  *    be reached, or Core refuses the call, the install goes on, as for an entry only the phone can reach.
  * 4. Ask the person, unless the install is headless. First the age gate: a miniapp rated above the host app's own
  *    rating needs the person's declared age to be old enough. A headless install meets the gate when it first opens.
- * 5. Check the phone can run it: `minHostVersion` and `sdkVersion`. `hardwareRequirements` describe the glasses, which
+ * 5. Check the phone can run it: `minHostVersion`. `hardwareRequirements` describe the glasses, which
  *    may not be paired yet, so they never refuse an install: the sheet says what the paired glasses lack.
  * 6. Download the ZIP (answering its server's challenge), check its SHA-256, and install it through the shared
- *    installer, which checks the ZIP's own package name and version and applies the signing and version rules.
+ *    installer, which checks the ZIP's own package name and version and applies the signing rule. What the URL
+ *    serves replaces what is installed, whatever the two versions are.
  *
- * A local-network address (spec, "Local-network miniapps") has no domain to own a package name, so it installs as a
- * development build of the name it serves, over HTTP or HTTPS: never registered, never updated from its URL, with
- * its own data, tokens marked as a local build's, and no system privileges ({@link installLocalBuild}).
+ * A development build (spec, "Miniapps served from a developer's computer") installs as the package's dev or local
+ * app (`<pkg>@dev`, `<pkg>@local`), beside any release of the name: never registered, with no domain rule, updated
+ * from its address only, with its own data, tokens marked as a local build's, and no system privileges
+ * ({@link installLocalBuild}). A local address has no domain to own a package name, so whatever it serves is one, over
+ * HTTP or HTTPS. Mentra's dev relay serves one to its developer (`mentra dev`, signed in), or with `--share` to anyone,
+ * who answers its sign-in challenge. A system miniapp and a Fleet assignment install the release, and never touch either.
  */
 import type {FleetInstallFailureReason, RegistryRegisterRequest, RegistryRegisterResponse} from "@mentra/cloud-protocol"
 import {
-  isLocalNetworkHost,
   normalizeMiniappUrl,
   ServedMiniappManifestSchema,
   type ServedMiniappManifest,
@@ -41,14 +44,13 @@ import {
   missingRequiredHardware,
   type MiniappVersionPolicy,
 } from "./miniappInstallCompatibility"
-import {
-  installLocalBuild,
-  restoreInstalledRelease,
-  type LocalBuildInstall,
-  type LocalBuildServer,
-} from "./localBuildInstall"
+import {installLocalBuild, type LocalBuildInstall} from "./localBuildInstall"
+import {selectInstallTarget} from "./miniappInstallTarget"
+import {miniappPins, type MiniappPinReader} from "./miniappPins"
 import {installMiniappRelease, MiniappInstallCancelledError, type ReleaseInstallOptions} from "./miniappReleaseInstall"
-import {miniappUpdateUrl} from "./miniappUrlUpdates"
+import {miniappAppId, type MiniappAppOrigin} from "./miniappAppId"
+import {developmentReloadUrl, miniappUpdateUrl, servedReload} from "./miniappUrlUpdates"
+import {isDevelopmentBuildUrl, isDevelopmentRelayUrl} from "./developmentAddress"
 import {isSystemMiniappPackage} from "./SystemMiniappPolicy"
 import {firstPartyMiniappUrl} from "./systemMiniappTrust"
 
@@ -64,6 +66,8 @@ export interface MiniappInstallPreview {
   host: string
   /** A local-network address: the sheet says "From your local network", with the address. */
   local: boolean
+  /** A development build (`<pkg>@dev` or `<pkg>@local`): a link asks too, as it never installs one unasked. */
+  development: boolean
   packageName: string
   name: string
   /** The icon `miniapp.json` names, as an absolute HTTPS URL. */
@@ -106,10 +110,11 @@ export interface InstallMiniappOptions {
 export interface InstallMiniappResult {
   /**
    * `installed`: this release installed. `opened`: nothing installed, because the package is installed from this URL
-   * already, or a newer release of it is; the caller opens it, if it opens anything. `deferred`: a headless update of
-   * a running miniapp waits for it to stop, or for the person's answer to the update prompt.
+   * already; the caller opens it, if it opens anything. `deferred`: a headless update of a running miniapp waits for
+   * it to stop, or for the person's answer to the update prompt.
    */
   status: "installed" | "opened" | "deferred"
+  /** The app to open: the release's package name, or a dev or local app's id (`<pkg>@dev`). */
   packageName: string
   /** The installed version: the new release, or the one that stays. */
   version: string
@@ -132,6 +137,8 @@ export type InstallMiniappErrorCode =
   | "cancelled"
   | "integrity"
   | "signature_invalid"
+  | "pin_unlisted"
+  | "pin_hash_changed"
 
 export class InstallMiniappError extends Error {
   readonly code: InstallMiniappErrorCode
@@ -161,16 +168,14 @@ export interface InstallMiniappDependencies {
   requireRegistry(): boolean
   /** Core's answer (`POST /api/client/registry/register`). Rejects when Core can't be reached or refuses the call. */
   register(request: RegistryRegisterRequest): Promise<RegistryRegisterResponse>
-  /** The active installed release (not a development build), or null. */
-  activeRelease(packageName: string): {version: string; identity: MiniappReleaseIdentity | null} | null
-  /** A development build (a local-network install, a development server or snapshot) runs instead of the release. */
-  hasDevelopmentSelection(packageName: string): boolean
+  /** The active installed release of an app (a release's package name, or `<pkg>@dev`), or null. */
+  activeRelease(appId: string): {version: string; identity: MiniappReleaseIdentity | null} | null
+  /** The pin that holds the package to one version, or null for latest (`miniappPins`). */
+  pinFor: MiniappPinReader
   /** The deployment allows development builds of the package, local-network builds included. */
   developmentAllowed(packageName: string): boolean
   /** The URL an installed release updates from, or undefined. */
   updateUrl(packageName: string, identity: MiniappReleaseIdentity | null): string | undefined
-  /** Throws when a newer release of the package is installed. */
-  assertCanInstallVersion(packageName: string, version: string): void
   /** The deployment lets this release run once it is installed, for an install that came in this way. */
   allowsRelease(
     packageName: string,
@@ -185,13 +190,11 @@ export interface InstallMiniappDependencies {
   checkAge(miniapp: AgeRatedMiniapp): Promise<AgeGateVerdict>
   /** What the phone can run (its Mentra App and SDK versions), or null when the host configured none. */
   compatibilityPolicy(): MiniappVersionPolicy | null
-  /** The required hardware of these `hardwareRequirements` that the paired glasses (or none) lack. */
-  missingHardware(hardwareRequirements: unknown): HardwareType[]
+  /** The required hardware of a release's `miniapp.json` that the paired glasses (or none) lack. */
+  missingHardware(release: {hardwareRequirements?: unknown; permissions?: unknown}): HardwareType[]
   install(bundleUrl: string, options: ReleaseInstallOptions): Promise<void>
-  /** Install a local-network build of the package ({@link installLocalBuild}). */
+  /** Install a local build of the package ({@link installLocalBuild}). */
   installLocal(bundleUrl: string, install: LocalBuildInstall): Promise<void>
-  /** Run the installed release again in place of a development build of its name ({@link restoreInstalledRelease}). */
-  restoreRelease(packageName: string, isCancelled: () => boolean): Promise<void>
   /** Keep only these releases of the package. */
   keepVersions(packageName: string, versions: string[]): Promise<void>
   /** Changes when the engine session ends; an install started before then never commits. */
@@ -215,7 +218,29 @@ export function createMiniappInstaller(
 
     const target = normalizeMiniappUrl(url)
     if (!target) throw new InstallMiniappError("not_a_miniapp", `${url} is not an HTTPS miniapp URL`)
-    if (target.kind === "local") return installFromLocalNetwork(deps, target, options, cancelled, assertCurrent)
+    if (target.kind === "local") {
+      assertPersonInstalls(target.url, options)
+      const served = await readServedManifest(deps, target.url, true)
+      assertCurrent()
+      return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
+    }
+    // Mentra's dev relay serves the package's dev app (`mentra dev`, signed in) to its developer, or shared to anyone,
+    // who signs in.
+    if (isDevelopmentRelayUrl(target.url)) {
+      assertPersonInstalls(target.url, options)
+      const served = await readServedManifest(deps, target.url, false)
+      assertCurrent()
+      if (!developmentReloadUrl(servedReload(served.manifest), served.url)) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} serves no development build`)
+      }
+      if (served.challenge && served.challenge.packageName !== served.manifest.packageName) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} asked for sign-in as another package`)
+      }
+      if (!isDevelopmentBuildUrl(served.url, target.url) || !isDevelopmentBuildUrl(served.bundleUrl, target.url)) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} serves a development build from elsewhere`)
+      }
+      return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
+    }
     const served = await readServedManifest(deps, target.url, false)
     assertCurrent()
     const {manifest} = served
@@ -227,16 +252,30 @@ export function createMiniappInstaller(
       )
     }
 
-    // A miniapp installed from this URL opens, unless a development build of its name runs in its place: installing
-    // it again replaces that build. Fleet's reconciler decides for itself what an assignment installs.
+    // The build to install: `bundle`, or the version a pin holds the package to.
+    const selected = selectInstallTarget(packageName, manifest, deps.pinFor)
+
+    // A miniapp installed from this URL opens. Fleet's reconciler decides for itself what an assignment installs. A
+    // dev or local app of the package is another app, which this never touches.
     const active = deps.activeRelease(packageName)
-    options.onResolved?.(packageName, active?.version ?? null, manifest.version)
-    if (options.source !== "assignment" && active && !deps.hasDevelopmentSelection(packageName)) {
+    options.onResolved?.(packageName, active?.version ?? null, selected.ok ? selected.build.version : manifest.version)
+    if (options.source !== "assignment" && active) {
       const installedFrom = deps.updateUrl(packageName, active.identity)
       if (installedFrom && normalizeMiniappUrl(installedFrom)?.url === target.url) {
         return {status: "opened", packageName, version: active.version}
       }
     }
+
+    // A pin that can't be met installs nothing, and what is installed stays.
+    if (!selected.ok) {
+      throw new InstallMiniappError(
+        selected.reason,
+        `${packageName} is pinned to ${selected.pin.version}, which ${target.url} can't serve (${selected.reason})`,
+      )
+    }
+    const {build} = selected
+    const buildUrl = servedFileUrl(build.url, served.url, false)
+    if (!buildUrl) throw new InstallMiniappError("not_a_miniapp", `${target.url} names no bundle it may serve`)
 
     if (!isPackageNameAllowedForUrl(packageName, target.url) || !isPackageNameAllowedForUrl(packageName, served.url)) {
       throw new InstallMiniappError("domain_mismatch", `${target.host} can't serve ${packageName}`)
@@ -255,47 +294,25 @@ export function createMiniappInstaller(
       url: target.url,
       host: target.host,
       local: false,
+      development: false,
       packageName,
       name: manifest.name,
       iconUrl: served.iconUrl,
       ageRating: manifest.ageRating ?? null,
       private: Boolean(served.challenge),
       alreadyInstalled: active !== null,
-      missingHardware: deps.missingHardware(manifest.hardwareRequirements),
+      missingHardware: deps.missingHardware(manifest),
     }
 
-    // A newer release is installed already: it stays, and opens. Where a development build of its name runs in its
-    // place, installing the URL again brings that release back.
-    try {
-      deps.assertCanInstallVersion(packageName, manifest.version)
-    } catch (error) {
-      if (!isNewerInstalled(error)) throw installError(error, packageName)
-      if (options.source !== "assignment" && deps.hasDevelopmentSelection(packageName)) {
-        if (options.confirm) {
-          await askToInstall(deps, options.confirm, preview, assertCurrent)
-          assertCurrent()
-        }
-        try {
-          await deps.restoreRelease(packageName, cancelled)
-        } catch (restoreError) {
-          if (restoreError instanceof MiniappInstallCancelledError || cancelled()) {
-            throw new InstallMiniappError("cancelled", `The install of ${packageName} was cancelled`, {
-              cause: restoreError,
-            })
-          }
-          throw installError(restoreError, packageName)
-        }
-      }
-      return {status: "opened", packageName, version: active?.version ?? manifest.version}
-    }
-
+    // What the URL serves replaces a release installed from elsewhere, whatever version is installed: versions are
+    // never compared.
     const identity: InstallableReleaseIdentity = {
       source: "url",
       sourceUrl: target.url,
-      bundleSha256: manifest.bundle.sha256,
+      bundleSha256: build.sha256,
       ...(served.challenge ? {private: true} : {}),
     }
-    if (!deps.allowsRelease(packageName, manifest.version, identity, options.source)) {
+    if (!deps.allowsRelease(packageName, build.version, identity, options.source)) {
       throw new InstallMiniappError(
         "access_denied",
         `This deployment doesn't allow installing ${packageName} from a URL`,
@@ -307,22 +324,22 @@ export function createMiniappInstaller(
       assertCurrent()
     }
 
-    const policy = assertCompatible(deps, manifest)
+    // The top-level fields describe the latest build; a pinned build's are only in its ZIP, which the installer checks.
+    if (!selected.pinned) assertCompatible(deps, manifest)
 
     const headless = !options.confirm
     try {
-      await deps.install(served.bundleUrl, {
+      await deps.install(buildUrl, {
         expectedPackageName: packageName,
-        expectedVersion: manifest.version,
-        expectedBundleSha256: manifest.bundle.sha256,
-        ...(policy ? {compatibilityPolicy: policy} : {}),
+        expectedVersion: build.version,
+        expectedBundleSha256: build.sha256,
         releaseIdentity: identity,
         // The installer reads the identity after the download, so a ZIP whose server alone asked for sign-in is
         // recorded as private too.
         downloadBundle: (bundleUrl) =>
           deps.fetchBundle(bundleUrl, {
             packageName,
-            sha256: manifest.bundle.sha256,
+            sha256: build.sha256,
             onChallenge: () => {
               identity.private = true
             },
@@ -336,54 +353,62 @@ export function createMiniappInstaller(
       })
     } catch (error) {
       if (error instanceof MiniappRunningError) {
-        return {status: "deferred", packageName, version: active?.version ?? manifest.version}
+        return {status: "deferred", packageName, version: active?.version ?? build.version}
       }
       if (error instanceof MiniappInstallCancelledError || cancelled()) {
         throw new InstallMiniappError("cancelled", `The install of ${packageName} was cancelled`, {cause: error})
-      }
-      // Another install of a newer release committed first.
-      if (isNewerInstalled(error)) {
-        return {status: "opened", packageName, version: deps.activeRelease(packageName)?.version ?? manifest.version}
       }
       throw installError(error, packageName)
     }
 
     await deps
-      .keepVersions(packageName, [manifest.version, ...(active ? [active.version] : [])])
-      .catch((error) => deps.warn(`Could not remove older releases of ${packageName}`, error))
-    return {status: "installed", packageName, version: manifest.version}
+      .keepVersions(packageName, [build.version, ...(active ? [active.version] : [])])
+      .catch((error) => deps.warn(`Could not remove other releases of ${packageName}`, error))
+    return {status: "installed", packageName, version: build.version}
+  }
+}
+
+/** Only the person installs a development build: never Fleet or a system miniapp. */
+function assertPersonInstalls(url: string, options: InstallMiniappOptions): void {
+  if (options.source === "assignment" || options.source === "system") {
+    throw new InstallMiniappError(
+      "not_a_miniapp",
+      `${url} serves a development build, which only the person's own link, scan or paste installs`,
+    )
   }
 }
 
 /**
- * A miniapp at a local-network address: a development build of the name it serves. Only the person installs one
- * (never Fleet or a system miniapp), and nothing registers it or checks its name against a domain. It installs beside
- * any release of that name, which it stands in for until that release is installed again or the package is
- * uninstalled; the signing rule still applies.
+ * A development build: the dev app (`<pkg>@dev`) of the package it serves when its server names a console
+ * (`mentra dev`), else its local-network app (`<pkg>@local`, a local address only). Nothing registers it or checks
+ * its name against a domain. It installs beside any release of that name, and both run; the signing rule applies
+ * within the app. When the app is installed from this address already, with the build it serves now, it opens.
  */
-async function installFromLocalNetwork(
+async function installDevelopmentBuild(
   deps: InstallMiniappDependencies,
-  target: {url: string; host: string},
+  target: {url: string; host: string; kind: "public" | "local"},
+  served: ServedRelease,
   options: InstallMiniappOptions,
   cancelled: () => boolean,
   assertCurrent: () => void,
 ): Promise<InstallMiniappResult> {
-  if (options.source === "assignment" || options.source === "system") {
-    throw new InstallMiniappError(
-      "not_a_miniapp",
-      `${target.url} is on the local network, which only the person's own link, scan or paste installs from`,
-    )
-  }
-  const served = await readServedManifest(deps, target.url, true)
-  assertCurrent()
   const {manifest} = served
   const packageName = manifest.packageName
-  options.onResolved?.(packageName, deps.activeRelease(packageName)?.version ?? null, manifest.version)
+  // A server that names its console (`mentra dev`) is the package's dev app; a bare ZIP its local-network app.
+  const reloadUrl = developmentReloadUrl(servedReload(manifest), served.url)
+  const origin: Exclude<MiniappAppOrigin, "release"> = reloadUrl ? "dev" : "local"
+  const appId = miniappAppId(packageName, origin)
+  const installed = deps.activeRelease(appId)
+  options.onResolved?.(appId, installed?.version ?? null, manifest.version)
   if (!deps.developmentAllowed(packageName)) {
-    throw new InstallMiniappError(
-      "access_denied",
-      `This deployment doesn't allow local-network builds of ${packageName}`,
-    )
+    throw new InstallMiniappError("access_denied", `This deployment doesn't allow development builds of ${packageName}`)
+  }
+  if (
+    installed?.identity?.source === "local" &&
+    installed.identity.sourceUrl === target.url &&
+    installed.identity.bundleSha256 === manifest.bundle.sha256
+  ) {
+    return {status: "opened", packageName: appId, version: installed.version}
   }
 
   if (options.confirm) {
@@ -393,30 +418,30 @@ async function installFromLocalNetwork(
       {
         url: target.url,
         host: target.host,
-        local: true,
+        local: target.kind === "local",
+        development: true,
         packageName,
         name: manifest.name,
         iconUrl: served.iconUrl,
         ageRating: manifest.ageRating ?? null,
         private: false,
-        alreadyInstalled: deps.activeRelease(packageName) !== null || deps.hasDevelopmentSelection(packageName),
-        missingHardware: deps.missingHardware(manifest.hardwareRequirements),
+        alreadyInstalled: installed !== null,
+        missingHardware: deps.missingHardware(manifest),
       },
       assertCurrent,
     )
     assertCurrent()
   }
 
-  const policy = assertCompatible(deps, manifest)
-  const server = developmentServer(manifest, target.url, served.iconUrl)
+  assertCompatible(deps, manifest)
   try {
     await deps.installLocal(served.bundleUrl, {
       packageName,
+      app: origin,
       version: manifest.version,
       sourceUrl: target.url,
       sha256: manifest.bundle.sha256,
-      ...(server ? {server} : {}),
-      ...(policy ? {compatibilityPolicy: policy} : {}),
+      ...(reloadUrl ? {reloadUrl} : {}),
       downloadBundle: (bundleUrl) =>
         deps.fetchBundle(bundleUrl, {packageName, sha256: manifest.bundle.sha256, onChallenge: () => {}, local: true}),
       isCancelled: cancelled,
@@ -427,7 +452,7 @@ async function installFromLocalNetwork(
     }
     throw installError(error, packageName)
   }
-  return {status: "installed", packageName, version: manifest.version}
+  return {status: "installed", packageName: appId, version: manifest.version}
 }
 
 /**
@@ -466,65 +491,16 @@ async function confirmInstall(
   if (!accepted) throw new InstallMiniappError("cancelled", `The install of ${preview.packageName} was declined`)
 }
 
-/** The phone's compatibility policy, once the manifest is known to pass it; null when none. */
-function assertCompatible(
-  deps: InstallMiniappDependencies,
-  manifest: ServedMiniappManifest,
-): MiniappVersionPolicy | null {
+/** Refuses, before the download, a miniapp whose served manifest this phone can't run. The installer checks the ZIP's. */
+function assertCompatible(deps: InstallMiniappDependencies, manifest: ServedMiniappManifest): void {
   const policy = deps.compatibilityPolicy()
-  if (!policy) return null
+  if (!policy) return
   const compatibility = checkMiniappRunsOnPhone(manifest, policy)
   if (!compatibility.compatible) {
     throw new InstallMiniappError(
       "needs_newer_app",
       `${manifest.name} can't run on this phone: ${compatibility.reason}`,
     )
-  }
-  return policy
-}
-
-/**
- * The development server a local-network build's `miniapp.json` names in `development` (as `mentra dev` serves it):
- * the build then loads live from its URL, and the server reloads it over `development.reload`, on the same host.
- * Read for local-network URLs only. Undefined when it names none: the installed snapshot is the build.
- */
-function developmentServer(
-  manifest: ServedMiniappManifest,
-  url: string,
-  iconUrl: string | null,
-): LocalBuildServer | undefined {
-  const raw = manifest as ServedMiniappManifest & Record<string, unknown>
-  const development = raw.development
-  if (!development || typeof development !== "object" || Array.isArray(development)) return undefined
-  const {reload, mdns} = development as {reload?: unknown; mdns?: unknown}
-  let devPort: number | undefined
-  if (typeof reload === "string") {
-    try {
-      const parsed = new URL(reload)
-      const port = Number(parsed.port)
-      if ((parsed.protocol === "ws:" || parsed.protocol === "wss:") && Number.isInteger(port) && port > 0) {
-        devPort = port
-      }
-    } catch {
-      // No reload channel: the build runs live without hot reload.
-    }
-  }
-  // A `.local` name the phone may reach the same server by after its address changes.
-  const mdnsHost =
-    typeof mdns === "string" && /\.local$/i.test(mdns.trim()) && isLocalNetworkHost(mdns.trim()) ? mdns.trim() : ""
-  const devUrl = url.replace(/\/+$/, "")
-  return {
-    name: manifest.name,
-    iconUrl: iconUrl ?? `${devUrl}/icon.png`,
-    devUrl,
-    ...(devPort ? {devPort} : {}),
-    mdnsHost,
-    ...(typeof raw.type === "string" ? {type: raw.type as LocalBuildServer["type"]} : {}),
-    ...(Array.isArray(raw.permissions) ? {permissions: raw.permissions as LocalBuildServer["permissions"]} : {}),
-    ...(Array.isArray(raw.hardwareRequirements)
-      ? {hardwareRequirements: raw.hardwareRequirements as LocalBuildServer["hardwareRequirements"]}
-      : {}),
-    ...(Array.isArray(raw.actions) ? {actions: raw.actions as LocalBuildServer["actions"]} : {}),
   }
 }
 
@@ -543,7 +519,7 @@ interface ServedRelease {
  * local network too).
  */
 async function readServedManifest(
-  deps: InstallMiniappDependencies,
+  deps: Pick<InstallMiniappDependencies, "fetchManifest">,
   url: string,
   local: boolean,
 ): Promise<ServedRelease> {
@@ -575,7 +551,7 @@ async function readServedManifest(
     throw new InstallMiniappError("network", `${manifestUrl} answered ${status}`)
   }
   // Nothing checks a local build's name against a domain, so it must come from the local network.
-  if (local && !isLocalNetworkUrl(response.url)) {
+  if (local && !isDevelopmentBuildUrl(response.url, url)) {
     throw new InstallMiniappError("not_a_miniapp", `${manifestUrl} redirected off the local network`)
   }
   let raw: unknown
@@ -606,17 +582,9 @@ function servedFileUrl(path: string, base: string, local: boolean): string | nul
   try {
     const resolved = new URL(path.trim(), base)
     if (resolved.protocol === "https:") return resolved.href
-    return local && resolved.protocol === "http:" && isLocalNetworkUrl(resolved.href) ? resolved.href : null
+    return local && resolved.protocol === "http:" && isDevelopmentBuildUrl(resolved.href, base) ? resolved.href : null
   } catch {
     return null
-  }
-}
-
-function isLocalNetworkUrl(url: string): boolean {
-  try {
-    return isLocalNetworkHost(new URL(url).hostname)
-  } catch {
-    return false
   }
 }
 
@@ -650,11 +618,6 @@ async function register(deps: InstallMiniappDependencies, url: string, manifest:
     }
     throw new InstallMiniappError("not_a_miniapp", `Core found ${url} is not a miniapp (${String(answer.reason)})`)
   }
-}
-
-/** The version rule refused the release because a newer one is installed (`assertMiniappUpdateVersion`). */
-function isNewerInstalled(error: unknown): boolean {
-  return error instanceof Error && /^Cannot install .+: version .+ is already installed$/.test(error.message)
 }
 
 /** Map an installer or download failure to its code. Never the error text. */
@@ -692,7 +655,7 @@ function installError(error: unknown, packageName: string): InstallMiniappError 
   return fail("network")
 }
 
-/** A miniapp URL at a local-network address: it installs as a local build (see the module comment). */
+/** A miniapp URL at a local address: it installs as a local build (see the module comment). */
 export function isLocalNetworkMiniappUrl(url: string): boolean {
   return normalizeMiniappUrl(url)?.kind === "local"
 }
@@ -709,29 +672,24 @@ const engineDependencies: InstallMiniappDependencies = {
     const version = appRegistry.getActiveReleaseVersion(packageName)
     return version ? {version, identity: appRegistry.getReleaseIdentity(packageName, version)} : null
   },
-  hasDevelopmentSelection: (packageName) => appRegistry.hasDevelopmentSelection(packageName),
+  pinFor: miniappPins.pinFor,
   developmentAllowed: (packageName) => isDevMiniappAllowed(packageName),
   updateUrl: (packageName, identity) =>
     miniappUpdateUrl(packageName, identity, {
       isSystemPackage: isSystemMiniappPackage,
       firstPartyUrl: (name) => firstPartyMiniappUrl(getConfigValues(), name),
     }),
-  assertCanInstallVersion: (packageName, version) => appRegistry.assertCanInstallVersion(packageName, version),
   // A Fleet assignment is its workspace's administration, which the deployment's policy weighs apart from development.
   allowsRelease: (packageName, version, identity, source) =>
     isInstalledMiniappAllowed(packageName, version, identity, {assigned: source === "assignment"}),
   checkAge: (miniapp) => checkMiniappAge(miniapp, {interactive: true}),
-  compatibilityPolicy: () => {
-    const policy = localMiniappRuntime.currentInstallCompatibilityPolicy()
-    return policy ? {hostVersion: policy.hostVersion, supportedSdkRange: policy.supportedSdkRange} : null
-  },
-  missingHardware: (hardwareRequirements) => {
+  compatibilityPolicy: () => ({hostVersion: getConfigValues().hostVersion}),
+  missingHardware: (release) => {
     const capabilities = localMiniappRuntime.currentInstallCompatibilityPolicy()?.hardwareCapabilities
-    return capabilities ? missingRequiredHardware(hardwareRequirements, capabilities) : []
+    return capabilities ? missingRequiredHardware(release, capabilities) : []
   },
   install: (bundleUrl, options) => installMiniappRelease(bundleUrl, options),
   installLocal: (bundleUrl, install) => installLocalBuild(bundleUrl, install),
-  restoreRelease: (packageName, isCancelled) => restoreInstalledRelease(packageName, {isCancelled}),
   keepVersions: (packageName, versions) => appRegistry.gcReleaseVersions(packageName, versions),
   installSession: () => localMiniappRuntime.installSession(),
   warn: (message, error) => console.warn(`installMiniapp: ${message}`, error ?? ""),
@@ -751,6 +709,8 @@ const FLEET_INSTALL_REASON: Record<InstallMiniappErrorCode, FleetInstallFailureR
   cancelled: "user_cancelled",
   integrity: "download_failed",
   signature_invalid: "signature_invalid",
+  pin_unlisted: "pin_unlisted",
+  pin_hash_changed: "pin_hash_changed",
 }
 
 /**
@@ -766,6 +726,31 @@ export function installMiniapp(url: string, options: InstallMiniappOptions): Pro
   return engineInstaller(url, options)
 }
 
+/** What a miniapp URL's `miniapp.json` says about the miniapp, for showing it before it is installed. */
+export interface MiniappListing {
+  packageName: string
+  name: string
+  /** The icon `miniapp.json` names, as an absolute HTTPS URL. */
+  iconUrl: string | null
+  version: string
+}
+
+/**
+ * Read the miniapp at an HTTPS miniapp URL without installing it: its `miniapp.json`, with a sign-in challenge
+ * answered as an install answers it. Nothing is registered, downloaded or installed. Throws {@link InstallMiniappError}.
+ */
+export async function readMiniappListing(
+  url: string,
+  deps: Pick<InstallMiniappDependencies, "fetchManifest"> = engineDependencies,
+): Promise<MiniappListing> {
+  const target = normalizeMiniappUrl(url)
+  if (!target || target.kind === "local") {
+    throw new InstallMiniappError("not_a_miniapp", `${url} is not an HTTPS miniapp URL`)
+  }
+  const {manifest, iconUrl} = await readServedManifest(deps, target.url, false)
+  return {packageName: manifest.packageName, name: manifest.name, iconUrl, version: manifest.version}
+}
+
 /** `installer`, reporting each attempt to Fleet as `installMiniapp` describes. Exported for tests. */
 export function withFleetReport(
   installer: (url: string, options: InstallMiniappOptions) => Promise<InstallMiniappResult>,
@@ -778,7 +763,9 @@ async function reportAttempt(
   url: string,
   options: InstallMiniappOptions,
 ): Promise<InstallMiniappResult> {
-  const source = options.source === "assignment" ? "assignment" : options.source === "local" ? "local" : "url"
+  // A local address installs a local build, whichever way it came in.
+  const local = normalizeMiniappUrl(url)?.kind === "local"
+  const source = options.source === "assignment" ? "assignment" : local ? "local" : "url"
   // What the installer resolved: the package and the release it replaces, for an update and for a failure.
   type Attempt = {packageName: string; previousVersion: string | null; version: string}
   let attempt: Attempt | null = null

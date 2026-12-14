@@ -36,6 +36,21 @@ final class MentraLivePairingStateMachineTests: XCTestCase {
         machine.onAuthRejection(secureFirmware: true, explicitAttempt: explicit, nowMs: now)
     }
 
+    func testRefusedGlassesOpeningAWindowOfferATakeBackThenRefuseAgain() {
+        var machine = Machine()
+        machine.restore(values: [Machine.keyState: "pairing_rejected"], savedDeviceId: device, nowMs: t0)
+        // Pair Again is already the explicit choice: its scan seeing the window changes nothing.
+        XCTAssertEqual(
+            machine.onAdvertisement(pairingMode: true, ownerChanged: false, generation: nil, nowMs: t0, explicitAttempt: true).effect,
+            .none
+        )
+        let opened = machine.onAdvertisement(pairingMode: true, ownerChanged: false, generation: nil, nowMs: t0)
+        XCTAssertEqual(opened.effect, .pause)
+        XCTAssertTrue(machine.isPaused)
+        XCTAssertEqual(machine.onTick(nowMs: t0 + 150_000).effect, .reject)
+        XCTAssertEqual(machine.state, .rejected)
+    }
+
     func testV4NoticePausesForTheWindowPlusMarginWithoutA300sClamp() {
         var machine = Machine()
         XCTAssertEqual(enter(&machine).effect, .pause)
@@ -195,7 +210,8 @@ final class MentraLivePairingStateMachineTests: XCTestCase {
             advertising.onAdvertisement(pairingMode: true, ownerChanged: false, generation: 3, nowMs: at)
             XCTAssertEqual(reject(&advertising, at + 1_000).effect, MentraLivePairingEffect.none)
         }
-        XCTAssertEqual(advertising.state, .normal)
+        // An advertised window pauses this phone, as the notice would.
+        XCTAssertTrue(advertising.isPaused)
         // The streak starts fresh once pairing mode is no longer advertised.
         advertising.onAdvertisement(pairingMode: false, ownerChanged: false, generation: 3, nowMs: t0 + 200_000)
         XCTAssertEqual(reject(&advertising, t0 + 200_500).effect, MentraLivePairingEffect.none)

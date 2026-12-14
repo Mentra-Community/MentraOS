@@ -17,7 +17,6 @@
  * | `GET /membership-intervals?after=&limit=`                 | fleet        | `MembershipIntervalsResponse`               |
  * | `GET /workspaces/:workspaceId/members`                    | fleet        | `WorkspaceMembersResponse`, or 404          |
  * | `GET /users/:mentraUserId/managing-workspace`             | fleet        | `ManagingWorkspaceResponse`                 |
- * | `POST /credentials`                                       | store        | `{credentialId, token}`                     |
  * | `POST /users/resolve-email`                               | store        | `{mentraUserId}`, or 404 `user_not_found`   |
  * | `PUT /workspaces/:workspaceId/deletion-holds/:service`    | `:service`   | `DeletionHoldsResponse`                     |
  * | `DELETE /workspaces/:workspaceId/deletion-holds/:service` | `:service`   | `DeletionHoldsResponse`                     |
@@ -81,7 +80,6 @@ import {
   type MembershipCheckResponse,
   type PrincipalResponse,
   type ResolveEmailResponse,
-  type ServiceCredentialResponse,
   type WorkspaceCapability,
   type MembershipIntervalsResponse,
   type WorkspaceChangesResponse,
@@ -95,7 +93,7 @@ import {MENTRA_TENANT_ID} from "../../services/signin/config"
 import {findOrCreateUser, isDeletedAccount, isDeletedAccountId} from "../../services/user.service"
 import {listChanges} from "../../services/workspaces/audit.service"
 import {authorize} from "../../services/workspaces/authorization.service"
-import {isCredentialToken, mintServiceCredential} from "../../services/workspaces/credential.service"
+import {isCredentialToken} from "../../services/workspaces/credential.service"
 import {
   clearDeletionHold,
   setDeletionHold,
@@ -238,36 +236,6 @@ app.get("/users/:mentraUserId/managing-workspace", requireService("fleet"), asyn
   return c.json(body)
 })
 
-// --- Credentials -----------------------------------------------------------
-
-app.post("/credentials", requireService("store"), async c => {
-  const service = c.get("service")
-  if (!service) throw new Error("serviceAuth did not set the service")
-  const body = jsonBody(c)
-
-  const issuedBy = body.issuedBy
-  if (!isRecord(issuedBy)) throw new InvalidRequest("issuedBy must be an object")
-  // The issuer is whoever signed this request. A body naming another service is refused, not corrected.
-  if (issuedBy.service !== undefined && issuedBy.service !== service) {
-    return c.json(
-      {error: "forbidden", error_description: "issuedBy.service must be the service that signed the request"},
-      403,
-    )
-  }
-
-  const {credential, token} = await mintServiceCredential(service, {
-    // `requiredId`, not `requiredString`: an id of only whitespace names no workspace and is a malformed request.
-    workspaceId: requiredId(body, "workspaceId"),
-    name: requiredString(body, "name"),
-    packageNames: requiredStringArray(body, "packageNames"),
-    actorEmail: requiredString(issuedBy, "actorEmail"),
-  })
-  // The token is shown once.
-  c.header("cache-control", "no-store")
-  const minted: ServiceCredentialResponse = {credentialId: credential.credentialId, token}
-  return c.json(minted, 201)
-})
-
 // --- Deletion holds --------------------------------------------------------
 
 // Any service Core knows, for its own hold only.
@@ -336,13 +304,12 @@ function parseCredential(value: unknown): AuthorizeCredential {
 }
 
 /**
- * The optional workspace, capability and package of an authorize request; each must be a string when
- * present, and a capability must not be blank.
+ * The optional workspace and capability of an authorize request; each must be a string when present, and a
+ * capability must not be blank.
  */
 function authorizeFields(body: JsonObject): {
   workspaceId?: string
   capability?: WorkspaceCapability
-  packageName?: string
 } {
   const optional = (field: string): string | undefined => {
     const value = body[field]
@@ -352,14 +319,12 @@ function authorizeFields(body: JsonObject): {
   }
   const workspaceId = optional("workspaceId")
   const capability = optional("capability")
-  const packageName = optional("packageName")
   // A blank capability is a malformed request, not "no capability": taken as the latter it would be an allow.
   if (capability !== undefined && !capability.trim()) throw new InvalidRequest("capability must be a non-empty string")
   return {
     ...(workspaceId !== undefined ? {workspaceId} : {}),
     // An unknown, non-empty capability is not granted to anyone: `authorize` denies it as capability_missing.
     ...(capability !== undefined ? {capability: capability as WorkspaceCapability} : {}),
-    ...(packageName !== undefined ? {packageName} : {}),
   }
 }
 

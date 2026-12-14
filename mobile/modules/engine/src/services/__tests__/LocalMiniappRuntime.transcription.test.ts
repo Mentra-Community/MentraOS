@@ -10,6 +10,7 @@ import {
 import {TranscriptionSubscriptions, type TranscriptionListenerRegistration} from "../TranscriptionSubscriptions"
 import {UdpAudio} from "../../../../../../cloud-v2/packages/cloud-client/src/modules/runtime/audio-udp"
 import {createSonioxProvider} from "../../../../../../cloud-v2/packages/runtime/src/services/audio/providers/soniox"
+import {transcriptBehindMs} from "../../../../../../cloud-v2/packages/protocol/src/audio"
 
 // The real fan-out and routing methods, without the runtime's native imports.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
@@ -21,6 +22,7 @@ const methods = [
   "scheduleHandoff",
   "cloudSpeechUp",
   "transcriptionRoutingState",
+  "transcriptionHintsOf",
 ]
   .map((name) => {
     const start = source.search(new RegExp(`^  (?:public |private )${name}\\(`, "m"))
@@ -76,6 +78,8 @@ const Host = new Function(
   "LOG_TAG",
   "BgTimer",
   "Date",
+  "preferredLanguage",
+  "toLanguageHint",
   `${code}; return Host`,
 )(
   {},
@@ -89,6 +93,8 @@ const Host = new Function(
   "TEST",
   BgTimer,
   {now: () => clock.now},
+  () => "en-US",
+  (tag: string) => tag.split("-")[0],
 )
 
 type Sent = {owner: string; payload: any}
@@ -234,14 +240,21 @@ describe("cloud transcript projection", () => {
     )
     const wireCode = new Bun.Transpiler({loader: "ts"}).transformSync(`class Wiring {${wiring}}`)
     let receive = (_data: any) => {}
-    const Wiring = new Function("cloudClientService", "TRANSCRIPT_TIMING_TELEMETRY", `${wireCode}; return Wiring`)(
+    const Wiring = new Function(
+      "cloudClientService",
+      "TRANSCRIPT_TIMING_TELEMETRY",
+      "transcriptBehindMs",
+      `${wireCode}; return Wiring`,
+    )(
       {
         onTranscript: (fn: typeof receive) => {
           receive = fn
         },
         onTranslation() {},
+        getAudioPosition: () => audio.audioPosition,
       },
       false,
+      transcriptBehindMs,
     )
     const wiringHost = new Wiring()
     wiringHost.forwardEvent = runtime.forwardEvent.bind(runtime)
