@@ -32,10 +32,10 @@ import {OtaArtifactError, type OtaArtifactDownloadProgress} from "./OtaArtifactD
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "./OtaDeviceSession"
 import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpdateCheckService"
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
-import {normalizeMtkVersion} from "./mtkUpdate"
 import {hotspotOtaVersionFor, isPhoneOtaProfile} from "./otaModelProfile"
 import {installBesOverPhoneBle, PHONE_BES_SESSION_ID, routesBesOverPhoneBle} from "./phoneBesBleOta"
-import {recordOtaAutoChainPhoneStep} from "./OtaAutoChain"
+import {glassesUpdates} from "@mentra/bluetooth-sdk/ota-transport"
+import {PHONE_ASG_SESSION_ID, planLive2AsgStep, runLive2AsgStep} from "./live2AsgUpdate"
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
 import {deriveDisplayState, type DisplayState} from "./otaDisplayState"
 import {
@@ -72,10 +72,29 @@ import {
   type OtaProtocolProfile,
 } from "./otaInstallPolicy"
 
-/** How long a Live 2 system "complete" may wait for the glasses to report the target build. */
-const LIVE2_SYSTEM_VERIFY_MS = 30_000
 /** How long a reconnect after a phone BES install may wait for the glasses to report the target. */
 const LIVE2_BES_VERIFY_MS = 20_000
+/**
+ * Live 2: from the BES's Apply until the glasses report its new version, when the BES runs
+ * beside a system or client update: its restart, the Bluetooth reconnect and version_info.
+ */
+const LIVE2_BES_LEG_VERIFY_MS = 180_000
+
+/**
+ * Live 2's update as the phone runs it: the BES over the phone's BLE and the system or client
+ * over the glasses' update handlers, side by side. Each leg finishes on its own; the update
+ * finishes when both have.
+ */
+type PhoneLegs = {
+  /** The BES leg's own progress, or null when the update has no BES. */
+  bes: OtaStatus | null
+  hasBes: boolean
+  /** The glasses report the BES this update installs. */
+  besDone: boolean
+  asg: OtaStatus | null
+  asgType: "mtk" | "apk"
+  failed: boolean
+}
 
 /**
  * The ASG build number the protocol policy may read. Live 2's ASG client runs the unified
@@ -91,7 +110,7 @@ function protocolBuildNumber(buildNumber: string | null | undefined): string | n
  * report its target version. `timer` is the deadline after which the old version is a failure.
  */
 type Live2VersionCheck = {
-  step: "system" | "bes"
+  step: "bes"
   target: string
   timer: ReturnType<typeof setTimeout> | null
 }
@@ -238,8 +257,10 @@ class OtaInstallCoordinator {
   private hotspotPhase: HotspotOtaPhase = "idle"
   private hotspotArtifactPercent: number | null = null
   private hotspotArtifact: OtaArtifactDownloadProgress | null = null
-  // Live 2 BES over phone BLE: the phone's own progress, standing in for the glasses' ota_status.
-  private phoneBesStatus: OtaStatus | null = null
+  // A Live 2 step the phone runs (BES over BLE, system or client over the update handlers): its
+  // own progress, standing in for the glasses' ota_status.
+  private phoneStepStatus: OtaStatus | null = null
+  private phoneLegs: PhoneLegs | null = null
 
   // Genuinely session-local state (was component state/refs).
   private errorMsg = ""
@@ -480,8 +501,8 @@ class OtaInstallCoordinator {
       return
     }
     const store = useGlassesStore.getState()
-    // A failed phone BLE BES step is this session's authoritative status, not the idle glasses.
-    const otaStatus = this.phoneBesStatus ?? store.otaStatus
+    // A failed phone-run step is this session's authoritative status, not the idle glasses.
+    const otaStatus = this.phoneStepStatus ?? store.otaStatus
     const otaProgress = store.otaProgress
     const authoritativeFailure = otaStatus?.status === "failed" || otaProgress?.status === "FAILED"
     const hasUnfinishedSession =
@@ -533,7 +554,8 @@ class OtaInstallCoordinator {
       this.versionChangeReconnected = false
       this.resetBesRestartAttempt()
       this.clearLive2VersionCheck()
-      this.phoneBesStatus = null
+      this.phoneStepStatus = null
+      this.phoneLegs = null
       this.setSawReconnectEdge(false)
       this.setErrorMsg("")
       this.setContinueButtonDisabled(false)
@@ -671,8 +693,8 @@ class OtaInstallCoordinator {
   }
 
   private otaStatusForAttempt(status: OtaStatus | null): OtaStatus | null {
-    // A phone-run BES step owns this session: the glasses were never sent an ota_start.
-    if (this.phoneBesStatus) return this.phoneBesStatus
+    // A phone-run step owns this session: the glasses were never sent an ota_start.
+    if (this.phoneStepStatus) return this.phoneStepStatus
     // A session the glasses opened for this attempt's ota_start is this install, whatever steps
     // they chose: they do the work, and a step the phone did not plan still ends the session.
     if (this.priorSessionId !== null && status?.sessionId && status.sessionId !== this.priorSessionId) return status
@@ -720,7 +742,8 @@ class OtaInstallCoordinator {
 
   private resetSessionState(): void {
     this.finishCompletion = null
-    this.phoneBesStatus = null
+    this.phoneStepStatus = null
+    this.phoneLegs = null
     this.errorMsg = ""
     this.errorCopyKey = null
     this.versionChangeReconnected = false
@@ -947,7 +970,6 @@ class OtaInstallCoordinator {
 
     // After a Live 2 system update the glasses send version_info in parts: the reconnect edge can
     // run before the new system build lands (300 ms later on 2026-12-09), so check on every change.
-    if (!this.targetsReached) this.completeIfLive2TargetsReached("version-info")
     this.settleLive2VersionCheck()
 
     // Derived UI state — the glasses data IS the source of truth.
@@ -1047,13 +1069,8 @@ class OtaInstallCoordinator {
       otaStatus.phase === "install" &&
       otaStatus.status === "complete"
     ) {
-      const systemTarget = this.preparedCheckResult?.mtkPatch?.end_firmware
-      if (currentOtaModelProfile() === "live2_sw5100" && systemTarget) {
-        // Live 2 reports complete only after the reboot that applies the image, so the glasses
-        // must then run the target build. Its ASG can also report complete for an install it
-        // skipped, so the update stays unfinished until the glasses report the build.
-        this.expectLive2Version("system", systemTarget, LIVE2_SYSTEM_VERIFY_MS)
-      } else if (currentOtaModelProfile() !== "live2_sw5100") {
+      // Live 2's system is the phone's to run and verify (live2AsgUpdate); no ota_status reports it.
+      if (currentOtaModelProfile() !== "live2_sw5100") {
         console.log("[OTA_PROGRESS] legacy mtk install complete — marking MTK updated this session")
         useGlassesStore.getState().setMtkUpdatedThisSession(true)
       }
@@ -1330,8 +1347,6 @@ class OtaInstallCoordinator {
     // Both a physical reconnect and an ASG session change can enter here while
     // the recovery worker installs the pinned downgrade. Idle is expected after
     // its restart; query/fallback must not re-drive the old hotspot endpoint.
-    if (this.completeIfLive2TargetsReached(label)) return true
-
     if (this.isInVersionChangeDetour() || this.versionChangeConverged) {
       console.log(`[OTA_PROGRESS] ${label}: reconnect during version-change detour — no query (expected)`)
       return true
@@ -1343,9 +1358,9 @@ class OtaInstallCoordinator {
       return true
     }
 
-    // The phone runs this BES step: querying the glasses could only re-drive an ota_start.
-    if (this.phoneBesStatus) {
-      console.log(`[OTA_PROGRESS] ${label}: reconnect during a phone BLE BES step — no query`)
+    // The phone runs this step, and reads the glasses again itself after a reconnect.
+    if (this.phoneStepStatus) {
+      console.log(`[OTA_PROGRESS] ${label}: reconnect during a phone-run step — no query`)
       return true
     }
 
@@ -1462,29 +1477,6 @@ class OtaInstallCoordinator {
    * idle, or nothing, for the session it just finished. When this attempt included a system step
    * and the glasses now run its end_firmware (and the target BES, if any), the update is done.
    */
-  private completeIfLive2TargetsReached(label: string): boolean {
-    if (this.targetsReached) return true
-    if (currentOtaModelProfile() !== "live2_sw5100" || !this.otaStartOwnership) return false
-    const target = this.preparedCheckResult?.mtkPatch?.end_firmware
-    if (!target) return false
-    const state = useGlassesStore.getState()
-    if (normalizeMtkVersion(state.mtkFirmwareVersion ?? "") !== normalizeMtkVersion(target)) return false
-    const bes = this.preparedCheckResult?.besVersion
-    if (bes && state.besFirmwareVersion !== bes) return false
-    console.log(
-      `[OTA_PROGRESS] ${label}: glasses already run system ${target}${bes ? ` and BES ${bes}` : ""}, completing`,
-    )
-    this.clearQueryReplyTimeout()
-    this.clearPerStepTimers()
-    this.clearGlobalTimeout()
-    this.setErrorMsg("")
-    this.targetsReached = true
-    useGlassesStore.getState().setMtkUpdatedThisSession(true)
-    this.emitInternalChange()
-    this.react()
-    return true
-  }
-
   /**
    * Live 2: hold a finished step out of "complete" until the glasses report its target version.
    * With `deadlineMs`, the deadline starts now; otherwise {@link armLive2VersionDeadline} starts it
@@ -1509,9 +1501,7 @@ class OtaInstallCoordinator {
         `[OTA_PROGRESS] Live 2 ${check.step} not verified: glasses report ${reported}, expected ${check.target}`,
       )
       this.setErrorMsg(
-        check.step === "system"
-          ? `The glasses reported the system update as finished, but they still run ${reported}, not ${check.target}. Restart the glasses and try again.`
-          : `BES update did not take: the glasses report ${reported}, expected ${check.target}`,
+        `BES update did not take: the glasses report ${reported}, expected ${check.target}`,
         "device_failed",
       )
     }, deadlineMs)
@@ -1519,7 +1509,7 @@ class OtaInstallCoordinator {
 
   private reportedLive2Version(step: Live2VersionCheck["step"]): string {
     const state = useGlassesStore.getState()
-    return step === "system" ? normalizeMtkVersion(state.mtkFirmwareVersion ?? "") : (state.besFirmwareVersion ?? "")
+    return step === "bes" ? (state.besFirmwareVersion ?? "") : ""
   }
 
   /**
@@ -1531,30 +1521,19 @@ class OtaInstallCoordinator {
     if (this.live2VersionCheck) return true
     if (currentOtaModelProfile() !== "live2_sw5100") return false
     const checked = this.preparedCheckResult
-    const phoneBes = this.phoneBesStatus
-    if (phoneBes) {
-      const finished = phoneBes.status === "step_complete" || phoneBes.status === "complete"
-      return finished && !!checked?.besVersion && this.reportedLive2Version("bes") !== checked.besVersion
-    }
-    const status = this.otaStatusForAttempt(useGlassesStore.getState().otaStatus)
-    const systemTarget = checked?.mtkPatch?.end_firmware
-    const systemFinished =
-      isLegacyShapedOtaStatus(status) &&
-      status?.stepType === "mtk" &&
-      status.phase === "install" &&
-      status.status === "complete"
-    return systemFinished && !!systemTarget && this.reportedLive2Version("system") !== normalizeMtkVersion(systemTarget)
+    // The phone's own system and client steps finish only once the glasses run their version.
+    const phoneBes = this.phoneStepStatus?.stepType === "bes" ? this.phoneStepStatus : null
+    const finished = phoneBes?.status === "step_complete" || phoneBes?.status === "complete"
+    return finished && !!checked?.besVersion && this.reportedLive2Version("bes") !== checked.besVersion
   }
 
   /** Ends the pending check once the glasses report its target; true when it did. */
   private settleLive2VersionCheck(): boolean {
     const check = this.live2VersionCheck
     if (!check) return false
-    const wanted = check.step === "system" ? normalizeMtkVersion(check.target) : check.target
-    if (this.reportedLive2Version(check.step) !== wanted) return false
+    if (this.reportedLive2Version(check.step) !== check.target) return false
     console.log(`[OTA_PROGRESS] Live 2 ${check.step} update verified: glasses report ${check.target}`)
     this.clearLive2VersionCheck()
-    if (check.step === "system") useGlassesStore.getState().setMtkUpdatedThisSession(true)
     this.emitInternalChange()
     return true
   }
@@ -1847,19 +1826,22 @@ class OtaInstallCoordinator {
     // session; a session that starts unified keeps the unified cap.
     const globalTimeoutMs =
       this.versionChangeSession || this.isLegacySessionShapeNow() ? LEGACY_GLOBAL_OTA_TIMEOUT_MS : GLOBAL_OTA_TIMEOUT_MS
-    this.globalTimeout = setTimeout(() => {
-      this.globalTimeout = null
-      this.globalTimeoutStarted = false
-      if (isTerminalForWatchdog(this.computeDisplayStateNow())) return
-      console.log("[OTA_PROGRESS] watchdog: global timeout fired, failing session")
-      this.clearPerStepTimers()
-      // Legacy parity: the old screen's global-timeout handler also killed the apk
-      // completion timer and the MTK stall simulation (the flags/percent stay put —
-      // errorMsg outranks them in the projection, and retry()/last-write-wins reset them).
-      this.clearLegacyApkSettleTimer()
-      this.clearMtkSimulationTimers()
-      this.setErrorMsg(OtaProgressMessages.globalTimeout, "session_timeout")
-    }, Math.max(0, (this.otaStartOwnership?.deadlineAt ?? Date.now() + globalTimeoutMs) - Date.now()))
+    this.globalTimeout = setTimeout(
+      () => {
+        this.globalTimeout = null
+        this.globalTimeoutStarted = false
+        if (isTerminalForWatchdog(this.computeDisplayStateNow())) return
+        console.log("[OTA_PROGRESS] watchdog: global timeout fired, failing session")
+        this.clearPerStepTimers()
+        // Legacy parity: the old screen's global-timeout handler also killed the apk
+        // completion timer and the MTK stall simulation (the flags/percent stay put —
+        // errorMsg outranks them in the projection, and retry()/last-write-wins reset them).
+        this.clearLegacyApkSettleTimer()
+        this.clearMtkSimulationTimers()
+        this.setErrorMsg(OtaProgressMessages.globalTimeout, "session_timeout")
+      },
+      Math.max(0, (this.otaStartOwnership?.deadlineAt ?? Date.now() + globalTimeoutMs) - Date.now()),
+    )
   }
 
   private armStuckWatchdogOnly(): void {
@@ -1892,8 +1874,8 @@ class OtaInstallCoordinator {
   }
 
   /**
-   * Live 2 BES over phone BLE (phoneBesBleOta). Its progress stands in for the glasses'
-   * ota_status, so the BES reboot handling (step_complete, disconnect, reconnect) completes the
+   * Live 2 BES over phone BLE (phoneBesBleOta), when the update has nothing else for the glasses.
+   * Its progress stands in for the glasses' ota_status, so the BES reboot handling (step_complete, disconnect, reconnect) completes the
    * session as for a glasses-side BES. Success is then checked against the version the glasses
    * report after the reboot.
    */
@@ -1906,7 +1888,7 @@ class OtaInstallCoordinator {
     console.log(`[OTA_PROGRESS] Live 2 BES ${target ?? "?"} over phone BLE; no ota_start to the glasses`)
     const publish = (status: OtaStatus) => {
       if (!isCurrentAttempt()) return
-      this.phoneBesStatus = status
+      this.phoneStepStatus = status
       this.onFirstActivity()
       if (status.stepPercent > 0) this.onFirstNonZeroProgress()
       this.emitInternalChange()
@@ -1919,8 +1901,8 @@ class OtaInstallCoordinator {
       if (!isCurrentAttempt()) return
       ownership.outcome = "rejected"
       const message = err instanceof Error ? err.message : String(err)
-      const current = this.phoneBesStatus
-      this.phoneBesStatus = {
+      const current = this.phoneStepStatus
+      this.phoneStepStatus = {
         sessionId: PHONE_BES_SESSION_ID,
         totalSteps: current?.totalSteps ?? 1,
         currentStep: current?.currentStep ?? 1,
@@ -1936,9 +1918,6 @@ class OtaInstallCoordinator {
     }
     if (!isCurrentAttempt()) return
     ownership.outcome = "acknowledged"
-    // The BES accepted the image: the next pass (the system update) is the update's next step.
-    // Recorded here, not after the version check, which can lose the race with the next pass.
-    recordOtaAutoChainPhoneStep()
     this.clearRetryTimeout()
     // The BES can drop the link before its Apply reply lands: the step_complete then arrived
     // after the disconnect edge, so record the reboot the edge would have.
@@ -1954,6 +1933,180 @@ class OtaInstallCoordinator {
       this.expectLive2Version("bes", target, null)
       if (this.besRestartRecovery === "complete") this.armLive2VersionDeadline(LIVE2_BES_VERIFY_MS)
     }
+    this.react()
+  }
+
+  /** Start the Live 2 legs; the BES one, if any, starts at once. */
+  private startPhoneLegs(ownership: OtaStartOwnership, isCurrentAttempt: () => boolean): Promise<void> | null {
+    const checked = this.preparedCheckResult
+    if (!checked) return null
+    // A retry after the BES leg took finds the BES already there and leaves it alone.
+    const hasBes =
+      routesBesOverPhoneBle(checked) && useGlassesStore.getState().besFirmwareVersion !== checked.besVersion
+    const legs: PhoneLegs = {
+      bes: null,
+      hasBes,
+      besDone: !hasBes,
+      asg: null,
+      asgType: checked.updates.includes("mtk") ? "mtk" : "apk",
+      failed: false,
+    }
+    this.phoneLegs = legs
+    // The 0% watchdog listens for the glasses' ota_status download, which no leg sends.
+    this.clearStuckTimeout()
+    if (!hasBes) return null
+    return this.runBesLeg(legs, ownership, isCurrentAttempt)
+  }
+
+  /**
+   * The BES leg beside a system or client update: burn it over the phone's BLE, then wait for the
+   * glasses to report its version once it restarts. Its restart drops the Bluetooth link the
+   * other leg asks through; that leg reads the glasses again and carries on.
+   */
+  private async runBesLeg(legs: PhoneLegs, ownership: OtaStartOwnership, isCurrentAttempt: () => boolean) {
+    const checked = this.preparedCheckResult
+    const target = checked?.besVersion
+    try {
+      if (!checked || !target) throw new Error("The update has no BES version to install")
+      console.log(`[OTA_PROGRESS] Live 2 BES ${target} over phone BLE, beside the glasses' update`)
+      await installBesOverPhoneBle(checked, (status) => {
+        legs.bes = status
+        this.publishPhoneLegs(legs, isCurrentAttempt)
+      })
+      if (!isCurrentAttempt() || legs.failed) return
+      await this.waitForBesVersion(target, isCurrentAttempt)
+      if (!isCurrentAttempt() || legs.failed) return
+      console.log(`[OTA_PROGRESS] Live 2 BES update verified: glasses report ${target}`)
+      legs.besDone = true
+      this.publishPhoneLegs(legs, isCurrentAttempt)
+    } catch (err) {
+      console.warn("[OTA_PROGRESS] Live 2 BES leg failed", err)
+      this.failPhoneLegs(legs, ownership, isCurrentAttempt, err)
+    }
+  }
+
+  /** Resolves once the glasses report BES `target`; rejects when they don't in time. */
+  private waitForBesVersion(target: string, isCurrentAttempt: () => boolean): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const settle = (done: () => void) => {
+        clearTimeout(timer)
+        unsubscribe()
+        done()
+      }
+      const check = () => {
+        if (!isCurrentAttempt()) settle(resolve)
+        else if (useGlassesStore.getState().besFirmwareVersion === target) settle(resolve)
+      }
+      const timer = setTimeout(() => {
+        const reported = useGlassesStore.getState().besFirmwareVersion || "an unknown version"
+        settle(() => reject(new Error(`BES update did not take: the glasses report ${reported}, expected ${target}`)))
+      }, LIVE2_BES_LEG_VERIFY_MS)
+      const unsubscribe = useGlassesStore.subscribe(check)
+      check()
+    })
+  }
+
+  /** Both legs as one status: the bar moves with either, and the step is the glasses' own. */
+  private publishPhoneLegs(legs: PhoneLegs, isCurrentAttempt: () => boolean): void {
+    if (!isCurrentAttempt() || legs.failed || this.phoneLegs !== legs) return
+    const asg = legs.asg
+    const asgPercent = asg?.status === "complete" ? 100 : (asg?.overallPercent ?? 0)
+    const besPercent = legs.besDone ? 100 : Math.min(99, legs.bes?.overallPercent ?? 0)
+    const percent = legs.hasBes ? Math.round((asgPercent + besPercent) / 2) : asgPercent
+    const status: OtaStatus = {
+      sessionId: PHONE_ASG_SESSION_ID,
+      totalSteps: 1,
+      currentStep: 1,
+      stepType: legs.asgType,
+      phase: asg?.phase ?? "download",
+      stepPercent: percent,
+      overallPercent: percent,
+      status: "in_progress",
+      ...(asg?.bytesDownloaded !== undefined ? {bytesDownloaded: asg.bytesDownloaded} : {}),
+    }
+    this.phoneStepStatus = status
+    this.onFirstActivity()
+    if (percent > 0) this.onFirstNonZeroProgress()
+    this.emitInternalChange()
+    this.react()
+  }
+
+  /** A leg failed: the update fails with its reason, and the other leg stops asking. */
+  private failPhoneLegs(
+    legs: PhoneLegs,
+    ownership: OtaStartOwnership,
+    isCurrentAttempt: () => boolean,
+    err: unknown,
+  ): void {
+    if (!isCurrentAttempt() || legs.failed) return
+    legs.failed = true
+    ownership.outcome = "rejected"
+    const message = err instanceof Error ? err.message : String(err)
+    const current = this.phoneStepStatus
+    this.phoneStepStatus = {
+      sessionId: PHONE_ASG_SESSION_ID,
+      totalSteps: 1,
+      currentStep: 1,
+      stepType: legs.asgType,
+      phase: current?.phase ?? "download",
+      stepPercent: current?.stepPercent ?? 0,
+      overallPercent: current?.overallPercent ?? 0,
+      status: "failed",
+      error: message,
+    }
+    if (this.attached) this.setErrorMsg(message, "device_failed")
+    void this.teardownHotspotTransport().catch(() => {})
+  }
+
+  /**
+   * Live 2's system or client over the glasses' update handlers (live2AsgUpdate), beside the BES
+   * leg started earlier, if any. The update finishes once the glasses run the step's version and
+   * report the BES's.
+   */
+  private async performPhoneAsgStep(
+    ownership: OtaStartOwnership,
+    isCurrentAttempt: () => boolean,
+    besLeg: Promise<void> | null,
+  ): Promise<void> {
+    const checked = this.preparedCheckResult
+    const legs = this.phoneLegs
+    if (!checked || !legs) return
+    this.observedTransport = this.selectedTransport
+    const running = () => isCurrentAttempt() && !legs.failed
+    try {
+      const step = planLive2AsgStep(checked)
+      if (!step) throw new Error("The update has nothing for the glasses' client or system")
+      console.log(`[OTA_PROGRESS] Live 2 ${step.component} ${step.version} over the update handlers`)
+      await runLive2AsgStep(step, {
+        channel: glassesUpdates,
+        sourceUrl: async (planned) => {
+          if (this.selectedTransport !== "hotspot") return planned.url
+          const manifestUrl = await hotspotOtaTransport.endpoint(checked, isCurrentAttempt)
+          if (!manifestUrl) throw new Error("The hotspot OTA transport is not serving this update")
+          return `${manifestUrl.replace(/\/version\.json$/, "")}/artifacts/${planned.sha256}`
+        },
+        releaseSource: () => this.teardownHotspotTransport(),
+        publish: (status) => {
+          legs.asg = status
+          this.publishPhoneLegs(legs, isCurrentAttempt)
+        },
+        isCurrent: running,
+      })
+      if (!running()) return
+      if (step.component === "system") useGlassesStore.getState().setMtkUpdatedThisSession(true)
+    } catch (err) {
+      console.warn("[OTA_PROGRESS] Live 2 update handler step failed", err)
+      this.failPhoneLegs(legs, ownership, isCurrentAttempt, err)
+      return
+    }
+    await besLeg
+    if (!running() || !legs.besDone) return
+    ownership.outcome = "acknowledged"
+    this.clearRetryTimeout()
+    this.clearPerStepTimers()
+    this.setErrorMsg("")
+    this.targetsReached = true
+    this.emitInternalChange()
     this.react()
   }
 
@@ -2006,12 +2159,19 @@ class OtaInstallCoordinator {
       if (!isPhoneOtaProfile(currentOtaModelProfile())) {
         throw new Error("OTA blocked: glasses identity is not Mentra Live")
       }
-      // Live 2 BES goes over phone BLE only. This session installs BES and nothing else; the
-      // re-check after it offers the rest, which the glasses then install with BES left alone.
-      if (this.preparedCheckResult && routesBesOverPhoneBle(this.preparedCheckResult)) {
+      const checked = this.preparedCheckResult
+      const live2 = currentOtaModelProfile() === "live2_sw5100"
+      // Live 2 BES goes over phone BLE only. Alone, it is the whole update.
+      if (checked && routesBesOverPhoneBle(checked) && !checked.updates.some((u) => u === "mtk" || u === "apk")) {
         this.startAttemptDeadline(ownership)
         await this.performPhoneBesStep(ownership, isCurrentAttempt)
         return
+      }
+      // Beside a system or client update, the BES starts now and runs alongside it.
+      let besLeg: Promise<void> | null = null
+      if (live2 && checked) {
+        besLeg = this.startPhoneLegs(ownership, isCurrentAttempt)
+        if (besLeg) this.startAttemptDeadline(ownership)
       }
       const state = useGlassesStore.getState()
       // The check before an install resolved the pin; a resumed install with nothing resolved fetches it.
@@ -2052,6 +2212,8 @@ class OtaInstallCoordinator {
               // The recovery worker owns a downgrade detour: an ota_start now would start a
               // parallel install under it, as retry() explains. The detour needs no link.
               if (this.isInVersionChangeDetour()) return
+              // Live 2's step asks the transport for the address itself.
+              if (currentOtaModelProfile() === "live2_sw5100") return
               console.log(`[OTA_PROGRESS] sending ota_start with the restored hotspot manifest URL: ${endpoint}`)
               void BluetoothSdk.startOtaUpdate(endpoint).catch((error) =>
                 console.warn("[OTA_PROGRESS] ota_start for the restored link failed", error),
@@ -2067,6 +2229,12 @@ class OtaInstallCoordinator {
       // The phone's own preparation is done (the download has its own read timeout and resumes,
       // the join prompt is the person's): from here the glasses update, so the session cap runs.
       this.startAttemptDeadline(ownership)
+      // Live 2's client and system go through their update handlers, which the phone drives.
+      if (live2) {
+        if (!this.phoneLegs) this.startPhoneLegs(ownership, isCurrentAttempt)
+        await this.performPhoneAsgStep(ownership, isCurrentAttempt, besLeg)
+        return
+      }
       if (this.selectedTransport === "hotspot") {
         // The transport owns the address the glasses can reach. While the link is down (the
         // glasses rebooting), this waits for it to come back rather than send the old one.
@@ -2215,9 +2383,6 @@ class OtaInstallCoordinator {
       }
       // Don't fire if we've left the active phase (e.g. user backed out, error overlay).
       if (isTerminalForWatchdog(this.computeDisplayStateNow())) return
-      // The glasses' new image may have no record of the session it just finished: never
-      // restart an update the glasses already run.
-      if (this.completeIfLive2TargetsReached(`query-fallback(${reason})`)) return
       let fallbackCause = "legacy query timeout"
       if (explicitIdle) fallbackCause = "idle ota_status"
       else if (rejectedStart) fallbackCause = "rejected ota_start with no recovery reply"

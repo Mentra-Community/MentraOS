@@ -2,14 +2,7 @@ import {beforeEach, describe, expect, mock, test} from "bun:test"
 
 mock.module("../OtaDeviceSession", () => ({otaDeviceSessionRevision: () => 0}))
 
-const {
-  beginOtaAutoChain,
-  otaAutoChainCompletedPhoneSteps,
-  otaAutoChainReleaseRange,
-  recordOtaAutoChainPhoneStep,
-  stopOtaAutoChain,
-  tryAdvanceOtaAutoChain,
-} =
+const {beginOtaAutoChain, otaAutoChainReleaseRange, stopOtaAutoChain, tryAdvanceOtaAutoChain} =
   require("../OtaAutoChain") as typeof import("../OtaAutoChain")
 
 describe("OtaAutoChain release range", () => {
@@ -42,21 +35,5 @@ describe("OtaAutoChain release range", () => {
     beginOtaAutoChain("first", false, {fromVersion: "3.0.0", toVersion: "3.1.0"})
     stopOtaAutoChain()
     expect(otaAutoChainReleaseRange()).toBeNull()
-  })
-})
-
-describe("OtaAutoChain phone steps", () => {
-  beforeEach(() => stopOtaAutoChain())
-
-  test("counts the phone's finished steps across passes and forgets them with the chain", () => {
-    recordOtaAutoChainPhoneStep()
-    expect(otaAutoChainCompletedPhoneSteps()).toBe(0)
-    beginOtaAutoChain("first", false, {fromVersion: null, toVersion: null})
-    expect(otaAutoChainCompletedPhoneSteps()).toBe(0)
-    recordOtaAutoChainPhoneStep()
-    expect(tryAdvanceOtaAutoChain("second", false, null).advance).toBe(true)
-    expect(otaAutoChainCompletedPhoneSteps()).toBe(1)
-    stopOtaAutoChain()
-    expect(otaAutoChainCompletedPhoneSteps()).toBe(0)
   })
 })

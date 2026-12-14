@@ -49,6 +49,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "hotspot_status_change",
             "hotspot_error",
             "transport_frame",
+            "update_status",
             "photo_response",
             "photo_status",
             "camera_status",
@@ -280,6 +281,12 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         AsyncFunction("sendTransportFrame") { (frame: String) -> Bool in
             await MainActor.run {
                 (DeviceManager.shared.sgc as? MentraLive)?.sendTransportFrame(frame) ?? false
+            }
+        }
+
+        AsyncFunction("sendUpdateRequest") { (request: String) -> Bool in
+            await MainActor.run {
+                (DeviceManager.shared.sgc as? MentraLive)?.sendUpdateRequest(request) ?? false
             }
         }
 

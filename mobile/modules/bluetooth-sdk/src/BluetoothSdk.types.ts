@@ -1419,6 +1419,8 @@ export type BluetoothSdkModuleEvents = {
   hotspot_status_change: (event: HotspotStatusChangeEvent) => void
   /** A frame of the glasses transport, arrived on the Mentra Live link's message path. */
   transport_frame: (event: {frame: string}) => void
+  /** Mentra Live 2's update handlers: an answer or a change, as JSON (update-protocol.md). */
+  update_status: (event: {status: string}) => void
   hotspot_error: (event: HotspotErrorEvent) => void
   photo_response: (event: PhotoResponseEvent) => void
   photo_status: (event: PhotoStatusEvent) => void

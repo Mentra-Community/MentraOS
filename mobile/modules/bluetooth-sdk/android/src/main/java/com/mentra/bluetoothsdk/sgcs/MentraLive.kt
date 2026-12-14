@@ -3792,6 +3792,12 @@ class MentraLive : SGCManager() {
         return sendJson(JSONObject(frame), false, true)
     }
 
+    /** One request to Mentra Live 2's update handlers; they answer with `update_status`. */
+    internal fun sendUpdateRequest(request: String): Boolean {
+        if (connectionState != ConnTypes.CONNECTED) return false
+        return sendJson(JSONObject(request), false, true)
+    }
+
     /**
      * Queue data to be sent. [onDequeued] runs once the write leaves the queue (sent, or dropped
      * with its session): a command waiting for a reply starts its timer there.
@@ -4900,6 +4906,8 @@ class MentraLive : SGCManager() {
             // The glasses transport's frames, for @mentra/bluetooth-sdk/transport.
             "transport", "transport_ack" ->
                     Bridge.sendTypedMessage("transport_frame", mapOf("frame" to json.toString()))
+            // Mentra Live 2's update handlers, for the phone's update coordinator.
+            "update_status" -> Bridge.sendTypedMessage("update_status", mapOf("status" to json.toString()))
             "file_announce" -> handleFileTransferAnnouncement(json)
             "transfer_timeout" -> handleTransferTimeout(json)
             "transfer_failed" -> handleTransferFailed(json)
@@ -6705,6 +6713,9 @@ class MentraLive : SGCManager() {
                             // transfer is active even when the rounded UI value is unchanged.
                             besOtaHeartbeatGuard.refresh(SystemClock.elapsedRealtime())
                         }
+                        // Mentra Live 2: the phone burns the BES over GATT and that leg ends on
+                        // the burn's own result, so the BES's report is not an update status.
+                        if (isMentraLive2()) return
 
                         // Only send if nonterminal display progress changed to a new 5% increment.
                         if ("PROGRESS" == besOtaStatus && besOtaProgressVal == lastBesOtaProgress) {

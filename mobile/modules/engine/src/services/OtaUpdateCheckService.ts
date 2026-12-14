@@ -342,7 +342,7 @@ export function checkBesUpdate(besFirmware: BesFirmware | undefined, currentVers
  * Live 2 build-incremental rules (selectLive2SystemUpdate). Its ASG client is part of the system
  * image, so an update that changes the system installs no APK: the APK alone is the update when
  * the system is current, in either direction, as the manifest pins it. The phone installs Live 2's
- * BES first, then the glasses the system or the APK.
+ * BES and the glasses the system or the APK, side by side.
  */
 export async function checkForOtaUpdate(
   otaVersionUrl: string,

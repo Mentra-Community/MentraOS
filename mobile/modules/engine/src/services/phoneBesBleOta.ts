@@ -42,42 +42,23 @@ export function routesBesOverPhoneBle(result: Pick<OtaCheckResult, "updates"> | 
   return currentOtaModelProfile() === "live2_sw5100" && !!result?.updates.includes("bes")
 }
 
-/** Where the phone's BES step sits in the whole update the user started. */
-export type PhoneBesStepPlan = {currentStep: number; totalSteps: number}
-
-const SINGLE_STEP: PhoneBesStepPlan = {currentStep: 1, totalSteps: 1}
-
-/**
- * Live 2 runs the BES first, over the phone's BLE, and after the glasses reconnect either the
- * system update or, when the system is current, the ASG APK alone (the check never offers both).
- * When one follows, the BES is step 1 of 2, so the screen does not say "Update 1 of 1" while
- * another update is still to come.
- */
-export function phoneBesStepPlan(result: Pick<OtaCheckResult, "updates"> | null | undefined): PhoneBesStepPlan {
-  const glassesStepFollows = !!result?.updates.some((update) => update === "mtk" || update === "apk")
-  return {currentStep: 1, totalSteps: glassesStepFollows ? 2 : 1}
-}
-
 function status(
   phase: OtaStatus["phase"],
   stepPercent: number,
   value: OtaStatus["status"] = "in_progress",
   error?: string,
-  plan: PhoneBesStepPlan = SINGLE_STEP,
 ): OtaStatus {
   const percent = Math.max(0, Math.min(100, Math.round(stepPercent)))
   const step =
     phase === "download" ? (percent * DOWNLOAD_SHARE) / 100 : DOWNLOAD_SHARE + (percent * (100 - DOWNLOAD_SHARE)) / 100
-  // overallPercent spans every step of the update; this step is (currentStep - 1) steps in.
-  const overall = ((plan.currentStep - 1) * 100 + step) / plan.totalSteps
   return {
     sessionId: PHONE_BES_SESSION_ID,
-    totalSteps: plan.totalSteps,
-    currentStep: plan.currentStep,
+    totalSteps: 1,
+    currentStep: 1,
     stepType: "bes",
     phase,
     stepPercent: percent,
-    overallPercent: Math.round(overall),
+    overallPercent: Math.round(step),
     status: value,
     ...(error ? {error} : {}),
   }
@@ -87,26 +68,20 @@ function status(
  * BLE progress as a BES install step. "rebooting" (the BES accepted Apply) is step_complete, so
  * the coordinator expects the reboot before the link drops, as it does for a glasses-side BES.
  */
-export function besBleProgressToStatus(event: BesBleOtaProgressEvent, plan: PhoneBesStepPlan = SINGLE_STEP): OtaStatus {
+export function besBleProgressToStatus(event: BesBleOtaProgressEvent): OtaStatus {
   switch (event.phase) {
     case "transferring":
       // Below 100 until the whole-image check and Apply, which come after the last segment.
-      return status(
-        "install",
-        event.total > 0 ? Math.min(99, (event.sent * 100) / event.total) : 0,
-        undefined,
-        undefined,
-        plan,
-      )
+      return status("install", event.total > 0 ? Math.min(99, (event.sent * 100) / event.total) : 0)
     case "applying":
-      return status("install", 99, undefined, undefined, plan)
+      return status("install", 99)
     case "rebooting":
     case "done":
-      return status("install", 100, "step_complete", undefined, plan)
+      return status("install", 100, "step_complete")
     case "failed":
-      return status("install", event.total > 0 ? (event.sent * 100) / event.total : 0, "failed", event.message, plan)
+      return status("install", event.total > 0 ? (event.sent * 100) / event.total : 0, "failed", event.message)
     default:
-      return status("install", 0, undefined, undefined, plan)
+      return status("install", 0)
   }
 }
 
@@ -131,18 +106,15 @@ export async function installBesOverPhoneBle(
     throw new PhoneBesBleOtaError("no_bes_firmware", "The update has no BES firmware to install")
   }
 
-  const steps = phoneBesStepPlan(result)
-  onStatus(status("download", 0, undefined, undefined, steps))
-  const [artifact] = await prepareArtifacts(plan, (progress) =>
-    onStatus(status("download", progress.artifactPercent, undefined, undefined, steps)),
-  )
-  onStatus(status("download", 100, undefined, undefined, steps))
+  onStatus(status("download", 0))
+  const [artifact] = await prepareArtifacts(plan, (progress) => onStatus(status("download", progress.artifactPercent)))
+  onStatus(status("download", 100))
 
-  const subscription = ble.onProgress((event) => onStatus(besBleProgressToStatus(event, steps)))
+  const subscription = ble.onProgress((event) => onStatus(besBleProgressToStatus(event)))
   try {
     await ble.validateImage(artifact.filePath)
     const installed = await ble.install(artifact.filePath)
-    onStatus(status("install", 100, "step_complete", undefined, steps))
+    onStatus(status("install", 100, "step_complete"))
     return {filePath: artifact.filePath, applyConfirmed: installed.applyConfirmed}
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

@@ -3964,6 +3964,14 @@ class MentraLive: NSObject, SGCManager {
                 Bridge.sendTypedMessage("transport_frame", body: ["frame": frame])
             }
             return
+        case "update_status":
+            // Mentra Live 2's update handlers, for the phone's update coordinator.
+            if let data = try? JSONSerialization.data(withJSONObject: json),
+               let status = String(data: data, encoding: .utf8)
+            {
+                Bridge.sendTypedMessage("update_status", body: ["status": status])
+            }
+            return
         case "hotspot_keepalive":
             // Sent every few seconds while the glasses hotspot is up. Receiving it is the whole
             // point: each BLE notification lets iOS run this app a little longer, so a gallery or
@@ -4813,6 +4821,9 @@ class MentraLive: NSObject, SGCManager {
                     besOtaHeartbeatSuppressedUntil =
                         ProcessInfo.processInfo.systemUptime + BES_OTA_HEARTBEAT_LEASE_SEC
                 }
+                // Mentra Live 2: the phone burns the BES over GATT and that leg ends on the
+                // burn's own result, so the BES's report is not an update status.
+                if isMentraLive2 { break }
                 if succeeded {
                     besOtaProgressVal = 100
                 } else if failed {
@@ -7015,6 +7026,11 @@ class MentraLive: NSObject, SGCManager {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         return sendJson(json, wakeUp: false, requireAck: true, bridgeLogging: true)
+    }
+
+    /// One request to Mentra Live 2's update handlers; they answer with `update_status`.
+    func sendUpdateRequest(_ request: String) -> Bool {
+        sendTransportFrame(request)
     }
 
     /// Sends with wakeup as `GlassesWakeRule` decides for the message.

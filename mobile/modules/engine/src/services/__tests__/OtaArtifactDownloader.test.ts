@@ -220,6 +220,29 @@ describe("planArtifacts", () => {
 })
 
 describe("prepareArtifacts", () => {
+  test("runs one preparation at a time: a second one for the same image reuses the first's file", async () => {
+    // Each download writes its part file in two steps; an interleaved one would mix the bytes.
+    downloadImpl = async ({fromUrl, toFile}) => {
+      files.set(toFile, contentFor(fromUrl).slice(0, 1))
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      files.set(toFile, (files.get(toFile) ?? "") + contentFor(fromUrl).slice(1))
+      return {statusCode: 200}
+    }
+    const previousDownloads = rnfsMock.downloadFile.mock.calls.length
+    const bes = {kind: "bes" as const, url: BES_URL, sha256: hashes.bes}
+    const [first, second] = await Promise.all([
+      prepareArtifacts([bes]),
+      prepareArtifacts([{kind: "mtk", url: MTK_URL, sha256: hashes.mtk}, bes]),
+    ])
+    expect(first[0].filePath).toBe(`/docs/ota_artifacts/${hashes.bes}`)
+    expect(second.map((artifact) => artifact.filePath)).toEqual([
+      `/docs/ota_artifacts/${hashes.mtk}`,
+      `/docs/ota_artifacts/${hashes.bes}`,
+    ])
+    // The BES once, the system once.
+    expect(rnfsMock.downloadFile.mock.calls.length - previousDownloads).toBe(2)
+  })
+
   test.each([
     ["ENOSPC: No space left on device", "storage"],
     ["EACCES: Permission denied", "save"],

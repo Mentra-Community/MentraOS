@@ -75,6 +75,10 @@ jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
       downloadArtifact: jest.fn(() => Promise.resolve({statusCode: 200, bytesWritten: 0})),
       onArtifactDownloadProgress: jest.fn(() => ({remove: jest.fn()})),
     },
+    glassesUpdates: {
+      send: jest.fn(() => Promise.resolve(false)),
+      onStatus: jest.fn(() => ({remove: jest.fn()})),
+    },
   }
 })
 

@@ -5,7 +5,6 @@ import {
   beginOtaAutoChain,
   clearOtaAutoChainReconnectWait,
   isOtaAutoChainActive,
-  otaAutoChainCompletedPhoneSteps,
   OTA_AUTO_CHAIN_RECONNECT_TIMEOUT_MS,
   otaAutoChainFingerprint,
   otaAutoChainReleaseRange,
@@ -25,7 +24,6 @@ import {
 import type {OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
 import type {OtaCheckCurrentGlassesResult} from "../services/OtaUpdateCheckService"
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "../services/OtaDeviceSession"
-import {PHONE_BES_SESSION_ID} from "../services/phoneBesSession"
 import type {ReleaseChangelog} from "../facades/ota"
 import {useEngineSnapshot} from "./useEngineSnapshot"
 
@@ -199,39 +197,9 @@ function releaseChangelogsForActiveChain(): ReleaseChangelog[] {
   }
 }
 
-type InstallOtaStatus = NonNullable<OtaInstallSnapshot["otaStatus"]>
-
-/**
- * The update as the user started it. On Live 2 the phone installs the BES over BLE first, and
- * the glasses' own session then numbers only its own steps, so add the phone's finished steps:
- * the system update after a BES is "Update 2 of 2", and the bar continues from where BES left it.
- */
-function chainOtaStatus(status: OtaInstallSnapshot["otaStatus"]): OtaInstallSnapshot["otaStatus"] {
-  const done = otaAutoChainCompletedPhoneSteps()
-  if (!status || done === 0 || status.sessionId === PHONE_BES_SESSION_ID) return status
-  const totalSteps = status.totalSteps + done
-  const adjusted: InstallOtaStatus = {
-    ...status,
-    currentStep: status.currentStep + done,
-    totalSteps,
-    overallPercent: Math.round((done * 100 + status.overallPercent * status.totalSteps) / totalSteps),
-  }
-  return adjusted
-}
-
-/**
- * The file the phone is fetching for the glasses, numbered in the update as the user started it:
- * after a phone-run Live 2 BES, the system update's file is "File 2 of 2", not "File 1 of 1".
- */
-function chainHotspotArtifact(artifact: OtaInstallSnapshot["hotspotArtifact"]): MentraLiveOtaState["hotspotArtifact"] {
-  if (!artifact) return null
-  const done = otaAutoChainCompletedPhoneSteps()
-  return {kind: artifact.kind, index: artifact.index + done, totalCount: artifact.totalCount + done}
-}
-
 function installProgress(snapshot: OtaInstallSnapshot): number | null {
   if (snapshot.displayState !== "updating") return null
-  const otaStatus = chainOtaStatus(snapshot.otaStatus)
+  const otaStatus = snapshot.otaStatus
   const isDownload = otaStatus?.phase === "download"
   const totalSteps = otaStatus?.totalSteps ?? 1
   const rawPercent = isDownload
@@ -934,7 +902,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
             glassesCode,
           }
         : null
-    const chainStatus = chainOtaStatus(installSnapshot.otaStatus)
+    const chainStatus = installSnapshot.otaStatus
     const totalSteps = chainStatus?.totalSteps ?? null
     const changelogs = screen === "complete" ? releaseChangelogsForActiveChain() : []
     return {
@@ -951,7 +919,13 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       hotspotSupported,
       hotspotPhase: installSnapshot.hotspotPhase,
       hotspotArtifactPercent: installSnapshot.hotspotArtifactPercent,
-      hotspotArtifact: chainHotspotArtifact(installSnapshot.hotspotArtifact),
+      hotspotArtifact: installSnapshot.hotspotArtifact
+        ? {
+            kind: installSnapshot.hotspotArtifact.kind,
+            index: installSnapshot.hotspotArtifact.index,
+            totalCount: installSnapshot.hotspotArtifact.totalCount,
+          }
+        : null,
       phase: installSnapshot.otaStatus?.phase ?? installSnapshot.otaProgress?.stage ?? null,
       step: installSnapshot.otaStatus?.stepType ?? null,
       currentStep: chainStatus?.currentStep ?? null,

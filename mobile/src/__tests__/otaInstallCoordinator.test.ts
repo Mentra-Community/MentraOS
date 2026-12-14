@@ -3244,7 +3244,7 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     return inProgressStatus({sessionId: "phone-ble-bes", stepType: "bes", phase: "install", ...overrides})
   }
 
-  function startLive2Bes(updates: Array<"apk" | "mtk" | "bes"> = ["bes", "mtk"]) {
+  function startLive2Bes(updates: Array<"apk" | "mtk" | "bes"> = ["bes"]) {
     void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live 2", false)
     useGlassesStore.getState().setGlassesInfo({
       connection: {state: "connected", fullyBooted: true},
@@ -3408,153 +3408,266 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
   })
 })
 
-describe("OtaInstallCoordinator Live 2 completion by reported versions", () => {
-  const mtkTarget = "306000157"
-  const besTarget = "3.6.0.155"
+describe("OtaInstallCoordinator Live 2 over the update handlers", () => {
+  const systemSha = "a".repeat(64)
+  const clientSha = "b".repeat(64)
+  const manifest = {
+    sw5100_full_ota: {
+      end_firmware: "306000267",
+      url: "https://cdn/system.zip",
+      sha256: systemSha,
+      size: 900_000_000,
+      post_timestamp: 1797,
+    },
+    sw5100_apps: {
+      "com.mentra.asg_client": {versionCode: 306000285, apkUrl: "https://cdn/asg.apk", apkSize: 300, sha256: clientSha},
+    },
+  }
+  const updates = jest.requireMock("@mentra/bluetooth-sdk/ota-transport").glassesUpdates as {
+    send: jest.Mock
+    onStatus: jest.Mock
+  }
 
-  function startLive2System(updateInfo: OtaCheckCurrentGlassesResult["updateInfo"] = null) {
+  type Receipt = {target: Record<string, unknown>; state: string; held: boolean} | null
+  /** Glasses with #2930's update handlers: a validated image installs, a staged system runs after the reboot. */
+  function live2Glasses({
+    refuseOffer,
+    slowBytes,
+    loseFirstReboot,
+  }: {refuseOffer?: string; slowBytes?: number; loseFirstReboot?: boolean} = {}) {
+    const glasses = {
+      system: {running: "306000259" as unknown, receipt: null as Receipt},
+      client: {running: 306000255 as unknown, receipt: null as Receipt},
+      /** Bytes of an image still arriving, which only a status read shows. */
+      received: 0,
+      reboots: 0,
+      requests: [] as Record<string, unknown>[],
+      up: true,
+    }
+    const listeners = new Set<(status: Record<string, unknown>) => void>()
+    const status = (requestId?: unknown, error?: string) => ({
+      type: "update_status",
+      v: 1,
+      ...(requestId ? {request_id: requestId} : {}),
+      ...(error ? {error} : {}),
+      components: {
+        system: {
+          ...glasses.system,
+          ...(glasses.system.receipt?.state === "receiving" ? {received: glasses.received} : {}),
+        },
+        client: {...glasses.client},
+      },
+    })
+    updates.onStatus.mockImplementation((listener) => {
+      listeners.add(listener)
+      return {remove: () => listeners.delete(listener)}
+    })
+    updates.send.mockImplementation(async (request: Record<string, unknown>) => {
+      glasses.requests.push(request)
+      if (!glasses.up) return false
+      const component = request.component === "client" ? glasses.client : glasses.system
+      let error: string | undefined
+      if (request.type === "update_offer") {
+        if (refuseOffer) error = refuseOffer
+        else {
+          const target = request.target as Record<string, unknown>
+          component.receipt = {target, state: slowBytes ? "receiving" : "validated", held: !slowBytes}
+          if (slowBytes) {
+            // A slow link: a byte a second, far from one percent, and whole after five minutes.
+            let seconds = 0
+            const arriving = setInterval(() => {
+              glasses.received += slowBytes
+              if (++seconds < 300) return
+              clearInterval(arriving)
+              component.receipt = {target, state: "validated", held: true}
+            }, 1_000)
+          }
+        }
+      } else if (request.type === "update_install" && component.receipt) {
+        if (component === glasses.system) component.receipt = {...component.receipt, state: "staged"}
+        else {
+          component.running = component.receipt.target.version_code
+          component.receipt = {...component.receipt, state: "installed"}
+        }
+      } else if (request.type === "update_reboot" && loseFirstReboot && glasses.reboots++ === 0) {
+        return true
+      } else if (request.type === "update_reboot") {
+        // Down for a minute; the staged system runs once they're back.
+        setTimeout(() => {
+          glasses.up = false
+          useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+        }, 0)
+        setTimeout(() => {
+          const staged = glasses.system.receipt
+          if (staged?.state === "staged") {
+            glasses.system.running = staged.target.version
+            glasses.system.receipt = {...staged, state: "installed"}
+          }
+          glasses.up = true
+          useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+        }, 60_000)
+      }
+      const answer = status(request.request_id, error)
+      void Promise.resolve().then(() => listeners.forEach((listener) => listener(answer)))
+      return true
+    })
+    return glasses
+  }
+
+  const besTarget = "3.6.0.7001"
+
+  /** The BES over BLE: Apply after `burnMs`, then the BES restarts, dropping Bluetooth for 15 s. */
+  function besOverBle(glasses: {up: boolean}, burnMs = 20_000) {
+    mockPhoneBesInstall
+      .mockReset()
+      .mockImplementation(async (_result: unknown, onStatus: (status: OtaStatus) => void) => {
+        onStatus(inProgressStatus({sessionId: "phone-ble-bes", stepType: "bes", phase: "install", overallPercent: 10}))
+        await new Promise((resolve) => setTimeout(resolve, burnMs))
+        glasses.up = false
+        useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+        setTimeout(() => {
+          glasses.up = true
+          useGlassesStore.getState().setGlassesInfo({
+            connection: {state: "connected", fullyBooted: true},
+            besFirmwareVersion: besTarget,
+          })
+        }, 15_000)
+        return {filePath: "/docs/ota_artifacts/bes", applyConfirmed: true}
+      })
+  }
+
+  function prepareLive2(planned: "mtk" | "apk", withBes = false) {
     void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live 2", false)
     useGlassesStore.getState().setGlassesInfo({
       connection: {state: "connected", fullyBooted: true},
       deviceModel: "Mentra Live 2",
-      mtkFirmwareVersion: "37814",
-      besFirmwareVersion: besTarget,
-      wifi: {state: "connected", ssid: "test"},
+      hotspotOtaVersion: 1,
+      wifi: {state: "disconnected"},
+      mtkFirmwareVersion: "306000259",
+      besFirmwareVersion: "3.6.0.6716",
     })
+    mockHotspotPrepare.mockResolvedValueOnce("http://192.168.43.9:8791/version.json")
     otaInstallCoordinator.prepare({
       ...checkResult(),
-      updates: ["mtk"],
-      mtkPatch: {start_firmware: "", end_firmware: mtkTarget, url: "u", sha256: "s"} as never,
-      besVersion: besTarget,
-      updateInfo,
+      updates: withBes ? [planned, "bes"] : [planned],
+      besVersion: withBes ? besTarget : null,
+      mtkPatch:
+        planned === "mtk"
+          ? ({end_firmware: "306000267", url: "https://cdn/system.zip", sha256: systemSha} as never)
+          : null,
+      manifestBody: JSON.stringify(manifest),
     })
     otaInstallCoordinator.attach()
   }
 
-  function rebootInto(mtk: string) {
-    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
-    useGlassesStore.getState().setGlassesInfo({
-      connection: {state: "connected", fullyBooted: true},
-      mtkFirmwareVersion: mtk,
+  it("offers the system from the phone, installs it, releases the link and reboots, then completes on the new build", async () => {
+    const glasses = live2Glasses()
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(120_000)
+
+    const types = glasses.requests.map((request) => request.type)
+    expect(types).toEqual(expect.arrayContaining(["update_offer", "update_install", "update_reboot"]))
+    expect(glasses.requests.find((request) => request.type === "update_offer")).toMatchObject({
+      component: "system",
+      target: {version: "306000267", sha256: systemSha, size: 900_000_000, post_timestamp: 1797},
+      source: {url: `http://192.168.43.9:8791/artifacts/${systemSha}`},
     })
-    useGlassesStore.getState().setOtaStatus(idleStatus())
-  }
-
-  it("completes instead of restarting when the rebooted glasses already run the targets", async () => {
-    startLive2System()
-    await flushNativeStartPromise()
-    const starts = bluetoothSdkMock.startOtaUpdate.mock.calls.length
-    expect(starts).toBe(1)
-    rebootInto(mtkTarget)
-    await jest.advanceTimersByTimeAsync(QUERY_REPLY_TIMEOUT_MS)
-    await flushNativeStartPromise()
-    expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(starts)
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
-  })
-
-  it("ends when the glasses' session for this start installs only their client", async () => {
-    // 2026-12-10: the phone planned a system change, the glasses' session ran only an APK step,
-    // and the screen dropped all of its statuses, staying on "Starting update…" for good.
-    startLive2System({versionCode: 306000219, versionName: "3.6.0", isDowngrade: false, updates: ["mtk"]} as OtaCheckCurrentGlassesResult["updateInfo"])
-    await flushNativeStartPromise()
-    GlobalEventEmitter.emit("ota_start_ack", {timestamp: Date.now()})
-    const apk = {sessionId: "0cdc8b9f", stepType: "apk" as const, totalSteps: 1}
-    useGlassesStore.getState().setOtaStatus(inProgressStatus({...apk, stepPercent: 40, overallPercent: 40}))
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
-    useGlassesStore.getState().setOtaStatus(
-      inProgressStatus({...apk, phase: "install", status: "complete", stepPercent: 100, overallPercent: 100}),
-    )
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
-  })
-
-  it("completes when the new system build arrives after the reconnect", async () => {
-    startLive2System()
-    await flushNativeStartPromise()
-    const starts = bluetoothSdkMock.startOtaUpdate.mock.calls.length
-    // version_info comes in parts: the reconnect lands before the part with the system build.
-    rebootInto("37814")
-    await jest.advanceTimersByTimeAsync(300)
-    useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: mtkTarget})
-    // Complete on the version itself, not on the status query's fallback later.
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
-    await jest.advanceTimersByTimeAsync(QUERY_REPLY_TIMEOUT_MS)
-    await flushNativeStartPromise()
-    expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(starts)
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
-  })
-
-  it("completes a session the cap failed once the glasses report the targets", async () => {
-    startLive2System()
-    await flushNativeStartPromise()
-    for (let minute = 1; minute * 60_000 <= GLOBAL_OTA_TIMEOUT_MS; minute++) {
-      useGlassesStore.getState().setOtaStatus(inProgressStatus({stepPercent: minute, overallPercent: minute}))
-      await jest.advanceTimersByTimeAsync(60_000)
-    }
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
-    rebootInto("37814")
-    await jest.advanceTimersByTimeAsync(300)
-    useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: mtkTarget})
-    await flushNativeStartPromise()
+    expect(mockHotspotTeardown).toHaveBeenCalled()
+    expect(glasses.system.running).toBe("306000267")
+    expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
+    expect(bluetoothSdkMock.queryOtaStatus).not.toHaveBeenCalled()
     expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "complete", errorMsg: ""})
   })
 
-  function systemInstallComplete(): OtaStatus {
-    // Live 2's ASG reports its system install the way pre-37 clients do: no session id.
-    return {
-      sessionId: "",
-      totalSteps: 1,
-      currentStep: 1,
-      stepType: "mtk",
-      phase: "install",
-      stepPercent: 100,
-      overallPercent: 100,
-      status: "complete",
-    }
-  }
-
-  it("stays unfinished through the auto-chain's 750 ms finish while the glasses report the old system, then fails", async () => {
-    const consumer = finishLikeTheAutoChain()
-    startLive2System()
-    await flushNativeStartPromise()
-    // The skipped-install case: complete, but the glasses still run the old build.
-    useGlassesStore.getState().setOtaStatus(systemInstallComplete())
-    await jest.advanceTimersByTimeAsync(5_000)
-    expect(otaInstallCoordinator.snapshot().displayState).toBe("restarting")
-    expect(consumer.finishes()).toBe(0)
-
+  it("installs a client alone with no reboot", async () => {
+    const glasses = live2Glasses()
+    prepareLive2("apk")
     await jest.advanceTimersByTimeAsync(30_000)
+
+    expect(glasses.requests.map((request) => request.type)).not.toContain("update_reboot")
+    expect(glasses.requests.find((request) => request.type === "update_offer")).toMatchObject({
+      component: "client",
+      target: {version_code: 306000285, sha256: clientSha, size: 300},
+    })
+    expect(glasses.client.running).toBe(306000285)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("keeps a slow transfer alive on its bytes while its percent stays at 0", async () => {
+    // Five minutes at 0 %, well past the 2 min stall watchdog.
+    const glasses = live2Glasses({slowBytes: 1})
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(240_000)
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "updating", errorMsg: ""})
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(glasses.system.running).toBe("306000267")
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("asks again for a reboot the glasses never got", async () => {
+    const glasses = live2Glasses({loseFirstReboot: true})
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(180_000)
+    expect(glasses.requests.filter((request) => request.type === "update_reboot")).toHaveLength(2)
+    expect(glasses.system.running).toBe("306000267")
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("updates the BES beside the system, rides out its restart, and reboots Android once", async () => {
+    // A five-minute system transfer; the BES burns in 20 s and restarts while it runs.
+    const glasses = live2Glasses({slowBytes: 1})
+    besOverBle(glasses)
+    prepareLive2("mtk", true)
+    await jest.advanceTimersByTimeAsync(1_000)
+    expect(mockPhoneBesInstall).toHaveBeenCalledTimes(1)
+    expect(glasses.system.receipt?.state).toBe("receiving")
+
+    await jest.advanceTimersByTimeAsync(60_000)
+    // The BES is back on its new version; the system transfer carried on through its restart.
+    expect(useGlassesStore.getState().besFirmwareVersion).toBe(besTarget)
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "updating", errorMsg: ""})
+
+    await jest.advanceTimersByTimeAsync(360_000)
+    expect(glasses.requests.filter((request) => request.type === "update_reboot")).toHaveLength(1)
+    expect(glasses.system.running).toBe("306000267")
+    expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("finishes a client beside the BES only once the glasses report the new BES", async () => {
+    const glasses = live2Glasses()
+    besOverBle(glasses, 30_000)
+    prepareLive2("apk", true)
+    await jest.advanceTimersByTimeAsync(10_000)
+    // The client is in; the BES is still burning.
+    expect(glasses.client.running).toBe(306000285)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
+
+    await jest.advanceTimersByTimeAsync(40_000)
+    expect(glasses.requests.map((request) => request.type)).not.toContain("update_reboot")
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("fails with the BES's reason when its leg fails", async () => {
+    const glasses = live2Glasses({slowBytes: 1})
+    mockPhoneBesInstall.mockReset().mockRejectedValueOnce(new Error("BES update over Bluetooth failed: GATT 133"))
+    prepareLive2("mtk", true)
+    await jest.advanceTimersByTimeAsync(10_000)
+
     const snapshot = otaInstallCoordinator.snapshot()
     expect(snapshot.displayState).toBe("failed")
-    expect(snapshot.errorMsg).toContain("37814")
-    expect(snapshot.errorMsg).toContain(mtkTarget)
-    expect(consumer.finishes()).toBe(0)
-    consumer.stop()
+    expect(snapshot.errorMsg).toContain("GATT 133")
+    expect(glasses.requests.map((request) => request.type)).not.toContain("update_install")
   })
 
-  it("completes a system 'complete', and lets the auto-chain finish, once the glasses report the build", async () => {
-    const consumer = finishLikeTheAutoChain()
-    startLive2System()
-    await flushNativeStartPromise()
-    useGlassesStore.getState().setOtaStatus(systemInstallComplete())
-    await jest.advanceTimersByTimeAsync(2_000)
-    expect(consumer.finishes()).toBe(0)
+  it("fails with the glasses' reason when they refuse the image", async () => {
+    live2Glasses({refuseOffer: "reboot_pending"})
+    prepareLive2("mtk")
+    await jest.advanceTimersByTimeAsync(30_000)
 
-    useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: mtkTarget})
-    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "complete", errorMsg: ""})
-    expect(useGlassesStore.getState().mtkUpdatedThisSession).toBe(true)
-    await jest.advanceTimersByTimeAsync(750)
-    expect(consumer.finishes()).toBe(1)
-    consumer.stop()
-  })
-
-  it("still restarts after a reboot that left the old system build", async () => {
-    startLive2System()
-    await flushNativeStartPromise()
-    const starts = bluetoothSdkMock.startOtaUpdate.mock.calls.length
-    rebootInto("37814")
-    await jest.advanceTimersByTimeAsync(QUERY_REPLY_TIMEOUT_MS)
-    await flushNativeStartPromise()
-    expect(bluetoothSdkMock.startOtaUpdate.mock.calls.length).toBeGreaterThan(starts)
-    expect(otaInstallCoordinator.snapshot().displayState).not.toBe("complete")
+    const snapshot = otaInstallCoordinator.snapshot()
+    expect(snapshot.displayState).toBe("failed")
+    expect(snapshot.errorMsg).toContain("reboot_pending")
+    expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
   })
 })

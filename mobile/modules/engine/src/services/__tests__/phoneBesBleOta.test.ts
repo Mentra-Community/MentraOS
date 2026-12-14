@@ -43,8 +43,9 @@ mock.module("../OtaArtifactDownloader", () => ({
   },
 }))
 
-const {besBleProgressToStatus, installBesOverPhoneBle, phoneBesStepPlan, routesBesOverPhoneBle, PhoneBesBleOtaError} =
-  await import("../phoneBesBleOta")
+const {besBleProgressToStatus, installBesOverPhoneBle, routesBesOverPhoneBle, PhoneBesBleOtaError} = await import(
+  "../phoneBesBleOta"
+)
 
 const result = {updates: ["bes", "mtk"], manifestBody: "{}"} as never
 
@@ -82,34 +83,15 @@ describe("besBleProgressToStatus", () => {
   })
 })
 
-describe("phoneBesStepPlan", () => {
-  test("BES is step 1 of 2 when a system update or the APK alone follows, else 1 of 1", () => {
-    expect(phoneBesStepPlan({updates: ["mtk", "bes"]} as never)).toEqual({currentStep: 1, totalSteps: 2})
-    expect(phoneBesStepPlan({updates: ["apk", "bes"]} as never)).toEqual({currentStep: 1, totalSteps: 2})
-    expect(phoneBesStepPlan({updates: ["bes"]} as never)).toEqual({currentStep: 1, totalSteps: 1})
-  })
-
-  test("overallPercent covers only the first half when a system update follows", () => {
-    const plan = {currentStep: 1, totalSteps: 2}
-    const done = besBleProgressToStatus({phase: "rebooting", sent: 1, total: 1, message: ""}, plan)
-    expect(done).toMatchObject({currentStep: 1, totalSteps: 2, stepPercent: 100, overallPercent: 50})
-  })
-})
-
 describe("installBesOverPhoneBle", () => {
-  test("reports 1 of 2 while a system update is pending (no 'Update 1 of 1')", async () => {
+  test("is always its own step, whatever the glasses update beside it", async () => {
     const steps: string[] = []
     installImpl = async () => {
       listener?.({phase: "transferring", sent: 512, total: 1024, message: ""})
       return {applyConfirmed: true}
     }
     await installBesOverPhoneBle(result, (s) => steps.push(`${s.currentStep}/${s.totalSteps}`))
-    expect(new Set(steps)).toEqual(new Set(["1/2"]))
-    const single: string[] = []
-    await installBesOverPhoneBle({updates: ["bes"], manifestBody: "{}"} as never, (s) =>
-      single.push(`${s.currentStep}/${s.totalSteps}`),
-    )
-    expect(new Set(single)).toEqual(new Set(["1/1"]))
+    expect(new Set(steps)).toEqual(new Set(["1/1"]))
   })
 
   test("downloads only the BES artifact and sends it to the connected glasses", async () => {

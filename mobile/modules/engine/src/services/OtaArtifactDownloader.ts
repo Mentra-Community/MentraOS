@@ -152,12 +152,36 @@ export function planArtifacts(result: OtaCheckCurrentGlassesResult): OtaArtifact
   return entries
 }
 
+/** The store's one preparation at a time: the last one queued, settled or not. */
+let preparing: Promise<unknown> = Promise.resolve()
+
 /**
  * Download every planned artifact into the on-disk hash-keyed store, reusing files that
  * already verify. Sequential on purpose: progress is legible and the hotspot window that
  * follows is the slow part, not phone-side parallelism.
+ *
+ * Preparations share the store and its part files, so each waits for the one before it. Live 2's
+ * BES leg and the hotspot transport both ask for the BES image: whichever comes second finds it
+ * already verified in the store.
  */
-export async function prepareArtifacts(
+export function prepareArtifacts(
+  plan: OtaArtifactPlanEntry[],
+  onProgress?: (progress: OtaArtifactDownloadProgress) => void,
+  nativeDownload?: (
+    entry: OtaArtifactPlanEntry,
+    destination: string,
+    onProgress?: (bytesWritten: number, contentLength: number) => void,
+  ) => Promise<{statusCode: number}>,
+): Promise<PreparedOtaArtifact[]> {
+  const run = preparing.then(
+    () => prepareArtifactsNow(plan, onProgress, nativeDownload),
+    () => prepareArtifactsNow(plan, onProgress, nativeDownload),
+  )
+  preparing = run.catch(() => {})
+  return run
+}
+
+async function prepareArtifactsNow(
   plan: OtaArtifactPlanEntry[],
   onProgress?: (progress: OtaArtifactDownloadProgress) => void,
   nativeDownload?: (
