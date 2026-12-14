@@ -23,6 +23,19 @@ beforeEach(() => {
 })
 
 describe("PhoneCameraFovCoordinator", () => {
+  test("preserves the camera_busy code and leaves a rejected override available for retry", async () => {
+    const coordinator = new PhoneCameraFovCoordinator()
+    const busy = Object.assign(new Error("Capture in progress"), {code: "camera_busy"})
+    setCameraFovOverride.mockRejectedValueOnce(busy)
+
+    await expect(coordinator.setOverride("com.a", {fov: 118})).rejects.toMatchObject({code: "camera_busy"})
+    expect(coordinator.getDiagnosticSnapshot().owners).toEqual([])
+
+    await coordinator.setOverride("com.a", {fov: 118})
+    expect(coordinator.getDiagnosticSnapshot().owners).toMatchObject([{packageName: "com.a", fov: 118}])
+    await coordinator.releaseForApp("com.a")
+  })
+
   test("a crop set while the glasses are disconnected is sent on connect, never as the camera-restarting FOV command", async () => {
     setGlassesConnected(false)
     const coordinator = new PhoneCameraFovCoordinator()

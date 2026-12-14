@@ -375,6 +375,9 @@ export class CameraModule {
   /**
    * Apply a session-owned camera FOV/ROI override on the glasses.
    *
+   * A photo can arrive before the camera is idle. If the glasses reject the change with
+   * `camera_busy` after `takePhoto()`, retry the FOV change once capture has stopped.
+   *
    * Resolves once the field of view is set and the glasses' camera, restarted for it, takes photos
    * again: the Bluetooth SDK's `setCameraFovOverride` result, which waits for the glasses' ready
    * ack. A photo asked for after it resolves is not refused for the restart. The host restores the
