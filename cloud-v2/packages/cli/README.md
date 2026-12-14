@@ -26,16 +26,51 @@ bunx @mentra/cli@dev --help
 ## Common commands
 
 ```bash
-mentra dev                 # local dev server; the phone runs it as the manifest package
-mentra build               # build the current miniapp
-mentra pack                # build and write build/, ready to upload to your miniapp's URL (use --sign to sign)
-mentra login               # sign in to Mentra in your browser
-mentra whoami              # who you are signed in as, and where
-mentra workspace show      # your workspace and your role in it
-mentra logout              # sign out on this computer
+mentra dev --env prod                 # dev server, signing in first if needed; opens on your phone from any network
+mentra dev --env prod --share         # also let anyone with its relay link open it, from a Mentra App on any account
+mentra build                          # build the current miniapp
+mentra pack                           # build and write build/, ready to upload to your miniapp's URL (use --sign to sign)
+mentra login --env prod               # sign in to Mentra in your browser, ahead of time
+mentra whoami --env prod              # who you are signed in as
+mentra workspace show --env prod      # your workspaces and your role in each
+mentra logout --env prod              # sign out on this computer
 ```
 
 Run `mentra <command> --help` for the full option set.
+
+## Which environment
+
+Every command that talks to Mentra names its environment; there is no default
+and the CLI remembers none, so a command does exactly what it says.
+
+| Option | Core | Mentra App |
+| --- | --- | --- |
+| `--env prod` | `https://core.mentraglass.com` | The Mentra App from the App Store and Google Play. Developers outside Mentra use this one. |
+| `--env staging` | `https://core.staging.us-west-2.mentraglass.com` | Mentra's beta builds. |
+| `--env dev` | `https://core.dev.us-west-2.mentraglass.com` | Mentra's development builds. Not "for development". |
+| `--core-url <url>` | That Core | A Mentra Private Cloud, or a Core on your computer (`--core-url http://localhost:3000`). |
+
+Give one of `--env` and `--core-url`. Use the environment of the Mentra App on
+your phone: `mentra dev` reaches it through that environment's dev relay
+(`mentra.run`, `staging.mentra.run`, `dev.mentra.run`). Each Core has its own
+login; a command never sends one Core's tokens to another.
+
+`build`, `pack` and `miniapps keys` don't talk to Mentra and take no `--env`.
+
+## Develop
+
+```bash
+mentra dev --env prod --backend-port 3150
+```
+
+`mentra dev` builds your miniapp, watches it and serves it from your computer.
+Signed in, it also opens it through Mentra's dev relay and prints a link that
+opens it in your Mentra App from any network; `--backend-port` carries your
+local backend too, at `<address>__backend/`. With no login for that
+environment, it signs you in first in your browser. Without a terminal (an
+agent, CI), it stops instead and prints the `mentra login` command to run. A
+Private Cloud or local Core has no relay: there `mentra dev` serves on your
+local network only and needs no login.
 
 ## Publishing a miniapp
 
@@ -49,7 +84,7 @@ be signed in.
 ## Sign in
 
 ```bash
-mentra login
+mentra login --env prod
 ```
 
 `mentra login` opens your browser at Mentra's sign-in page. When you have
@@ -62,12 +97,12 @@ a file only you can read (mode `0600`) in `~/.mentra/cli-v2`, or in
 `MENTRA_CLI_HOME` when set. It renews the login as you use it, and at once when
 Core refuses its current access token. When Mentra's sign-in server no longer
 accepts the login, for example after you signed out everywhere from your Mentra
-account, the next command prints ``Session expired. Run `mentra login`.`` and
-the CLI forgets the login.
+account, the next command prints ``Session expired. Run `mentra login --env prod`.``
+and the CLI forgets the login.
 
 ```bash
-mentra whoami   # email, Core user ID, sign-in server, Core, expiry
-mentra logout
+mentra whoami --env prod   # email, Core user ID, sign-in server, Core, expiry
+mentra logout --env prod
 ```
 
 `mentra logout` ends this login at Mentra's sign-in server and deletes it from
@@ -82,7 +117,7 @@ logins and Mentra sign-ins stay signed in.
 Mentra with. To sign in as someone else, run:
 
 ```bash
-mentra login --another-account
+mentra login --env prod --another-account
 ```
 
 The browser then asks you to sign in again, so you can choose the account.
@@ -92,7 +127,7 @@ The browser then asks you to sign in again, so you can choose the account.
 On a machine without a browser, for example over SSH, run:
 
 ```bash
-mentra login --no-browser
+mentra login --env prod --no-browser
 ```
 
 The CLI prints the sign-in URL and the loopback port it is waiting on. Open the
@@ -105,35 +140,22 @@ ssh -L 53682:127.0.0.1:53682 you@build-server
 
 If the CLI reports another port (53683 or 53684), forward that one instead.
 
-## Which Core
+## Sign-in server
 
-The CLI signs in to production Core, `https://core.mentraglass.com`. To use
-another Core, for example a Mentra Private Cloud's or one running locally:
-
-```sh
-mentra --core-url https://mentra.example.com login
-mentra --core-url https://mentra.example.com workspace show
-```
-
-`MENTRA_CORE_URL` is the equivalent environment setting. Each Core has its own
-login; switching Core never sends another Core's tokens.
-
-The CLI asks Core which Mentra sign-in server and CLI client to use
+The CLI asks the Core which Mentra sign-in server and CLI client to use
 (`/api/cli/config`). To set them yourself, set both `MENTRA_CLI_OIDC_ISSUER` and
 `MENTRA_CLI_CLIENT_ID`.
 
 | Setting | Meaning |
 | --- | --- |
-| `--core-url`, `MENTRA_CORE_URL` | The Core. Default `https://core.mentraglass.com`. |
 | `MENTRA_CLI_OIDC_ISSUER`, `MENTRA_CLI_CLIENT_ID` | The sign-in server and CLI client, instead of asking Core. |
 | `MENTRA_CLI_HOME` | Where the CLI keeps files. Default `~/.mentra/cli-v2`. |
 
 URLs must be HTTPS; plain HTTP is accepted only for `127.0.0.1`, `localhost`
 and `[::1]`.
 
-In the MentraOS repository, `bun run mentra` runs this CLI against production
-Core. `bun run mentra:dev` uses the development Core, `bun run mentra:staging`
-the staging Core and `bun run mentra:local` a Core on `localhost:3000`.
+In the MentraOS repository, `bun run mentra <command>` from `cloud-v2/` runs
+this checkout's CLI, with the same options.
 
 ## Workspaces
 
@@ -141,8 +163,8 @@ A person may belong to several workspaces. Administer them (members,
 invitations, roles) in Mentra Portal.
 
 ```bash
-mentra workspace show                  # your workspaces and your role in each
-mentra workspace create "Your Team"    # create a workspace, with you as its Owner
+mentra workspace show --env prod                  # your workspaces and your role in each
+mentra workspace create "Your Team" --env prod    # create a workspace, with you as its Owner
 ```
 
 ## Optional publisher signatures

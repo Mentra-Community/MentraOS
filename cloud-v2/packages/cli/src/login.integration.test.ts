@@ -76,7 +76,6 @@ async function cli(
       MENTRA_CLI_HOME: home(),
       MENTRA_CLI_OIDC_ISSUER: "",
       MENTRA_CLI_CLIENT_ID: "",
-      MENTRA_CORE_URL: "",
       ...env,
     },
     stdout: "ignore",
@@ -104,9 +103,9 @@ function printedUrl(output: string): string | null {
 }
 
 /** `mentra login --no-browser`, approved in the "browser" as `sub`. */
-async function login(env: Record<string, string>, person = {sub: "mu_1", email: "ada@example.com"}) {
+async function login(coreUrl: string, person = {sub: "mu_1", email: "ada@example.com"}) {
   let page: {status: number; text: string} | undefined
-  const result = await cli(["login", "--no-browser"], env, async output => {
+  const result = await cli(["login", "--no-browser", "--core-url", coreUrl], {}, async output => {
     const url = await eventually(() => printedUrl(output()), "the sign-in URL")
     page = await idp.approveInBrowser(url, person)
   })
@@ -129,7 +128,7 @@ describe("mentra login", () => {
   test("login opens the browser, redeems the code once, stores the refresh token for its Core and prints the email (L09)", async () => {
     const mentra = core()
     let page: {status: number; text: string} | undefined
-    const result = await cli(["login"], {MENTRA_CORE_URL: mentra.url}, async () => {
+    const result = await cli(["login", "--core-url", mentra.url], {}, async () => {
       const url = await eventually(() => (existsSync(join(dir, "opened-url")) ? readFileSync(join(dir, "opened-url"), "utf8") : null), "the browser")
       page = await idp.approveInBrowser(url, {sub: "mu_1", email: "ada@example.com"})
     })
@@ -153,7 +152,7 @@ describe("mentra login", () => {
 
   test("--no-browser prints the URL and still completes", async () => {
     const mentra = core()
-    const result = await login({MENTRA_CORE_URL: mentra.url})
+    const result = await login(mentra.url)
     expect(result.code).toBe(0)
     expect(existsSync(join(dir, "opened-url"))).toBe(false)
     expect(result.stdout).toContain(`ssh -L ${freePorts[0]}:127.0.0.1:${freePorts[0]} <host>`)
@@ -164,7 +163,7 @@ describe("mentra login", () => {
   test("--no-open still works as --no-browser", async () => {
     const mentra = core()
     let completed = false
-    const result = await cli(["login", "--no-open"], {MENTRA_CORE_URL: mentra.url}, async output => {
+    const result = await cli(["login", "--no-open", "--core-url", mentra.url], {}, async output => {
       await idp.approveInBrowser(await eventually(() => printedUrl(output()), "the sign-in URL"), {sub: "mu_1"})
       completed = true
     })
@@ -175,30 +174,32 @@ describe("mentra login", () => {
 
   test("a declined sign-in fails with a clear message and stores nothing", async () => {
     const mentra = core()
-    const result = await cli(["login", "--no-browser"], {MENTRA_CORE_URL: mentra.url}, async output => {
+    const result = await cli(["login", "--no-browser", "--core-url", mentra.url], {}, async output => {
       await idp.denyInBrowser(await eventually(() => printedUrl(output()), "the sign-in URL"))
     })
     expect(result.code).toBe(1)
-    expect(result.stderr).toContain("Sign-in was cancelled in the browser. Run `mentra login` to try again.")
+    expect(result.stderr).toContain("Sign-in was cancelled in the browser. Try again.")
     expect(existsSync(home()) ? readdirSync(home()).filter(name => name.endsWith(".json")) : []).toEqual([])
   })
 
-  test("--core-url selects the Core for one run, over MENTRA_CORE_URL", async () => {
+  test("each run names its Core: a login to one is not used by a command naming another", async () => {
     const mentra = core()
-    const signedIn = await login({MENTRA_CORE_URL: mentra.url})
-    expect(signedIn.code).toBe(0)
-    const whoami = await cli(["--core-url", mentra.url, "whoami"], {MENTRA_CORE_URL: "https://elsewhere.example.test"})
+    const other = core()
+    expect((await login(mentra.url)).code).toBe(0)
+    const whoami = await cli(["whoami", "--core-url", mentra.url], {})
     expect(whoami.code).toBe(0)
     expect(whoami.stdout).toContain(`Core: ${mentra.url}\n`)
-    expect(whoami.stdout).toContain("Core user: mu_1\n")
+    const elsewhere = await cli(["whoami", "--core-url", other.url], {})
+    expect(elsewhere.code).toBe(1)
+    expect(elsewhere.stderr).toContain(`Not signed in to ${other.url}. Run \`mentra login --core-url ${other.url}\`.`)
   })
 })
 
 describe("a stored login", () => {
   test("whoami shows the email, Core user, issuer, Core and expiry", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
-    const result = await cli(["whoami"], {MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
+    const result = await cli(["whoami", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("Email: ada@example.com\n")
     expect(result.stdout).toContain("Core user: mu_1\n")
@@ -209,9 +210,9 @@ describe("a stored login", () => {
 
   test("workspace show asks Core with the bearer and shows the workspace and role", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const seen = mentra.requests.length
-    const result = await cli(["workspace", "show"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["workspace", "show", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toBe("Workspace: Team One (ws_1)\nRole: owner\n")
     expect(coreCalls(mentra, seen)).toEqual([["GET", "/api/workspaces", `Bearer ${storedLogin().token}`]])
@@ -219,8 +220,8 @@ describe("a stored login", () => {
 
   test("workspace show says how to create one, and lists an account's several workspaces with its role in each", async () => {
     const none = core({workspaces: []})
-    await login({MENTRA_CORE_URL: none.url})
-    const empty = await cli(["workspace", "show"], {MENTRA_CORE_URL: none.url})
+    await login(none.url)
+    const empty = await cli(["workspace", "show", "--core-url", none.url], {})
     expect(empty.code).toBe(0)
     expect(empty.stdout).toBe("This account has no workspace. Create one with `mentra workspace create <name>`.\n")
 
@@ -230,30 +231,30 @@ describe("a stored login", () => {
         {workspaceId: "ws_2", name: "Two"},
       ],
     })
-    await login({MENTRA_CORE_URL: several.url})
-    const result = await cli(["workspace", "show"], {MENTRA_CORE_URL: several.url})
+    await login(several.url)
+    const result = await cli(["workspace", "show", "--core-url", several.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toBe("Workspaces:\n  ws_1\tOne\towner\n  ws_2\tTwo\towner\n")
   })
 
   test("workspace create creates it at Core", async () => {
     const mentra = core({workspaces: []})
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const seen = mentra.requests.length
-    const result = await cli(["workspace", "create", "Acme Robotics"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["workspace", "create", "Acme Robotics", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toBe("Workspace created: Acme Robotics (ws_new)\n")
     expect(coreCalls(mentra, seen)).toEqual([["POST", "/api/workspaces", `Bearer ${storedLogin().token}`]])
-    expect((await cli(["workspace", "show"], {MENTRA_CORE_URL: mentra.url})).stdout).toContain("Workspace: Acme Robotics (ws_new)")
+    expect((await cli(["workspace", "show", "--core-url", mentra.url], {})).stdout).toContain("Workspace: Acme Robotics (ws_new)")
   })
 
   test("refresh rotates the stored refresh token before the new access token is used", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const before = storedLogin()
     // The access token expires within the minute: the next command refreshes first.
     writeFileSync(storedLoginFile(), JSON.stringify({...before, expiresAt: new Date(Date.now() + 30_000).toISOString()}))
-    const result = await cli(["workspace", "show"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["workspace", "show", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     const after = storedLogin()
     expect(idp.refreshes).toBe(1)
@@ -265,7 +266,7 @@ describe("a stored login", () => {
 
   test("a refused refresh says Session expired and clears the login", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const before = storedLogin()
     // Revoked elsewhere: the sign-in server no longer accepts this login's refresh token.
     await fetch(`${idp.issuer}/revoke`, {
@@ -273,15 +274,15 @@ describe("a stored login", () => {
       body: new URLSearchParams({token: before.refreshToken!, client_id: "mentra-cli"}),
     })
     writeFileSync(storedLoginFile(), JSON.stringify({...before, expiresAt: new Date(Date.now() - 1000).toISOString()}))
-    const result = await cli(["workspace", "show"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["workspace", "show", "--core-url", mentra.url], {})
     expect(result.code).toBe(1)
-    expect(result.stderr).toContain("Session expired. Run `mentra login`.")
+    expect(result.stderr).toContain(`Session expired. Run \`mentra login --core-url ${mentra.url}\`.`)
     expect(readdirSync(home()).filter(name => name.endsWith(".json"))).toEqual([])
   })
 
   test("a Core refusal of an access token whose sign-in has ended ends the login at that request", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const before = storedLogin()
     // "Log out everywhere": the grant is gone, so its access token and refresh token are both refused,
     // although the access token has not expired.
@@ -291,9 +292,9 @@ describe("a stored login", () => {
     })
     const seen = mentra.requests.length
     const tokenRequests = idp.requests.filter(request => request === "POST /token").length
-    const result = await cli(["workspace", "show"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["workspace", "show", "--core-url", mentra.url], {})
     expect(result.code).toBe(1)
-    expect(result.stderr).toContain("Session expired. Run `mentra login`.")
+    expect(result.stderr).toContain(`Session expired. Run \`mentra login --core-url ${mentra.url}\`.`)
     expect(readdirSync(home()).filter(name => name.endsWith(".json"))).toEqual([])
     // One refused request, one refused refresh, and no retry.
     expect(coreCalls(mentra, seen)).toEqual([["GET", "/api/workspaces", `Bearer ${before.token}`]])
@@ -303,11 +304,11 @@ describe("a stored login", () => {
 
   test("a Core refusal of an access token whose sign-in is still live refreshes the login and retries once", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const before = storedLogin()
     idp.refuseAccessToken(before.token!)
     const seen = mentra.requests.length
-    const result = await cli(["workspace", "show"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["workspace", "show", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("Workspace: Team One (ws_1)")
     const after = storedLogin()
@@ -323,9 +324,9 @@ describe("a stored login", () => {
 
   test("logout revokes the refresh token at the revocation endpoint and prints Signed out; the old refresh token then fails (L09)", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const before = storedLogin()
-    const result = await cli(["logout"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["logout", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toBe("Signed out\n")
     expect(idp.revocations).toEqual([{token: before.refreshToken!, hint: "refresh_token", clientId: "mentra-cli"}])
@@ -337,14 +338,14 @@ describe("a stored login", () => {
     expect(refresh.status).toBe(400)
     expect(await refresh.json()).toMatchObject({error: "invalid_grant"})
     expect(readdirSync(home()).filter(name => name.endsWith(".json"))).toEqual([])
-    expect((await cli(["whoami"], {MENTRA_CORE_URL: mentra.url})).stderr).toContain("Not signed in. Run `mentra login`.")
+    expect((await cli(["whoami", "--core-url", mentra.url], {})).stderr).toContain(`Not signed in to ${mentra.url}. Run \`mentra login --core-url ${mentra.url}\`.`)
   })
 
   test("logout clears the credentials when revocation fails and prints the not-confirmed line", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     idp.failRevocation = true
-    const result = await cli(["logout"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["logout", "--core-url", mentra.url], {})
     expect(result.code).toBe(0)
     expect(result.stdout).toBe("Signed out locally; server sign-out not confirmed\n")
     expect(idp.revocations).toHaveLength(1)
@@ -353,19 +354,19 @@ describe("a stored login", () => {
 
   test("a login stored by the older CLI reads as signed out", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const {issuer: _issuer, clientId: _clientId, mentraUserId: _user, ...older} = storedLogin()
     writeFileSync(storedLoginFile(), JSON.stringify(older))
-    const result = await cli(["whoami"], {MENTRA_CORE_URL: mentra.url})
+    const result = await cli(["whoami", "--core-url", mentra.url], {})
     expect(result.code).toBe(1)
-    expect(result.stderr).toContain("Not signed in. Run `mentra login`.")
+    expect(result.stderr).toContain(`Not signed in to ${mentra.url}. Run \`mentra login --core-url ${mentra.url}\`.`)
   })
 })
 
 describe("the Mentra Miniapp Store", () => {
   test("its commands are gone, and nothing reaches Core for them", async () => {
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
+    await login(mentra.url)
     const seen = mentra.requests.length
     for (const args of [
       ["publish"],
@@ -377,7 +378,7 @@ describe("the Mentra Miniapp Store", () => {
       ["miniapps", "create", "com.example.app", "--name", "App"],
       ["workspace", "set-prefix", "com.example"],
     ]) {
-      const result = await cli(args, {MENTRA_CORE_URL: mentra.url})
+      const result = await cli([...args, "--core-url", mentra.url], {})
       expect(result.code).not.toBe(0)
       expect(result.stderr).toMatch(/unknown command|too many arguments/)
     }
@@ -389,8 +390,8 @@ describe("the Mentra Miniapp Store", () => {
     expect(flag.code).toBe(1)
     expect(flag.stderr).toContain("unknown option '--store-url'")
     const mentra = core()
-    await login({MENTRA_CORE_URL: mentra.url})
-    const env = await cli(["whoami"], {MENTRA_CORE_URL: mentra.url, MENTRA_STORE_URL: "https://store.example.test"})
+    await login(mentra.url)
+    const env = await cli(["whoami", "--core-url", mentra.url], {MENTRA_STORE_URL: "https://store.example.test"})
     expect(env.code).toBe(0)
     expect(env.stdout).toContain(`Core: ${mentra.url}\n`)
   })

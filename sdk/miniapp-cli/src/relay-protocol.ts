@@ -11,8 +11,8 @@
 
 /** Relay → `mentra dev`. */
 export type RelayToDev =
-  /** The tunnel is up at `url`; the phone opens it there. */
-  | {type: 'ready'; url: string}
+  /** The tunnel is up at `url`; the phone opens it there. `shared`: anyone signed in to a Mentra App gets through. */
+  | {type: 'ready'; url: string; shared?: boolean}
   /** A request from the phone. Its body follows as `body` frames and one `end` frame. */
   | {type: 'request'; id: number; method: string; path: string; target: RelayTarget; headers: [string, string][]}
   /** The phone opened a WebSocket at `path`. */

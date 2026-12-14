@@ -4,10 +4,12 @@
  * any network. Everything under that address goes to the developer's dev server, and `/__backend/…` to their
  * miniapp's backend, over the one WebSocket (`@mentra/miniapp-cli/relay-protocol`).
  *
- * Only the developer's own account gets through. A request without a token gets the Mentra sign-in challenge
+ * Only the developer's own account gets through, or, when `mentra dev --share` opened the tunnel (`&share=1`), anyone
+ * signed in to a Mentra App with the address. A request without a token gets the Mentra sign-in challenge
  * (`WWW-Authenticate: Bearer realm="mentra", package="<pkg>"`), which the Mentra App answers with its development
- * build's miniapp token; a token for anyone else, or for another package, gets 404, as an unknown tunnel does. Tokens
- * reach only the backend, never the dev server.
+ * build's miniapp token; a token for another package, or for anyone but the developer at a tunnel that isn't shared,
+ * gets 404, as an unknown tunnel does. Each connect sets the tunnel shared or not. Tokens reach only the backend, never
+ * the dev server.
  *
  * One Durable Object per tunnel holds the developer's WebSocket and the phone's.
  */
@@ -46,7 +48,8 @@ export interface Env {
 const OWNER = "x-mentra-relay-owner"
 const PACKAGE = "x-mentra-relay-package"
 const ADDRESS = "x-mentra-relay-address"
-const INTERNAL = [OWNER, PACKAGE, ADDRESS]
+const SHARED = "x-mentra-relay-shared"
+const INTERNAL = [OWNER, PACKAGE, ADDRESS, SHARED]
 /** How long the developer's computer has to start answering a request. */
 const RESPONSE_TIMEOUT_MS = 60_000
 
@@ -89,6 +92,7 @@ export default {
       headers.set(OWNER, owner)
       headers.set(PACKAGE, packageName)
       headers.set(ADDRESS, `https://${relay.host}/${id}/`)
+      if (url.searchParams.get("share") === "1") headers.set(SHARED, "1")
       return env.TUNNELS.get(env.TUNNELS.idFromName(id)).fetch(new Request(request, {headers}))
     }
 
@@ -104,6 +108,8 @@ interface TunnelRecord {
   owner: string
   packageName: string
   address: string
+  /** Anyone signed in to a Mentra App gets through, not only the owner. */
+  shared?: boolean
 }
 
 interface PendingResponse {
@@ -139,7 +145,7 @@ export class Tunnel extends DurableObject<Env> {
       const token = bearerToken(request.headers.get("authorization")) ??
         (backend && upgrade ? url.searchParams.get("token") : null)
       if (!token) {
-        return text(401, "Sign in as the developer of this miniapp", {
+        return text(401, record.shared ? "Sign in to Mentra" : "Sign in as the developer of this miniapp", {
           "www-authenticate": `Bearer realm="mentra", package="${record.packageName}"`,
         })
       }
@@ -200,6 +206,7 @@ export class Tunnel extends DurableObject<Env> {
       owner: request.headers.get(OWNER)!,
       packageName: request.headers.get(PACKAGE)!,
       address: request.headers.get(ADDRESS)!,
+      shared: request.headers.has(SHARED),
     }
     await this.ctx.storage.put("tunnel", record)
     // Only open ones: a socket closed toward a dead computer stays listed, closing, until its TCP times out, and a
@@ -211,7 +218,7 @@ export class Tunnel extends DurableObject<Env> {
     this.closePhones(4012, "The dev server restarted")
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]
     this.ctx.acceptWebSocket(server, ["dev"])
-    send(server, {type: "ready", url: record.address})
+    send(server, {type: "ready", url: record.address, shared: record.shared})
     return new Response(null, {status: 101, webSocket: client})
   }
 

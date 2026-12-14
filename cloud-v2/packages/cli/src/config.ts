@@ -1,45 +1,48 @@
 /**
- * @fileoverview What the CLI talks to, from the environment (`--core-url` sets
- * the same variable for one run).
+ * @fileoverview What the CLI talks to. Every command that talks to a Core names
+ * it: `--env prod|staging|dev` for one of Mentra's, or `--core-url <url>` for a
+ * Mentra Private Cloud or a local Core. There is no default and nothing is
+ * remembered, so a command does exactly what its arguments say.
  *
- * - `MENTRA_CORE_URL`: the Core the CLI signs in to and asks about your
- *   workspace; default production Core. A Mentra Private Cloud names its own.
- * - `MENTRA_CLI_OIDC_ISSUER` and `MENTRA_CLI_CLIENT_ID`: the sign-in server and
- *   CLI client, when both are set. Otherwise the CLI asks Core
- *   (`/api/cli/config`).
+ * `MENTRA_CLI_OIDC_ISSUER` and `MENTRA_CLI_CLIENT_ID` name the sign-in server
+ * and CLI client, when both are set. Otherwise the CLI asks Core
+ * (`/api/cli/config`).
  */
 
-/** Production Core. */
-export const DEFAULT_CORE_URL = "https://core.mentraglass.com"
+/** Mentra's Cores, and the dev relay through which `mentra dev` reaches a phone of that environment from any network. */
+export const ENVIRONMENTS = {
+  prod: {coreUrl: "https://core.mentraglass.com", devRelay: "https://mentra.run"},
+  staging: {coreUrl: "https://core.staging.us-west-2.mentraglass.com", devRelay: "https://staging.mentra.run"},
+  dev: {coreUrl: "https://core.dev.us-west-2.mentraglass.com", devRelay: "https://dev.mentra.run"},
+} as const
+
+export type MentraEnv = keyof typeof ENVIRONMENTS
+export const ENV_NAMES = Object.keys(ENVIRONMENTS) as MentraEnv[]
+
+/** A command's choice of Core, from its `--env` and `--core-url` options. */
+export interface CoreChoice {
+  env?: string
+  coreUrl?: string
+}
 
 export interface CliConfig {
   /** The Core every request goes to. */
   coreUrl: string
+  /** The environment's name (`staging`), or the Core's URL. */
+  name: string
+  /** How the command named it: `--env staging` or `--core-url <url>`, for the commands the CLI tells you to run. */
+  coreArgs: string
+  /** The Core's dev relay; null for a Private Cloud or a local Core. */
+  devRelay: string | null
   /** `MENTRA_CLI_OIDC_ISSUER`, or "" to ask Core. */
   oidcIssuer: string
   /** `MENTRA_CLI_CLIENT_ID`, or "" to ask Core. */
   cliClientId: string
 }
 
-/**
- * Mentra's dev relay for each Mentra Core: `mentra dev`, signed in, reaches the developer's own phone through it from
- * any network. A Private Cloud has none.
- */
-const DEV_RELAYS: Record<string, string> = {
-  "https://core.mentraglass.com": "https://mentra.run",
-  "https://core.staging.us-west-2.mentraglass.com": "https://staging.mentra.run",
-  "https://core.dev.us-west-2.mentraglass.com": "https://dev.mentra.run",
-}
-
-/** The dev relay of the Core at `coreUrl`, or null. */
-export function devRelayUrl(coreUrl: string): string | null {
-  return DEV_RELAYS[coreUrl] ?? null
-}
-
-/** The Core whose dev relay is `relayUrl`, or null. */
-export function coreOfDevRelay(relayUrl: string): string | null {
-  return Object.keys(DEV_RELAYS).find(core => DEV_RELAYS[core] === relayUrl) ?? null
-}
+export const CHOOSE_CORE =
+  "Choose the environment: --env prod (the Mentra App everyone uses), --env staging or --env dev. " +
+  "For a Mentra Private Cloud or a local Core, give --core-url <url> instead."
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 
@@ -47,9 +50,18 @@ function setting(value: string | undefined): string {
   return (value ?? "").trim()
 }
 
-export function getConfig(): CliConfig {
+export function getConfig(choice: CoreChoice): CliConfig {
+  const env = setting(choice.env)
+  const url = setting(choice.coreUrl)
+  if (env && url) throw new Error("Give --env or --core-url, not both.")
+  if (!env && !url) throw new Error(CHOOSE_CORE)
+  if (env && !Object.hasOwn(ENVIRONMENTS, env)) throw new Error(`Unknown environment "${env}". ${CHOOSE_CORE}`)
+  const coreUrl = env ? ENVIRONMENTS[env as MentraEnv].coreUrl : normalizeUrl(url, "--core-url")
   return {
-    coreUrl: normalizeUrl(setting(process.env.MENTRA_CORE_URL) || DEFAULT_CORE_URL, "MENTRA_CORE_URL"),
+    coreUrl,
+    name: env || coreUrl,
+    coreArgs: env ? `--env ${env}` : `--core-url ${coreUrl}`,
+    devRelay: Object.values(ENVIRONMENTS).find(each => each.coreUrl === coreUrl)?.devRelay ?? null,
     oidcIssuer: setting(process.env.MENTRA_CLI_OIDC_ISSUER),
     cliClientId: setting(process.env.MENTRA_CLI_CLIENT_ID),
   }

@@ -17,9 +17,10 @@ people, see [Publish your miniapp](/app-devs/getting-started/publish).
 
 ## Dev install (you, iterating)
 
-While you're building, [`mentra-miniapp dev`](/app-devs/reference/cli#dev) serves
-your project over the LAN. Scan the QR from the Mentra App to install it; each
-change you save then installs on the phone and restarts the miniapp. This is the
+While you're building, [`bunx @mentra/cli dev --env prod`](/app-devs/reference/cli#dev)
+serves your project from your computer. Open the link it prints on your phone
+to install it; each change you save then installs on the phone and restarts the
+miniapp. This is the
 inner loop; see the [Quickstart](/app-devs/getting-started/quickstart).
 
 A dev build is installed like any miniapp, from its local-network URL, and
@@ -32,7 +33,7 @@ will get. On a phone signed in to a company workspace, the Miniapp Developer
 tools appear only if the workspace allows miniapp development.
 
 A dev build is an app of its own beside the release of its package, so the phone
-can have both and run both at once. The one from `mentra-miniapp dev` is the
+can have both and run both at once. The one from `dev` is the
 package's dev app, with a "Dev" chip in its header. A ZIP from another
 local-network address, `dev --production` included, is the package's
 local-network app. Installing or updating the release never touches them, and
@@ -48,10 +49,10 @@ To put the build users will get on one or more test phones on your local
 network, before you upload it, run:
 
 ```bash
-mentra-miniapp dev --production
+bunx @mentra/cli dev --env prod --production
 ```
 
-This builds the production bundle, the one `mentra-miniapp pack` writes, and
+This builds the production bundle, the one `pack` writes, and
 serves it from your computer at a local-network miniapp URL, behind the same
 plain-URL QR that `dev` prints. Anyone on the same network can scan it. The
 phone keeps the build it downloaded, so the miniapp **runs offline, and persists
@@ -62,13 +63,9 @@ people, [publish your miniapp](/app-devs/getting-started/publish).
 The server stays up so multiple devices can install from the same QR.
 
 Nothing is watched, so a saved change doesn't reach the phone. After a change,
-run `mentra-miniapp dev --production` again; the Mentra App takes the new build
-from the same URL the next time it opens the miniapp. While you develop, use
-`mentra-miniapp dev` instead: scan once, and every saved change installs on the
-phone.
-
-`mentra-miniapp release` is the former name of this command, and still runs for
-one more release of the CLI.
+run it again; the Mentra App takes the new build from the same URL the next
+time it opens the miniapp. While you develop, leave out `--production`: open
+the link once, and every saved change installs on the phone.
 
 ## Publishing
 

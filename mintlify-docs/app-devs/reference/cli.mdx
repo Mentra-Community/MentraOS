@@ -1,6 +1,6 @@
 ---
-title: "CLI reference (mentra-miniapp)"
-description: "The author CLI for developing and packing Mentra miniapps."
+title: "CLI reference"
+description: "The Mentra CLI for developing and packing Mentra miniapps."
 icon: "terminal"
 ---
 
@@ -8,9 +8,27 @@ import BetaNote from '/snippets/beta-note.mdx'
 
 <BetaNote />
 
-`@mentra/miniapp-cli` provides the `mentra-miniapp` command. It's installed as a
-dev dependency in every scaffolded project, so your `package.json` scripts call
-it directly (`"dev": "mentra-miniapp dev"`).
+Develop with `mentra dev` from [`@mentra/cli`](https://www.npmjs.com/package/@mentra/cli):
+
+```bash
+bunx @mentra/cli dev --env prod [--share] [--backend-port <port>]
+```
+
+Every `mentra` command that talks to Mentra names the environment with
+`--env`; there is no default:
+
+| `--env` | Mentra App |
+|---|---|
+| `prod` | The Mentra App from the App Store and Google Play. **Use this one.** |
+| `staging` | Mentra's beta builds of the app. |
+| `dev` | Mentra's development builds of the app. `--env dev` doesn't mean "for development". |
+
+For a Mentra Private Cloud, or a Core running on your computer, give
+`--core-url <url>` instead.
+
+The rest of this page is `@mentra/miniapp-cli`'s `mentra-miniapp` command, the
+build tooling `mentra dev` runs. It's installed as a dev dependency in every
+scaffolded project, so your `package.json` scripts call it directly.
 
 ```bash
 mentra-miniapp <command>
@@ -25,7 +43,7 @@ The CLI is **Bun-only**: it ships as TypeScript and runs under Bun. Use `bun`
 
 | Command | What it does |
 |---|---|
-| [`dev`](#dev) | Dev server: prints a QR to install the miniapp on a phone, which takes each saved change. With [`--production`](#production-build), serves the production build instead. |
+| [`dev`](#dev) | Dev server on your local network: prints a QR to install the miniapp on a phone, which takes each saved change. With [`--production`](#production-build), serves the production build instead. `mentra dev` runs it, and also reaches your phone from any network. |
 | [`pack`](#pack) | Writes `build/`, a folder ready to upload to your miniapp's URL. |
 | [`keys`](#keys) | Creates, shows, imports and exports publisher signing keys. |
 | [`manifest`](#manifest) | Interactive wizard for editing `miniapp.json`. |
@@ -36,7 +54,7 @@ The CLI is **Bun-only**: it ships as TypeScript and runs under Bun. Use `bun`
 ## `dev`
 
 ```bash
-mentra-miniapp dev
+bunx @mentra/cli dev --env prod
 ```
 
 Validates `miniapp.json`, builds both layers, serves them over your LAN, and
@@ -51,18 +69,21 @@ every 10 seconds and reprints the QR.
 The starting port comes from `"port"` in `miniapp.json` (default `3000`); if it or
 its sidecar neighbor is busy, the CLI scans upward for a free adjacent pair.
 
-**On the phone:** In the Mentra App, open **Settings → Miniapp Developer Settings
-→ Scan Miniapp QR Code**. Phone and laptop must share Wi-Fi. `Ctrl+C` stops
-everything.
-
-**From any network:** sign in with `bunx @mentra/cli@dev login` and run
-`bunx @mentra/cli@dev dev` instead. It runs this same `dev` and also opens it
-through Mentra's dev relay at `https://mentra.run/<tunnel>/`, which only your
-Mentra account reaches, and prints the link that opens it in the Mentra App.
+**From any network:** `mentra dev` also opens it through Mentra's dev relay at
+`https://mentra.run/<tunnel>/` (`staging.mentra.run` and `dev.mentra.run` for
+the other environments), which only your Mentra account reaches, and prints the
+link that opens it in the Mentra App. The first time, it signs you in to that
+environment in your browser; `mentra login --env <env>` signs in ahead of time.
+Without a terminal, as in an agent or CI, it doesn't sign in: it says to run
+`mentra login --env <env>` and stops.
 `--backend-port <port>` carries your local backend too, at `<address>__backend/`,
 and gives the build that address in the variable your `backendUrl` setting's
-default names.
+default names. `--share` lets anyone with the link reach both, from a Mentra App
+signed in to any account.
 See [Build against your own machine](/app-devs/getting-started/publish#build-against-your-own-machine).
+
+**On the same Wi-Fi:** in the Mentra App, open **Settings → Miniapp Developer
+Settings → Scan Miniapp QR Code** and scan the QR. `Ctrl+C` stops everything.
 
 `dev` runs your miniapp the way an installed one runs: the Mentra App installs
 it from the URL and runs it from the phone, screen included, so everything your

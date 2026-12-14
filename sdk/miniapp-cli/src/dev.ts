@@ -60,8 +60,9 @@ export interface DevOptions {
   /** With `production`: sign with this key file. Implies `sign`. */
   signingKeyPath?: string;
   /**
-   * Also reach the developer's own phone through Mentra's dev relay, from any
-   * network: `mentra dev` passes this when signed in (`mentra login`).
+   * Also reach the developer's own phone, or with `share` anyone's, through
+   * Mentra's dev relay, from any network: `mentra dev` passes this when signed
+   * in (`mentra login`).
    */
   relay?: RelayOptions;
 }
@@ -448,9 +449,10 @@ export async function dev(options: DevOptions = {}): Promise<void> {
     console.log(`Port ${requestedPort} was unavailable; using ${port} instead.`);
   }
 
-  // Signed in: the developer's own phone also reaches it through the relay,
-  // from any network.
+  // Signed in: the developer's own phone, or shared anyone's, also reaches it
+  // through the relay, from any network.
   let relayAddress: string | null = null;
+  let relayShared = false;
   let relayOpened: (address: string) => void = () => {};
   const relayReady = new Promise<string>((resolve) => (relayOpened = resolve));
   const relayTunnel: RelayTunnel | null = options.relay
@@ -458,12 +460,23 @@ export async function dev(options: DevOptions = {}): Promise<void> {
         relay: options.relay,
         packageName,
         devPort: port,
-        onReady: (address) => {
+        onReady: (address, shared) => {
           relayOpened(address);
-          if (address === relayAddress) return;
+          if (address === relayAddress && shared === relayShared) return;
           relayAddress = address;
-          console.log(`Anywhere (your Mentra account only): ${address}`);
-          console.log(`Open it on your phone, from any network: ${miniappOpenLink(address)}`);
+          relayShared = shared;
+          if (shared) {
+            console.log(`Anywhere, shared: ${address}`);
+            console.log(
+              'Anyone with this link and a Mentra App, signed in to any account, reaches this dev server' +
+                (options.relay?.backendPort ? ' and your backend' : '') + '.',
+            );
+            console.log(`Open it on any phone, from any network: ${miniappOpenLink(address)}`);
+          } else {
+            if (options.relay?.share) console.warn('Relay: this relay does not share tunnels; only your account gets through');
+            console.log(`Anywhere (your Mentra account only): ${address}`);
+            console.log(`Open it on your phone, from any network: ${miniappOpenLink(address)}`);
+          }
           if (options.relay?.backendPort) {
             console.log(`Backend: ${address}__backend/ → http://localhost:${options.relay.backendPort}/`);
           }

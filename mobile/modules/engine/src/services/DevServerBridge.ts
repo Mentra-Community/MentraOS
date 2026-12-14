@@ -25,9 +25,10 @@
  * miss when re-launching the dev server.
  *
  * At Mentra's dev relay (`mentra dev`, signed in) the connection carries the build's local-build miniapp token, as
- * every request there does: the relay lets only the build's developer through. There a connection can die without a
- * close (a phone network that changed or slept), so it pings the relay, which answers by itself, and one that hears
- * nothing for a while is dropped and opened again, as `mentra dev`'s own connection is (sdk/miniapp-cli relay-protocol).
+ * every request there does: the relay lets the build's developer through, or anyone signed in when it is shared. There
+ * a connection can die without a close (a phone network that changed or slept), so it pings the relay, which answers
+ * by itself, and one that hears nothing for a while is dropped and opened again, as `mentra dev`'s own connection is
+ * (sdk/miniapp-cli relay-protocol).
  *
  * A connection has until the server's hello-ack to answer, counted from when it is created: one that never opens is
  * dropped too.
