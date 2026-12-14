@@ -1,0 +1,30 @@
+@testable import MentraBluetoothSDK
+import XCTest
+
+@MainActor
+final class MentraLive2VersionTests: XCTestCase {
+    /// Mentra Live 2 answers `version` once; the SDK's request must complete from that answer.
+    func testMentraLive2VersionAnswerCompletesTheSdkRequest() {
+        let accumulator = VersionInfoResponseAccumulator(expectedRequestId: "request-1")
+        let delivered = expectation(description: "version_info")
+        var outcome: VersionInfoAccumulatorOutcome?
+        var answer: [String: Any] = [:]
+        let sink = Bridge.addEventSink { type, body in
+            guard type == "version_info" else { return }
+            answer = body
+            outcome = accumulator.accept(body)
+            delivered.fulfill()
+        }
+        defer { Bridge.removeEventSink(sink) }
+        let live = MentraLive()
+        defer { live.cleanup() }
+
+        live.handleLive2Version(["asg": "52", "bes": "3.5.0.12", "system": "20261214"], requestId: "request-1")
+
+        wait(for: [delivered], timeout: 2)
+        guard case let .complete(result) = outcome else { return XCTFail("the request never completes") }
+        XCTAssertEqual(result.buildNumber, "52")
+        XCTAssertEqual(result.besFirmwareVersion, "3.5.0.12")
+        XCTAssertEqual(answer[VersionInfoResponseAccumulator.responseRequestIdKey] as? String, "request-1")
+    }
+}

@@ -25,6 +25,7 @@ export type MessageType =
   | "camera_tuning_config"
   | "camera_warm_up"
   | "camera_warm_up_stop"
+  | "classic_link"
   | "connect_wifi"
   | "custom_audio_tx"
   | "debug_button"
@@ -181,6 +182,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "camera_tuning_config",
   "camera_warm_up",
   "camera_warm_up_stop",
+  "classic_link",
   "connect_wifi",
   "custom_audio_tx",
   "debug_button",

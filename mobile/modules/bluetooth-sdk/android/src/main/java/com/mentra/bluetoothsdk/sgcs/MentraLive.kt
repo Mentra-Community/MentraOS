@@ -4824,7 +4824,11 @@ class MentraLive : SGCManager() {
             return
         }
         when (event.type) {
-            MessageType.PAIRING, MessageType.PAIRING_MODE_STARTED ->
+            // The BES's pairing messages, read with the ASG client's by the JSON reader.
+            MessageType.PAIRING,
+            MessageType.PAIRING_MODE_STARTED,
+            MessageType.PAIRING_MODE_ENDED,
+            MessageType.CLASSIC_LINK ->
                     processJsonMessage(JSONObject(event.body.toString()).put("type", event.type))
             else -> {
                 BleTraceLogger.logJson("glasses_to_phone", "sdk_ble_event", event.body, null)
@@ -5202,7 +5206,7 @@ class MentraLive : SGCManager() {
                 Bridge.sendTypedMessage("entering_pairing_mode", body)
                 applyPairingTransition(transition)
             }
-            "pairing_mode_ended" -> {
+            MessageType.PAIRING_MODE_ENDED -> {
                 val reason = jsonNullableString(json, "reason")
                 val windowId = if (json.has("window_id")) json.optInt("window_id") else null
                 val transition =
@@ -5285,7 +5289,7 @@ class MentraLive : SGCManager() {
                         json.optBoolean("auto_audio", false),
                 )
             }
-            "classic_link" -> {
+            MessageType.CLASSIC_LINK -> {
                 // Android attaches Classic audio from the bond, so audioSetup stays
                 // not_applicable here; the report only matters to iOS.
                 val link = MentraLiveClassicLink.parse(json)

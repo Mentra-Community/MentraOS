@@ -25,6 +25,7 @@ public enum MessageType: String, CaseIterable {
     case cameraTuningConfig = "camera_tuning_config"
     case cameraWarmUp = "camera_warm_up"
     case cameraWarmUpStop = "camera_warm_up_stop"
+    case classicLink = "classic_link"
     case connectWifi = "connect_wifi"
     case customAudioTx = "custom_audio_tx"
     case debugButton = "debug_button"

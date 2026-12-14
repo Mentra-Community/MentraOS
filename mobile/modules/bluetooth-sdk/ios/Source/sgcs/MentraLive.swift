@@ -3990,17 +3990,20 @@ class MentraLive: NSObject, SGCManager {
 
     /// One event from Mentra Live 2, read by its type: the BES's by the K900 reader, the ASG
     /// client's (and the BES's bare pairing messages) by the JSON reader.
-    private func handleLive2Event(_ event: MessageNode.Event) {
+    func handleLive2Event(_ event: MessageNode.Event) {
         guard let type = MessageType(rawValue: event.type) else {
             Bridge.log(MessageNode.unhandledLine(event.type, event.from, 0))
             return
         }
-        if event.from == Nodes.bes, type != .pairing, type != .pairingModeStarted {
+        if event.from == Nodes.bes, !Self.besPairingTypes.contains(type) {
             handleLive2BesMessage(type.rawValue, event.body)
             return
         }
         processJsonObject(renamed(event.body, type))
     }
+
+    /// The BES's pairing messages, read with the ASG client's by the JSON reader.
+    static let besPairingTypes: Set<MessageType> = [.pairing, .pairingModeStarted, .pairingModeEnded, .classicLink]
 
     /// A BES message or reply of `type` with its body, to the K900 reader.
     private func handleLive2BesMessage(_ type: String, _ body: [String: Any]) {
@@ -4447,7 +4450,7 @@ class MentraLive: NSObject, SGCManager {
             }
             applyPairingTransition(enterTransition)
 
-        case "pairing_mode_ended":
+        case MessageType.pairingModeEnded.rawValue:
             let endedReason = json["reason"] as? String
             let endedWindowId = json["window_id"] as? Int
             Bridge.log("PAIRFLOW: pairing_mode_ended reason=\(endedReason ?? "-") window_id=\(endedWindowId ?? -1)")
@@ -4534,7 +4537,7 @@ class MentraLive: NSObject, SGCManager {
                 autoAudio: json["auto_audio"] as? Bool
             )
 
-        case "classic_link":
+        case MessageType.classicLink.rawValue:
             // The glasses' own view of the phone's A2DP and HFP links to them. Preferred over
             // the phone's audio route, which another Bluetooth audio device can hold.
             let a2dp = json["a2dp"] as? Bool ?? false
@@ -7525,7 +7528,7 @@ class MentraLive: NSObject, SGCManager {
         }
         if isMentraLive2 {
             _ = requestLive2(Nodes.asg, MessageType.version, [:]) { [weak self] body in
-                self?.handleLive2Version(body)
+                self?.handleLive2Version(body, requestId: requestId)
             }
             return
         }
@@ -7534,10 +7537,11 @@ class MentraLive: NSObject, SGCManager {
     }
 
     /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`.
-    private func handleLive2Version(_ body: [String: Any]) {
+    func handleLive2Version(_ body: [String: Any], requestId: String?) {
         versionInfoRequestSession = nil
         let version: (String) -> String? = { (body[$0] as? String) ?? (body[$0] as? NSNumber)?.stringValue }
         var fields: [String: Any] = [:]
+        if let requestId { fields["request_id"] = requestId }
         if let asg = version("asg") {
             fields["build_number"] = asg
             DeviceStore.shared.apply("glasses", "buildNumber", asg)

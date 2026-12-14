@@ -43,7 +43,7 @@
     "button_max_recording_time", "button_mode_setting", "button_photo_setting",
     "button_video_recording_setting", "camera_fov_override", "camera_fov_override_release",
     "camera_fov_setting", "camera_light_hold", "camera_light_release", "camera_status",
-    "camera_tuning_config", "camera_warm_up", "camera_warm_up_stop", "connect_wifi",
+    "camera_tuning_config", "camera_warm_up", "camera_warm_up_stop", "classic_link", "connect_wifi",
     "custom_audio_tx", "debug_button", "disable_android_audio", "disconnect_wifi", "download",
     "enable_android_audio", "error", "factory_reset", "fetch_photo", "file", "firmware_update",
     "forget_wifi", "gallery_status", "get_auto_power_off", "get_pairing_owner",
