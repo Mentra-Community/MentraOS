@@ -223,6 +223,62 @@ export function onDownloadProgress(
   return () => subscription.remove()
 }
 
+/** POST the file at `source` to the glasses over the link; progress comes by `onUploadProgress`. */
+export function upload(
+  requestId: string,
+  url: string,
+  source: string,
+  headers: Record<string, string>,
+  timeouts: {connectionMs: number; readMs: number},
+): Promise<{statusCode: number; body: string}> {
+  return native().upload(requestId, url, source, headers, timeouts.connectionMs, timeouts.readMs)
+}
+
+export function onUploadProgress(
+  listener: (event: {requestId: string; bytesSent: number; contentLength: number}) => void,
+): () => void {
+  if (!MentraLocalNetwork) return () => {}
+  const subscription = MentraLocalNetwork.addListener("uploadProgress", listener)
+  return () => subscription.remove()
+}
+
+/** A WebSocket to the glasses over the link, opened by the phone. */
+export type GlassesSocket = {
+  send(text: string): Promise<boolean>
+  close(): Promise<void>
+}
+
+/** Resolves once the socket is open; `onClosed` runs once, whoever ends it. */
+export async function openSocket(
+  url: string,
+  timeoutMs: number,
+  onText: (text: string) => void,
+  onClosed: (reason: string) => void,
+): Promise<GlassesSocket> {
+  const module = native()
+  const socketId = requestId("socket")
+  const messages = module.addListener("socketMessage", (event) => {
+    if (event.socketId === socketId) onText(event.text)
+  })
+  const closed = module.addListener("socketClosed", (event) => {
+    if (event.socketId !== socketId) return
+    messages.remove()
+    closed.remove()
+    onClosed(event.reason)
+  })
+  try {
+    await module.openSocket(socketId, url, timeoutMs)
+  } catch (error) {
+    messages.remove()
+    closed.remove()
+    throw error
+  }
+  return {
+    send: (text) => module.socketSend(socketId, text),
+    close: () => module.closeSocket(socketId),
+  }
+}
+
 /** Download a file from the glasses over the link into this app's cache folder, as a `file://` URI. */
 export async function downloadToCache(
   url: string,
@@ -230,7 +286,14 @@ export async function downloadToCache(
   timeouts: {connectionMs: number; readMs: number},
 ): Promise<{statusCode: number; uri: string; bytes: number}> {
   const path = `${native().cacheDirectory().replace(/\/$/, "")}/${fileName}`
-  const {statusCode, bytesWritten} = await download(requestId("file"), url, path, {}, timeouts.connectionMs, timeouts.readMs)
+  const {statusCode, bytesWritten} = await download(
+    requestId("file"),
+    url,
+    path,
+    {},
+    timeouts.connectionMs,
+    timeouts.readMs,
+  )
   return {statusCode, uri: `file://${path}`, bytes: bytesWritten}
 }
 

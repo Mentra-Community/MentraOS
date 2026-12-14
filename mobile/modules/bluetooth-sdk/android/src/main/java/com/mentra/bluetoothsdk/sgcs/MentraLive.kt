@@ -3723,6 +3723,15 @@ class MentraLive : SGCManager() {
         if (write.target == GattTarget.BES_UPDATE_WRITE) channel.onWritten(-1) else channel.onSubscribed(-1)
     }
 
+    /**
+     * Sends one frame of the glasses transport (`@mentra/bluetooth-sdk/transport`) on this link's
+     * message path. False when no glasses are connected.
+     */
+    internal fun sendTransportFrame(frame: String): Boolean {
+        if (connectionState != ConnTypes.CONNECTED) return false
+        return sendJson(JSONObject(frame), false, true)
+    }
+
     /** Send data through BLE */
     private fun sendDataInternal(write: QueuedBleWrite, sessionGeneration: Long) {
         if (!isConnected) {
@@ -4580,6 +4589,9 @@ class MentraLive : SGCManager() {
             // The glasses send this every few seconds while their hotspot is up, so iPhones keep
             // running hotspot downloads in the background. Android needs nothing from it.
             "hotspot_keepalive" -> return
+            // The glasses transport's frames, for @mentra/bluetooth-sdk/transport.
+            "transport", "transport_ack" ->
+                    Bridge.sendTypedMessage("transport_frame", mapOf("frame" to json.toString()))
             "file_announce" -> handleFileTransferAnnouncement(json)
             "transfer_timeout" -> handleTransferTimeout(json)
             "transfer_failed" -> handleTransferFailed(json)

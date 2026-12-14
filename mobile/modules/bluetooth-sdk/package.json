@@ -32,6 +32,11 @@
       "types": "./build/photo-receiver/index.d.ts",
       "default": "./build/photo-receiver/index.js"
     },
+    "./transport": {
+      "react-native": "./src/transport/index.ts",
+      "types": "./build/transport/index.d.ts",
+      "default": "./build/transport/index.js"
+    },
     "./ota-transport": {
       "react-native": "./src/ota-transport/index.ts",
       "types": "./build/ota-transport/index.d.ts",

@@ -49,6 +49,11 @@ export type LocalNetworkDownloadProgress = {
 
 type LocalNetworkEvents = {
   downloadProgress: (event: LocalNetworkDownloadProgress) => void
+  uploadProgress: (event: {requestId: string; bytesSent: number; contentLength: number}) => void
+  /** A text message on a socket from `openSocket`. */
+  socketMessage: (event: {socketId: string; text: string}) => void
+  /** A socket from `openSocket` ended, once, whoever ended it. */
+  socketClosed: (event: {socketId: string; reason: string}) => void
   /** Android: the joined network went away (`ssid`), or the glasses stopped answering on it (`reason`). */
   networkLost: (event: {ssid?: string; reason?: string}) => void
   /** iOS: the hotspot join has waited a few seconds for Local Network access. */
@@ -81,7 +86,9 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     password: string,
     incoming: boolean,
   ): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
-  connectWifiDirect(incoming: boolean): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
+  connectWifiDirect(
+    incoming: boolean,
+  ): Promise<{connected: boolean; ssid: string; localAddress?: string; gateway?: string}>
   /** Android only: the link kind for the connected glasses, once they have said what they support. */
   chooseLink(): Promise<{kind: "wifi_direct" | "hotspot"; reason: string}>
   /** Android only. */
@@ -106,6 +113,20 @@ declare class MentraLocalNetworkNativeModule extends NativeModule<LocalNetworkEv
     connectionTimeoutMs: number,
     readTimeoutMs: number,
   ): Promise<LocalNetworkDownloadResult>
+  /** POSTs the file at `source` as the body; progress comes as `uploadProgress`. */
+  upload(
+    requestId: string,
+    url: string,
+    source: string,
+    headers: Record<string, string>,
+    connectionTimeoutMs: number,
+    readTimeoutMs: number,
+  ): Promise<{statusCode: number; body: string}>
+  /** Resolves once the WebSocket to `url` is open. */
+  openSocket(socketId: string, url: string, timeoutMs: number): Promise<void>
+  /** False when the socket is gone. */
+  socketSend(socketId: string, text: string): Promise<boolean>
+  closeSocket(socketId: string): Promise<void>
   cancel(requestId: string): Promise<void>
   disconnect(): Promise<void>
 }

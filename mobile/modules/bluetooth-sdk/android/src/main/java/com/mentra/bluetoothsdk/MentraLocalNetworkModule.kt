@@ -12,6 +12,7 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -20,6 +21,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 /**
  * MentraOS-internal transport for glasses-local traffic without process network binding. The
@@ -39,6 +45,7 @@ class MentraLocalNetworkModule : Module() {
     // behind them: releasing the network ends a join in progress at once.
     private val joins = Executors.newSingleThreadExecutor()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
+    private val sockets = ConcurrentHashMap<String, WebSocket>()
     private var scoped: ScopedSoftApNetwork? = null
     /** Bumped by every connect and disconnect, so a join that was superseded knows it. */
     private var generation = 0
@@ -47,7 +54,7 @@ class MentraLocalNetworkModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("MentraLocalNetwork")
-        Events("downloadProgress", "networkLost")
+        Events("downloadProgress", "uploadProgress", "networkLost", "socketMessage", "socketClosed")
 
         /** Where the glasses Wi-Fi service saves files it fetches, such as deferred photos. */
         Function("cacheDirectory") { appContext.reactContext?.cacheDir?.absolutePath ?: "" }
@@ -156,6 +163,33 @@ class MentraLocalNetworkModule : Module() {
                 )
             }
         }
+
+        /** Sends a file as the body of one POST, streamed from disk, with `uploadProgress` events. */
+        AsyncFunction("upload") {
+            requestId: String,
+            url: String,
+            source: String,
+            headers: Map<String, String>,
+            connectionTimeoutMs: Int,
+            readTimeoutMs: Int,
+            promise: Promise ->
+            executor.execute {
+                performUpload(requestId, url, source, headers, connectionTimeoutMs, readTimeoutMs, promise)
+            }
+        }
+
+        /**
+         * A WebSocket to the glasses over the joined network. Resolves once it is open; its text
+         * messages come as `socketMessage` and its end as `socketClosed`, once.
+         */
+        AsyncFunction("openSocket") { socketId: String, url: String, timeoutMs: Int, promise: Promise ->
+            openSocket(socketId, url, timeoutMs, promise)
+        }
+
+        /** False when the socket is gone or its send buffer is full. */
+        AsyncFunction("socketSend") { socketId: String, text: String -> sockets[socketId]?.send(text) ?: false }
+
+        AsyncFunction("closeSocket") { socketId: String -> sockets.remove(socketId)?.close(1000, null) }
 
         AsyncFunction("cancel") { requestId: String -> cancel(requestId) }
         AsyncFunction("disconnect") { disconnect() }
@@ -357,6 +391,97 @@ class MentraLocalNetworkModule : Module() {
         }
     }
 
+    private fun performUpload(
+        requestId: String,
+        url: String,
+        source: String,
+        headers: Map<String, String>,
+        connectionTimeoutMs: Int,
+        readTimeoutMs: Int,
+        promise: Promise,
+    ) {
+        var connection: HttpURLConnection? = null
+        try {
+            val file = File(source)
+            val length = file.length()
+            connection = openConnection(requestId, url)
+            connection.requestMethod = "POST"
+            connection.connectTimeout = connectionTimeoutMs
+            connection.readTimeout = readTimeoutMs
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(length)
+            connection.setRequestProperty("Content-Type", "application/octet-stream")
+            headers.forEach(connection::setRequestProperty)
+            connectToGlasses(connection)
+            var bytesSent = 0L
+            FileInputStream(file).use { input ->
+                connection.outputStream.use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        bytesSent += count
+                        sendEvent(
+                            "uploadProgress",
+                            mapOf("requestId" to requestId, "bytesSent" to bytesSent, "contentLength" to length),
+                        )
+                    }
+                }
+            }
+            val status = connection.responseCode
+            val stream = if (status >= 400) connection.errorStream else connection.inputStream
+            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            promise.resolve(mapOf("statusCode" to status, "body" to body))
+        } catch (error: Exception) {
+            promise.reject("ERR_LOCAL_UPLOAD", error.message ?: "Local upload failed", error)
+        } finally {
+            activeConnections.remove(requestId)
+            connection?.disconnect()
+        }
+    }
+
+    private fun openSocket(socketId: String, url: String, timeoutMs: Int, promise: Promise) {
+        val scoped = synchronized(lock) { scoped }?.takeIf { it.isAvailable() }
+        if (scoped == null) {
+            promise.reject("ERR_LOCAL_SOCKET", "Local WiFi is not connected", null)
+            return
+        }
+        val builder = OkHttpClient.Builder().connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
+        scoped.network()?.let { builder.socketFactory(it.socketFactory) }
+        val settled = AtomicBoolean(false)
+        val closed = AtomicBoolean(false)
+        fun ended(reason: String) {
+            sockets.remove(socketId)
+            if (!settled.getAndSet(true)) promise.reject("ERR_LOCAL_SOCKET", reason, null)
+            else if (!closed.getAndSet(true)) sendEvent("socketClosed", mapOf("socketId" to socketId, "reason" to reason))
+        }
+        val socket = builder.build().newWebSocket(
+            Request.Builder().url(url).build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (!settled.getAndSet(true)) promise.resolve(null)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    sendEvent("socketMessage", mapOf("socketId" to socketId, "text" to text))
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    ended("closed by the glasses ($code)")
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = ended("closed ($code)")
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+                    ended(t.message ?: "socket failed")
+            },
+        )
+        sockets[socketId] = socket
+    }
+
     private fun openConnection(requestId: String, url: String): HttpURLConnection {
         val scoped = synchronized(lock) { scoped }?.takeIf { it.isAvailable() }
             ?: throw IllegalStateException("Local WiFi is not connected")
@@ -400,6 +525,7 @@ class MentraLocalNetworkModule : Module() {
 
     private fun cancelAll() {
         activeConnections.keys.toList().forEach(::cancel)
+        sockets.keys.toList().forEach { sockets.remove(it)?.cancel() }
     }
 
     private fun disconnect() {

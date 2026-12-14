@@ -696,6 +696,14 @@ export function glassesWifiUp(): boolean {
   return binding !== null
 }
 
+/**
+ * The link as it is now, whoever holds it, or null when it is down: for the glasses transport,
+ * which carries traffic while the link is up but never keeps it up.
+ */
+export function glassesWifiBinding(): GlassesWifiBinding | null {
+  return binding
+}
+
 /** Hear the glasses Wi-Fi link go up and down, whoever holds it. */
 export function onGlassesWifiUp(listener: (up: boolean) => void): () => void {
   upListeners.add(listener)

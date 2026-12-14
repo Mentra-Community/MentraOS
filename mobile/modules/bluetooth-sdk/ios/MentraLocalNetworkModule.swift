@@ -9,10 +9,11 @@ public final class MentraLocalNetworkModule: Module {
     /// The join id that holds the shared network, from join until its leave finishes.
     private var hotspotOwner: String?
     private lazy var downloads = LocalDownloads { [weak self] body in self?.sendEvent("downloadProgress", body) }
+    private lazy var transport = LocalTransport { [weak self] name, body in self?.sendEvent(name, body) }
 
     public func definition() -> ModuleDefinition {
         Name("MentraLocalNetwork")
-        Events("hotspotPermissionRequired", "hotspotLost", "downloadProgress")
+        Events("hotspotPermissionRequired", "hotspotLost", "downloadProgress", "uploadProgress", "socketMessage", "socketClosed")
 
         // Watch the path from the start, so the first question has an answer.
         OnCreate { _ = PhoneInternetPath.shared }
@@ -53,12 +54,32 @@ public final class MentraLocalNetworkModule: Module {
             PhoneInternetPath.shared.waitForInternet(onGlassesWifi: self.onGlassesWifi(), timeoutMs: timeoutMs) { promise.resolve($0) }
         }
 
+        AsyncFunction("upload") { (requestId: String, url: String, source: String, headers: [String: String],
+                                   _: Int, readTimeoutMs: Int, promise: Promise) in
+                self.transport.upload(requestId: requestId, url: url, source: source, headers: headers,
+                                      readTimeoutMs: readTimeoutMs, promise: promise)
+        }
+
+        AsyncFunction("openSocket") { (socketId: String, url: String, timeoutMs: Int, promise: Promise) in
+            self.transport.openSocket(socketId: socketId, url: url, timeoutMs: timeoutMs, promise: promise)
+        }
+
+        AsyncFunction("socketSend") { (socketId: String, text: String) -> Bool in
+            self.transport.socketSend(socketId, text)
+        }
+
+        AsyncFunction("closeSocket") { (socketId: String) in
+            self.transport.closeSocket(socketId)
+        }
+
         AsyncFunction("cancel") { (requestId: String) in
             self.downloads.cancel(requestId)
+            self.transport.cancel(requestId)
         }
 
         OnDestroy {
             self.downloads.invalidate()
+            self.transport.invalidate()
             #if os(iOS)
                 self.queue.async {
                     guard self.hotspotOwner != nil else { return }
@@ -278,5 +299,135 @@ private final class LocalDownloads: NSObject, URLSessionDataDelegate {
                 "headers": transfer.headers,
             ])
         }
+    }
+}
+
+/// The glasses transport's Wi-Fi side: file uploads to the glasses and WebSockets to them. iOS
+/// routes the glasses' subnet over the joined hotspot itself, so neither needs binding.
+private final class LocalTransport: NSObject, URLSessionTaskDelegate {
+    private let send: (String, [String: Any]) -> Void
+    private let lock = NSLock()
+    private var uploads: [Int: String] = [:]
+    private var requests: [String: URLSessionTask] = [:]
+    private var sockets: [String: URLSessionWebSocketTask] = [:]
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }()
+
+    init(send: @escaping (String, [String: Any]) -> Void) {
+        self.send = send
+    }
+
+    func upload(requestId: String, url: String, source: String, headers: [String: String],
+                readTimeoutMs: Int, promise: Promise)
+    {
+        guard let target = URL(string: url), target.scheme == "http" else {
+            promise.reject("ERR_LOCAL_UPLOAD", "Invalid upload URL"); return
+        }
+        var request = URLRequest(url: target)
+        request.httpMethod = "POST"
+        request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        let task = session.uploadTask(with: request, fromFile: URL(fileURLWithPath: source)) { [weak self] data, response, error in
+            self?.lock.locked { _ = self?.requests.removeValue(forKey: requestId) }
+            if let error { promise.reject("ERR_LOCAL_UPLOAD", error.localizedDescription); return }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            promise.resolve(["statusCode": status, "body": String(data: data ?? Data(), encoding: .utf8) ?? ""])
+        }
+        lock.locked {
+            requests.removeValue(forKey: requestId)?.cancel()
+            requests[requestId] = task
+            uploads[task.taskIdentifier] = requestId
+        }
+        task.resume()
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didSendBodyData _: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64)
+    {
+        guard let requestId = lock.locked({ uploads[task.taskIdentifier] }) else { return }
+        send("uploadProgress", ["requestId": requestId, "bytesSent": totalBytesSent, "contentLength": totalBytesExpectedToSend])
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError _: Error?) {
+        lock.locked { _ = uploads.removeValue(forKey: task.taskIdentifier) }
+    }
+
+    func cancel(_ requestId: String) {
+        lock.locked { requests.removeValue(forKey: requestId) }?.cancel()
+    }
+
+    /// Resolves once the socket is open: it has answered a ping. Its text messages come as
+    /// `socketMessage`, its end as `socketClosed`, once.
+    func openSocket(socketId: String, url: String, timeoutMs: Int, promise: Promise) {
+        guard let target = URL(string: url), target.scheme == "ws" else {
+            promise.reject("ERR_LOCAL_SOCKET", "Invalid socket URL"); return
+        }
+        var request = URLRequest(url: target)
+        request.timeoutInterval = TimeInterval(max(1, timeoutMs)) / 1000
+        let socket = session.webSocketTask(with: request)
+        lock.locked {
+            sockets.removeValue(forKey: socketId)?.cancel(with: .goingAway, reason: nil)
+            sockets[socketId] = socket
+        }
+        socket.resume()
+        socket.sendPing { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.drop(socketId, socket)
+                promise.reject("ERR_LOCAL_SOCKET", error.localizedDescription)
+                return
+            }
+            promise.resolve(nil)
+            self.receive(socketId, socket)
+        }
+    }
+
+    private func receive(_ socketId: String, _ socket: URLSessionWebSocketTask) {
+        socket.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case let .success(.string(text)):
+                self.send("socketMessage", ["socketId": socketId, "text": text])
+                self.receive(socketId, socket)
+            case .success:
+                self.receive(socketId, socket)
+            case let .failure(error):
+                self.drop(socketId, socket)
+                self.send("socketClosed", ["socketId": socketId, "reason": error.localizedDescription])
+            }
+        }
+    }
+
+    private func drop(_ socketId: String, _ socket: URLSessionWebSocketTask) {
+        lock.locked { if sockets[socketId] === socket { _ = sockets.removeValue(forKey: socketId) } }
+        socket.cancel(with: .goingAway, reason: nil)
+    }
+
+    /// False when the socket is gone; a failed send ends the socket, which reports `socketClosed`.
+    func socketSend(_ socketId: String, _ text: String) -> Bool {
+        guard let socket = lock.locked({ sockets[socketId] }) else { return false }
+        socket.send(.string(text)) { error in if error != nil { socket.cancel(with: .goingAway, reason: nil) } }
+        return true
+    }
+
+    func closeSocket(_ socketId: String) {
+        lock.locked { sockets.removeValue(forKey: socketId) }?.cancel(with: .normalClosure, reason: nil)
+    }
+
+    func invalidate() {
+        session.invalidateAndCancel()
+    }
+}
+
+private extension NSLock {
+    /// `withLock` needs iOS 17.
+    func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock(); defer { unlock() }
+        return try body()
     }
 }

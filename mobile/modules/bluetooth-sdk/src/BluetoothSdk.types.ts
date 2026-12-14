@@ -1417,6 +1417,8 @@ export type BluetoothSdkModuleEvents = {
   wifi_forget_result: (event: WifiForgetResultEvent) => void
   saved_wifi_networks: (event: SavedWifiNetworksEvent) => void
   hotspot_status_change: (event: HotspotStatusChangeEvent) => void
+  /** A frame of the glasses transport, arrived on the Mentra Live link's message path. */
+  transport_frame: (event: {frame: string}) => void
   hotspot_error: (event: HotspotErrorEvent) => void
   photo_response: (event: PhotoResponseEvent) => void
   photo_status: (event: PhotoStatusEvent) => void

@@ -151,6 +151,8 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   sendWifiCredentials(ssid: string, password: string): Promise<WifiStatusChangeEvent>
   forgetWifiNetwork(ssid: string): Promise<WifiForgetResult>
   setHotspotState(enabled: boolean): Promise<HotspotStatusChangeEvent>
+  /** One glasses transport frame on the Mentra Live message path; false without Mentra Live glasses. */
+  sendTransportFrame(frame: string): Promise<boolean>
   /** Enable or disable Wi-Fi ADB on Mentra Live (no-op on other devices). */
   setWifiAdbState(enabled: boolean, expectedBluetoothMac?: string): Promise<void>
   /** Set the glasses system clock when phone detects clock skew (Mentra Live and G2). */

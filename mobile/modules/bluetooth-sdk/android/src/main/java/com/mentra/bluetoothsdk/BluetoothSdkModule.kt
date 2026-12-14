@@ -365,6 +365,7 @@ class BluetoothSdkModule : Module() {
             "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
+            "transport_frame",
             "photo_response",
             "photo_status",
             "camera_status",
@@ -593,6 +594,12 @@ class BluetoothSdkModule : Module() {
         SdkAsyncFunction("showDashboard") { -> sdk?.showDashboard() }
 
         AsyncFunction("ping") { deviceManager?.ping() }
+
+        // One frame of the glasses transport on the Mentra Live link's message path; false when
+        // no Mentra Live glasses are connected.
+        AsyncFunction("sendTransportFrame") { frame: String ->
+            (deviceManager?.sgc as? com.mentra.bluetoothsdk.sgcs.MentraLive)?.sendTransportFrame(frame) == true
+        }
 
         AsyncFunction("dbg1") {
             deviceManager?.dbg1()

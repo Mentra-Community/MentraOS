@@ -10,9 +10,19 @@ import expoConfig from "eslint-config-expo/flat.js"
 import {defineConfig} from "eslint/config"
 
 /** What the engine may import of the glasses' Wi-Fi link; see the layer rules below. */
-function glassesLinkBoundary({holds, phoneWifi}) {
+function glassesLinkBoundary({holds, phoneWifi, otaLinks = false}) {
   return {
     paths: [
+      ...(otaLinks
+        ? []
+        : [
+            {
+              name: "@mentra/bluetooth-sdk/ota-transport",
+              importNames: ["besBleOta", "otaServer"],
+              message:
+                "Send files to the glasses with glassesTransport() from @mentra/bluetooth-sdk/transport, which picks the link.",
+            },
+          ]),
       ...(holds
         ? []
         : [
@@ -232,6 +242,24 @@ export default defineConfig([
     ],
     rules: {
       "no-restricted-imports": ["error", glassesLinkBoundary({holds: true, phoneWifi: true})],
+    },
+  },
+  {
+    // Mentra Live's OTA, which predates the glasses transport and keeps its own links: hotspot OTA
+    // serves files from the phone's LocalOtaServer, and the BES update channel installs the BES.
+    files: ["mobile/modules/engine/src/services/HotspotOtaTransport.ts"],
+    rules: {
+      "no-restricted-imports": ["error", glassesLinkBoundary({holds: true, phoneWifi: true, otaLinks: true})],
+    },
+  },
+  {
+    // The BES update over its channel, and the engine's public re-export of the OTA adapters.
+    files: [
+      "mobile/modules/engine/src/services/phoneBesBleOta.ts",
+      "mobile/modules/engine/src/bluetooth-sdk/ota-transport.ts",
+    ],
+    rules: {
+      "no-restricted-imports": ["error", glassesLinkBoundary({holds: false, phoneWifi: false, otaLinks: true})],
     },
   },
   {

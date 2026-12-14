@@ -3745,6 +3745,14 @@ class MentraLive: NSObject, SGCManager {
         }
 
         switch type {
+        case "transport", "transport_ack":
+            // The glasses transport's frames, for @mentra/bluetooth-sdk/transport.
+            if let data = try? JSONSerialization.data(withJSONObject: json),
+               let frame = String(data: data, encoding: .utf8)
+            {
+                Bridge.sendTypedMessage("transport_frame", body: ["frame": frame])
+            }
+            return
         case "hotspot_keepalive":
             // Sent every few seconds while the glasses hotspot is up. Receiving it is the whole
             // point: each BLE notification lets iOS run this app a little longer, so a gallery or
@@ -6771,6 +6779,15 @@ class MentraLive: NSObject, SGCManager {
             bridgeLogging: bridgeLogging
         )
         return true
+    }
+
+    /// Sends one frame of the glasses transport (`@mentra/bluetooth-sdk/transport`) on this
+    /// link's message path. False when no glasses are connected.
+    func sendTransportFrame(_ frame: String) -> Bool {
+        guard connected, let data = frame.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return sendJson(json, wakeUp: false, requireAck: true, bridgeLogging: true)
     }
 
     /// Sends with wakeup as `GlassesWakeRule` decides for the message.
