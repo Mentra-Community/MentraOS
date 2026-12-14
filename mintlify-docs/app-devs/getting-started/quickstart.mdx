@@ -43,17 +43,26 @@ bun install
 
 `bun install` pulls in [`@mentra/miniapp`](https://www.npmjs.com/package/@mentra/miniapp)
 (the runtime) and [`@mentra/miniapp-cli`](https://www.npmjs.com/package/@mentra/miniapp-cli)
-(the `mentra-miniapp` tooling) automatically.
+(the build tooling) automatically.
 
 ### Step 3: Start the dev server
 
 ```bash
-bun dev
+bunx @mentra/cli dev --env prod
 ```
 
-This validates your `miniapp.json`, builds both layers, serves them over your
-LAN, and prints a **QR code** plus its local-network miniapp URL,
-`http://<your-lan-ip>:<port>/`. Once the miniapp is on your phone, each save
+The first time, it signs you in to Mentra in your browser, with the account
+your Mentra App uses. Then it validates your `miniapp.json`, builds both
+layers, serves them from your computer, and prints a link that opens the
+miniapp in your Mentra App from any network, plus a **QR code** of its
+local-network URL, `http://<your-lan-ip>:<port>/`.
+
+`--env prod` is the Mentra App everyone uses, from the App Store and Google
+Play: use it. `staging` and `dev` are Mentra's own test environments, for
+Mentra's beta and development builds of the app; `--env dev` doesn't mean "for
+development". The CLI never picks one for you.
+
+Once the miniapp is on your phone, each save
 installs the new build there and restarts the miniapp, and its console logs
 come back to your terminal. Its page's Chrome DevTools run on your computer:
 `http://127.0.0.1:9339/json/list` lists the page for Chrome (`chrome://inspect`,
@@ -61,22 +70,19 @@ with `localhost:9339` as a network target) or any DevTools Protocol client.
 
 ### Step 4: Load it on your phone
 
-In the Mentra App, go to **Settings → Miniapp Developer Settings → Scan Miniapp
-QR Code** and scan the QR from your terminal.
+Open the link `dev` printed under **Anywhere** on your phone: it opens the
+miniapp in the Mentra App, over Wi-Fi or cellular. Only your Mentra account
+reaches it.
+
+On the same Wi-Fi, you can scan the QR instead: in the Mentra App, go to
+**Settings → Miniapp Developer Settings → Scan Miniapp QR Code**.
 
 <Info>
-Your phone and your laptop must be on the **same Wi-Fi network**. `bun dev`
-watches for Wi-Fi changes and reprints the QR if your LAN IP moves.
-
-On Android you can skip the Wi-Fi requirement entirely: plug the phone in and
-run `bun dev --usb`. The CLI sets up `adb reverse` and points the QR at the
-phone's own loopback address, so guest networks and client isolation stop
-mattering.
-
 Don't reach your computer through a public tunnel (`cloudflared`, `ngrok`):
 at a public address, the package name has to match the tunnel's domain. See
 [Build against your own machine](/app-devs/getting-started/publish#build-against-your-own-machine)
-for that, and for reaching your phone from any network through Mentra's dev relay.
+for how the dev relay keeps your build private, and for `--share` and your
+backend.
 </Info>
 
 The install sheet says the miniapp comes from your local network: press

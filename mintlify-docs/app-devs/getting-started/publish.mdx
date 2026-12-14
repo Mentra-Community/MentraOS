@@ -34,7 +34,7 @@ to the copy it writes. See the [CLI reference](/app-devs/reference/cli#pack) for
 signing.
 
 To try the packed build on a phone before you upload it, run
-`mentra-miniapp dev --production`: it serves the same ZIP from your computer.
+`bunx @mentra/cli dev --env prod --production`: it serves the same ZIP from your computer.
 See the [CLI reference](/app-devs/reference/cli#production-build).
 
 ## 2. Host it
@@ -215,24 +215,28 @@ backend can be an ordinary miniapp whose backend checks `workspaceId`.
 
 ## Build against your own machine
 
-`mentra-miniapp dev` serves your project from your computer and prints a QR of
-its local-network URL, `http://<your-lan-ip>:<port>/`. The Mentra App installs
-it like any miniapp URL, shows it as "From your local network", and when you
-save, installs the new build and restarts the miniapp. `mentra-miniapp dev
---production` serves the production build the same way, without watching for
-saves: the phone takes a new build the next time the miniapp opens. See the [CLI reference](/app-devs/reference/cli#dev).
-
-When the phone can't share your Wi-Fi, sign in once and run `dev` through the
-Mentra CLI:
+One command serves your project from your computer:
 
 ```bash
-bunx @mentra/cli login
-bunx @mentra/cli dev --backend-port 3150   # --backend-port: your backend, if it runs on this computer
+bunx @mentra/cli dev --env prod --backend-port 3150   # --backend-port: your backend, if it runs on this computer
 ```
 
-It also opens your build at a Mentra address, `https://mentra.run/<tunnel>/`,
+`--env prod` is the Mentra App everyone uses, from the App Store and Google
+Play: use it. `staging` and `dev` are Mentra's own test environments, for
+Mentra's beta and development builds of the app; `--env dev` doesn't mean "for
+development". The CLI never picks one for you. Run it with the environment of the Mentra App on your phone.
+
+The first time, it signs you in to that environment in your browser (or sign in
+ahead of time with `bunx @mentra/cli login --env prod`). The Mentra App installs
+your build like any miniapp URL and, when you save, installs the new build and
+restarts the miniapp. `dev --production` serves the production build the same
+way, without watching for saves: the phone takes a new build the next time the
+miniapp opens. See the [CLI reference](/app-devs/reference/cli#dev).
+
+`dev` opens your build at a Mentra address, `https://mentra.run/<tunnel>/`,
 and prints a link that opens it in the Mentra App from any network the phone
-has, cellular included. Saves reload through it, and your backend is at
+has, cellular included. It also prints a QR of its local-network URL,
+`http://<your-lan-ip>:<port>/`, for a phone on the same Wi-Fi. Saves reload through it, and your backend is at
 `<address>__backend/`. When your `backendUrl` setting's default names a
 variable (`"${EXAMPLE_BACKEND_URL}"`), `dev` sets it to that address for the
 build. Only your own Mentra
@@ -244,7 +248,7 @@ To let someone else try it, run `dev --share` and send them the link: anyone
 who has it reaches your dev server and your backend from a Mentra App signed in
 to any account. Without `--share`, the address is yours alone again.
 
-An Android phone can also use a cable: `mentra-miniapp dev --usb`.
+An Android phone can also use a cable: `dev --usb`.
 
 Avoid a public tunnel (`cloudflared`, `ngrok`): anyone with its address
 reaches your dev server, and a public address isn't a local build: its package

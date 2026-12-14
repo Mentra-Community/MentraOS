@@ -20,7 +20,7 @@ import {
   SessionExpiredError,
   type CoreCredentials,
 } from "./api";
-import { devRelayUrl, getConfig, type CliConfig } from "./config";
+import { ENV_NAMES, getConfig, type CliConfig, type CoreChoice } from "./config";
 import { cliHome, type CliCredentials } from "./credentials";
 import { loopbackLogin } from "./loopback-login";
 import { openBrowser } from "./open-browser";
@@ -35,55 +35,79 @@ program
   .name("mentra")
   .description("Mentra developer CLI")
   .version(CLI_VERSION)
-  .option("--core-url <url>", "use this Core, such as a Mentra Private Cloud's (MENTRA_CORE_URL)")
-  .hook("preAction", (command) => {
-    const { coreUrl } = command.opts<{ coreUrl?: string }>();
-    // A flag replaces the environment's choice for this run.
-    if (coreUrl) process.env.MENTRA_CORE_URL = coreUrl;
-  });
+  .addHelpText(
+    "after",
+    "\nlogin, whoami, workspace, logout and dev name the environment: --env prod (the Mentra App everyone uses),\n" +
+      "--env staging or --env dev; or --core-url <url> for a Mentra Private Cloud or a local Core. There is no default.",
+  );
 
-program
-  .command("login")
-  .description("Sign in to Mentra in your browser")
+/** The Core a command talks to, named on every run: `--env` or `--core-url`. */
+function withCore(command: Command): Command {
+  return command
+    .addOption(
+      new Option("--env <env>", "Mentra environment: prod (the Mentra App everyone uses), staging or dev").choices(ENV_NAMES),
+    )
+    .option("--core-url <url>", "a Mentra Private Cloud's or a local Core, instead of --env");
+}
+
+/** The config of the command running now, so a failure can say how to sign in to its Core. */
+let current: CliConfig | undefined;
+
+function configOf(choice: CoreChoice): CliConfig {
+  current = getConfig(choice);
+  return current;
+}
+
+/** `mentra login` with this command's Core. */
+const loginCommand = (config: CliConfig) => `mentra login ${config.coreArgs}`;
+
+/** Sign in to `config`'s Core in the browser and store the login. */
+async function signIn(config: CliConfig, options: { browser: boolean; anotherAccount: boolean }): Promise<void> {
+  const oidc = await ensureOidcClient(config);
+  const result = await loopbackLogin(oidc, {
+    openBrowser: options.browser ? openBrowser : async () => false,
+    print: (line) => console.log(line),
+    anotherAccount: options.anotherAccount,
+  });
+  const credentials: CliCredentials = {
+    token: result.accessToken,
+    refreshToken: result.refreshToken,
+    expiresAt: new Date(result.expiresAt).toISOString(),
+    mentraUserId: result.subject,
+    email: result.email,
+    issuer: oidc.serverMetadata().issuer,
+    clientId: oidc.clientMetadata().client_id,
+    coreUrl: config.coreUrl,
+    storedAt: new Date().toISOString(),
+  };
+  const storage = await storeLogin(credentials);
+  console.log(`Signed in as ${result.email ?? result.subject}`);
+  console.log(`Core: ${config.coreUrl}`);
+  console.log(`Credentials stored in ${storage === "keychain" ? "the OS keychain" : cliHome()}`);
+}
+
+withCore(program.command("login"))
+  .description("Sign in to Mentra in your browser (`mentra dev` also signs in when it needs to)")
   .option("--no-browser", "print the sign-in URL instead of opening a browser (for SSH, forward the port it names)")
   .addOption(new Option("--no-open", "same as --no-browser").hideHelp())
   .option("--another-account", "sign in as someone else than the account your browser is signed in with")
-  .action(async (options: { browser: boolean; open: boolean; anotherAccount?: boolean }) => {
+  .action(async (options: CoreChoice & { browser: boolean; open: boolean; anotherAccount?: boolean }) => {
     try {
-      const config = getConfig();
-      const oidc = await ensureOidcClient(config);
-      const result = await loopbackLogin(oidc, {
-        openBrowser: options.browser && options.open ? openBrowser : async () => false,
-        print: (line) => console.log(line),
+      await signIn(configOf(options), {
+        browser: options.browser && options.open,
         anotherAccount: options.anotherAccount === true,
       });
-      const credentials: CliCredentials = {
-        token: result.accessToken,
-        refreshToken: result.refreshToken,
-        expiresAt: new Date(result.expiresAt).toISOString(),
-        mentraUserId: result.subject,
-        email: result.email,
-        issuer: oidc.serverMetadata().issuer,
-        clientId: oidc.clientMetadata().client_id,
-        coreUrl: config.coreUrl,
-        storedAt: new Date().toISOString(),
-      };
-      const storage = await storeLogin(credentials);
-      console.log(`Signed in as ${result.email ?? result.subject}`);
-      console.log(`Core: ${config.coreUrl}`);
-      console.log(`Credentials stored in ${storage === "keychain" ? "the OS keychain" : cliHome()}`);
     } catch (error) {
       fail(error);
     }
   });
 
-program
-  .command("whoami")
+withCore(program.command("whoami"))
   .description("Show the current sign-in")
-  .action(async () => {
+  .action(async (options: CoreChoice) => {
     try {
-      const config = getConfig();
-      const creds = await loadSession(config.coreUrl);
+      const config = configOf(options);
+      const creds = await loadSession(config);
       if (!creds) return;
       console.log(`Email: ${creds.email ?? "unknown"}`);
       console.log(`Core user: ${creds.mentraUserId}`);
@@ -97,11 +121,10 @@ program
 
 const workspace = program.command("workspace").description("Show or create your workspaces (an account may belong to several)");
 
-workspace
-  .command("show")
+withCore(workspace.command("show"))
   .description("Show your workspaces and your role in each")
-  .action(async () => {
-    const creds = await requireCoreCredentials();
+  .action(async (options: CoreChoice) => {
+    const creds = await requireCoreCredentials(options);
     if (!creds) return;
 
     try {
@@ -123,12 +146,11 @@ workspace
     }
   });
 
-workspace
-  .command("create")
+withCore(workspace.command("create"))
   .argument("<name>", "workspace name")
   .description("Create a workspace, with you as its Owner")
-  .action(async (name: string) => {
-    const creds = await requireCoreCredentials();
+  .action(async (name: string, options: CoreChoice) => {
+    const creds = await requireCoreCredentials(options);
     if (!creds) return;
 
     try {
@@ -201,9 +223,10 @@ miniappKeys
     }
   });
 
-program
-  .command("dev")
-  .description("Start the local miniapp dev server; the phone runs it under the manifest package name")
+withCore(program.command("dev"))
+  .description(
+    "Start the local miniapp dev server, signing in first when needed; the phone runs it under the manifest package name",
+  )
   .option("--cwd <path>", "miniapp project directory", process.cwd())
   .option("--usb", "reach the phone over USB via adb reverse instead of the LAN (Android only)")
   .option("--device <serial>", "target a specific adb device serial (use with --usb)")
@@ -213,7 +236,7 @@ program
   .option("--backend-port <port>", "your miniapp's backend on this computer, reached through the relay at <address>__backend/")
   .option("--share", "let anyone with the relay link and a Mentra App, signed in to any account, open this dev build and reach its backend")
   .action(
-    async (options: {
+    async (options: CoreChoice & {
       cwd: string;
       usb?: boolean;
       device?: string;
@@ -231,7 +254,7 @@ program
         // The phone treats the build as its package, refuses it over an install signed by a publisher, and requests
         // miniapp tokens itself. Signed in, the developer's own phone, or with --share anyone's, also reaches it
         // through Mentra's dev relay.
-        const relay = await devRelay(backendPort, options.share === true);
+        const relay = await devRelay(configOf(options), backendPort, options.share === true);
         await devMiniapp({
           cwd: resolve(options.cwd),
           usb: options.usb,
@@ -247,19 +270,23 @@ program
     },
   );
 
-/** The dev relay `mentra dev` opens when signed in to a Core that has one; null otherwise, with a hint. */
-async function devRelay(backendPort: number | undefined, share: boolean) {
-  const config = getConfig();
-  const url = devRelayUrl(config.coreUrl);
+/**
+ * The dev relay `mentra dev` opens for a Core that has one (Mentra's own), signed in to it: with no login, it signs in
+ * first in a terminal and fails elsewhere (agents, CI), saying how. Null for a Core without a relay.
+ */
+async function devRelay(config: CliConfig, backendPort: number | undefined, share: boolean) {
+  const url = config.devRelay;
   if (!url) {
     if (share) throw new Error(`--share needs Mentra's dev relay, and ${config.coreUrl} has none`);
     return null;
   }
-  const signedIn = await loadFreshCredentials(config.coreUrl);
-  if (!signedIn) {
-    if (share) throw new Error("--share needs you signed in: run `mentra login` first");
-    console.log("Run `mentra login` first to open this dev build on your phone from any network.\n");
-    return null;
+  if (!(await signedIn(config))) {
+    if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+      throw new Error(`Not signed in to ${config.name}: run \`${loginCommand(config)}\``);
+    }
+    console.log(`Not signed in to ${config.name}: signing in first.\n`);
+    await signIn(config, { browser: true, anotherAccount: false });
+    console.log("");
   }
   return {
     url,
@@ -268,10 +295,20 @@ async function devRelay(backendPort: number | undefined, share: boolean) {
     // Each connection asks again, so a long session keeps a fresh token.
     token: async () => {
       const credentials = await loadFreshCredentials(config.coreUrl);
-      if (!credentials) throw new Error("Signed out: run `mentra login` again");
+      if (!credentials) throw new Error(`Signed out: run \`${loginCommand(config)}\` again`);
       return credentials.token;
     },
   };
+}
+
+/** Whether a login to `config`'s Core is stored and still accepted; one the sign-in server refused is gone. */
+async function signedIn(config: CliConfig): Promise<boolean> {
+  try {
+    return (await loadFreshCredentials(config.coreUrl)) !== null;
+  } catch (error) {
+    if (error instanceof SessionExpiredError) return false;
+    throw error;
+  }
 }
 
 program
@@ -308,13 +345,12 @@ program
     }
   });
 
-program
-  .command("logout")
+withCore(program.command("logout"))
   .description("Sign out: revoke this login at the sign-in server and delete it from this computer")
-  .action(async () => {
+  .action(async (options: CoreChoice) => {
     try {
       // After any refresh another command is running; deleted even when the sign-in server cannot be reached.
-      const { signedIn, confirmed } = await signOut(getConfig().coreUrl);
+      const { signedIn, confirmed } = await signOut(configOf(options).coreUrl);
       if (!signedIn) console.log("Not signed in");
       else console.log(confirmed ? "Signed out" : "Signed out locally; server sign-out not confirmed");
     } catch (error) {
@@ -325,31 +361,31 @@ program
 await program.parseAsync();
 
 /**
- * The login for the Core at `coreUrl`, refreshed when needed. Prints why and
- * sets a failing exit code when there is none.
+ * The login for `config`'s Core, refreshed when needed. Prints why and sets a
+ * failing exit code when there is none.
  */
-async function loadSession(coreUrl: string): Promise<CliCredentials | null> {
+async function loadSession(config: CliConfig): Promise<CliCredentials | null> {
   try {
-    const creds = await loadFreshCredentials(coreUrl);
+    const creds = await loadFreshCredentials(config.coreUrl);
     if (creds) return creds;
-    console.error("Not signed in. Run `mentra login`.");
+    console.error(`Not signed in to ${config.name}. Run \`${loginCommand(config)}\`.`);
   } catch (error) {
-    console.error(error instanceof SessionExpiredError ? error.message : message(error));
+    console.error(message(error));
   }
   process.exitCode = 1;
   return null;
 }
 
 /** Credentials for a command that asks Core, renewed once when Core refuses the access token. */
-async function requireCoreCredentials(): Promise<CoreCredentials | null> {
+async function requireCoreCredentials(choice: CoreChoice): Promise<CoreCredentials | null> {
   let config: CliConfig;
   try {
-    config = getConfig();
+    config = configOf(choice);
   } catch (error) {
     fail(error);
     return null;
   }
-  const creds = await loadSession(config.coreUrl);
+  const creds = await loadSession(config);
   if (!creds) return null;
   return {
     token: creds.token,
@@ -359,6 +395,8 @@ async function requireCoreCredentials(): Promise<CoreCredentials | null> {
 }
 
 function message(error: unknown): string {
+  // A refused login says how to sign in again to the Core this command named.
+  if (error instanceof SessionExpiredError && current) return `Session expired. Run \`${loginCommand(current)}\`.`;
   return error instanceof Error ? error.message : String(error);
 }
 

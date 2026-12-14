@@ -184,7 +184,7 @@ describe("loopbackLogin", () => {
       print: () => {},
     }).catch(caught => caught)
     expect(error).toBeInstanceOf(LoginError)
-    expect((error as Error).message).toBe("Sign-in was cancelled in the browser. Run `mentra login` to try again.")
+    expect((error as Error).message).toBe("Sign-in was cancelled in the browser. Try again.")
     const page = await browser!
     expect(page.status).toBe(400)
     expect(page.text).not.toContain("access_denied")
@@ -206,7 +206,7 @@ describe("loopbackLogin", () => {
       },
       print: () => {},
     }).catch(caught => caught)
-    expect((error as Error).message).toBe("Sign-in did not complete (unknown_error). Run `mentra login` to try again.")
+    expect((error as Error).message).toBe("Sign-in did not complete (unknown_error). Try again.")
   })
 
   test("a code the issuer refuses ends the login", async () => {
