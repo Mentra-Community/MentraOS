@@ -354,12 +354,29 @@ describe("iOS Bluetooth connectivity before pairing", () => {
     expect(showPermissionsAlert).not.toHaveBeenCalled()
   })
 
-  it("continues without an alert after access is restored", async () => {
-    ;(BleManager.checkState as jest.Mock).mockResolvedValueOnce("on")
+  it("rechecks access after returning from settings without repeating the permission alert", async () => {
+    ;(BleManager.checkState as jest.Mock).mockResolvedValueOnce("unauthorized").mockResolvedValueOnce("on")
 
+    await expect(checkConnectivityRequirementsUI()).resolves.toBe(false)
     await expect(checkConnectivityRequirementsUI()).resolves.toBe(true)
 
+    expect(showPermissionsAlert).toHaveBeenCalledTimes(1)
     expect(showBluetoothAlert).not.toHaveBeenCalled()
-    expect(showPermissionsAlert).not.toHaveBeenCalled()
+  })
+
+  it("does not treat an inconclusive radio state as a permission denial", async () => {
+    jest.useFakeTimers()
+    try {
+      ;(BleManager.checkState as jest.Mock).mockResolvedValue("unknown")
+      const result = checkConnectivityRequirementsUI()
+      await jest.runAllTimersAsync()
+
+      await expect(result).resolves.toBe(true)
+      expect(showBluetoothAlert).not.toHaveBeenCalled()
+      expect(showPermissionsAlert).not.toHaveBeenCalled()
+    } finally {
+      ;(BleManager.checkState as jest.Mock).mockReset()
+      jest.useRealTimers()
+    }
   })
 })
