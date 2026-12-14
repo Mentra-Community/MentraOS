@@ -755,18 +755,27 @@ describe("PhonePhotoCoordinator", () => {
 })
 
 describe("native upload completion fallback", () => {
-  test("resolves a confirmed upload without a cloud ready push", async () => {
-    awaitManagedPhotoReady.mockImplementation(() => new Promise(() => {}))
-    requestPhotoNative.mockImplementation(async (request: unknown) => ({
+  test.each([0, 153_600])("preserves %i bytes on a confirmed upload without a cloud ready push", async (fileSizeBytes) => {
+    awaitManagedPhotoReady.mockImplementationOnce(() => new Promise(() => {}))
+    requestPhotoNative.mockImplementationOnce(async (request: unknown) => ({
       state: "success",
       requestId: (request as {requestId: string}).requestId,
-      fileSizeBytes: 153_600,
+      fileSizeBytes,
     }))
     const coord = new PhonePhotoCoordinator()
     const result = await coord.takePhoto("com.a", {transferMethod: "ble"})
     expect(result.photoUrl).toBe(PRESIGN.readUrl)
     expect(result.requestId).toBe(PRESIGN.requestId)
-    expect(result.size).toBe(153_600)
+    expect(result.size).toBe(fileSizeBytes)
+  })
+
+  test("ignores the byte count from a different upload when the cloud confirms this photo", async () => {
+    requestPhotoNative.mockResolvedValueOnce({state: "success", requestId: "stale-upload", fileSizeBytes: 42})
+    const result = await new PhonePhotoCoordinator().takePhoto("com.a", {})
+
+    expect(result.requestId).toBe(PRESIGN.requestId)
+    expect(result.photoUrl).toBe("https://r2.test/signed")
+    expect(result.size).toBe(-1)
   })
 
   test.each([undefined, -2, 1.5, "123", Number.MAX_SAFE_INTEGER + 1])(
