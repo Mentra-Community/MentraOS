@@ -7,7 +7,12 @@ import {check, PERMISSIONS, request, RESULTS} from "react-native-permissions"
 
 import {translate} from "@/i18n"
 import {Theme} from "@/theme"
-import showAlert, {showBluetoothAlert, showLocationAlert, showLocationServicesAlert} from "@/utils/AlertUtils"
+import showAlert, {
+  showBluetoothAlert,
+  showLocationAlert,
+  showLocationServicesAlert,
+  showPermissionsAlert,
+} from "@/utils/AlertUtils"
 import {checkAndRequestNotificationAccessSpecialPermission} from "@/utils/NotificationServiceUtils"
 import {logPermissionAlert, permissionKind} from "@/utils/permissionLog"
 import {storage} from "@/utils/storage/storage"
@@ -919,7 +924,7 @@ let lastBluetoothAnswer = "unknown"
 let lastLocationPermissionAnswer = "unknown"
 
 // Utility methods for checking permissions and device capabilities
-async function isBluetoothEnabled(): Promise<boolean> {
+async function getBluetoothBlocker(): Promise<"bluetooth" | "bluetoothPermission" | undefined> {
   try {
     console.log("Checking Bluetooth state...")
     await BleManager.start({showAlert: false})
@@ -932,7 +937,8 @@ async function isBluetoothEnabled(): Promise<boolean> {
       lastBluetoothAnswer = `BleManager.checkState=${state}`
       if (state !== "unknown") {
         console.log("Bluetooth state determined:", state)
-        return state === "on"
+        if (state === "unauthorized" && Platform.OS === "ios") return "bluetoothPermission"
+        return state === "on" ? undefined : "bluetooth"
       }
 
       // Wait 50ms before next check
@@ -941,11 +947,11 @@ async function isBluetoothEnabled(): Promise<boolean> {
 
     // If still unknown after 10 attempts, assume it's available
     console.log("Bluetooth state still unknown after 500ms, assuming available")
-    return true
+    return undefined
   } catch (error) {
     console.error("Error checking Bluetooth state:", error)
     lastBluetoothAnswer = `BleManager.checkState threw ${error instanceof Error ? error.message : String(error)}`
-    return false
+    return "bluetooth"
   }
 }
 
@@ -1026,22 +1032,14 @@ export {isLocationServicesEnabled}
 async function checkConnectivityRequirements(): Promise<{
   isReady: boolean
   message?: string
-  requirement?: "bluetooth" | "location" | "locationServices" | "permissions"
+  requirement?: "bluetooth" | "bluetoothPermission" | "location" | "locationServices" | "permissions"
   systemAnswer?: string
 }> {
   console.log("Checking connectivity requirements")
 
-  // Check Bluetooth state on both iOS and Android
-  const isBtEnabled = await isBluetoothEnabled()
-  console.log("Is Bluetooth enabled:", isBtEnabled)
-  if (!isBtEnabled) {
-    console.log("Bluetooth is disabled, showing error")
-    return {
-      isReady: false,
-      message: "Bluetooth is required to connect to glasses. Please enable Bluetooth and try again.",
-      requirement: "bluetooth",
-      systemAnswer: lastBluetoothAnswer,
-    }
+  const bluetoothBlocker = await getBluetoothBlocker()
+  if (bluetoothBlocker) {
+    return {isReady: false, requirement: bluetoothBlocker, systemAnswer: lastBluetoothAnswer}
   }
 
   // Only check location on Android
@@ -1082,7 +1080,7 @@ export async function checkConnectivityRequirementsUI() {
   const requirementsCheck = await checkConnectivityRequirements()
   if (!requirementsCheck.isReady) {
     logPermissionAlert(
-      requirementsCheck.requirement === "bluetooth"
+      requirementsCheck.requirement === "bluetooth" || requirementsCheck.requirement === "bluetoothPermission"
         ? "bluetooth"
         : requirementsCheck.requirement?.startsWith("location")
           ? "location"
@@ -1091,11 +1089,14 @@ export async function checkConnectivityRequirementsUI() {
       `connectivity_${requirementsCheck.requirement ?? "unknown"}`,
     )
     switch (requirementsCheck.requirement) {
-      case "bluetooth":
-        showBluetoothAlert(
-          translate("pairing:connectionIssueTitle"),
-          requirementsCheck.message || translate("pairing:connectionIssueMessage"),
+      case "bluetoothPermission":
+        showPermissionsAlert(
+          translate("pairing:bluetoothPermissionRequiredTitle"),
+          translate("pairing:bluetoothPermissionPreviouslyDenied"),
         )
+        break
+      case "bluetooth":
+        showBluetoothAlert(translate("pairing:connectionIssueTitle"), translate("connectivity:bluetoothRequiredMessage"))
         break
       case "location":
         showLocationAlert(
