@@ -49,6 +49,11 @@ it("hides commands for another glasses model", () => {
   expect(render(<WifiAdbCommands />).queryByTestId(enable)).toBeNull()
 })
 
+it("hides commands for Mentra Live 2", () => {
+  jest.mocked(engine.glasses.info).mockReturnValue({model: DeviceTypes.LIVE_2, btMac: "AA:BB:CC:DD:EE:02"} as ReturnType<typeof engine.glasses.info>)
+  expect(render(<WifiAdbCommands />).queryByTestId(enable)).toBeNull()
+})
+
 it("rechecks the connection before dispatching a stale rendered button", async () => {
   const screen = render(<WifiAdbCommands />)
   jest

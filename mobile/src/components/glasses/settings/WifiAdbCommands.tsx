@@ -1,5 +1,5 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk-internal"
-import {engine, isMentraLive} from "@mentra/engine"
+import {DeviceTypes, engine} from "@mentra/engine"
 import {useRef, useState} from "react"
 import {View} from "react-native"
 
@@ -9,7 +9,8 @@ import {translate} from "@/i18n"
 
 import {SettingsCommandButton} from "./SettingsCommandButton"
 
-/** Explicit commands: the SDK has no readback for the persisted ADB preference. */
+/** Explicit commands: the SDK has no readback for the persisted ADB preference. Mentra Live only: Mentra
+ * Live 2 always has adb on Wi-Fi, with Mentra's key. */
 export function WifiAdbCommands() {
   const status = useEngineSnapshot(engine.glasses.status, engine.glasses.onStatus)
   const info = useEngineSnapshot(engine.glasses.info, engine.glasses.onInfo)
@@ -19,7 +20,7 @@ export function WifiAdbCommands() {
   const expectedMac = info.btMac
   const available =
     status.state === "connected" &&
-    isMentraLive(info.model) &&
+    info.model === DeviceTypes.LIVE &&
     /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(expectedMac ?? "")
 
   const send = async (enabled: boolean) => {
@@ -29,7 +30,7 @@ export function WifiAdbCommands() {
     if (
       !available ||
       engine.glasses.status().state !== "connected" ||
-      !isMentraLive(current.model) ||
+      current.model !== DeviceTypes.LIVE ||
       current.btMac?.toUpperCase() !== expectedMac?.toUpperCase()
     )
       return
