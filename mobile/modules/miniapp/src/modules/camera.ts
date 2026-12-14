@@ -249,6 +249,7 @@ export interface CloudPhotoTaken {
   /** A short-lived (~30 minute) signed download URL. */
   photoUrl: string
   mimeType: string
+  /** Image size in bytes, or -1 if the upload confirmation did not include a byte count. */
   size: number
 }
 

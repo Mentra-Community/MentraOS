@@ -154,6 +154,7 @@ describe("PhonePhotoCoordinator", () => {
       const result = await coord.takePhoto("com.a", {size: "medium"})
       expect(result.photoUrl).toBe("https://r2.test/signed")
       expect(result.mimeType).toBe("image/jpeg")
+      expect(result.size).toBe(-1)
       expect(result.requestId).toBe("rq-test-1")
 
       expect(startManagedPhoto).toHaveBeenCalledWith()
@@ -759,12 +760,28 @@ describe("native upload completion fallback", () => {
     requestPhotoNative.mockImplementation(async (request: unknown) => ({
       state: "success",
       requestId: (request as {requestId: string}).requestId,
+      fileSizeBytes: 153_600,
     }))
     const coord = new PhonePhotoCoordinator()
     const result = await coord.takePhoto("com.a", {transferMethod: "ble"})
     expect(result.photoUrl).toBe(PRESIGN.readUrl)
     expect(result.requestId).toBe(PRESIGN.requestId)
+    expect(result.size).toBe(153_600)
   })
+
+  test.each([undefined, -2, 1.5, "123", Number.MAX_SAFE_INTEGER + 1])(
+    "keeps the unknown size when native reports %p bytes",
+    async (fileSizeBytes) => {
+      awaitManagedPhotoReady.mockImplementationOnce(() => new Promise(() => {}))
+      requestPhotoNative.mockImplementationOnce(async (request: unknown) => ({
+        state: "success",
+        requestId: (request as {requestId: string}).requestId,
+        fileSizeBytes,
+      }))
+      const result = await new PhonePhotoCoordinator().takePhoto("com.a", {})
+      expect(result.size).toBe(-1)
+    },
+  )
 
   test("does not resolve an old bridge's dispatch-only acknowledgement", async () => {
     let push!: (value: {readUrl: string}) => void

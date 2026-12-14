@@ -533,7 +533,9 @@ export class PhonePhotoCoordinator {
           if (response?.state !== "success" || response.requestId !== bleRequestId) return
           const e = this.activeRequests.get(requestId)
           if (!e || e.abort.signal.aborted) return
-          e.resolve({photoUrl: readUrl, mimeType: "image/jpeg", size: -1})
+          const bytes = response.fileSizeBytes
+          const size = typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : -1
+          e.resolve({photoUrl: readUrl, mimeType: "image/jpeg", size})
         })
         .catch((err) => {
           const e = this.activeRequests.get(requestId)
