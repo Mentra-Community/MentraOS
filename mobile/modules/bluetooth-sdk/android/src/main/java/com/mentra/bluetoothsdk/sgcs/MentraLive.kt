@@ -191,6 +191,18 @@ class MentraLive : SGCManager() {
         // PSM. When the phone opens the channel, the glasses send file packets over it instead
         // of GATT FILE_READ notifications. Phone→glasses traffic stays on GATT.
         private const val L2CAP_FILE_PSM = 0x00C9
+        // Mentra Live 2's message channel: a BES that offers it says so with `msg_coc` (its
+        // largest message) and `msg_psm` in sr_bcap and wire_caps. A message is
+        // [length u16 LE][type][bare JSON] in the channel's byte stream: 0x50 to or from the BES
+        // itself, 0x30 to or from the ASG client. No {"C":…} envelope, chunking, pacing, mId or
+        // msg_ack on it. On Mentra Live 2 it is the only way messages go once open; before, the
+        // BES's own commands and phone_ready go on GATT, the bootstrap that gets sr_bcap. Mentra
+        // Live keeps GATT, unchanged.
+        private const val L2CAP_MESSAGE_PSM = 0x00CB
+        // Typed messages the BES reads itself: on the message channel they go as its own (0x50).
+        private val BES_TYPED_COMMANDS = setOf("phone_hello", "pair_select", "unpair")
+        // How long a Mentra Live 2 message waits for the message channel to open.
+        private const val MESSAGE_CHANNEL_WAIT_MS = 10_000L
         private const val FILE_PACKET_LOG_INTERVAL = 32
 
         // BLE UUIDs - updated to match K900 BES2800 MCU UUIDs for compatibility with both glass
@@ -905,6 +917,18 @@ class MentraLive : SGCManager() {
     // opened (older firmware, Android < 10), GATT notifications remain the file path.
     private val enableL2capFilePath = true
     private var l2capFileChannel: MentraLiveL2capChannel? = null
+    /** Mentra Live 2's message channel, while the BES offers it; null on Mentra Live. */
+    @Volatile private var messageChannel: MentraLiveL2capChannel? = null
+    /** The BES's `msg_coc`: the largest message (type and payload) its message channel takes. */
+    @Volatile private var messageChannelMax = 0
+    /** When the message channel opens again after the glasses close it. On the GATT lifecycle thread. */
+    private val messageChannelReopen = MessageChannelReopen()
+
+    /** A Mentra Live 2 message waiting for the message channel to open. */
+    private class HeldMessage(val type: Byte, val payload: ByteArray, val onSent: (() -> Unit)?) {
+        val delivered = mutableListOf<(Boolean) -> Unit>()
+    }
+    private val heldMessages = mutableListOf<HeldMessage>()
 
     private val connectionLock = Any()
 
@@ -1186,6 +1210,10 @@ class MentraLive : SGCManager() {
     // The message tracked for an ACK while sendForDelivery runs its send on this thread.
     private class DeliveryCapture {
         var messageId: Long? = null
+        /** Handed whole to the BES on the message channel, which has no msg_ack to wait for. */
+        var onMessageChannel = false
+        /** Waiting for the message channel to open: delivered once it goes out on it. */
+        var held: HeldMessage? = null
     }
     private val deliveryCapture = ThreadLocal<DeliveryCapture?>()
 
@@ -1202,7 +1230,16 @@ class MentraLive : SGCManager() {
         } finally {
             deliveryCapture.remove()
         }
-        val messageId = capture.messageId ?: return delivered(buildNumberInt < 5)
+        capture.held?.let { held ->
+            synchronized(heldMessages) {
+                if (held in heldMessages) {
+                    held.delivered += delivered
+                    return
+                }
+            }
+            return delivered(false) // already given up on
+        }
+        val messageId = capture.messageId ?: return delivered(capture.onMessageChannel || buildNumberInt < 5)
         val outcome =
                 synchronized(deliveryLock) {
                     recentDeliveries[messageId]
@@ -1959,7 +1996,7 @@ class MentraLive : SGCManager() {
     private fun releaseGattSessionMedia() {
         besUpdateChannel?.onLinkLost()
         besUpdateChannel = null
-        closeL2capFileChannel()
+        closeL2capChannels()
         fileProcessingHandler.removeCallbacksAndMessages(null)
         clearFilePacketBuffer()
         closeLc3Logging()
@@ -2781,8 +2818,8 @@ class MentraLive : SGCManager() {
                         // Stop micbeat mechanism
                         stopMicBeat()
 
-                        // Close the L2CAP file channel (if the fast path was open)
-                        closeL2capFileChannel()
+                        // Close the L2CAP channels (if open)
+                        closeL2capChannels()
                         fileProcessingHandler.removeCallbacksAndMessages(null)
                         clearFilePacketBuffer()
 
@@ -3798,6 +3835,19 @@ class MentraLive : SGCManager() {
             target: GattTarget = GattTarget.MESSAGE,
     ) {
         if (data != null) {
+            // Mentra Live 2: a K900 string frame (a BES command, or a message) goes on the message
+            // channel; only the GATT bootstrap (`isGattBootstrap`) goes on, and other frames come only from it.
+            if (target == GattTarget.MESSAGE && isMentraLive2() &&
+                            data.size >= 7 && data[2] == K900ProtocolUtils.CMD_TYPE_STRING
+            ) {
+                val routed = channelMessageForFrame(data)
+                if (routed == null || !isGattBootstrap(routed.first, routed.second)) {
+                    if (routed == null) Log.w(TAG, "L2CAP message: a frame Mentra Live 2 can't take, dropped")
+                    else sendOrHoldOnMessageChannel(routed.first, routed.second, null)
+                    onDequeued?.invoke()
+                    return
+                }
+            }
             val queuedTrace =
                     trace?.copy(
                             queuedAtMs =
@@ -3862,6 +3912,13 @@ class MentraLive : SGCManager() {
     ): Boolean {
         if (json != null) {
             val wakeup = wakeRequested && GlassesWakeRule.wakes(json)
+            // Mentra Live 2: the message channel, bare, with no mId; before it opens, the GATT
+            // bootstrap (`isGattBootstrap`) goes on GATT, also without an mId.
+            if (isMentraLive2()) {
+                val jsonStr = json.toString()
+                return sendOnMentraLive2(jsonStr, sessionGeneration, bridgeLogging)
+                        ?: sendDataToGlasses(jsonStr, wakeup, sessionGeneration, bridgeLogging)
+            }
             try {
                 if (buildNumberInt < 5) {
                     val jsonStr = json.toString()
@@ -4399,20 +4456,195 @@ class MentraLive : SGCManager() {
             Log.w(TAG, "L2CAP: no connected device, staying on GATT")
             return
         }
-        val channel =
-                MentraLiveL2capChannel(L2CAP_FILE_PSM) { frame ->
-                    // Same code path as a GATT FILE_READ notification carrying this frame
-                    processFilePacketData(frame)
-                }
+        // Same code path as a GATT FILE_READ notification carrying each frame
+        val frames = K900FileFrameAssembler { frame -> processFilePacketData(frame) }
+        val channel = MentraLiveL2capChannel("file", onBytes = frames::add)
         l2capFileChannel = channel
-        channel.open(device)
+        channel.open { MentraLiveL2capChannel.AndroidSduSocket(device.createInsecureL2capChannel(L2CAP_FILE_PSM)) }
     }
 
-    /** Close the L2CAP file channel if open (call on disconnect). */
-    private fun closeL2capFileChannel() {
-        val channel = l2capFileChannel ?: return
+    /**
+     * Opens Mentra Live 2's message channel once its BES offers it ([caps] carries `msg_coc`).
+     * Messages wait for it to open (see [sendOrHoldOnMessageChannel]).
+     */
+    private fun openMessageChannelIfOffered(caps: JSONObject) {
+        if (!caps.has("msg_coc")) return
+        gattLifecycleHandler.post { messageChannelReopen.offered(caps) }
+        if (messageChannel != null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Bridge.log("LIVE: L2CAP message: unavailable, staying on GATT (requires Android 10+)")
+            return
+        }
+        val device = connectedDevice ?: return
+        val psm = caps.optInt("msg_psm", L2CAP_MESSAGE_PSM)
+        val maxMessage = caps.optInt("msg_coc", 0)
+        if (maxMessage <= 0) return
+        lateinit var channel: MentraLiveL2capChannel
+        val reader = MessageReader(maxMessage, ::processChannelMessage)
+        channel =
+                MentraLiveL2capChannel(
+                        "message",
+                        onBytes = { bytes -> if (!reader.add(bytes)) channel.fail() },
+                        onOpen = {
+                            gattLifecycleHandler.post {
+                                if (messageChannel !== channel) return@post
+                                messageChannelReopen.opened()
+                                flushHeldMessages()
+                            }
+                        },
+                        // The glasses closed it, or it didn't open: GATT may still be up, and then
+                        // it opens again by itself (an offer meanwhile found this one still here).
+                        onClosed = {
+                            if (messageChannel === channel) messageChannel = null
+                            gattLifecycleHandler.post {
+                                finishHeld(synchronized(heldMessages) { heldMessages.toList() }, false)
+                                reopenMessageChannelLater()
+                            }
+                        },
+                )
+        messageChannel = channel
+        messageChannelMax = maxMessage
+        channel.open { MentraLiveL2capChannel.AndroidSduSocket(device.createInsecureL2capChannel(psm)) }
+    }
+
+    /** On the GATT lifecycle thread: the message channel closed with GATT up; open it again later. */
+    private fun reopenMessageChannelLater() {
+        if (connectedDevice == null || messageChannel != null) return
+        val delayMs = messageChannelReopen.closed() ?: return
+        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in $delayMs ms")
+        gattLifecycleHandler.postDelayed({
+            val offer = messageChannelReopen.offer
+            if (connectedDevice != null && messageChannel == null && offer != null) openMessageChannelIfOffered(offer)
+        }, delayMs)
+    }
+
+    /** Whether messages go over Mentra Live 2's message channel now. */
+    private fun messageChannelUp(): Boolean = messageChannel?.isOpen == true
+
+    /** One message on Mentra Live 2's message channel; false when it is closed or can't take it. */
+    private fun sendChannelMessage(type: Byte, payload: ByteArray): Boolean {
+        val channel = messageChannel ?: return false
+        val bytes = MessageFraming.encode(type, payload, messageChannelMax) ?: return false
+        return channel.send(bytes)
+    }
+
+    /**
+     * A message from Mentra Live 2's message channel, handed to the same path as a GATT
+     * notification carrying it: JSON (the BES's own 0x50 and the ASG client's 0x30) to the JSON
+     * handler, whatever its length; other types as the K900 frames GATT carries them in.
+     */
+    private fun processChannelMessage(messageType: Byte, payload: ByteArray) {
+        if (payload.isEmpty()) return
+        if (messageType == MessageFraming.TYPE_BES || messageType == K900ProtocolUtils.CMD_TYPE_STRING) {
+            val json =
+                    try {
+                        JSONObject(String(payload, StandardCharsets.UTF_8))
+                    } catch (_: JSONException) {
+                        Log.w(TAG, "L2CAP message: dropped a message that isn't JSON")
+                        return
+                    }
+            gattLifecycleHandler.post {
+                val expanded = expandCompactWireJson(json)
+                if (expanded == null) Log.w(TAG, "L2CAP message: unsupported compact wire form")
+                else processJsonMessage(expanded)
+            }
+            return
+        }
+        val frame = K900ProtocolUtils.packDataToK900(payload, messageType, k900LengthEndian())
+        gattLifecycleHandler.post { processReceivedData(frame, frame.size) }
+    }
+
+    /** Mentra Live 2 (MentraLive2_…), or a BES that offers the message channel. */
+    private fun isMentraLive2(): Boolean =
+            messageChannelMax > 0 || connectedDevice?.name?.lowercase()?.startsWith("mentralive2_") == true
+
+    /** The BES's own commands and phone_ready while the message channel is closed: they go on GATT. */
+    private fun isGattBootstrap(type: Byte, payload: ByteArray): Boolean =
+            MessageFraming.isGattBootstrap(type, payload, messageChannelUp())
+
+    /**
+     * A Mentra Live 2 message (bare JSON): sent on the message channel, or held until it opens.
+     * Null when this isn't Mentra Live 2, or it is the GATT bootstrap: the caller sends it on GATT.
+     */
+    private fun sendOnMentraLive2(
+            json: String,
+            sessionGeneration: Long,
+            bridgeLogging: Boolean,
+            onSent: (() -> Unit)? = null,
+    ): Boolean? {
+        if (!isMentraLive2()) return null
+        if (sessionGeneration != bleSessionGeneration.get()) return false
+        val payload = json.toByteArray(StandardCharsets.UTF_8)
+        val messageType = runCatching { JSONObject(json).optString("type") }.getOrNull()
+        val type = if (messageType in BES_TYPED_COMMANDS) MessageFraming.TYPE_BES else MessageFraming.TYPE_ASG
+        if (isGattBootstrap(type, payload)) return null
+        if ("take_photo" == messageType) {
+            transportLog("LIVE: PHOTO PIPELINE [4/4] message channel — " + summarizeOutgoingMessage(json), bridgeLogging)
+        }
+        return sendOrHoldOnMessageChannel(type, payload, onSent)
+    }
+
+    /**
+     * One Mentra Live 2 message on the message channel, or held until it opens. False when it is
+     * over the BES's `msg_coc` (no chunking: a bigger message is the transport's to send over
+     * Wi-Fi) or the channel refused it.
+     */
+    private fun sendOrHoldOnMessageChannel(type: Byte, payload: ByteArray, onSent: (() -> Unit)?): Boolean {
+        val max = messageChannelMax
+        if (max > 0 && payload.size + 1 > max) {
+            Bridge.log("LIVE: L2CAP message: ${payload.size} B is over the BES's $max B, refused")
+            return false
+        }
+        if (messageChannelUp()) {
+            val sent = sendChannelMessage(type, payload)
+            if (sent) {
+                deliveryCapture.get()?.onMessageChannel = true
+                onSent?.invoke()
+            }
+            return sent
+        }
+        val held = HeldMessage(type, payload, onSent)
+        synchronized(heldMessages) { heldMessages += held }
+        deliveryCapture.get()?.held = held
+        gattLifecycleHandler.postDelayed({ finishHeld(listOf(held), false) }, MESSAGE_CHANNEL_WAIT_MS)
+        return true
+    }
+
+    /** The message channel opened: what waited for it goes out, in order. */
+    private fun flushHeldMessages() {
+        val held = synchronized(heldMessages) { heldMessages.toList() }
+        held.forEach { message ->
+            val sent = sendChannelMessage(message.type, message.payload)
+            if (sent) message.onSent?.invoke()
+            finishHeld(listOf(message), sent)
+        }
+    }
+
+    /** Held messages leave the wait: sent ([sent]) or given up on. */
+    private fun finishHeld(messages: List<HeldMessage>, sent: Boolean) {
+        val finished =
+                synchronized(heldMessages) { messages.filter { heldMessages.remove(it) } }
+        finished.forEach { message -> message.delivered.forEach { it(sent) } }
+        if (!sent && finished.isNotEmpty()) {
+            Bridge.log("LIVE: L2CAP message: ${finished.size} message(s) not sent, the channel didn't open")
+        }
+    }
+
+    /** The bare message a K900 string frame from the GATT path carries, and its type; null if none. */
+    private fun channelMessageForFrame(frame: ByteArray): Pair<Byte, ByteArray>? {
+        val payload = K900ProtocolUtils.extractPayloadAuto(frame) ?: return null
+        return MessageFraming.fromEnvelope(payload, BES_TYPED_COMMANDS)
+    }
+
+    /** Close the L2CAP channels if open (call on disconnect). */
+    private fun closeL2capChannels() {
+        l2capFileChannel?.close()
         l2capFileChannel = null
-        channel.close()
+        messageChannel?.close()
+        messageChannel = null
+        messageChannelMax = 0
+        gattLifecycleHandler.post { messageChannelReopen.reset() }
+        finishHeld(synchronized(heldMessages) { heldMessages.toList() }, false)
     }
 
     /** Process data received from the glasses */
@@ -6180,6 +6412,14 @@ class MentraLive : SGCManager() {
         // Bridge.log("LIVE: Processing K900 command: " + command);
 
         when (command) {
+            "sr_bcap" -> {
+                val caps = when (val value = json.opt("B")) {
+                    is JSONObject -> value
+                    is String -> runCatching { JSONObject(value) }.getOrNull()
+                    else -> null
+                } ?: json
+                openMessageChannelIfOffered(caps)
+            }
             "sr_tpdef" -> {
                 val body = when (val value = json.opt("B")) {
                     is JSONObject -> value
@@ -9176,8 +9416,8 @@ class MentraLive : SGCManager() {
         //     sendRgbLedControlAuthority(false);
         // }
 
-        // Close the L2CAP file channel (if the fast path was open)
-        closeL2capFileChannel()
+        // Close the L2CAP channels (if open)
+        closeL2capChannels()
 
         // Disconnect from GATT if connected
         closeGattQuietly(true)
@@ -10274,6 +10514,7 @@ class MentraLive : SGCManager() {
 
     private fun parsePeerWireCaps(json: JSONObject) {
         val caps = json.optJSONObject("wire_caps") ?: return
+        openMessageChannelIfOffered(caps)
         if (caps.optBoolean("k900_le", false)) {
             if (!peerK900Le) {
                 peerK900Le = true
@@ -10560,6 +10801,7 @@ class MentraLive : SGCManager() {
             )
             return false
         }
+        sendOnMentraLive2(data, sessionGeneration, bridgeLogging, onSent)?.let { return it }
 
         val wireData =
                 try {

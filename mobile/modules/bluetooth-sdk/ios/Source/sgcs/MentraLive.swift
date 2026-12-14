@@ -1067,7 +1067,7 @@ extension MentraLive: CBCentralManagerDelegate {
             self.wearTuningQueriedThisLink = false
 
             self.stopAllTimers()
-            self.closeL2capFileChannel()
+            self.closeL2capChannels()
 
             // Clean up characteristics
             let droppedBeforeService = self.rxCharacteristic == nil
@@ -1114,7 +1114,7 @@ extension MentraLive: CBCentralManagerDelegate {
             self.stopConnectionTimeout()
             self.clearPendingReconnectTracking()
             self.isConnecting = false
-            self.closeL2capFileChannel()
+            self.closeL2capChannels()
             self.connectedPeripheral = nil
             self.updateConnectionState(ConnTypes.DISCONNECTED)
 
@@ -1288,12 +1288,18 @@ extension MentraLive: CBPeripheralDelegate {
         let errorDescription = error?.localizedDescription
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.l2capFileChannelOpening = false
+            let psm = self.l2capOpeningPsm
+            self.l2capOpeningPsm = nil
+            defer { self.openNextL2capChannel() }
 
             if let errorDescription {
                 Bridge.log(
-                    "LIVE: L2CAP: unavailable, staying on GATT (\(errorDescription))"
+                    "LIVE: L2CAP \(psm.map { String(format: "0x%02X", $0) } ?? "?"): unavailable, staying on GATT (\(errorDescription))"
                 )
+                if psm != nil, psm != self.L2CAP_FILE_PSM {
+                    self.finishHeldMessages(sent: false)
+                    self.reopenMessageChannelLater()
+                }
                 return
             }
             guard peripheral === self.connectedPeripheral, let channel else {
@@ -1301,7 +1307,11 @@ extension MentraLive: CBPeripheralDelegate {
                 return
             }
 
-            self.attachL2capFileChannel(channel)
+            if channel.psm == self.L2CAP_FILE_PSM {
+                self.attachL2capFileChannel(channel)
+            } else {
+                self.attachMessageChannel(channel)
+            }
         }
     }
 
@@ -1717,6 +1727,17 @@ class MentraLive: NSObject, SGCManager {
     private let FILE_READ_UUID = CBUUID(string: "000072FF-0000-1000-8000-00805f9b34fb")
     private let FILE_WRITE_UUID = CBUUID(string: "000073FF-0000-1000-8000-00805f9b34fb")
     private let L2CAP_FILE_PSM: CBL2CAPPSM = 0x00C9
+    // Mentra Live 2's message channel: a BES that offers it says so with `msg_coc` (its largest
+    // message) and `msg_psm` in sr_bcap and wire_caps. A message is [length u16 LE][type][payload]
+    // in the channel's byte stream, the payload bare JSON: 0x50 to or from the BES itself, 0x30 to
+    // or from the ASG client. No {"C":…} envelope, chunking, pacing, mId or msg_ack on it. On
+    // Mentra Live 2 it is the only way messages go once open; before, the BES's own commands and
+    // phone_ready go on GATT, the bootstrap that gets sr_bcap. Mentra Live keeps GATT, unchanged.
+    private let L2CAP_MESSAGE_PSM: CBL2CAPPSM = 0x00CB
+    // Typed messages the BES reads itself: on the message channel they go as its own (0x50).
+    private static let besTypedCommands: Set<String> = ["phone_hello", "pair_select", "unpair"]
+    // How long a Mentra Live 2 message waits for the message channel to open.
+    private static let messageChannelWaitSeconds: TimeInterval = 10
 
     // LC3 Audio UUIDs (for K901+ devices with microphone support)
     private let LC3_READ_UUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -1765,7 +1786,19 @@ class MentraLive: NSObject, SGCManager {
     var incidentRelayClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var l2capFileChannel: MentraLiveL2capChannel?
     private var l2capFileChannelId: UUID?
-    private var l2capFileChannelOpening = false
+    /// Mentra Live 2's message channel, while the BES offers it; nil on Mentra Live.
+    private var messageChannel: MentraLiveL2capChannel?
+    private var messageChannelId: UUID?
+    /// The BES's `msg_coc`: the largest message (type and payload) its message channel takes.
+    private var messageChannelMax = 0
+    /// When the message channel opens again after the glasses close it.
+    private var messageChannelReopen = MessageChannelReopen()
+    // CoreBluetooth's didOpen doesn't say which PSM failed, so one channel opens at a time.
+    private var l2capOpeningPsm: CBL2CAPPSM?
+    /// Mentra Live 2 messages waiting for the message channel to open, with their delivery ids.
+    private var heldMessages: [(id: String, type: UInt8, payload: Data)] = []
+    private var heldMessageCounter = 0
+    private var l2capPendingPsms: [CBL2CAPPSM] = []
     private var rgbLedAuthorityClaimed = false
 
     // LC3 Audio properties
@@ -2216,7 +2249,7 @@ class MentraLive: NSObject, SGCManager {
         wearTuningQueriedThisLink = false
         resetSecurePairingSession()
         stopAllTimers()
-        closeL2capFileChannel()
+        closeL2capChannels()
         txCharacteristic = nil
         rxCharacteristic = nil
         updateConnectionState(ConnTypes.DISCONNECTED)
@@ -3548,12 +3581,27 @@ class MentraLive: NSObject, SGCManager {
     /// controls, so BES owns those link updates when this channel is established.
     /// Any open failure leaves FILE_READ GATT notifications active as the fallback.
     private func openL2capFileChannel() {
-        guard !l2capFileChannelOpening, l2capFileChannel == nil else { return }
-        guard let peripheral = connectedPeripheral else { return }
+        guard l2capFileChannel == nil else { return }
+        openL2capChannel(L2CAP_FILE_PSM)
+    }
 
-        l2capFileChannelOpening = true
-        Bridge.log("LIVE: L2CAP: opening file channel (PSM 0xC9)")
-        peripheral.openL2CAPChannel(L2CAP_FILE_PSM)
+    /// Opens the channel on `psm` once no other open is in flight.
+    private func openL2capChannel(_ psm: CBL2CAPPSM) {
+        guard connectedPeripheral != nil, l2capOpeningPsm != psm, !l2capPendingPsms.contains(psm) else { return }
+        l2capPendingPsms.append(psm)
+        openNextL2capChannel()
+    }
+
+    private func openNextL2capChannel() {
+        guard l2capOpeningPsm == nil, !l2capPendingPsms.isEmpty else { return }
+        let psm = l2capPendingPsms.removeFirst()
+        guard let peripheral = connectedPeripheral else {
+            l2capPendingPsms = []
+            return
+        }
+        l2capOpeningPsm = psm
+        Bridge.log("LIVE: L2CAP: opening PSM \(String(format: "0x%02X", psm))")
+        peripheral.openL2CAPChannel(psm)
     }
 
     private func attachL2capFileChannel(_ channel: CBL2CAPChannel) {
@@ -3562,16 +3610,18 @@ class MentraLive: NSObject, SGCManager {
         guard let peer = connectedPeripheral, let token = notificationIngress.capture(peer) else { return }
         let channelId = UUID()
         l2capFileChannelId = channelId
+        let frames = K900FileFrameAssembler { [weak self] frame in
+            // The reader thread keeps draining the stream (and returning CoC credits)
+            // while the existing transfer state remains serialized on the main actor.
+            DispatchQueue.main.async {
+                guard let self, self.l2capFileChannelId == channelId else { return }
+                self.receiveBleNotification(frame, token: token)
+            }
+        }
         let reader = MentraLiveL2capChannel(
+            name: "file",
             channel: channel,
-            onFileFrame: { [weak self] frame in
-                // The reader thread keeps draining the stream (and returning CoC credits)
-                // while the existing transfer state remains serialized on the main actor.
-                DispatchQueue.main.async {
-                    guard let self, self.l2capFileChannelId == channelId else { return }
-                    self.receiveBleNotification(frame, token: token)
-                }
-            },
+            onBytes: frames.add,
             onClose: { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, self.l2capFileChannelId == channelId else { return }
@@ -3587,11 +3637,172 @@ class MentraLive: NSObject, SGCManager {
     }
 
     private func closeL2capFileChannel() {
-        l2capFileChannelOpening = false
         l2capFileChannelId = nil
         let reader = l2capFileChannel
         l2capFileChannel = nil
         reader?.close()
+    }
+
+    /// Closes every L2CAP channel and forgets opens not yet done (the link went down).
+    private func closeL2capChannels() {
+        l2capOpeningPsm = nil
+        l2capPendingPsms = []
+        closeL2capFileChannel()
+        messageChannelId = nil
+        let channel = messageChannel
+        messageChannel = nil
+        channel?.close()
+        messageChannelMax = 0
+        messageChannelReopen.reset()
+        finishHeldMessages(sent: false)
+    }
+
+    /// The message channel closed, or didn't open, with GATT up: open it again later.
+    private func reopenMessageChannelLater() {
+        guard connectedPeripheral != nil, messageChannel == nil, let delayMs = messageChannelReopen.closed() else { return }
+        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in \(delayMs) ms")
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
+            guard let self, self.connectedPeripheral != nil, self.messageChannel == nil,
+                  let offer = self.messageChannelReopen.offer else { return }
+            self.openMessageChannelIfOffered(offer)
+        }
+    }
+
+    // MARK: - L2CAP message channel (Mentra Live 2)
+
+    /// Opens Mentra Live 2's message channel once its BES offers it (`caps` carries `msg_coc`).
+    /// Until it is open, the GATT bootstrap goes on GATT and other messages wait for it.
+    private func openMessageChannelIfOffered(_ caps: [String: Any]) {
+        guard let maxMessage = (caps["msg_coc"] as? NSNumber)?.intValue, maxMessage > 0 else { return }
+        messageChannelReopen.offered(caps)
+        guard messageChannel == nil else { return }
+        messageChannelMax = maxMessage
+        let psm = (caps["msg_psm"] as? NSNumber).map { CBL2CAPPSM($0.uint16Value) } ?? L2CAP_MESSAGE_PSM
+        openL2capChannel(psm)
+    }
+
+    private func attachMessageChannel(_ channel: CBL2CAPChannel) {
+        let old = messageChannel
+        messageChannel = nil
+        old?.close()
+
+        let channelId = UUID()
+        messageChannelId = channelId
+        let reader = MessageReader(maxMessage: messageChannelMax) { [weak self] type, payload in
+            DispatchQueue.main.async {
+                guard let self, self.messageChannelId == channelId else { return }
+                self.processChannelMessage(type: type, payload: payload)
+            }
+        }
+        var opened: MentraLiveL2capChannel?
+        opened = MentraLiveL2capChannel(
+            name: "message",
+            channel: channel,
+            onBytes: { bytes in
+                if !reader.add(bytes) { opened?.close() }
+            },
+            onClose: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.messageChannelId == channelId else { return }
+                    self.messageChannel = nil
+                    self.messageChannelId = nil
+                    opened = nil
+                    self.finishHeldMessages(sent: false)
+                    Bridge.log("LIVE: L2CAP message: channel closed")
+                    // GATT may still be up: then it opens again by itself (an offer meanwhile
+                    // found this one still here).
+                    self.reopenMessageChannelLater()
+                }
+            }
+        )
+        messageChannel = opened
+        messageChannelReopen.opened()
+        opened?.start()
+        Bridge.log("LIVE: L2CAP message: channel open (largest message \(messageChannelMax) B)")
+        // What waited for the channel goes out, in order.
+        let held = heldMessages
+        heldMessages = []
+        for message in held {
+            finishDelivery(message.id, delivered: sendChannelMessage(type: message.type, payload: message.payload))
+        }
+    }
+
+    /// Whether messages go over Mentra Live 2's message channel now.
+    private var messageChannelUp: Bool { messageChannel != nil }
+
+    /// One message on Mentra Live 2's message channel; false when it is closed or can't take it.
+    private func sendChannelMessage(type: UInt8, payload: Data) -> Bool {
+        guard let channel = messageChannel,
+              let bytes = MessageFraming.encode(type: type, payload: payload, maxMessage: messageChannelMax)
+        else { return false }
+        return channel.send(bytes)
+    }
+
+    /// A message from Mentra Live 2's message channel, handed to the same path as a GATT
+    /// notification carrying it: JSON (the BES's own 0x50 and the ASG client's 0x30) to the JSON
+    /// handler, other types as the K900 frames GATT carries them in.
+    private func processChannelMessage(type: UInt8, payload: Data) {
+        guard !payload.isEmpty else { return }
+        if type == MessageFraming.typeBes || type == K900ProtocolUtils.CMD_TYPE_STRING {
+            if let json = String(data: payload, encoding: .utf8) { processJsonMessage(json) }
+            return
+        }
+        guard let frame = packDataToK900(payload, cmdType: type, littleEndian: peerK900Le) else { return }
+        processReceivedData(frame)
+    }
+
+    /// Mentra Live 2 (MentraLive2_…), or a BES that offers the message channel.
+    private var isMentraLive2: Bool {
+        messageChannelMax > 0 || connectedPeripheral?.name?.lowercased().hasPrefix("mentralive2_") == true
+    }
+
+    /// The BES's own commands and phone_ready while the message channel is closed: they go on GATT.
+    private func isGattBootstrap(type: UInt8, payload: Data) -> Bool {
+        MessageFraming.isGattBootstrap(type: type, payload: payload, channelUp: messageChannelUp)
+    }
+
+    /// One Mentra Live 2 message on the message channel, or held until it opens; its delivery is
+    /// what `afterQueuedMessagesDelivered` reports. False when it is over the BES's `msg_coc` (no
+    /// chunking: a bigger message is the transport's to send over Wi-Fi) or the channel refused it.
+    private func sendOrHoldOnMessageChannel(type: UInt8, payload: Data) -> Bool {
+        let max = messageChannelMax
+        if max > 0, payload.count + 1 > max {
+            Bridge.log("LIVE: L2CAP message: \(payload.count) B is over the BES's \(max) B, refused")
+            return false
+        }
+        heldMessageCounter += 1
+        let id = "channel-\(heldMessageCounter)"
+        lastTrackedMessageId = id
+        lastTrackedDelivered = nil
+        if messageChannelUp {
+            let sent = sendChannelMessage(type: type, payload: payload)
+            finishDelivery(id, delivered: sent)
+            return sent
+        }
+        heldMessages.append((id, type, payload))
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.messageChannelWaitSeconds) { [weak self] in
+            self?.finishHeldMessages(sent: false, only: id)
+        }
+        return true
+    }
+
+    /// Held messages leave the wait without going out: the channel didn't open in time, or closed.
+    private func finishHeldMessages(sent: Bool, only id: String? = nil) {
+        let finished = heldMessages.filter { id == nil || $0.id == id }
+        guard !finished.isEmpty else { return }
+        heldMessages.removeAll { id == nil || $0.id == id }
+        finished.forEach { finishDelivery($0.id, delivered: sent) }
+        Bridge.log("LIVE: L2CAP message: \(finished.count) message(s) not sent, the channel didn't open")
+    }
+
+    /// The bare message a K900 string frame from the GATT path carries, and its type; nil if none.
+    private func channelMessageForFrame(_ frame: Data) -> (type: UInt8, payload: Data)? {
+        guard let detected = k900DetectStringLength([UInt8](frame)), detected.length + 7 <= frame.count
+        else { return nil }
+        let start = frame.startIndex + 5
+        return MessageFraming.fromEnvelope(
+            frame.subdata(in: start ..< start + detected.length), besTypedCommands: Self.besTypedCommands
+        )
     }
 
     // MARK: - Data Processing
@@ -4426,6 +4637,8 @@ class MentraLive: NSObject, SGCManager {
         }
 
         switch command {
+        case "sr_bcap":
+            openMessageChannelIfOffered(k900ParseBody(json["B"]) ?? json)
         case "sr_ancs":
             if let body = k900ParseBody(json["B"]) {
                 processAncsRelay(body)
@@ -6377,6 +6590,20 @@ class MentraLive: NSObject, SGCManager {
             guard currentWifiAdbAdmission(admission) else { admission.refused = true; onDequeued?(); return }
             admission.queued += 1
         }
+        // Mentra Live 2: a K900 string frame (a BES command, or a message) goes on the message
+        // channel; only the GATT bootstrap (`isGattBootstrap`) goes on, and other frames come only from it.
+        if isMentraLive2, data.count >= 7, data[data.startIndex + 2] == K900ProtocolUtils.CMD_TYPE_STRING {
+            let routed = channelMessageForFrame(data)
+            if routed.map({ !isGattBootstrap(type: $0.type, payload: $0.payload) }) ?? true {
+                if let routed {
+                    _ = sendOrHoldOnMessageChannel(type: routed.type, payload: routed.payload)
+                } else {
+                    Bridge.log("LIVE: L2CAP message: a frame Mentra Live 2 can't take, dropped")
+                }
+                onDequeued?()
+                return
+            }
+        }
         let significantQueueSize = SIGNIFICANT_BLE_TRACE_QUEUE_SIZE
         // Insert synchronously on MainActor so fragments and dependent commands retain call order.
         let queueSize = commandQueue.enqueue(PendingMessage(
@@ -6821,6 +7048,20 @@ class MentraLive: NSObject, SGCManager {
         bridgeLogging: Bool
     ) -> Bool {
         let wakeUp = wakeRequested && GlassesWakeRule.wakes(jsonOriginal)
+        // Mentra Live 2: the message channel, bare, with no mId; before it opens, the GATT bootstrap
+        // (`isGattBootstrap`) goes below, also without an mId.
+        var requireAck = requireAck
+        if isMentraLive2 {
+            guard let bare = try? JSONSerialization.data(withJSONObject: compactWireJson(jsonOriginal)) else {
+                return false
+            }
+            let type = Self.besTypedCommands.contains(jsonOriginal["type"] as? String ?? "")
+                ? MessageFraming.typeBes : MessageFraming.typeAsg
+            if !isGattBootstrap(type: type, payload: bare) {
+                return sendOrHoldOnMessageChannel(type: type, payload: bare)
+            }
+            requireAck = false
+        }
         do {
             var json = jsonOriginal
             var messageId: Int64 = -1
@@ -7823,7 +8064,7 @@ class MentraLive: NSObject, SGCManager {
         resetReadinessExchange()
         commandQueue.removeAll() // stale writes die with the session
         failQueuedDeliveries()
-        closeL2capFileChannel()
+        closeL2capChannels()
 
         // Disconnect BLE
         cancelPendingReconnect(reason: "destroy")
@@ -8090,6 +8331,7 @@ extension MentraLive {
 
     private func parsePeerWireCaps(_ json: [String: Any]) {
         guard let caps = json["wire_caps"] as? [String: Any] else { return }
+        openMessageChannelIfOffered(caps)
         if (caps["k900_le"] as? Bool) == true {
             if !peerK900Le {
                 peerK900Le = true
