@@ -3,7 +3,7 @@ import {engine, SETTINGS} from "@mentra/engine"
 import {useSettingsStore} from "@mentra/engine-host-internal"
 import type {ReactNode} from "react"
 
-import {GlassesStatus} from "./DeviceStatus"
+import {batteryColor, batteryFillWidth, GlassesStatus} from "./DeviceStatus"
 import {useNavigationStore} from "@/stores/navigation"
 import {cancelPairingModeConnect} from "@/stores/pairingModeConnect"
 import {showAlert} from "@/utils/AlertUtils"
@@ -440,5 +440,30 @@ describe("the closed ring's spoken value", () => {
     expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({
       text: "connection:connecting",
     })
+  })
+})
+
+// PREVELA-45: Home once drew 46% as one bar of four. The battery now fills in proportion to the level.
+describe("the glasses' battery on Home", () => {
+  it.each([
+    [0, 3.2],
+    [10, 3.2],
+    [25, 5.35],
+    [46, 9.844],
+    [50, 10.7],
+    [75, 16.05],
+    [100, 21.4],
+  ])("fills %i%% to %f of 21.4", (level, width) => {
+    expect(batteryFillWidth(level)).toBeCloseTo(width)
+  })
+
+  it.each([
+    [14, "#ef4444"],
+    [15, "#f97316"],
+    [39, "#f97316"],
+    [40, "#22c55e"],
+    [46, "#22c55e"],
+  ])("colors %i%% %s", (level, color) => {
+    expect(batteryColor(level)).toBe(color)
   })
 })

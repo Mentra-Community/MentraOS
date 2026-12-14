@@ -79,8 +79,7 @@ export function useGlassesCard() {
   const {wasSearching, nativeLinkBusy, resetSearching} = useSearchingState(searching, pairingReadiness.nativeLinkBusy)
   const pairingState = glassesStatus.pairingState
   const inPairingMode = isMentraLive(pairedModel) && !glassesConnected && pairingState?.state === "pairing_mode"
-  const pairingRejected =
-    isMentraLive(pairedModel) && !glassesConnected && pairingState?.state === "pairing_rejected"
+  const pairingRejected = isMentraLive(pairedModel) && !glassesConnected && pairingState?.state === "pairing_rejected"
   // The SDK publishes "normal" before CONNECTING when the pairing window ends.
   const holdReconnectAfterPairing = usePairingReconnectHold({
     inPairingMode,
@@ -228,6 +227,10 @@ const GREYED = 0.45
 /** Green down to 40%, orange under it, red under 15%: the ring on Home and the battery in the card always match. */
 export const batteryColor = (level: number): string => (level < 15 ? "#ef4444" : level < 40 ? "#f97316" : "#22c55e")
 
+/** How much of the battery's 21.4-wide inside is filled: in proportion to the level, never less than a sliver. */
+export const batteryFillWidth = (level: number): number =>
+  Math.max(3.2, (21.4 * Math.min(100, Math.max(0, level))) / 100)
+
 /** The battery, filled to its level; with no level (glasses not connected) only its outline. */
 const BatteryGlyph = ({level, outline}: {level: number | null; outline: string}) => (
   <Svg width={31} height={15} viewBox="0 0 31 15" fill="none">
@@ -242,14 +245,7 @@ const BatteryGlyph = ({level, outline}: {level: number | null; outline: string})
       strokeWidth={1.5}
     />
     {level !== null && (
-      <Rect
-        x={2.8}
-        y={2.8}
-        width={Math.max(3.2, (21.4 * level) / 100)}
-        height={9.4}
-        rx={2.4}
-        fill={batteryColor(level)}
-      />
+      <Rect x={2.8} y={2.8} width={batteryFillWidth(level)} height={9.4} rx={2.4} fill={batteryColor(level)} />
     )}
     <Path d="M28.3 5v5c1.1-.4 1.9-1.4 1.9-2.5S29.4 5.4 28.3 5z" fill={outline} fillOpacity={0.42} />
   </Svg>
