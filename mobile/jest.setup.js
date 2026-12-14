@@ -56,13 +56,22 @@ jest.mock("@mentra/bluetooth-sdk/glasses-wifi", () => {
 })
 
 jest.mock("@mentra/bluetooth-sdk/transport", () => {
-  class NoRouteError extends Error {}
+  class GlassesError extends Error {
+    constructor(code, message) {
+      super(message)
+      this.code = code
+    }
+  }
+  const unreachable = () => Promise.reject(new GlassesError("unreachable", "No route"))
   const transport = {
-    send: jest.fn(() => Promise.reject(new NoRouteError("No route"))),
-    sendFile: jest.fn(() => Promise.reject(new NoRouteError("No route"))),
+    send: jest.fn(unreachable),
+    request: jest.fn(unreachable),
+    on: jest.fn(() => () => {}),
+    onSession: jest.fn(() => () => {}),
+    sendFile: jest.fn(unreachable),
     routes: jest.fn(() => ({messages: [], files: []})),
   }
-  return {__esModule: true, NoRouteError, glassesTransport: () => transport}
+  return {__esModule: true, GlassesError, REQUEST_TIMEOUT_MS: 10000, glassesTransport: () => transport}
 })
 
 jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
@@ -84,10 +93,6 @@ jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
       stop: jest.fn(() => Promise.resolve()),
       downloadArtifact: jest.fn(() => Promise.resolve({statusCode: 200, bytesWritten: 0})),
       onArtifactDownloadProgress: jest.fn(() => ({remove: jest.fn()})),
-    },
-    glassesUpdates: {
-      send: jest.fn(() => Promise.resolve(false)),
-      onStatus: jest.fn(() => ({remove: jest.fn()})),
     },
   }
 })

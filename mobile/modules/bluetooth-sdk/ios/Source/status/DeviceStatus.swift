@@ -237,10 +237,7 @@ struct GlassesStatus: CustomStringConvertible {
         intValue(values["deferredPhotosVersion"])
     }
 
-    /// The glasses transport's envelope version the glasses serve; nil or 0 without (Mentra Live).
-    var transportVersion: Int? {
-        intValue(values["transportVersion"])
-    }
+    // The glasses transport's envelope version the glasses serve; nil or 0 without (Mentra Live).
 
     var bluetoothName: String {
         stringValue(values, "bluetoothName") ?? ""
@@ -397,7 +394,7 @@ struct GlassesStatus: CustomStringConvertible {
             dictionary.removeValue(forKey: "hotspotPassword")
             dictionary.removeValue(forKey: "hotspotGatewayIp")
             dictionary.removeValue(forKey: "hotspotFrequency")
-        dictionary.removeValue(forKey: "hotspotFrequency")
+            dictionary.removeValue(forKey: "hotspotFrequency")
         }
         return dictionary
     }
@@ -804,10 +801,6 @@ struct GlassesStatusUpdate: CustomStringConvertible {
 
     var deferredPhotosVersion: Int? {
         optionalIntValue(values, "deferredPhotosVersion")
-    }
-
-    var transportVersion: Int? {
-        optionalIntValue(values, "transportVersion")
     }
 
     var bluetoothName: String? {

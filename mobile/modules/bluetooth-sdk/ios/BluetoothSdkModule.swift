@@ -18,6 +18,7 @@ private let modelExtractionQueue = DispatchQueue(label: "com.mentra.model-extrac
 
 public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
     private var sdk: MentraBluetoothSDK?
+    private var transportListeners: [() -> Void] = []
     @MainActor private var photoCaptures: [String: PhotoCapture] = [:]
 
     public func definition() -> ModuleDefinition {
@@ -25,6 +26,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // Define events that can be sent to JavaScript
         Events(
+            "transport_event",
+            "transport_session",
             "transport_file_progress",
             "glasses_status",
             "bluetooth_status",
@@ -49,7 +52,6 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
-            "update_status",
             "photo_response",
             "photo_status",
             "camera_status",
@@ -109,6 +111,15 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         )
 
         OnCreate {
+            let transport = GlassesTransport.shared
+            transportListeners = [
+                transport.messages.addEventListener { [weak self] event in
+                    self?.sendEvent("transport_event", ["from": event.from, "type": event.type, "body": jsonText(event.body)])
+                },
+                transport.messages.addSessionListener { [weak self] node in
+                    self?.sendEvent("transport_session", ["node": node])
+                },
+            ]
             JSCExperiment.maybeAutoBenchmark()
             InternetPathMonitor.shared.start()
             Task { @MainActor [weak self] in
@@ -117,6 +128,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         }
 
         OnDestroy {
+            transportListeners.forEach { $0() }
+            transportListeners = []
             Task {
                 await PcmStreamManager.abortAll()
             }
@@ -276,21 +289,40 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        // The glasses transport: a message to an endpoint on the glasses, resolved with the link
-        // that carried it once the glasses acknowledged it.
-        AsyncFunction("transportSend") { (endpoint: String, message: String) async throws -> [String: Any] in
-            guard let json = (try? JSONSerialization.jsonObject(with: Data(message.utf8))) as? [String: Any] else {
-                throw codedBridgeError(BluetoothSdkError(code: "invalid_request", message: "The message isn't a JSON object"))
+        // The glasses messages: an event to a node on the glasses, resolved with the link that
+        // carried it once the node acknowledged it.
+        AsyncFunction("transportSend") { (to: String, type: String, body: String, options: String) async throws -> [String: Any] in
+            guard let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else {
+                throw codedBridgeError(BluetoothSdkError(code: "invalid_request", message: "The body isn't a JSON object"))
             }
             let result = await withCheckedContinuation { continuation in
-                GlassesTransport.shared.send(endpoint, json) { continuation.resume(returning: $0) }
+                GlassesTransport.shared.send(to, type, json, options: messageOptions(options)) { continuation.resume(returning: $0) }
             }
             guard result.acked, let link = result.link else {
                 throw codedBridgeError(BluetoothSdkError(
-                    code: "transport_failed", message: "No route to \(endpoint): \(result.reason ?? "unknown")"
+                    code: result.code ?? Codes.unreachable, message: "No route to \(to): \(result.reason ?? "unknown")"
                 ))
             }
             return ["link": link]
+        }
+
+        // A request to a node on the glasses, resolved with its ok's body (JSON text); rejected
+        // with the error's code. Progress comes as `transport_event` with `progressOf` set.
+        AsyncFunction("transportRequest") {
+            (to: String, type: String, body: String, options: String, timeoutMs: Double, progressTag: String) async throws -> String in
+            guard let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else {
+                throw codedBridgeError(BluetoothSdkError(code: "invalid_request", message: "The body isn't a JSON object"))
+            }
+            let answer = await withCheckedContinuation { continuation in
+                GlassesTransport.shared.messages.request(to, type, json, options: messageOptions(options), timeoutMs: Int64(timeoutMs),
+                                                         onProgress: { [weak self] progress in
+                                                             self?.sendEvent("transport_event", ["from": to, "type": type, "body": jsonText(progress), "progressOf": progressTag])
+                                                         }) { continuation.resume(returning: $0) }
+            }
+            guard answer.ok else {
+                throw codedBridgeError(BluetoothSdkError(code: answer.code ?? Codes.failed, message: answer.message ?? ""))
+            }
+            return jsonText(answer.body ?? [:])
         }
 
         // A file to an endpoint on the glasses, resolved with the link that carried it once the
@@ -298,7 +330,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // `transport_file_progress`, at most once a percent.
         AsyncFunction("transportSendFile") {
             (endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Bool) async throws
-                -> [String: Any] in
+            -> [String: Any] in
             let file = TransportOutgoingFile(
                 path: path.hasPrefix("file://") ? String(path.dropFirst(7)) : path,
                 name: name, size: Int64(size), sha256: sha256, needsFastLink: needsFastLink
@@ -314,7 +346,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
             guard result.acked, let link = result.link else {
                 throw codedBridgeError(BluetoothSdkError(
-                    code: "transport_failed", message: "No route to \(endpoint): \(result.reason ?? "unknown")"
+                    code: result.code ?? Codes.unreachable, message: "No route to \(endpoint): \(result.reason ?? "unknown")"
                 ))
             }
             return ["link": link]
@@ -327,12 +359,6 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             let routes = ["messages": transport.routes(endpoint), "files": transport.fileRoutes(endpoint)]
             let data = (try? JSONSerialization.data(withJSONObject: routes)) ?? Data("{}".utf8)
             return String(decoding: data, as: UTF8.self)
-        }
-
-        AsyncFunction("sendUpdateRequest") { (request: String) -> Bool in
-            await MainActor.run {
-                (DeviceManager.shared.sgc as? MentraLive)?.sendUpdateRequest(request) ?? false
-            }
         }
 
         AsyncFunction("ping") {
@@ -928,7 +954,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        /**
+        /*
          * Lock microphone selection to the glasses for a call or a managed stream, or release it
          * with null. Rejects any other source rather than pinning something no consumer asked for.
          */
@@ -1015,58 +1041,58 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // MARK: - STT Model Management
 
         #if !os(macOS)
-        AsyncFunction("setSttModelDetails") { (path: String, languageCode: String) in
-            STTTools.setSttModelDetails(path, languageCode)
-        }
+            AsyncFunction("setSttModelDetails") { (path: String, languageCode: String) in
+                STTTools.setSttModelDetails(path, languageCode)
+            }
 
-        AsyncFunction("getSttModelPath") { () -> String in
-            return STTTools.getSttModelPath()
-        }
+            AsyncFunction("getSttModelPath") { () -> String in
+                return STTTools.getSttModelPath()
+            }
 
-        AsyncFunction("checkSttModelAvailable") { () -> Bool in
-            return STTTools.checkSTTModelAvailable()
-        }
+            AsyncFunction("checkSttModelAvailable") { () -> Bool in
+                return STTTools.checkSTTModelAvailable()
+            }
 
-        AsyncFunction("validateSttModel") { (path: String) -> Bool in
-            return STTTools.validateSTTModel(path)
-        }
+            AsyncFunction("validateSttModel") { (path: String) -> Bool in
+                return STTTools.validateSTTModel(path)
+            }
 
-        AsyncFunction("extractTarBz2") { (sourcePath: String, destinationPath: String) -> Bool in
-            return STTTools.extractTarBz2(sourcePath: sourcePath, destinationPath: destinationPath)
-        }.runOnQueue(modelExtractionQueue)
+            AsyncFunction("extractTarBz2") { (sourcePath: String, destinationPath: String) -> Bool in
+                return STTTools.extractTarBz2(sourcePath: sourcePath, destinationPath: destinationPath)
+            }.runOnQueue(modelExtractionQueue)
 
-        // MARK: - TTS Model Management
+            // MARK: - TTS Model Management
 
-        AsyncFunction("setTtsModelDetails") { (path: String, languageCode: String) in
-            TTSTools.setTtsModelDetails(path, languageCode)
-        }
+            AsyncFunction("setTtsModelDetails") { (path: String, languageCode: String) in
+                TTSTools.setTtsModelDetails(path, languageCode)
+            }
 
-        AsyncFunction("getTtsModelPath") { () -> String in
-            return TTSTools.getTtsModelPath()
-        }
+            AsyncFunction("getTtsModelPath") { () -> String in
+                return TTSTools.getTtsModelPath()
+            }
 
-        AsyncFunction("getTtsModelLanguage") { () -> String in
-            return TTSTools.getTtsModelLanguage()
-        }
+            AsyncFunction("getTtsModelLanguage") { () -> String in
+                return TTSTools.getTtsModelLanguage()
+            }
 
-        AsyncFunction("checkTtsModelAvailable") { () -> Bool in
-            return TTSTools.checkTTSModelAvailable()
-        }
+            AsyncFunction("checkTtsModelAvailable") { () -> Bool in
+                return TTSTools.checkTTSModelAvailable()
+            }
 
-        AsyncFunction("validateTtsModel") { (path: String) -> Bool in
-            return TTSTools.validateTTSModel(path)
-        }
+            AsyncFunction("validateTtsModel") { (path: String) -> Bool in
+                return TTSTools.validateTTSModel(path)
+            }
 
-        AsyncFunction("generateTtsAudio") {
-            (text: String, modelPath: String, outputPath: String, speakerId: Int, speed: Double) -> Bool in
-            return TTSTools.generateTtsAudio(
-                text: text,
-                modelPath: modelPath,
-                outputPath: outputPath,
-                speakerId: speakerId,
-                speed: speed
-            )
-        }
+            AsyncFunction("generateTtsAudio") {
+                (text: String, modelPath: String, outputPath: String, speakerId: Int, speed: Double) -> Bool in
+                return TTSTools.generateTtsAudio(
+                    text: text,
+                    modelPath: modelPath,
+                    outputPath: outputPath,
+                    speakerId: speakerId,
+                    speed: speed
+                )
+            }
         #endif
     }
 
@@ -1271,4 +1297,17 @@ private extension ConnectOptions {
             enableTransportBridging: values?["enableTransportBridging"] as? Bool ?? true
         )
     }
+}
+
+/// `object` as JSON text, for the bridge.
+private func jsonText(_ object: [String: Any]) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: object) else { return "{}" }
+    return String(decoding: data, as: UTF8.self)
+}
+
+/// A message's options from the bridge: `{pri, key, ttl}`, each optional.
+private func messageOptions(_ json: String) -> MessageNode.Options {
+    let o = ((try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]) ?? [:]
+    return MessageNode.Options(pri: (o["pri"] as? NSNumber)?.intValue, key: o["key"] as? String,
+                               ttl: (o["ttl"] as? NSNumber)?.int64Value)
 }

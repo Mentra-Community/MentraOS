@@ -3,7 +3,7 @@
  *
  * Live 2 BES updates never go through the glasses: the phone downloads `update_ota.bin`
  * (manifest sha256 checked), checks the image, and sends it to the glasses transport's
- * `bes-updater` endpoint, which carries it over the BES2700's OTA GATT service and has it applied. The glasses' ASG client is never sent an
+ * `bes` node, which carries it over the BES2700's OTA GATT service and has it applied. The glasses' ASG client is never sent an
  * ota_start while BES is pending, so it cannot flash BES over its UART. Either direction: any BES
  * that differs from the manifest's is flashed, and once this step lands the BES matches it, so a
  * later glasses session for the system image leaves BES alone.
@@ -101,7 +101,7 @@ export async function installBesOverPhoneBle(
   try {
     const image = await ble.validateImage(artifact.filePath)
     await glassesTransport().sendFile(
-      "bes-updater",
+      "bes",
       {path: artifact.filePath, name: "update_ota.bin", size: image.size, sha256: artifact.sha256},
       (sent, total) => onStatus(besTransferToStatus(sent, total)),
     )

@@ -165,51 +165,14 @@ final class MentraLiveL2capChannel: NSObject, StreamDelegate {
     }
 }
 
-/// Messages on Mentra Live 2's message channel: `[length u16 LE][type][payload]`, the length
-/// counting type and payload, at most the BES's `msg_coc`. The payload is bare JSON: 0x30 the ASG
-/// client's, 0x50 the BES's. The same on Android and iOS.
+/// Messages on Mentra Live 2's message channel: `[length u16 LE][envelope]`, the envelope's UTF-8
+/// JSON (design_docs/platform/connectivity/glasses-messages), at most `Envelope.maxBytes`. The
+/// same on Android and iOS.
 enum MessageFraming {
-    static let typeBes: UInt8 = 0x50
-    static let typeAsg: UInt8 = 0x30
-
-    /// Whether a Mentra Live 2 message goes on GATT rather than the message channel: until the
-    /// channel is up, the BES's own commands (`phone_hello`, `pair_select`, `cs_hrt`, …) and the ASG
-    /// client's `phone_ready`, which the BES needs over GATT before it offers the channel at all.
-    static func isGattBootstrap(type: UInt8, payload: Data, channelUp: Bool) -> Bool {
-        guard !channelUp else { return false }
-        if type == typeBes { return true }
-        let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
-        return json?["type"] as? String == "phone_ready"
-    }
-
-    /// What a K900 string envelope `{"C": …}` from the GATT path becomes on the message channel,
-    /// whose type byte already says whose the payload is, so no envelope rides along:
-    /// - `C` holding a JSON message: that message, bare, for the ASG client (0x30), or for the BES
-    ///   (0x50) when its type is one the BES reads itself;
-    /// - any other command name (`cs_…`, `enable_custom_audio_tx`, `android_control_led`): the
-    ///   BES's own command object (0x50), as it is minus the GATT wake flag `W`.
-    /// Nil when `payload` isn't such an envelope, or carries a GATT chunk: it stays on GATT.
-    static func fromEnvelope(_ payload: Data, besTypedCommands: Set<String>) -> (type: UInt8, payload: Data)? {
-        guard var envelope = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any],
-              let command = envelope["C"] as? String, !command.isEmpty
-        else { return nil }
-        guard command.hasPrefix("{") else {
-            envelope.removeValue(forKey: "W")
-            guard let bes = try? JSONSerialization.data(withJSONObject: envelope) else { return nil }
-            return (typeBes, bes)
-        }
-        let bare = Data(command.utf8)
-        guard let message = (try? JSONSerialization.jsonObject(with: bare)) as? [String: Any],
-              !MessageChunker.isChunkedMessage(message)
-        else { return nil }
-        return (besTypedCommands.contains(message["type"] as? String ?? "") ? typeBes : typeAsg, bare)
-    }
-
-    /// One message's bytes, or nil when type and payload are over `maxMessage`.
-    static func encode(type: UInt8, payload: Data, maxMessage: Int) -> Data? {
-        let length = 1 + payload.count
-        guard length <= maxMessage else { return nil }
-        var out = Data([UInt8(length & 0xFF), UInt8((length >> 8) & 0xFF), type])
+    /// One message's bytes, or nil when `payload` is over `maxMessage`.
+    static func encode(_ payload: Data, maxMessage: Int) -> Data? {
+        guard !payload.isEmpty, payload.count <= maxMessage else { return nil }
+        var out = Data([UInt8(payload.count & 0xFF), UInt8((payload.count >> 8) & 0xFF)])
         out.append(payload)
         return out
     }
@@ -220,10 +183,10 @@ enum MessageFraming {
 /// owner closes the channel.
 final class MessageReader {
     private let maxMessage: Int
-    private let onMessage: (UInt8, Data) -> Void
+    private let onMessage: (Data) -> Void
     private var buffer = [UInt8]()
 
-    init(maxMessage: Int, onMessage: @escaping (UInt8, Data) -> Void) {
+    init(maxMessage: Int, onMessage: @escaping (Data) -> Void) {
         self.maxMessage = maxMessage
         self.onMessage = onMessage
     }
@@ -239,7 +202,7 @@ final class MessageReader {
                 return false
             }
             guard buffer.count - pos - 2 >= length else { break }
-            onMessage(buffer[pos + 2], Data(buffer[(pos + 3) ..< (pos + 2 + length)]))
+            onMessage(Data(buffer[(pos + 2) ..< (pos + 2 + length)]))
             pos += 2 + length
         }
         buffer = Array(buffer.dropFirst(pos))
@@ -316,38 +279,28 @@ final class K900FileFrameAssembler {
     }
 }
 
-/// When Mentra Live 2's message channel opens again. The BES offers it in its capabilities; once it
-/// did, a channel that closes or fails to open while GATT is still up is opened again after a delay,
-/// from `firstDelayMs` doubling to `maxDelayMs`, whether or not the BES offers it again first: an
-/// offer that comes while the old channel is still closing finds it there and is ignored, so the
-/// close itself must bring the channel back. The Kotlin port's `MessageChannelReopen`.
+/// When Mentra Live 2's message channel opens again: a channel that closes or fails to open while
+/// GATT is still up is opened again after a delay, from `firstDelayMs` doubling to `maxDelayMs`.
+/// The Kotlin port's `MessageChannelReopen`.
 struct MessageChannelReopen {
     static let firstDelayMs = 1000
     static let maxDelayMs = 30000
 
-    /// The BES's last offer: its capabilities with `msg_coc`; nil before one, or once the link is gone.
-    private(set) var offer: [String: Any]?
     private var delayMs = MessageChannelReopen.firstDelayMs
-
-    mutating func offered(_ caps: [String: Any]) {
-        offer = caps
-    }
 
     /// The channel opened: the next close waits the shortest.
     mutating func opened() {
         delayMs = Self.firstDelayMs
     }
 
-    /// The channel closed, or didn't open, with GATT up: how long until it opens again; nil if never offered.
-    mutating func closed() -> Int? {
-        guard offer != nil else { return nil }
+    /// The channel closed, or didn't open, with GATT up: how long until it opens again.
+    mutating func closed() -> Int {
         defer { delayMs = min(delayMs * 2, Self.maxDelayMs) }
         return delayMs
     }
 
-    /// The link went down: the next connection's BES offers the channel anew.
+    /// The link went down: the next connection starts from the shortest delay.
     mutating func reset() {
-        offer = nil
         delayMs = Self.firstDelayMs
     }
 }

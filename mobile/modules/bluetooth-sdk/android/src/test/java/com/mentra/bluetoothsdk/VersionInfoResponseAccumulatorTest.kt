@@ -221,6 +221,23 @@ class VersionInfoResponseAccumulatorTest {
         assertThat(accumulator.accept(event)).isEqualTo(VersionInfoAccumulatorOutcome.Ignored)
     }
 
+    @Test
+    fun mentraLive2AnswersWithOneVersionInfo() {
+        val accumulator = VersionInfoResponseAccumulator("request-1")
+        fun answer(requestId: String) = mapOf(
+            VersionInfoResponseAccumulator.RESPONSE_CHUNK_KEY to "version_info",
+            VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY to requestId,
+            VersionInfoResponseAccumulator.RESPONSE_SID_KEY to "process-1",
+            "buildNumber" to "52",
+            "besFirmwareVersion" to "3.5.0.12",
+        )
+
+        assertThat(accumulator.accept(answer("other"))).isEqualTo(VersionInfoAccumulatorOutcome.Ignored)
+        val complete = accumulator.accept(answer("request-1")) as VersionInfoAccumulatorOutcome.Complete
+        assertThat(complete.result.buildNumber).isEqualTo("52")
+        assertThat(complete.result.besFirmwareVersion).isEqualTo("3.5.0.12")
+    }
+
     private fun chunk(
         type: String,
         requestId: String?,

@@ -18,6 +18,15 @@ internal class VersionInfoResponseAccumulator(private val expectedRequestId: Str
 
     fun accept(event: Map<String, Any>): VersionInfoAccumulatorOutcome {
         if (completed) return VersionInfoAccumulatorOutcome.Ignored
+        // Mentra Live 2 answers the request with one version_info, its request id and no chunks.
+        if (event[RESPONSE_CHUNK_KEY] == "version_info" && RESPONSE_INDEX_KEY !in event &&
+            RESPONSE_REQUEST_ID_KEY in event
+        ) {
+            if (event[RESPONSE_REQUEST_ID_KEY] != expectedRequestId) return VersionInfoAccumulatorOutcome.Ignored
+            values.clear()
+            merge(event)
+            return finish()
+        }
         val hasModernMetadata = event.keys.any { it in MODERN_KEYS }
         if (hasModernMetadata) {
             if (event[RESPONSE_REQUEST_ID_KEY] != expectedRequestId) return VersionInfoAccumulatorOutcome.Ignored

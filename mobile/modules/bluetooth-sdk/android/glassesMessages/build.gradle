@@ -1,0 +1,202 @@
+import groovy.json.JsonSlurper
+
+// The glasses messages' core (design_docs/platform/connectivity/glasses-messages): one module for
+// the phone's SDK and the glasses' ASG client, which includes it by projectDir. It depends on
+// org.json alone, which Android provides.
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+apply plugin: 'maven-publish'
+apply plugin: 'signing'
+
+def packageJson = new JsonSlurper().parse(file("../../package.json"))
+def mavenGroupId = 'com.mentraglass'
+def mavenPublishVersion = (findProperty('mentraMavenVersion') ?: System.getenv('MENTRA_MAVEN_VERSION') ?: packageJson.version).toString()
+
+group = mavenGroupId
+version = mavenPublishVersion
+
+def credentialValue = { List<String> propertyNames, List<String> envNames ->
+    for (propertyName in propertyNames) {
+        def value = findProperty(propertyName)
+        if (value != null && value.toString().trim()) {
+            return value.toString()
+        }
+    }
+    for (envName in envNames) {
+        def value = System.getenv(envName)
+        if (value != null && value.trim()) {
+            return value
+        }
+    }
+    return null
+}
+
+def centralTokenParts = { boolean failOnInvalid = false ->
+    def token = credentialValue(['sonatypeTokenBase64', 'mavenCentralTokenBase64'], ['SONATYPE_TOKEN_BASE64', 'MAVEN_CENTRAL_TOKEN_BASE64'])
+    if (!token) {
+        return null
+    }
+    def decoded
+    try {
+        decoded = new String(token.decodeBase64(), 'UTF-8')
+    } catch (Exception e) {
+        if (failOnInvalid) {
+            throw new GradleException('Sonatype token must be valid base64 for username:password', e)
+        }
+        return null
+    }
+    def separator = decoded.indexOf(':')
+    if (separator <= 0) {
+        if (failOnInvalid) {
+            throw new GradleException('Sonatype token must decode to username:password')
+        }
+        return null
+    }
+    return [decoded.substring(0, separator), decoded.substring(separator + 1)]
+}
+
+def centralUsername = { boolean failOnInvalidToken = false ->
+    credentialValue(['sonatypeUsername', 'mavenCentralUsername'], ['SONATYPE_USERNAME', 'MAVEN_CENTRAL_USERNAME']) ?: centralTokenParts(failOnInvalidToken)?.get(0)
+}
+
+def centralPassword = { boolean failOnInvalidToken = false ->
+    credentialValue(['sonatypePassword', 'mavenCentralPassword'], ['SONATYPE_PASSWORD', 'MAVEN_CENTRAL_PASSWORD']) ?: centralTokenParts(failOnInvalidToken)?.get(1)
+}
+
+def signingKey = {
+    credentialValue(['signingKey'], ['SIGNING_KEY'])
+}
+
+def signingPassword = {
+    credentialValue(['signingPassword'], ['SIGNING_PASSWORD'])
+}
+
+def shouldUseGpgCmd = {
+    (credentialValue(['signing.useGpgCmd'], ['SIGNING_USE_GPG_CMD']) ?: 'false').toBoolean()
+}
+
+def isCentralPublishTask = {
+    gradle.taskGraph.allTasks.any { it.name.toLowerCase().contains('sonatypecentral') }
+}
+
+gradle.taskGraph.whenReady {
+    if (isCentralPublishTask()) {
+        centralUsername(true)
+        centralPassword(true)
+    }
+}
+
+android {
+    namespace "com.mentra.glasses.messages"
+    compileSdk 33
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
+
+    packagingOptions {
+        exclude 'META-INF/proguard/androidx-annotations.pro'
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1,DEPENDENCIES}'
+            excludes += '/META-INF/INDEX.LIST'
+        }
+    }
+
+    defaultConfig {
+        minSdk 28
+        targetSdk 32
+        versionCode 1
+        versionName "0.1"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions {
+        unitTests.all { systemProperty 'glassesMessagesCases', file('../../test-cases/glasses-messages.json').absolutePath }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    // The Android SDK jar stubs org.json in JVM unit tests.
+    testImplementation 'org.json:json:20240303'
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                groupId = mavenGroupId
+                artifactId = 'glasses-messages'
+                version = project.version
+
+                from components.release
+
+                pom {
+                    name = 'Mentra Glasses Messages'
+                    description = 'The glasses messages core shared by the Mentra Bluetooth SDK and the glasses'
+                    url = 'https://github.com/Mentra-Community/MentraOS'
+                    licenses {
+                        license {
+                            name = 'Apache License, Version 2.0'
+                            url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
+                        }
+                    }
+                    developers {
+                        developer {
+                            id = 'mentra'
+                            name = 'Mentra'
+                            email = 'dev@mentra.glass'
+                        }
+                    }
+                    scm {
+                        connection = 'scm:git:https://github.com/Mentra-Community/MentraOS.git'
+                        developerConnection = 'scm:git:ssh://git@github.com:Mentra-Community/MentraOS.git'
+                        url = 'https://github.com/Mentra-Community/MentraOS'
+                    }
+                }
+            }
+        }
+        repositories {
+            maven {
+                name = 'sonatypeCentral'
+                def repositoryUrl = System.getenv('MENTRA_MAVEN_STAGING_REPOSITORY_URL') ?: 'https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/'
+                url = uri(repositoryUrl)
+                if (repositoryUrl.startsWith('http')) {
+                    credentials {
+                        username = centralUsername()
+                        password = centralPassword()
+                    }
+                }
+            }
+        }
+    }
+
+    signing {
+        def inMemorySigningKey = signingKey()
+        if (inMemorySigningKey) {
+            useInMemoryPgpKeys(inMemorySigningKey, signingPassword())
+        } else if (shouldUseGpgCmd()) {
+            useGpgCmd()
+        }
+        required {
+            isCentralPublishTask()
+        }
+        sign publishing.publications.release
+    }
+}
+
+tasks.withType(Sign).configureEach {
+    onlyIf { isCentralPublishTask() }
+}

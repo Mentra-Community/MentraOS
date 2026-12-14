@@ -6,7 +6,7 @@ import java.io.File
 
 /**
  * Expo surface for checking a Mentra Live 2 BES firmware image before it is sent. The image goes
- * to the BES through the glasses transport (`transportSendFile` to `bes-updater`), whose
+ * to the BES through the glasses transport (`transportSendFile` to `bes`), whose
  * [BesUpdateFileLink] sends and applies it.
  */
 class MentraBesBleOtaModule : Module() {

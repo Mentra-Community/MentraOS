@@ -3,12 +3,14 @@ import XCTest
 
 /// The transport's Wi-Fi link, as the Kotlin port's TransportWifiLinkTest checks it.
 final class TransportWifiLinkTests: XCTestCase {
-    private final class ManualClock: TransportClock {
+    private final class ManualClock: MessageClock {
         var time: Int64 = 0
         private var work: [(id: Int, at: Int64, run: () -> Void)] = []
         private var nextId = 0
 
-        func now() -> Int64 { time }
+        func now() -> Int64 {
+            time
+        }
 
         func schedule(_ delayMs: Int64, _ work: @escaping () -> Void) -> () -> Void {
             nextId += 1
@@ -38,7 +40,9 @@ final class TransportWifiLinkTests: XCTestCase {
             return true
         }
 
-        func close() { closed = true }
+        func close() {
+            closed = true
+        }
     }
 
     private final class Opening {
@@ -69,17 +73,14 @@ final class TransportWifiLinkTests: XCTestCase {
 
     private var clock: ManualClock!
     private var transport: GlassesTransport!
-    private var allowed = true
     private var link: TransportWifiLink!
     private var sockets: FakeSockets!
 
     override func setUp() {
         clock = ManualClock()
         transport = GlassesTransport(clock: clock)
-        transport.served = { true }
-        allowed = true
-        link = TransportWifiLink(transport: transport, clock: clock) { [unowned self] in self.allowed }
-        transport.setLinks(GlassesTransport.asg, [link])
+        link = TransportWifiLink(transport: transport, clock: clock)
+        transport.setLinks(Nodes.asg, [link])
         sockets = FakeSockets()
         link.attach(sockets)
     }
@@ -101,18 +102,15 @@ final class TransportWifiLinkTests: XCTestCase {
     }
 
     func testAMessageWaitingForALinkGoesOutWhenTheSocketOpensAndItsFramesReachTheTransport() throws {
-        var acked: GlassesTransport.Result?
-        transport.send(GlassesTransport.asg, ["type": "x"]) { acked = $0 }
+        var acked: MessageNode.Result?
+        transport.send(Nodes.asg, "x", [:]) { acked = $0 }
         link.linkChanged("10.0.0.1")
         let socket = FakeSocket()
         sockets.openings[0].opened(socket)
 
         XCTAssertEqual(socket.sent.count, 1)
-        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(socket.sent[0].utf8)) as? [String: Any])
-        let ack: [String: Any] = ["type": "transport_ack", "v": 1, "endpoint": "asg",
-                                  "session": frame["session"] as Any, "seq": frame["seq"] as Any]
-        let text = String(decoding: try JSONSerialization.data(withJSONObject: ack), as: UTF8.self)
-        sockets.openings[0].onMessage(text)
+        let sent = try XCTUnwrap(Envelope.decode(socket.sent[0]))
+        sockets.openings[0].onMessage(sent.ack(ses: 7).encode())
         XCTAssertEqual(acked?.acked, true)
         XCTAssertEqual(acked?.link, GlassesTransport.wifi)
     }
@@ -133,34 +131,6 @@ final class TransportWifiLinkTests: XCTestCase {
         XCTAssertEqual(sockets.openings.count, 2)
         clock.advance(1)
         XCTAssertEqual(sockets.openings.count, 3)
-    }
-
-    func testNoSocketToGlassesThatDontServeTheTransportUntilTheyDo() {
-        allowed = false
-        link.linkChanged("10.0.0.1")
-        XCTAssertTrue(sockets.openings.isEmpty)
-        allowed = true
-        link.refresh()
-        XCTAssertEqual(sockets.openings.count, 1)
-    }
-
-    func testBluetoothDroppingLeavesTheGlassesServedOverWifi() {
-        // Mentra Live 2 that reported transport version 1, then lost Bluetooth.
-        XCTAssertTrue(GlassesTransport.glassesServe(liveTwoConnected: true, transportVersion: nil))
-        XCTAssertTrue(GlassesTransport.glassesServe(liveTwoConnected: false, transportVersion: 1))
-        XCTAssertFalse(GlassesTransport.glassesServe(liveTwoConnected: false, transportVersion: 0))
-        XCTAssertFalse(GlassesTransport.glassesServe(liveTwoConnected: false, transportVersion: nil))
-
-        var bluetoothUp = true
-        transport.served = { GlassesTransport.glassesServe(liveTwoConnected: bluetoothUp, transportVersion: 1) }
-        link.linkChanged("10.0.0.1")
-        let socket = FakeSocket()
-        sockets.openings[0].opened(socket)
-        bluetoothUp = false
-        var result: GlassesTransport.Result?
-        transport.send(GlassesTransport.asg, ["type": "x"]) { result = $0 }
-        XCTAssertEqual(socket.sent.count, 1)
-        XCTAssertNil(result)
     }
 
     func testASocketOpenedForAnEarlierLinkIsClosedNotKept() {

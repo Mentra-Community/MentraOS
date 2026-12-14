@@ -69,6 +69,8 @@
     "!android/lc3Lib/.cxx/**",
     "!android/lc3Lib/build",
     "!android/lc3Lib/build/**",
+    "!android/glassesMessages/build",
+    "!android/glassesMessages/build/**",
     "app.plugin.js",
     "build",
     "expo-module.config.json",

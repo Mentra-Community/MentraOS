@@ -1,5 +1,9 @@
 package com.mentra.bluetoothsdk.transport
 
+import com.mentra.glasses.messages.Envelope
+import com.mentra.glasses.messages.MessageClock
+import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.Nodes
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,7 +16,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class TransportWifiLinkTest {
-    private class ManualClock : GlassesTransport.Clock {
+    private class ManualClock : MessageClock {
         var time = 0L
         private val work = mutableListOf<Pair<Long, () -> Unit>>()
 
@@ -56,13 +60,12 @@ class TransportWifiLinkTest {
     )
 
     private val clock = ManualClock()
-    private val transport = GlassesTransport(clock).apply { served = { true } }
-    private var allowed = true
-    private val link = TransportWifiLink(transport, clock) { allowed }
+    private val transport = GlassesTransport(clock)
+    private val link = TransportWifiLink(transport, clock)
     private val openings = mutableListOf<Opening>()
 
     init {
-        transport.setLinks(GlassesTransport.ASG, listOf(link))
+        transport.setLinks(Nodes.ASG, listOf(link))
         link.attach { url, onMessage, onClosed, opened -> openings += Opening(url, onMessage, onClosed, opened) }
     }
 
@@ -86,23 +89,16 @@ class TransportWifiLinkTest {
 
     @Test
     fun aMessageWaitingForALinkGoesOutWhenTheSocketOpensAndItsFramesReachTheTransport() {
-        var acked: GlassesTransport.Result? = null
-        transport.send(GlassesTransport.ASG, JSONObject().put("type", "x")) { acked = it }
+        var acked: MessageNode.Result? = null
+        transport.send(Nodes.ASG, "x", JSONObject()) { acked = it }
         link.linkChanged("10.0.0.1")
         val socket = FakeSocket()
         openings[0].opened(socket)
 
         assertEquals(1, socket.sent.size)
-        val frame = JSONObject(socket.sent[0])
-        val ack =
-            JSONObject()
-                .put("type", "transport_ack")
-                .put("v", 1)
-                .put("endpoint", "asg")
-                .put("session", frame.getString("session"))
-                .put("seq", frame.getLong("seq"))
-        openings[0].onMessage(ack.toString())
-        assertEquals(GlassesTransport.Result(true, GlassesTransport.WIFI, null), acked)
+        val sent = Envelope.parse(socket.sent[0])
+        openings[0].onMessage(sent.ackFrom(7).encode())
+        assertEquals(MessageNode.Result(GlassesTransport.WIFI, null, null), acked)
     }
 
     @Test
@@ -122,36 +118,6 @@ class TransportWifiLinkTest {
         assertEquals(2, openings.size)
         clock.advance(1)
         assertEquals(3, openings.size)
-    }
-
-    @Test
-    fun noSocketToGlassesThatDontServeTheTransportUntilTheyDo() {
-        allowed = false
-        link.linkChanged("10.0.0.1")
-        assertTrue(openings.isEmpty())
-        allowed = true
-        link.refresh()
-        assertEquals(1, openings.size)
-    }
-
-    @Test
-    fun bluetoothDroppingLeavesTheGlassesServedOverWifi() {
-        // Mentra Live 2 that reported transport version 1, then lost Bluetooth.
-        assertTrue(GlassesTransport.glassesServe(true, null))
-        assertTrue(GlassesTransport.glassesServe(false, 1))
-        assertFalse(GlassesTransport.glassesServe(false, 0))
-        assertFalse(GlassesTransport.glassesServe(false, null))
-
-        var bluetoothUp = true
-        transport.served = { GlassesTransport.glassesServe(bluetoothUp, 1) }
-        link.linkChanged("10.0.0.1")
-        val socket = FakeSocket()
-        openings[0].opened(socket)
-        bluetoothUp = false
-        var result: GlassesTransport.Result? = null
-        transport.send(GlassesTransport.ASG, JSONObject().put("type", "x")) { result = it }
-        assertEquals(1, socket.sent.size)
-        assertEquals(null, result)
     }
 
     @Test

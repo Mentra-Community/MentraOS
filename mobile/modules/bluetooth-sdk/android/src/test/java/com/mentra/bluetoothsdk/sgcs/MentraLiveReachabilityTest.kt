@@ -5,7 +5,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.utils.ConnTypes
+import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.glasses.messages.MessageLink
+import com.mentra.glasses.messages.Nodes
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,7 +27,7 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [33], shadows = [G1PairingTest.ShadowLc3Cpp::class], instrumentedPackages = ["com.mentra.lc3Lib"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class MentraLiveReachabilityTest {
-    private class FakeLink : GlassesTransport.MessageLink {
+    private class FakeLink : MessageLink {
         override val name = "wifi"
         var up = true
         val sent = mutableListOf<String>()
@@ -58,16 +61,14 @@ class MentraLiveReachabilityTest {
         val live = MentraLive()
         val transport = GlassesTransport.shared
         try {
-            transport.served = { true }
-            transport.setLinks(GlassesTransport.ASG, listOf(FakeLink().apply { up = wifiUp }))
+            transport.setLinks(Nodes.ASG, listOf(FakeLink().apply { up = wifiUp }))
             DeviceStore.apply("glasses", "deferredPhotosVersion", 1)
             live.updateConnectionState(ConnTypes.DISCONNECTED)
             return DeviceStore.get("glasses", "deferredPhotosVersion")
         } finally {
             live.destroy()
             DeviceStore.remove("glasses", "deferredPhotosVersion")
-            transport.served = { false }
-            transport.setLinks(GlassesTransport.ASG, emptyList())
+            transport.setLinks(Nodes.ASG, emptyList())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }
     }
@@ -78,16 +79,16 @@ class MentraLiveReachabilityTest {
         val wifi = FakeLink().apply { up = wifiUp }
         val transport = GlassesTransport.shared
         try {
-            // Glasses that serve the transport, with Bluetooth down and only Wi-Fi to reach them.
-            transport.served = { true }
-            transport.setLinks(GlassesTransport.ASG, listOf(wifi))
+            // Mentra Live 2, with Bluetooth down and only Wi-Fi to reach them.
+            DeviceStore.apply("glasses", "deviceModel", DeviceTypes.LIVE_2)
+            transport.setLinks(Nodes.ASG, listOf(wifi))
             live.stopVideoRecording("stop-1", null, null)
             shadowOf(Looper.getMainLooper()).idle()
             return wifi.sent.map { Regex("\"type\":\"([a-z_]+)\"").findAll(it).last().groupValues[1] }
         } finally {
             live.destroy()
-            transport.served = { false }
-            transport.setLinks(GlassesTransport.ASG, emptyList())
+            DeviceStore.remove("glasses", "deviceModel")
+            transport.setLinks(Nodes.ASG, emptyList())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }
     }

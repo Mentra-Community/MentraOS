@@ -1,5 +1,7 @@
 package com.mentra.bluetoothsdk.transport
 
+import com.mentra.glasses.messages.MessageClock
+import com.mentra.glasses.messages.MessageLink
 import android.util.Log
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiNetwork
@@ -25,10 +27,8 @@ import okhttp3.WebSocketListener
  */
 internal class TransportWifiLink(
     private val transport: GlassesTransport,
-    private val clock: GlassesTransport.Clock,
-    /** Whether the connected glasses serve the transport over Wi-Fi now. */
-    private val allowed: () -> Boolean,
-) : GlassesTransport.MessageLink, GlassesTransport.FileLink {
+    private val clock: MessageClock,
+) : MessageLink, GlassesTransport.FileLink {
     /** One socket to the glasses. */
     interface Socket {
         /** False when the socket can't take it: it is closing or gone. */
@@ -71,9 +71,7 @@ internal class TransportWifiLink(
 
         /** The phone's one Wi-Fi link, for [GlassesTransport.shared]. */
         val shared: TransportWifiLink by lazy {
-            TransportWifiLink(GlassesTransport.shared, GlassesTransport.realClock()) {
-                GlassesTransport.glassesServe(false, DeviceStore.get("glasses", "transportVersion"))
-            }
+            TransportWifiLink(GlassesTransport.shared, GlassesTransport.realClock())
         }
     }
 
@@ -97,14 +95,14 @@ internal class TransportWifiLink(
     override fun carries(file: GlassesTransport.OutgoingFile) = true
 
     override fun sendFile(
-        endpoint: String,
+        to: String,
         file: GlassesTransport.OutgoingFile,
         progress: (Long, Long) -> Unit,
         done: (String?) -> Unit,
     ) {
         val from = files ?: return done("the glasses Wi-Fi service isn't running")
         if (!isUp()) return done("the Wi-Fi link went down")
-        val headers = mapOf("X-Transport-Endpoint" to endpoint, "X-File-Name" to file.name, "X-File-Sha256" to file.sha256)
+        val headers = mapOf("X-Transport-Endpoint" to to, "X-File-Name" to file.name, "X-File-Sha256" to file.sha256)
         from.post(FILE_PATH, file, headers, progress, done)
     }
 
@@ -137,13 +135,13 @@ internal class TransportWifiLink(
         refresh()
     }
 
-    /** Whether the glasses serve the transport may have changed: open the socket if it now can. */
-    fun refresh() {
+    /** Opens the socket if it can. */
+    private fun refresh() {
         val (url, mine, from) =
             synchronized(lock) {
                 val from = sockets
                 val at = gateway
-                if (from == null || at == null || socket != null || opening || cancelRetry != null || !allowed()) return
+                if (from == null || at == null || socket != null || opening || cancelRetry != null) return
                 opening = true
                 Triple("ws://$at:$PORT$PATH", generation, from)
             }

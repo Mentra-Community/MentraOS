@@ -114,7 +114,7 @@ jobs:
           for package in bluetooth-sdk engine; do
             curl -fsS -o /dev/null "https://registry.npmjs.org/@mentra%2f$package/$identity" || missing+=("npm @mentra/$package")
           done
-          for artifact in bluetooth-sdk lc3Lib; do
+          for artifact in bluetooth-sdk lc3Lib glasses-messages; do
             curl -fsSI -o /dev/null "https://repo1.maven.org/maven2/com/mentraglass/$artifact/$identity/$artifact-$identity.pom" ||
               missing+=("Maven Central $artifact")
           done

@@ -46,3 +46,4 @@ gradle.beforeProject { project ->
 rootProject.name = 'mentra-bluetooth-sdk'
 
 include ':lc3Lib'
+include ':glassesMessages'

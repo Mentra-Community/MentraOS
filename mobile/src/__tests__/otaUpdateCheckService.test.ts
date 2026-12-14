@@ -399,11 +399,13 @@ describe("OtaUpdateCheckService", () => {
       global.fetch = manifest(306000950, "37814", "3.5.0.3036")
       expect((await checkCurrentGlassesForUpdate(options)).updates).toEqual(["apk"])
 
-      // A lower client: the manifest names it, so the glasses go down to it.
+      // A lower client: the manifest names it, so the glasses go down to it, installed and
+      // required like any other client.
       global.fetch = manifest(306000800, "37814", "3.5.0.3036")
       const lower = await checkCurrentGlassesForUpdate(options)
       expect(lower.updates).toEqual(["apk"])
-      expect(lower.isApkDowngrade).toBe(true)
+      expect(lower.isApkDowngrade).toBe(false)
+      expect(lower.isRequired).toBe(true)
     })
 
     it("offers nothing once the glasses run the pinned build and BES", async () => {

@@ -3,6 +3,8 @@ package com.mentra.bluetoothsdk.sgcs
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.DeviceStore
+import com.mentra.bluetoothsdk.utils.DeviceTypes
 import java.time.Duration
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -39,10 +41,8 @@ class MentraLiveBesProgressStatusTest {
     private fun otaStatuses(live2: Boolean, message: JSONObject): List<Map<String, Any?>> {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
         val live = MentraLive()
-        // Mentra Live 2 is the one with a message channel.
-        if (live2) {
-            MentraLive::class.java.getDeclaredField("messageChannelMax").apply { isAccessible = true }.setInt(live, 2032)
-        }
+        // Mentra Live 2 is the one whose advertisement said so.
+        DeviceStore.apply("glasses", "deviceModel", if (live2) DeviceTypes.LIVE_2 else DeviceTypes.LIVE)
         val statuses = mutableListOf<Map<String, Any?>>()
         val sink = Bridge.addEventSink { type, body -> if (type == "ota_status") statuses.add(body.toMap()) }
         try {
@@ -53,6 +53,7 @@ class MentraLiveBesProgressStatusTest {
         } finally {
             Bridge.removeEventSink(sink)
             live.destroy()
+            DeviceStore.remove("glasses", "deviceModel")
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }
         return statuses

@@ -362,6 +362,9 @@ dependencies {
   // LC3 audio codec library
   implementation project(':lc3Lib')
 
+  // The glasses messages' core, shared with the glasses' ASG client
+  api project(':glassesMessages')
+
   // These integrations are used by the full MentraOS app, but are not exposed
   // through the public SDK API. Public Maven artifacts compile against them
   // without publishing them as runtime transitives, so consumers only need
@@ -466,6 +469,7 @@ tasks.register('uploadSonatypeCentralDeployment') {
     ? ':publishReleasePublicationToSonatypeCentralRepository'
     : "${project.path}:publishReleasePublicationToSonatypeCentralRepository"
   dependsOn ':lc3Lib:publishReleasePublicationToSonatypeCentralRepository',
+    ':glassesMessages:publishReleasePublicationToSonatypeCentralRepository',
     releasePublishTaskPath
 
   doLast {

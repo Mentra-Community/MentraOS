@@ -141,6 +141,8 @@ jobs:
             echo "sdk_pom_url=$base/bluetooth-sdk/$version/bluetooth-sdk-$version.pom"
             echo "lc3_url=$base/lc3Lib/$version/lc3Lib-$version.aar"
             echo "lc3_pom_url=$base/lc3Lib/$version/lc3Lib-$version.pom"
+            echo "messages_purl=pkg:maven/com.mentraglass/glasses-messages@$version"
+            echo "messages_pom_url=$base/glasses-messages/$version/glasses-messages-$version.pom"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
@@ -208,6 +210,7 @@ jobs:
         id: existing
         env:
           LC3_POM_URL: ${{ steps.release.outputs.lc3_pom_url }}
+          MESSAGES_POM_URL: ${{ steps.release.outputs.messages_pom_url }}
           SDK_POM_URL: ${{ steps.release.outputs.sdk_pom_url }}
         run: |
           set -euo pipefail
@@ -216,15 +219,16 @@ jobs:
           }
           sdk_status=$(status "$SDK_POM_URL")
           lc3_status=$(status "$LC3_POM_URL")
-          if [[ "$sdk_status" == "200" && "$lc3_status" == "200" ]]; then
+          messages_status=$(status "$MESSAGES_POM_URL")
+          if [[ "$sdk_status" == "200" && "$lc3_status" == "200" && "$messages_status" == "200" ]]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$sdk_status" == "404" && "$lc3_status" == "404" ]]; then
+          elif [[ "$sdk_status" == "404" && "$lc3_status" == "404" && "$messages_status" == "404" ]]; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$sdk_status" == "200" || "$lc3_status" == "200" ]]; then
+          elif [[ "$sdk_status" == "200" || "$lc3_status" == "200" || "$messages_status" == "200" ]]; then
             echo "Maven Central contains only part of the coordinated Android SDK release." >&2
             exit 1
           else
-            echo "Unexpected Maven Central status (SDK $sdk_status, LC3 $lc3_status); refusing to guess registry state." >&2
+            echo "Unexpected Maven Central status (SDK $sdk_status, LC3 $lc3_status, glasses-messages $messages_status); refusing to guess registry state." >&2
             exit 1
           fi
 
@@ -235,6 +239,7 @@ jobs:
         run: |
           ./gradlew \
             :lc3Lib:publishToMavenLocal \
+            :glassesMessages:publishToMavenLocal \
             :mentra-bluetooth-sdk:publishToMavenLocal \
             -PmentraPublicSdk=true \
             --no-daemon \
@@ -252,6 +257,9 @@ jobs:
           lc3="$HOME/.m2/repository/com/mentraglass/lc3Lib/$RELEASE_IDENTITY/lc3Lib-$RELEASE_IDENTITY.aar"
           test -f "$sdk"
           test -f "$lc3"
+          test -f "$HOME/.m2/repository/com/mentraglass/glasses-messages/$RELEASE_IDENTITY/glasses-messages-$RELEASE_IDENTITY.aar"
+          # The SDK's POM names the glasses messages' core, which consumers resolve from Central.
+          grep -q "<artifactId>glasses-messages</artifactId>" "${sdk%.aar}.pom"
           unzip -p "$sdk" classes.jar > /tmp/mentra-sdk-classes.jar
           javap -classpath /tmp/mentra-sdk-classes.jar -p -constants com.mentra.bluetoothsdk.GeneratedReleaseMetadata > /tmp/mentra-sdk-metadata.txt
           javap -classpath /tmp/mentra-sdk-classes.jar -p -constants com.mentra.bluetoothsdk.BuildConfig >> /tmp/mentra-sdk-metadata.txt
@@ -298,7 +306,8 @@ jobs:
             jq -e \
               --arg sdk "${{ steps.release.outputs.sdk_purl }}" \
               --arg lc3 "${{ steps.release.outputs.lc3_purl }}" \
-              '.expectedPurls | sort == ([$sdk, $lc3] | sort)' \
+              --arg messages "${{ steps.release.outputs.messages_purl }}" \
+              '.expectedPurls | sort == ([$sdk, $lc3, $messages] | sort)' \
               native-result/maven/sonatype-deployment.json >/dev/null
             node release-tooling/.github/scripts/sonatype-central-deployment.mjs inspect \
               --record native-result/maven/sonatype-deployment.json \
@@ -338,6 +347,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/mentra-central-bundle"
           ./gradlew \
             :lc3Lib:publishReleasePublicationToSonatypeCentralRepository \
+            :glassesMessages:publishReleasePublicationToSonatypeCentralRepository \
             :mentra-bluetooth-sdk:publishReleasePublicationToSonatypeCentralRepository \
             -PmentraPublicSdk=true \
             --no-daemon \
@@ -363,7 +373,7 @@ jobs:
           node release-tooling/.github/scripts/sonatype-central-deployment.mjs upload \
             --bundle native-result/maven/central-bundle.zip \
             --name "${{ steps.release.outputs.deployment_name }}" \
-            --expected-purls "${{ steps.release.outputs.sdk_purl }},${{ steps.release.outputs.lc3_purl }}" \
+            --expected-purls "${{ steps.release.outputs.sdk_purl }},${{ steps.release.outputs.lc3_purl }},${{ steps.release.outputs.messages_purl }}" \
             --output native-result/maven/sonatype-deployment.json
           [[ "$(jq -er .publishingType native-result/maven/sonatype-deployment.json)" == AUTOMATIC ]]
           # A private (draft) release stores this record as a GitHub asset, which

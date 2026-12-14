@@ -1,5 +1,8 @@
 package com.mentra.bluetoothsdk.transport
 
+import com.mentra.glasses.messages.MessageClock
+import com.mentra.glasses.messages.MessageLink
+import com.mentra.glasses.messages.Nodes
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,11 +12,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Runs test-cases/glasses-transport.json, the cases the Swift port runs too. */
+/** Runs test-cases/glasses-transport.json, the phone-only cases the Swift port runs too. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class GlassesTransportCasesTest {
-    private class ManualClock : GlassesTransport.Clock {
+    private class ManualClock : MessageClock {
         var time = 0L
         private val work = mutableListOf<Pair<Long, () -> Unit>>()
 
@@ -37,22 +40,12 @@ class GlassesTransportCasesTest {
         }
     }
 
-    private class FakeLink(override val name: String) : GlassesTransport.MessageLink {
+    private class FakeLink(override val name: String) : MessageLink {
         var up = true
-        val sent = mutableListOf<String>()
 
         override fun isUp() = up
 
-        override fun send(frame: String): Boolean {
-            if (!up) return false
-            sent += frame
-            return true
-        }
-    }
-
-    private fun summary(text: String): String {
-        val frame = TransportFrame.decode(text)!!
-        return if (frame.ack) "ack ${frame.session}#${frame.seq}" else "msg ${frame.message!!.getString("type")} #${frame.seq}"
+        override fun send(frame: String) = up
     }
 
     @Test
@@ -64,16 +57,12 @@ class GlassesTransportCasesTest {
     private fun run(case: JSONObject) {
         val name = case.getString("name")
         val clock = ManualClock()
-        val transport = GlassesTransport(clock, ackMs = 100, giveUpMs = 600, session = "p")
+        val transport = GlassesTransport(clock, ses = 1)
         val links = linkedMapOf("bluetooth" to FakeLink("bluetooth"), "wifi" to FakeLink("wifi"))
-        transport.setLinks(GlassesTransport.ASG, links.values.toList())
-        var served = true
-        transport.served = { served }
+        transport.setLinks(Nodes.ASG, links.values.toList())
         var ownLink = false
         transport.ownLinkReady = { ownLink }
-        val delivered = mutableListOf<String>()
         val results = mutableListOf<String>()
-        transport.setListener { _, message, link -> delivered += "${message.getString("type")} via $link" }
 
         val steps = case.getJSONArray("steps")
         for (s in 0 until steps.length()) {
@@ -82,7 +71,7 @@ class GlassesTransportCasesTest {
             when {
                 step.has("send") -> {
                     val type = step.getString("send")
-                    transport.send(GlassesTransport.ASG, JSONObject().put("type", type)) { result ->
+                    transport.send(Nodes.ASG, type, JSONObject()) { result ->
                         results += if (result.acked) "$type acked over ${result.link}" else "$type failed: ${result.reason}"
                     }
                 }
@@ -90,44 +79,13 @@ class GlassesTransportCasesTest {
                     links.getValue(step.getString("link")).up = step.getBoolean("up")
                     transport.linkChanged()
                 }
-                step.has("served") -> served = step.getBoolean("served")
                 step.has("ownLink") -> ownLink = step.getBoolean("ownLink")
                 step.has("peer") -> transport.peer(if (step.isNull("peer")) null else step.getString("peer"))
                 step.has("advance") -> clock.advance(step.getLong("advance"))
-                step.has("ack") ->
-                    transport.receive(
-                        TransportFrame(true, GlassesTransport.ASG, "p", step.getLong("ack"), null),
-                        links.getValue(step.getString("on")),
-                    )
-                step.has("receive") -> {
-                    val r = step.getJSONObject("receive")
-                    val frame =
-                        TransportFrame.message(
-                            GlassesTransport.ASG,
-                            r.getString("session"),
-                            r.getLong("seq"),
-                            JSONObject().put("type", r.getString("type")),
-                        )
-                    transport.receive(frame.encode(), links.getValue(step.getString("on")))
-                }
-                step.has("receiveText") ->
-                    assertEquals(
-                        where,
-                        step.getBoolean("frame"),
-                        transport.receive(step.getString("receiveText"), links.getValue(step.getString("on"))),
-                    )
                 step.has("expect") -> {
                     val expect = step.getJSONObject("expect")
-                    expect.optJSONObject("sent")?.let { sent ->
-                        for (link in sent.keys()) {
-                            assertEquals("$where: $link sent", strings(sent.getJSONArray(link)), links.getValue(link).sent.map(::summary))
-                        }
-                    }
                     if (expect.has("reachable")) assertEquals("$where: reachable", expect.getBoolean("reachable"), transport.reachable())
-                    expect.optJSONArray("delivered")?.let { assertEquals("$where: delivered", strings(it), delivered.toList()) }
                     expect.optJSONArray("results")?.let { assertEquals("$where: results", strings(it), results.toList()) }
-                    links.values.forEach { it.sent.clear() }
-                    delivered.clear()
                     results.clear()
                 }
                 else -> error("$where: unknown step $step")
@@ -145,7 +103,7 @@ class GlassesTransportCasesTest {
         override fun carries(file: GlassesTransport.OutgoingFile) = fast || !file.needsFastLink
 
         override fun sendFile(
-            endpoint: String,
+            to: String,
             file: GlassesTransport.OutgoingFile,
             progress: (Long, Long) -> Unit,
             done: (String?) -> Unit,
@@ -164,11 +122,9 @@ class GlassesTransportCasesTest {
     private fun runFiles(case: JSONObject) {
         val name = case.getString("name")
         val clock = ManualClock()
-        val transport = GlassesTransport(clock, ackMs = 100, giveUpMs = 600, session = "p", fileWaitMs = 600)
+        val transport = GlassesTransport(clock, fileWaitMs = 600, fileLookMs = 100, ses = 1)
         val links = linkedMapOf("wifi" to FakeFileLink("wifi", true), "bluetooth" to FakeFileLink("bluetooth", false))
-        transport.setFileLinks(GlassesTransport.ASG, links.values.toList())
-        var served = true
-        transport.served = { served }
+        transport.setFileLinks(Nodes.ASG, links.values.toList())
         val results = mutableListOf<String>()
 
         val steps = case.getJSONArray("steps")
@@ -179,7 +135,7 @@ class GlassesTransportCasesTest {
                 step.has("sendFile") -> {
                     val file = step.getString("sendFile")
                     val outgoing = GlassesTransport.OutgoingFile("/tmp/$file", file, 10, "00", step.optBoolean("fast"))
-                    transport.sendFile(step.optString("endpoint", GlassesTransport.ASG), outgoing, { _, _ -> }) { result ->
+                    transport.sendFile(step.optString("to", Nodes.ASG), outgoing, { _, _ -> }) { result ->
                         results += if (result.acked) "$file sent over ${result.link}" else "$file failed: ${result.reason}"
                     }
                 }
@@ -187,7 +143,6 @@ class GlassesTransportCasesTest {
                     links.getValue(step.getString("link")).up = step.getBoolean("up")
                     if (!step.optBoolean("silent")) transport.linkChanged()
                 }
-                step.has("served") -> served = step.getBoolean("served")
                 step.has("peer") -> transport.peer(if (step.isNull("peer")) null else step.getString("peer"))
                 step.has("advance") -> clock.advance(step.getLong("advance"))
                 step.has("finish") ->

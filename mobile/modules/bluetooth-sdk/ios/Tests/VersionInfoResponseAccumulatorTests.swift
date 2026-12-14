@@ -231,6 +231,23 @@ final class VersionInfoResponseAccumulatorTests: XCTestCase {
         guard case .ignored = accumulator.accept(event) else { return XCTFail("Incomplete modern metadata") }
     }
 
+    func testMentraLive2AnswersWithOneVersionInfo() {
+        let accumulator = VersionInfoResponseAccumulator(expectedRequestId: "request-1")
+        func answer(_ requestId: String) -> [String: Any] {
+            [
+                VersionInfoResponseAccumulator.responseChunkKey: "version_info",
+                VersionInfoResponseAccumulator.responseRequestIdKey: requestId,
+                VersionInfoResponseAccumulator.responseSidKey: "process-1",
+                "buildNumber": "52",
+                "besFirmwareVersion": "3.5.0.12",
+            ]
+        }
+        guard case .ignored = accumulator.accept(answer("other")) else { return XCTFail("another request's answer") }
+        guard case let .complete(result) = accumulator.accept(answer("request-1")) else { return XCTFail("not complete") }
+        XCTAssertEqual(result.buildNumber, "52")
+        XCTAssertEqual(result.besFirmwareVersion, "3.5.0.12")
+    }
+
     private func chunk(_ type: String, _ requestId: String?, _ values: [String: Any]) -> [String: Any] {
         var event = values
         event[VersionInfoResponseAccumulator.responseChunkKey] = type

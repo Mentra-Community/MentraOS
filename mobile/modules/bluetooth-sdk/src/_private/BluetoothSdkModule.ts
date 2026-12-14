@@ -151,8 +151,20 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   sendWifiCredentials(ssid: string, password: string): Promise<WifiStatusChangeEvent>
   forgetWifiNetwork(ssid: string): Promise<WifiForgetResult>
   setHotspotState(enabled: boolean): Promise<HotspotStatusChangeEvent>
-  /** The native glasses transport: resolves with the link once the glasses acknowledged it. */
-  transportSend(endpoint: string, message: string): Promise<{link: string}>
+  /** The glasses messages: an event, resolved with the link once its node acknowledged it. */
+  transportSend(to: string, type: string, body: string, options: string): Promise<{link: string}>
+  /**
+   * A request, resolved with its ok's body (JSON); rejected with the error's code. Progress comes
+   * as `transport_event` with `progressOf: progressTag`.
+   */
+  transportRequest(
+    to: string,
+    type: string,
+    body: string,
+    options: string,
+    timeoutMs: number,
+    progressTag: string,
+  ): Promise<string>
   /**
    * The native glasses transport: resolves with the link once the glasses have the whole file.
    * Progress comes as `transport_file_progress`.
@@ -167,8 +179,6 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   ): Promise<{link: string}>
   /** The links up now to an endpoint, as JSON: `{"messages": [...], "files": [...]}`. */
   transportRoutes(endpoint: string): string
-  /** One request to Mentra Live 2's update handlers; the answer arrives as `update_status`. */
-  sendUpdateRequest(request: string): Promise<boolean>
   /** Enable or disable Wi-Fi ADB on Mentra Live (no-op on other devices). */
   setWifiAdbState(enabled: boolean, expectedBluetoothMac?: string): Promise<void>
   /** Set the glasses system clock when phone detects clock skew (Mentra Live and G2). */

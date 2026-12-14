@@ -1,0 +1,378 @@
+{
+  "about": [
+    "Golden vectors for the glasses message core (design_docs/platform/connectivity/glasses-messages/spec.md), run by the Kotlin module (phone and glasses client), the Swift port and the BES host tests.",
+    "envelopes: JSON text and whether it decodes. When it does, 'fields' lists what decoding must yield; 'error' names why it doesn't.",
+    "priorities: the default pri for each type, by the node that sends it. Every implementation's table equals this one.",
+    "cases: a node under test, at time 0, with ses 100 and the links and routes given (default below). Its seq and request ids start at 1; default request timeout 10000 ms; a message not acked 30000 ms after it was queued fails 'unreachable'.",
+    "Links take frames from the node's queues only up to their window (default 4); a frame leaves the window on {\"linkSent\": link, \"n\": k}. A link coming up takes what it can at once.",
+    "Steps: link (up or down); linkSent; send (an evt: to, type, body, optional pri, key, ttl; 'as' names its result); request (to, type, body, optional pri, key, ttl, timeoutMs; 'as' names it); receive (an envelope object, 'on' a link); handle (a type whose requests the test answers); answer (type, then one of prog, ok, or fail [code, message], for the oldest open request of that type); advance (ms); listeners ('none': the node has no event listener from here on); expect.",
+    "expect compares lists since the previous expect: 'sent' per link (frames as objects; only the fields listed are compared), 'delivered' (what reached the node's handlers: kind, type, from, body), 'results' (as, then one of acked, prog, ok, or err with its code), 'unhandled' (messages for the node that nothing took, each logged as 'glasses message unhandled: <type> from <node> id <id>': type, or the kind of an answer without one; from; id, or an event's seq). Omitted lists aren't checked; an empty list means nothing happened. A peer's new ses shows in 'delivered' as {kind: session, from} before the message that revealed it. 'reachable' maps destinations to whether any route to them is up.",
+    "bodies: body field renames per type for messages to and from the BES: old key -> readable name (units in the name: _mv, _ms, _percent). A request's reply is listed as '<type>:ok'. A type or key not listed keeps its keys.",
+    "messages: the other types on the wire, with no priority or rename entry; with those, the generated MessageType lists every type."
+  ],
+  "defaultNode": {
+    "self": "asg",
+    "links": {"uart": {"up": true, "window": 4}, "wifi": {"up": true, "window": 4}},
+    "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}
+  },
+  "envelopes": [
+    {"name": "event", "json": "{\"to\":\"phone\",\"from\":\"asg\",\"ses\":100,\"seq\":1,\"kind\":\"evt\",\"pri\":1,\"type\":\"battery\",\"body\":{\"percent\":80}}",
+     "fields": {"to": "phone", "from": "asg", "ses": 100, "seq": 1, "kind": "evt", "pri": 1, "type": "battery", "body": {"percent": 80}}},
+    {"name": "request", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"seq\":5,\"kind\":\"req\",\"id\":7,\"pri\":0,\"type\":\"camera_fov_setting\",\"body\":{\"fov\":30}}",
+     "fields": {"kind": "req", "id": 7, "type": "camera_fov_setting"}},
+    {"name": "final with key and ttl ignored fields", "json": "{\"to\":\"phone\",\"from\":\"asg\",\"ses\":100,\"seq\":2,\"kind\":\"ok\",\"id\":7,\"rses\":200,\"pri\":0,\"body\":{},\"future\":1}",
+     "fields": {"kind": "ok", "id": 7, "rses": 200}},
+    {"name": "ack", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"kind\":\"ack\",\"rses\":100,\"ack\":3,\"pri\":0}",
+     "fields": {"kind": "ack", "rses": 100, "ack": 3}},
+    {"name": "error body", "json": "{\"to\":\"phone\",\"from\":\"bes\",\"ses\":300,\"seq\":4,\"kind\":\"err\",\"id\":2,\"rses\":200,\"pri\":0,\"body\":{\"code\":\"busy\",\"message\":\"capturing\"}}",
+     "fields": {"kind": "err", "body": {"code": "busy", "message": "capturing"}}},
+    {"name": "unknown kind still decodes", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"seq\":6,\"kind\":\"cancel\",\"pri\":0}",
+     "fields": {"kind": "cancel"}},
+    {"name": "no destination", "json": "{\"from\":\"phone\",\"ses\":200,\"seq\":1,\"kind\":\"evt\",\"pri\":1,\"type\":\"x\",\"body\":{}}", "error": "missing to"},
+    {"name": "unknown node", "json": "{\"to\":\"cloud\",\"from\":\"phone\",\"ses\":200,\"seq\":1,\"kind\":\"evt\",\"pri\":1,\"type\":\"x\",\"body\":{}}", "error": "bad to"},
+    {"name": "request without id", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"seq\":1,\"kind\":\"req\",\"pri\":0,\"type\":\"x\",\"body\":{}}", "error": "missing id"},
+    {"name": "answer without rses", "json": "{\"to\":\"phone\",\"from\":\"asg\",\"ses\":100,\"seq\":1,\"kind\":\"ok\",\"id\":1,\"pri\":0,\"body\":{}}", "error": "missing rses"},
+    {"name": "priority out of range", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"seq\":1,\"kind\":\"evt\",\"pri\":3,\"type\":\"x\",\"body\":{}}", "error": "bad pri"},
+    {"name": "priority missing", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"seq\":1,\"kind\":\"evt\",\"type\":\"x\",\"body\":{}}", "error": "bad pri"},
+    {"name": "not an object", "json": "[1,2]", "error": "not an object"}
+  ],
+  "maxBytes": 2032,
+  "types": [
+    "ancs", "auth_token", "auto_power_off_result", "battery", "bes_crash_detected",
+    "bes_crash_reported", "ble_photo_ready", "bluetooth_address", "bluetooth_state", "button",
+    "button_max_recording_time", "button_mode_setting", "button_photo_setting",
+    "button_video_recording_setting", "camera_fov_override", "camera_fov_override_release",
+    "camera_fov_setting", "camera_light_hold", "camera_light_release", "camera_status",
+    "camera_tuning_config", "camera_warm_up", "camera_warm_up_stop", "connect_wifi",
+    "custom_audio_tx", "debug_button", "disable_android_audio", "disconnect_wifi", "download",
+    "enable_android_audio", "error", "factory_reset", "fetch_photo", "file", "firmware_update",
+    "forget_wifi", "gallery_status", "get_auto_power_off", "get_pairing_owner",
+    "get_stream_status", "get_video_recording_status", "glasses_heat", "heat", "hello",
+    "hfp_state", "hotspot", "hotspot_error", "hotspot_keepalive", "i2s_ready",
+    "imu_gesture_response", "imu_gesture_subscribed", "imu_response", "imu_sample", "imu_single",
+    "imu_stream_response", "imu_stream_start", "imu_stream_stop", "imu_subscribe_gesture",
+    "imu_unsubscribe_gesture", "install", "keep_awake", "led", "led_brightness", "led_control",
+    "log", "log_level", "logs", "media_error", "media_success", "mic_level", "mic_tuning",
+    "ota_download_progress", "ota_installation_progress", "pair", "pairing", "pairing_log",
+    "pairing_mode_ended", "pairing_mode_started", "pairing_owner", "pairing_owner_result",
+    "phone_link", "photo_response", "photo_status", "prompt_volume", "query_gallery_status",
+    "reboot", "reboot_bes_for_mtk_flash", "release_photos", "report_wifi",
+    "request_saved_wifi_networks", "request_wifi_scan", "rgb_led_control_off",
+    "rgb_led_control_on", "rgb_led_control_response", "rgb_led_photo_flash", "rgb_led_video_solid",
+    "rtmp_stream_status", "runtime_log", "runtime_log_ack", "runtime_log_ready",
+    "runtime_log_subscribe", "save_in_gallery_mode", "saved_wifi_networks", "say_pairing_code",
+    "set_auto_power_off", "set_gallery_server_enabled", "set_hotspot", "set_mic_state",
+    "set_mic_tuning", "set_mic_vad_state", "set_photo_mode", "set_switch", "set_system_time",
+    "set_volume", "set_wear_tuning", "set_wifi_credentials", "ship_mode", "shutdown",
+    "shutting_down", "speak_pairing_code", "start_i2s", "start_stream", "start_video_recording",
+    "state", "stop_i2s", "stop_stream", "stop_video_recording", "stream_controller_response",
+    "stream_status", "swipe_volume", "switches", "take_photo", "token_status", "touch",
+    "touch_gesture_default", "trace_debug", "transfer_complete", "transfer_failed", "unpair",
+    "upload_incident_logs", "user_email",
+    "version", "video_recording_status", "voice_activity", "volume", "wear_busy", "wear_tuning",
+    "wifi", "wifi_direct_start", "wifi_direct_status", "wifi_direct_stop", "wifi_forget_result",
+    "wifi_scan_result", "worn"
+  ],
+  "priorities": {
+    "phone": {
+      "hello": 0,
+      "pair": 0,
+      "unpair": 0,
+      "take_photo": 0,
+      "start_video_recording": 0,
+      "stop_video_recording": 0,
+      "start_stream": 0,
+      "stop_stream": 0,
+      "camera_fov_setting": 0,
+      "led": 0,
+      "set_volume": 0,
+      "connect_wifi": 1,
+      "request_wifi_scan": 1,
+      "query_gallery_status": 1,
+      "camera_warm_up": 1,
+      "install": 1,
+      "download": 1,
+      "upload_incident_logs": 2
+    },
+    "asg": {
+      "button": 0,
+      "photo_status": 1,
+      "battery": 1,
+      "wifi": 1,
+      "hotspot": 1,
+      "camera_status": 1,
+      "stream_status": 1,
+      "heat": 2,
+      "imu_sample": 2,
+      "mic_level": 2,
+      "file": 2
+    },
+    "bes": {
+      "touch": 0,
+      "battery": 2,
+      "phone_link": 0,
+      "voice_activity": 1,
+      "log": 2,
+      "pairing_log": 2,
+      "button": 0
+    }
+  },
+  "messages": ["auth_token", "battery_status", "bes_crash_detected", "bes_crash_reported", "bes_crash_reported_ack", "ble_photo_ready", "button_max_recording_time", "button_mode_setting", "button_photo_setting", "button_video_recording_setting", "camera_fov_override", "camera_fov_override_release", "camera_fov_setting", "camera_tuning_config", "camera_warm_up_stop", "disable_android_audio", "disable_i2s", "disconnect_wifi", "enable_android_audio", "enable_i2s", "error", "fetch_photo", "forget_wifi", "get_stream_status", "get_video_recording_status", "hotspot_error", "imu_ack", "imu_gesture_response", "imu_gesture_subscribed", "imu_response", "imu_stream_response", "keep_awake", "media_error", "media_success", "mtk_update_complete", "ota_download_progress", "ota_installation_progress", "photo_response", "query_gallery_status", "release_photos", "request_battery_state", "request_saved_wifi_networks", "request_wifi_scan", "rgb_led_control_response", "rtmp_stream_status", "save_in_gallery_mode", "saved_wifi_networks", "service_heartbeat", "set_ble_mtu", "set_gallery_server_enabled", "set_mic_state", "set_mic_vad_state", "set_photo_mode", "set_photo_mode_ack", "settings_ack", "stream_controller_probe", "stream_controller_response", "swipe_volume_status", "switch_status", "token_status", "touch_event", "transfer_complete", "transfer_failed", "user_email", "video_recording_status", "wifi_direct_start", "wifi_direct_status", "wifi_direct_stop", "wifi_forget_result", "wifi_scan_result", "wire_test"],
+  "cases": [
+    {
+      "name": "an event goes on the first route that is up and ends when acked",
+      "steps": [
+        {"send": {"to": "phone", "type": "battery", "body": {"percent": 80}}, "as": "e1"},
+        {"expect": {"sent": {"uart": [{"to": "phone", "from": "asg", "ses": 100, "seq": 1, "kind": "evt", "type": "battery", "pri": 1}], "wifi": []}, "results": []}},
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "kind": "ack", "rses": 100, "ack": 1, "pri": 0}, "on": "uart"},
+        {"expect": {"results": [{"as": "e1", "acked": true}], "delivered": []}}
+      ]
+    },
+    {
+      "name": "the second route carries it when the first is down",
+      "steps": [
+        {"link": "uart", "up": false},
+        {"send": {"to": "phone", "type": "battery", "body": {}}, "as": "e1"},
+        {"expect": {"sent": {"uart": [], "wifi": [{"seq": 1, "type": "battery"}]}}}
+      ]
+    },
+    {
+      "name": "losing a link resends its unacked messages on the next route, and nothing resends on a timer",
+      "steps": [
+        {"send": {"to": "phone", "type": "battery", "body": {}}, "as": "e1"},
+        {"expect": {"sent": {"uart": [{"seq": 1}], "wifi": []}}},
+        {"advance": 10000},
+        {"expect": {"sent": {"uart": [], "wifi": []}, "results": []}},
+        {"link": "uart", "up": false},
+        {"expect": {"sent": {"uart": [], "wifi": [{"seq": 1, "type": "battery"}]}}},
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "kind": "ack", "rses": 100, "ack": 1, "pri": 0}, "on": "wifi"},
+        {"expect": {"results": [{"as": "e1", "acked": true}]}}
+      ]
+    },
+    {
+      "name": "a message not acked within 30 s fails unreachable",
+      "steps": [
+        {"link": "uart", "up": false},
+        {"link": "wifi", "up": false},
+        {"send": {"to": "phone", "type": "battery", "body": {}}, "as": "e1"},
+        {"advance": 29999},
+        {"expect": {"results": []}},
+        {"advance": 1},
+        {"expect": {"results": [{"as": "e1", "err": "unreachable"}]}},
+        {"link": "uart", "up": true},
+        {"expect": {"sent": {"uart": []}}}
+      ]
+    },
+    {
+      "name": "a message for this node is acked on its link and delivered once",
+      "steps": [
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 3, "kind": "evt", "type": "keep_awake", "pri": 1, "body": {}}, "on": "wifi"},
+        {"expect": {"sent": {"wifi": [{"to": "phone", "from": "asg", "kind": "ack", "rses": 200, "ack": 3, "pri": 0}], "uart": []},
+                    "delivered": [{"kind": "evt", "type": "keep_awake", "from": "phone"}]}},
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 3, "kind": "evt", "type": "keep_awake", "pri": 1, "body": {}}, "on": "uart"},
+        {"expect": {"sent": {"uart": [{"kind": "ack", "ack": 3}], "wifi": []}, "delivered": []}}
+      ]
+    },
+    {
+      "name": "a message for another node is forwarded unchanged, not acked and not delivered",
+      "node": {"self": "bes", "links": {"ble": {"up": true, "window": 4}, "uart": {"up": true, "window": 4}}, "routes": {"phone": ["ble"], "asg": ["uart"]}},
+      "steps": [
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 9, "kind": "req", "id": 4, "type": "camera_fov_setting", "pri": 0, "body": {"fov": 30}}, "on": "ble"},
+        {"expect": {"sent": {"uart": [{"to": "asg", "from": "phone", "ses": 200, "seq": 9, "kind": "req", "id": 4, "type": "camera_fov_setting", "pri": 0, "body": {"fov": 30}}], "ble": []}, "delivered": []}},
+        {"receive": {"to": "phone", "from": "asg", "ses": 100, "seq": 2, "kind": "ok", "id": 4, "rses": 200, "pri": 0, "body": {}}, "on": "uart"},
+        {"expect": {"sent": {"ble": [{"to": "phone", "from": "asg", "kind": "ok", "id": 4}], "uart": []}, "delivered": []}}
+      ]
+    },
+    {
+      "name": "the queue serves by priority, FIFO within a level, a window at a time",
+      "node": {"self": "asg", "links": {"uart": {"up": true, "window": 1}, "wifi": {"up": false, "window": 4}}, "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}},
+      "steps": [
+        {"send": {"to": "phone", "type": "heat", "body": {"n": 1}}, "as": "b1"},
+        {"send": {"to": "phone", "type": "heat", "body": {"n": 2}}, "as": "b2"},
+        {"send": {"to": "phone", "type": "heat", "body": {"n": 3}}, "as": "b3"},
+        {"send": {"to": "phone", "type": "battery", "body": {}}, "as": "i1"},
+        {"send": {"to": "phone", "type": "button", "body": {}}, "as": "c1"},
+        {"expect": {"sent": {"uart": [{"type": "heat", "pri": 2, "body": {"n": 1}}]}}},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": [{"type": "button", "pri": 0}]}}},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": [{"type": "battery", "pri": 1}]}}},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": [{"type": "heat", "body": {"n": 2}}]}}}
+      ]
+    },
+    {
+      "name": "the sender's pri overrides the type's default",
+      "node": {"self": "asg", "links": {"uart": {"up": true, "window": 1}, "wifi": {"up": false, "window": 4}}, "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}},
+      "steps": [
+        {"send": {"to": "phone", "type": "heat", "body": {}}, "as": "b1"},
+        {"send": {"to": "phone", "type": "imu_sample", "body": {}, "pri": 0}, "as": "c1"},
+        {"send": {"to": "phone", "type": "battery", "body": {}}, "as": "i1"},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": [{"type": "heat"}, {"type": "imu_sample", "pri": 0}]}}}
+      ]
+    },
+    {
+      "name": "a queued message with the same destination and key is replaced by the newer one",
+      "node": {"self": "asg", "links": {"uart": {"up": true, "window": 1}, "wifi": {"up": false, "window": 4}}, "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}},
+      "steps": [
+        {"send": {"to": "phone", "type": "heat", "body": {}}, "as": "b1"},
+        {"send": {"to": "phone", "type": "battery", "body": {"percent": 80}, "key": "battery"}, "as": "e1"},
+        {"send": {"to": "phone", "type": "battery", "body": {"percent": 79}, "key": "battery"}, "as": "e2"},
+        {"expect": {"sent": {"uart": [{"type": "heat"}]}, "results": [{"as": "e1", "err": "superseded"}]}},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": [{"type": "battery", "key": "battery", "body": {"percent": 79}}]}}},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": []}}}
+      ]
+    },
+    {
+      "name": "a message already on the link is not replaced by its key",
+      "steps": [
+        {"send": {"to": "phone", "type": "battery", "body": {"percent": 80}, "key": "battery"}, "as": "e1"},
+        {"send": {"to": "phone", "type": "battery", "body": {"percent": 79}, "key": "battery"}, "as": "e2"},
+        {"expect": {"sent": {"uart": [{"seq": 1, "body": {"percent": 80}}, {"seq": 2, "body": {"percent": 79}}]}, "results": []}}
+      ]
+    },
+    {
+      "name": "a replaced request rejects superseded",
+      "node": {"self": "phone", "links": {"bluetooth": {"up": true, "window": 1}, "wifi": {"up": false, "window": 4}}, "routes": {"asg": ["bluetooth", "wifi"], "bes": ["bluetooth"]}},
+      "steps": [
+        {"send": {"to": "asg", "type": "keep_awake", "body": {}}, "as": "x"},
+        {"request": {"to": "asg", "type": "camera_fov_setting", "body": {"fov": 30}, "key": "fov"}, "as": "r1"},
+        {"request": {"to": "asg", "type": "camera_fov_setting", "body": {"fov": 40}, "key": "fov"}, "as": "r2"},
+        {"expect": {"results": [{"as": "r1", "err": "superseded"}]}},
+        {"linkSent": "bluetooth", "n": 1},
+        {"expect": {"sent": {"bluetooth": [{"kind": "req", "type": "camera_fov_setting", "id": 2, "body": {"fov": 40}}]}}}
+      ]
+    },
+    {
+      "name": "a queued message past its ttl is dropped when served",
+      "node": {"self": "asg", "links": {"uart": {"up": true, "window": 1}, "wifi": {"up": false, "window": 4}}, "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}},
+      "steps": [
+        {"send": {"to": "phone", "type": "heat", "body": {}}, "as": "b1"},
+        {"send": {"to": "phone", "type": "imu_sample", "body": {"n": 1}, "ttl": 100}, "as": "s1"},
+        {"send": {"to": "phone", "type": "imu_sample", "body": {"n": 2}, "ttl": 500}, "as": "s2"},
+        {"advance": 200},
+        {"linkSent": "uart", "n": 1},
+        {"expect": {"sent": {"uart": [{"type": "heat"}, {"type": "imu_sample", "body": {"n": 2}}]}, "results": [{"as": "s1", "err": "expired"}]}}
+      ]
+    },
+    {
+      "name": "a request resolves with its progress then its final",
+      "node": {"self": "phone", "links": {"bluetooth": {"up": true, "window": 4}, "wifi": {"up": true, "window": 4}}, "routes": {"asg": ["bluetooth", "wifi"], "bes": ["bluetooth"]}},
+      "steps": [
+        {"request": {"to": "asg", "type": "take_photo", "body": {"size": "large"}}, "as": "r1"},
+        {"expect": {"sent": {"bluetooth": [{"to": "asg", "from": "phone", "kind": "req", "type": "take_photo", "id": 1, "seq": 1, "pri": 0}], "wifi": []}}},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "kind": "ack", "rses": 100, "ack": 1, "pri": 0}, "on": "bluetooth"},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "seq": 1, "kind": "prog", "id": 1, "rses": 100, "pri": 0, "body": {"stage": "saved"}}, "on": "bluetooth"},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "seq": 2, "kind": "ok", "id": 1, "rses": 100, "pri": 0, "body": {"url": "u"}}, "on": "wifi"},
+        {"expect": {"results": [{"as": "r1", "prog": {"stage": "saved"}}, {"as": "r1", "ok": {"url": "u"}}],
+                    "sent": {"bluetooth": [{"kind": "ack", "rses": 500, "ack": 1}], "wifi": [{"kind": "ack", "rses": 500, "ack": 2}]}}}
+      ]
+    },
+    {
+      "name": "a request's timeout starts at its ack and each progress restarts it",
+      "node": {"self": "phone", "links": {"bluetooth": {"up": true, "window": 4}, "wifi": {"up": false, "window": 4}}, "routes": {"asg": ["bluetooth", "wifi"], "bes": ["bluetooth"]}},
+      "steps": [
+        {"request": {"to": "asg", "type": "camera_fov_setting", "body": {}, "timeoutMs": 1000}, "as": "r1"},
+        {"advance": 5000},
+        {"expect": {"results": []}},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "kind": "ack", "rses": 100, "ack": 1, "pri": 0}, "on": "bluetooth"},
+        {"advance": 900},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "seq": 1, "kind": "prog", "id": 1, "rses": 100, "pri": 0, "body": {}}, "on": "bluetooth"},
+        {"advance": 900},
+        {"expect": {"results": [{"as": "r1", "prog": {}}]}},
+        {"advance": 100},
+        {"expect": {"results": [{"as": "r1", "err": "timeout"}]}},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "seq": 2, "kind": "ok", "id": 1, "rses": 100, "pri": 0, "body": {}}, "on": "bluetooth"},
+        {"expect": {"results": [], "delivered": []}}
+      ]
+    },
+    {
+      "name": "a request never acked fails unreachable, not timeout",
+      "node": {"self": "phone", "links": {"bluetooth": {"up": true, "window": 4}, "wifi": {"up": false, "window": 4}}, "routes": {"asg": ["bluetooth", "wifi"], "bes": ["bluetooth"]}},
+      "steps": [
+        {"request": {"to": "asg", "type": "camera_fov_setting", "body": {}, "timeoutMs": 1000}, "as": "r1"},
+        {"advance": 30000},
+        {"expect": {"results": [{"as": "r1", "err": "unreachable"}]}}
+      ]
+    },
+    {
+      "name": "a peer's new session rejects pending requests to it and resets its dedup",
+      "node": {"self": "phone", "links": {"bluetooth": {"up": true, "window": 4}, "wifi": {"up": false, "window": 4}}, "routes": {"asg": ["bluetooth", "wifi"], "bes": ["bluetooth"]}},
+      "steps": [
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "seq": 1, "kind": "evt", "type": "battery", "pri": 1, "body": {}}, "on": "bluetooth"},
+        {"request": {"to": "asg", "type": "take_photo", "body": {}}, "as": "r1"},
+        {"request": {"to": "bes", "type": "led", "body": {}}, "as": "r2"},
+        {"receive": {"to": "phone", "from": "asg", "ses": 500, "kind": "ack", "rses": 100, "ack": 1, "pri": 0}, "on": "bluetooth"},
+        {"expect": {"delivered": [{"kind": "evt", "type": "battery", "from": "asg"}], "results": []}},
+        {"receive": {"to": "phone", "from": "asg", "ses": 501, "seq": 1, "kind": "evt", "type": "battery", "pri": 1, "body": {}}, "on": "bluetooth"},
+        {"expect": {"results": [{"as": "r1", "err": "peer_restarted"}], "delivered": [{"kind": "session", "from": "asg"}, {"kind": "evt", "type": "battery", "from": "asg"}]}}
+      ]
+    },
+    {
+      "name": "the handler answers through its request: progress and final carry id, rses and pri",
+      "steps": [
+        {"handle": "take_photo"},
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 4, "kind": "req", "id": 9, "type": "take_photo", "pri": 1, "body": {}}, "on": "uart"},
+        {"expect": {"delivered": [{"kind": "req", "type": "take_photo", "from": "phone"}], "sent": {"uart": [{"kind": "ack", "ack": 4}]}}},
+        {"answer": {"type": "take_photo", "prog": {"stage": "saved"}}},
+        {"answer": {"type": "take_photo", "ok": {"url": "u"}}},
+        {"answer": {"type": "take_photo", "fail": ["failed", "late"]}},
+        {"expect": {"sent": {"uart": [
+          {"to": "phone", "from": "asg", "kind": "prog", "id": 9, "rses": 200, "pri": 1, "body": {"stage": "saved"}},
+          {"to": "phone", "from": "asg", "kind": "ok", "id": 9, "rses": 200, "pri": 1, "body": {"url": "u"}}
+        ]}}}
+      ]
+    },
+    {
+      "name": "a request with no handler fails unknown_type; every event reaches the node's listeners; an unknown kind is dropped",
+      "steps": [
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 1, "kind": "req", "id": 3, "type": "warp", "pri": 0, "body": {}}, "on": "uart"},
+        {"expect": {"sent": {"uart": [{"kind": "ack", "ack": 1}, {"kind": "err", "id": 3, "rses": 200, "body": {"code": "unknown_type", "type": "warp"}}]}, "delivered": [], "unhandled": [{"type": "warp", "from": "phone", "id": 3}]}},
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 2, "kind": "evt", "type": "warp", "pri": 0, "body": {}}, "on": "uart"},
+        {"expect": {"sent": {"uart": [{"kind": "ack", "ack": 2}]}, "delivered": [{"kind": "evt", "type": "warp", "from": "phone"}]}},
+        {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 3, "kind": "cancel", "pri": 0}, "on": "uart"},
+        {"expect": {"sent": {"uart": []}, "delivered": []}}
+      ]
+    },
+    {
+      "name": "reachability is per destination; a request to a node with no route up fails unreachable after 30 s",
+      "node": {"self": "asg", "links": {"uart": {"up": false, "window": 4}, "wifi": {"up": true, "window": 4}}, "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}},
+      "steps": [
+        {"expect": {"reachable": {"phone": true, "bes": false}}},
+        {"request": {"to": "bes", "type": "led", "body": {}}, "as": "r1"},
+        {"advance": 30000},
+        {"expect": {"results": [{"as": "r1", "err": "unreachable"}], "sent": {"wifi": []}}}
+      ]
+    },
+    {"name": "a message nothing takes is logged: an event with no listener, an answer for no pending request", "steps": [{"listeners": "none"}, {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 1, "kind": "evt", "type": "warp", "pri": 1, "body": {}}, "on": "uart"}, {"expect": {"sent": {"uart": [{"kind": "ack", "ack": 1}]}, "delivered": [], "unhandled": [{"type": "warp", "from": "phone", "id": 1}]}}, {"receive": {"to": "asg", "from": "phone", "ses": 200, "seq": 2, "kind": "ok", "id": 77, "rses": 100, "pri": 1, "body": {}}, "on": "uart"}, {"expect": {"sent": {"uart": [{"kind": "ack", "ack": 2}]}, "results": [], "unhandled": [{"type": "ok", "from": "phone", "id": 77}]}}]}
+  ],
+  "bodies": {
+    "battery:ok": {"vt": "voltage_mv", "pt": "battery_percent"},
+    "set_volume": {"vol": "volume"},
+    "volume:ok": {"vol": "volume"},
+    "set_mic_tuning": {"hang": "hangover_frames", "sp_open": "speaker_open_threshold", "sp_close": "speaker_close_threshold", "sp_hold": "speaker_holdoff_frames"},
+    "set_mic_tuning:ok": {"hang": "hangover_frames", "sp_open": "speaker_open_threshold", "sp_close": "speaker_close_threshold", "sp_hold": "speaker_holdoff_frames", "gen": "generation", "ovr": "overridden"},
+    "mic_tuning:ok": {"hang": "hangover_frames", "sp_open": "speaker_open_threshold", "sp_close": "speaker_close_threshold", "sp_hold": "speaker_holdoff_frames", "gen": "generation", "ovr": "overridden"},
+    "mic_level": {"gate": "gate_open", "sp": "speaker_elevated", "gen": "generation"},
+    "mic_level:ok": {"gate": "gate_open", "sp": "speaker_elevated", "gen": "generation"},
+    "set_wear_tuning": {"interval": "interval_ms"},
+    "set_wear_tuning:ok": {"interval": "interval_ms", "gen": "generation"},
+    "wear_tuning:ok": {"interval": "interval_ms", "gen": "generation"},
+    "hello": {"proto": "protocol_version", "dpj": "firmware_version"},
+    "version:ok": {"dpj": "firmware_version"},
+    "bluetooth_address:ok": {"btaddr": "bluetooth_address", "dpj": "firmware_version", "ci": "connection_interval", "rlog": "runtime_log"},
+    "touch": {"type": "gesture"},
+    "runtime_log": {"g": "generation", "p": "position", "n": "count", "e": "end", "c": "commit", "l": "lost", "t": "time_ms", "tp": "time_precise_ms", "d": "data", "w": "why", "bid": "boot_id"},
+    "runtime_log:ok": {"g": "generation", "p": "position", "n": "count", "e": "end", "c": "commit", "l": "lost", "t": "time_ms", "tp": "time_precise_ms", "d": "data", "w": "why", "bid": "boot_id"},
+    "runtime_log_ack": {"g": "generation", "p": "position", "n": "count", "e": "end", "c": "commit", "l": "lost", "t": "time_ms", "tp": "time_precise_ms", "d": "data", "w": "why", "bid": "boot_id"},
+    "runtime_log_ready": {"g": "generation", "p": "position", "n": "count", "e": "end", "c": "commit", "l": "lost", "t": "time_ms", "tp": "time_precise_ms", "d": "data", "w": "why", "bid": "boot_id"},
+    "bluetooth_state": {"on": "connected"},
+    "hfp_state": {"on": "connected"},
+    "set_switch": {"_note": "old {type, switch} by number becomes one boolean field per switch, any subset; ok and switches:ok carry every switch", "1": "wear_check", "2": "photo_sound", "3": "video_sound", "4": "audio_sound", "5": "button_wakes_soc", "6": "touch", "7": "capture_light", "8": "voice_activity", "9": "led", "10": "loudness_gate", "11": "auto_power_off", "26": "touch_reports", "27": "button_reports"},
+    "prompt_volume": {"vol": "volume"},
+    "log": {"cur": "packet_index"}
+  }
+}

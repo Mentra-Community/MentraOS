@@ -32,6 +32,15 @@ final class VersionInfoResponseAccumulator {
 
     func accept(_ event: [String: Any]) -> VersionInfoAccumulatorOutcome {
         guard !completed else { return .ignored }
+        // Mentra Live 2 answers the request with one version_info, its request id and no chunks.
+        if event[Self.responseChunkKey] as? String == "version_info", event[Self.responseIndexKey] == nil,
+           event[Self.responseRequestIdKey] != nil
+        {
+            guard event[Self.responseRequestIdKey] as? String == expectedRequestId else { return .ignored }
+            values.removeAll()
+            merge(event)
+            return finish()
+        }
         if Self.modernKeys.contains(where: { event[$0] != nil }) {
             guard event[Self.responseRequestIdKey] as? String == expectedRequestId,
                   let index = integer(event[Self.responseIndexKey]),

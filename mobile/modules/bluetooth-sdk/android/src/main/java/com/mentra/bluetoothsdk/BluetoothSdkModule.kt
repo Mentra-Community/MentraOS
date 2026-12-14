@@ -140,6 +140,7 @@ class BluetoothSdkModule : Module() {
     internal val sdkInstance: MentraBluetoothSdk?
         get() = sdk
     private var deviceManager: DeviceManager? = null
+    private var transportListeners: List<() -> Unit> = emptyList()
     private val logForwarding = LogForwardingBudget()
     private val sdkListener =
             object : MentraBluetoothSdkListener {
@@ -344,6 +345,8 @@ class BluetoothSdkModule : Module() {
 
         // Define events that can be sent to JavaScript
         Events(
+            "transport_event",
+            "transport_session",
             "transport_file_progress",
             "glasses_status",
             "bluetooth_status",
@@ -371,7 +374,6 @@ class BluetoothSdkModule : Module() {
             "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
-            "update_status",
             "photo_response",
             "photo_status",
             "camera_status",
@@ -444,6 +446,14 @@ class BluetoothSdkModule : Module() {
                             sdkListener,
                     )
             deviceManager = DeviceManager.getInstance()
+            val transport = GlassesTransport.shared
+            transportListeners =
+                    listOf(
+                            transport.messages.addEventListener { event ->
+                                sendEvent("transport_event", mapOf("from" to event.from, "type" to event.type, "body" to event.body.toString()))
+                            },
+                            transport.messages.addSessionListener { node -> sendEvent("transport_session", mapOf("node" to node)) },
+                    )
             val activity = appContext.currentActivity
             val activityIsResumed =
                     (activity as? LifecycleOwner)
@@ -467,6 +477,8 @@ class BluetoothSdkModule : Module() {
                     "BluetoothSdkModule",
                     "module_destroy"
             )
+            transportListeners.forEach { it() }
+            transportListeners = emptyList()
             sdk?.close()
             PcmStreamManager.abortAll()
             sdk = null
@@ -601,14 +613,31 @@ class BluetoothSdkModule : Module() {
 
         AsyncFunction("ping") { deviceManager?.ping() }
 
-        // The glasses transport: a message to an endpoint on the glasses, resolved with the link
-        // that carried it once the glasses acknowledged it.
-        AsyncFunction("transportSend") Coroutine { endpoint: String, message: String ->
-            val result = GlassesTransport.shared.send(endpoint, org.json.JSONObject(message))
-            if (!result.acked) {
-                throw CodedException("transport_failed", "No route to $endpoint: ${result.reason}", null)
-            }
+        // The glasses messages: an event to a node on the glasses, resolved with the link that
+        // carried it once the node acknowledged it.
+        AsyncFunction("transportSend") Coroutine { to: String, type: String, body: String, options: String ->
+            val result = GlassesTransport.shared.send(to, type, org.json.JSONObject(body), messageOptions(options))
+            if (!result.acked) throw CodedException(result.code!!, "No route to $to: ${result.reason}", null)
             mapOf("link" to (result.link ?: ""))
+        }
+
+        // A request to a node on the glasses, resolved with its ok's body (JSON text); rejected
+        // with the error's code. Progress comes as `transport_event` with `progressOf` set.
+        AsyncFunction("transportRequest") Coroutine {
+            to: String, type: String, body: String, options: String, timeoutMs: Double, progressTag: String ->
+            val answer =
+                GlassesTransport.shared.request(
+                    to,
+                    type,
+                    org.json.JSONObject(body),
+                    messageOptions(options),
+                    timeoutMs.toLong(),
+                    onProgress = { progress: org.json.JSONObject ->
+                        sendEvent("transport_event", mapOf("from" to to, "type" to type, "body" to progress.toString(), "progressOf" to progressTag))
+                    },
+                )
+            if (!answer.ok) throw CodedException(answer.code!!, answer.message ?: answer.code!!, null)
+            (answer.body ?: org.json.JSONObject()).toString()
         }
 
         // A file to an endpoint on the glasses, resolved with the link that carried it once the
@@ -630,9 +659,7 @@ class BluetoothSdkModule : Module() {
                         )
                     }
                 }
-            if (!result.acked) {
-                throw CodedException("transport_failed", "No route to $endpoint: ${result.reason}", null)
-            }
+            if (!result.acked) throw CodedException(result.code!!, "No route to $endpoint: ${result.reason}", null)
             mapOf("link" to (result.link ?: ""))
         }
 
@@ -645,10 +672,6 @@ class BluetoothSdkModule : Module() {
                 .put("messages", org.json.JSONArray(transport.routes(endpoint)))
                 .put("files", org.json.JSONArray(transport.fileRoutes(endpoint)))
                 .toString()
-        }
-
-        AsyncFunction("sendUpdateRequest") { request: String ->
-            (deviceManager?.sgc as? com.mentra.bluetoothsdk.sgcs.MentraLive)?.sendUpdateRequest(request) == true
         }
 
         AsyncFunction("dbg1") {
@@ -1247,5 +1270,15 @@ private fun Map<String, Any>?.toMentraConnectOptions(): ConnectOptions {
     return ConnectOptions(
             saveAsDefault = values["saveAsDefault"] as? Boolean ?: true,
             cancelExistingConnectionAttempt = values["cancelExistingConnectionAttempt"] as? Boolean ?: true,
+    )
+}
+
+/** A message's options from the bridge: `{pri, key, ttl}`, each optional. */
+private fun messageOptions(json: String): com.mentra.glasses.messages.MessageNode.Options {
+    val o = org.json.JSONObject(json)
+    return com.mentra.glasses.messages.MessageNode.Options(
+        pri = if (o.has("pri")) o.getInt("pri") else null,
+        key = o.optString("key").ifEmpty { null },
+        ttl = if (o.has("ttl")) o.getLong("ttl") else null,
     )
 }

@@ -703,6 +703,13 @@ project(':lc3Lib').projectDir = new File(rootDir, '../modules/bluetooth-sdk/andr
 `
     }
 
+    if (!settingsGradle.includes("include ':glassesMessages'")) {
+      settingsGradle += `
+include ':glassesMessages'
+project(':glassesMessages').projectDir = new File(rootDir, '../modules/bluetooth-sdk/android/glassesMessages')
+`
+    }
+
     config.modResults.contents = settingsGradle
     return config
   })

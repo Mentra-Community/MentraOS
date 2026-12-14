@@ -68,6 +68,13 @@ function withSettingsGradleModifications(config: any) {
   `
     }
 
+    if (!settingsGradle.includes("include ':glassesMessages'")) {
+      settingsGradle += `
+  include ':glassesMessages'
+  project(':glassesMessages').projectDir = new File(${bluetoothSdkRootExpression}, 'android/glassesMessages')
+  `
+    }
+
     // Earlier versions of this plugin added a `:silero` module, which no longer exists. Prebuild
     // runs without --clean, so remove those lines from an already generated settings.gradle.
     settingsGradle = settingsGradle

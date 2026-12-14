@@ -6,8 +6,6 @@ import MentraOtaServer from "../ota-server"
 // eslint-disable-next-line no-restricted-imports
 import MentraBesBleOta from "../bes-ble-ota"
 // eslint-disable-next-line no-restricted-imports
-import PrivateBluetoothSdkModule from "../_private/BluetoothSdkModule"
-// eslint-disable-next-line no-restricted-imports
 import type {BesBleOtaImageInfo} from "../bes-ble-ota/MentraBesBleOta.types"
 
 // eslint-disable-next-line no-restricted-imports
@@ -61,7 +59,7 @@ export const otaServer = Object.freeze({
 
 /**
  * Checks Mentra Live 2 BES firmware before it is sent; the image itself goes to the glasses
- * transport's `bes-updater` endpoint. Null where the native module is missing (web).
+ * transport's `bes` node. Null where the native module is missing (web).
  */
 const besModule = MentraBesBleOta
 export const besBleOta = besModule
@@ -70,23 +68,3 @@ export const besBleOta = besModule
       validateImage: (filePath: string): Promise<BesBleOtaImageInfo> => besModule.validateImage(filePath),
     })
   : null
-
-/**
- * Mentra Live 2's update handlers (asg_client docs/features/update-protocol.md): one request at a
- * time, and every `update_status` the glasses send, answers and changes alike.
- */
-export const glassesUpdates = Object.freeze({
-  /** False when the glasses' Bluetooth link didn't take it. */
-  send: (request: Record<string, unknown>): Promise<boolean> =>
-    PrivateBluetoothSdkModule.sendUpdateRequest(JSON.stringify(request)),
-  onStatus: (listener: (status: Record<string, unknown>) => void): OtaTransportSubscription =>
-    PrivateBluetoothSdkModule.addListener("update_status", (event: {status: string}) => {
-      let status: unknown
-      try {
-        status = JSON.parse(event.status)
-      } catch {
-        return
-      }
-      if (status && typeof status === "object") listener(status as Record<string, unknown>)
-    }),
-})

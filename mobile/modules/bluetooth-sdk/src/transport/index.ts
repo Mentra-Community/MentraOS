@@ -1,46 +1,92 @@
 /**
- * `@mentra/bluetooth-sdk/transport`: the glasses transport (design_docs/platform/connectivity/
- * glasses-transport). Features send messages and files to an endpoint on the glasses; the
- * transport picks the link. Features never reach a link themselves.
+ * `@mentra/bluetooth-sdk/transport`: the glasses messages (design_docs/platform/connectivity/
+ * glasses-messages). Features send events and requests to a node on the glasses (`asg`, `bes`) and
+ * hear its events; the transport picks the link. Features never reach a link themselves.
  *
- * Messages and files go through the native SDK's transport, the one every app has, with or without
- * JavaScript: it picks the link, waits for one, acknowledges and retries. Messages go over
- * Bluetooth, then Wi-Fi; files to the ASG client over Wi-Fi, and the BES firmware to the BES
- * updater over the BES update channel. The glasses' messages arrive through the SDK's own events,
- * as every glasses message does. On glasses that don't serve the transport (Mentra Live), a send
- * fails at once with `NoRouteError`.
+ * Everything goes through the native SDK's transport, the one every app has, with or without
+ * JavaScript: it picks the link, waits for one, acknowledges, retries and times requests out.
+ * Messages go over Bluetooth, then Wi-Fi; files to the ASG client over Wi-Fi, and the BES firmware
+ * to the BES over the BES update channel. On glasses that don't serve the transport (Mentra Live),
+ * everything fails at once with `GlassesError` `unreachable`.
  */
 // eslint-disable-next-line no-restricted-imports
 import PrivateBluetoothSdkModule from "../_private/BluetoothSdkModule"
-import {createTransport, type Endpoint, type Link, type Transport} from "./transport"
+import type {MessageType} from "./messageType"
+import {createTransport, type Body, type Link, type Node, type Transport} from "./transport"
 
+export type {MessageType} from "./messageType"
 export {
-  NoRouteError,
-  type Endpoint,
-  type GlassesMessage,
+  GlassesError,
+  REQUEST_TIMEOUT_MS,
+  type Body,
+  type GlassesEvent,
   type Link,
+  type MessageOptions,
+  type Node,
   type OutgoingFile,
   type Reply,
+  type RequestOptions,
   type Transport,
 } from "./transport"
 
 let instance: Transport | null = null
+let nextProgressTag = 0
+
+const parse = (text: string): Body => {
+  const value: unknown = JSON.parse(text)
+  return value && typeof value === "object" ? (value as Body) : {}
+}
 
 /** The app's one transport to the connected glasses, made on first use. */
 export function glassesTransport(): Transport {
   if (instance) return instance
   instance = createTransport({
-    send: async (endpoint, message) =>
-      (await PrivateBluetoothSdkModule.transportSend(endpoint, JSON.stringify(message))) as {link: Link},
-    async sendFile(endpoint, file, onProgress) {
+    send: async (to, type, body, options) =>
+      (await PrivateBluetoothSdkModule.transportSend(to, type, JSON.stringify(body), JSON.stringify(options))) as {
+        link: Link
+      },
+    async request(to, type, body, options, timeoutMs, onProgress) {
+      const tag = `p${++nextProgressTag}`
+      const subscription = PrivateBluetoothSdkModule.addListener("transport_event", (event) => {
+        if (event.progressOf === tag) onProgress(parse(event.body))
+      })
+      try {
+        return parse(
+          await PrivateBluetoothSdkModule.transportRequest(
+            to,
+            type,
+            JSON.stringify(body),
+            JSON.stringify(options),
+            timeoutMs,
+            tag,
+          ),
+        )
+      } finally {
+        subscription.remove()
+      }
+    },
+    on(listener) {
+      const subscription = PrivateBluetoothSdkModule.addListener("transport_event", (event) => {
+        if (event.progressOf === undefined)
+          listener({from: event.from as Node, type: event.type as MessageType, body: parse(event.body)})
+      })
+      return () => subscription.remove()
+    },
+    onSession(listener) {
+      const subscription = PrivateBluetoothSdkModule.addListener("transport_session", (event) =>
+        listener(event.node as Node),
+      )
+      return () => subscription.remove()
+    },
+    async sendFile(to, file, onProgress) {
       const subscription = onProgress
         ? PrivateBluetoothSdkModule.addListener("transport_file_progress", (event) => {
-            if (event.endpoint === endpoint && event.name === file.name) onProgress(event.sent, event.total)
+            if (event.endpoint === to && event.name === file.name) onProgress(event.sent, event.total)
           })
         : null
       try {
         return (await PrivateBluetoothSdkModule.transportSendFile(
-          endpoint,
+          to,
           file.path,
           file.name,
           file.size,
@@ -51,8 +97,8 @@ export function glassesTransport(): Transport {
         subscription?.remove()
       }
     },
-    routes: (endpoint: Endpoint) =>
-      JSON.parse(PrivateBluetoothSdkModule.transportRoutes(endpoint)) as {messages: Link[]; files: Link[]},
+    routes: (to: Node) =>
+      JSON.parse(PrivateBluetoothSdkModule.transportRoutes(to)) as {messages: Link[]; files: Link[]},
   })
   return instance
 }

@@ -34,7 +34,7 @@ protocol TransportWifiFiles: AnyObject {
 /// under it. It never brings the link up itself.
 ///
 /// Every edge is reported to the transport, which then tries its waiting sends again.
-final class TransportWifiLink: TransportMessageLink, TransportFileLink, @unchecked Sendable {
+final class TransportWifiLink: MessageLink, TransportFileLink, @unchecked Sendable {
     static let port = 8089
     static let path = "/transport"
     static let filePath = "/transport/file"
@@ -42,16 +42,12 @@ final class TransportWifiLink: TransportMessageLink, TransportFileLink, @uncheck
     static let retryMaxMs: Int64 = 60000
 
     /// The phone's one Wi-Fi link, for `GlassesTransport.shared`.
-    static let shared = TransportWifiLink(transport: .shared, clock: GlassesTransport.realClock()) {
-        GlassesTransport.glassesServe(liveTwoConnected: false,
-                                      transportVersion: GlassesTransport.reportedVersion)
-    }
+    static let shared = TransportWifiLink(transport: .shared, clock: GlassesTransport.realClock())
 
     let name = GlassesTransport.wifi
 
     private let transport: GlassesTransport
-    private let clock: TransportClock
-    private let allowed: () -> Bool
+    private let clock: MessageClock
     private let lock = NSLock()
     private var sockets: TransportWifiSockets?
     private var files: TransportWifiFiles?
@@ -63,10 +59,9 @@ final class TransportWifiLink: TransportMessageLink, TransportFileLink, @uncheck
     /// Bumped on every change of gateway, so a late open or close of an older socket is ignored.
     private var generation = 0
 
-    init(transport: GlassesTransport, clock: TransportClock, allowed: @escaping () -> Bool) {
+    init(transport: GlassesTransport, clock: MessageClock) {
         self.transport = transport
         self.clock = clock
-        self.allowed = allowed
     }
 
     func isUp() -> Bool {
@@ -81,12 +76,12 @@ final class TransportWifiLink: TransportMessageLink, TransportFileLink, @uncheck
         true
     }
 
-    func sendFile(_ endpoint: String, _ file: TransportOutgoingFile,
+    func sendFile(_ to: String, _ file: TransportOutgoingFile,
                   progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
     {
         guard let from = locked({ files }) else { return done("the glasses Wi-Fi service isn't running") }
         guard isUp() else { return done("the Wi-Fi link went down") }
-        let headers = ["X-Transport-Endpoint": endpoint, "X-File-Name": file.name, "X-File-Sha256": file.sha256]
+        let headers = ["X-Transport-Endpoint": to, "X-File-Name": file.name, "X-File-Sha256": file.sha256]
         from.post(Self.filePath, file, headers: headers, progress: progress, done: done)
     }
 
@@ -121,10 +116,10 @@ final class TransportWifiLink: TransportMessageLink, TransportFileLink, @uncheck
         refresh()
     }
 
-    /// Whether the glasses serve the transport may have changed: open the socket if it now can.
-    func refresh() {
+    /// Opens the socket if it can.
+    private func refresh() {
         let start: (String, Int, TransportWifiSockets)? = locked {
-            guard let from = sockets, let at = gateway, socket == nil, !opening, cancelRetry == nil, allowed() else {
+            guard let from = sockets, let at = gateway, socket == nil, !opening, cancelRetry == nil else {
                 return nil
             }
             opening = true

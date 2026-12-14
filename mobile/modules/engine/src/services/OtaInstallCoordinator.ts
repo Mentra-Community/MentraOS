@@ -34,7 +34,7 @@ import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpd
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {hotspotOtaVersionFor, isPhoneOtaProfile} from "./otaModelProfile"
 import {installBesOverPhoneBle, PHONE_BES_SESSION_ID, routesBesOverPhoneBle} from "./phoneBesBleOta"
-import {glassesUpdates} from "@mentra/bluetooth-sdk/ota-transport"
+import {glassesTransport} from "@mentra/bluetooth-sdk/transport"
 import {PHONE_ASG_SESSION_ID, planLive2AsgStep, runLive2AsgStep} from "./live2AsgUpdate"
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
 import {deriveDisplayState, type DisplayState} from "./otaDisplayState"
@@ -2059,7 +2059,7 @@ class OtaInstallCoordinator {
   }
 
   /**
-   * Live 2's system or client over the glasses' update handlers (live2AsgUpdate), beside the BES
+   * Live 2's system or client over the glasses' update requests (live2AsgUpdate), beside the BES
    * leg started earlier, if any. The update finishes once the glasses run the step's version and
    * report the BES's.
    */
@@ -2076,9 +2076,10 @@ class OtaInstallCoordinator {
     try {
       const step = planLive2AsgStep(checked)
       if (!step) throw new Error("The update has nothing for the glasses' client or system")
-      console.log(`[OTA_PROGRESS] Live 2 ${step.component} ${step.version} over the update handlers`)
+      console.log(`[OTA_PROGRESS] Live 2 ${step.component} ${step.version} over the update requests`)
       await runLive2AsgStep(step, {
-        channel: glassesUpdates,
+        request: (type, body, timeoutMs, onProgress) =>
+          glassesTransport().request("asg", type, body, {timeoutMs, onProgress}),
         sourceUrl: async (planned) => {
           if (this.selectedTransport !== "hotspot") return planned.url
           const manifestUrl = await hotspotOtaTransport.endpoint(checked, isCurrentAttempt)
@@ -2095,7 +2096,7 @@ class OtaInstallCoordinator {
       if (!running()) return
       if (step.component === "system") useGlassesStore.getState().setMtkUpdatedThisSession(true)
     } catch (err) {
-      console.warn("[OTA_PROGRESS] Live 2 update handler step failed", err)
+      console.warn("[OTA_PROGRESS] Live 2 update step failed", err)
       this.failPhoneLegs(legs, ownership, isCurrentAttempt, err)
       return
     }

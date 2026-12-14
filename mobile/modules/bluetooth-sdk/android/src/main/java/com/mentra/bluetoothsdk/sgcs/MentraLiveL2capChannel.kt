@@ -232,73 +232,25 @@ class MentraLiveL2capChannel(
  * counting type and payload, at most the BES's `msg_coc`. The payload is bare JSON: 0x30 the ASG
  * client's, 0x50 the BES's. The same on Android and iOS.
  */
+/** Mentra Live 2's message channel: each message is `[length u16 LE][envelope]` in its byte stream. */
 object MessageFraming {
-    const val TYPE_BES: Byte = 0x50
-    const val TYPE_ASG: Byte = 0x30
-
-    /**
-     * Whether a Mentra Live 2 message goes on GATT rather than the message channel: until the
-     * channel is up, the BES's own commands (`phone_hello`, `pair_select`, `cs_hrt`, …) and the ASG
-     * client's `phone_ready`, which the BES needs over GATT before it offers the channel at all.
-     */
-    fun isGattBootstrap(type: Byte, payload: ByteArray, channelUp: Boolean): Boolean =
-            !channelUp &&
-                    (type == TYPE_BES ||
-                            runCatching { JSONObject(String(payload, Charsets.UTF_8)).optString("type") }.getOrNull() ==
-                                    "phone_ready")
-
-    /**
-     * What a K900 string envelope `{"C": …}` from the GATT path becomes on the message channel,
-     * whose type byte already says whose the payload is, so no envelope rides along:
-     * - `C` holding a JSON message: that message, bare, for the ASG client (0x30), or for the BES
-     *   (0x50) when its type is one the BES reads itself;
-     * - any other command name (`cs_…`, `enable_custom_audio_tx`, `android_control_led`): the
-     *   BES's own command object (0x50), as it is minus the GATT wake flag `W`.
-     * Null when [payload] isn't such an envelope, or carries a GATT chunk: it stays on GATT.
-     */
-    fun fromEnvelope(payload: ByteArray, besTypedCommands: Set<String>): Pair<Byte, ByteArray>? {
-        val envelope =
-                try {
-                    org.json.JSONObject(String(payload, Charsets.UTF_8))
-                } catch (_: org.json.JSONException) {
-                    return null
-                }
-        val command = envelope.optString("C", "")
-        if (command.isEmpty()) return null
-        if (!command.startsWith("{")) {
-            envelope.remove("W")
-            return TYPE_BES to envelope.toString().toByteArray(Charsets.UTF_8)
-        }
-        val message =
-                try {
-                    org.json.JSONObject(command)
-                } catch (_: org.json.JSONException) {
-                    return null
-                }
-        if (com.mentra.bluetoothsdk.utils.MessageChunker.isChunkedMessage(message)) return null
-        val type = if (message.optString("type") in besTypedCommands) TYPE_BES else TYPE_ASG
-        return type to command.toByteArray(Charsets.UTF_8)
-    }
-
-    /** One message's bytes, or null when type and payload are over [maxMessage]. */
-    fun encode(type: Byte, payload: ByteArray, maxMessage: Int): ByteArray? {
-        val length = 1 + payload.size
-        if (length > maxMessage) return null
-        val out = ByteArray(2 + length)
-        out[0] = (length and 0xFF).toByte()
-        out[1] = ((length shr 8) and 0xFF).toByte()
-        out[2] = type
-        System.arraycopy(payload, 0, out, 3, payload.size)
+    /** One message's bytes, or null when [payload] is over [maxMessage]. */
+    fun encode(payload: ByteArray, maxMessage: Int): ByteArray? {
+        if (payload.isEmpty() || payload.size > maxMessage) return null
+        val out = ByteArray(2 + payload.size)
+        out[0] = (payload.size and 0xFF).toByte()
+        out[1] = ((payload.size shr 8) and 0xFF).toByte()
+        System.arraycopy(payload, 0, out, 2, payload.size)
         return out
     }
 }
 
 /**
  * Whole messages out of the message channel's byte stream, wherever its SDUs split them.
- * [onMessage] gets each message's type and payload. A length of 0 or over [maxMessage] means the
- * stream can't be read any further: [add] returns false and the owner closes the channel.
+ * [onMessage] gets each message. A length of 0 or over [maxMessage] means the stream can't be read
+ * any further: [add] returns false and the owner closes the channel.
  */
-class MessageReader(private val maxMessage: Int, private val onMessage: (Byte, ByteArray) -> Unit) {
+class MessageReader(private val maxMessage: Int, private val onMessage: (ByteArray) -> Unit) {
     private val buffer = java.io.ByteArrayOutputStream()
 
     fun add(bytes: ByteArray): Boolean {
@@ -313,9 +265,9 @@ class MessageReader(private val maxMessage: Int, private val onMessage: (Byte, B
                 return false
             }
             if (data.size - pos - 2 < length) break
-            val message = data.copyOfRange(pos + 3, pos + 2 + length)
+            val message = data.copyOfRange(pos + 2, pos + 2 + length)
             try {
-                onMessage(data[pos + 2], message)
+                onMessage(message)
             } catch (t: Throwable) {
                 Log.e("LiveL2cap", "L2CAP message: onMessage threw", t)
             }
@@ -409,11 +361,8 @@ class K900FileFrameAssembler(private val onFrame: (ByteArray) -> Unit) {
 }
 
 /**
- * When Mentra Live 2's message channel opens again. The BES offers it in its capabilities; once it
- * did, a channel that closes or fails to open while GATT is still up is opened again after a
- * delay, from [FIRST_DELAY_MS] doubling to [MAX_DELAY_MS], whether or not the BES offers it again
- * first: an offer that comes while the old channel is still closing finds it there and is
- * ignored, so the close itself must bring the channel back.
+ * When Mentra Live 2's message channel opens again: a channel that closes or fails to open while
+ * GATT is still up is opened again after a delay, from [FIRST_DELAY_MS] doubling to [MAX_DELAY_MS].
  */
 class MessageChannelReopen {
     companion object {
@@ -421,29 +370,20 @@ class MessageChannelReopen {
         const val MAX_DELAY_MS = 30_000L
     }
 
-    /** The BES's last offer: its capabilities with `msg_coc`; null before one, or once the link is gone. */
-    var offer: JSONObject? = null
-        private set
     private var delayMs = FIRST_DELAY_MS
-
-    fun offered(caps: JSONObject) {
-        offer = caps
-    }
 
     /** The channel opened: the next close waits the shortest. */
     fun opened() {
         delayMs = FIRST_DELAY_MS
     }
 
-    /** The channel closed, or didn't open, with GATT up: how long until it opens again; null if never offered. */
-    fun closed(): Long? {
-        if (offer == null) return null
+    /** The channel closed, or didn't open, with GATT up: how long until it opens again. */
+    fun closed(): Long {
         return delayMs.also { delayMs = minOf(delayMs * 2, MAX_DELAY_MS) }
     }
 
-    /** The link went down: the next connection's BES offers the channel anew. */
+    /** The link went down: the next connection starts from the shortest wait. */
     fun reset() {
-        offer = null
         delayMs = FIRST_DELAY_MS
     }
 }

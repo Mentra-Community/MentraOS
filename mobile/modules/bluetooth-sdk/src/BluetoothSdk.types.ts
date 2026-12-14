@@ -1391,6 +1391,10 @@ export type BluetoothSdkInternalEvent = Parameters<BluetoothSdkModuleEvents[keyo
 
 export type BluetoothSdkModuleEvents = {
   /** A file the glasses transport is sending: bytes sent of the total, at most once a percent. */
+  /** An event from a glasses node, or a request's progress (`progressOf` set). Body is JSON. */
+  transport_event: (event: {from: string; type: string; body: string; progressOf?: string}) => void
+  /** A glasses node restarted. */
+  transport_session: (event: {node: string}) => void
   transport_file_progress: (event: {endpoint: string; name: string; sent: number; total: number}) => void
   glasses_status: (changed: Partial<GlassesStatus>) => void
   bluetooth_status: (changed: Partial<BluetoothStatus>) => void
@@ -1419,8 +1423,6 @@ export type BluetoothSdkModuleEvents = {
   wifi_forget_result: (event: WifiForgetResultEvent) => void
   saved_wifi_networks: (event: SavedWifiNetworksEvent) => void
   hotspot_status_change: (event: HotspotStatusChangeEvent) => void
-  /** Mentra Live 2's update handlers: an answer or a change, as JSON (update-protocol.md). */
-  update_status: (event: {status: string}) => void
   hotspot_error: (event: HotspotErrorEvent) => void
   photo_response: (event: PhotoResponseEvent) => void
   photo_status: (event: PhotoStatusEvent) => void
@@ -2043,12 +2045,6 @@ export interface GlassesStatus {
    * the glasses send a preview only when the capture asks for one; the SDK keeps photos deferred from 2.
    */
   deferredPhotosVersion?: number
-  /**
-   * The glasses transport's envelope version the glasses serve (`@mentra/bluetooth-sdk/transport`);
-   * absent or 0 on glasses without it, such as Mentra Live. Kept while Bluetooth is down, until the
-   * next glasses report theirs.
-   */
-  transportVersion?: number
   bluetoothName: string
   serialNumber: string
   style: string

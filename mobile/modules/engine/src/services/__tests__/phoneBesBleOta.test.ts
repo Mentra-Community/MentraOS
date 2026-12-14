@@ -77,7 +77,7 @@ describe("besTransferToStatus", () => {
 })
 
 describe("installBesOverPhoneBle", () => {
-  test("downloads only the BES artifact and sends it to the BES updater over the transport", async () => {
+  test("downloads only the BES artifact and sends it to the BES over the transport", async () => {
     plan = [{kind: "mtk", url: "http://x/mtk.zip", sha256: "b".repeat(64)}, besEntry]
     const seen: string[] = []
     sendImpl = async (onProgress) => {
@@ -87,7 +87,7 @@ describe("installBesOverPhoneBle", () => {
     const out = await installBesOverPhoneBle(result, (s) => seen.push(`${s.phase}:${s.stepPercent}:${s.status}`))
     const path = `/docs/ota_artifacts/${besEntry.sha256}`
     expect(sent).toEqual([
-      {endpoint: "bes-updater", file: {path, name: "update_ota.bin", size: 10, sha256: besEntry.sha256}},
+      {endpoint: "bes", file: {path, name: "update_ota.bin", size: 10, sha256: besEntry.sha256}},
     ])
     expect(out).toEqual({filePath: path})
     expect(seen).toEqual([
@@ -113,7 +113,7 @@ describe("installBesOverPhoneBle", () => {
 
   test("wraps a failed send", async () => {
     sendImpl = async () => {
-      throw new Error("No route to bes-updater: BES rejected segment CRC at 16384 (0)")
+      throw new Error("BES rejected segment CRC at 16384 (0)")
     }
     const error = await installBesOverPhoneBle(result, () => {}).catch((e) => e)
     expect(error).toBeInstanceOf(PhoneBesBleOtaError)

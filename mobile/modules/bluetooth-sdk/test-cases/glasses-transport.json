@@ -1,265 +1,110 @@
 {
-  "about": "The phone's glasses transport, the same cases for its Kotlin (GlassesTransportCasesTest) and Swift (GlassesTransportCasesTests) ports. Each case starts at time 0 with the phone's session \"p\", links bluetooth then wifi to the asg endpoint, both up, and glasses that serve the transport; ackMs 100, giveUpMs 600. Steps: send (a message type), link (up or down; a link coming up tells the transport), served, peer (the glasses the links reach, null when the device is disposed), advance (ms), ack (seq of ours, on a link), receive (a glasses message: session, seq, type, on a link), receiveText (raw text, with whether it was a frame), ownLink (whether the device's own link reaches glasses that don't serve the transport; false at the start), expect (whether the glasses are reachable, frames each link sent as \"msg <type> #<seq>\" or \"ack <session>#<seq>\", messages delivered as \"<type> via <link>\", results as \"<type> acked over <link>\" or \"<type> failed: <reason>\", each list since the last expect).",
+  "about": "The phone's end of the glasses messages, beyond the shared node (test-cases/glasses-messages.json): whether the glasses are reachable, the glasses changing, and whole files. The same cases for its Kotlin (GlassesTransportCasesTest) and Swift (GlassesTransportCasesTests) ports. Each case starts at time 0 with routes bluetooth then wifi to the asg node, both up. Steps: send (an event type to asg), link (up or down; a link coming up tells the transport), ownLink (whether the device's own link reaches the ASG client; false at the start), peer (the glasses the links reach, null when the device is disposed), advance (ms), expect (whether the glasses are reachable, results as \"<type> acked over <link>\" or \"<type> failed: <reason>\", each list since the last expect).",
   "cases": [
-    {
-      "name": "glasses that serve the transport are reachable while any link is up",
-      "steps": [
-        {"expect": {"reachable": true}},
-        {"link": "bluetooth", "up": false},
-        {"expect": {"reachable": true}},
-        {"link": "wifi", "up": false},
-        {"expect": {"reachable": false}},
-        {"link": "wifi", "up": true},
-        {"expect": {"reachable": true}}
-      ]
-    },
-    {
-      "name": "glasses that don't serve the transport are reachable while the device's own link is",
-      "steps": [
-        {"served": false},
-        {"expect": {"reachable": false}},
-        {"ownLink": true},
-        {"expect": {"reachable": true}},
-        {"link": "bluetooth", "up": false},
-        {"link": "wifi", "up": false},
-        {"expect": {"reachable": true}}
-      ]
-    },
-    {
-      "name": "a message goes over Bluetooth when it's up, and ends when acknowledged",
-      "steps": [
-        {"send": "battery"},
-        {"expect": {"sent": {"bluetooth": ["msg battery #1"], "wifi": []}, "results": []}},
-        {"ack": 1, "on": "bluetooth"},
-        {"advance": 1000},
-        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "results": ["battery acked over bluetooth"]}}
-      ]
-    },
-    {
-      "name": "a message goes over Wi-Fi when only Wi-Fi is up",
-      "steps": [
-        {"link": "bluetooth", "up": false},
-        {"send": "battery"},
-        {"ack": 1, "on": "wifi"},
-        {"expect": {"sent": {"bluetooth": [], "wifi": ["msg battery #1"]}, "results": ["battery acked over wifi"]}}
-      ]
-    },
-    {
-      "name": "an unacknowledged message is tried again, at once on another link when its link goes down, with its sequence number",
-      "steps": [
-        {"send": "take_photo"},
-        {"advance": 100},
-        {"expect": {"sent": {"bluetooth": ["msg take_photo #1", "msg take_photo #1"], "wifi": []}}},
-        {"link": "bluetooth", "up": false},
-        {"expect": {"sent": {"bluetooth": [], "wifi": ["msg take_photo #1"]}}},
-        {"ack": 1, "on": "wifi"},
-        {"expect": {"results": ["take_photo acked over wifi"]}}
-      ]
-    },
-    {
-      "name": "a message waits for a link, and goes the moment one comes up",
-      "steps": [
-        {"link": "bluetooth", "up": false},
-        {"link": "wifi", "up": false},
-        {"send": "battery"},
-        {"advance": 250},
-        {"expect": {"sent": {"bluetooth": [], "wifi": []}}},
-        {"link": "wifi", "up": true},
-        {"expect": {"sent": {"bluetooth": [], "wifi": ["msg battery #1"]}, "results": []}},
-        {"advance": 99},
-        {"expect": {"sent": {"bluetooth": [], "wifi": []}}}
-      ]
-    },
-    {
-      "name": "a message nobody acknowledges fails",
-      "steps": [
-        {"send": "battery"},
-        {"advance": 500},
-        {"expect": {"results": []}},
-        {"advance": 100},
-        {"expect": {"results": ["battery failed: no acknowledgement"]}},
-        {"ack": 1, "on": "bluetooth"},
-        {"expect": {"results": []}}
-      ]
-    },
-    {
-      "name": "glasses that don't serve the transport get nothing",
-      "steps": [
-        {"served": false},
-        {"send": "battery"},
-        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "results": ["battery failed: the glasses don't serve the transport"]}}
-      ]
-    },
-    {
-      "name": "the glasses' messages are acknowledged on their link, every copy, and delivered once",
-      "steps": [
-        {"receive": {"session": "g", "seq": 1, "type": "battery_status"}, "on": "bluetooth"},
-        {"receive": {"session": "g", "seq": 1, "type": "battery_status"}, "on": "wifi"},
-        {"receive": {"session": "g", "seq": 2, "type": "photo_response"}, "on": "wifi"},
-        {"expect": {
-          "sent": {"bluetooth": ["ack g#1"], "wifi": ["ack g#1", "ack g#2"]},
-          "delivered": ["battery_status via bluetooth", "photo_response via wifi"]
-        }}
-      ]
-    },
-    {
-      "name": "the glasses restarting starts their sequence numbers over",
-      "steps": [
-        {"receive": {"session": "g", "seq": 1, "type": "a"}, "on": "bluetooth"},
-        {"receive": {"session": "h", "seq": 1, "type": "b"}, "on": "bluetooth"},
-        {"expect": {"delivered": ["a via bluetooth", "b via bluetooth"]}}
-      ]
-    },
-    {
-      "name": "an acknowledgement from before this session ends nothing",
-      "steps": [
-        {"send": "battery"},
-        {"receiveText": "{\"type\":\"transport_ack\",\"v\":1,\"endpoint\":\"asg\",\"session\":\"old\",\"seq\":1}", "on": "bluetooth", "frame": true},
-        {"expect": {"results": []}}
-      ]
-    },
-    {
-      "name": "what waits fails when other glasses come up, and when the device is disposed",
-      "steps": [
-        {"link": "bluetooth", "up": false},
-        {"link": "wifi", "up": false},
-        {"peer": "A"},
-        {"send": "take_photo"},
-        {"peer": "A"},
-        {"expect": {"results": []}},
-        {"peer": "B"},
-        {"expect": {"results": ["take_photo failed: the glasses changed"]}},
-        {"send": "battery"},
-        {"peer": null},
-        {"link": "bluetooth", "up": true},
-        {"advance": 1000},
-        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "results": ["battery failed: the glasses changed"]}}
-      ]
-    },
-    {
-      "name": "a frame of a later version is read, its fields this version doesn't know ignored",
-      "steps": [
-        {"receiveText": "{\"type\":\"transport\",\"v\":2,\"endpoint\":\"asg\",\"session\":\"g\",\"seq\":1,\"priority\":\"high\",\"message\":{\"type\":\"a\"}}", "on": "bluetooth", "frame": true},
-        {"expect": {"sent": {"bluetooth": ["ack g#1"], "wifi": []}, "delivered": ["a via bluetooth"]}}
-      ]
-    },
-    {
-      "name": "text that isn't a transport frame is left to the caller",
-      "steps": [
-        {"receiveText": "{\"type\":\"battery_status\",\"level\":80}", "on": "bluetooth", "frame": false},
-        {"receiveText": "{\"type\":\"transport\",\"v\":0,\"endpoint\":\"asg\",\"session\":\"g\",\"seq\":1,\"message\":{\"type\":\"a\"}}", "on": "bluetooth", "frame": false},
-        {"receiveText": "not json", "on": "bluetooth", "frame": false},
-        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "delivered": []}}
-      ]
-    }
+    {"name": "the glasses are reachable while any route to the ASG client is up", "steps": [
+      {"expect": {"reachable": true}},
+      {"link": "bluetooth", "up": false},
+      {"expect": {"reachable": true}},
+      {"link": "wifi", "up": false},
+      {"expect": {"reachable": false}},
+      {"link": "wifi", "up": true},
+      {"expect": {"reachable": true}}
+    ]},
+    {"name": "with no route up, the glasses are reachable while the device's own link is", "steps": [
+      {"link": "bluetooth", "up": false},
+      {"link": "wifi", "up": false},
+      {"expect": {"reachable": false}},
+      {"ownLink": true},
+      {"expect": {"reachable": true}}
+    ]},
+    {"name": "what waits fails when other glasses come up, and when the device is disposed", "steps": [
+      {"link": "bluetooth", "up": false},
+      {"link": "wifi", "up": false},
+      {"peer": "A"},
+      {"send": "take_photo"},
+      {"peer": "A"},
+      {"expect": {"results": []}},
+      {"peer": "B"},
+      {"expect": {"results": ["take_photo failed: the glasses changed"]}},
+      {"send": "battery"},
+      {"peer": null},
+      {"link": "bluetooth", "up": true},
+      {"advance": 1000},
+      {"expect": {"results": ["battery failed: the glasses changed"]}}
+    ]}
   ],
-  "aboutFiles": "fileCases: files to an endpoint. Each case starts at time 0 with file links wifi (carries every file) then bluetooth (carries no file that needs a fast link) to asg, both up, none to bes-updater, and glasses that serve the transport; ackMs 100, fileWaitMs 600. Steps: sendFile (a file name, with fast when it needs a fast link and endpoint when not asg), link (up or down; silent when it doesn't tell the transport), served, peer, advance (ms), finish (a link ends its oldest file in flight, with error when it failed), expect (files each link started, results as \"<name> sent over <link>\" or \"<name> failed: <reason>\", each since the last expect).",
+  "aboutFiles": "fileCases: files to a node. Each case starts at time 0 with file links wifi (carries every file) then bluetooth (carries no file that needs a fast link) to asg, both up, none to bes; fileWaitMs 600, and a waiting file looks for a link every 100 ms. Steps: sendFile (a file name, with fast when it needs a fast link and to when not asg), link (up or down; silent when it doesn't tell the transport), peer, advance (ms), finish (a link ends its oldest file in flight, with error when it failed), expect (files each link started, results as \"<name> sent over <link>\" or \"<name> failed: <reason>\", each since the last expect).",
   "fileCases": [
-    {
-      "name": "a file goes over the first link up that carries it, and ends when that link has sent it all",
-      "steps": [
-        {"sendFile": "a.apk"},
-        {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": []}, "results": []}},
-        {"finish": "wifi"},
-        {"expect": {"results": ["a.apk sent over wifi"]}}
-      ]
-    },
-    {
-      "name": "a file goes over Bluetooth when Wi-Fi is down",
-      "steps": [
-        {"link": "wifi", "up": false},
-        {"sendFile": "a.apk"},
-        {"finish": "bluetooth"},
-        {"expect": {"started": {"wifi": [], "bluetooth": ["a.apk"]}, "results": ["a.apk sent over bluetooth"]}}
-      ]
-    },
-    {
-      "name": "a file that needs a fast link waits for Wi-Fi while only Bluetooth is up",
-      "steps": [
-        {"link": "wifi", "up": false},
-        {"sendFile": "system.zip", "fast": true},
-        {"advance": 300},
-        {"expect": {"started": {"wifi": [], "bluetooth": []}, "results": []}},
-        {"link": "wifi", "up": true},
-        {"finish": "wifi"},
-        {"expect": {"started": {"wifi": ["system.zip"], "bluetooth": []}, "results": ["system.zip sent over wifi"]}}
-      ]
-    },
-    {
-      "name": "a link that came up without saying so is found at the next look",
-      "steps": [
-        {"link": "wifi", "up": false},
-        {"link": "bluetooth", "up": false},
-        {"sendFile": "a.apk"},
-        {"link": "wifi", "up": true, "silent": true},
-        {"expect": {"started": {"wifi": [], "bluetooth": []}}},
-        {"advance": 100},
-        {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": []}}}
-      ]
-    },
-    {
-      "name": "a file with no link up by the deadline fails, naming what it waited for",
-      "steps": [
-        {"link": "wifi", "up": false},
-        {"link": "bluetooth", "up": false},
-        {"sendFile": "a.apk"},
-        {"advance": 599},
-        {"expect": {"results": []}},
-        {"advance": 1},
-        {"expect": {"results": ["a.apk failed: a.apk waited 600 ms for wifi or bluetooth"]}}
-      ]
-    },
-    {
-      "name": "a file that failed on one link goes over the next, and a failed link is passed over until a link changes",
-      "steps": [
-        {"sendFile": "a.apk"},
-        {"finish": "wifi", "error": "the glasses answered 500"},
-        {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": ["a.apk"]}}},
-        {"finish": "bluetooth", "error": "busy"},
-        {"advance": 300},
-        {"expect": {"started": {"wifi": [], "bluetooth": []}, "results": []}},
-        {"link": "bluetooth", "up": false},
-        {"finish": "wifi"},
-        {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": []}, "results": ["a.apk sent over wifi"]}}
-      ]
-    },
-    {
-      "name": "a file that failed everywhere fails at the deadline with the last reason",
-      "steps": [
-        {"sendFile": "a.apk"},
-        {"finish": "wifi", "error": "refused"},
-        {"finish": "bluetooth", "error": "busy"},
-        {"advance": 600},
-        {"expect": {"results": ["a.apk failed: a.apk waited 600 ms for wifi or bluetooth (last: busy)"]}}
-      ]
-    },
-    {
-      "name": "glasses that don't serve the transport fail a file at once",
-      "steps": [
-        {"served": false},
-        {"sendFile": "a.apk"},
-        {"expect": {"started": {"wifi": [], "bluetooth": []}, "results": ["a.apk failed: the glasses don't serve the transport"]}}
-      ]
-    },
-    {
-      "name": "a file to an endpoint no link carries it to fails at once",
-      "steps": [
-        {"sendFile": "a.bin", "endpoint": "bes-updater"},
-        {"expect": {"results": ["a.bin failed: no link carries a.bin"]}}
-      ]
-    },
-    {
-      "name": "files waiting or in flight fail when other glasses come up, and a late end is ignored",
-      "steps": [
-        {"peer": "A"},
-        {"link": "wifi", "up": false},
-        {"sendFile": "a.apk"},
-        {"sendFile": "system.zip", "fast": true},
-        {"peer": "B"},
-        {"finish": "bluetooth"},
-        {"advance": 1000},
-        {"expect": {"started": {"wifi": [], "bluetooth": ["a.apk"]}, "results": ["a.apk failed: the glasses changed", "system.zip failed: the glasses changed"]}}
-      ]
-    }
+    {"name": "a file goes over the first link up that carries it, and ends when that link has sent it all", "steps": [
+      {"sendFile": "a.apk"},
+      {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": []}, "results": []}},
+      {"finish": "wifi"},
+      {"expect": {"results": ["a.apk sent over wifi"]}}
+    ]},
+    {"name": "a file goes over Bluetooth when Wi-Fi is down", "steps": [
+      {"link": "wifi", "up": false},
+      {"sendFile": "a.apk"},
+      {"finish": "bluetooth"},
+      {"expect": {"started": {"wifi": [], "bluetooth": ["a.apk"]}, "results": ["a.apk sent over bluetooth"]}}
+    ]},
+    {"name": "a file that needs a fast link waits for Wi-Fi while only Bluetooth is up", "steps": [
+      {"link": "wifi", "up": false},
+      {"sendFile": "system.zip", "fast": true},
+      {"advance": 300},
+      {"expect": {"started": {"wifi": [], "bluetooth": []}, "results": []}},
+      {"link": "wifi", "up": true},
+      {"finish": "wifi"},
+      {"expect": {"started": {"wifi": ["system.zip"], "bluetooth": []}, "results": ["system.zip sent over wifi"]}}
+    ]},
+    {"name": "a link that came up without saying so is found at the next look", "steps": [
+      {"link": "wifi", "up": false},
+      {"link": "bluetooth", "up": false},
+      {"sendFile": "a.apk"},
+      {"link": "wifi", "up": true, "silent": true},
+      {"expect": {"started": {"wifi": [], "bluetooth": []}}},
+      {"advance": 100},
+      {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": []}}}
+    ]},
+    {"name": "a file with no link up by the deadline fails, naming what it waited for", "steps": [
+      {"link": "wifi", "up": false},
+      {"link": "bluetooth", "up": false},
+      {"sendFile": "a.apk"},
+      {"advance": 599},
+      {"expect": {"results": []}},
+      {"advance": 1},
+      {"expect": {"results": ["a.apk failed: a.apk waited 600 ms for wifi or bluetooth"]}}
+    ]},
+    {"name": "a file that failed on one link goes over the next, and a failed link is passed over until a link changes", "steps": [
+      {"sendFile": "a.apk"},
+      {"finish": "wifi", "error": "the glasses answered 500"},
+      {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": ["a.apk"]}}},
+      {"finish": "bluetooth", "error": "busy"},
+      {"advance": 300},
+      {"expect": {"started": {"wifi": [], "bluetooth": []}, "results": []}},
+      {"link": "bluetooth", "up": false},
+      {"finish": "wifi"},
+      {"expect": {"started": {"wifi": ["a.apk"], "bluetooth": []}, "results": ["a.apk sent over wifi"]}}
+    ]},
+    {"name": "a file that failed everywhere fails at the deadline with the last reason", "steps": [
+      {"sendFile": "a.apk"},
+      {"finish": "wifi", "error": "refused"},
+      {"finish": "bluetooth", "error": "busy"},
+      {"advance": 600},
+      {"expect": {"results": ["a.apk failed: a.apk waited 600 ms for wifi or bluetooth (last: busy)"]}}
+    ]},
+    {"name": "a file to an endpoint no link carries it to fails at once", "steps": [
+      {"sendFile": "a.bin", "to": "bes"},
+      {"expect": {"results": ["a.bin failed: no link carries a.bin"]}}
+    ]},
+    {"name": "files waiting or in flight fail when other glasses come up, and a late end is ignored", "steps": [
+      {"peer": "A"},
+      {"link": "wifi", "up": false},
+      {"sendFile": "a.apk"},
+      {"sendFile": "system.zip", "fast": true},
+      {"peer": "B"},
+      {"finish": "bluetooth"},
+      {"advance": 1000},
+      {"expect": {"started": {"wifi": [], "bluetooth": ["a.apk"]}, "results": ["a.apk failed: the glasses changed", "system.zip failed: the glasses changed"]}}
+    ]}
   ]
 }

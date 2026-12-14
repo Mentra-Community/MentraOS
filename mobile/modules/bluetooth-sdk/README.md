@@ -678,7 +678,7 @@ Engine coordinator:
   (`besBleOta.validateImage`) without exposing native module internals.
 - `@mentra/bluetooth-sdk/transport` sends messages and files to the glasses'
   endpoints, over whichever link is up. A Mentra Live 2 BES image goes to
-  `glassesTransport().sendFile("bes-updater", …)`, which carries it over the
+  `glassesTransport().sendFile("bes", …)`, which carries it over the
   BES update channel and resolves once the BES applied it; a file to the ASG
   client (`"asg"`) goes over the glasses Wi-Fi link while it is up.
 

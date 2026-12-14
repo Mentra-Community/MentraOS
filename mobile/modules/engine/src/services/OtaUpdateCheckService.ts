@@ -446,7 +446,9 @@ export async function checkForOtaUpdate(
       updates,
       mtkPatch,
       besVersion: versionJson?.bes_firmware?.version || null,
-      isApkDowngrade: apkDirection === "downgrade",
+      // Mentra Live 2 installs whatever client the manifest pins, older or newer, the same way,
+      // keeping the glasses' data: there is no downgrade to tell apart.
+      isApkDowngrade: !live2 && apkDirection === "downgrade",
       manifestBody: versionJson ? JSON.stringify(versionJson) : null,
       releaseVersion: resolveOtaReleaseVersion({
         manifestReleaseVersion: versionJson.releaseVersion,
