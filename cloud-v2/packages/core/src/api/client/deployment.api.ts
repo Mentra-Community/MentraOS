@@ -21,6 +21,7 @@ export const DEFAULT_MINIAPP_PACKAGES = [
   "com.mentra.livestreamer",
   "com.mentra.merge",
   "com.mentra.notes",
+  "com.mentra.documentation",
   "com.mentra.captions",
   "com.mentra.navigation",
   "com.mentra.recorder",
