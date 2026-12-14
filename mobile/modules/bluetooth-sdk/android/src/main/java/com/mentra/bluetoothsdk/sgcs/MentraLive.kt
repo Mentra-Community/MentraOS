@@ -6471,6 +6471,8 @@ class MentraLive : SGCManager() {
                     Log.e(TAG, "Error parsing sr_tpevt", e)
                 }
             }
+            // The BES couldn't hand a phone message to the glasses' Android (off, or still booting).
+            "sr_mdfail" -> json.optJSONObject("B").let { Log.d(TAG, "BES couldn't deliver ${it?.optString("type")}: ${it?.optString("reason")}") }
             else -> {
                 Log.d(TAG, "Unknown K900 command: " + command)
 
