@@ -683,6 +683,13 @@ class AcsMeetingService {
   private lastMicLevel: {meanAbs: number; peak: number} | null = null
   /** Guards [releaseHostState] so a remote hang-up followed by an explicit leave releases once. */
   private hostStateReleased = true
+  /**
+   * The native sign-in started last, and what it signed in with. Native keeps one prepared agent
+   * and a second `prepareAgent` throws it away to sign in again, so a sign-in started early (at
+   * Create and join, while the meeting is created) is shared with the join that follows instead of
+   * repeated. Forgotten once a join or a leave has used or disposed of the agent.
+   */
+  private preparedAgent: {key: string; done: Promise<void>} | null = null
   /** Read-only observers of a meeting ending; see [onMeetingReleased]. */
   private readonly releasedListeners = new Set<(instanceId: string) => void>()
 
@@ -895,6 +902,38 @@ class AcsMeetingService {
     displayName?: string
     identityMode?: "guest" | "teams-user"
   }): Promise<void> {
+    const key = JSON.stringify([args.token, args.displayName ?? null, args.identityMode ?? "guest"])
+    const current = this.preparedAgent
+    if (current?.key === key) {
+      softapTrace("acs_prepare_agent_shared", {})
+      return current.done
+    }
+    const done = this.signInAgent(args)
+    const prepared = {key, done}
+    this.preparedAgent = prepared
+    // A failed sign-in is not shared: the next caller tries again.
+    done.catch(() => {
+      if (this.preparedAgent === prepared) this.preparedAgent = null
+    })
+    return done
+  }
+
+  /**
+   * Dispose of a sign-in no call took, for a person who left before joining. A call in progress
+   * owns its agent, and this leaves it alone.
+   */
+  async discardPreparedAgent(): Promise<void> {
+    if (!this.preparedAgent || this.owner) return
+    this.preparedAgent = null
+    softapTrace("acs_prepare_agent_discarded", {})
+    await getNative()?.leave()
+  }
+
+  private async signInAgent(args: {
+    token: string
+    displayName?: string
+    identityMode?: "guest" | "teams-user"
+  }): Promise<void> {
     // iOS creates its agent after the host's hotspot/default-route wait so signaling starts
     // on the post-handoff route instead of reusing an agent signed in over the previous Wi-Fi.
     if (Platform.OS === "ios") {
@@ -965,6 +1004,8 @@ class AcsMeetingService {
     }
     const generation = ++this.callGeneration
     this.hostStateReleased = false
+    // Native takes the prepared agent for this join, or disposes of it for one that does not match.
+    this.preparedAgent = null
     this.owner = packageName
     this.identity = identity
     // Only a whep source has a URL to re-feed on recovery; softap rebuilds instead.
@@ -1198,6 +1239,7 @@ class AcsMeetingService {
       softapTrace("acs_native_leave_ignored", {packageName, owner: this.owner})
       return
     }
+    this.preparedAgent = null
     const native = getNative()
     const startedAt = Date.now()
     softapTrace("acs_native_leave", {packageName, nativeLoaded: Boolean(native)})
@@ -1237,6 +1279,7 @@ class AcsMeetingService {
       return {completed: true}
     }
     this.cancelPhotoOverlay()
+    this.preparedAgent = null
     const native = getNative()
     if (!native?.leaveAndAwait) {
       // The fallback is the case the cleanup barrier was built for: this build's leave returns

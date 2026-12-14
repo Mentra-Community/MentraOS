@@ -14,6 +14,7 @@ const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url
 const methods = [
   "ensureMeetingStateBridge",
   "leaveMeetingForApp",
+  "dropMeetingSignIn",
   "joinGlassesVideoMeeting",
   "createMeetingAttempt",
   "checkpointMeetingAttempt",
@@ -138,6 +139,7 @@ function buildFixture(gates: Gates) {
   )
   const host = new Host()
   host.meetingCredentialRequests = new Map()
+  host.meetingSignIns = new Map()
   const events: unknown[] = []
   host.sendToMiniapp = (owner: string, state: unknown) => events.push({owner, state})
   host.meetingAttemptSeq = 0
@@ -404,6 +406,7 @@ function permissionGateFixture(granted: boolean) {
   )
   const host = new Host()
   host.meetingCredentialRequests = new Map()
+  host.meetingSignIns = new Map()
   host.sendResult = (
     _pkg: string,
     _id: string,

@@ -1528,6 +1528,22 @@ describe("SoftAP agent preparation", () => {
     expect(prepareAgent).toHaveBeenCalledWith({token: "tok", displayName: "Mentra Call"})
   })
 
+  test("a sign-in in flight is shared with the join's, and a leave forgets it", async () => {
+    const prepareAgent = mock(async () => ({state: "connecting" as const, muted: false}))
+    const native = {...fakeNative(), prepareAgent}
+    setAcsMeetingNativeForTests(native)
+
+    await Promise.all([
+      acsMeetingService.prepareAgent({token: "shared-tok", displayName: "Mentra Call"}),
+      acsMeetingService.prepareAgent({token: "shared-tok", displayName: "Mentra Call"}),
+    ])
+    expect(prepareAgent).toHaveBeenCalledTimes(1)
+    await acsMeetingService.discardPreparedAgent()
+    expect(native.leave).toHaveBeenCalledTimes(1)
+    await acsMeetingService.prepareAgent({token: "shared-tok", displayName: "Mentra Call"})
+    expect(prepareAgent).toHaveBeenCalledTimes(2)
+  })
+
   test("prepareAgent is a no-op on a host that predates it", async () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)

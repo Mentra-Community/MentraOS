@@ -1739,6 +1739,14 @@ class LocalMiniappRuntime {
           .catch((error) => console.warn(`${LOG_TAG}: prepared link release failed for ${packageName}`, error))
           .finally(() => this.sendResult(packageName, requestId, true))
         break
+      case MiniappRequestType.MEETING_SIGN_IN:
+        void this.handleMeetingSignIn(packageName, payload, requestId)
+        break
+      case MiniappRequestType.MEETING_SIGN_OUT:
+        void this.dropMeetingSignIn(packageName)
+          .catch((error) => console.warn(`${LOG_TAG}: Teams sign-in drop failed for ${packageName}`, error))
+          .finally(() => this.sendResult(packageName, requestId, true))
+        break
       case MiniappRequestType.MEETING_ADMIT:
         void this.handleMeetingAdmit(packageName, payload, requestId)
         break
@@ -4739,6 +4747,74 @@ class LocalMiniappRuntime {
 
   /** Startup owns the hotspot before ACS has an owner. Closing the app must retire both. */
   private readonly meetingCredentialRequests = new Map<string, object>()
+  /**
+   * A Teams sign-in a miniapp started before it had the meeting (MEETING_SIGN_IN), by package. The
+   * join with the same miniapp credential takes its credential, and its native sign-in through
+   * {@link acsMeetingService.prepareAgent}, which shares one in flight.
+   */
+  private readonly meetingSignIns = new Map<
+    string,
+    {legacyToken?: string; credential: ReturnType<typeof meetingCredential>; dropped: boolean}
+  >()
+
+  /**
+   * Sign in to Teams while the miniapp creates the meeting: the sign-in needs the credential, never
+   * the meeting. On the glasses' hotspot the phone has no internet of its own until the link has
+   * settled, so the sign-in waits for a prepared link the same way the join does.
+   */
+  private async handleMeetingSignIn(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    try {
+      if (!meetingConfiguration().enabled) throw new Error("Native meetings are disabled by this deployment")
+      if (!this.connectedApps.get(packageName)?.installedManifest?.permissions?.some((p) => p.type === "CAMERA")) {
+        throw new Error("Signing in to a meeting needs the CAMERA permission")
+      }
+      // Signing in replaces native's agent, so it must never run under a call.
+      if (this.meetingAttempt || acsMeetingService.ownerPackage()) throw new Error("A meeting is already in progress")
+      const legacyToken = typeof payload.token === "string" ? payload.token : undefined
+      const displayName = typeof payload.displayName === "string" ? payload.displayName : undefined
+      const credential = meetingCredential(legacyToken)
+      credential.catch(() => undefined)
+      const signIn = {legacyToken, credential, dropped: false}
+      this.meetingSignIns.set(packageName, signIn)
+      const startedAt = Date.now()
+      softapTrace("meeting_sign_in_begin", {packageName, hasDisplayName: Boolean(displayName)})
+      try {
+        const {token, identityMode} = await credential
+        await meetingLinks.settled(packageName)
+        // A join that took it meanwhile signs in with the same arguments, and shares this sign-in.
+        if (signIn.dropped) throw new Error("The sign-in was dropped")
+        await acsMeetingService.prepareAgent({token, displayName, identityMode})
+      } catch (error) {
+        softapTraceFailure("meeting_sign_in_failed", {
+          packageName,
+          durationMs: Date.now() - startedAt,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+        throw error
+      }
+      softapTrace("meeting_sign_in_done", {packageName, durationMs: Date.now() - startedAt})
+      this.sendResult(packageName, requestId, true)
+    } catch (error) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: error instanceof Error ? error.message : "Teams sign-in failed",
+      })
+    }
+  }
+
+  /** Forget [packageName]'s early sign-in, and sign its agent out unless a call has it. */
+  private async dropMeetingSignIn(packageName: string): Promise<void> {
+    const signIn = this.meetingSignIns.get(packageName)
+    if (!signIn) return
+    signIn.dropped = true
+    this.meetingSignIns.delete(packageName)
+    if (this.meetingAttempt) return
+    await acsMeetingService.discardPreparedAgent()
+  }
 
   private async handleMeetingIdentity(packageName: string, requestId?: string): Promise<void> {
     try {
@@ -4790,6 +4866,7 @@ class LocalMiniappRuntime {
 
   private async leaveMeetingForApp(packageName: string): Promise<void> {
     this.meetingCredentialRequests.delete(packageName)
+    void this.dropMeetingSignIn(packageName).catch(() => undefined)
     const attempt = this.meetingAttempt
     if (attempt?.packageName === packageName) {
       await this.retireMeetingAttempt({attempt})
@@ -4900,7 +4977,12 @@ class LocalMiniappRuntime {
       if (!configuration.externalBackendAllowed && videoSource.type !== "softap") {
         throw new Error("Private meetings require direct glasses video")
       }
-      const credential = await meetingCredential(legacyToken)
+      // A sign-in started before the meeting existed already has the credential, and its agent.
+      const signIn = this.meetingSignIns.get(packageName)
+      this.meetingSignIns.delete(packageName)
+      const credential = await (signIn && signIn.legacyToken === legacyToken
+        ? signIn.credential
+        : meetingCredential(legacyToken))
       if (this.meetingCredentialRequests.get(packageName) !== credentialRequest) {
         throw new Error("Meeting join was cancelled")
       }

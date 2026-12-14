@@ -3,7 +3,13 @@ import {readFileSync} from "node:fs"
 
 // Run the real host boundary without initializing the Expo/hardware singleton.
 const source = readFileSync(new URL("../LocalMiniappRuntime.ts", import.meta.url), "utf8")
-const methods = ["handleMeetingJoin", "leaveMeetingForApp", "handleMeetingCreate", "handleMeetingRetire"]
+const methods = [
+  "handleMeetingJoin",
+  "leaveMeetingForApp",
+  "dropMeetingSignIn",
+  "handleMeetingCreate",
+  "handleMeetingRetire",
+]
   .map((name) => {
     const start = source.search(new RegExp(`^  private async ${name}\\(`, "m"))
     if (start < 0) throw new Error(`Missing ${name}`)
@@ -53,6 +59,7 @@ function fixture() {
   Object.assign(host, {
     connectedApps: new Map(),
     meetingCredentialRequests: new Map(),
+    meetingSignIns: new Map(),
     ensureMeetingStateBridge: () => {},
     requireManifestPermission: () => true,
     requireOsPermission: async () => true,

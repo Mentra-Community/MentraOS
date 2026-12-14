@@ -240,6 +240,7 @@ export type {SpeakerModule} from "./modules/speaker"
 export type {
   MeetingModule,
   MeetingJoinOptions,
+  MeetingSignInOptions,
   MeetingCreateOptions,
   CreatedMeeting,
   MeetingConfiguration,

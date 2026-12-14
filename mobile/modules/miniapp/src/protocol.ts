@@ -341,6 +341,13 @@ export enum MiniappRequestType {
   MEETING_PREPARE = "miniapp_meeting_prepare",
   /** Give back a link MEETING_PREPARE holds, for a person who left without joining. */
   MEETING_PREPARE_RELEASE = "miniapp_meeting_prepare_release",
+  /**
+   * Sign in to Teams ahead of a join, while the meeting it is for is still being created. The next
+   * join with the same credential takes the sign-in.
+   */
+  MEETING_SIGN_IN = "miniapp_meeting_sign_in",
+  /** Drop a MEETING_SIGN_IN no join took. */
+  MEETING_SIGN_OUT = "miniapp_meeting_sign_out",
   MEETING_LEAVE = "miniapp_meeting_leave",
   /** Terminate the meeting for everyone, not just this device. See `meeting.end()`. */
   MEETING_END = "miniapp_meeting_end",

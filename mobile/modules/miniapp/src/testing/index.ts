@@ -370,6 +370,8 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       retire: ok,
       prepare: ok,
       releasePrepared: ok,
+      signIn: ok,
+      signOut: ok,
       leave: ok,
       pauseVideoPublisher: async () => ({pauseId: "pause-1"}),
       resumeVideoPublisher: ok,

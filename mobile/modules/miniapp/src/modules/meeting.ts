@@ -108,6 +108,14 @@ export interface MeetingJoinOptions {
   origin?: MeetingOrigin
 }
 
+/** A Teams sign-in ahead of {@link MeetingModule.join}. Same credential and name as the join it is for. */
+export interface MeetingSignInOptions {
+  provider: MeetingProvider
+  /** Legacy consumer credential. Omit when getConfiguration().credentialSource is runtime. */
+  token?: string
+  displayName?: string
+}
+
 export interface MeetingCreateOptions {
   provider: MeetingProvider
   subject?: string
@@ -537,6 +545,40 @@ export class MeetingModule {
   async prepare(): Promise<void> {
     try {
       await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_PREPARE})
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /**
+   * Sign in to Teams before the meeting exists, for a person who just asked to create one: the
+   * sign-in needs no meeting, only the credential. Resolves once signed in. The next {@link join}
+   * with the same token and name takes the sign-in instead of signing in again; {@link signOut}, or
+   * the miniapp closing, drops one no join took.
+   */
+  async signIn(options: MeetingSignInOptions): Promise<void> {
+    if (options.provider !== "acs-teams") {
+      throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: `Unsupported meeting provider: ${options.provider}`}
+    }
+    try {
+      await this.session.sendRequest<void>(
+        {
+          type: MiniappRequestType.MEETING_SIGN_IN,
+          provider: options.provider,
+          ...(options.token ? {token: options.token} : {}),
+          displayName: options.displayName,
+        },
+        {timeoutMs: 0},
+      )
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /** Drop a {@link signIn} no join took. A call in progress is left alone. */
+  async signOut(): Promise<void> {
+    try {
+      await this.session.sendRequest<void>({type: MiniappRequestType.MEETING_SIGN_OUT})
     } catch (error) {
       mapHostError(error)
     }
