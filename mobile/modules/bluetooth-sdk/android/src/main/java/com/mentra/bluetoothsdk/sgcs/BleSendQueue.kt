@@ -65,16 +65,37 @@ internal class BleSendQueue<T> {
     fun snapshot(): List<Entry<T>> = synchronized(entries) { entries.toList() }
 
     /**
-     * The next write of [currentGeneration]. Writes of an earlier BLE session leave the queue
-     * unsent: [onStale] reports each, then they count as dequeued.
+     * The first write of [currentGeneration] that [mayStart]. A write that may not start yet keeps
+     * its place, and the writes behind it are not held up. Writes of an earlier BLE session leave
+     * the queue unsent: [onStale] reports each, then they count as dequeued.
      */
-    fun poll(currentGeneration: Long, onStale: (Entry<T>) -> Unit = {}): Entry<T>? {
-        while (true) {
-            val entry = synchronized(entries) { entries.removeFirstOrNull() } ?: return null
-            if (entry.sessionGeneration == currentGeneration) return entry
-            onStale(entry)
-            entry.leftQueue()
+    fun poll(
+            currentGeneration: Long,
+            onStale: (Entry<T>) -> Unit = {},
+            mayStart: (T) -> Boolean = { true },
+    ): Entry<T>? {
+        val stale = mutableListOf<Entry<T>>()
+        val taken =
+                synchronized(entries) {
+                    val iterator = entries.iterator()
+                    var found: Entry<T>? = null
+                    while (found == null && iterator.hasNext()) {
+                        val entry = iterator.next()
+                        if (entry.sessionGeneration != currentGeneration) {
+                            iterator.remove()
+                            stale += entry
+                        } else if (mayStart(entry.payload)) {
+                            iterator.remove()
+                            found = entry
+                        }
+                    }
+                    found
+                }
+        stale.forEach {
+            onStale(it)
+            it.leftQueue()
         }
+        return taken
     }
 
     /** Drops every queued write, each counting as dequeued. */

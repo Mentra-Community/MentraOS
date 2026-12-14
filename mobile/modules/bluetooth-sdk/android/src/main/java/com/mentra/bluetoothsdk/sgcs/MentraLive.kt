@@ -236,8 +236,8 @@ class MentraLive : SGCManager() {
         private val BES_UPDATE_SERVICE_UUID: UUID = UUID.fromString("66666666-6666-6666-6666-666666666666")
         private val BES_UPDATE_CHAR_UUID: UUID = UUID.fromString("77777777-7777-7777-7777-777777777777")
         /** How many times a BES update operation waits out a busy GATT client (an RSSI read) before failing. */
-        private const val BES_UPDATE_BUSY_RETRIES = 50
-        private const val BES_UPDATE_BUSY_RETRY_MS = 20L
+        /** The status a GATT operation finishes with when Android would not start it. */
+        private const val GATT_OPERATION_NOT_STARTED = -1
 
         /**
          * The one wait in reconnecting, for when listening again at once would only repeat a
@@ -719,8 +719,6 @@ class MentraLive : SGCManager() {
     private var besUpdateCharacteristic: BluetoothGattCharacteristic? = null
     /** The open BES update channel, which this link routes its GATT callbacks to. */
     @Volatile private var besUpdateChannel: MentraLiveBesUpdateChannel? = null
-    /** A BES update channel operation awaits its GATT callback; nothing else is sent meanwhile. */
-    @Volatile private var besUpdateOperationInFlight = false
     private var handler = Handler(Looper.getMainLooper())
     private val fileProcessingThread =
             HandlerThread("MentraLive-FileProcessing").apply { start() }
@@ -827,13 +825,13 @@ class MentraLive : SGCManager() {
     )
 
     /** Where a queued GATT operation goes: the message characteristic, or the BES update channel. */
+    /** What a queued GATT operation is: who issued it, and so who gets its completion. */
     private enum class GattTarget { MESSAGE, BES_UPDATE_WRITE, BES_UPDATE_SUBSCRIPTION }
 
     private data class QueuedBleWrite(
             val data: ByteArray,
             val trace: BleWriteTrace?,
             val target: GattTarget = GattTarget.MESSAGE,
-            val attempts: Int = 0,
     )
 
     private val sendQueue = BleSendQueue<QueuedBleWrite>()
@@ -841,8 +839,14 @@ class MentraLive : SGCManager() {
     override fun afterQueuedWritesSent(callback: () -> Unit) =
             sendQueue.afterQueuedWritesLeave(callback)
     private val bleWriteTraceSequence = AtomicLong(1)
-    private var inFlightBleWriteTrace: BleWriteTrace? = null
-    private var inFlightBleWriteStartedAtMs = 0L
+    /**
+     * The one GATT operation Android has outstanding on this link, started by [processSendQueue];
+     * its callback finishes it ([finishGattOperation]). Once notification setup is done the send
+     * queue owns the link ([gattQueueOpen]): every operation goes through it.
+     */
+    private var inFlightOperation: QueuedBleWrite? = null
+    private var inFlightOperationStartedAtMs = 0L
+    private var gattQueueOpen = false
     // Queue for serializing BLE descriptor writes (only one GATT operation at a time)
     private val pendingDescriptorWrites = ConcurrentLinkedQueue<BluetoothGattDescriptor>()
     private var isDescriptorWriteInProgress = false
@@ -1166,7 +1170,7 @@ class MentraLive : SGCManager() {
     // RSSI tracking
     private var rssiReadHandler = Handler(Looper.getMainLooper())
     private var rssiReadRunnable: Runnable? = null
-    private var rssiReadInProgress = false
+    @Volatile private var rssiReadInProgress = false
 
     // BES OTA progress tracking - only send to UI on 5% increments
     private var lastBesOtaProgress = -1
@@ -1985,7 +1989,7 @@ class MentraLive : SGCManager() {
             return
         }
         bluetoothGatt = null
-        releaseGattSessionMedia()
+        releaseGattSession()
         try {
             gatt.close()
         } catch (e: Exception) {
@@ -1993,8 +1997,14 @@ class MentraLive : SGCManager() {
         }
     }
 
-    /** Release side channels on every teardown, including missing disconnect callbacks. */
-    private fun releaseGattSessionMedia() {
+    /**
+     * Release the GATT session's operation queue and side channels on every teardown, including
+     * missing disconnect callbacks. The next session's queue opens only once its setup is done.
+     */
+    private fun releaseGattSession() {
+        gattQueueOpen = false
+        inFlightOperation = null
+        inFlightOperationStartedAtMs = 0L
         besUpdateChannel?.onLinkLost()
         besUpdateChannel = null
         closeL2capChannels()
@@ -2035,14 +2045,12 @@ class MentraLive : SGCManager() {
         lc3ReadCharacteristic = null
         lc3WriteCharacteristic = null
         besUpdateCharacteristic = null
-        besUpdateOperationInFlight = false
-        inFlightBleWriteStartedAtMs = 0L
         handler.removeCallbacks(processSendQueueRunnable!!)
         stopReadinessCheckLoop()
         stopHeartbeat()
         stopSignalStrengthPolling()
         stopMicBeat()
-        releaseGattSessionMedia()
+        releaseGattSession()
         updateConnectionState(ConnTypes.DISCONNECTED)
         val timeout =
                 Runnable {
@@ -3032,6 +3040,8 @@ class MentraLive : SGCManager() {
                         return
                     }
                     rssiReadInProgress = false
+                    // A BES update operation may have waited for this read.
+                    handler.post(processSendQueueRunnable!!)
                     if (status == BluetoothGatt.GATT_SUCCESS) {
                         if (isConnected && bluetoothGatt != null && gatt === bluetoothGatt) {
                             updateSignalStrength(rssi)
@@ -3049,71 +3059,7 @@ class MentraLive : SGCManager() {
                     if (!isActiveGattCallback(gatt)) {
                         return
                     }
-                    if (characteristic.uuid == BES_UPDATE_CHAR_UUID) {
-                        besUpdateOperationInFlight = false
-                        besUpdateChannel?.onWritten(status)
-                        handler.post(processSendQueueRunnable!!)
-                        return
-                    }
-                    val trace = inFlightBleWriteTrace
-                    val callbackAtMs = System.currentTimeMillis()
-                    val callbackDelayMs =
-                            if (inFlightBleWriteStartedAtMs > 0L)
-                                    callbackAtMs - inFlightBleWriteStartedAtMs
-                            else null
-                    inFlightBleWriteTrace = null
-                    inFlightBleWriteStartedAtMs = 0L
-
-                    if (status == BluetoothGatt.GATT_SUCCESS) {
-                        // Bridge.log("LIVE: Characteristic write successful");
-
-                        // Calculate time since last send to enforce rate limiting
-                        val currentTimeMs = callbackAtMs
-                        val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
-                        val nextProcessDelayMs: Long
-
-                        if (timeSinceLastSendMs < MIN_SEND_DELAY_MS) {
-                            // Not enough time has elapsed, enforce minimum delay
-                            nextProcessDelayMs = MIN_SEND_DELAY_MS - timeSinceLastSendMs
-                            // Bridge.log("LIVE: Rate limiting: Next queue processing in " +
-                            // nextProcessDelayMs + "ms");
-                        } else {
-                            // Enough time has already passed
-                            nextProcessDelayMs = 0
-                        }
-
-                        // Schedule the next queue processing with appropriate delay
-                        logBleWriteTrace(
-                                "write_callback",
-                                trace,
-                                mapOf(
-                                        "status" to status,
-                                        "success" to true,
-                                        "callbackDelayMs" to callbackDelayMs,
-                                        "timeSinceLastSendMs" to timeSinceLastSendMs,
-                                        "nextProcessDelayMs" to nextProcessDelayMs,
-                                        "queueSize" to sendQueue.size,
-                                        "characteristicUuid" to characteristic.uuid.toString()
-                                )
-                        )
-                        handler.postDelayed(processSendQueueRunnable!!, nextProcessDelayMs)
-                    } else {
-                        Log.e(TAG, "Characteristic write failed with status: " + status)
-                        logBleWriteTrace(
-                                "write_callback",
-                                trace,
-                                mapOf(
-                                        "status" to status,
-                                        "success" to false,
-                                        "callbackDelayMs" to callbackDelayMs,
-                                        "retryDelayMs" to 500L,
-                                        "queueSize" to sendQueue.size,
-                                        "characteristicUuid" to characteristic.uuid.toString()
-                                )
-                        )
-                        // If write fails, try again with a longer delay
-                        handler.postDelayed(processSendQueueRunnable!!, 500L)
-                    }
+                    finishGattOperation(status)
                 }
 
                 override fun handleCharacteristicChanged(
@@ -3186,10 +3132,10 @@ class MentraLive : SGCManager() {
                     if (!isActiveGattCallback(gatt)) {
                         return
                     }
-                    if (descriptor.characteristic.uuid == BES_UPDATE_CHAR_UUID) {
-                        besUpdateOperationInFlight = false
-                        besUpdateChannel?.onSubscribed(status)
-                        handler.post(processSendQueueRunnable!!)
+                    // Notification setup writes its descriptors before the send queue opens;
+                    // after that, a descriptor write is one of the queue's operations.
+                    if (gattQueueOpen) {
+                        finishGattOperation(status)
                         return
                     }
                     val threadId = Thread.currentThread().id
@@ -3326,6 +3272,7 @@ class MentraLive : SGCManager() {
 
             // Now that all GATT setup operations are complete, start data flow
             Bridge.log("LIVE: Starting send queue and readiness check loop")
+            gattQueueOpen = true
             startSignalStrengthPolling()
             handler.post(processSendQueueRunnable!!)
             sendPairingSessionMessages("gatt_ready")
@@ -3557,6 +3504,7 @@ class MentraLive : SGCManager() {
             Bridge.log(
                     "LIVE: No descriptor writes needed, starting send queue and readiness check loop"
             )
+            gattQueueOpen = true
             startSignalStrengthPolling()
             handler.post(processSendQueueRunnable!!)
             startReadinessCheckLoop()
@@ -3565,72 +3513,56 @@ class MentraLive : SGCManager() {
 
     /** Process the send queue with rate limiting */
     private fun processSendQueue() {
-        if (!isConnected || bluetoothGatt == null || txCharacteristic == null) {
+        if (!gattQueueOpen || !isConnected || bluetoothGatt == null || txCharacteristic == null) {
             return
         }
-        // One GATT operation at a time once the BES update channel is in use: its callback runs
-        // the queue again.
-        if (besUpdateOperationInFlight) {
-            return
-        }
-
-        // Check if we need to enforce rate limiting
-        val currentTimeMs = System.currentTimeMillis()
-        val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
-        val head = sendQueue.peek()
-        if (head != null && head.target != GattTarget.MESSAGE) {
-            // The BES update channel is not paced. It waits only for a message write still in
-            // flight, whose callback runs the queue again.
-            if (inFlightBleWriteStartedAtMs > 0L) {
-                return
-            }
-            val entry = sendQueue.poll(bleSessionGeneration.get()) ?: return
-            if (entry.payload.target == GattTarget.MESSAGE) {
-                // The BES operation ahead of it was stale and left the queue: send this one paced.
-                sendQueue.addFirst(entry)
-                handler.post(processSendQueueRunnable!!)
-                return
-            }
-            sendBesUpdateOperation(entry.payload)
-            entry.leftQueue()
+        // One GATT operation at a time: its callback finishes it and runs the queue again.
+        if (inFlightOperation != null) {
             return
         }
 
-        if (timeSinceLastSendMs < MIN_SEND_DELAY_MS) {
-            // Not enough time has elapsed since last send
-            // Reschedule processing after the remaining delay
-            val remainingDelayMs = MIN_SEND_DELAY_MS - timeSinceLastSendMs
-            Bridge.log(
-                    "LIVE: Rate limiting: Waiting " + remainingDelayMs + "ms before next BLE send"
-            )
-            logBleWriteTrace(
-                    "rate_limited",
-                    sendQueue.peek()?.trace,
-                    mapOf(
-                            "remainingDelayMs" to remainingDelayMs,
-                            "timeSinceLastSendMs" to timeSinceLastSendMs,
-                            "queueSize" to sendQueue.size
-                    )
-            )
-            handler.postDelayed(processSendQueueRunnable!!, remainingDelayMs)
-            return
-        }
-
-        // Send the next item from this BLE session. A retry can race disconnect teardown and land
-        // after sendQueue.clear(); the generation check is the deterministic backstop.
+        // Take the next operation of this BLE session. A retry can race disconnect teardown and
+        // land after sendQueue.clear(); the generation check is the deterministic backstop.
+        // RSSI reads don't go through this queue, and one in flight leaves the GATT client busy
+        // for a BES update operation, which then waits for its callback; messages don't wait.
         val currentGeneration = bleSessionGeneration.get()
         val queuedWrite =
-                sendQueue.poll(currentGeneration) { stale ->
-                    Bridge.log(
-                            "LIVE: Dropping stale queued write from BLE session " +
-                                    stale.sessionGeneration +
-                                    " (current: " +
-                                    currentGeneration +
-                                    ")"
-                    )
-                }
-        if (queuedWrite != null) {
-            // Update last send time before sending
+                sendQueue.poll(
+                        currentGeneration,
+                        onStale = { stale ->
+                            Bridge.log(
+                                    "LIVE: Dropping stale queued write from BLE session " +
+                                            stale.sessionGeneration +
+                                            " (current: " +
+                                            currentGeneration +
+                                            ")"
+                            )
+                        },
+                        mayStart = { it.target == GattTarget.MESSAGE || !rssiReadInProgress },
+                ) ?: return
+        val currentTimeMs = System.currentTimeMillis()
+        val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
+
+        if (queuedWrite.payload.target == GattTarget.MESSAGE) {
+            // Messages are paced; the BES update channel is not.
+            if (timeSinceLastSendMs < MIN_SEND_DELAY_MS) {
+                sendQueue.addFirst(queuedWrite)
+                val remainingDelayMs = MIN_SEND_DELAY_MS - timeSinceLastSendMs
+                Bridge.log(
+                        "LIVE: Rate limiting: Waiting " + remainingDelayMs + "ms before next BLE send"
+                )
+                logBleWriteTrace(
+                        "rate_limited",
+                        queuedWrite.payload.trace,
+                        mapOf(
+                                "remainingDelayMs" to remainingDelayMs,
+                                "timeSinceLastSendMs" to timeSinceLastSendMs,
+                                "queueSize" to sendQueue.size
+                        )
+                )
+                handler.postDelayed(processSendQueueRunnable!!, remainingDelayMs)
+                return
+            }
             lastSendTimeMs = currentTimeMs
             Bridge.log(
                     "LIVE: 📤 Sending queued data - Queue size: " +
@@ -3649,9 +3581,156 @@ class MentraLive : SGCManager() {
                             "queueSizeAfterPoll" to sendQueue.size
                     )
             )
-            sendDataInternal(queuedWrite.payload, queuedWrite.sessionGeneration)
-            // Reply timers start now that the bytes went out, not while they waited in line.
-            queuedWrite.leftQueue()
+        }
+        startGattOperation(queuedWrite.payload)
+        // Reply timers start now that the bytes went out, not while they waited in line.
+        queuedWrite.leftQueue()
+    }
+
+    /**
+     * Starts [op] on Android's GATT client, on the characteristic of whoever issued it. Started,
+     * it is the link's one outstanding operation until its callback; not started, it finishes
+     * at once as failed.
+     */
+    @Suppress("DEPRECATION")
+    private fun startGattOperation(op: QueuedBleWrite) {
+        val gatt = bluetoothGatt ?: return
+        val started =
+                try {
+                    when (op.target) {
+                        GattTarget.MESSAGE -> {
+                            val characteristic = txCharacteristic
+                            characteristic != null &&
+                                    run {
+                                        characteristic.value = op.data
+                                        gatt.writeCharacteristic(characteristic)
+                                    }
+                        }
+                        GattTarget.BES_UPDATE_WRITE -> {
+                            val characteristic = besUpdateCharacteristic
+                            val mode = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                            characteristic != null &&
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        gatt.writeCharacteristic(characteristic, op.data, mode) ==
+                                                BluetoothStatusCodes.SUCCESS
+                                    } else {
+                                        characteristic.writeType = mode
+                                        characteristic.value = op.data
+                                        gatt.writeCharacteristic(characteristic)
+                                    }
+                        }
+                        GattTarget.BES_UPDATE_SUBSCRIPTION -> {
+                            val characteristic = besUpdateCharacteristic
+                            val enable = !op.data.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+                            val descriptor = characteristic?.getDescriptor(CLIENT_CHARACTERISTIC_CONFIG_UUID)
+                            descriptor != null &&
+                                    gatt.setCharacteristicNotification(characteristic, enable) &&
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        gatt.writeDescriptor(descriptor, op.data) == BluetoothStatusCodes.SUCCESS
+                                    } else {
+                                        descriptor.value = op.data
+                                        gatt.writeDescriptor(descriptor)
+                                    }
+                        }
+                    }
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "GATT operation denied: ${op.target}", e)
+                    false
+                }
+        if (op.target == GattTarget.MESSAGE) {
+            logBleWriteTrace(
+                    "write_call",
+                    op.trace,
+                    mapOf(
+                            "writeAccepted" to started,
+                            "currentMtu" to currentMtu,
+                            "queueSize" to sendQueue.size
+                    )
+            )
+        }
+        inFlightOperation = op
+        inFlightOperationStartedAtMs = System.currentTimeMillis()
+        if (!started) {
+            Log.e(TAG, "Android would not start a GATT operation: ${op.target}")
+            finishGattOperation(GATT_OPERATION_NOT_STARTED)
+        }
+    }
+
+    /** The link's outstanding GATT operation finished: its completion goes to whoever issued it. */
+    private fun finishGattOperation(status: Int) {
+        val op = inFlightOperation ?: return
+        val startedAtMs = inFlightOperationStartedAtMs
+        inFlightOperation = null
+        inFlightOperationStartedAtMs = 0L
+        when (op.target) {
+            GattTarget.MESSAGE -> {
+                if (status == GATT_OPERATION_NOT_STARTED) {
+                    reportDeliveryFailed(op.trace?.commandType ?: "unknown", op.trace?.messageId, "not_written")
+                    handler.post(processSendQueueRunnable!!)
+                } else {
+                    onMessageWritten(op, status, startedAtMs)
+                }
+                return
+            }
+            GattTarget.BES_UPDATE_WRITE -> besUpdateChannel?.onWritten(status)
+            GattTarget.BES_UPDATE_SUBSCRIPTION -> besUpdateChannel?.onSubscribed(status)
+        }
+        handler.post(processSendQueueRunnable!!)
+    }
+
+    /** A message write finished: trace it and run the queue again once pacing allows. */
+    private fun onMessageWritten(write: QueuedBleWrite, status: Int, startedAtMs: Long) {
+        val trace = write.trace
+        val callbackAtMs = System.currentTimeMillis()
+        val callbackDelayMs = callbackAtMs - startedAtMs
+
+        if (status == BluetoothGatt.GATT_SUCCESS) {
+            // Bridge.log("LIVE: Characteristic write successful");
+
+            // Calculate time since last send to enforce rate limiting
+            val currentTimeMs = callbackAtMs
+            val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
+            val nextProcessDelayMs: Long
+
+            if (timeSinceLastSendMs < MIN_SEND_DELAY_MS) {
+                // Not enough time has elapsed, enforce minimum delay
+                nextProcessDelayMs = MIN_SEND_DELAY_MS - timeSinceLastSendMs
+                // Bridge.log("LIVE: Rate limiting: Next queue processing in " +
+                // nextProcessDelayMs + "ms");
+            } else {
+                // Enough time has already passed
+                nextProcessDelayMs = 0
+            }
+
+            // Schedule the next queue processing with appropriate delay
+            logBleWriteTrace(
+                    "write_callback",
+                    trace,
+                    mapOf(
+                            "status" to status,
+                            "success" to true,
+                            "callbackDelayMs" to callbackDelayMs,
+                            "timeSinceLastSendMs" to timeSinceLastSendMs,
+                            "nextProcessDelayMs" to nextProcessDelayMs,
+                            "queueSize" to sendQueue.size
+                    )
+            )
+            handler.postDelayed(processSendQueueRunnable!!, nextProcessDelayMs)
+        } else {
+            Log.e(TAG, "Characteristic write failed with status: " + status)
+            logBleWriteTrace(
+                    "write_callback",
+                    trace,
+                    mapOf(
+                            "status" to status,
+                            "success" to false,
+                            "callbackDelayMs" to callbackDelayMs,
+                            "retryDelayMs" to 500L,
+                            "queueSize" to sendQueue.size
+                    )
+            )
+            // If write fails, try again with a longer delay
+            handler.postDelayed(processSendQueueRunnable!!, 500L)
         }
     }
 
@@ -3704,63 +3783,6 @@ class MentraLive : SGCManager() {
                 }
             }
 
-    /** One BES update channel operation; a busy GATT client (an RSSI read) is waited out. */
-    @Suppress("DEPRECATION")
-    private fun sendBesUpdateOperation(write: QueuedBleWrite) {
-        val channel = besUpdateChannel ?: return
-        val gatt = bluetoothGatt
-        val characteristic = besUpdateCharacteristic
-        if (gatt == null || characteristic == null) {
-            channel.onLinkLost()
-            return
-        }
-        val started =
-                try {
-                    when (write.target) {
-                        GattTarget.BES_UPDATE_WRITE -> {
-                            val mode = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                            if (Build.VERSION.SDK_INT >= 33) {
-                                gatt.writeCharacteristic(characteristic, write.data, mode) ==
-                                        BluetoothStatusCodes.SUCCESS
-                            } else {
-                                characteristic.writeType = mode
-                                characteristic.value = write.data
-                                gatt.writeCharacteristic(characteristic)
-                            }
-                        }
-                        GattTarget.BES_UPDATE_SUBSCRIPTION -> {
-                            val enable = !write.data.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
-                            val descriptor = characteristic.getDescriptor(CLIENT_CHARACTERISTIC_CONFIG_UUID)
-                            descriptor != null &&
-                                    gatt.setCharacteristicNotification(characteristic, enable) &&
-                                    if (Build.VERSION.SDK_INT >= 33) {
-                                        gatt.writeDescriptor(descriptor, write.data) == BluetoothStatusCodes.SUCCESS
-                                    } else {
-                                        descriptor.value = write.data
-                                        gatt.writeDescriptor(descriptor)
-                                    }
-                        }
-                        GattTarget.MESSAGE -> error("A message is not a BES update operation")
-                    }
-                } catch (e: SecurityException) {
-                    Log.e(TAG, "BES update operation denied", e)
-                    false
-                }
-        if (started) {
-            besUpdateOperationInFlight = true
-            return
-        }
-        if (write.attempts < BES_UPDATE_BUSY_RETRIES) {
-            sendQueue.addFirst(
-                    BleSendQueue.Entry(write.copy(attempts = write.attempts + 1), bleSessionGeneration.get())
-            )
-            handler.postDelayed(processSendQueueRunnable!!, BES_UPDATE_BUSY_RETRY_MS)
-            return
-        }
-        Log.e(TAG, "Android would not start a BES update operation")
-        if (write.target == GattTarget.BES_UPDATE_WRITE) channel.onWritten(-1) else channel.onSubscribed(-1)
-    }
-
     /**
      * Sends one frame of the glasses transport (`@mentra/bluetooth-sdk/transport`) on this link's
      * message path. False when no glasses are connected.
@@ -3768,60 +3790,6 @@ class MentraLive : SGCManager() {
     internal fun sendTransportFrame(frame: String): Boolean {
         if (connectionState != ConnTypes.CONNECTED) return false
         return sendJson(JSONObject(frame), false, true)
-    }
-
-    /** Send data through BLE */
-    private fun sendDataInternal(write: QueuedBleWrite, sessionGeneration: Long) {
-        if (!isConnected) {
-            return
-        }
-        if (sessionGeneration != bleSessionGeneration.get()) {
-            Bridge.log("LIVE: Dropping stale BLE write before GATT transmission")
-            return
-        }
-
-        val gatt = bluetoothGatt
-        val characteristic = txCharacteristic
-        if (gatt == null || characteristic == null) {
-            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
-            return
-        }
-
-        try {
-            val writeStartedAtMs = System.currentTimeMillis()
-            characteristic.value = write.data
-            inFlightBleWriteTrace = write.trace
-            inFlightBleWriteStartedAtMs = writeStartedAtMs
-            val writeAccepted = gatt.writeCharacteristic(characteristic)
-            logBleWriteTrace(
-                    "write_call",
-                    write.trace,
-                    mapOf(
-                            "writeAccepted" to writeAccepted,
-                            "currentMtu" to currentMtu,
-                            "writeType" to characteristic.writeType,
-                            "queueSize" to sendQueue.size,
-                            "characteristicUuid" to characteristic.uuid.toString()
-                    )
-            )
-            if (!writeAccepted) {
-                inFlightBleWriteTrace = null
-                inFlightBleWriteStartedAtMs = 0L
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error sending data via BLE", e)
-            reportDeliveryFailed(write.trace?.commandType ?: "unknown", write.trace?.messageId, "not_written")
-            logBleWriteTrace(
-                    "write_exception",
-                    write.trace,
-                    mapOf(
-                            "errorClass" to e.javaClass.simpleName,
-                            "errorMessage" to (e.message ?: "unknown")
-                    )
-            )
-            inFlightBleWriteTrace = null
-            inFlightBleWriteStartedAtMs = 0L
-        }
     }
 
     /**
@@ -7455,6 +7423,8 @@ class MentraLive : SGCManager() {
             return
         }
 
+        // Not through the GATT queue: Android doesn't serialize RSSI reads with writes, so a
+        // lost RSSI callback stalls only RSSI polling.
         val started = bluetoothGatt!!.readRemoteRssi()
         rssiReadInProgress = started
         if (!started) {

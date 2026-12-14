@@ -74,4 +74,40 @@ class BleSendQueueTest {
         queue.poll(currentGeneration = 1)!!.leftQueue()
         assertEquals(2, started)
     }
+
+    /**
+     * A write that may not start yet (a BES update operation while an RSSI read is in flight)
+     * keeps its place without holding up the writes behind it, and leaves once it may start.
+     */
+    @Test
+    fun `a write that may not start yet keeps its place and holds up nothing`() {
+        val queue = BleSendQueue<String>()
+        queue.add(BleSendQueue.Entry("bes", sessionGeneration = 1))
+        queue.add(BleSendQueue.Entry("msg-1", sessionGeneration = 1))
+        queue.add(BleSendQueue.Entry("msg-2", sessionGeneration = 1))
+        var rssiReadInFlight = true
+        val mayStart = { payload: String -> !payload.startsWith("bes") || !rssiReadInFlight }
+
+        assertEquals("msg-1", queue.poll(currentGeneration = 1, mayStart = mayStart)!!.payload)
+        queue.add(BleSendQueue.Entry("msg-3", sessionGeneration = 1))
+        assertEquals("msg-2", queue.poll(currentGeneration = 1, mayStart = mayStart)!!.payload)
+        assertEquals("msg-3", queue.poll(currentGeneration = 1, mayStart = mayStart)!!.payload)
+        assertNull(queue.poll(currentGeneration = 1, mayStart = mayStart))
+        assertEquals(1, queue.size)
+
+        rssiReadInFlight = false
+        assertEquals("bes", queue.poll(currentGeneration = 1, mayStart = mayStart)!!.payload)
+        assertEquals(0, queue.size)
+    }
+
+    @Test
+    fun `writes of an earlier session behind a held write still leave unsent`() {
+        val queue = BleSendQueue<String>()
+        val stale = mutableListOf<String>()
+        queue.add(BleSendQueue.Entry("bes", sessionGeneration = 2))
+        queue.add(BleSendQueue.Entry("old", sessionGeneration = 1))
+        assertNull(queue.poll(currentGeneration = 2, onStale = { stale += it.payload }, mayStart = { it != "bes" }))
+        assertEquals(listOf("old"), stale)
+        assertEquals(1, queue.size)
+    }
 }
