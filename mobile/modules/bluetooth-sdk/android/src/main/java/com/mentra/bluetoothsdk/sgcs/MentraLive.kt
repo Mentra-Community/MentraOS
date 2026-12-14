@@ -1305,6 +1305,7 @@ class MentraLive : SGCManager() {
         this.type = DeviceTypes.LIVE
         this.hasMic = true
         this.context = Bridge.getContext()
+        registerWireTestReceiver()
         forgetLegacyCoreToken()
         GlassesWifiDirect.sender = { json ->
             if (connectionState == ConnTypes.CONNECTED) {
@@ -4520,6 +4521,113 @@ class MentraLive : SGCManager() {
 
     /** Whether messages go over Mentra Live 2's message channel now. */
     private fun messageChannelUp(): Boolean = messageChannel?.isOpen == true
+
+    // Debug burst for routines (dev and debuggable builds only): sends `count` wire_test messages
+    // of `size` bytes, `gap_ms` apart, on the normal message path. The ASG logs each one it gets
+    // ("WIRETEST rx", WireTestCommandHandler), so a routine can count what arrived. Only adb's
+    // shell holds DUMP, so no other app can send it.
+    //   adb shell am broadcast -a com.mentra.DEBUG_WIRE_TEST -p com.mentra.mentra.dev \
+    //     --ei count 30 --ei size 1500 --ei gap_ms 0 --es run burst1 [--ez after_reconnect true]
+    // With after_reconnect, the burst waits for the link to drop and leaves the moment it is back, as
+    // an app's start-up traffic does right after a connect.
+    //   adb logcat -s WireTest
+    private val wireTestExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var wireTestReceiver: BroadcastReceiver? = null
+
+    private fun registerWireTestReceiver() {
+        val ctx = context ?: return
+        val debuggable = (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable && !ctx.packageName.endsWith(".dev")) return
+        val receiver =
+                object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        intent ?: return
+                        val count = intent.getIntExtra("count", 1).coerceIn(1, 1000)
+                        val size = intent.getIntExtra("size", 1500).coerceIn(64, 2031)
+                        val gapMs = intent.getIntExtra("gap_ms", 0).coerceIn(0, 60_000).toLong()
+                        val run = intent.getStringExtra("run") ?: "r${SystemClock.elapsedRealtime() % 100000}"
+                        val afterReconnect = intent.getBooleanExtra("after_reconnect", false)
+                        wireTestExecutor.execute {
+                            if (!afterReconnect || awaitWireTestReconnect(run)) sendWireTestBurst(run, count, size, gapMs)
+                        }
+                    }
+                }
+        val filter = IntentFilter("com.mentra.DEBUG_WIRE_TEST")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ctx.registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        } else {
+            ctx.registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null)
+        }
+        wireTestReceiver = receiver
+    }
+
+    /** This instance stops taking the debug burst: a reconnect builds a new MentraLive with its own receiver. */
+    private fun unregisterWireTestReceiver() {
+        wireTestReceiver?.let { receiver -> runCatching { context?.unregisterReceiver(receiver) } }
+        wireTestReceiver = null
+        wireTestExecutor.shutdownNow()
+    }
+
+    /** Whether messages can go now: Mentra Live 2's message channel, or Mentra Live's connection. */
+    private fun wireTestLinkUp(): Boolean =
+            if (isMentraLive2()) messageChannelUp() else connectionState == ConnTypes.CONNECTED
+
+    /** With after_reconnect, wait for the link to drop and come back, so the burst leaves the moment it does. */
+    private fun awaitWireTestReconnect(run: String): Boolean {
+        Log.i("WireTest", "WIRETEST armed run=$run")
+        try {
+            val dropBy = SystemClock.elapsedRealtime() + 90_000
+            while (wireTestLinkUp()) {
+                if (SystemClock.elapsedRealtime() > dropBy) {
+                    Log.i("WireTest", "WIRETEST tx_done run=$run count=0 sent=0 error=link_never_dropped")
+                    return false
+                }
+                Thread.sleep(20)
+            }
+            val down = SystemClock.elapsedRealtime()
+            while (!wireTestLinkUp()) {
+                if (SystemClock.elapsedRealtime() - down > 120_000) {
+                    Log.i("WireTest", "WIRETEST tx_done run=$run count=0 sent=0 error=link_never_back")
+                    return false
+                }
+                Thread.sleep(20)
+            }
+            Log.i("WireTest", "WIRETEST link_back run=$run down_ms=${SystemClock.elapsedRealtime() - down}")
+            return true
+        } catch (_: InterruptedException) {
+            return false // destroy() stopped this instance's burst
+        }
+    }
+
+    private fun sendWireTestBurst(run: String, count: Int, size: Int, gapMs: Long) {
+        var sent = 0
+        for (seq in 0 until count) {
+            val json = buildWireTest(run, seq, size)
+            val ok = sendJson(json, false, false)
+            if (ok) sent++
+            Log.i("WireTest", "WIRETEST tx run=$run seq=$seq len=${json.toString().length} ok=$ok")
+            if (Thread.currentThread().isInterrupted) return
+            if (gapMs > 0) {
+                try {
+                    Thread.sleep(gapMs)
+                } catch (_: InterruptedException) {
+                    return // destroy() stopped this instance's burst
+                }
+            }
+        }
+        Log.i("WireTest", "WIRETEST tx_done run=$run count=$count sent=$sent")
+    }
+
+    /** A wire_test message of [size] bytes once serialized; `crc` is the CRC32 of `pad`. */
+    private fun buildWireTest(run: String, seq: Int, size: Int): JSONObject {
+        val head = "{\"type\":\"wire_test\",\"run\":\"$run\",\"seq\":$seq,\"crc\":\""
+        val padLen = maxOf(0, size - head.length - 8 - "\",\"pad\":\"\"}".length)
+        val pad = StringBuilder(padLen)
+        for (i in 0 until padLen) pad.append(('a'.code + ((seq + i) % 26)).toChar())
+        val crc = java.util.zip.CRC32()
+        crc.update(pad.toString().toByteArray(StandardCharsets.UTF_8))
+        return JSONObject(head + String.format(java.util.Locale.ROOT, "%08x", crc.value) + "\",\"pad\":\"" + pad + "\"}")
+    }
 
     /** One message on Mentra Live 2's message channel; false when it is closed or can't take it. */
     private fun sendChannelMessage(type: Byte, payload: ByteArray): Boolean {
@@ -9333,6 +9441,7 @@ class MentraLive : SGCManager() {
         if (postGattLifecycle { destroy() }) return
         connectionRequestEpoch++
         Bridge.log("LIVE: Destroying MentraLiveSGC")
+        unregisterWireTestReceiver()
 
         // Mark as killed to prevent reconnection attempts
         isKilled = true
