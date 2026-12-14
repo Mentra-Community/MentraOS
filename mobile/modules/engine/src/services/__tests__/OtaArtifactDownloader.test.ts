@@ -251,7 +251,7 @@ describe("prepareArtifacts", () => {
     expect(rnfsMock.downloadFile.mock.calls.length).toBe(previousDownloads)
   })
 
-  test("preserves a redacted native download failure and never repeats the download", async () => {
+  test("preserves a redacted native download failure once its resumes run out", async () => {
     const original = Object.assign(
       new Error("Software caused connection abort https://cdn.example.com/a?token=private"),
       {code: "ECONNABORTED"},
@@ -276,7 +276,7 @@ describe("prepareArtifacts", () => {
     })
     expect((failure as Error & {cause: unknown}).cause).toBe(original)
     expect(JSON.stringify(failure)).not.toContain("private")
-    expect(attempts).toBe(1)
+    expect(attempts).toBe(4)
     expect(files.has("/docs/ota_artifacts/download-0.part")).toBe(false)
   })
 
@@ -304,6 +304,23 @@ describe("prepareArtifacts", () => {
     expect(files.get(artifact.filePath)).toBe("apk")
     expect(progress.mock.calls.at(-1)?.[0]).toMatchObject({bytesWritten: 3, contentLength: 3, artifactPercent: 100})
     expect([...files.keys()]).toEqual([artifact.filePath])
+  })
+
+  // As on air-2 on 2026-12-14: Wi-Fi went off as the BES file started, and its host did not resolve.
+  test("retries a drop before the first byte from the start", async () => {
+    const requests: (string | undefined)[] = []
+    downloadImpl = async (options) => {
+      requests.push(options.headers?.Range)
+      if (requests.length === 1) {
+        throw Object.assign(new Error('Unable to resolve host "firmwarecdn.mentraglass.com": No address associated with hostname'), {code: "RNFS"})
+      }
+      options.begin?.({statusCode: 200, contentLength: 3})
+      files.set(options.toFile, "apk")
+      return {statusCode: 200}
+    }
+    const [artifact] = await prepareArtifacts([{kind: "apk", url: APK_URL, sha256: hashes.apk}])
+    expect(requests).toEqual([undefined, undefined])
+    expect(files.get(artifact.filePath)).toBe("apk")
   })
 
   test("takes the whole body when a resumed request is answered with 200", async () => {
