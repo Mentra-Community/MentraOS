@@ -7603,6 +7603,11 @@ class MentraLive: NSObject, SGCManager {
      */
     @objc func sendReboot() {
         Bridge.log("LIVE: 🔄 Sending reboot command to glasses")
+        // Mentra Live 2: reboot is the update wire's request; the client replies, then reboots.
+        if isMentraLive2 {
+            _ = requestLive2(Nodes.asg, .reboot, [:]) { _ in }
+            return
+        }
         let json: [String: Any] = ["type": "reboot"]
         sendJson(json)
     }

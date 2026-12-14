@@ -48,4 +48,21 @@ final class MentraLiveForgetTests: XCTestCase {
 
         XCTAssertTrue(transport.commands.contains { $0["type"] as? String == "unpair" })
     }
+
+    /// Mentra Live 2's reboot is the update wire's request, not Mentra Live 1's JSON event.
+    func testRebootingAMentraLive2SendsNoJsonEvent() {
+        let saved = UserDefaults.standard.object(forKey: modelKey)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: modelKey) } else {
+                UserDefaults.standard.removeObject(forKey: modelKey)
+            }
+        }
+        UserDefaults.standard.set(MentraLivePairingAdvertisement.modelIdLive2, forKey: modelKey)
+        let transport = ForgetTransport()
+        defer { transport.cleanup() }
+
+        transport.sendReboot()
+
+        XCTAssertFalse(transport.commands.contains { $0["type"] as? String == "reboot" })
+    }
 }

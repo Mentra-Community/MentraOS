@@ -10555,6 +10555,11 @@ class MentraLive : SGCManager() {
     /** Send reboot command to the glasses. This will initiate a reboot of the device. */
     override fun sendReboot() {
         Bridge.log("LIVE: 🔄 Sending reboot command to glasses")
+        // Mentra Live 2: reboot is the update wire's request; the client replies, then reboots.
+        if (isMentraLive2()) {
+            requestMessage(Nodes.ASG, MessageType.REBOOT, JSONObject()) {}
+            return
+        }
         try {
             val json = JSONObject()
             json.put("type", "reboot")
