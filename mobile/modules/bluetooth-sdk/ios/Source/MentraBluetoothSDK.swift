@@ -308,7 +308,13 @@ public final class MentraBluetoothSDK {
     /// The glasses Wi-Fi link: hold it, and reach the glasses over it.
     public private(set) lazy var glassesWifi: GlassesWifi = {
         startedGlassesWifi = true
-        return GlassesWifi(sdk: self)
+        let wifi = GlassesWifi(sdk: self)
+        // The transport's Wi-Fi socket rides the link while it is up.
+        let link = TransportWifiLink.shared
+        link.attach(GlassesWifiSockets(network: wifi.network))
+        wifi.addLinkListener { binding in link.linkChanged(binding?.gateway) }
+        link.linkChanged(wifi.link?.gateway)
+        return wifi
     }()
 
     private var startedGlassesWifi = false

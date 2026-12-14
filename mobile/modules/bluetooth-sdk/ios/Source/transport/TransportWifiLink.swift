@@ -1,0 +1,207 @@
+import Foundation
+
+/// One socket to the glasses.
+protocol TransportWifiSocket: AnyObject {
+    /// False when the socket can't take it: it is closing or gone.
+    func send(_ text: String) -> Bool
+    func close()
+}
+
+/// Opens sockets over the glasses Wi-Fi link.
+protocol TransportWifiSockets: AnyObject {
+    /// Opens `url`. `opened` hears once: the socket, or nil when it didn't open. Once open,
+    /// `onMessage` hears its text frames and `onClosed` its end, once.
+    func open(_ url: String, onMessage: @escaping (String) -> Void, onClosed: @escaping (String) -> Void,
+              opened: @escaping (TransportWifiSocket?) -> Void)
+}
+
+/// The transport's Wi-Fi link, the Swift port of the Android SDK's `transport/TransportWifiLink.kt`:
+/// one WebSocket to the glasses' camera server (`ws://<gateway>:8089/transport`) while the glasses
+/// Wi-Fi link is up and the glasses serve the transport over it. It rides the link without holding
+/// it: whoever brought the link up decides when it goes down, and the socket goes with it. A socket
+/// that closes while the link stays up is opened again, backing off from `retryMs` to `retryMaxMs`.
+///
+/// Every edge is reported to the transport, which then tries its waiting sends again.
+final class TransportWifiLink: TransportMessageLink, @unchecked Sendable {
+    static let port = 8089
+    static let path = "/transport"
+    static let retryMs: Int64 = 5000
+    static let retryMaxMs: Int64 = 60000
+
+    /// The phone's one Wi-Fi link, for `GlassesTransport.shared`.
+    static let shared = TransportWifiLink(transport: .shared, clock: GlassesTransport.realClock()) {
+        GlassesTransport.glassesServe(liveTwoConnected: false,
+                                      transportVersion: GlassesTransport.reportedVersion)
+    }
+
+    let name = GlassesTransport.wifi
+
+    private let transport: GlassesTransport
+    private let clock: TransportClock
+    private let allowed: () -> Bool
+    private let lock = NSLock()
+    private var sockets: TransportWifiSockets?
+    private var gateway: String?
+    private var socket: TransportWifiSocket?
+    private var opening = false
+    private var nextRetryMs = TransportWifiLink.retryMs
+    private var cancelRetry: (() -> Void)?
+    /// Bumped on every change of gateway, so a late open or close of an older socket is ignored.
+    private var generation = 0
+
+    init(transport: GlassesTransport, clock: TransportClock, allowed: @escaping () -> Bool) {
+        self.transport = transport
+        self.clock = clock
+        self.allowed = allowed
+    }
+
+    func isUp() -> Bool {
+        locked { socket != nil }
+    }
+
+    func send(_ frame: String) -> Bool {
+        locked { socket }?.send(frame) ?? false
+    }
+
+    /// Where sockets come from: the glasses Wi-Fi service's network, once it exists.
+    func attach(_ sockets: TransportWifiSockets) {
+        locked { self.sockets = sockets }
+        refresh()
+    }
+
+    /// The glasses Wi-Fi link went up at `gateway`, or down (nil).
+    func linkChanged(_ gateway: String?) {
+        let dropped: TransportWifiSocket? = locked {
+            guard gateway != self.gateway else { return nil }
+            self.gateway = gateway
+            generation += 1
+            nextRetryMs = Self.retryMs
+            cancelRetry?()
+            cancelRetry = nil
+            opening = false
+            defer { socket = nil }
+            return socket
+        }
+        if let dropped {
+            dropped.close()
+            transport.linkChanged()
+        }
+        refresh()
+    }
+
+    /// Whether the glasses serve the transport may have changed: open the socket if it now can.
+    func refresh() {
+        let start: (String, Int, TransportWifiSockets)? = locked {
+            guard let from = sockets, let at = gateway, socket == nil, !opening, cancelRetry == nil, allowed() else {
+                return nil
+            }
+            opening = true
+            return ("ws://\(at):\(Self.port)\(Self.path)", generation, from)
+        }
+        guard let (url, mine, from) = start else { return }
+        from.open(
+            url,
+            onMessage: { [weak self] text in
+                guard let self, self.locked({ self.generation == mine }) else { return }
+                _ = self.transport.receive(text, on: self)
+            },
+            onClosed: { [weak self] reason in self?.closed(mine, reason) },
+            opened: { [weak self] socket in self?.opened(mine, socket) }
+        )
+    }
+
+    private func opened(_ mine: Int, _ opened: TransportWifiSocket?) {
+        let kept: Bool = locked {
+            guard generation == mine else { return false }
+            opening = false
+            guard opened != nil else {
+                retryLater()
+                return false
+            }
+            socket = opened
+            nextRetryMs = Self.retryMs
+            return true
+        }
+        if kept {
+            NSLog("TransportWifiLink: the transport's Wi-Fi socket is open")
+            transport.linkChanged()
+        } else {
+            opened?.close()
+        }
+    }
+
+    private func closed(_ mine: Int, _ reason: String) {
+        let wasUp: Bool = locked {
+            guard generation == mine, socket != nil else { return false }
+            socket = nil
+            retryLater()
+            return true
+        }
+        guard wasUp else { return }
+        NSLog("TransportWifiLink: the transport's Wi-Fi socket closed: \(reason)")
+        transport.linkChanged()
+    }
+
+    /// Under `lock`: try again later, for as long as the link stays up.
+    private func retryLater() {
+        let delay = nextRetryMs
+        nextRetryMs = min(nextRetryMs * 2, Self.retryMaxMs)
+        let mine = generation
+        cancelRetry = clock.schedule(delay) { [weak self] in
+            guard let self else { return }
+            let current: Bool = self.locked {
+                guard self.generation == mine else { return false }
+                self.cancelRetry = nil
+                return true
+            }
+            if current { self.refresh() }
+        }
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}
+
+/// `TransportWifiSockets` over the glasses Wi-Fi service's network.
+final class GlassesWifiSockets: TransportWifiSockets {
+    private static let openTimeoutMs = 5000
+    private let network: GlassesWifiNetwork
+
+    init(network: GlassesWifiNetwork) {
+        self.network = network
+    }
+
+    private final class Socket: TransportWifiSocket {
+        let id: String
+        let network: GlassesWifiNetwork
+
+        init(id: String, network: GlassesWifiNetwork) {
+            self.id = id
+            self.network = network
+        }
+
+        func send(_ text: String) -> Bool {
+            network.socketSend(id, text)
+        }
+
+        func close() {
+            network.closeSocket(id)
+        }
+    }
+
+    func open(_ url: String, onMessage: @escaping (String) -> Void, onClosed: @escaping (String) -> Void,
+              opened: @escaping (TransportWifiSocket?) -> Void)
+    {
+        let id = "transport-\(UUID().uuidString)"
+        network.openSocket(socketId: id, url: url, timeoutMs: Self.openTimeoutMs, onMessage: onMessage, onClosed: onClosed) {
+            [network] result in
+            switch result {
+            case .success: opened(Socket(id: id, network: network))
+            case .failure: opened(nil)
+            }
+        }
+    }
+}

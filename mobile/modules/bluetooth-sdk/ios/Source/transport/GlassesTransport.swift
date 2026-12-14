@@ -294,6 +294,23 @@ final class GlassesTransport: @unchecked Sendable {
         listener?(frame.endpoint, message, link.name)
     }
 
+    /// The transport version the connected glasses' ASG client last reported, readable on any
+    /// thread: the transport asks whether the glasses serve it off the main actor.
+    static var reportedVersion: Int {
+        get { versionLock.withLock { version } }
+        set { versionLock.withLock { version = newValue } }
+    }
+
+    private static let versionLock = NSLock()
+    private nonisolated(unsafe) static var version = 0
+
+    /// Whether the glasses serve the transport: Mentra Live 2 while connected, and the glasses that
+    /// reported a transport version, until they report another or are forgotten. Bluetooth dropping
+    /// leaves the second: their Wi-Fi link and its socket outlive it.
+    static func glassesServe(liveTwoConnected: Bool, transportVersion: Any?) -> Bool {
+        liveTwoConnected || ((transportVersion as? NSNumber)?.intValue ?? 0) >= 1
+    }
+
     /// The process's one transport to the connected glasses.
     static let shared = GlassesTransport(clock: realClock())
 

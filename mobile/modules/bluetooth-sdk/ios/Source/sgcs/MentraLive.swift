@@ -1647,6 +1647,8 @@ class MentraLive: NSObject, SGCManager {
     func forget() {
         Bridge.log("LIVE: Forgetting Mentra Live glasses")
         GlassesTransport.shared.peer(nil)
+        DeviceStore.shared.apply("glasses", "transportVersion", 0)
+        GlassesTransport.reportedVersion = 0
         Self.clearSavedPeripheral()
         pairFlow("forget", "cleared_saved_peripheral")
 
@@ -2074,8 +2076,11 @@ class MentraLive: NSObject, SGCManager {
         // Mentra Live 2's ASG client speaks the glasses transport; its Bluetooth link is the
         // message channel. Mentra Live keeps its own path, so it serves nothing.
         let transport = GlassesTransport.shared
-        transport.served = { [weak self] in self?.isMentraLive2 ?? false }
-        transport.setLinks(GlassesTransport.asg, [transportBluetoothLink])
+        transport.served = { [weak self] in
+            GlassesTransport.glassesServe(liveTwoConnected: self?.isMentraLive2 ?? false,
+                                          transportVersion: GlassesTransport.reportedVersion)
+        }
+        transport.setLinks(GlassesTransport.asg, [transportBluetoothLink, TransportWifiLink.shared])
         transport.setListener { [weak self] _, message, _ in
             guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
             let json = String(decoding: data, as: UTF8.self)
@@ -4549,6 +4554,8 @@ class MentraLive: NSObject, SGCManager {
                     // transport's Wi-Fi link goes on to the same glasses. The next version_info
                     // replaces it.
                     DeviceStore.shared.apply("glasses", "transportVersion", capabilities.transport)
+                    GlassesTransport.reportedVersion = capabilities.transport
+                    TransportWifiLink.shared.refresh()
                 }
                 if let bluetoothMacAddress = nonEmptyStringValue(fields, "bt_mac_address") {
                     recordWifiAdbPeerIdentity(bluetoothMacAddress)
@@ -7097,10 +7104,11 @@ class MentraLive: NSObject, SGCManager {
         bridgeLogging: Bool
     ) -> Bool {
         let wakeUp = wakeRequested && GlassesWakeRule.wakes(jsonOriginal)
-        // Mentra Live 2: the message channel, bare, with no mId; before it opens, the GATT bootstrap
-        // (`isGattBootstrap`) goes below, also without an mId.
+        // Glasses that serve the transport (Mentra Live 2, also while Bluetooth is down and their
+        // Wi-Fi link is up): the transport or the message channel, bare, with no mId; before the
+        // channel opens, the GATT bootstrap (`isGattBootstrap`) goes below, also without an mId.
         var requireAck = requireAck
-        if isMentraLive2 {
+        if GlassesTransport.shared.served() {
             guard let bare = try? JSONSerialization.data(withJSONObject: compactWireJson(jsonOriginal)) else {
                 return false
             }

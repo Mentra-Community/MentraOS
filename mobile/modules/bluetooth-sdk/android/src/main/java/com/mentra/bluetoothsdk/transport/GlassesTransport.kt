@@ -198,6 +198,14 @@ internal class GlassesTransport(
         const val ACK_MS = 3_000L
         const val GIVE_UP_MS = 30_000L
 
+        /**
+         * Whether the glasses serve the transport: Mentra Live 2 while connected, and the glasses
+         * that reported a transport version, until they report another or are forgotten. Bluetooth
+         * dropping leaves the second: their Wi-Fi link and its socket outlive it.
+         */
+        fun glassesServe(liveTwoConnected: Boolean, transportVersion: Any?): Boolean =
+            liveTwoConnected || ((transportVersion as? Number)?.toInt() ?: 0) >= 1
+
         /** The process's one transport to the connected glasses. */
         val shared: GlassesTransport by lazy { GlassesTransport(realClock()) }
 

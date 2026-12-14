@@ -2,6 +2,7 @@ package com.mentra.bluetoothsdk.sgcs
 
 import com.mentra.bluetoothsdk.status.GlassesAppCapabilities
 import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.bluetoothsdk.transport.TransportWifiLink
 import com.mentra.bluetoothsdk.PhotoCompression
 import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 
@@ -3882,9 +3883,10 @@ class MentraLive : SGCManager() {
     ): Boolean {
         if (json != null) {
             val wakeup = wakeRequested && GlassesWakeRule.wakes(json)
-            // Mentra Live 2: the message channel, bare, with no mId; before it opens, the GATT
-            // bootstrap (`isGattBootstrap`) goes on GATT, also without an mId.
-            if (isMentraLive2()) {
+            // Glasses that serve the transport (Mentra Live 2, also while Bluetooth is down and
+            // their Wi-Fi link is up): the transport or the message channel, bare, with no mId;
+            // before the channel opens, the GATT bootstrap (`isGattBootstrap`) goes on GATT.
+            if (GlassesTransport.shared.served()) {
                 val jsonStr = json.toString()
                 return sendOnMentraLive2(jsonStr, sessionGeneration, bridgeLogging)
                         ?: sendDataToGlasses(jsonStr, wakeup, sessionGeneration, bridgeLogging)
@@ -4647,7 +4649,7 @@ class MentraLive : SGCManager() {
             bridgeLogging: Boolean,
             onSent: (() -> Unit)? = null,
     ): Boolean? {
-        if (!isMentraLive2()) return null
+        if (!GlassesTransport.shared.served()) return null
         if (sessionGeneration != bleSessionGeneration.get()) return false
         val payload = json.toByteArray(StandardCharsets.UTF_8)
         val messageType = runCatching { JSONObject(json).optString("type") }.getOrNull()
@@ -4677,8 +4679,10 @@ class MentraLive : SGCManager() {
     init {
         // Mentra Live 2's ASG client speaks the glasses transport; its Bluetooth link is the
         // message channel. Mentra Live keeps its own path, so it serves nothing.
-        GlassesTransport.shared.served = { isMentraLive2() }
-        GlassesTransport.shared.setLinks(GlassesTransport.ASG, listOf(transportBluetoothLink))
+        GlassesTransport.shared.served = {
+            GlassesTransport.glassesServe(isMentraLive2(), DeviceStore.get("glasses", "transportVersion"))
+        }
+        GlassesTransport.shared.setLinks(GlassesTransport.ASG, listOf(transportBluetoothLink, TransportWifiLink.shared))
         GlassesTransport.shared.setListener { _, message, _ ->
             gattLifecycleHandler.post {
                 val expanded = expandCompactWireJson(message)
@@ -6166,6 +6170,7 @@ class MentraLive : SGCManager() {
                         // transport's Wi-Fi link goes on to the same glasses. The next version_info
                         // replaces it.
                         DeviceStore.apply("glasses", "transportVersion", it.transport)
+                        TransportWifiLink.shared.refresh()
                     }
 
                     // Negotiate wire caps from ANY version_info chunk, not only the one
@@ -7733,6 +7738,7 @@ class MentraLive : SGCManager() {
         if (postGattLifecycle { forget() }) return
         Bridge.log("LIVE: Forgetting Mentra Live glasses")
         GlassesTransport.shared.peer(null)
+        DeviceStore.apply("glasses", "transportVersion", 0)
 
         // Clear saved device name so a leftover name can't bypass the pairing-mode
         // discovery filter for this unit on a subsequent rescan (parity with iOS forget()).
