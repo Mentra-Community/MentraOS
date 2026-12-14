@@ -1,24 +1,26 @@
 import {beforeEach, describe, expect, it, jest} from "@jest/globals"
 
-// The glasses Wi-Fi service and its native sockets and uploads, faked.
-type FakeSocket = {
-  url: string
-  sent: string[]
-  closed: boolean
-  onText: (t: string) => void
-  onClosed: (r: string) => void
-}
+// The glasses Wi-Fi service and its native uploads, faked.
 const mockState = {
   binding: null as {ssid: string; password: string; gateway: string} | null,
   upListeners: new Set<(up: boolean) => void>(),
-  sockets: [] as FakeSocket[],
-  refuseSockets: false,
-  attempts: 0,
   held: 0,
   released: 0,
   uploads: [] as Array<{url: string; source: string; headers: Record<string, string>}>,
   statusCode: 200,
 }
+// The glasses' status: what they announce in version_info.
+const mockStatusListeners = new Set<(changed: {transportVersion?: number}) => void>()
+jest.mock("../_private/BluetoothSdkModule", () => ({
+  __esModule: true,
+  default: {
+    onGlassesStatus: (listener: (changed: {transportVersion?: number}) => void) => {
+      mockStatusListeners.add(listener)
+      return () => mockStatusListeners.delete(listener)
+    },
+    getGlassesStatus: async () => ({}),
+  },
+}))
 jest.mock("../glasses-wifi/service", () => ({
   glassesWifiBinding: () => mockState.binding,
   onGlassesWifiUp: (listener: (up: boolean) => void) => {
@@ -37,22 +39,6 @@ jest.mock("../glasses-wifi/service", () => ({
   },
 }))
 jest.mock("../glasses-wifi/native", () => ({
-  openSocket: async (url: string, _timeoutMs: number, onText: (t: string) => void, onClosed: (r: string) => void) => {
-    mockState.attempts++
-    if (mockState.refuseSockets) throw new Error("refused")
-    const socket: FakeSocket = {url, sent: [], closed: false, onText, onClosed}
-    mockState.sockets.push(socket)
-    return {
-      send: async (text: string) => {
-        if (socket.closed) return false
-        socket.sent.push(text)
-        return true
-      },
-      close: async () => {
-        socket.closed = true
-      },
-    }
-  },
   upload: async (_id: string, url: string, source: string, headers: Record<string, string>) => {
     mockState.uploads.push({url, source, headers})
     return {statusCode: mockState.statusCode, body: mockState.statusCode === 200 ? "" : "no room"}
@@ -60,106 +46,61 @@ jest.mock("../glasses-wifi/native", () => ({
   onUploadProgress: () => () => undefined,
 }))
 
-const {wifiFileLink, wifiMessageLink} =
-  jest.requireActual<typeof import("../transport/links/wifi")>("../transport/links/wifi")
+// Links live as long as the app, so each test loads them, and what the glasses serve, afresh.
+let wifiFileLink: typeof import("../transport/links/wifi").wifiFileLink
 
-const flush = () => new Promise((resolve) => setImmediate(resolve))
 function linkUp(): void {
   mockState.binding = {ssid: "glasses", password: "", gateway: "192.168.43.1"}
   mockState.upListeners.forEach((listener) => listener(true))
 }
-function linkDown(): void {
-  mockState.binding = null
-  mockState.upListeners.forEach((listener) => listener(false))
+/** The glasses' version_info says this; `undefined` is a status that dropped it, as Bluetooth going down does. */
+function announce(transportVersion: number | undefined): void {
+  mockStatusListeners.forEach((listener) => listener({transportVersion}))
 }
-
 const file = {path: "/cache/asg.apk", name: "asg.apk", size: 10, sha256: "ab"}
 
-describe("the transport's Wi-Fi links", () => {
+describe("the transport's Wi-Fi file link", () => {
   beforeEach(() => {
     Object.assign(mockState, {
       binding: null,
       upListeners: new Set(),
-      sockets: [],
-      refuseSockets: false,
-      attempts: 0,
       held: 0,
       released: 0,
       uploads: [],
       statusCode: 200,
     })
+    jest.resetModules()
+    mockStatusListeners.clear()
+    ;({wifiFileLink} = jest.requireActual<typeof import("../transport/links/wifi")>("../transport/links/wifi"))
+    jest.requireActual<typeof import("../transport/links/served")>("../transport/links/served").transportServed()
+    announce(1)
   })
 
-  it("opens one socket to the camera server once the link is up, without holding the link", async () => {
-    const link = wifiMessageLink()
+  it("is down for glasses that don't announce the transport, such as Mentra Live", () => {
+    announce(0)
+    const files = wifiFileLink()
+    linkUp()
+    expect(files.up()).toBe(false)
+  })
+
+  it("comes up once the glasses announce it, and goes down when other glasses say they don't", () => {
+    announce(0)
+    const files = wifiFileLink()
     const changes: boolean[] = []
-    link.onChange((up) => changes.push(up))
-    expect(link.up()).toBe(false)
+    files.onChange((up) => changes.push(up))
     linkUp()
-    await flush()
-    expect(mockState.sockets.map((s) => s.url)).toEqual(["ws://192.168.43.1:8089/transport"])
+    announce(1)
+    expect(files.up()).toBe(true)
+    announce(0)
+    expect(files.up()).toBe(false)
+    expect(changes).toEqual([true, false])
+  })
+
+  it("stays up when the glasses' status drops the version, as it does when Bluetooth goes down", () => {
+    const link = wifiFileLink()
+    linkUp()
+    announce(undefined)
     expect(link.up()).toBe(true)
-    expect(changes).toEqual([true])
-    expect(mockState.held).toBe(0)
-  })
-
-  it("carries frames both ways on the socket", async () => {
-    const link = wifiMessageLink()
-    const frames: string[] = []
-    link.onFrame((frame) => frames.push(frame))
-    linkUp()
-    await flush()
-    await link.send("out")
-    mockState.sockets[0].onText("in")
-    expect(mockState.sockets[0].sent).toEqual(["out"])
-    expect(frames).toEqual(["in"])
-  })
-
-  it("closes the socket when the link goes down, and refuses sends", async () => {
-    const link = wifiMessageLink()
-    linkUp()
-    await flush()
-    linkDown()
-    expect(mockState.sockets[0].closed).toBe(true)
-    expect(link.up()).toBe(false)
-    await expect(link.send("out")).rejects.toThrow("not open")
-  })
-
-  it("opens a new socket when the glasses close it while the link stays up", async () => {
-    jest.useFakeTimers()
-    try {
-      const link = wifiMessageLink()
-      linkUp()
-      await jest.advanceTimersByTimeAsync(0)
-      mockState.sockets[0].onClosed("closed by the glasses")
-      expect(link.up()).toBe(false)
-      await jest.advanceTimersByTimeAsync(5_000)
-      expect(mockState.sockets).toHaveLength(2)
-      expect(link.up()).toBe(true)
-    } finally {
-      jest.useRealTimers()
-    }
-  })
-
-  it("keeps trying while the link is up, and opens once the camera server is back", async () => {
-    jest.useFakeTimers()
-    try {
-      const link = wifiMessageLink()
-      mockState.refuseSockets = true
-      linkUp()
-      await jest.advanceTimersByTimeAsync(5_000 + 10_000 + 20_000 + 40_000)
-      expect(mockState.attempts).toBeGreaterThan(3)
-      expect(link.up()).toBe(false)
-      mockState.refuseSockets = false
-      await jest.advanceTimersByTimeAsync(60_000)
-      expect(link.up()).toBe(true)
-      linkDown()
-      const attempts = mockState.attempts
-      await jest.advanceTimersByTimeAsync(120_000)
-      expect(mockState.attempts).toBe(attempts)
-    } finally {
-      jest.useRealTimers()
-    }
   })
 
   it("posts a file to the camera server, holding the link for the upload", async () => {

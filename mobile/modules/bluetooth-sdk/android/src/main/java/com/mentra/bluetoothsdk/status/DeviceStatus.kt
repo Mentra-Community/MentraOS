@@ -68,6 +68,8 @@ internal data class GlassesStatus(
      * service app has said, in this connection's version_info.
      */
     val deferredPhotosVersion: Int? = null,
+    /** The glasses transport's envelope version the glasses serve; null or 0 without (Mentra Live). */
+    val transportVersion: Int? = null,
     val bluetoothName: String,
     val serialNumber: String,
     val style: String,
@@ -146,6 +148,7 @@ internal data class GlassesStatus(
         )
         systemTimeMs?.let { values["systemTimeMs"] = it }
         deferredPhotosVersion?.let { values["deferredPhotosVersion"] = it }
+        transportVersion?.let { values["transportVersion"] = it }
         pairingState?.let { values["pairingState"] = it }
         values["audioSetup"] = audioSetup
         return values
@@ -184,6 +187,7 @@ internal data class GlassesStatus(
                 packageName = stringValue(values, "packageName") ?: "",
                 hotspotOtaVersion = numberValue(values, "hotspotOtaVersion") ?: 0,
                 deferredPhotosVersion = numberValue(values, "deferredPhotosVersion"),
+                transportVersion = numberValue(values, "transportVersion"),
                 bluetoothName = stringValue(values, "bluetoothName") ?: "",
                 serialNumber = stringValue(values, "serialNumber") ?: "",
                 style = stringValue(values, "style") ?: "",
@@ -472,6 +476,7 @@ internal data class GlassesStatusUpdate(
     val packageName: String? = null,
     val hotspotOtaVersion: Int? = null,
     val deferredPhotosVersion: Int? = null,
+    val transportVersion: Int? = null,
     val bluetoothName: String? = null,
     val serialNumber: String? = null,
     val style: String? = null,
@@ -530,6 +535,7 @@ internal data class GlassesStatusUpdate(
             putIfNotNull("packageName", packageName)
             putIfNotNull("hotspotOtaVersion", hotspotOtaVersion)
             putIfNotNull("deferredPhotosVersion", deferredPhotosVersion)
+            putIfNotNull("transportVersion", transportVersion)
             putIfNotNull("bluetoothName", bluetoothName)
             putIfNotNull("serialNumber", serialNumber)
             putIfNotNull("style", style)
@@ -588,6 +594,7 @@ internal data class GlassesStatusUpdate(
                 packageName = optionalStringValue(values, "packageName"),
                 hotspotOtaVersion = optionalNumberValue(values, "hotspotOtaVersion"),
                 deferredPhotosVersion = optionalNumberValue(values, "deferredPhotosVersion"),
+                transportVersion = optionalNumberValue(values, "transportVersion"),
                 bluetoothName = optionalStringValue(values, "bluetoothName"),
                 serialNumber = optionalStringValue(values, "serialNumber"),
                 style = optionalStringValue(values, "style"),

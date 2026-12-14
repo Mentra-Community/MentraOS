@@ -48,7 +48,6 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
-            "transport_frame",
             "update_status",
             "photo_response",
             "photo_status",
@@ -276,12 +275,27 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        // One frame of the glasses transport on the Mentra Live link's message path; false when
-        // no Mentra Live glasses are connected.
-        AsyncFunction("sendTransportFrame") { (frame: String) -> Bool in
-            await MainActor.run {
-                (DeviceManager.shared.sgc as? MentraLive)?.sendTransportFrame(frame) ?? false
+        // The glasses transport: a message to an endpoint on the glasses, resolved with the link
+        // that carried it once the glasses acknowledged it.
+        AsyncFunction("transportSend") { (endpoint: String, message: String) async throws -> [String: Any] in
+            guard let json = (try? JSONSerialization.jsonObject(with: Data(message.utf8))) as? [String: Any] else {
+                throw codedBridgeError(BluetoothSdkError(code: "invalid_request", message: "The message isn't a JSON object"))
             }
+            let result = await withCheckedContinuation { continuation in
+                GlassesTransport.shared.send(endpoint, json) { continuation.resume(returning: $0) }
+            }
+            guard result.acked, let link = result.link else {
+                throw codedBridgeError(BluetoothSdkError(
+                    code: "transport_failed", message: "No route to \(endpoint): \(result.reason ?? "unknown")"
+                ))
+            }
+            return ["link": link]
+        }
+
+        // The links up now to an endpoint, for status, as a JSON array, as on Android.
+        Function("transportRoutes") { (endpoint: String) -> String in
+            let data = (try? JSONSerialization.data(withJSONObject: GlassesTransport.shared.routes(endpoint))) ?? Data("[]".utf8)
+            return String(decoding: data, as: UTF8.self)
         }
 
         AsyncFunction("sendUpdateRequest") { (request: String) -> Bool in

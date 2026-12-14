@@ -1,0 +1,132 @@
+{
+  "about": "The phone's glasses transport, the same cases for its Kotlin (GlassesTransportCasesTest) and Swift (GlassesTransportCasesTests) ports. Each case starts at time 0 with the phone's session \"p\", links bluetooth then wifi to the asg endpoint, both up, and glasses that serve the transport; ackMs 100, giveUpMs 600. Steps: send (a message type), link (up or down; a link coming up tells the transport), served, peer (the glasses the links reach, null when the device is disposed), advance (ms), ack (seq of ours, on a link), receive (a glasses message: session, seq, type, on a link), receiveText (raw text, with whether it was a frame), expect (frames each link sent as \"msg <type> #<seq>\" or \"ack <session>#<seq>\", messages delivered as \"<type> via <link>\", results as \"<type> acked over <link>\" or \"<type> failed: <reason>\", each list since the last expect).",
+  "cases": [
+    {
+      "name": "a message goes over Bluetooth when it's up, and ends when acknowledged",
+      "steps": [
+        {"send": "battery"},
+        {"expect": {"sent": {"bluetooth": ["msg battery #1"], "wifi": []}, "results": []}},
+        {"ack": 1, "on": "bluetooth"},
+        {"advance": 1000},
+        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "results": ["battery acked over bluetooth"]}}
+      ]
+    },
+    {
+      "name": "a message goes over Wi-Fi when only Wi-Fi is up",
+      "steps": [
+        {"link": "bluetooth", "up": false},
+        {"send": "battery"},
+        {"ack": 1, "on": "wifi"},
+        {"expect": {"sent": {"bluetooth": [], "wifi": ["msg battery #1"]}, "results": ["battery acked over wifi"]}}
+      ]
+    },
+    {
+      "name": "an unacknowledged message is tried again, at once on another link when its link goes down, with its sequence number",
+      "steps": [
+        {"send": "take_photo"},
+        {"advance": 100},
+        {"expect": {"sent": {"bluetooth": ["msg take_photo #1", "msg take_photo #1"], "wifi": []}}},
+        {"link": "bluetooth", "up": false},
+        {"expect": {"sent": {"bluetooth": [], "wifi": ["msg take_photo #1"]}}},
+        {"ack": 1, "on": "wifi"},
+        {"expect": {"results": ["take_photo acked over wifi"]}}
+      ]
+    },
+    {
+      "name": "a message waits for a link, and goes the moment one comes up",
+      "steps": [
+        {"link": "bluetooth", "up": false},
+        {"link": "wifi", "up": false},
+        {"send": "battery"},
+        {"advance": 250},
+        {"expect": {"sent": {"bluetooth": [], "wifi": []}}},
+        {"link": "wifi", "up": true},
+        {"expect": {"sent": {"bluetooth": [], "wifi": ["msg battery #1"]}, "results": []}},
+        {"advance": 99},
+        {"expect": {"sent": {"bluetooth": [], "wifi": []}}}
+      ]
+    },
+    {
+      "name": "a message nobody acknowledges fails",
+      "steps": [
+        {"send": "battery"},
+        {"advance": 500},
+        {"expect": {"results": []}},
+        {"advance": 100},
+        {"expect": {"results": ["battery failed: no acknowledgement"]}},
+        {"ack": 1, "on": "bluetooth"},
+        {"expect": {"results": []}}
+      ]
+    },
+    {
+      "name": "glasses that don't serve the transport get nothing",
+      "steps": [
+        {"served": false},
+        {"send": "battery"},
+        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "results": ["battery failed: the glasses don't serve the transport"]}}
+      ]
+    },
+    {
+      "name": "the glasses' messages are acknowledged on their link, every copy, and delivered once",
+      "steps": [
+        {"receive": {"session": "g", "seq": 1, "type": "battery_status"}, "on": "bluetooth"},
+        {"receive": {"session": "g", "seq": 1, "type": "battery_status"}, "on": "wifi"},
+        {"receive": {"session": "g", "seq": 2, "type": "photo_response"}, "on": "wifi"},
+        {"expect": {
+          "sent": {"bluetooth": ["ack g#1"], "wifi": ["ack g#1", "ack g#2"]},
+          "delivered": ["battery_status via bluetooth", "photo_response via wifi"]
+        }}
+      ]
+    },
+    {
+      "name": "the glasses restarting starts their sequence numbers over",
+      "steps": [
+        {"receive": {"session": "g", "seq": 1, "type": "a"}, "on": "bluetooth"},
+        {"receive": {"session": "h", "seq": 1, "type": "b"}, "on": "bluetooth"},
+        {"expect": {"delivered": ["a via bluetooth", "b via bluetooth"]}}
+      ]
+    },
+    {
+      "name": "an acknowledgement from before this session ends nothing",
+      "steps": [
+        {"send": "battery"},
+        {"receiveText": "{\"type\":\"transport_ack\",\"v\":1,\"endpoint\":\"asg\",\"session\":\"old\",\"seq\":1}", "on": "bluetooth", "frame": true},
+        {"expect": {"results": []}}
+      ]
+    },
+    {
+      "name": "what waits fails when other glasses come up, and when the device is disposed",
+      "steps": [
+        {"link": "bluetooth", "up": false},
+        {"link": "wifi", "up": false},
+        {"peer": "A"},
+        {"send": "take_photo"},
+        {"peer": "A"},
+        {"expect": {"results": []}},
+        {"peer": "B"},
+        {"expect": {"results": ["take_photo failed: the glasses changed"]}},
+        {"send": "battery"},
+        {"peer": null},
+        {"link": "bluetooth", "up": true},
+        {"advance": 1000},
+        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "results": ["battery failed: the glasses changed"]}}
+      ]
+    },
+    {
+      "name": "a frame of a later version is read, its fields this version doesn't know ignored",
+      "steps": [
+        {"receiveText": "{\"type\":\"transport\",\"v\":2,\"endpoint\":\"asg\",\"session\":\"g\",\"seq\":1,\"priority\":\"high\",\"message\":{\"type\":\"a\"}}", "on": "bluetooth", "frame": true},
+        {"expect": {"sent": {"bluetooth": ["ack g#1"], "wifi": []}, "delivered": ["a via bluetooth"]}}
+      ]
+    },
+    {
+      "name": "text that isn't a transport frame is left to the caller",
+      "steps": [
+        {"receiveText": "{\"type\":\"battery_status\",\"level\":80}", "on": "bluetooth", "frame": false},
+        {"receiveText": "{\"type\":\"transport\",\"v\":0,\"endpoint\":\"asg\",\"session\":\"g\",\"seq\":1,\"message\":{\"type\":\"a\"}}", "on": "bluetooth", "frame": false},
+        {"receiveText": "not json", "on": "bluetooth", "frame": false},
+        {"expect": {"sent": {"bluetooth": [], "wifi": []}, "delivered": []}}
+      ]
+    }
+  ]
+}

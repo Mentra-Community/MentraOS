@@ -237,6 +237,11 @@ struct GlassesStatus: CustomStringConvertible {
         intValue(values["deferredPhotosVersion"])
     }
 
+    /// The glasses transport's envelope version the glasses serve; nil or 0 without (Mentra Live).
+    var transportVersion: Int? {
+        intValue(values["transportVersion"])
+    }
+
     var bluetoothName: String {
         stringValue(values, "bluetoothName") ?? ""
     }
@@ -799,6 +804,10 @@ struct GlassesStatusUpdate: CustomStringConvertible {
 
     var deferredPhotosVersion: Int? {
         optionalIntValue(values, "deferredPhotosVersion")
+    }
+
+    var transportVersion: Int? {
+        optionalIntValue(values, "transportVersion")
     }
 
     var bluetoothName: String? {

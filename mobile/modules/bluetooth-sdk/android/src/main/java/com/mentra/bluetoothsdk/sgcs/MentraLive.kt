@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import com.mentra.bluetoothsdk.status.GlassesAppCapabilities
+import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.PhotoCompression
 import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
 
@@ -201,8 +202,6 @@ class MentraLive : SGCManager() {
         private const val L2CAP_MESSAGE_PSM = 0x00CB
         // Typed messages the BES reads itself: on the message channel they go as its own (0x50).
         private val BES_TYPED_COMMANDS = setOf("phone_hello", "pair_select", "unpair")
-        // How long a Mentra Live 2 message waits for the message channel to open.
-        private const val MESSAGE_CHANNEL_WAIT_MS = 10_000L
         private const val FILE_PACKET_LOG_INTERVAL = 32
 
         // BLE UUIDs - updated to match K900 BES2800 MCU UUIDs for compatibility with both glass
@@ -928,12 +927,6 @@ class MentraLive : SGCManager() {
     /** When the message channel opens again after the glasses close it. On the GATT lifecycle thread. */
     private val messageChannelReopen = MessageChannelReopen()
 
-    /** A Mentra Live 2 message waiting for the message channel to open. */
-    private class HeldMessage(val type: Byte, val payload: ByteArray, val onSent: (() -> Unit)?) {
-        val delivered = mutableListOf<(Boolean) -> Unit>()
-    }
-    private val heldMessages = mutableListOf<HeldMessage>()
-
     private val connectionLock = Any()
 
     private var glassesMediaVolumeTimeoutRunnable: Runnable? = null
@@ -1216,8 +1209,27 @@ class MentraLive : SGCManager() {
         var messageId: Long? = null
         /** Handed whole to the BES on the message channel, which has no msg_ack to wait for. */
         var onMessageChannel = false
-        /** Waiting for the message channel to open: delivered once it goes out on it. */
-        var held: HeldMessage? = null
+        /** On the glasses transport: delivered once the ASG client acknowledged it. */
+        var transported: TransportDelivery? = null
+    }
+
+    /** A message on the glasses transport, until the ASG client acknowledges it or it gives up. */
+    private class TransportDelivery {
+        private var outcome: Boolean? = null
+        private val waiters = mutableListOf<(Boolean) -> Unit>()
+
+        fun finish(acked: Boolean) {
+            val ready = synchronized(this) {
+                outcome = acked
+                waiters.toList().also { waiters.clear() }
+            }
+            ready.forEach { it(acked) }
+        }
+
+        fun whenDone(delivered: (Boolean) -> Unit) {
+            val known = synchronized(this) { outcome ?: null.also { waiters += delivered } }
+            known?.let(delivered)
+        }
     }
     private val deliveryCapture = ThreadLocal<DeliveryCapture?>()
 
@@ -1234,15 +1246,7 @@ class MentraLive : SGCManager() {
         } finally {
             deliveryCapture.remove()
         }
-        capture.held?.let { held ->
-            synchronized(heldMessages) {
-                if (held in heldMessages) {
-                    held.delivered += delivered
-                    return
-                }
-            }
-            return delivered(false) // already given up on
-        }
+        capture.transported?.let { return it.whenDone(delivered) }
         val messageId = capture.messageId ?: return delivered(capture.onMessageChannel || buildNumberInt < 5)
         val outcome =
                 synchronized(deliveryLock) {
@@ -3783,15 +3787,6 @@ class MentraLive : SGCManager() {
                 }
             }
 
-    /**
-     * Sends one frame of the glasses transport (`@mentra/bluetooth-sdk/transport`) on this link's
-     * message path. False when no glasses are connected.
-     */
-    internal fun sendTransportFrame(frame: String): Boolean {
-        if (connectionState != ConnTypes.CONNECTED) return false
-        return sendJson(JSONObject(frame), false, true)
-    }
-
     /** One request to Mentra Live 2's update handlers; they answer with `update_status`. */
     internal fun sendUpdateRequest(request: String): Boolean {
         if (connectionState != ConnTypes.CONNECTED) return false
@@ -3818,7 +3813,7 @@ class MentraLive : SGCManager() {
                 val routed = channelMessageForFrame(data)
                 if (routed == null || !isGattBootstrap(routed.first, routed.second)) {
                     if (routed == null) Log.w(TAG, "L2CAP message: a frame Mentra Live 2 can't take, dropped")
-                    else sendOrHoldOnMessageChannel(routed.first, routed.second, null)
+                    else sendOnMessageChannel(routed.first, routed.second, null)
                     onDequeued?.invoke()
                     return
                 }
@@ -4440,7 +4435,8 @@ class MentraLive : SGCManager() {
 
     /**
      * Opens Mentra Live 2's message channel once its BES offers it ([caps] carries `msg_coc`).
-     * Messages wait for it to open (see [sendOrHoldOnMessageChannel]).
+     * Until it is open, the BES's own commands go on GATT and the ASG client's wait in the glasses
+     * transport.
      */
     private fun openMessageChannelIfOffered(caps: JSONObject) {
         if (!caps.has("msg_coc")) return
@@ -4461,20 +4457,16 @@ class MentraLive : SGCManager() {
                         "message",
                         onBytes = { bytes -> if (!reader.add(bytes)) channel.fail() },
                         onOpen = {
-                            gattLifecycleHandler.post {
-                                if (messageChannel !== channel) return@post
-                                messageChannelReopen.opened()
-                                flushHeldMessages()
-                            }
+                            GlassesTransport.shared.peer(device.address)
+                            GlassesTransport.shared.linkChanged()
+                            gattLifecycleHandler.post { if (messageChannel === channel) messageChannelReopen.opened() }
                         },
                         // The glasses closed it, or it didn't open: GATT may still be up, and then
                         // it opens again by itself (an offer meanwhile found this one still here).
                         onClosed = {
                             if (messageChannel === channel) messageChannel = null
-                            gattLifecycleHandler.post {
-                                finishHeld(synchronized(heldMessages) { heldMessages.toList() }, false)
-                                reopenMessageChannelLater()
-                            }
+                            GlassesTransport.shared.linkChanged()
+                            gattLifecycleHandler.post { reopenMessageChannelLater() }
                         },
                 )
         messageChannel = channel
@@ -4645,8 +4637,9 @@ class MentraLive : SGCManager() {
             MessageFraming.isGattBootstrap(type, payload, messageChannelUp())
 
     /**
-     * A Mentra Live 2 message (bare JSON): sent on the message channel, or held until it opens.
-     * Null when this isn't Mentra Live 2, or it is the GATT bootstrap: the caller sends it on GATT.
+     * A Mentra Live 2 message (bare JSON): the ASG client's on the glasses transport, the BES's own
+     * on the message channel. Null when this isn't Mentra Live 2, or it is the GATT bootstrap (the
+     * BES's own while the channel is closed): the caller sends it on GATT.
      */
     private fun sendOnMentraLive2(
             json: String,
@@ -4661,55 +4654,78 @@ class MentraLive : SGCManager() {
         val type = if (messageType in BES_TYPED_COMMANDS) MessageFraming.TYPE_BES else MessageFraming.TYPE_ASG
         if (isGattBootstrap(type, payload)) return null
         if ("take_photo" == messageType) {
-            transportLog("LIVE: PHOTO PIPELINE [4/4] message channel — " + summarizeOutgoingMessage(json), bridgeLogging)
+            transportLog("LIVE: PHOTO PIPELINE [4/4] glasses transport — " + summarizeOutgoingMessage(json), bridgeLogging)
         }
-        return sendOrHoldOnMessageChannel(type, payload, onSent)
+        if (type == MessageFraming.TYPE_ASG) return sendOnTransport(json, onSent)
+        return sendOnMessageChannel(type, payload, onSent)
     }
 
     /**
-     * One Mentra Live 2 message on the message channel, or held until it opens. False when it is
-     * over the BES's `msg_coc` (no chunking: a bigger message is the transport's to send over
-     * Wi-Fi) or the channel refused it.
+     * The message channel, as the glasses transport's Bluetooth link to the ASG client: one frame
+     * per channel message, typed as the ASG client's.
      */
-    private fun sendOrHoldOnMessageChannel(type: Byte, payload: ByteArray, onSent: (() -> Unit)?): Boolean {
+    private val transportBluetoothLink =
+            object : GlassesTransport.MessageLink {
+                override val name = GlassesTransport.BLUETOOTH
+
+                override fun isUp() = messageChannelUp()
+
+                override fun send(frame: String) =
+                        sendChannelMessage(MessageFraming.TYPE_ASG, frame.toByteArray(StandardCharsets.UTF_8))
+            }
+
+    init {
+        // Mentra Live 2's ASG client speaks the glasses transport; its Bluetooth link is the
+        // message channel. Mentra Live keeps its own path, so it serves nothing.
+        GlassesTransport.shared.served = { isMentraLive2() }
+        GlassesTransport.shared.setLinks(GlassesTransport.ASG, listOf(transportBluetoothLink))
+        GlassesTransport.shared.setListener { _, message, _ ->
+            gattLifecycleHandler.post {
+                val expanded = expandCompactWireJson(message)
+                if (expanded == null) Log.w(TAG, "Transport: unsupported compact wire form")
+                else processJsonMessage(expanded)
+            }
+        }
+    }
+
+    /**
+     * A message to Mentra Live 2's ASG client, on the glasses transport: it picks the link, and
+     * retries until the ASG client acknowledges it. Delivery follows the acknowledgement.
+     */
+    private fun sendOnTransport(json: String, onSent: (() -> Unit)?): Boolean {
+        val message =
+                try {
+                    JSONObject(json)
+                } catch (_: JSONException) {
+                    Log.w(TAG, "Transport: dropped a message that isn't JSON")
+                    return false
+                }
+        val delivery = TransportDelivery()
+        deliveryCapture.get()?.transported = delivery
+        GlassesTransport.shared.send(GlassesTransport.ASG, message) { result ->
+            if (!result.acked) Bridge.log("LIVE: transport: ${message.optString("type")} not delivered: ${result.reason}")
+            delivery.finish(result.acked)
+        }
+        onSent?.invoke()
+        return true
+    }
+
+    /**
+     * One message for Mentra Live 2's BES on the open message channel. False when it is over the
+     * BES's `msg_coc` (no chunking) or the channel refused it.
+     */
+    private fun sendOnMessageChannel(type: Byte, payload: ByteArray, onSent: (() -> Unit)?): Boolean {
         val max = messageChannelMax
         if (max > 0 && payload.size + 1 > max) {
             Bridge.log("LIVE: L2CAP message: ${payload.size} B is over the BES's $max B, refused")
             return false
         }
-        if (messageChannelUp()) {
-            val sent = sendChannelMessage(type, payload)
-            if (sent) {
-                deliveryCapture.get()?.onMessageChannel = true
-                onSent?.invoke()
-            }
-            return sent
+        val sent = sendChannelMessage(type, payload)
+        if (sent) {
+            deliveryCapture.get()?.onMessageChannel = true
+            onSent?.invoke()
         }
-        val held = HeldMessage(type, payload, onSent)
-        synchronized(heldMessages) { heldMessages += held }
-        deliveryCapture.get()?.held = held
-        gattLifecycleHandler.postDelayed({ finishHeld(listOf(held), false) }, MESSAGE_CHANNEL_WAIT_MS)
-        return true
-    }
-
-    /** The message channel opened: what waited for it goes out, in order. */
-    private fun flushHeldMessages() {
-        val held = synchronized(heldMessages) { heldMessages.toList() }
-        held.forEach { message ->
-            val sent = sendChannelMessage(message.type, message.payload)
-            if (sent) message.onSent?.invoke()
-            finishHeld(listOf(message), sent)
-        }
-    }
-
-    /** Held messages leave the wait: sent ([sent]) or given up on. */
-    private fun finishHeld(messages: List<HeldMessage>, sent: Boolean) {
-        val finished =
-                synchronized(heldMessages) { messages.filter { heldMessages.remove(it) } }
-        finished.forEach { message -> message.delivered.forEach { it(sent) } }
-        if (!sent && finished.isNotEmpty()) {
-            Bridge.log("LIVE: L2CAP message: ${finished.size} message(s) not sent, the channel didn't open")
-        }
+        return sent
     }
 
     /** The bare message a K900 string frame from the GATT path carries, and its type; null if none. */
@@ -4725,8 +4741,8 @@ class MentraLive : SGCManager() {
         messageChannel?.close()
         messageChannel = null
         messageChannelMax = 0
+        GlassesTransport.shared.linkChanged()
         gattLifecycleHandler.post { messageChannelReopen.reset() }
-        finishHeld(synchronized(heldMessages) { heldMessages.toList() }, false)
     }
 
     /** Process data received from the glasses */
@@ -4903,9 +4919,9 @@ class MentraLive : SGCManager() {
             // The glasses send this every few seconds while their hotspot is up, so iPhones keep
             // running hotspot downloads in the background. Android needs nothing from it.
             "hotspot_keepalive" -> return
-            // The glasses transport's frames, for @mentra/bluetooth-sdk/transport.
-            "transport", "transport_ack" ->
-                    Bridge.sendTypedMessage("transport_frame", mapOf("frame" to json.toString()))
+            // The glasses transport's frames: the transport acknowledges and unwraps them, and
+            // hands each message back here once.
+            "transport", "transport_ack" -> GlassesTransport.shared.receive(json.toString(), transportBluetoothLink)
             // Mentra Live 2's update handlers, for the phone's update coordinator.
             "update_status" -> Bridge.sendTypedMessage("update_status", mapOf("status" to json.toString()))
             "file_announce" -> handleFileTransferAnnouncement(json)
@@ -6146,6 +6162,10 @@ class MentraLive : SGCManager() {
                         DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
                         GlassesWifiDirect.version = it.wifiDirect
                         DeviceStore.apply("glasses", "hotspotOtaVersion", it.hotspotOta)
+                        // Kept when Bluetooth drops: the glasses' Wi-Fi link outlives it, and the
+                        // transport's Wi-Fi link goes on to the same glasses. The next version_info
+                        // replaces it.
+                        DeviceStore.apply("glasses", "transportVersion", it.transport)
                     }
 
                     // Negotiate wire caps from ANY version_info chunk, not only the one
@@ -7712,6 +7732,7 @@ class MentraLive : SGCManager() {
     override fun forget() {
         if (postGattLifecycle { forget() }) return
         Bridge.log("LIVE: Forgetting Mentra Live glasses")
+        GlassesTransport.shared.peer(null)
 
         // Clear saved device name so a leftover name can't bypass the pairing-mode
         // discovery filter for this unit on a subsequent rescan (parity with iOS forget()).
@@ -9420,6 +9441,8 @@ class MentraLive : SGCManager() {
 
     fun destroy() {
         if (postGattLifecycle { destroy() }) return
+        // Nothing waiting for these glasses may reach the next ones.
+        GlassesTransport.shared.peer(null)
         connectionRequestEpoch++
         Bridge.log("LIVE: Destroying MentraLiveSGC")
         unregisterWireTestReceiver()

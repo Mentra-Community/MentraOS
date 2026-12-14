@@ -1,19 +1,8 @@
-import type {Endpoint} from "../envelope"
+// eslint-disable-next-line no-restricted-imports
+import type {Endpoint} from "../transport"
 
 /** The links under the transport, as `routes` names them. */
 export type Link = "bluetooth" | "wifi" | "bes-update"
-
-/** A link's way to carry whole messages, both directions. */
-export interface MessageLink {
-  readonly name: Link
-  up(): boolean
-  /** Hear it go up and down. */
-  onChange(listener: (up: boolean) => void): () => void
-  /** Hands one encoded frame to the link. Rejects when the link can't take it now. */
-  send(frame: string): Promise<void>
-  /** Every frame that arrives on it, whole. */
-  onFrame(listener: (frame: string) => void): () => void
-}
 
 /** A file the phone sends to the glasses. */
 export type OutgoingFile = {
@@ -39,9 +28,8 @@ export interface FileLink {
   send(endpoint: Endpoint, file: OutgoingFile, onProgress?: (sent: number, total: number) => void): Promise<void>
 }
 
-/** Each endpoint's links, in the order the transport prefers them. */
+/** Each endpoint's file links, in the order the transport prefers them. */
 export type Routes = {
-  messages: Record<Endpoint, MessageLink[]>
   files: Record<Endpoint, FileLink[]>
   /** Files the glasses send, whichever link carried them. */
   onIncomingFile?: (listener: (file: IncomingFile) => void) => () => void

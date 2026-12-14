@@ -1296,10 +1296,7 @@ extension MentraLive: CBPeripheralDelegate {
                 Bridge.log(
                     "LIVE: L2CAP \(psm.map { String(format: "0x%02X", $0) } ?? "?"): unavailable, staying on GATT (\(errorDescription))"
                 )
-                if psm != nil, psm != self.L2CAP_FILE_PSM {
-                    self.finishHeldMessages(sent: false)
-                    self.reopenMessageChannelLater()
-                }
+                if psm != nil, psm != self.L2CAP_FILE_PSM { self.reopenMessageChannelLater() }
                 return
             }
             guard peripheral === self.connectedPeripheral, let channel else {
@@ -1649,6 +1646,7 @@ class MentraLive: NSObject, SGCManager {
 
     func forget() {
         Bridge.log("LIVE: Forgetting Mentra Live glasses")
+        GlassesTransport.shared.peer(nil)
         Self.clearSavedPeripheral()
         pairFlow("forget", "cleared_saved_peripheral")
 
@@ -1736,8 +1734,6 @@ class MentraLive: NSObject, SGCManager {
     private let L2CAP_MESSAGE_PSM: CBL2CAPPSM = 0x00CB
     // Typed messages the BES reads itself: on the message channel they go as its own (0x50).
     private static let besTypedCommands: Set<String> = ["phone_hello", "pair_select", "unpair"]
-    // How long a Mentra Live 2 message waits for the message channel to open.
-    private static let messageChannelWaitSeconds: TimeInterval = 10
 
     // LC3 Audio UUIDs (for K901+ devices with microphone support)
     private let LC3_READ_UUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -1795,9 +1791,8 @@ class MentraLive: NSObject, SGCManager {
     private var messageChannelReopen = MessageChannelReopen()
     // CoreBluetooth's didOpen doesn't say which PSM failed, so one channel opens at a time.
     private var l2capOpeningPsm: CBL2CAPPSM?
-    /// Mentra Live 2 messages waiting for the message channel to open, with their delivery ids.
-    private var heldMessages: [(id: String, type: UInt8, payload: Data)] = []
-    private var heldMessageCounter = 0
+    /// Numbers the delivery ids of Mentra Live 2 messages.
+    private var channelMessageCounter = 0
     private var l2capPendingPsms: [CBL2CAPPSM] = []
     private var rgbLedAuthorityClaimed = false
 
@@ -2076,6 +2071,16 @@ class MentraLive: NSObject, SGCManager {
     override init() {
         super.init()
         setupCommandQueue()
+        // Mentra Live 2's ASG client speaks the glasses transport; its Bluetooth link is the
+        // message channel. Mentra Live keeps its own path, so it serves nothing.
+        let transport = GlassesTransport.shared
+        transport.served = { [weak self] in self?.isMentraLive2 ?? false }
+        transport.setLinks(GlassesTransport.asg, [transportBluetoothLink])
+        transport.setListener { [weak self] _, message, _ in
+            guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+            let json = String(decoding: data, as: UTF8.self)
+            DispatchQueue.main.async { self?.processJsonMessage(json) }
+        }
 
         // Initialize phone audio monitor for LC3 mic suspend/resume (if enabled)
         // This detects when phone is playing audio and temporarily suspends LC3 mic
@@ -3654,7 +3659,7 @@ class MentraLive: NSObject, SGCManager {
         channel?.close()
         messageChannelMax = 0
         messageChannelReopen.reset()
-        finishHeldMessages(sent: false)
+        GlassesTransport.shared.linkChanged()
     }
 
     /// The message channel closed, or didn't open, with GATT up: open it again later.
@@ -3671,7 +3676,8 @@ class MentraLive: NSObject, SGCManager {
     // MARK: - L2CAP message channel (Mentra Live 2)
 
     /// Opens Mentra Live 2's message channel once its BES offers it (`caps` carries `msg_coc`).
-    /// Until it is open, the GATT bootstrap goes on GATT and other messages wait for it.
+    /// Until it is open, the BES's own commands go on GATT and the ASG client's wait in the glasses
+    /// transport.
     private func openMessageChannelIfOffered(_ caps: [String: Any]) {
         guard let maxMessage = (caps["msg_coc"] as? NSNumber)?.intValue, maxMessage > 0 else { return }
         messageChannelReopen.offered(caps)
@@ -3707,7 +3713,7 @@ class MentraLive: NSObject, SGCManager {
                     self.messageChannel = nil
                     self.messageChannelId = nil
                     opened = nil
-                    self.finishHeldMessages(sent: false)
+                    GlassesTransport.shared.linkChanged()
                     Bridge.log("LIVE: L2CAP message: channel closed")
                     // GATT may still be up: then it opens again by itself (an offer meanwhile
                     // found this one still here).
@@ -3719,12 +3725,8 @@ class MentraLive: NSObject, SGCManager {
         messageChannelReopen.opened()
         opened?.start()
         Bridge.log("LIVE: L2CAP message: channel open (largest message \(messageChannelMax) B)")
-        // What waited for the channel goes out, in order.
-        let held = heldMessages
-        heldMessages = []
-        for message in held {
-            finishDelivery(message.id, delivered: sendChannelMessage(type: message.type, payload: message.payload))
-        }
+        if let id = connectedPeripheral?.identifier.uuidString { GlassesTransport.shared.peer(id) }
+        GlassesTransport.shared.linkChanged()
     }
 
     /// Whether messages go over Mentra Live 2's message channel now.
@@ -3761,38 +3763,72 @@ class MentraLive: NSObject, SGCManager {
         MessageFraming.isGattBootstrap(type: type, payload: payload, channelUp: messageChannelUp)
     }
 
-    /// One Mentra Live 2 message on the message channel, or held until it opens; its delivery is
-    /// what `afterQueuedMessagesDelivered` reports. False when it is over the BES's `msg_coc` (no
-    /// chunking: a bigger message is the transport's to send over Wi-Fi) or the channel refused it.
-    private func sendOrHoldOnMessageChannel(type: UInt8, payload: Data) -> Bool {
+    /// One Mentra Live 2 message: the ASG client's on the glasses transport, the BES's own on the
+    /// open message channel. Its delivery is what `afterQueuedMessagesDelivered` reports. False when
+    /// a BES message is over the BES's `msg_coc` (no chunking) or the channel refused it.
+    private func sendOnMessageChannel(type: UInt8, payload: Data) -> Bool {
+        if type == MessageFraming.typeAsg { return sendOnTransport(payload) }
         let max = messageChannelMax
         if max > 0, payload.count + 1 > max {
             Bridge.log("LIVE: L2CAP message: \(payload.count) B is over the BES's \(max) B, refused")
             return false
         }
-        heldMessageCounter += 1
-        let id = "channel-\(heldMessageCounter)"
+        channelMessageCounter += 1
+        let id = "channel-\(channelMessageCounter)"
         lastTrackedMessageId = id
         lastTrackedDelivered = nil
-        if messageChannelUp {
-            let sent = sendChannelMessage(type: type, payload: payload)
-            finishDelivery(id, delivered: sent)
-            return sent
+        let sent = sendChannelMessage(type: type, payload: payload)
+        finishDelivery(id, delivered: sent)
+        return sent
+    }
+
+    /// A message to Mentra Live 2's ASG client, on the glasses transport: it picks the link, and
+    /// retries until the ASG client acknowledges it. Delivery follows the acknowledgement.
+    private func sendOnTransport(_ payload: Data) -> Bool {
+        guard let message = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
+            Bridge.log("LIVE: transport: dropped a message that isn't JSON")
+            return false
         }
-        heldMessages.append((id, type, payload))
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.messageChannelWaitSeconds) { [weak self] in
-            self?.finishHeldMessages(sent: false, only: id)
+        channelMessageCounter += 1
+        let id = "transport-\(channelMessageCounter)"
+        lastTrackedMessageId = id
+        lastTrackedDelivered = nil
+        GlassesTransport.shared.send(GlassesTransport.asg, message) { [weak self] result in
+            DispatchQueue.main.async {
+                if !result.acked {
+                    Bridge.log("LIVE: transport: \(message["type"] ?? "?") not delivered: \(result.reason ?? "?")")
+                }
+                self?.finishDelivery(id, delivered: result.acked)
+            }
         }
         return true
     }
 
-    /// Held messages leave the wait without going out: the channel didn't open in time, or closed.
-    private func finishHeldMessages(sent: Bool, only id: String? = nil) {
-        let finished = heldMessages.filter { id == nil || $0.id == id }
-        guard !finished.isEmpty else { return }
-        heldMessages.removeAll { id == nil || $0.id == id }
-        finished.forEach { finishDelivery($0.id, delivered: sent) }
-        Bridge.log("LIVE: L2CAP message: \(finished.count) message(s) not sent, the channel didn't open")
+    /// The message channel, as the glasses transport's Bluetooth link to the ASG client: one frame
+    /// per channel message, typed as the ASG client's. The channel is the main thread's.
+    private lazy var transportBluetoothLink = TransportBluetoothLink(owner: self)
+
+    private final class TransportBluetoothLink: TransportMessageLink {
+        weak var owner: MentraLive?
+        let name = GlassesTransport.bluetooth
+
+        init(owner: MentraLive) {
+            self.owner = owner
+        }
+
+        /// The transport calls from its own queue; the channel belongs to the main thread.
+        private func onMain<T>(_ work: @MainActor () -> T) -> T {
+            if Thread.isMainThread { return MainActor.assumeIsolated(work) }
+            return DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
+        }
+
+        func isUp() -> Bool {
+            onMain { owner?.messageChannelUp ?? false }
+        }
+
+        func send(_ frame: String) -> Bool {
+            onMain { owner?.sendChannelMessage(type: MessageFraming.typeAsg, payload: Data(frame.utf8)) ?? false }
+        }
     }
 
     /// The bare message a K900 string frame from the GATT path carries, and its type; nil if none.
@@ -3957,11 +3993,10 @@ class MentraLive: NSObject, SGCManager {
 
         switch type {
         case "transport", "transport_ack":
-            // The glasses transport's frames, for @mentra/bluetooth-sdk/transport.
-            if let data = try? JSONSerialization.data(withJSONObject: json),
-               let frame = String(data: data, encoding: .utf8)
-            {
-                Bridge.sendTypedMessage("transport_frame", body: ["frame": frame])
+            // The glasses transport's frames: the transport acknowledges and unwraps them, and
+            // hands each message back here once.
+            if let frame = TransportFrame.decode(json) {
+                GlassesTransport.shared.receive(frame, on: transportBluetoothLink)
             }
             return
         case "update_status":
@@ -4510,6 +4545,10 @@ class MentraLive: NSObject, SGCManager {
                 if let capabilities = GlassesAppCapabilities(fields: fields) {
                     DeviceStore.shared.apply("glasses", "deferredPhotosVersion", capabilities.deferredPhotos)
                     DeviceStore.shared.apply("glasses", "hotspotOtaVersion", capabilities.hotspotOta)
+                    // Kept when Bluetooth drops: the glasses' Wi-Fi link outlives it, and the
+                    // transport's Wi-Fi link goes on to the same glasses. The next version_info
+                    // replaces it.
+                    DeviceStore.shared.apply("glasses", "transportVersion", capabilities.transport)
                 }
                 if let bluetoothMacAddress = nonEmptyStringValue(fields, "bt_mac_address") {
                     recordWifiAdbPeerIdentity(bluetoothMacAddress)
@@ -6607,7 +6646,7 @@ class MentraLive: NSObject, SGCManager {
             let routed = channelMessageForFrame(data)
             if routed.map({ !isGattBootstrap(type: $0.type, payload: $0.payload) }) ?? true {
                 if let routed {
-                    _ = sendOrHoldOnMessageChannel(type: routed.type, payload: routed.payload)
+                    _ = sendOnMessageChannel(type: routed.type, payload: routed.payload)
                 } else {
                     Bridge.log("LIVE: L2CAP message: a frame Mentra Live 2 can't take, dropped")
                 }
@@ -7019,18 +7058,12 @@ class MentraLive: NSObject, SGCManager {
         return true
     }
 
-    /// Sends one frame of the glasses transport (`@mentra/bluetooth-sdk/transport`) on this
-    /// link's message path. False when no glasses are connected.
-    func sendTransportFrame(_ frame: String) -> Bool {
-        guard connected, let data = frame.data(using: .utf8),
+    /// One request to Mentra Live 2's update handlers; they answer with `update_status`.
+    func sendUpdateRequest(_ request: String) -> Bool {
+        guard connected, let data = request.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         return sendJson(json, wakeUp: false, requireAck: true, bridgeLogging: true)
-    }
-
-    /// One request to Mentra Live 2's update handlers; they answer with `update_status`.
-    func sendUpdateRequest(_ request: String) -> Bool {
-        sendTransportFrame(request)
     }
 
     /// Sends with wakeup as `GlassesWakeRule` decides for the message.
@@ -7074,7 +7107,7 @@ class MentraLive: NSObject, SGCManager {
             let type = Self.besTypedCommands.contains(jsonOriginal["type"] as? String ?? "")
                 ? MessageFraming.typeBes : MessageFraming.typeAsg
             if !isGattBootstrap(type: type, payload: bare) {
-                return sendOrHoldOnMessageChannel(type: type, payload: bare)
+                return sendOnMessageChannel(type: type, payload: bare)
             }
             requireAck = false
         }
@@ -8048,6 +8081,8 @@ class MentraLive: NSObject, SGCManager {
     // MARK: - Cleanup
 
     private func destroy() {
+        // Nothing waiting for these glasses may reach the next ones.
+        GlassesTransport.shared.peer(nil)
         pairFlow(
             "destroy",
             "name=\(connectedPeripheral?.name ?? "-") id=\(connectedPeripheral?.identifier.uuidString ?? "-") scanning=\(isScanning)"

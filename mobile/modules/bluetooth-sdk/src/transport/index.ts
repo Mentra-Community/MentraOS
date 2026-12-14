@@ -1,35 +1,39 @@
 /**
  * `@mentra/bluetooth-sdk/transport`: the glasses transport (design_docs/platform/connectivity/
  * glasses-transport). Features send messages and files to an endpoint on the glasses; the
- * transport picks the link, retries a message nobody acknowledged on whichever link is up, and
- * drops repeats. Features never reach a link themselves.
+ * transport picks the link. Features never reach a link themselves.
  *
- * Messages to the ASG client go over Bluetooth when it's up, then over a WebSocket on the glasses
- * Wi-Fi link; files go over Wi-Fi. Files to the BES updater go over the BES update channel. The
- * glasses must speak the transport's envelope: Mentra Live 2's ASG client does, Mentra Live's
- * features keep their own paths.
+ * Messages go through the native SDK's transport, the one every app has, with or without
+ * JavaScript: it numbers, acknowledges and retries them on whichever link is up, and drops
+ * repeats. The glasses' messages arrive through the SDK's own events, as every glasses message
+ * does. On glasses that don't serve the transport (Mentra Live), a send fails at once with
+ * `NoRouteError`.
+ *
+ * Files to the ASG client go over Wi-Fi, to glasses that announce the transport
+ * (`transport_version`); files to the BES updater go over the BES update channel.
  */
+// eslint-disable-next-line no-restricted-imports
+import PrivateBluetoothSdkModule from "../_private/BluetoothSdkModule"
 import {besUpdateFileLink} from "./links/besUpdate"
-import {bluetoothMessageLink} from "./links/bluetooth"
-import {wifiFileLink, wifiMessageLink} from "./links/wifi"
+import type {Link} from "./links/types"
+import {wifiFileLink} from "./links/wifi"
 import {createTransport, type Transport} from "./transport"
 
-export {TRANSPORT_VERSION, type Endpoint, type GlassesMessage} from "./envelope"
 export type {IncomingFile, Link, OutgoingFile} from "./links/types"
-export {NoRouteError, type IncomingMessage, type Reply, type Transport} from "./transport"
+export {NoRouteError, type Endpoint, type GlassesMessage, type Reply, type Transport} from "./transport"
 
 let instance: Transport | null = null
 
 /** The app's one transport to the connected glasses, made on first use. */
 export function glassesTransport(): Transport {
   if (instance) return instance
-  const bluetooth = bluetoothMessageLink()
-  instance = createTransport({
-    messages: {"asg": [bluetooth, wifiMessageLink()], "bes-updater": []},
-    files: {
-      "asg": [wifiFileLink()],
-      "bes-updater": [besUpdateFileLink(bluetooth.up, bluetooth.onChange)],
+  instance = createTransport(
+    {files: {"asg": [wifiFileLink()], "bes-updater": [besUpdateFileLink()]}},
+    {
+      send: async (endpoint, message) =>
+        (await PrivateBluetoothSdkModule.transportSend(endpoint, JSON.stringify(message))) as {link: Link},
+      routes: (endpoint) => JSON.parse(PrivateBluetoothSdkModule.transportRoutes(endpoint)) as Link[],
     },
-  })
+  )
   return instance
 }

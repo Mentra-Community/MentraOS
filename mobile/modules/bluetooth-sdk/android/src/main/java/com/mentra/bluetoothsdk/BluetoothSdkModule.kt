@@ -7,6 +7,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.mentra.bluetoothsdk.debug.BleTraceLogger
 import com.mentra.bluetoothsdk.utils.DeviceTypes
 import com.mentra.bluetoothsdk.utils.audio.PcmStreamManager
+import com.mentra.bluetoothsdk.transport.GlassesTransport
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -369,7 +370,6 @@ class BluetoothSdkModule : Module() {
             "saved_wifi_networks",
             "hotspot_status_change",
             "hotspot_error",
-            "transport_frame",
             "update_status",
             "photo_response",
             "photo_status",
@@ -600,10 +600,21 @@ class BluetoothSdkModule : Module() {
 
         AsyncFunction("ping") { deviceManager?.ping() }
 
-        // One frame of the glasses transport on the Mentra Live link's message path; false when
-        // no Mentra Live glasses are connected.
-        AsyncFunction("sendTransportFrame") { frame: String ->
-            (deviceManager?.sgc as? com.mentra.bluetoothsdk.sgcs.MentraLive)?.sendTransportFrame(frame) == true
+        // The glasses transport: a message to an endpoint on the glasses, resolved with the link
+        // that carried it once the glasses acknowledged it.
+        AsyncFunction("transportSend") Coroutine { endpoint: String, message: String ->
+            val result = GlassesTransport.shared.send(endpoint, org.json.JSONObject(message))
+            if (!result.acked) {
+                throw CodedException("transport_failed", "No route to $endpoint: ${result.reason}", null)
+            }
+            mapOf("link" to (result.link ?: ""))
+        }
+
+        // The links up now to an endpoint, for status, as a JSON array. A List return made the app
+        // build register Expo's return type through an unresolved reified marker, which crashed the
+        // app at launch (#2968); a String needs no such type.
+        Function("transportRoutes") { endpoint: String ->
+            org.json.JSONArray(GlassesTransport.shared.routes(endpoint)).toString()
         }
 
         AsyncFunction("sendUpdateRequest") { request: String ->

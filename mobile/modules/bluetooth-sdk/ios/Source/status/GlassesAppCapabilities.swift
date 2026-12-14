@@ -6,6 +6,7 @@ import Foundation
 struct GlassesAppCapabilities: Equatable {
     let deferredPhotos: Int
     let hotspotOta: Int
+    let transport: Int
 
     /// Nil for a chunk that doesn't speak for the app: it names neither its package nor its build.
     init?(fields: [String: Any]) {
@@ -13,10 +14,12 @@ struct GlassesAppCapabilities: Equatable {
         let version = { (key: String) in (fields[key] as? NSNumber)?.intValue ?? 0 }
         deferredPhotos = version("deferred_photos")
         hotspotOta = version("hotspot_ota_version")
+        transport = version("transport_version")
     }
 
-    init(deferredPhotos: Int, hotspotOta: Int) {
+    init(deferredPhotos: Int, hotspotOta: Int, transport: Int) {
         self.deferredPhotos = deferredPhotos
         self.hotspotOta = hotspotOta
+        self.transport = transport
     }
 }

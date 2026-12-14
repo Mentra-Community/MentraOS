@@ -1,53 +1,13 @@
 import {describe, expect, test} from "@jest/globals"
 
-import {decode, encode, type Envelope, type Frame} from "../transport/envelope"
-import type {FileLink, Link, MessageLink, OutgoingFile} from "../transport/links/types"
-import {createTransport, NoRouteError} from "../transport/transport"
-
-/** A link the test drives: up or down, and the glasses at its far end. */
-class FakeLink implements MessageLink {
-  readonly sent: Frame[] = []
-  private readonly changes = new Set<(up: boolean) => void>()
-  private readonly frames = new Set<(frame: string) => void>()
-  /** Whether the glasses answer what arrives with an ack. */
-  answers = true
-  /** The glasses received it but the ack is lost, as when the link drops right after. */
-  loseAcks = false
-  /** The link is up but won't take a message, as Bluetooth with one over the BES's msg_coc. */
-  refuses = false
-  constructor(
-    readonly name: Link,
-    private isUp = true,
-  ) {}
-  up() {
-    return this.isUp
-  }
-  set(up: boolean) {
-    this.isUp = up
-    this.changes.forEach((listener) => listener(up))
-  }
-  onChange(listener: (up: boolean) => void) {
-    this.changes.add(listener)
-    return () => this.changes.delete(listener)
-  }
-  onFrame(listener: (frame: string) => void) {
-    this.frames.add(listener)
-    return () => this.frames.delete(listener)
-  }
-  async send(text: string) {
-    if (!this.isUp) throw new Error(`${this.name} is down`)
-    if (this.refuses) throw new Error(`${this.name} refused it`)
-    const frame = decode(text)!
-    this.sent.push(frame)
-    if (frame.type === "transport" && this.answers && !this.loseAcks) {
-      setTimeout(() => this.deliver({...frame, type: "transport_ack"} as Frame), 0)
-    }
-  }
-  /** The glasses send `frame` over this link. */
-  deliver(frame: Frame) {
-    this.frames.forEach((listener) => listener(encode(frame)))
-  }
-}
+import type {FileLink, Link, OutgoingFile} from "../transport/links/types"
+import {
+  createTransport,
+  NoRouteError,
+  type Endpoint,
+  type GlassesMessage,
+  type NativeMessages,
+} from "../transport/transport"
 
 class FakeFileLink implements FileLink {
   readonly sent: string[] = []
@@ -78,152 +38,46 @@ class FakeFileLink implements FileLink {
   }
 }
 
-const timing = {ackMs: 20, messageGiveUpMs: 300, fileWaitMs: 200}
+/** The native SDK's transport, which the wrapper hands every message to. */
+class FakeNative implements NativeMessages {
+  readonly sent: Array<{endpoint: Endpoint; message: GlassesMessage}> = []
+  readonly asked: Endpoint[] = []
+  failure: string | null = null
+  async send(endpoint: Endpoint, message: GlassesMessage) {
+    this.sent.push({endpoint, message})
+    if (this.failure) throw new Error(this.failure)
+    return {link: "bluetooth" as Link}
+  }
+  routes(endpoint: Endpoint): Link[] {
+    this.asked.push(endpoint)
+    return ["bluetooth"]
+  }
+}
+
+const timing = {fileWaitMs: 200}
 const file: OutgoingFile = {path: "/tmp/a.apk", name: "a.apk", size: 10, sha256: "00"}
 
 function setup(bluetoothUp = true, wifiUp = false) {
-  const bluetooth = new FakeLink("bluetooth", bluetoothUp)
-  const wifi = new FakeLink("wifi", wifiUp)
-  const besUpdate = new FakeLink("bes-update", false)
+  const native = new FakeNative()
   const wifiFiles = new FakeFileLink("wifi", wifiUp, true)
   const bluetoothFiles = new FakeFileLink("bluetooth", bluetoothUp, false)
-  const transport = createTransport(
-    {
-      messages: {"asg": [bluetooth, wifi], "bes-updater": [besUpdate]},
-      files: {"asg": [wifiFiles, bluetoothFiles], "bes-updater": []},
-    },
-    {timing, session: "phone-1"},
-  )
-  return {transport, bluetooth, wifi, wifiFiles, bluetoothFiles}
+  const transport = createTransport({files: {"asg": [wifiFiles, bluetoothFiles], "bes-updater": []}}, native, {timing})
+  return {transport, native, wifiFiles, bluetoothFiles}
 }
 
-const envelopes = (link: FakeLink) => link.sent.filter((frame): frame is Envelope => frame.type === "transport")
-
 describe("messages", () => {
-  test("go over Bluetooth when it is up, even with Wi-Fi up", async () => {
-    const {transport, bluetooth, wifi} = setup(true, true)
-    expect(await transport.send("asg", {type: "ota_start"})).toEqual({link: "bluetooth"})
-    expect(envelopes(bluetooth)).toMatchObject([
-      {endpoint: "asg", session: "phone-1", seq: 1, message: {type: "ota_start"}},
-    ])
-    expect(wifi.sent).toEqual([])
+  test("go to the native transport, which says which link carried them", async () => {
+    const {transport, native} = setup()
+    await expect(transport.send("asg", {type: "request_battery_state"})).resolves.toEqual({link: "bluetooth"})
+    expect(native.sent).toEqual([{endpoint: "asg", message: {type: "request_battery_state"}}])
   })
 
-  test("go over Wi-Fi when only Wi-Fi is up, as while the BES restarts", async () => {
-    const {transport, wifi} = setup(false, true)
-    expect(await transport.send("asg", {type: "ota_status"})).toEqual({link: "wifi"})
-    expect(envelopes(wifi)).toHaveLength(1)
-  })
-
-  test("fail at once when no link is up", async () => {
-    const {transport, bluetooth} = setup(false, false)
-    await expect(transport.send("asg", {type: "ota_start"})).rejects.toBeInstanceOf(NoRouteError)
-    expect(bluetooth.sent).toEqual([])
-  })
-
-  test("count up within the session", async () => {
-    const {transport, bluetooth} = setup()
-    await transport.send("asg", {type: "a"})
-    await transport.send("asg", {type: "b"})
-    expect(envelopes(bluetooth).map((envelope) => envelope.seq)).toEqual([1, 2])
-  })
-
-  test("a link lost mid-send retries the same message on the other link", async () => {
-    const {transport, bluetooth, wifi} = setup(true, true)
-    bluetooth.answers = false
-    const sending = transport.send("asg", {type: "ota_start"})
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    bluetooth.set(false)
-    expect(await sending).toEqual({link: "wifi"})
-    expect(envelopes(wifi).map((envelope) => envelope.seq)).toEqual(
-      envelopes(bluetooth).map((envelope) => envelope.seq),
-    )
-  })
-
-  test("a message Bluetooth refuses while up goes over Wi-Fi", async () => {
-    const {transport, bluetooth, wifi} = setup(true, true)
-    bluetooth.refuses = true
-    expect(await transport.send("asg", {type: "big"})).toEqual({link: "wifi"})
-    expect(envelopes(wifi)).toHaveLength(1)
-  })
-
-  test("a message only a refusing link could carry fails at its deadline, not by flooding it", async () => {
-    const {transport, bluetooth} = setup(true, false)
-    bluetooth.refuses = true
-    await expect(transport.send("asg", {type: "big"})).rejects.toThrow("not acknowledged")
-  })
-
-  test("an unacknowledged send is tried again until the deadline, then fails", async () => {
-    const {transport, bluetooth} = setup()
-    bluetooth.answers = false
-    await expect(transport.send("asg", {type: "ota_start"})).rejects.toThrow("not acknowledged")
-    expect(envelopes(bluetooth).length).toBeGreaterThan(1)
-    expect(new Set(envelopes(bluetooth).map((envelope) => envelope.seq))).toEqual(new Set([1]))
-  })
-
-  test("waits for a link to come back when the only one dropped mid-send", async () => {
-    const {transport, bluetooth, wifi} = setup(true, false)
-    bluetooth.answers = false
-    const sending = transport.send("asg", {type: "ota_start"})
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    bluetooth.set(false)
-    setTimeout(() => wifi.set(true), 30)
-    expect(await sending).toEqual({link: "wifi"})
-  })
-
-  test("only the BES update channel reaches the BES updater", async () => {
-    const {transport, bluetooth, wifi} = setup(true, true)
-    await expect(transport.send("bes-updater", {type: "x"})).rejects.toBeInstanceOf(NoRouteError)
-    expect(bluetooth.sent).toEqual([])
-    expect(wifi.sent).toEqual([])
-    expect(transport.routes("bes-updater")).toEqual({messages: [], files: []})
-  })
-})
-
-describe("from the glasses", () => {
-  const fromGlasses = (seq: number, type = "photo_captured"): Envelope => ({
-    type: "transport",
-    v: 1,
-    endpoint: "asg",
-    session: "glasses-1",
-    seq,
-    message: {type},
-  })
-
-  test("each message is acknowledged on its link and delivered once, whichever link repeats it", () => {
-    const {transport, bluetooth, wifi} = setup(true, true)
-    const heard: string[] = []
-    transport.onMessage(({message, link}) => heard.push(`${message.type} ${link}`))
-    bluetooth.deliver(fromGlasses(1))
-    wifi.deliver(fromGlasses(1)) // retried on Wi-Fi after its ack was lost
-    wifi.deliver(fromGlasses(2, "ota_status"))
-    expect(heard).toEqual(["photo_captured bluetooth", "ota_status wifi"])
-    expect(bluetooth.sent).toMatchObject([{type: "transport_ack", session: "glasses-1", seq: 1}])
-    expect(wifi.sent).toMatchObject([
-      {type: "transport_ack", seq: 1},
-      {type: "transport_ack", seq: 2},
-    ])
-  })
-
-  test("a new glasses session starts its count again", () => {
-    const {transport, bluetooth} = setup()
-    const heard: number[] = []
-    transport.onMessage(() => heard.push(heard.length))
-    bluetooth.deliver(fromGlasses(1))
-    bluetooth.deliver({...fromGlasses(1), session: "glasses-2"})
-    expect(heard).toHaveLength(2)
-  })
-
-  test("frames of another version or shape are ignored", () => {
-    const {transport, bluetooth} = setup()
-    const heard: unknown[] = []
-    transport.onMessage((message) => heard.push(message))
-    bluetooth.deliver({...fromGlasses(1), v: 2} as unknown as Frame)
-    expect(decode("{not json")).toBeNull()
-    expect(
-      decode(JSON.stringify({type: "transport", v: 1, endpoint: "asg", session: "s", seq: 0, message: {type: "x"}})),
-    ).toBeNull()
-    expect(heard).toEqual([])
+  test("one the native transport couldn't deliver fails with NoRouteError", async () => {
+    const {transport, native} = setup()
+    native.failure = "the glasses don't serve the transport"
+    const sending = transport.send("asg", {type: "take_photo"})
+    await expect(sending).rejects.toBeInstanceOf(NoRouteError)
+    await expect(sending).rejects.toThrow("No route to asg: the glasses don't serve the transport")
   })
 })
 
@@ -266,7 +120,8 @@ describe("files", () => {
   })
 
   test("routes name the links up now", () => {
-    const {transport} = setup(true, false)
+    const {transport, native} = setup(true, false)
     expect(transport.routes("asg")).toEqual({messages: ["bluetooth"], files: ["bluetooth"]})
+    expect(native.asked).toEqual(["asg"])
   })
 })

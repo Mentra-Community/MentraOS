@@ -1417,8 +1417,6 @@ export type BluetoothSdkModuleEvents = {
   wifi_forget_result: (event: WifiForgetResultEvent) => void
   saved_wifi_networks: (event: SavedWifiNetworksEvent) => void
   hotspot_status_change: (event: HotspotStatusChangeEvent) => void
-  /** A frame of the glasses transport, arrived on the Mentra Live link's message path. */
-  transport_frame: (event: {frame: string}) => void
   /** Mentra Live 2's update handlers: an answer or a change, as JSON (update-protocol.md). */
   update_status: (event: {status: string}) => void
   hotspot_error: (event: HotspotErrorEvent) => void
@@ -2043,6 +2041,12 @@ export interface GlassesStatus {
    * the glasses send a preview only when the capture asks for one; the SDK keeps photos deferred from 2.
    */
   deferredPhotosVersion?: number
+  /**
+   * The glasses transport's envelope version the glasses serve (`@mentra/bluetooth-sdk/transport`);
+   * absent or 0 on glasses without it, such as Mentra Live. Kept while Bluetooth is down, until the
+   * next glasses report theirs.
+   */
+  transportVersion?: number
   bluetoothName: string
   serialNumber: string
   style: string
