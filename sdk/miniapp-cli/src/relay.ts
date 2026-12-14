@@ -1,7 +1,8 @@
 /**
  * `mentra dev` through Mentra's dev relay: one outbound WebSocket, and the developer's own phone reaches this dev
  * server, and the miniapp's backend, at an HTTPS address from any network (`relay-protocol.ts`). Only the developer's
- * Mentra account gets through; the relay checks that. Nothing listens beyond what `dev` already serves.
+ * Mentra account gets through, or, shared, anyone with the address signed in to a Mentra App; the relay checks that.
+ * Nothing listens beyond what `dev` already serves.
  */
 import {
   bodyFrames,
@@ -29,6 +30,8 @@ export interface RelayOptions {
   token: () => Promise<string>;
   /** The miniapp's backend on this computer, reached at `<address>__backend/`. */
   backendPort?: number;
+  /** Let anyone with the address through, signed in to a Mentra App with any account; otherwise only the developer. */
+  share?: boolean;
 }
 
 export interface RelayTunnel {
@@ -43,23 +46,25 @@ export function miniappOpenLink(url: string): string {
   return `https://apps.mentraglass.com/open?url=${encodeURIComponent(url)}`;
 }
 
-/** Where the relay's `/connect` is, for a package. */
-export function relayConnectUrl(relay: string, packageName: string): string {
+/** Where the relay's `/connect` is, for a package, shared or the developer's own. */
+export function relayConnectUrl(relay: string, packageName: string, share = false): string {
   const url = new URL('/connect', relay);
   url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
   url.searchParams.set('package', packageName);
+  if (share) url.searchParams.set('share', '1');
   return url.href;
 }
 
 /**
- * Keep the tunnel open, reconnecting with backoff, until `stop()`. `onReady` gets its address each time it opens. A
+ * Keep the tunnel open, reconnecting with backoff, until `stop()`. `onReady` gets its address each time it opens, and
+ * whether the relay shares it. A
  * connection the heartbeat finds dead (`relay-protocol.ts`) is dropped and opened again, as a closed one is.
  */
 export function openRelayTunnel(options: {
   relay: RelayOptions;
   packageName: string;
   devPort: number;
-  onReady: (address: string) => void;
+  onReady: (address: string, shared: boolean) => void;
   onError: (message: string) => void;
   /** The heartbeat's timing; tests shorten it. */
   heartbeat?: {intervalMs: number; deadAfterMs: number};
@@ -81,7 +86,7 @@ export function openRelayTunnel(options: {
       return schedule();
     }
     if (stopped) return;
-    const ws = new WebSocket(relayConnectUrl(options.relay.url, options.packageName), {
+    const ws = new WebSocket(relayConnectUrl(options.relay.url, options.packageName, options.relay.share), {
       headers: {Authorization: `Bearer ${token}`},
     } as unknown as string[]);
     ws.binaryType = 'arraybuffer';
@@ -117,7 +122,7 @@ export function openRelayTunnel(options: {
         delay = RECONNECT_MIN_MS;
         if (unreachable) options.onError('Relay: connected again');
         unreachable = false;
-        options.onReady(message.url);
+        options.onReady(message.url, message.shared === true);
       } else if (message.type === 'error') {
         options.onError(`Relay: ${message.message}`);
       } else {

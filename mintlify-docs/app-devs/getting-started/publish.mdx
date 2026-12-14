@@ -240,6 +240,10 @@ account reaches that address, from the Mentra App you're signed in to: the
 relay checks every request, and your computer opens no port. The address stays
 the same for you and that package, so the phone keeps its install.
 
+To let someone else try it, run `dev --share` and send them the link: anyone
+who has it reaches your dev server and your backend from a Mentra App signed in
+to any account. Without `--share`, the address is yours alone again.
+
 An Android phone can also use a cable: `mentra-miniapp dev --usb`.
 
 Avoid a public tunnel (`cloudflared`, `ngrok`): anyone with its address

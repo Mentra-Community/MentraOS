@@ -3,8 +3,10 @@
  *
  * - `mentra login`'s access token opens a tunnel. It names the developer (`sub`).
  * - A development build's miniapp token reaches a tunnel. The Mentra App sends it when the relay asks for sign-in, and
- *   the miniapp sends it to its backend. It must name the tunnel's owner and package and be a local build's: a
- *   development build's token never names a workspace, and is the only kind the phone gets for a build at a relay.
+ *   the miniapp sends it to its backend. It must name the tunnel's package and be a local build's: a development
+ *   build's token never names a workspace, and is the only kind the phone gets for a build at a relay. It must also
+ *   name the tunnel's owner, unless the tunnel is shared: then anyone signed in to a Mentra App gets through, and the
+ *   tunnel's address, which nobody can work out, is what lets them in.
  */
 import * as jose from "jose"
 
@@ -36,10 +38,13 @@ export async function verifyCliToken(token: string, env: RelayEnvironment, keys:
   }
 }
 
-/** Whether a miniapp token lets its bearer reach the tunnel of `owner`'s development build of `packageName`. */
+/**
+ * Whether a miniapp token lets its bearer reach the tunnel of `owner`'s development build of `packageName`: the owner's
+ * only, or anyone's when the tunnel is `shared`.
+ */
 export async function verifyMiniappToken(
   token: string,
-  tunnel: {owner: string; packageName: string},
+  tunnel: {owner: string; packageName: string; shared?: boolean},
   env: RelayEnvironment,
   keys: KeySource,
 ): Promise<boolean> {
@@ -54,7 +59,7 @@ export async function verifyMiniappToken(
       clockTolerance: CLOCK_TOLERANCE_SEC,
       requiredClaims: ["sub", "exp"],
     })
-    return payload.sub === tunnel.owner && payload.localBuild === true
+    return payload.localBuild === true && (tunnel.shared === true || payload.sub === tunnel.owner)
   } catch {
     return false
   }

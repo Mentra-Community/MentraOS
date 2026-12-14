@@ -75,6 +75,30 @@ describe("a development build's miniapp token reaches its owner's tunnel", () =>
   })
 })
 
+describe("a shared tunnel lets anyone signed in to a Mentra App through", () => {
+  const shared = {...tunnel, shared: true}
+  test("anyone's local-build token for the tunnel's package", async () => {
+    expect(await verifyMiniappToken(await miniappToken({localBuild: true}, {sub: "user-b"}), shared, env, keys)).toBe(true)
+    expect(await verifyMiniappToken(await miniappToken(), shared, env, keys)).toBe(true)
+  })
+  test("refused: another package, a release's token, a workspace's, another key, the CLI's token", async () => {
+    expect(
+      await verifyMiniappToken(await miniappToken({localBuild: true}, {sub: "user-b", aud: "com.example.other"}), shared, env, keys),
+    ).toBe(false)
+    expect(await verifyMiniappToken(await miniappToken({}, {sub: "user-b"}), shared, env, keys)).toBe(false)
+    expect(await verifyMiniappToken(await miniappToken({workspaceId: "w1"}, {sub: "user-b"}), shared, env, keys)).toBe(false)
+    expect(
+      await verifyMiniappToken(await miniappToken(undefined, {sub: "user-b", key: other.privateKey}), shared, env, keys),
+    ).toBe(false)
+    expect(await verifyMiniappToken(await cliToken(), shared, env, keys)).toBe(false)
+  })
+  test("not shared, as each connect without --share sets it: the owner only", async () => {
+    const own = {...tunnel, shared: false}
+    expect(await verifyMiniappToken(await miniappToken({localBuild: true}, {sub: "user-b"}), own, env, keys)).toBe(false)
+    expect(await verifyMiniappToken(await miniappToken(), own, env, keys)).toBe(true)
+  })
+})
+
 test("tunnel ids are stable, keyed, and differ per person and package", async () => {
   const id = await tunnelId("k1", "user-a", "com.example.notes")
   expect(id).toMatch(/^[a-z2-7]{16}$/)

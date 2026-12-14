@@ -211,6 +211,7 @@ program
   .option("--sign", "with --production: sign with the stored publisher key (unsigned by default)")
   .option("--signing-key <path>", "with --production: publisher signing key file")
   .option("--backend-port <port>", "your miniapp's backend on this computer, reached through the relay at <address>__backend/")
+  .option("--share", "let anyone with the relay link and a Mentra App, signed in to any account, open this dev build and reach its backend")
   .action(
     async (options: {
       cwd: string;
@@ -220,6 +221,7 @@ program
       sign?: boolean;
       signingKey?: string;
       backendPort?: string;
+      share?: boolean;
     }) => {
       try {
         const backendPort = options.backendPort === undefined ? undefined : Number(options.backendPort);
@@ -227,8 +229,9 @@ program
           throw new Error("--backend-port must be a port number");
         }
         // The phone treats the build as its package, refuses it over an install signed by a publisher, and requests
-        // miniapp tokens itself. Signed in, the developer's own phone also reaches it through Mentra's dev relay.
-        const relay = await devRelay(backendPort);
+        // miniapp tokens itself. Signed in, the developer's own phone, or with --share anyone's, also reaches it
+        // through Mentra's dev relay.
+        const relay = await devRelay(backendPort, options.share === true);
         await devMiniapp({
           cwd: resolve(options.cwd),
           usb: options.usb,
@@ -245,18 +248,23 @@ program
   );
 
 /** The dev relay `mentra dev` opens when signed in to a Core that has one; null otherwise, with a hint. */
-async function devRelay(backendPort: number | undefined) {
+async function devRelay(backendPort: number | undefined, share: boolean) {
   const config = getConfig();
   const url = devRelayUrl(config.coreUrl);
-  if (!url) return null;
+  if (!url) {
+    if (share) throw new Error(`--share needs Mentra's dev relay, and ${config.coreUrl} has none`);
+    return null;
+  }
   const signedIn = await loadFreshCredentials(config.coreUrl);
   if (!signedIn) {
+    if (share) throw new Error("--share needs you signed in: run `mentra login` first");
     console.log("Run `mentra login` first to open this dev build on your phone from any network.\n");
     return null;
   }
   return {
     url,
     backendPort,
+    share,
     // Each connection asks again, so a long session keeps a fresh token.
     token: async () => {
       const credentials = await loadFreshCredentials(config.coreUrl);

@@ -18,8 +18,8 @@
  * app (`<pkg>@dev`, `<pkg>@local`), beside any release of the name: never registered, with no domain rule, updated
  * from its address only, with its own data, tokens marked as a local build's, and no system privileges
  * ({@link installLocalBuild}). A local address has no domain to own a package name, so whatever it serves is one, over
- * HTTP or HTTPS. Mentra's dev relay serves one to its developer (`mentra dev`, signed in), who answers its sign-in
- * challenge. A system miniapp and a Fleet assignment install the release, and never touch either.
+ * HTTP or HTTPS. Mentra's dev relay serves one to its developer (`mentra dev`, signed in), or with `--share` to anyone,
+ * who answers its sign-in challenge. A system miniapp and a Fleet assignment install the release, and never touch either.
  */
 import type {FleetInstallFailureReason, RegistryRegisterRequest, RegistryRegisterResponse} from "@mentra/cloud-protocol"
 import {
@@ -224,7 +224,8 @@ export function createMiniappInstaller(
       assertCurrent()
       return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent)
     }
-    // Mentra's dev relay serves the package's dev app (`mentra dev`, signed in) to its developer, who signs in.
+    // Mentra's dev relay serves the package's dev app (`mentra dev`, signed in) to its developer, or shared to anyone,
+    // who signs in.
     if (isDevelopmentRelayUrl(target.url)) {
       assertPersonInstalls(target.url, options)
       const served = await readServedManifest(deps, target.url, false)

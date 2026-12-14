@@ -27,6 +27,7 @@ bunx @mentra/cli@dev --help
 
 ```bash
 mentra dev                 # local dev server; the phone runs it as the manifest package
+mentra dev --share         # also let anyone with its relay link open it, from a Mentra App on any account
 mentra build               # build the current miniapp
 mentra pack                # build and write build/, ready to upload to your miniapp's URL (use --sign to sign)
 mentra login               # sign in to Mentra in your browser

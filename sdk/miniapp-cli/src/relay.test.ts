@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, test} from 'bun:test';
-import {openRelayTunnel, relaySession, type RelayTunnel} from './relay.js';
+import {openRelayTunnel, relayConnectUrl, relaySession, type RelayTunnel} from './relay.js';
 import {encodeFrame, FRAME_END, RELAY_PING, RELAY_PONG} from './relay-protocol.js';
 
 /** A stand-in relay: each `/connect` gets `ready`; it answers pings while `answering` says so. */
@@ -94,4 +94,38 @@ describe('a response through the relay', () => {
     const response = JSON.parse(sent.find((m) => typeof m === 'string') as string);
     expect(response).toMatchObject({type: 'response', id: 7, status: 200, length: 1000});
   });
+});
+
+test('a shared tunnel asks the relay for it, and hears whether the relay shares it', async () => {
+  expect(relayConnectUrl('https://mentra.run', 'com.example.app', true)).toBe(
+    'wss://mentra.run/connect?package=com.example.app&share=1',
+  );
+  expect(relayConnectUrl('https://mentra.run', 'com.example.app')).toBe('wss://mentra.run/connect?package=com.example.app');
+  let asked = '';
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      asked = new URL(req.url).search;
+      return srv.upgrade(req) ? undefined : new Response('no', {status: 426});
+    },
+    websocket: {
+      open(ws) {
+        ws.send(JSON.stringify({type: 'ready', url: 'https://relay.test/abc/', shared: true}));
+      },
+      message() {},
+    },
+  });
+  const ready = new Promise<boolean>((resolve) => {
+    tunnel = openRelayTunnel({
+      relay: {url: `http://127.0.0.1:${server.port}`, token: async () => 'token', share: true},
+      packageName: 'com.example.app',
+      devPort: 1,
+      onReady: (_address, shared) => resolve(shared),
+      onError: () => {},
+    });
+  });
+  expect(await ready).toBe(true);
+  expect(asked).toBe('?package=com.example.app&share=1');
+  tunnel?.stop();
+  server.stop(true);
 });
