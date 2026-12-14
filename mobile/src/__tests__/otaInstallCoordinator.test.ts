@@ -642,6 +642,26 @@ describe("OtaInstallCoordinator hotspot transport selection", () => {
     expect(() => otaInstallCoordinator.prepare(checkResult())).toThrow("Wi-Fi status is not available")
   })
 
+  it.each([
+    ["releases", {totalSteps: 1, currentStep: 1, stepType: "mtk" as const}, 1],
+    ["keeps", {totalSteps: 2, currentStep: 1, stepType: "apk" as const}, 0],
+  ])("%s the hotspot link when the glasses install step %o", async (_verb, step, teardowns) => {
+    useGlassesStore.getState().setGlassesInfo({
+      connection: {state: "connected", fullyBooted: true},
+      hotspotOtaVersion: 1,
+      wifi: {state: "disconnected"},
+    })
+    expect(otaInstallCoordinator.prepare(checkResult())).toBe("hotspot")
+    mockHotspotPrepare.mockResolvedValueOnce("http://192.168.43.9:8791/version.json")
+    otaInstallCoordinator.attach()
+    await flushNativeStartPromise()
+    mockHotspotTeardown.mockClear()
+
+    useGlassesStore.getState().setOtaStatus(inProgressStatus({...step, phase: "install", stepPercent: 40}))
+    await flushNativeStartPromise()
+    expect(mockHotspotTeardown).toHaveBeenCalledTimes(teardowns)
+  })
+
   it("selects hotspot without waiting for glasses Wi-Fi status", () => {
     useGlassesStore
       .getState()
