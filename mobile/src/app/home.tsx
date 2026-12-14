@@ -1,5 +1,5 @@
 import {useFocusEffect} from "expo-router/react-navigation"
-import {BgTimer, engine, useRefresh} from "@mentra/engine"
+import {BgTimer, engine, useAppsLoadFailed, useAppsPending, useRefresh} from "@mentra/engine"
 import {BlurTargetView, BlurView} from "expo-blur"
 import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {useWindowDimensions, View} from "react-native"
@@ -13,7 +13,7 @@ import {CustomBackground} from "@/components/home/CustomBackground"
 import {GlassesStatus} from "@/components/home/DeviceStatus"
 import {HomeSearch, HomeSearchBar} from "@/components/home/HomeSearch"
 import {MiniappInstallStatus} from "@/components/home/MiniappInstallStatus"
-import {Screen, Text} from "@/components/ignite"
+import {Button, Screen, Text} from "@/components/ignite"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {attemptReconnectToDefaultWearable} from "@/effects/Reconnect"
@@ -41,6 +41,9 @@ const EDGE = 24
 
 export default function Homepage() {
   const refreshApps = useRefresh()
+  // A failed first refresh() with nothing cached used to leave an empty grid until the app restarted (#1222).
+  const appsLoadFailed = useAppsLoadFailed()
+  const appsPending = useAppsPending()
   // Pairing-identity read-model: none | pending (chosen, never paired) | paired.
   const identity = useEngineSnapshot(engine.pairing.identity, (onChange) => engine.pairing.onIdentity(onChange))
   const pairedModel = identity.kind === "paired" ? identity.model : ""
@@ -150,7 +153,15 @@ export default function Homepage() {
           </View>
           <MiniappInstallStatus />
           <View style={{flex: 1, marginTop: APPS_EXTRA_GAP, paddingHorizontal: APPS_SIDE_INSET}}>
-            <AppsGrid onMenu={showMenu} onMore={openMore} />
+            {appsLoadFailed ? (
+              <View className="items-center py-8">
+                <Text tx="home:appsLoadFailed" className="text-foreground mb-3" />
+                <Button tx="common:tryAgain" preset="secondary" onPress={() => void refreshApps()} />
+              </View>
+            ) : (
+              // The cached list shows at once on cold boot; placeholders only cover a first launch with no cache.
+              <AppsGrid onMenu={showMenu} onMore={openMore} showPlaceholders={appsPending} />
+            )}
           </View>
         </View>
         {/* Search covers the glasses; they fade back once it has closed. */}
