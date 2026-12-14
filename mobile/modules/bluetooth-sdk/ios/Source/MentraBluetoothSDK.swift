@@ -312,6 +312,7 @@ public final class MentraBluetoothSDK {
         // The transport's Wi-Fi socket rides the link while it is up.
         let link = TransportWifiLink.shared
         link.attach(GlassesWifiSockets(network: wifi.network))
+        link.attachFiles(GlassesWifiFiles(wifi: wifi))
         wifi.addLinkListener { binding in link.linkChanged(binding?.gateway) }
         link.linkChanged(wifi.link?.gateway)
         return wifi

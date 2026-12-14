@@ -2,8 +2,8 @@
  * Mentra Live 2 BES firmware over phone BLE.
  *
  * Live 2 BES updates never go through the glasses: the phone downloads `update_ota.bin`
- * (manifest sha256 checked), checks the image, and sends it to the BES2700's OTA GATT service
- * with the bluetooth SDK's MentraBesBleOta module. The glasses' ASG client is never sent an
+ * (manifest sha256 checked), checks the image, and sends it to the glasses transport's
+ * `bes-updater` endpoint, which carries it over the BES2700's OTA GATT service and has it applied. The glasses' ASG client is never sent an
  * ota_start while BES is pending, so it cannot flash BES over its UART. Either direction: any BES
  * that differs from the manifest's is flashed, and once this step lands the BES matches it, so a
  * later glasses session for the system image leaves BES alone.
@@ -13,7 +13,8 @@
  * screen work unchanged.
  */
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
-import {besBleOta, type BesBleOtaProgressEvent} from "@mentra/bluetooth-sdk/ota-transport"
+import {besBleOta} from "@mentra/bluetooth-sdk/ota-transport"
+import {glassesTransport} from "@mentra/bluetooth-sdk/transport"
 import {planArtifacts, prepareArtifacts} from "./OtaArtifactDownloader"
 import type {OtaCheckResult, OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
@@ -65,35 +66,22 @@ function status(
 }
 
 /**
- * BLE progress as a BES install step. "rebooting" (the BES accepted Apply) is step_complete, so
- * the coordinator expects the reboot before the link drops, as it does for a glasses-side BES.
+ * The transfer's progress as a BES install step: below 100 until the BES applied it, which comes
+ * after the last segment.
  */
-export function besBleProgressToStatus(event: BesBleOtaProgressEvent): OtaStatus {
-  switch (event.phase) {
-    case "transferring":
-      // Below 100 until the whole-image check and Apply, which come after the last segment.
-      return status("install", event.total > 0 ? Math.min(99, (event.sent * 100) / event.total) : 0)
-    case "applying":
-      return status("install", 99)
-    case "rebooting":
-    case "done":
-      return status("install", 100, "step_complete")
-    case "failed":
-      return status("install", event.total > 0 ? (event.sent * 100) / event.total : 0, "failed", event.message)
-    default:
-      return status("install", 0)
-  }
+export function besTransferToStatus(sent: number, total: number): OtaStatus {
+  return status("install", total > 0 ? Math.min(99, (sent * 100) / total) : 0)
 }
 
 /**
- * Download, check and send the pending BES image over BLE. Resolves once the BES confirmed Apply
- * (or dropped the link to reboot before its reply arrived); the caller then waits for the
- * reconnect and checks the reported version. Rejects with PhoneBesBleOtaError.
+ * Download, check and send the pending BES image to the BES updater. Resolves once the BES
+ * confirmed Apply (or dropped the link to restart before its reply arrived); the caller then waits
+ * for the reconnect and checks the reported version. Rejects with PhoneBesBleOtaError.
  */
 export async function installBesOverPhoneBle(
   result: OtaCheckCurrentGlassesResult,
   onStatus: (status: OtaStatus) => void,
-): Promise<{filePath: string; applyConfirmed: boolean}> {
+): Promise<{filePath: string}> {
   const ble = besBleOta
   if (!ble) {
     throw new PhoneBesBleOtaError(
@@ -110,16 +98,17 @@ export async function installBesOverPhoneBle(
   const [artifact] = await prepareArtifacts(plan, (progress) => onStatus(status("download", progress.artifactPercent)))
   onStatus(status("download", 100))
 
-  const subscription = ble.onProgress((event) => onStatus(besBleProgressToStatus(event)))
   try {
-    await ble.validateImage(artifact.filePath)
-    const installed = await ble.install(artifact.filePath)
+    const image = await ble.validateImage(artifact.filePath)
+    await glassesTransport().sendFile(
+      "bes-updater",
+      {path: artifact.filePath, name: "update_ota.bin", size: image.size, sha256: artifact.sha256},
+      (sent, total) => onStatus(besTransferToStatus(sent, total)),
+    )
     onStatus(status("install", 100, "step_complete"))
-    return {filePath: artifact.filePath, applyConfirmed: installed.applyConfirmed}
+    return {filePath: artifact.filePath}
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new PhoneBesBleOtaError("ble_failed", `BES update over Bluetooth failed: ${message}`, error)
-  } finally {
-    subscription.remove()
   }
 }

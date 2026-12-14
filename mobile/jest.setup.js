@@ -55,6 +55,16 @@ jest.mock("@mentra/bluetooth-sdk/glasses-wifi", () => {
   return {__esModule: true, ...glassesWifiMock}
 })
 
+jest.mock("@mentra/bluetooth-sdk/transport", () => {
+  class NoRouteError extends Error {}
+  const transport = {
+    send: jest.fn(() => Promise.reject(new NoRouteError("No route"))),
+    sendFile: jest.fn(() => Promise.reject(new NoRouteError("No route"))),
+    routes: jest.fn(() => ({messages: [], files: []})),
+  }
+  return {__esModule: true, NoRouteError, glassesTransport: () => transport}
+})
+
 jest.mock("@mentra/bluetooth-sdk/ota-transport", () => {
   const {mentraLocalNetworkMock} = require("./src/test-utils/mockBluetoothSdk")
   return {

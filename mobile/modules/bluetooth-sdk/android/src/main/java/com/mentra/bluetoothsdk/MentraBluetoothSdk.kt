@@ -12,6 +12,7 @@ import android.util.Log
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
 import com.mentra.bluetoothsdk.sgcs.MentraLive
 import com.mentra.bluetoothsdk.streaming.StreamSessionState
+import com.mentra.bluetoothsdk.transport.GlassesWifiFiles
 import com.mentra.bluetoothsdk.transport.GlassesWifiSockets
 import com.mentra.bluetoothsdk.transport.TransportWifiLink
 import com.mentra.bluetoothsdk.utils.ControllerTypes
@@ -340,6 +341,7 @@ class MentraBluetoothSdk private constructor(
                 // The transport's Wi-Fi socket rides the link while it is up.
                 val link = TransportWifiLink.shared
                 link.attach(GlassesWifiSockets(wifi.network))
+                link.attachFiles(GlassesWifiFiles(wifi))
                 wifi.addLinkListener { binding -> link.linkChanged(binding?.gateway) }
                 link.linkChanged(wifi.link?.gateway)
             }

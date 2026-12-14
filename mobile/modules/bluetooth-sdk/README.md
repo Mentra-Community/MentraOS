@@ -674,8 +674,13 @@ Engine coordinator:
 - `startOtaUpdate()` sends `ota_start` with that resolved Mentra Live manifest URL (never the index) and resolves with the ASG start ack after your app presents the update and the user accepts it.
 - `queryOtaStatus()` returns the correlated status for the active session.
 - `@mentra/bluetooth-sdk/ota-transport` exposes scoped hotspot networking,
-  the local OTA artifact server and Mentra Live 2 BES updates over the phone's
-  Bluetooth link (`besBleOta`) without exposing native module internals.
+  the local OTA artifact server and the check of a Mentra Live 2 BES image
+  (`besBleOta.validateImage`) without exposing native module internals.
+- `@mentra/bluetooth-sdk/transport` sends messages and files to the glasses'
+  endpoints, over whichever link is up. A Mentra Live 2 BES image goes to
+  `glassesTransport().sendFile("bes-updater", …)`, which carries it over the
+  BES update channel and resolves once the BES applied it; a file to the ASG
+  client (`"asg"`) goes over the glasses Wi-Fi link while it is up.
 
 Release CI embeds an immutable OTA index URL and checksum into every published
 SDK distribution. The completed coordinated release record correlates the SDK

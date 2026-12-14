@@ -131,5 +131,80 @@ class GlassesTransportCasesTest {
         }
     }
 
+    private class FakeFileLink(override val name: String, private val fast: Boolean) : GlassesTransport.FileLink {
+        var up = true
+        val started = mutableListOf<String>()
+        val inFlight = mutableListOf<(String?) -> Unit>()
+
+        override fun isUp() = up
+
+        override fun carries(file: GlassesTransport.OutgoingFile) = fast || !file.needsFastLink
+
+        override fun sendFile(
+            endpoint: String,
+            file: GlassesTransport.OutgoingFile,
+            progress: (Long, Long) -> Unit,
+            done: (String?) -> Unit,
+        ) {
+            started += file.name
+            inFlight += done
+        }
+    }
+
+    @Test
+    fun theSharedFileCases() {
+        val cases = JSONObject(File("../test-cases/glasses-transport.json").readText()).getJSONArray("fileCases")
+        for (i in 0 until cases.length()) runFiles(cases.getJSONObject(i))
+    }
+
+    private fun runFiles(case: JSONObject) {
+        val name = case.getString("name")
+        val clock = ManualClock()
+        val transport = GlassesTransport(clock, ackMs = 100, giveUpMs = 600, session = "p", fileWaitMs = 600)
+        val links = linkedMapOf("wifi" to FakeFileLink("wifi", true), "bluetooth" to FakeFileLink("bluetooth", false))
+        transport.setFileLinks(GlassesTransport.ASG, links.values.toList())
+        var served = true
+        transport.served = { served }
+        val results = mutableListOf<String>()
+
+        val steps = case.getJSONArray("steps")
+        for (s in 0 until steps.length()) {
+            val step = steps.getJSONObject(s)
+            val where = "$name, step ${s + 1}"
+            when {
+                step.has("sendFile") -> {
+                    val file = step.getString("sendFile")
+                    val outgoing = GlassesTransport.OutgoingFile("/tmp/$file", file, 10, "00", step.optBoolean("fast"))
+                    transport.sendFile(step.optString("endpoint", GlassesTransport.ASG), outgoing, { _, _ -> }) { result ->
+                        results += if (result.acked) "$file sent over ${result.link}" else "$file failed: ${result.reason}"
+                    }
+                }
+                step.has("link") -> {
+                    links.getValue(step.getString("link")).up = step.getBoolean("up")
+                    if (!step.optBoolean("silent")) transport.linkChanged()
+                }
+                step.has("served") -> served = step.getBoolean("served")
+                step.has("peer") -> transport.peer(if (step.isNull("peer")) null else step.getString("peer"))
+                step.has("advance") -> clock.advance(step.getLong("advance"))
+                step.has("finish") ->
+                    links.getValue(step.getString("finish")).inFlight.removeAt(0)(
+                        if (step.has("error")) step.getString("error") else null,
+                    )
+                step.has("expect") -> {
+                    val expect = step.getJSONObject("expect")
+                    expect.optJSONObject("started")?.let { started ->
+                        for (link in started.keys()) {
+                            assertEquals("$where: $link started", strings(started.getJSONArray(link)), links.getValue(link).started.toList())
+                        }
+                    }
+                    expect.optJSONArray("results")?.let { assertEquals("$where: results", strings(it), results.toList()) }
+                    links.values.forEach { it.started.clear() }
+                    results.clear()
+                }
+                else -> error("$where: unknown step $step")
+            }
+        }
+    }
+
     private fun strings(array: JSONArray) = (0 until array.length()).map { array.getString(it) }
 }

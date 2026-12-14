@@ -1390,6 +1390,8 @@ export type MiniappSelectedEvent = {
 export type BluetoothSdkInternalEvent = Parameters<BluetoothSdkModuleEvents[keyof BluetoothSdkModuleEvents]>[0]
 
 export type BluetoothSdkModuleEvents = {
+  /** A file the glasses transport is sending: bytes sent of the total, at most once a percent. */
+  transport_file_progress: (event: {endpoint: string; name: string; sent: number; total: number}) => void
   glasses_status: (changed: Partial<GlassesStatus>) => void
   bluetooth_status: (changed: Partial<BluetoothStatus>) => void
   log: (event: LogEvent) => void

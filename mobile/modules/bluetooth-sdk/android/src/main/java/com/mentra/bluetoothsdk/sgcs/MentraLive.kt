@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import com.mentra.bluetoothsdk.status.GlassesAppCapabilities
+import com.mentra.bluetoothsdk.besbleota.BesUpdateFileLink
 import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.transport.TransportWifiLink
 import com.mentra.bluetoothsdk.PhotoCompression
@@ -3743,6 +3744,9 @@ class MentraLive : SGCManager() {
      * Open the BES update channel: the BES's own update service on this link. One at a time; it
      * blocks, so call it off this link's threads.
      */
+    /** Whether the BES update channel can open now: glasses connected that offer it. */
+    internal fun besUpdateAvailable(): Boolean = isConnected && bluetoothGatt != null && besUpdateCharacteristic != null
+
     internal fun openBesUpdateChannel(): BesUpdateChannel {
         check(isConnected && bluetoothGatt != null) { "No Mentra Live glasses are connected" }
         checkNotNull(besUpdateCharacteristic) { "These glasses do not offer the BES update service (6666/7777)" }
@@ -4683,6 +4687,12 @@ class MentraLive : SGCManager() {
             GlassesTransport.glassesServe(isMentraLive2(), DeviceStore.get("glasses", "transportVersion"))
         }
         GlassesTransport.shared.setLinks(GlassesTransport.ASG, listOf(transportBluetoothLink, TransportWifiLink.shared))
+        // Files to the ASG client go over Wi-Fi; the BES firmware over the BES update channel.
+        GlassesTransport.shared.setFileLinks(GlassesTransport.ASG, listOf(TransportWifiLink.shared))
+        GlassesTransport.shared.setFileLinks(
+                GlassesTransport.BES_UPDATER,
+                listOf(BesUpdateFileLink(this) { context ?: Bridge.getContext() }),
+        )
         GlassesTransport.shared.setListener { _, message, _ ->
             gattLifecycleHandler.post {
                 val expanded = expandCompactWireJson(message)

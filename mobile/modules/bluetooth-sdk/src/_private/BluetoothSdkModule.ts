@@ -153,7 +153,19 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setHotspotState(enabled: boolean): Promise<HotspotStatusChangeEvent>
   /** The native glasses transport: resolves with the link once the glasses acknowledged it. */
   transportSend(endpoint: string, message: string): Promise<{link: string}>
-  /** The links up now to an endpoint, as a JSON array of link names. */
+  /**
+   * The native glasses transport: resolves with the link once the glasses have the whole file.
+   * Progress comes as `transport_file_progress`.
+   */
+  transportSendFile(
+    endpoint: string,
+    path: string,
+    name: string,
+    size: number,
+    sha256: string,
+    needsFastLink: boolean,
+  ): Promise<{link: string}>
+  /** The links up now to an endpoint, as JSON: `{"messages": [...], "files": [...]}`. */
   transportRoutes(endpoint: string): string
   /** One request to Mentra Live 2's update handlers; the answer arrives as `update_status`. */
   sendUpdateRequest(request: string): Promise<boolean>
@@ -781,12 +793,18 @@ NativeBluetoothSdkModule.uploadPhoto = function (params: PhotoUploadParams) {
 }
 
 const nativeModule = NativeBluetoothSdkModule as unknown as Record<string, unknown>
-const nativeCapturePhoto = bindNativeMethod<(params: Record<string, unknown>) => Promise<string>>(nativeModule, "capturePhoto")
+const nativeCapturePhoto = bindNativeMethod<(params: Record<string, unknown>) => Promise<string>>(
+  nativeModule,
+  "capturePhoto",
+)
 const nativePhotoCaptureStage = bindNativeMethod<(requestId: string, stage: string) => Promise<unknown>>(
   nativeModule,
   "photoCaptureStage",
 )
-const nativeReleasePhotoCapture = bindNativeMethod<(requestId: string) => Promise<void>>(nativeModule, "releasePhotoCapture")
+const nativeReleasePhotoCapture = bindNativeMethod<(requestId: string) => Promise<void>>(
+  nativeModule,
+  "releasePhotoCapture",
+)
 const nativeMakePhotoThumbnail = bindNativeMethod<(fileUri: string) => Promise<Record<string, unknown> | null>>(
   nativeModule,
   "makePhotoThumbnail",

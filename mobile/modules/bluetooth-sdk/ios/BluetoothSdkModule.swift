@@ -25,6 +25,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // Define events that can be sent to JavaScript
         Events(
+            "transport_file_progress",
             "glasses_status",
             "bluetooth_status",
             "log",
@@ -292,9 +293,39 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             return ["link": link]
         }
 
-        // The links up now to an endpoint, for status, as a JSON array, as on Android.
+        // A file to an endpoint on the glasses, resolved with the link that carried it once the
+        // glasses have it all (for the BES updater: once the BES applied it). Progress comes as
+        // `transport_file_progress`, at most once a percent.
+        AsyncFunction("transportSendFile") {
+            (endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Bool) async throws
+                -> [String: Any] in
+            let file = TransportOutgoingFile(
+                path: path.hasPrefix("file://") ? String(path.dropFirst(7)) : path,
+                name: name, size: Int64(size), sha256: sha256, needsFastLink: needsFastLink
+            )
+            let lastPercent = LockedValue<Int64>(-1)
+            let result = await withCheckedContinuation { continuation in
+                GlassesTransport.shared.sendFile(endpoint, file, progress: { [weak self] sent, total in
+                    let percent = total > 0 ? sent * 100 / total : 0
+                    guard lastPercent.swap(percent) != percent else { return }
+                    self?.sendEvent("transport_file_progress",
+                                    ["endpoint": endpoint, "name": name, "sent": Double(sent), "total": Double(total)])
+                }) { continuation.resume(returning: $0) }
+            }
+            guard result.acked, let link = result.link else {
+                throw codedBridgeError(BluetoothSdkError(
+                    code: "transport_failed", message: "No route to \(endpoint): \(result.reason ?? "unknown")"
+                ))
+            }
+            return ["link": link]
+        }
+
+        // The links up now to an endpoint, for status, as JSON: {"messages": [...], "files": [...]},
+        // as on Android.
         Function("transportRoutes") { (endpoint: String) -> String in
-            let data = (try? JSONSerialization.data(withJSONObject: GlassesTransport.shared.routes(endpoint))) ?? Data("[]".utf8)
+            let transport = GlassesTransport.shared
+            let routes = ["messages": transport.routes(endpoint), "files": transport.fileRoutes(endpoint)]
+            let data = (try? JSONSerialization.data(withJSONObject: routes)) ?? Data("{}".utf8)
             return String(decoding: data, as: UTF8.self)
         }
 

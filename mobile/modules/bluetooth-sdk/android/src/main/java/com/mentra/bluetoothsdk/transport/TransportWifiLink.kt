@@ -7,6 +7,7 @@ import java.util.UUID
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
+import kotlinx.coroutines.launch
 import okhttp3.WebSocketListener
 
 /**
@@ -16,6 +17,10 @@ import okhttp3.WebSocketListener
  * when it goes down, and the socket goes with it. A socket that closes while the link stays up is
  * opened again, backing off from [RETRY_MS] to [RETRY_MAX_MS].
  *
+ * It carries files too, while the socket is up: one POST of the whole file to the camera server
+ * (`/transport/file`), holding the glasses Wi-Fi link for its duration so it isn't taken down under
+ * it. It never brings the link up itself.
+ *
  * Every edge is reported to the transport, which then tries its waiting sends again.
  */
 internal class TransportWifiLink(
@@ -23,7 +28,7 @@ internal class TransportWifiLink(
     private val clock: GlassesTransport.Clock,
     /** Whether the connected glasses serve the transport over Wi-Fi now. */
     private val allowed: () -> Boolean,
-) : GlassesTransport.MessageLink {
+) : GlassesTransport.MessageLink, GlassesTransport.FileLink {
     /** One socket to the glasses. */
     interface Socket {
         /** False when the socket can't take it: it is closing or gone. */
@@ -41,10 +46,26 @@ internal class TransportWifiLink(
         fun open(url: String, onMessage: (String) -> Unit, onClosed: (String) -> Unit, opened: (Socket?) -> Unit)
     }
 
+    /** Posts files over the glasses Wi-Fi link. */
+    fun interface Files {
+        /**
+         * Posts [file] to [path] on the glasses' camera server with [headers], holding the link
+         * meanwhile. [done] hears once: null when the glasses answered 2xx, or why it failed.
+         */
+        fun post(
+            path: String,
+            file: GlassesTransport.OutgoingFile,
+            headers: Map<String, String>,
+            progress: (Long, Long) -> Unit,
+            done: (String?) -> Unit,
+        )
+    }
+
     companion object {
         private const val TAG = "TransportWifiLink"
         const val PORT = 8089
         const val PATH = "/transport"
+        const val FILE_PATH = "/transport/file"
         const val RETRY_MS = 5_000L
         const val RETRY_MAX_MS = 60_000L
 
@@ -60,6 +81,7 @@ internal class TransportWifiLink(
 
     private val lock = Any()
     private var sockets: Sockets? = null
+    @Volatile private var files: Files? = null
     private var gateway: String? = null
     private var socket: Socket? = null
     private var opening = false
@@ -71,6 +93,25 @@ internal class TransportWifiLink(
     override fun isUp(): Boolean = synchronized(lock) { socket != null }
 
     override fun send(frame: String): Boolean = synchronized(lock) { socket }?.send(frame) ?: false
+
+    override fun carries(file: GlassesTransport.OutgoingFile) = true
+
+    override fun sendFile(
+        endpoint: String,
+        file: GlassesTransport.OutgoingFile,
+        progress: (Long, Long) -> Unit,
+        done: (String?) -> Unit,
+    ) {
+        val from = files ?: return done("the glasses Wi-Fi service isn't running")
+        if (!isUp()) return done("the Wi-Fi link went down")
+        val headers = mapOf("X-Transport-Endpoint" to endpoint, "X-File-Name" to file.name, "X-File-Sha256" to file.sha256)
+        from.post(FILE_PATH, file, headers, progress, done)
+    }
+
+    /** Where file posts go: the glasses Wi-Fi service, once it exists. */
+    fun attachFiles(files: Files) {
+        this.files = files
+    }
 
     /** Where sockets come from: the glasses Wi-Fi service's network, once it exists. */
     fun attach(sockets: Sockets) {
@@ -225,5 +266,46 @@ internal class GlassesWifiSockets(private val network: GlassesWifiNetwork) : Tra
                     end(t.message ?: t.javaClass.simpleName)
             }
         client.newWebSocket(Request.Builder().url(url).build(), listener)
+    }
+}
+
+/** [TransportWifiLink.Files] over the glasses Wi-Fi service: a hold for the post, if the link is up. */
+internal class GlassesWifiFiles(
+    private val wifi: com.mentra.bluetoothsdk.glasseswifi.GlassesWifi,
+    private val scope: kotlinx.coroutines.CoroutineScope =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+) : TransportWifiLink.Files {
+    override fun post(
+        path: String,
+        file: GlassesTransport.OutgoingFile,
+        headers: Map<String, String>,
+        progress: (Long, Long) -> Unit,
+        done: (String?) -> Unit,
+    ) {
+        scope.launch {
+            val error =
+                try {
+                    val hold = wifi.holdIfUp("transport ${file.name}")
+                    if (hold == null) {
+                        "the Wi-Fi link went down"
+                    } else {
+                        try {
+                            val url = "http://${hold.binding.gateway}:${TransportWifiLink.PORT}$path"
+                            val answer =
+                                wifi.network.upload(url, java.io.File(file.path), headers, 10_000, 60_000) { sent, total ->
+                                    progress(sent, total)
+                                }
+                            if (answer.statusCode in 200..299) null else "the glasses answered ${answer.statusCode}: ${answer.body}"
+                        } finally {
+                            hold.release()
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.message ?: e.javaClass.simpleName
+                }
+            done(error)
+        }
     }
 }

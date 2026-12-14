@@ -117,4 +117,85 @@ final class GlassesTransportCasesTests: XCTestCase {
             }
         }
     }
+
+    private final class FakeFileLink: TransportFileLink, @unchecked Sendable {
+        let name: String
+        let fast: Bool
+        var up = true
+        var started: [String] = []
+        var inFlight: [(String?) -> Void] = []
+
+        init(_ name: String, fast: Bool) {
+            self.name = name
+            self.fast = fast
+        }
+
+        func isUp() -> Bool { up }
+
+        func carries(_ file: TransportOutgoingFile) -> Bool { fast || !file.needsFastLink }
+
+        func sendFile(_: String, _ file: TransportOutgoingFile,
+                      progress _: @escaping (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
+        {
+            started.append(file.name)
+            inFlight.append(done)
+        }
+    }
+
+    func testTheSharedFileCases() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("test-cases/glasses-transport.json")
+        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        for case let item as [String: Any] in root["fileCases"] as! [Any] {
+            runFiles(item)
+        }
+    }
+
+    private func runFiles(_ item: [String: Any]) {
+        let name = item["name"] as! String
+        let clock = ManualClock()
+        let transport = GlassesTransport(clock: clock, ackMs: 100, giveUpMs: 600, session: "p", fileWaitMs: 600)
+        let links = ["wifi": FakeFileLink("wifi", fast: true), "bluetooth": FakeFileLink("bluetooth", fast: false)]
+        transport.setFileLinks(GlassesTransport.asg, [links["wifi"]!, links["bluetooth"]!])
+        var served = true
+        transport.served = { served }
+        var results: [String] = []
+
+        for (index, step) in (item["steps"] as! [[String: Any]]).enumerated() {
+            let place = "\(name), step \(index + 1)"
+            if let file = step["sendFile"] as? String {
+                let outgoing = TransportOutgoingFile(path: "/tmp/\(file)", name: file, size: 10, sha256: "00",
+                                                     needsFastLink: step["fast"] as? Bool ?? false)
+                transport.sendFile(step["endpoint"] as? String ?? GlassesTransport.asg, outgoing, progress: { _, _ in }) { result in
+                    results.append(result.acked ? "\(file) sent over \(result.link!)" : "\(file) failed: \(result.reason!)")
+                }
+            } else if let link = step["link"] as? String {
+                links[link]!.up = step["up"] as! Bool
+                if !(step["silent"] as? Bool ?? false) { transport.linkChanged() }
+            } else if let value = step["served"] as? Bool {
+                served = value
+            } else if step.keys.contains("peer") {
+                transport.peer(step["peer"] as? String)
+            } else if let ms = step["advance"] as? NSNumber {
+                clock.advance(ms.int64Value)
+            } else if let link = step["finish"] as? String {
+                let done = links[link]!.inFlight.removeFirst()
+                done(step["error"] as? String)
+            } else if let expect = step["expect"] as? [String: Any] {
+                if let started = expect["started"] as? [String: [String]] {
+                    for (link, names) in started {
+                        XCTAssertEqual(links[link]!.started, names, "\(place): \(link) started")
+                    }
+                }
+                if let expected = expect["results"] as? [String] {
+                    XCTAssertEqual(results, expected, "\(place): results")
+                }
+                links.values.forEach { $0.started.removeAll() }
+                results.removeAll()
+            } else {
+                XCTFail("\(place): unknown step \(step)")
+            }
+        }
+    }
 }

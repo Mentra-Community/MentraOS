@@ -15,16 +15,29 @@ protocol TransportWifiSockets: AnyObject {
               opened: @escaping (TransportWifiSocket?) -> Void)
 }
 
+/// Posts files over the glasses Wi-Fi link.
+protocol TransportWifiFiles: AnyObject {
+    /// Posts `file` to `path` on the glasses' camera server with `headers`, holding the link
+    /// meanwhile. `done` hears once: nil when the glasses answered 2xx, or why it failed.
+    func post(_ path: String, _ file: TransportOutgoingFile, headers: [String: String],
+              progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
+}
+
 /// The transport's Wi-Fi link, the Swift port of the Android SDK's `transport/TransportWifiLink.kt`:
 /// one WebSocket to the glasses' camera server (`ws://<gateway>:8089/transport`) while the glasses
 /// Wi-Fi link is up and the glasses serve the transport over it. It rides the link without holding
 /// it: whoever brought the link up decides when it goes down, and the socket goes with it. A socket
 /// that closes while the link stays up is opened again, backing off from `retryMs` to `retryMaxMs`.
 ///
+/// It carries files too, while the socket is up: one POST of the whole file to the camera server
+/// (`/transport/file`), holding the glasses Wi-Fi link for its duration so it isn't taken down
+/// under it. It never brings the link up itself.
+///
 /// Every edge is reported to the transport, which then tries its waiting sends again.
-final class TransportWifiLink: TransportMessageLink, @unchecked Sendable {
+final class TransportWifiLink: TransportMessageLink, TransportFileLink, @unchecked Sendable {
     static let port = 8089
     static let path = "/transport"
+    static let filePath = "/transport/file"
     static let retryMs: Int64 = 5000
     static let retryMaxMs: Int64 = 60000
 
@@ -41,6 +54,7 @@ final class TransportWifiLink: TransportMessageLink, @unchecked Sendable {
     private let allowed: () -> Bool
     private let lock = NSLock()
     private var sockets: TransportWifiSockets?
+    private var files: TransportWifiFiles?
     private var gateway: String?
     private var socket: TransportWifiSocket?
     private var opening = false
@@ -61,6 +75,24 @@ final class TransportWifiLink: TransportMessageLink, @unchecked Sendable {
 
     func send(_ frame: String) -> Bool {
         locked { socket }?.send(frame) ?? false
+    }
+
+    func carries(_: TransportOutgoingFile) -> Bool {
+        true
+    }
+
+    func sendFile(_ endpoint: String, _ file: TransportOutgoingFile,
+                  progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
+    {
+        guard let from = locked({ files }) else { return done("the glasses Wi-Fi service isn't running") }
+        guard isUp() else { return done("the Wi-Fi link went down") }
+        let headers = ["X-Transport-Endpoint": endpoint, "X-File-Name": file.name, "X-File-Sha256": file.sha256]
+        from.post(Self.filePath, file, headers: headers, progress: progress, done: done)
+    }
+
+    /// Where file posts go: the glasses Wi-Fi service, once it exists.
+    func attachFiles(_ files: TransportWifiFiles) {
+        locked { self.files = files }
     }
 
     /// Where sockets come from: the glasses Wi-Fi service's network, once it exists.
@@ -201,6 +233,47 @@ final class GlassesWifiSockets: TransportWifiSockets {
             switch result {
             case .success: opened(Socket(id: id, network: network))
             case .failure: opened(nil)
+            }
+        }
+    }
+}
+
+/// `TransportWifiFiles` over the glasses Wi-Fi service: a hold for the post, if the link is up.
+final class GlassesWifiFiles: TransportWifiFiles {
+    private weak var wifi: GlassesWifi?
+
+    init(wifi: GlassesWifi) {
+        self.wifi = wifi
+    }
+
+    func post(_ path: String, _ file: TransportOutgoingFile, headers: [String: String],
+              progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
+    {
+        Task { @MainActor [weak wifi] in
+            guard let wifi else { return done("the glasses Wi-Fi service isn't running") }
+            let hold: GlassesWifiHold?
+            do {
+                hold = try await wifi.holdIfUp(consumer: "transport \(file.name)")
+            } catch {
+                return done(glassesWifiMessage(error))
+            }
+            guard let hold else { return done("the Wi-Fi link went down") }
+            let url = "http://\(hold.binding.gateway):\(TransportWifiLink.port)\(path)"
+            wifi.network.upload(
+                requestId: "transport-\(UUID().uuidString)", url: url, source: file.path, headers: headers,
+                readTimeoutMs: 60000, onProgress: progress
+            ) { result in
+                Task { @MainActor in
+                    await hold.release()
+                    switch result {
+                    case let .success(answer) where (200 ... 299).contains(answer.statusCode):
+                        done(nil)
+                    case let .success(answer):
+                        done("the glasses answered \(answer.statusCode): \(answer.body)")
+                    case let .failure(error):
+                        done(error.message)
+                    }
+                }
             }
         }
     }

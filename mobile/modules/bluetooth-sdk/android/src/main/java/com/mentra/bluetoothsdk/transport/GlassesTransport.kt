@@ -19,6 +19,9 @@ import org.json.JSONObject
  * nobody acknowledged is tried again after [ackMs] on whichever link is up then, until [giveUpMs].
  * The glasses' messages are acknowledged on the link they came on, every copy, and delivered once.
  *
+ * Files go whole over the first link of the endpoint that is up and carries them, waiting up to
+ * [fileWaitMs] for one. A link that failed a file is passed over until a link changes.
+ *
  * Links stay below and don't know the envelope. An endpoint is reachable only while the connected
  * glasses serve the transport ([served]): on glasses that don't, a send fails at once.
  */
@@ -27,6 +30,7 @@ internal class GlassesTransport(
     private val ackMs: Long = ACK_MS,
     private val giveUpMs: Long = GIVE_UP_MS,
     private val session: String = newSession(),
+    private val fileWaitMs: Long = FILE_WAIT_MS,
 ) {
     /** A link's way to carry whole frames. */
     interface MessageLink {
@@ -36,6 +40,32 @@ internal class GlassesTransport(
 
         /** Hands one frame to the link; false when it can't take it now. */
         fun send(frame: String): Boolean
+    }
+
+    /** A file the phone sends to the glasses. */
+    data class OutgoingFile(
+        val path: String,
+        val name: String,
+        val size: Long,
+        val sha256: String,
+        /** Too big for Bluetooth, such as a system image: only Wi-Fi carries it. */
+        val needsFastLink: Boolean = false,
+    )
+
+    /** A link's way to carry whole files. */
+    interface FileLink {
+        val name: String
+
+        fun isUp(): Boolean
+
+        /** Whether it can carry [file] at all, up or not. */
+        fun carries(file: OutgoingFile): Boolean
+
+        /**
+         * Sends the whole file, off the caller's thread. [done] hears once: null when the receiver
+         * has it all, or why it failed. [progress] hears bytes sent of the total.
+         */
+        fun sendFile(endpoint: String, file: OutgoingFile, progress: (Long, Long) -> Unit, done: (String?) -> Unit)
     }
 
     /** Time, and work later. Tests drive it by hand. */
@@ -60,8 +90,27 @@ internal class GlassesTransport(
         var cancelRetry: (() -> Unit)? = null
     }
 
+    private inner class FileSend(
+        val endpoint: String,
+        val file: OutgoingFile,
+        val links: List<FileLink>,
+        val deadline: Long,
+        val progress: (Long, Long) -> Unit,
+        val done: (Result) -> Unit,
+    ) {
+        /** Links that failed it, with the [edges] count then: passed over until a link changes. */
+        val failed = HashMap<FileLink, Long>()
+        var lastError: String? = null
+        var sending = false
+        var cancelWait: (() -> Unit)? = null
+    }
+
     private val lock = Any()
     private val links = HashMap<String, List<MessageLink>>()
+    private val fileLinks = HashMap<String, List<FileLink>>()
+    private val files = LinkedHashSet<FileSend>()
+    /** Counts link changes, so a link that failed a file is tried again once anything changed. */
+    private var edges = 0L
     private var nextSeq = 0L
     private val pending = HashMap<Long, Pending>()
     private var peer: String? = null
@@ -76,6 +125,11 @@ internal class GlassesTransport(
         synchronized(lock) { links[endpoint] = routes }
     }
 
+    /** The links that carry files to [endpoint], first choice first. */
+    fun setFileLinks(endpoint: String, routes: List<FileLink>) {
+        synchronized(lock) { fileLinks[endpoint] = routes }
+    }
+
     fun setListener(listener: MessageListener?) {
         this.listener = listener
     }
@@ -84,7 +138,80 @@ internal class GlassesTransport(
     fun routes(endpoint: String): List<String> =
         if (!served()) emptyList() else linksOf(endpoint).filter { it.isUp() }.map { it.name }
 
+    /** The file links up now to [endpoint], for status. */
+    fun fileRoutes(endpoint: String): List<String> =
+        if (!served()) emptyList() else synchronized(lock) { fileLinks[endpoint].orEmpty() }.filter { it.isUp() }.map { it.name }
+
     private fun linksOf(endpoint: String): List<MessageLink> = synchronized(lock) { links[endpoint].orEmpty() }
+
+    /**
+     * Sends [file] to [endpoint]; [done] hears once whether the glasses have it all, and over which
+     * link. It waits up to [fileWaitMs] for a link that is up and carries it.
+     */
+    fun sendFile(endpoint: String, file: OutgoingFile, progress: (Long, Long) -> Unit, done: (Result) -> Unit) {
+        if (!served()) {
+            done(Result(false, null, "the glasses don't serve the transport"))
+            return
+        }
+        val carrying = synchronized(lock) { fileLinks[endpoint].orEmpty() }.filter { it.carries(file) }
+        if (carrying.isEmpty()) {
+            done(Result(false, null, "no link carries ${file.name}"))
+            return
+        }
+        val entry = FileSend(endpoint, file, carrying, clock.now() + fileWaitMs, progress, done)
+        synchronized(lock) { files += entry }
+        tryFile(entry)
+    }
+
+    /** [sendFile], suspending until it ended. */
+    suspend fun sendFile(endpoint: String, file: OutgoingFile, progress: (Long, Long) -> Unit): Result =
+        suspendCancellableCoroutine { continuation -> sendFile(endpoint, file, progress) { continuation.resume(it) } }
+
+    /** Starts [entry] on a link if one can take it, or waits for one until its deadline. */
+    private fun tryFile(entry: FileSend) {
+        var gaveUp = false
+        val link =
+            synchronized(lock) {
+                if (entry !in files || entry.sending) return
+                entry.cancelWait?.invoke()
+                entry.cancelWait = null
+                val ready = entry.links.firstOrNull { it.isUp() && entry.failed[it] != edges }
+                when {
+                    ready != null -> entry.sending = true
+                    clock.now() >= entry.deadline -> {
+                        files -= entry
+                        gaveUp = true
+                    }
+                    // Waits for a link to change, looking again now and then in case one came up
+                    // without saying so.
+                    else -> entry.cancelWait = clock.schedule(minOf(ackMs, entry.deadline - clock.now())) { tryFile(entry) }
+                }
+                ready
+            }
+        if (gaveUp) {
+            val waited = entry.links.joinToString(" or ") { it.name }
+            val last = entry.lastError?.let { " (last: $it)" } ?: ""
+            entry.done(Result(false, null, "${entry.file.name} waited $fileWaitMs ms for $waited$last"))
+            return
+        }
+        link ?: return
+        link.sendFile(entry.endpoint, entry.file, entry.progress) { error ->
+            val finished =
+                synchronized(lock) {
+                    if (entry !in files) return@sendFile // the glasses changed meanwhile
+                    entry.sending = false
+                    if (error == null) files -= entry else entry.failed[link] = edges
+                    error == null
+                }
+            if (finished) {
+                entry.done(Result(true, link.name, null))
+            } else {
+                Log.w(TAG, "${entry.file.name} over ${link.name} failed: $error")
+                entry.lastError = error
+                tryFile(entry)
+            }
+        }
+    }
 
     /** Sends [message] to [endpoint]; [done] hears once whether the glasses acknowledged it. */
     fun send(endpoint: String, message: JSONObject, done: (Result) -> Unit) {
@@ -140,21 +267,25 @@ internal class GlassesTransport(
                 val changed = id == null || (peer != null && peer != id)
                 peer = id
                 if (!changed) return
-                pending.values.toList().onEach { it.cancelRetry?.invoke() }.also { pending.clear() }
+                val waitingFiles = files.toList().onEach { it.cancelWait?.invoke() }.also { files.clear() }
+                pending.values.toList().onEach { it.cancelRetry?.invoke() }.also { pending.clear() } to waitingFiles
             }
-        failed.sortedBy { it.frame.seq }.forEach { it.done(Result(false, null, "the glasses changed")) }
+        failed.first.sortedBy { it.frame.seq }.forEach { it.done(Result(false, null, "the glasses changed")) }
+        failed.second.forEach { it.done(Result(false, null, "the glasses changed")) }
     }
 
     /** A link came up: what waits goes now rather than at its next retry. Links call it on each edge. */
     fun linkChanged() {
-        val waiting =
+        val (waiting, waitingFiles) =
             synchronized(lock) {
+                edges++
                 pending.values.toList().onEach {
                     it.cancelRetry?.invoke()
                     it.cancelRetry = null
-                }
+                } to files.filter { !it.sending }
             }
         waiting.sortedBy { it.frame.seq }.forEach(::attempt)
+        waitingFiles.forEach(::tryFile)
     }
 
     /**
@@ -197,6 +328,8 @@ internal class GlassesTransport(
         const val WIFI = "wifi"
         const val ACK_MS = 3_000L
         const val GIVE_UP_MS = 30_000L
+        const val FILE_WAIT_MS = 3 * 60_000L
+        const val BES_UPDATE = "bes-update"
 
         /**
          * Whether the glasses serve the transport: Mentra Live 2 while connected, and the glasses

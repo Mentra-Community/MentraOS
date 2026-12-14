@@ -103,6 +103,28 @@ protocol TransportMessageLink: AnyObject {
     func send(_ frame: String) -> Bool
 }
 
+/// A file the phone sends to the glasses.
+struct TransportOutgoingFile {
+    let path: String
+    let name: String
+    let size: Int64
+    let sha256: String
+    /// Too big for Bluetooth, such as a system image: only Wi-Fi carries it.
+    var needsFastLink = false
+}
+
+/// A link's way to carry whole files.
+protocol TransportFileLink: AnyObject, Sendable {
+    var name: String { get }
+    func isUp() -> Bool
+    /// Whether it can carry `file` at all, up or not.
+    func carries(_ file: TransportOutgoingFile) -> Bool
+    /// Sends the whole file, off the caller's thread. `done` hears once: nil when the receiver has
+    /// it all, or why it failed. `progress` hears bytes sent of the total.
+    func sendFile(_ endpoint: String, _ file: TransportOutgoingFile,
+                  progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
+}
+
 /// Time, and work later. Tests drive it by hand.
 protocol TransportClock {
     func now() -> Int64
@@ -118,13 +140,16 @@ protocol TransportClock {
 /// carries a sequence number in this side's session. A send ends when the glasses acknowledge it;
 /// one nobody acknowledged is tried again after `ackMs` on whichever link is up then, until
 /// `giveUpMs`. The glasses' messages are acknowledged on the link they came on, every copy, and
-/// delivered once. An endpoint is reachable only while the connected glasses serve the transport.
+/// delivered once. Files go whole over the first link of the endpoint that is up and carries them,
+/// waiting up to `fileWaitMs` for one; a link that failed a file is passed over until a link
+/// changes. An endpoint is reachable only while the connected glasses serve the transport.
 final class GlassesTransport: @unchecked Sendable {
     static let asg = "asg"
     static let besUpdater = "bes-updater"
     static let endpoints: Set<String> = [asg, besUpdater]
     static let bluetooth = "bluetooth"
     static let wifi = "wifi"
+    static let besUpdate = "bes-update"
 
     /// How a send ended: acknowledged over `link`, or failed for `reason`.
     struct Result {
@@ -146,12 +171,42 @@ final class GlassesTransport: @unchecked Sendable {
         }
     }
 
+    private final class FileSend: @unchecked Sendable {
+        let endpoint: String
+        let file: TransportOutgoingFile
+        let links: [TransportFileLink]
+        let deadline: Int64
+        let progress: @Sendable (Int64, Int64) -> Void
+        let done: (Result) -> Void
+        /// Links that failed it, with the `edges` count then: passed over until a link changes.
+        var failed: [ObjectIdentifier: Int64] = [:]
+        var lastError: String?
+        var sending = false
+        var cancelWait: (() -> Void)?
+
+        init(endpoint: String, file: TransportOutgoingFile, links: [TransportFileLink], deadline: Int64,
+             progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping (Result) -> Void)
+        {
+            self.endpoint = endpoint
+            self.file = file
+            self.links = links
+            self.deadline = deadline
+            self.progress = progress
+            self.done = done
+        }
+    }
+
     private let clock: TransportClock
     private let ackMs: Int64
     private let giveUpMs: Int64
     private let session: String
     private let lock = NSLock()
     private var links: [String: [TransportMessageLink]] = [:]
+    private var fileLinks: [String: [TransportFileLink]] = [:]
+    private var files: [FileSend] = []
+    /// Counts link changes, so a link that failed a file is tried again once anything changed.
+    private var edges: Int64 = 0
+    private let fileWaitMs: Int64
     private var nextSeq: Int64 = 0
     private var pending: [Int64: Pending] = [:]
     private var peer: String?
@@ -162,8 +217,9 @@ final class GlassesTransport: @unchecked Sendable {
     var served: () -> Bool = { false }
 
     init(clock: TransportClock, ackMs: Int64 = 3000, giveUpMs: Int64 = 30000,
-         session: String = String(UInt64.random(in: 0 ... UInt64.max), radix: 16))
+         session: String = String(UInt64.random(in: 0 ... UInt64.max), radix: 16), fileWaitMs: Int64 = 180_000)
     {
+        self.fileWaitMs = fileWaitMs
         self.clock = clock
         self.ackMs = ackMs
         self.giveUpMs = giveUpMs
@@ -173,6 +229,11 @@ final class GlassesTransport: @unchecked Sendable {
     /// The links that reach `endpoint`, first choice first.
     func setLinks(_ endpoint: String, _ routes: [TransportMessageLink]) {
         lock.withLock { links[endpoint] = routes }
+    }
+
+    /// The links that carry files to `endpoint`, first choice first.
+    func setFileLinks(_ endpoint: String, _ routes: [TransportFileLink]) {
+        lock.withLock { fileLinks[endpoint] = routes }
     }
 
     /// Hears each of the glasses' messages once: its endpoint, the message, and its link.
@@ -188,6 +249,89 @@ final class GlassesTransport: @unchecked Sendable {
     func routes(_ endpoint: String) -> [String] {
         guard served() else { return [] }
         return linksOf(endpoint).filter { $0.isUp() }.map(\.name)
+    }
+
+    /// The file links up now to `endpoint`, for status.
+    func fileRoutes(_ endpoint: String) -> [String] {
+        guard served() else { return [] }
+        return lock.withLock { fileLinks[endpoint] ?? [] }.filter { $0.isUp() }.map(\.name)
+    }
+
+    /// Sends `file` to `endpoint`; `done` hears once whether the glasses have it all, and over which
+    /// link. It waits up to `fileWaitMs` for a link that is up and carries it.
+    func sendFile(_ endpoint: String, _ file: TransportOutgoingFile,
+                  progress: @escaping @Sendable (Int64, Int64) -> Void, done: @escaping (Result) -> Void)
+    {
+        guard served() else {
+            done(Result(acked: false, link: nil, reason: "the glasses don't serve the transport"))
+            return
+        }
+        let carrying = lock.withLock { fileLinks[endpoint] ?? [] }.filter { $0.carries(file) }
+        guard !carrying.isEmpty else {
+            done(Result(acked: false, link: nil, reason: "no link carries \(file.name)"))
+            return
+        }
+        let entry = FileSend(endpoint: endpoint, file: file, links: carrying, deadline: clock.now() + fileWaitMs,
+                             progress: progress, done: done)
+        lock.withLock { files.append(entry) }
+        tryFile(entry)
+    }
+
+    /// Starts `entry` on a link if one can take it, or waits for one until its deadline.
+    private func tryFile(_ entry: FileSend) {
+        enum Next { case gone, gaveUp, wait, send(TransportFileLink) }
+        let next: Next = lock.withLock {
+            guard files.contains(where: { $0 === entry }), !entry.sending else { return .gone }
+            entry.cancelWait?()
+            entry.cancelWait = nil
+            if let ready = entry.links.first(where: { $0.isUp() && entry.failed[ObjectIdentifier($0)] != edges }) {
+                entry.sending = true
+                return .send(ready)
+            }
+            if clock.now() >= entry.deadline {
+                files.removeAll { $0 === entry }
+                return .gaveUp
+            }
+            // Waits for a link to change, looking again now and then in case one came up without
+            // saying so.
+            entry.cancelWait = clock.schedule(min(ackMs, entry.deadline - clock.now())) { [weak self] in
+                self?.tryFile(entry)
+            }
+            return .wait
+        }
+        switch next {
+        case .gone, .wait:
+            return
+        case .gaveUp:
+            let waited = entry.links.map(\.name).joined(separator: " or ")
+            let last = entry.lastError.map { " (last: \($0))" } ?? ""
+            entry.done(Result(acked: false, link: nil,
+                              reason: "\(entry.file.name) waited \(fileWaitMs) ms for \(waited)\(last)"))
+        case let .send(link):
+            link.sendFile(entry.endpoint, entry.file, progress: entry.progress) { [weak self] error in
+                guard let self else { return }
+                let finished: Bool? = self.lock.withLock {
+                    guard self.files.contains(where: { $0 === entry }) else { return nil } // the glasses changed
+                    entry.sending = false
+                    if let error {
+                        entry.failed[ObjectIdentifier(link)] = self.edges
+                        entry.lastError = error
+                        return false
+                    }
+                    self.files.removeAll { $0 === entry }
+                    return true
+                }
+                switch finished {
+                case nil:
+                    return
+                case true?:
+                    entry.done(Result(acked: true, link: link.name, reason: nil))
+                case false?:
+                    Bridge.log("GlassesTransport: \(entry.file.name) over \(link.name) failed: \(error ?? "")")
+                    self.tryFile(entry)
+                }
+            }
+        }
     }
 
     /// Sends `message` to `endpoint`; `done` hears once whether the glasses acknowledged it.
@@ -239,30 +383,36 @@ final class GlassesTransport: @unchecked Sendable {
     /// ones it was sent to: what waits fails when the device is disposed or other glasses come up,
     /// as on a line that connects pair after pair.
     func peer(_ id: String?) {
-        let failed: [Pending] = lock.withLock {
+        let (failed, failedFiles): ([Pending], [FileSend]) = lock.withLock {
             let changed = id == nil || (peer != nil && peer != id)
             peer = id
-            guard changed else { return [] }
+            guard changed else { return ([], []) }
             let all = Array(pending.values)
             all.forEach { $0.cancelRetry?() }
             pending.removeAll()
-            return all
+            let waitingFiles = files
+            waitingFiles.forEach { $0.cancelWait?() }
+            files.removeAll()
+            return (all, waitingFiles)
         }
         failed.sorted { $0.frame.seq < $1.frame.seq }
             .forEach { $0.done(Result(acked: false, link: nil, reason: "the glasses changed")) }
+        failedFiles.forEach { $0.done(Result(acked: false, link: nil, reason: "the glasses changed")) }
     }
 
     /// A link came up: what waits goes now rather than at its next retry. Links call it on each edge.
     func linkChanged() {
-        let waiting: [Pending] = lock.withLock {
+        let (waiting, waitingFiles): ([Pending], [FileSend]) = lock.withLock {
+            edges += 1
             let all = Array(pending.values)
             for entry in all {
                 entry.cancelRetry?()
                 entry.cancelRetry = nil
             }
-            return all
+            return (all, files.filter { !$0.sending })
         }
         waiting.sorted { $0.frame.seq < $1.frame.seq }.forEach(attempt)
+        waitingFiles.forEach(tryFile)
     }
 
     /// The text of a frame `link` carried: the glasses' message, acknowledged there and delivered

@@ -15,6 +15,7 @@
 import Combine
 import CoreBluetooth
 import Foundation
+import os
 import ImageIO
 
 // MARK: - Supporting Types
@@ -1851,14 +1852,31 @@ class MentraLive: NSObject, SGCManager {
     private var centralManager: CBCentralManager?
 
     private var connectedPeripheral: CBPeripheral? {
-        didSet { _ = beginBleNotificationSession(source: connectedPeripheral) }
+        didSet {
+            _ = beginBleNotificationSession(source: connectedPeripheral)
+            updateBesUpdateAvailable()
+        }
     }
-    private var besUpdateCharacteristic: CBCharacteristic?
+    private var besUpdateCharacteristic: CBCharacteristic? {
+        didSet { updateBesUpdateAvailable() }
+    }
+    /// `besUpdateAvailable`, readable off the main actor by the transport's BES update link.
+    private nonisolated let besUpdateReady = LockedValue(false)
     /// The open BES update channel, which this link routes its callbacks to.
     private var besUpdateChannel: MentraLiveBesUpdateChannel?
 
     /// The BES update channel: the BES's own update service on this link. One at a time; the
     /// caller opens it (`open()` blocks) and closes it off the main thread.
+    /// Whether the BES update channel can open now: glasses connected that offer it. Any thread.
+    nonisolated var besUpdateAvailable: Bool {
+        besUpdateReady.get()
+    }
+
+    private func updateBesUpdateAvailable() {
+        let available = connectedPeripheral != nil && besUpdateCharacteristic != nil
+        besUpdateReady.swap(available)
+    }
+
     func attachBesUpdateChannel() throws -> MentraLiveBesUpdateChannel {
         guard let peripheral = connectedPeripheral else {
             throw BesUpdateChannelError(message: "No Mentra Live glasses are connected")
@@ -2081,6 +2099,9 @@ class MentraLive: NSObject, SGCManager {
                                           transportVersion: GlassesTransport.reportedVersion)
         }
         transport.setLinks(GlassesTransport.asg, [transportBluetoothLink, TransportWifiLink.shared])
+        // Files to the ASG client go over Wi-Fi; the BES firmware over the BES update channel.
+        transport.setFileLinks(GlassesTransport.asg, [TransportWifiLink.shared])
+        transport.setFileLinks(GlassesTransport.besUpdater, [BesUpdateFileLink(glasses: self)])
         transport.setListener { [weak self] _, message, _ in
             guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
             let json = String(decoding: data, as: UTF8.self)

@@ -344,6 +344,7 @@ class BluetoothSdkModule : Module() {
 
         // Define events that can be sent to JavaScript
         Events(
+            "transport_file_progress",
             "glasses_status",
             "bluetooth_status",
             "log",
@@ -610,11 +611,40 @@ class BluetoothSdkModule : Module() {
             mapOf("link" to (result.link ?: ""))
         }
 
-        // The links up now to an endpoint, for status, as a JSON array. A List return made the app
-        // build register Expo's return type through an unresolved reified marker, which crashed the
-        // app at launch (#2968); a String needs no such type.
+        // A file to an endpoint on the glasses, resolved with the link that carried it once the
+        // glasses have it all (for the BES updater: once the BES applied it). Progress comes as
+        // `transport_file_progress`, at most once a percent.
+        AsyncFunction("transportSendFile") Coroutine {
+            endpoint: String, path: String, name: String, size: Double, sha256: String, needsFastLink: Boolean ->
+            val file =
+                GlassesTransport.OutgoingFile(path.removePrefix("file://"), name, size.toLong(), sha256, needsFastLink)
+            var lastPercent = -1L
+            val result =
+                GlassesTransport.shared.sendFile(endpoint, file) { sent, total ->
+                    val percent = if (total > 0) sent * 100 / total else 0
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        sendEvent(
+                            "transport_file_progress",
+                            mapOf("endpoint" to endpoint, "name" to name, "sent" to sent.toDouble(), "total" to total.toDouble()),
+                        )
+                    }
+                }
+            if (!result.acked) {
+                throw CodedException("transport_failed", "No route to $endpoint: ${result.reason}", null)
+            }
+            mapOf("link" to (result.link ?: ""))
+        }
+
+        // The links up now to an endpoint, for status, as JSON: {"messages": [...], "files": [...]}.
+        // A List return made the app build register Expo's return type through an unresolved
+        // reified marker, which crashed the app at launch (#2968); a String needs no such type.
         Function("transportRoutes") { endpoint: String ->
-            org.json.JSONArray(GlassesTransport.shared.routes(endpoint)).toString()
+            val transport = GlassesTransport.shared
+            org.json.JSONObject()
+                .put("messages", org.json.JSONArray(transport.routes(endpoint)))
+                .put("files", org.json.JSONArray(transport.fileRoutes(endpoint)))
+                .toString()
         }
 
         AsyncFunction("sendUpdateRequest") { request: String ->
