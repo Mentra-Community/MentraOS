@@ -106,6 +106,16 @@ function progressTimeoutDurationMs(
   return legacySession ? LEGACY_PROGRESS_TIMEOUT_MS : PROGRESS_TIMEOUT_MS
 }
 
+/** The session's last step is installing: everything it needed has been downloaded. */
+export function isLastStepInstalling(otaStatus: OtaStatus | null): boolean {
+  return (
+    otaStatus?.status === "in_progress" &&
+    otaStatus.phase === "install" &&
+    otaStatus.totalSteps > 0 &&
+    otaStatus.currentStep >= otaStatus.totalSteps
+  )
+}
+
 function latestPercentForStuck(otaStatus: OtaStatus | null, otaProgress: OtaProgress | null): number {
   if (otaProgress?.progress != null) return otaProgress.progress
   if (otaStatus?.status === "in_progress" || otaStatus?.status === "step_complete") {
@@ -901,6 +911,12 @@ class OtaInstallCoordinator {
     })
     if (otaStatusChanged && otaStatus?.status === "failed") this.reportFailure("device_failed")
     else if (otaProgressChanged && !otaStatus && otaProgress?.status === "FAILED") this.reportFailure("device_failed")
+
+    // Once the last step installs, the glasses download nothing more: the Wi-Fi link goes before
+    // that install restarts them, so nothing tries to bring it back across their reboot.
+    if (otaStatusChanged && isLastStepInstalling(otaStatus) && this.hotspotManifestUrl) {
+      this.teardownHotspotTransport().catch((error) => console.warn("[OTA_PROGRESS] hotspot release failed", error))
+    }
 
     const stallSig = buildProgressStalenessSignature(otaStatus, otaProgress, displayState)
     // Percent is a UI projection, not transfer liveness. Repeated status replies (including
