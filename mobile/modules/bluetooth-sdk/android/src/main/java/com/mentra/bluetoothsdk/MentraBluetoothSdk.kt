@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
 import com.mentra.bluetoothsdk.sgcs.MentraLive
 import com.mentra.bluetoothsdk.streaming.StreamSessionState
 import com.mentra.bluetoothsdk.utils.ControllerTypes
@@ -324,6 +325,14 @@ class MentraBluetoothSdk private constructor(
         }
 
     }
+
+    /**
+     * The phone's Wi-Fi link to the glasses: hold it for photos, files and updates that need more
+     * than Bluetooth carries, and make requests to the glasses over it. See [GlassesWifi].
+     */
+    val glassesWifi: GlassesWifi
+        get() = glassesWifiInstance.value
+    private val glassesWifiInstance = lazy { GlassesWifi(appContext, this) }
 
     fun addListener(listener: MentraBluetoothSdkListener) {
         listeners.add(listener)
@@ -1852,6 +1861,7 @@ class MentraBluetoothSdk private constructor(
         DeviceStore.store.removeListener(storeListenerId)
         analytics.shutdown()
         updateCheck.stop()
+        if (glassesWifiInstance.isInitialized()) glassesWifiInstance.value.close()
         listeners.clear()
     }
 

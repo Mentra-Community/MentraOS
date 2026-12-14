@@ -134,6 +134,10 @@ class BluetoothSdkModule : Module() {
     private val photoCaptures = java.util.concurrent.ConcurrentHashMap<String, PhotoCapture>()
 
     private var sdk: MentraBluetoothSdk? = null
+
+    /** The SDK this module created, for the glasses Wi-Fi bridge (MentraLocalNetworkModule). */
+    internal val sdkInstance: MentraBluetoothSdk?
+        get() = sdk
     private var deviceManager: DeviceManager? = null
     private val logForwarding = LogForwardingBudget()
     private val sdkListener =

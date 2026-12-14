@@ -1,23 +1,15 @@
 import {PermissionsAndroid, Platform, type Permission} from "react-native"
 
-// The service is this module's only caller; it reaches the native joins through it.
+// The glasses Wi-Fi requests' one JavaScript caller.
 // eslint-disable-next-line no-restricted-imports
 import MentraLocalNetwork from "../_private/MentraLocalNetworkModule"
 
 /**
- * The phone's native joins to the glasses' Wi-Fi, under the glasses Wi-Fi service: one link at a
- * time. Android joins the hotspot or the Wi-Fi Direct group through `ScopedSoftApNetwork` and
- * sends requests over the `Network` it gets; iOS joins the hotspot through `GlassesHotspotNetwork`
- * and its requests take the system's route to it.
+ * Requests to the glasses over the glasses Wi-Fi link, which the native SDK's glasses Wi-Fi service
+ * holds. Android sends them over the link's `Network`; iOS's take the system's route to it.
  */
 
 export type JoinPurpose = "outgoing-client" | "incoming-server"
-
-let generation = 0
-/** Android: requests go over the joined `Network`, not the default one. */
-let scoped = false
-/** iOS: the native join's owner id, while joined or joining. */
-let iosOwner: string | null = null
 
 const native = () => {
   if (!MentraLocalNetwork) throw new Error("The glasses Wi-Fi link is not available in this native build")
@@ -53,23 +45,6 @@ export async function ensureWifiPermission(): Promise<boolean> {
   return (await PermissionsAndroid.request(permission)) === PermissionsAndroid.RESULTS.GRANTED
 }
 
-export type LinkChoice = {kind: "wifi_direct" | "hotspot"; reason: string}
-
-/**
- * The link kind for the connected glasses: Wi-Fi Direct when their `version_info` advertises it and
- * the phone can hold a group, the hotspot otherwise, with the reason. Waits for the glasses to say
- * what they support, and fails if they never do. iPhones have no Wi-Fi Direct.
- */
-export async function chooseLink(): Promise<LinkChoice> {
-  if (Platform.OS !== "android") return {kind: "hotspot", reason: "this phone has no Wi-Fi Direct"}
-  return await native().chooseLink()
-}
-
-/** Android: whether the phone's Wi-Fi is on. iOS doesn't say, so it counts as on there, as it always did. */
-export async function phoneWifiEnabled(): Promise<boolean> {
-  return Platform.OS !== "android" || (await MentraLocalNetwork?.wifiEnabled?.()) !== false
-}
-
 /** Whether the OS reports the phone's own internet now: a validated default network. */
 export async function phoneHasInternet(): Promise<boolean> {
   return await native().phoneHasInternet()
@@ -80,104 +55,9 @@ export async function awaitPhoneInternet(timeoutMs: number): Promise<boolean> {
   return await native().awaitPhoneInternet(Math.max(0, Math.round(timeoutMs)))
 }
 
-/** Join the glasses' hotspot. Resolves with the phone's address on it, when the platform reports it. */
-export async function joinHotspot(
-  ssid: string,
-  password: string,
-  options: {
-    gateway?: string
-    /** The hotspot's channel in MHz, when the glasses report it: a Mac then scans only that channel. */
-    frequency?: number
-    purpose: JoinPurpose
-    /** iOS: the join has waited a few seconds for Local Network access, which may have been denied. */
-    onPermissionRequired?: (systemAnswer: string) => void
-  },
-): Promise<string | undefined> {
-  const current = ++generation
-  scoped = false
-  if (Platform.OS === "ios") {
-    if (iosOwner) throw new Error("Previous hotspot session has not been released")
-    const owner = requestId("ios_hotspot")
-    iosOwner = owner
-    const permission = native().addListener("hotspotPermissionRequired", (event) => {
-      if (event.id === owner) options.onPermissionRequired?.(event.systemAnswer ?? "unknown")
-    })
-    try {
-      const address = await native().joinHotspot(
-        owner,
-        ssid,
-        password,
-        options.gateway ?? null,
-        options.purpose,
-        options.frequency ?? null,
-      )
-      if (current !== generation) throw new Error("Local network connection was superseded")
-      return address
-    } catch (error) {
-      try {
-        await native().leaveHotspot(owner)
-      } catch (cleanupError) {
-        // The owner stays recorded: the next join must not start over a session still being left.
-        console.warn("[GlassesWifi] Leaving a failed hotspot join failed", cleanupError)
-        throw error
-      }
-      if (iosOwner === owner) iosOwner = null
-      throw error
-    } finally {
-      permission.remove()
-    }
-  }
-  if (Platform.OS !== "android") throw new Error("The glasses hotspot cannot be joined on this platform")
-  const result = await native().connect(ssid, password, options.purpose === "incoming-server")
-  scoped = true
-  return result.localAddress
-}
-
-/** Android: join the glasses' Wi-Fi Direct group; the native join asks the glasses for it over Bluetooth. */
-export async function joinWifiDirect(
-  purpose: JoinPurpose,
-): Promise<{ssid: string; localAddress?: string; gateway?: string}> {
-  generation += 1
-  scoped = false
-  const result = await native().connectWifiDirect(purpose === "incoming-server")
-  scoped = true
-  return result
-}
-
-/** Leave whatever the phone joined, or stop a join in progress. Leaving a group also removes it. */
-export async function leave(): Promise<void> {
-  generation += 1
-  if (!MentraLocalNetwork) return
-  if (Platform.OS === "ios") {
-    const owner = iosOwner
-    if (!owner) return
-    await MentraLocalNetwork.leaveHotspot(owner)
-    if (iosOwner === owner) iosOwner = null
-    return
-  }
-  // A failed release keeps the network for the next leave.
-  await MentraLocalNetwork.disconnect()
-  scoped = false
-}
-
-/** The phone left the glasses' network without being asked to, or the glasses stopped answering on it. */
-export function onLost(listener: (reason?: string) => void): () => void {
-  if (!MentraLocalNetwork) return () => {}
-  const subscription =
-    Platform.OS === "ios"
-      ? MentraLocalNetwork.addListener("hotspotLost", (event) => {
-          if (event.id === iosOwner) listener()
-        })
-      : MentraLocalNetwork.addListener("networkLost", (event) => {
-          scoped = false
-          listener(event.reason)
-        })
-  return () => subscription.remove()
-}
-
-/** Android: requests to the glasses must go over the joined `Network` (`MentraLocalNetwork.request`). */
+/** Android: requests to the glasses must go over the link's `Network` (`MentraLocalNetwork.request`). */
 export function isScoped(): boolean {
-  return scoped
+  return Platform.OS === "android" && !!MentraLocalNetwork?.glassesWifiLink()
 }
 
 /** Android: an HTTP request to the glasses over the joined `Network`; the body comes back as base64. */

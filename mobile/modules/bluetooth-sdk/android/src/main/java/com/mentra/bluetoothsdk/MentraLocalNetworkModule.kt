@@ -1,65 +1,77 @@
 package com.mentra.bluetoothsdk
 
 import android.net.ConnectivityManager
-import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Base64
-import com.mentra.bluetoothsdk.hotspot.LinkAnswers
-import com.mentra.bluetoothsdk.hotspot.ScopedNetworkError
-import com.mentra.bluetoothsdk.hotspot.ScopedSoftApNetwork
-import com.mentra.bluetoothsdk.utils.NativeLog as Log
+import com.mentra.bluetoothsdk.glasseswifi.CodedError
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiEvent
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiException
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiHold
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiHoldOptions
+import com.mentra.bluetoothsdk.glasseswifi.GlassesWifiPurpose
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import okhttp3.OkHttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
 /**
- * MentraOS-internal transport for glasses-local traffic without process network binding. The
- * glasses Wi-Fi service joins [ScopedSoftApNetwork.shared] here, once for every consumer; gallery
- * sync and hotspot OTA send their HTTP over the `Network` it returns, and Mentra Call and the
- * managed relay borrow it.
+ * The glasses Wi-Fi link for the app's JavaScript: a bridge to the SDK's [GlassesWifi], which owns
+ * the link (holds, joins, losses and restores) and the requests bound to it. `glasses-wifi` in
+ * `@mentra/bluetooth-sdk` is its only caller.
  */
 class MentraLocalNetworkModule : Module() {
-    private companion object {
-        const val TAG = "MentraLocalNetwork"
+    private class Entry {
+        @Volatile var job: Job? = null
+        @Volatile var hold: GlassesWifiHold? = null
+        @Volatile var removeListener: (() -> Unit)? = null
+        @Volatile var beforeJoin: CompletableDeferred<String?>? = null
     }
 
-    private val lock = Any()
     private val executor = Executors.newCachedThreadPool()
     private val delays = Executors.newSingleThreadScheduledExecutor()
-    // Joins block, so they run one at a time off the JS thread. Disconnect does not queue
-    // behind them: releasing the network ends a join in progress at once.
-    private val joins = Executors.newSingleThreadExecutor()
-    private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
-    private val sockets = ConcurrentHashMap<String, WebSocket>()
-    private var scoped: ScopedSoftApNetwork? = null
-    /** Bumped by every connect and disconnect, so a join that was superseded knows it. */
-    private var generation = 0
-    /** Whether the glasses still answer on the network joined now; a new one for every join. */
-    private var answers: LinkAnswers? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val holds = ConcurrentHashMap<String, Entry>()
+    private val lock = Any()
+    private var wired: GlassesWifi? = null
+    private var unwire: (() -> Unit)? = null
 
     override fun definition() = ModuleDefinition {
         Name("MentraLocalNetwork")
-        Events("downloadProgress", "uploadProgress", "networkLost", "socketMessage", "socketClosed")
+        Events(
+            "downloadProgress",
+            "uploadProgress",
+            "socketMessage",
+            "socketClosed",
+            "glassesWifiLinkChanged",
+            "glassesWifiHoldEvent",
+            "glassesWifiBeforeJoin",
+            "glassesWifiPermissionRequired",
+            "glassesWifiReport",
+            "glassesWifiJoinFailure",
+        )
 
         /** Where the glasses Wi-Fi service saves files it fetches, such as deferred photos. */
         Function("cacheDirectory") { appContext.reactContext?.cacheDir?.absolutePath ?: "" }
 
-        /** The service's timers: JS timers pause while the app is in the background. */
+        /** A wait that keeps running in the background, where JS timers pause. */
         AsyncFunction("delay") { ms: Long, promise: Promise ->
             delays.schedule({ promise.resolve(null) }, ms.coerceAtLeast(0), TimeUnit.MILLISECONDS)
         }
@@ -72,7 +84,7 @@ class MentraLocalNetworkModule : Module() {
                 sampledAtMs,
                 manager.boundNetworkForProcess,
                 manager.activeNetwork,
-                synchronized(lock) { scoped }?.network(),
+                runCatching { glassesWifi().network.network }.getOrNull(),
             ) { network ->
                 manager.getNetworkCapabilities(network)?.let { capabilities ->
                     mapOf(
@@ -88,34 +100,6 @@ class MentraLocalNetworkModule : Module() {
             }
         }
 
-        AsyncFunction("connect") { ssid: String, password: String, incoming: Boolean, promise: Promise ->
-            connect(ssid, password, incoming, wifiDirect = false, promise)
-        }
-
-        /** The glasses' Wi-Fi Direct group instead of their hotspot; this asks them for it too. */
-        AsyncFunction("connectWifiDirect") { incoming: Boolean, promise: Promise ->
-            connect("", "", incoming, wifiDirect = true, promise)
-        }
-
-        /** Whether the phone's Wi-Fi is on: with it off, the phone can join neither of the glasses' networks. */
-        AsyncFunction("wifiEnabled") {
-            appContext.reactContext?.let { ScopedSoftApNetwork.shared(it).isWifiEnabled() } ?: true
-        }
-
-        /** The link kind for the connected glasses and why; right after connecting, it waits for the glasses to say. */
-        AsyncFunction("chooseLink") { promise: Promise ->
-            // Off Expo's shared queue: the wait must not hold up the module's other calls.
-            executor.execute {
-                try {
-                    val context = requireNotNull(appContext.reactContext) { "No React context" }
-                    val choice = ScopedSoftApNetwork.shared(context).chooseLink()
-                    promise.resolve(mapOf("kind" to if (choice.wifiDirect) "wifi_direct" else "hotspot", "reason" to choice.reason))
-                } catch (error: Throwable) {
-                    promise.reject("ERR_LINK_KIND", error.message ?: error.toString(), error)
-                }
-            }
-        }
-
         /** Whether the phone's default network has validated internet now. */
         AsyncFunction("phoneHasInternet") {
             val manager = connectivityManager()
@@ -125,12 +109,109 @@ class MentraLocalNetworkModule : Module() {
             } == true
         }
 
+        /** Resolves true once the phone's default network has validated internet, or false after [timeoutMs]. */
+        AsyncFunction("awaitPhoneInternet") { timeoutMs: Long, promise: Promise ->
+            scope.launch { promise.resolve(glassesWifi().awaitPhoneInternet(timeoutMs)) }
+        }
+
+        // The link.
+
+        /** The link as it is now, or null when it is down. */
+        Function("glassesWifiLink") { runCatching { glassesWifi().link?.toMap() }.getOrNull() }
+
         /**
-         * Resolves true once the phone's default network has validated internet, or false after
-         * [timeoutMs]. Joining the glasses' hotspot takes a phone with one Wi-Fi radio off its Wi-Fi
-         * network, and Android needs a few seconds to bring mobile data up and validate it.
+         * Holds the link, bringing it up if nobody holds it yet. Resolves `{ok: true, binding}` once
+         * it is up, or `{ok: false, stage, code, message, cancelled}`.
          */
-        AsyncFunction("awaitPhoneInternet") { timeoutMs: Long, promise: Promise -> awaitInternet(timeoutMs, promise) }
+        AsyncFunction("glassesWifiHold") { holdId: String, consumer: String, purpose: String, beforeJoin: Boolean, promise: Promise ->
+            val wifi = glassesWifi()
+            val entry = Entry()
+            holds[holdId] = entry
+            val options =
+                GlassesWifiHoldOptions(
+                    consumer,
+                    GlassesWifiPurpose.fromWire(purpose),
+                    beforeJoin =
+                        if (!beforeJoin) {
+                            null
+                        } else {
+                            { ssid ->
+                                val done = CompletableDeferred<String?>()
+                                entry.beforeJoin = done
+                                sendEvent("glassesWifiBeforeJoin", mapOf("holdId" to holdId, "ssid" to ssid))
+                                done.await()?.let { throw Exception(it) }
+                            }
+                        },
+                    onPermissionRequired = { answer ->
+                        sendEvent("glassesWifiPermissionRequired", mapOf("holdId" to holdId, "systemAnswer" to answer))
+                    },
+                    report = { line -> sendEvent("glassesWifiReport", mapOf("holdId" to holdId, "line" to line)) },
+                )
+            entry.job =
+                scope.launch {
+                    try {
+                        val hold = wifi.hold(options)
+                        entry.hold = hold
+                        entry.removeListener = hold.addListener { event -> sendEvent("glassesWifiHoldEvent", eventMap(holdId, event)) }
+                        promise.resolve(mapOf("ok" to true, "binding" to hold.binding.toMap()))
+                    } catch (error: CancellationException) {
+                        holds.remove(holdId)
+                        promise.resolve(failure(null, null, "Glasses Wi-Fi hold cancelled", cancelled = true))
+                    } catch (error: GlassesWifiException) {
+                        holds.remove(holdId)
+                        promise.resolve(failure(error.stage.wire, error.code, error.message ?: "Glasses Wi-Fi failed", cancelled = false))
+                    } catch (error: Exception) {
+                        holds.remove(holdId)
+                        promise.resolve(failure(null, (error as? CodedError)?.code, error.message ?: error.toString(), cancelled = false))
+                    }
+                }
+        }
+
+        /** The JavaScript step before the join finished: with [error], it failed. */
+        AsyncFunction("glassesWifiBeforeJoinDone") { holdId: String, error: String? ->
+            holds[holdId]?.beforeJoin?.complete(error)
+        }
+
+        /** Holds the link only if it is up now; null when it is down. */
+        AsyncFunction("glassesWifiHoldIfUp") { holdId: String, consumer: String, promise: Promise ->
+            val wifi = glassesWifi()
+            scope.launch {
+                try {
+                    val hold = wifi.holdIfUp(consumer)
+                    if (hold == null) {
+                        promise.resolve(null)
+                        return@launch
+                    }
+                    val entry = Entry()
+                    entry.hold = hold
+                    entry.removeListener = hold.addListener { event -> sendEvent("glassesWifiHoldEvent", eventMap(holdId, event)) }
+                    holds[holdId] = entry
+                    promise.resolve(mapOf("ok" to true, "binding" to hold.binding.toMap()))
+                } catch (error: Exception) {
+                    promise.reject("ERR_GLASSES_WIFI", error.message ?: error.toString(), error)
+                }
+            }
+        }
+
+        /** Releases a hold, or gives back one still waiting for the link; resolves once released. Idempotent. */
+        AsyncFunction("glassesWifiRelease") { holdId: String, promise: Promise ->
+            val entry = holds.remove(holdId)
+            if (entry == null) {
+                promise.resolve(null)
+                return@AsyncFunction
+            }
+            entry.removeListener?.invoke()
+            entry.job?.takeIf { entry.hold == null }?.cancel()
+            scope.launch {
+                try {
+                    entry.hold?.release()
+                } finally {
+                    promise.resolve(null)
+                }
+            }
+        }
+
+        // Requests to the glasses over the link.
 
         AsyncFunction("request") {
             requestId: String,
@@ -140,7 +221,21 @@ class MentraLocalNetworkModule : Module() {
             body: String?,
             timeoutMs: Int,
             promise: Promise ->
-            executor.execute { performRequest(requestId, url, method, headers, body, timeoutMs, promise) }
+            executor.execute {
+                try {
+                    val response =
+                        glassesWifi().network.request(url, method, headers, body?.toByteArray(Charsets.UTF_8), timeoutMs, requestId)
+                    promise.resolve(
+                        mapOf(
+                            "status" to response.statusCode,
+                            "headers" to response.headers,
+                            "bodyBase64" to Base64.encodeToString(response.body, Base64.NO_WRAP),
+                        ),
+                    )
+                } catch (error: Exception) {
+                    promise.reject("ERR_LOCAL_HTTP", error.message ?: "Local HTTP request failed", error)
+                }
+            }
         }
 
         AsyncFunction("download") {
@@ -152,15 +247,42 @@ class MentraLocalNetworkModule : Module() {
             readTimeoutMs: Int,
             promise: Promise ->
             executor.execute {
-                performDownload(
-                    requestId,
-                    url,
-                    destination,
-                    headers,
-                    connectionTimeoutMs,
-                    readTimeoutMs,
-                    promise,
-                )
+                try {
+                    val result =
+                        glassesWifi().network.download(
+                            url,
+                            File(destination),
+                            headers,
+                            connectionTimeoutMs,
+                            readTimeoutMs,
+                            requestId,
+                            // Match RNFS's begin callback contract before the first response byte. Gallery
+                            // resumable downloads need the real status and Content-Range to validate segments.
+                            onBegin = { status, contentLength, responseHeaders ->
+                                sendEvent(
+                                    "downloadProgress",
+                                    mapOf(
+                                        "requestId" to requestId,
+                                        "bytesWritten" to 0L,
+                                        "contentLength" to contentLength,
+                                        "statusCode" to status,
+                                        "headers" to responseHeaders,
+                                    ),
+                                )
+                            },
+                            onProgress = { done, total ->
+                                sendEvent(
+                                    "downloadProgress",
+                                    mapOf("requestId" to requestId, "bytesWritten" to done, "contentLength" to total),
+                                )
+                            },
+                        )
+                    promise.resolve(
+                        mapOf("statusCode" to result.statusCode, "bytesWritten" to result.bytesWritten, "headers" to result.headers),
+                    )
+                } catch (error: Exception) {
+                    promise.reject("ERR_LOCAL_DOWNLOAD", error.message ?: "Local download failed", error)
+                }
             }
         }
 
@@ -174,13 +296,21 @@ class MentraLocalNetworkModule : Module() {
             readTimeoutMs: Int,
             promise: Promise ->
             executor.execute {
-                performUpload(requestId, url, source, headers, connectionTimeoutMs, readTimeoutMs, promise)
+                try {
+                    val result =
+                        glassesWifi().network.upload(url, File(source), headers, connectionTimeoutMs, readTimeoutMs, requestId) { done, total ->
+                            sendEvent("uploadProgress", mapOf("requestId" to requestId, "bytesSent" to done, "contentLength" to total))
+                        }
+                    promise.resolve(mapOf("statusCode" to result.statusCode, "body" to result.body))
+                } catch (error: Exception) {
+                    promise.reject("ERR_LOCAL_UPLOAD", error.message ?: "Local upload failed", error)
+                }
             }
         }
 
         /**
-         * A WebSocket to the glasses over the joined network. Resolves once it is open; its text
-         * messages come as `socketMessage` and its end as `socketClosed`, once.
+         * A WebSocket to the glasses over the link. Resolves once it is open; its text messages come
+         * as `socketMessage` and its end as `socketClosed`, once.
          */
         AsyncFunction("openSocket") { socketId: String, url: String, timeoutMs: Int, promise: Promise ->
             openSocket(socketId, url, timeoutMs, promise)
@@ -189,352 +319,129 @@ class MentraLocalNetworkModule : Module() {
         /** False when the socket is gone or its send buffer is full. */
         AsyncFunction("socketSend") { socketId: String, text: String -> sockets[socketId]?.send(text) ?: false }
 
-        AsyncFunction("closeSocket") { socketId: String -> sockets.remove(socketId)?.close(1000, null) }
+        AsyncFunction("closeSocket") { socketId: String ->
+            sockets.remove(socketId)?.close(1000, null)
+            wired?.network?.untrackSocket(socketId)
+        }
 
-        AsyncFunction("cancel") { requestId: String -> cancel(requestId) }
-        AsyncFunction("disconnect") { disconnect() }
+        AsyncFunction("cancel") { requestId: String -> runCatching { glassesWifi().network.cancel(requestId) } }
 
         OnDestroy {
-            disconnect()
-            joins.shutdown()
+            // A reloaded bundle holds nothing: give its holds back.
+            val entries = holds.values.toList()
+            holds.clear()
+            entries.forEach { entry ->
+                entry.removeListener?.invoke()
+                entry.job?.takeIf { entry.hold == null }?.cancel()
+            }
+            CoroutineScope(Dispatchers.Default).launch { entries.forEach { it.hold?.release() } }
+            synchronized(lock) {
+                unwire?.invoke()
+                unwire = null
+                wired = null
+            }
+            scope.cancel()
         }
     }
 
-    private fun awaitInternet(timeoutMs: Long, promise: Promise) {
-        val manager = connectivityManager()
+    private val sockets = ConcurrentHashMap<String, WebSocket>()
+
+    private fun openSocket(socketId: String, url: String, timeoutMs: Int, promise: Promise) {
+        val network = glassesWifi().network
+        val client =
+            try {
+                network.okHttpClient(timeoutMs.toLong())
+            } catch (error: Exception) {
+                promise.reject("ERR_LOCAL_SOCKET", error.message ?: "Local WiFi is not connected", error)
+                return
+            }
         val settled = AtomicBoolean(false)
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                ) {
-                    settle(true)
-                }
-            }
-
-            fun settle(internet: Boolean) {
-                if (!settled.compareAndSet(false, true)) return
-                runCatching { manager.unregisterNetworkCallback(this) }
-                promise.resolve(internet)
+        val closed = AtomicBoolean(false)
+        fun ended(reason: String) {
+            sockets.remove(socketId)
+            network.untrackSocket(socketId)
+            if (!settled.getAndSet(true)) {
+                promise.reject("ERR_LOCAL_SOCKET", reason, null)
+            } else if (!closed.getAndSet(true)) {
+                sendEvent("socketClosed", mapOf("socketId" to socketId, "reason" to reason))
             }
         }
-        // Delivers the current default network's capabilities at once, so a phone that never lost
-        // its internet (another Wi-Fi radio, Wi-Fi Direct) resolves without waiting.
-        manager.registerDefaultNetworkCallback(callback)
-        delays.schedule({ callback.settle(false) }, timeoutMs.coerceAtLeast(0), TimeUnit.MILLISECONDS)
+        val socket =
+            client.newWebSocket(
+                Request.Builder().url(url).build(),
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (!settled.getAndSet(true)) promise.resolve(null)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        sendEvent("socketMessage", mapOf("socketId" to socketId, "text" to text))
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(1000, null)
+                        ended("closed by the glasses ($code)")
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = ended("closed ($code)")
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = ended(t.message ?: "socket failed")
+                },
+            )
+        sockets[socketId] = socket
+        network.trackSocket(socketId, socket)
     }
+
+    /** The SDK's glasses Wi-Fi, with this module listening to it. */
+    private fun glassesWifi(): GlassesWifi {
+        val sdk =
+            (appContext.registry.getModule("BluetoothSdk") as? BluetoothSdkModule)?.sdkInstance
+                ?: throw CodedException("sdk_not_initialized", "The Bluetooth SDK is not initialized", null)
+        val wifi = sdk.glassesWifi
+        synchronized(lock) {
+            if (wired !== wifi) {
+                unwire?.invoke()
+                val removeLink = wifi.addLinkListener { binding -> sendEvent("glassesWifiLinkChanged", mapOf("binding" to binding?.toMap())) }
+                val removeFailure =
+                    wifi.addWifiDirectJoinFailureListener { failure ->
+                        sendEvent(
+                            "glassesWifiJoinFailure",
+                            buildMap {
+                                put("stage", failure.error.stage.wire)
+                                failure.error.code?.let { put("code", it) }
+                                put("message", failure.error.message ?: "")
+                                put("consumers", failure.consumers)
+                            },
+                        )
+                    }
+                unwire = {
+                    removeLink()
+                    removeFailure()
+                }
+                wired = wifi
+            }
+        }
+        return wifi
+    }
+
+    private fun eventMap(holdId: String, event: GlassesWifiEvent): Map<String, Any> =
+        when (event) {
+            is GlassesWifiEvent.Lost -> mapOf("holdId" to holdId, "type" to "lost", "reason" to event.reason, "deadlineAt" to event.deadlineAt)
+            is GlassesWifiEvent.Restored -> mapOf("holdId" to holdId, "type" to "restored", "binding" to event.binding.toMap())
+            is GlassesWifiEvent.Ended -> mapOf("holdId" to holdId, "type" to "ended", "reason" to event.reason)
+        }
+
+    private fun failure(stage: String?, code: String?, message: String, cancelled: Boolean): Map<String, Any> =
+        buildMap {
+            put("ok", false)
+            stage?.let { put("stage", it) }
+            code?.let { put("code", it) }
+            put("message", message)
+            put("cancelled", cancelled)
+        }
 
     private fun connectivityManager(): ConnectivityManager =
         requireNotNull(appContext.reactContext?.getSystemService(ConnectivityManager::class.java)) {
             "ConnectivityManager is unavailable"
         }
-
-    private fun connect(ssid: String, password: String, incoming: Boolean, wifiDirect: Boolean, promise: Promise) {
-        joins.execute {
-            disconnect()
-            val context = appContext.reactContext?.applicationContext
-            if (context == null) {
-                promise.reject("ERR_LOCAL_WIFI_REQUEST", "No React context", null)
-                return@execute
-            }
-            // The process's one glasses network: Mentra Call and the relay borrow what this joins.
-            val network = ScopedSoftApNetwork.shared(context)
-            val mine = synchronized(lock) {
-                scoped = network
-                answers = LinkAnswers()
-                ++generation
-            }
-            val current = { synchronized(lock) { generation == mine } }
-            val listener =
-                object : ScopedSoftApNetwork.Listener {
-                    override fun onAvailable(network: Network, localIpv4: String) = Unit
-
-                    override fun onLost(error: ScopedNetworkError) {
-                        if (!current()) return
-                        cancelAll()
-                        sendEvent("networkLost", mapOf("ssid" to ssid))
-                    }
-                }
-            try {
-                val name = if (wifiDirect) network.joinWifiDirect(listener) else ssid.also { network.join(it, password, listener, incoming) }
-                if (!current()) {
-                    promise.reject("ERR_LOCAL_WIFI_CANCELLED", "Local WiFi connection cancelled", null)
-                    return@execute
-                }
-                Log.i(TAG, "Glasses WiFi network=${network.network()} is ready")
-                promise.resolve(
-                    buildMap<String, Any> {
-                        put("connected", true)
-                        put("ssid", name)
-                        network.localIpv4()?.let { put("localAddress", it) }
-                        network.gatewayIpv4()?.let { put("gateway", it) }
-                    },
-                )
-            } catch (error: Exception) {
-                if (!current()) {
-                    promise.reject("ERR_LOCAL_WIFI_CANCELLED", "Local WiFi connection cancelled", error)
-                } else {
-                    disconnect()
-                    val code = (error as? ScopedNetworkError)?.code ?: "ERR_LOCAL_WIFI_REQUEST"
-                    promise.reject(code, error.message ?: "Could not connect to $ssid", error)
-                }
-            }
-        }
-    }
-
-    private fun performRequest(
-        requestId: String,
-        url: String,
-        method: String,
-        headers: Map<String, String>,
-        body: String?,
-        timeoutMs: Int,
-        promise: Promise,
-    ) {
-        var connection: HttpURLConnection? = null
-        try {
-            connection = openConnection(requestId, url)
-            connection.requestMethod = method
-            connection.connectTimeout = timeoutMs
-            connection.readTimeout = timeoutMs
-            headers.forEach(connection::setRequestProperty)
-            if (body != null) connection.doOutput = true
-            connectToGlasses(connection)
-            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
-            promise.resolve(
-                mapOf(
-                    "status" to status,
-                    "headers" to responseHeaders(connection),
-                    "bodyBase64" to Base64.encodeToString(bytes, Base64.NO_WRAP),
-                ),
-            )
-        } catch (error: Exception) {
-            promise.reject("ERR_LOCAL_HTTP", error.message ?: "Local HTTP request failed", error)
-        } finally {
-            activeConnections.remove(requestId)
-            connection?.disconnect()
-        }
-    }
-
-    private fun performDownload(
-        requestId: String,
-        url: String,
-        destination: String,
-        headers: Map<String, String>,
-        connectionTimeoutMs: Int,
-        readTimeoutMs: Int,
-        promise: Promise,
-    ) {
-        var connection: HttpURLConnection? = null
-        try {
-            connection = openConnection(requestId, url)
-            connection.requestMethod = "GET"
-            connection.connectTimeout = connectionTimeoutMs
-            connection.readTimeout = readTimeoutMs
-            headers.forEach(connection::setRequestProperty)
-            connectToGlasses(connection)
-            val status = connection.responseCode
-            if (status !in 200..299) throw IllegalStateException("HTTP $status")
-            val contentLength = connection.contentLengthLong
-            val responseHeaders = responseHeaders(connection)
-
-            // Match RNFS's begin callback contract before the first response byte. Gallery
-            // resumable downloads need the real status and Content-Range to validate segments.
-            sendEvent(
-                "downloadProgress",
-                mapOf(
-                    "requestId" to requestId,
-                    "bytesWritten" to 0L,
-                    "contentLength" to contentLength,
-                    "statusCode" to status,
-                    "headers" to responseHeaders,
-                ),
-            )
-
-            val destinationFile = File(destination)
-            destinationFile.parentFile?.mkdirs()
-            var bytesWritten = 0L
-            connection.inputStream.use { input ->
-                FileOutputStream(destinationFile, false).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        bytesWritten += count
-                        sendEvent(
-                            "downloadProgress",
-                            mapOf(
-                                "requestId" to requestId,
-                                "bytesWritten" to bytesWritten,
-                                "contentLength" to contentLength,
-                            ),
-                        )
-                    }
-                }
-            }
-            promise.resolve(
-                mapOf(
-                    "statusCode" to status,
-                    "bytesWritten" to bytesWritten,
-                    "headers" to responseHeaders,
-                ),
-            )
-        } catch (error: Exception) {
-            promise.reject("ERR_LOCAL_DOWNLOAD", error.message ?: "Local download failed", error)
-        } finally {
-            activeConnections.remove(requestId)
-            connection?.disconnect()
-        }
-    }
-
-    private fun performUpload(
-        requestId: String,
-        url: String,
-        source: String,
-        headers: Map<String, String>,
-        connectionTimeoutMs: Int,
-        readTimeoutMs: Int,
-        promise: Promise,
-    ) {
-        var connection: HttpURLConnection? = null
-        try {
-            val file = File(source)
-            val length = file.length()
-            connection = openConnection(requestId, url)
-            connection.requestMethod = "POST"
-            connection.connectTimeout = connectionTimeoutMs
-            connection.readTimeout = readTimeoutMs
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(length)
-            connection.setRequestProperty("Content-Type", "application/octet-stream")
-            headers.forEach(connection::setRequestProperty)
-            connectToGlasses(connection)
-            var bytesSent = 0L
-            FileInputStream(file).use { input ->
-                connection.outputStream.use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        bytesSent += count
-                        sendEvent(
-                            "uploadProgress",
-                            mapOf("requestId" to requestId, "bytesSent" to bytesSent, "contentLength" to length),
-                        )
-                    }
-                }
-            }
-            val status = connection.responseCode
-            val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-            promise.resolve(mapOf("statusCode" to status, "body" to body))
-        } catch (error: Exception) {
-            promise.reject("ERR_LOCAL_UPLOAD", error.message ?: "Local upload failed", error)
-        } finally {
-            activeConnections.remove(requestId)
-            connection?.disconnect()
-        }
-    }
-
-    private fun openSocket(socketId: String, url: String, timeoutMs: Int, promise: Promise) {
-        val scoped = synchronized(lock) { scoped }?.takeIf { it.isAvailable() }
-        if (scoped == null) {
-            promise.reject("ERR_LOCAL_SOCKET", "Local WiFi is not connected", null)
-            return
-        }
-        val builder = OkHttpClient.Builder().connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-        // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
-        scoped.network()?.let { builder.socketFactory(it.socketFactory) }
-        val settled = AtomicBoolean(false)
-        val closed = AtomicBoolean(false)
-        fun ended(reason: String) {
-            sockets.remove(socketId)
-            if (!settled.getAndSet(true)) promise.reject("ERR_LOCAL_SOCKET", reason, null)
-            else if (!closed.getAndSet(true)) sendEvent("socketClosed", mapOf("socketId" to socketId, "reason" to reason))
-        }
-        val socket = builder.build().newWebSocket(
-            Request.Builder().url(url).build(),
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!settled.getAndSet(true)) promise.resolve(null)
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    sendEvent("socketMessage", mapOf("socketId" to socketId, "text" to text))
-                }
-
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    webSocket.close(1000, null)
-                    ended("closed by the glasses ($code)")
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = ended("closed ($code)")
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-                    ended(t.message ?: "socket failed")
-            },
-        )
-        sockets[socketId] = socket
-    }
-
-    private fun openConnection(requestId: String, url: String): HttpURLConnection {
-        val scoped = synchronized(lock) { scoped }?.takeIf { it.isAvailable() }
-            ?: throw IllegalStateException("Local WiFi is not connected")
-        // A Wi-Fi Direct group has no Network: its subnet is directly reachable.
-        val connection = (scoped.network()?.openConnection(URL(url)) ?: URL(url).openConnection()) as HttpURLConnection
-        activeConnections[requestId] = connection
-        return connection
-    }
-
-    /**
-     * Opens the connection, and tells the link whether the glasses answered. A link that stopped
-     * answering is reported lost, as Android reports a network it lost, and the glasses Wi-Fi
-     * service brings it back: until then every request over it waits out its connect timeout.
-     */
-    private fun connectToGlasses(connection: HttpURLConnection) {
-        val link = synchronized(lock) { answers }
-        try {
-            connection.connect()
-        } catch (error: IOException) {
-            if (link != null && LinkAnswers.isNoAnswer(error) && link.unanswered()) linkStoppedAnswering(link)
-            throw error
-        }
-        link?.answered()
-    }
-
-    private fun linkStoppedAnswering(link: LinkAnswers) {
-        if (synchronized(lock) { answers !== link }) return // the phone has joined again since
-        Log.w(TAG, "The glasses stopped answering on the joined network; reporting it lost")
-        cancelAll()
-        sendEvent("networkLost", mapOf("reason" to "the glasses stopped answering on the link"))
-    }
-
-    private fun responseHeaders(connection: HttpURLConnection): Map<String, String> =
-        connection.headerFields
-            .filterKeys { it != null }
-            .mapValues { (_, values) -> values.joinToString(", ") }
-
-    private fun cancel(requestId: String) {
-        activeConnections.remove(requestId)?.disconnect()
-    }
-
-    private fun cancelAll() {
-        activeConnections.keys.toList().forEach(::cancel)
-        sockets.keys.toList().forEach { sockets.remove(it)?.cancel() }
-    }
-
-    private fun disconnect() {
-        cancelAll()
-        val network = synchronized(lock) {
-            generation++
-            answers = null
-            scoped.also { scoped = null }
-        }
-        network?.release()
-    }
 }

@@ -1,0 +1,375 @@
+import Foundation
+
+/// Traffic to the glasses over the glasses Wi-Fi link: file downloads and uploads, and WebSockets.
+/// iOS routes the glasses' subnet over the joined hotspot itself and keeps the phone's own default
+/// route elsewhere, so nothing here binds or pins: a request to the glasses' address goes over the
+/// link, and every other request goes where the OS sends it. Failures come as
+/// `GlassesWifiCodedError` with `ERR_LOCAL_DOWNLOAD`, `ERR_LOCAL_UPLOAD` or `ERR_LOCAL_SOCKET`.
+public final class GlassesWifiNetwork {
+    public struct DownloadStart {
+        public let requestId: String
+        public let statusCode: Int
+        public let contentLength: Int64
+        public let headers: [String: String]
+    }
+
+    public struct Download {
+        public let statusCode: Int
+        public let bytesWritten: Int64
+        public let headers: [String: String]
+    }
+
+    public struct Upload {
+        public let statusCode: Int
+        public let body: String
+    }
+
+    private let downloads = GlassesDownloads()
+    private let transport = GlassesWifiConnections()
+
+    init() {}
+
+    /// GETs `url` into the file at `destination`. A non-2xx status fails. `onBegin` gets the status
+    /// and headers before the first body byte, `onProgress` the bytes written after every chunk.
+    /// `connectTimeoutMs` bounds the wait for the response's headers, `readTimeoutMs` each wait for data.
+    public func download(
+        requestId: String, url: String, destination: String, headers: [String: String] = [:],
+        connectTimeoutMs: Int, readTimeoutMs: Int,
+        onBegin: @escaping (DownloadStart) -> Void = { _ in },
+        onProgress: @escaping (_ bytesWritten: Int64, _ contentLength: Int64) -> Void = { _, _ in },
+        completion: @escaping (Result<Download, GlassesWifiCodedError>) -> Void
+    ) {
+        downloads.start(requestId: requestId, url: url, destination: destination, headers: headers,
+                        connectionTimeoutMs: connectTimeoutMs, readTimeoutMs: readTimeoutMs,
+                        onBegin: onBegin, onProgress: onProgress, completion: completion)
+    }
+
+    /// POSTs the file at `source` to `url` as `application/octet-stream`.
+    public func upload(
+        requestId: String, url: String, source: String, headers: [String: String] = [:], readTimeoutMs: Int,
+        onProgress: @escaping (_ bytesSent: Int64, _ contentLength: Int64) -> Void = { _, _ in },
+        completion: @escaping (Result<Upload, GlassesWifiCodedError>) -> Void
+    ) {
+        transport.upload(requestId: requestId, url: url, source: source, headers: headers, readTimeoutMs: readTimeoutMs,
+                         onProgress: onProgress, completion: completion)
+    }
+
+    /// Opens a WebSocket and completes once it answered a ping. Its text messages come to
+    /// `onMessage`, its end to `onClosed`, once.
+    public func openSocket(
+        socketId: String, url: String, timeoutMs: Int,
+        onMessage: @escaping (String) -> Void,
+        onClosed: @escaping (_ reason: String) -> Void,
+        completion: @escaping (Result<Void, GlassesWifiCodedError>) -> Void
+    ) {
+        transport.openSocket(socketId: socketId, url: url, timeoutMs: timeoutMs, onMessage: onMessage, onClosed: onClosed,
+                             completion: completion)
+    }
+
+    /// False when the socket is gone; a failed send ends the socket, which reports its close.
+    public func socketSend(_ socketId: String, _ text: String) -> Bool {
+        transport.socketSend(socketId, text)
+    }
+
+    public func closeSocket(_ socketId: String) {
+        transport.closeSocket(socketId)
+    }
+
+    /// Stops a download or upload.
+    public func cancel(_ requestId: String) {
+        downloads.cancel(requestId)
+        transport.cancel(requestId)
+    }
+
+    func invalidate() {
+        downloads.invalidate()
+        transport.invalidate()
+    }
+}
+
+/// HTTP GETs to the glasses written straight to a file.
+private final class GlassesDownloads: NSObject, URLSessionDataDelegate {
+    private final class Transfer {
+        let requestId: String
+        let destination: URL
+        let onBegin: (GlassesWifiNetwork.DownloadStart) -> Void
+        let onProgress: (Int64, Int64) -> Void
+        let completion: (Result<GlassesWifiNetwork.Download, GlassesWifiCodedError>) -> Void
+        var file: FileHandle?
+        var statusCode = 0
+        var headers: [String: String] = [:]
+        var contentLength: Int64 = -1
+        var bytesWritten: Int64 = 0
+        var failure: String?
+        var connectTimer: DispatchWorkItem?
+
+        init(requestId: String, destination: URL, onBegin: @escaping (GlassesWifiNetwork.DownloadStart) -> Void,
+             onProgress: @escaping (Int64, Int64) -> Void,
+             completion: @escaping (Result<GlassesWifiNetwork.Download, GlassesWifiCodedError>) -> Void)
+        {
+            self.requestId = requestId
+            self.destination = destination
+            self.onBegin = onBegin
+            self.onProgress = onProgress
+            self.completion = completion
+        }
+    }
+
+    private let delegateQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.name = "com.mentra.bluetoothsdk.glasses-download"
+        return queue
+    }()
+
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
+    }()
+
+    private let lock = NSLock()
+    private var tasks: [String: URLSessionDataTask] = [:]
+    private var transfers: [Int: Transfer] = [:]
+
+    private static func failure(_ message: String) -> GlassesWifiCodedError {
+        GlassesWifiCodedError(code: "ERR_LOCAL_DOWNLOAD", message: message)
+    }
+
+    func start(requestId: String, url: String, destination: String, headers: [String: String],
+               connectionTimeoutMs: Int, readTimeoutMs: Int,
+               onBegin: @escaping (GlassesWifiNetwork.DownloadStart) -> Void,
+               onProgress: @escaping (Int64, Int64) -> Void,
+               completion: @escaping (Result<GlassesWifiNetwork.Download, GlassesWifiCodedError>) -> Void)
+    {
+        guard let source = URL(string: url), source.scheme == "http" || source.scheme == "https" else {
+            completion(.failure(Self.failure("Invalid download URL"))); return
+        }
+        var request = URLRequest(url: source)
+        request.httpMethod = "GET"
+        // URLSession's request timeout is an idle timeout between packets: Android's read timeout.
+        request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        let task = session.dataTask(with: request)
+        let transfer = Transfer(requestId: requestId, destination: URL(fileURLWithPath: destination),
+                                onBegin: onBegin, onProgress: onProgress, completion: completion)
+        // Android's connect timeout: no response headers by then fails the download.
+        let timer = DispatchWorkItem { [weak self, weak task] in
+            guard let self, let task else { return }
+            self.delegateQueue.addOperation {
+                guard let transfer = self.transfers[task.taskIdentifier], transfer.statusCode == 0 else { return }
+                transfer.failure = "Connection timed out"
+                task.cancel()
+            }
+        }
+        transfer.connectTimer = timer
+        lock.locked {
+            tasks.removeValue(forKey: requestId)?.cancel()
+            tasks[requestId] = task
+        }
+        delegateQueue.addOperation {
+            self.transfers[task.taskIdentifier] = transfer
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(1, connectionTimeoutMs)), execute: timer)
+            task.resume()
+        }
+    }
+
+    func cancel(_ requestId: String) {
+        lock.locked { tasks.removeValue(forKey: requestId) }?.cancel()
+    }
+
+    func invalidate() {
+        session.invalidateAndCancel()
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void)
+    {
+        guard let transfer = transfers[dataTask.taskIdentifier] else { completionHandler(.cancel); return }
+        transfer.connectTimer?.cancel()
+        guard let http = response as? HTTPURLResponse else {
+            transfer.failure = "Not an HTTP response"; completionHandler(.cancel); return
+        }
+        transfer.statusCode = http.statusCode
+        guard (200 ... 299).contains(http.statusCode) else {
+            transfer.failure = "HTTP \(http.statusCode)"; completionHandler(.cancel); return
+        }
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            if let key = key as? String { headers[key] = "\(value)" }
+        }
+        transfer.headers = headers
+        transfer.contentLength = http.expectedContentLength
+        do {
+            try FileManager.default.createDirectory(at: transfer.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard FileManager.default.createFile(atPath: transfer.destination.path, contents: nil) else {
+                throw GlassesWifiFailure("Could not create \(transfer.destination.lastPathComponent)")
+            }
+            transfer.file = try FileHandle(forWritingTo: transfer.destination)
+        } catch {
+            transfer.failure = glassesWifiMessage(error); completionHandler(.cancel); return
+        }
+        transfer.onBegin(GlassesWifiNetwork.DownloadStart(
+            requestId: transfer.requestId, statusCode: transfer.statusCode, contentLength: transfer.contentLength, headers: headers
+        ))
+        completionHandler(.allow)
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let transfer = transfers[dataTask.taskIdentifier], let file = transfer.file, transfer.failure == nil else { return }
+        do {
+            try file.write(contentsOf: data)
+        } catch {
+            transfer.failure = error.localizedDescription
+            dataTask.cancel()
+            return
+        }
+        transfer.bytesWritten += Int64(data.count)
+        transfer.onProgress(transfer.bytesWritten, transfer.contentLength)
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
+        transfer.connectTimer?.cancel()
+        try? transfer.file?.close()
+        lock.locked {
+            if tasks[transfer.requestId] === task { tasks.removeValue(forKey: transfer.requestId) }
+        }
+        if let message = transfer.failure ?? error?.localizedDescription {
+            transfer.completion(.failure(Self.failure(message)))
+        } else {
+            transfer.completion(.success(GlassesWifiNetwork.Download(
+                statusCode: transfer.statusCode, bytesWritten: transfer.bytesWritten, headers: transfer.headers
+            )))
+        }
+    }
+}
+
+/// File uploads to the glasses and WebSockets to them.
+private final class GlassesWifiConnections: NSObject, URLSessionTaskDelegate {
+    private let lock = NSLock()
+    private var uploads: [Int: (Int64, Int64) -> Void] = [:]
+    private var requests: [String: URLSessionTask] = [:]
+    private var sockets: [String: URLSessionWebSocketTask] = [:]
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }()
+
+    func upload(requestId: String, url: String, source: String, headers: [String: String], readTimeoutMs: Int,
+                onProgress: @escaping (Int64, Int64) -> Void,
+                completion: @escaping (Result<GlassesWifiNetwork.Upload, GlassesWifiCodedError>) -> Void)
+    {
+        guard let target = URL(string: url), target.scheme == "http" else {
+            completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_UPLOAD", message: "Invalid upload URL"))); return
+        }
+        var request = URLRequest(url: target)
+        request.httpMethod = "POST"
+        request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        let task = session.uploadTask(with: request, fromFile: URL(fileURLWithPath: source)) { [weak self] data, response, error in
+            self?.lock.locked { _ = self?.requests.removeValue(forKey: requestId) }
+            if let error {
+                completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_UPLOAD", message: error.localizedDescription))); return
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            completion(.success(GlassesWifiNetwork.Upload(statusCode: status, body: String(data: data ?? Data(), encoding: .utf8) ?? "")))
+        }
+        lock.locked {
+            requests.removeValue(forKey: requestId)?.cancel()
+            requests[requestId] = task
+            uploads[task.taskIdentifier] = onProgress
+        }
+        task.resume()
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didSendBodyData _: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64)
+    {
+        lock.locked { uploads[task.taskIdentifier] }?(totalBytesSent, totalBytesExpectedToSend)
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError _: Error?) {
+        lock.locked { _ = uploads.removeValue(forKey: task.taskIdentifier) }
+    }
+
+    func cancel(_ requestId: String) {
+        lock.locked { requests.removeValue(forKey: requestId) }?.cancel()
+    }
+
+    func openSocket(socketId: String, url: String, timeoutMs: Int, onMessage: @escaping (String) -> Void,
+                    onClosed: @escaping (String) -> Void, completion: @escaping (Result<Void, GlassesWifiCodedError>) -> Void)
+    {
+        guard let target = URL(string: url), target.scheme == "ws" else {
+            completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_SOCKET", message: "Invalid socket URL"))); return
+        }
+        var request = URLRequest(url: target)
+        request.timeoutInterval = TimeInterval(max(1, timeoutMs)) / 1000
+        let socket = session.webSocketTask(with: request)
+        lock.locked {
+            sockets.removeValue(forKey: socketId)?.cancel(with: .goingAway, reason: nil)
+            sockets[socketId] = socket
+        }
+        socket.resume()
+        socket.sendPing { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.drop(socketId, socket)
+                completion(.failure(GlassesWifiCodedError(code: "ERR_LOCAL_SOCKET", message: error.localizedDescription)))
+                return
+            }
+            completion(.success(()))
+            self.receive(socketId, socket, onMessage, onClosed)
+        }
+    }
+
+    private func receive(_ socketId: String, _ socket: URLSessionWebSocketTask, _ onMessage: @escaping (String) -> Void,
+                         _ onClosed: @escaping (String) -> Void)
+    {
+        socket.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case let .success(.string(text)):
+                onMessage(text)
+                self.receive(socketId, socket, onMessage, onClosed)
+            case .success:
+                self.receive(socketId, socket, onMessage, onClosed)
+            case let .failure(error):
+                self.drop(socketId, socket)
+                onClosed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func drop(_ socketId: String, _ socket: URLSessionWebSocketTask) {
+        lock.locked { if sockets[socketId] === socket { _ = sockets.removeValue(forKey: socketId) } }
+        socket.cancel(with: .goingAway, reason: nil)
+    }
+
+    func socketSend(_ socketId: String, _ text: String) -> Bool {
+        guard let socket = lock.locked({ sockets[socketId] }) else { return false }
+        socket.send(.string(text)) { error in if error != nil { socket.cancel(with: .goingAway, reason: nil) } }
+        return true
+    }
+
+    func closeSocket(_ socketId: String) {
+        lock.locked { sockets.removeValue(forKey: socketId) }?.cancel(with: .normalClosure, reason: nil)
+    }
+
+    func invalidate() {
+        session.invalidateAndCancel()
+    }
+}
+
+private extension NSLock {
+    /// `withLock` needs iOS 17.
+    func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock(); defer { unlock() }
+        return try body()
+    }
+}

@@ -343,6 +343,8 @@ dependencies {
   // The Android SDK jar stubs org.json in JVM unit tests; the queue serializes real JSON.
   testImplementation 'org.json:json:20240303'
   testImplementation 'androidx.test:core:1.5.0'
+  // Virtual time for the glasses Wi-Fi service's shared cases.
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1'
 
   // Hardware tests (androidTest): the SDK's public API against real glasses, run by the lab's
   // native-test routines (testing/agent/lanes/native-android.ts).

@@ -305,6 +305,14 @@ public final class MentraBluetoothSDK {
 
     public weak var delegate: MentraBluetoothSDKDelegate?
 
+    /// The glasses Wi-Fi link: hold it, and reach the glasses over it.
+    public private(set) lazy var glassesWifi: GlassesWifi = {
+        startedGlassesWifi = true
+        return GlassesWifi(sdk: self)
+    }()
+
+    private var startedGlassesWifi = false
+
     private let configuration: MentraBluetoothSDKConfiguration
     private var discoveredDeviceNames = Set<String>()
     private var bluetoothAvailabilityListenerId: UUID?
@@ -1994,6 +2002,7 @@ public final class MentraBluetoothSDK {
 
     public func invalidate() {
         resetWifiProtocolSession(sessionId: "", code: "sdk_closed")
+        if startedGlassesWifi { glassesWifi.close() }
         if let bluetoothAvailabilityListenerId {
             BluetoothAvailability.shared.removeStateListener(bluetoothAvailabilityListenerId)
             self.bluetoothAvailabilityListenerId = nil
@@ -2690,6 +2699,7 @@ public final class MentraBluetoothSDK {
             let phoneBluetoothOff = BluetoothAvailability.shared.isPoweredOff
             analytics.observeGlassesStatus(glassesStatus) { phoneBluetoothOff }
             let nextState = state
+            if startedGlassesWifi { glassesWifi.onGlassesChanged(nextState.glasses) }
             delegate?.mentraBluetoothSDK(self, didUpdate: nextState)
             delegate?.mentraBluetoothSDK(self, didUpdateGlasses: nextState.glasses)
         case ObservableStore.bluetoothCategory:
@@ -2899,6 +2909,7 @@ public final class MentraBluetoothSDK {
         case "hotspot_status_change":
             let event = HotspotStatusEvent(values: data)
             handleHotspotStatusForRequests(event)
+            if startedGlassesWifi { glassesWifi.onHotspotStatus(event) }
             delegate?.mentraBluetoothSDK(self, didReceive: .hotspotStatus(event))
         case "wifi_status_change":
             let event = WifiStatusEvent(values: data)

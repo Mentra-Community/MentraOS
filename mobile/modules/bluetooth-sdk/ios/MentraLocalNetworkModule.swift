@@ -1,433 +1,300 @@
 import ExpoModulesCore
 import Foundation
 
-/// MentraOS-internal transport for glasses-local traffic, the iOS side of Android's module of the
-/// same name. The glasses Wi-Fi service joins `GlassesHotspotNetwork.shared` here, once for every
-/// consumer; Mentra Call and the managed relay read the address it verified.
+/// The glasses Wi-Fi link for JavaScript, the iOS side of Android's module of the same name: a
+/// thin bridge to the SDK's `glassesWifi`, which owns the link (holds, the join, losses and
+/// restores) and the traffic to the glasses over it.
 public final class MentraLocalNetworkModule: Module {
-    private let queue = DispatchQueue(label: "com.mentra.bluetoothsdk.local-network")
-    /// The join id that holds the shared network, from join until its leave finishes.
-    private var hotspotOwner: String?
-    private lazy var downloads = LocalDownloads { [weak self] body in self?.sendEvent("downloadProgress", body) }
-    private lazy var transport = LocalTransport { [weak self] name, body in self?.sendEvent(name, body) }
+    /// The holds JavaScript has, by its hold id: a hold still coming up has a task, a hold that is
+    /// up has its hold.
+    @MainActor private var holds: [String: GlassesWifiHold] = [:]
+    @MainActor private var pending: [String: Task<Void, Never>] = [:]
+    @MainActor private var beforeJoins: [String: CheckedContinuation<Void, Error>] = [:]
+    @MainActor private var listening = false
+    @MainActor private var removers: [() -> Void] = []
+    /// The link as the SDK last reported it, for the synchronous `glassesWifiLink`, which runs on
+    /// the JavaScript thread.
+    private let linkLock = NSLock()
+    private var currentLink: [String: Any]?
 
     public func definition() -> ModuleDefinition {
         Name("MentraLocalNetwork")
-        Events("hotspotPermissionRequired", "hotspotLost", "downloadProgress", "uploadProgress", "socketMessage", "socketClosed")
-
-        // Watch the path from the start, so the first question has an answer.
-        OnCreate { _ = PhoneInternetPath.shared }
+        Events(
+            "glassesWifiLinkChanged", "glassesWifiHoldEvent", "glassesWifiBeforeJoin", "glassesWifiPermissionRequired",
+            "glassesWifiReport", "glassesWifiJoinFailure", "downloadProgress", "uploadProgress", "socketMessage", "socketClosed"
+        )
 
         // Where the glasses Wi-Fi service saves files it fetches, such as deferred photos.
         Function("cacheDirectory") { () -> String in
             FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? NSTemporaryDirectory()
         }
 
-        // The service's timers: JS timers pause while the app is in the background.
+        // JS timers pause while the app is in the background.
         AsyncFunction("delay") { (ms: Int, promise: Promise) in
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(0, ms))) {
                 promise.resolve(nil)
             }
         }
 
-        AsyncFunction("joinHotspot") { (id: String, ssid: String, password: String, gateway: String?, purpose: String, frequency: Int?, promise: Promise) in
-            self.queue.async { self.join(id: id, ssid: ssid, password: password, gateway: gateway, purpose: purpose, frequency: frequency, promise: promise) }
+        Function("glassesWifiLink") { () -> [String: Any]? in
+            self.linkLock.lock()
+            defer { self.linkLock.unlock() }
+            return self.currentLink
         }
 
-        AsyncFunction("leaveHotspot") { (id: String, promise: Promise) in
-            self.queue.async { self.leave(id: id, promise: promise) }
+        AsyncFunction("glassesWifiHold") { (holdId: String, consumer: String, purpose: String, beforeJoin: Bool, promise: Promise) in
+            Task { @MainActor in self.hold(holdId, consumer, purpose, beforeJoin, promise) }
+        }
+
+        AsyncFunction("glassesWifiBeforeJoinDone") { (holdId: String, error: String?, promise: Promise) in
+            Task { @MainActor in
+                if let waiting = self.beforeJoins.removeValue(forKey: holdId) {
+                    if let error { waiting.resume(throwing: GlassesWifiFailure(error)) } else { waiting.resume() }
+                }
+                promise.resolve(nil)
+            }
+        }
+
+        AsyncFunction("glassesWifiHoldIfUp") { (holdId: String, consumer: String, promise: Promise) in
+            Task { @MainActor in
+                guard let wifi = self.glassesWifi(), let hold = try? await wifi.holdIfUp(consumer: consumer) else {
+                    promise.resolve(nil); return
+                }
+                self.keep(holdId, hold)
+                promise.resolve(["ok": true, "binding": hold.binding.toMap()])
+            }
+        }
+
+        // Gives back a hold, up or still coming up: one coming up settles as cancelled.
+        AsyncFunction("glassesWifiRelease") { (holdId: String, promise: Promise) in
+            Task { @MainActor in
+                self.pending.removeValue(forKey: holdId)?.cancel()
+                self.beforeJoins.removeValue(forKey: holdId)?.resume(throwing: CancellationError())
+                if let hold = self.holds.removeValue(forKey: holdId) { await hold.release() }
+                promise.resolve(nil)
+            }
+        }
+
+        // The phone's own internet, as the OS reports it: the wrapper waits for it to come back
+        // after a join that took the phone's Wi-Fi.
+        AsyncFunction("phoneHasInternet") { (promise: Promise) in
+            Task { @MainActor in promise.resolve(await self.glassesWifi()?.phoneHasInternet() ?? false) }
+        }
+
+        AsyncFunction("awaitPhoneInternet") { (timeoutMs: Int, promise: Promise) in
+            Task { @MainActor in promise.resolve(await self.glassesWifi()?.awaitPhoneInternet(timeoutMs: Int64(timeoutMs)) ?? false) }
         }
 
         AsyncFunction("download") { (requestId: String, url: String, destination: String, headers: [String: String],
                                      connectionTimeoutMs: Int, readTimeoutMs: Int, promise: Promise) in
-                self.downloads.start(requestId: requestId, url: url, destination: destination, headers: headers,
-                                     connectionTimeoutMs: connectionTimeoutMs, readTimeoutMs: readTimeoutMs, promise: promise)
-        }
-
-        // The phone's own internet, as the OS reports it: the glasses Wi-Fi service waits for it to
-        // come back after a join that took the phone's Wi-Fi.
-        AsyncFunction("phoneHasInternet") { () -> Bool in
-            PhoneInternetPath.shared.hasInternet(onGlassesWifi: self.onGlassesWifi())
-        }
-
-        AsyncFunction("awaitPhoneInternet") { (timeoutMs: Int, promise: Promise) in
-            PhoneInternetPath.shared.waitForInternet(onGlassesWifi: self.onGlassesWifi(), timeoutMs: timeoutMs) { promise.resolve($0) }
+            Task { @MainActor in
+                guard let network = self.glassesWifi()?.network else { promise.reject("ERR_LOCAL_DOWNLOAD", "Bluetooth SDK is closed"); return }
+                network.download(
+                    requestId: requestId, url: url, destination: destination, headers: headers,
+                    connectTimeoutMs: connectionTimeoutMs, readTimeoutMs: readTimeoutMs,
+                    onBegin: { [weak self] start in
+                        self?.sendEvent("downloadProgress", [
+                            "requestId": start.requestId, "bytesWritten": 0, "contentLength": start.contentLength,
+                            "statusCode": start.statusCode, "headers": start.headers,
+                        ])
+                    },
+                    onProgress: { [weak self] written, length in
+                        self?.sendEvent("downloadProgress", ["requestId": requestId, "bytesWritten": written, "contentLength": length])
+                    }
+                ) { result in
+                    switch result {
+                    case let .success(download):
+                        promise.resolve(["statusCode": download.statusCode, "bytesWritten": download.bytesWritten, "headers": download.headers])
+                    case let .failure(error): promise.reject(error.code, error.message)
+                    }
+                }
+            }
         }
 
         AsyncFunction("upload") { (requestId: String, url: String, source: String, headers: [String: String],
                                    _: Int, readTimeoutMs: Int, promise: Promise) in
-                self.transport.upload(requestId: requestId, url: url, source: source, headers: headers,
-                                      readTimeoutMs: readTimeoutMs, promise: promise)
-        }
-
-        AsyncFunction("openSocket") { (socketId: String, url: String, timeoutMs: Int, promise: Promise) in
-            self.transport.openSocket(socketId: socketId, url: url, timeoutMs: timeoutMs, promise: promise)
-        }
-
-        AsyncFunction("socketSend") { (socketId: String, text: String) -> Bool in
-            self.transport.socketSend(socketId, text)
-        }
-
-        AsyncFunction("closeSocket") { (socketId: String) in
-            self.transport.closeSocket(socketId)
-        }
-
-        AsyncFunction("cancel") { (requestId: String) in
-            self.downloads.cancel(requestId)
-            self.transport.cancel(requestId)
-        }
-
-        OnDestroy {
-            self.downloads.invalidate()
-            self.transport.invalidate()
-            #if os(iOS)
-                self.queue.async {
-                    guard self.hotspotOwner != nil else { return }
-                    GlassesHotspotNetwork.shared.leave { _ in }
-                }
-            #endif
-        }
-    }
-
-    /// Whether the phone's Wi-Fi is the glasses' hotspot now, joined or joining.
-    private func onGlassesWifi() -> Bool {
-        queue.sync { hotspotOwner != nil }
-    }
-
-    private func join(id: String, ssid: String, password: String, gateway: String?, purpose: String, frequency: Int?, promise: Promise) {
-        #if os(iOS)
-            guard hotspotOwner == nil else {
-                promise.reject(HotspotError("Previous hotspot session has not been released")); return
-            }
-            guard let accessPurpose = HotspotAccessPurpose(rawValue: purpose) else {
-                promise.reject(HotspotError("Invalid hotspot access purpose")); return
-            }
-            hotspotOwner = id
-            let hotspot = GlassesHotspotNetwork.shared
-            // The join waits while Local Network access is pending or denied; the caller explains it.
-            hotspot.onPermissionRequired = { [weak self] systemAnswer in
-                self?.sendEvent("hotspotPermissionRequired", ["id": id, "systemAnswer": systemAnswer])
-            }
-            hotspot.onLost = { [weak self] reason in
-                self?.sendEvent("hotspotLost", ["id": id, "reason": reason])
-            }
-            hotspot.join(ssid: ssid, passphrase: password, gateway: gateway, frequency: frequency, purpose: accessPurpose) { result in
-                switch result {
-                case let .success(address): promise.resolve(address)
-                case let .failure(error):
-                    let failure = HotspotJoinFailure(error)
-                    promise.reject(Exception(name: "HotspotJoinFailure", description: failure.message, code: failure.code))
-                }
-            }
-        #else
-            promise.reject(HotspotError("Joining the glasses hotspot needs iOS"))
-        #endif
-    }
-
-    private func leave(id: String, promise: Promise) {
-        #if os(iOS)
-            guard hotspotOwner == id else { promise.resolve(nil); return }
-            GlassesHotspotNetwork.shared.leave { result in
-                self.queue.async {
+            Task { @MainActor in
+                guard let network = self.glassesWifi()?.network else { promise.reject("ERR_LOCAL_UPLOAD", "Bluetooth SDK is closed"); return }
+                network.upload(
+                    requestId: requestId, url: url, source: source, headers: headers, readTimeoutMs: readTimeoutMs,
+                    onProgress: { [weak self] sent, length in
+                        self?.sendEvent("uploadProgress", ["requestId": requestId, "bytesSent": sent, "contentLength": length])
+                    }
+                ) { result in
                     switch result {
-                    case .success:
-                        if self.hotspotOwner == id { self.hotspotOwner = nil }
-                        promise.resolve(nil)
-                    case let .failure(error): promise.reject(error)
+                    case let .success(upload): promise.resolve(["statusCode": upload.statusCode, "body": upload.body])
+                    case let .failure(error): promise.reject(error.code, error.message)
                     }
                 }
             }
-        #else
-            promise.resolve(nil)
-        #endif
-    }
-}
-
-/// HTTP GETs to the glasses written straight to a file, with Android's `download` contract:
-/// a non-2xx status fails, `downloadProgress` reports the status and headers before the first
-/// body byte and then every chunk, and the result is `{statusCode, bytesWritten, headers}`.
-private final class LocalDownloads: NSObject, URLSessionDataDelegate {
-    private final class Transfer {
-        let requestId: String
-        let destination: URL
-        let promise: Promise
-        var file: FileHandle?
-        var statusCode = 0
-        var headers: [String: String] = [:]
-        var contentLength: Int64 = -1
-        var bytesWritten: Int64 = 0
-        var failure: String?
-        var connectTimer: DispatchWorkItem?
-
-        init(requestId: String, destination: URL, promise: Promise) {
-            self.requestId = requestId; self.destination = destination; self.promise = promise
         }
-    }
 
-    private let progress: ([String: Any]) -> Void
-    private let delegateQueue: OperationQueue = {
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        queue.name = "com.mentra.bluetoothsdk.local-download"
-        return queue
-    }()
-
-    private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.urlCache = nil
-        configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
-    }()
-
-    private let lock = NSLock()
-    private var tasks: [String: URLSessionDataTask] = [:]
-    private var transfers: [Int: Transfer] = [:]
-
-    init(progress: @escaping ([String: Any]) -> Void) {
-        self.progress = progress
-    }
-
-    func start(requestId: String, url: String, destination: String, headers: [String: String],
-               connectionTimeoutMs: Int, readTimeoutMs: Int, promise: Promise)
-    {
-        guard let source = URL(string: url), source.scheme == "http" || source.scheme == "https" else {
-            promise.reject("ERR_LOCAL_DOWNLOAD", "Invalid download URL"); return
-        }
-        var request = URLRequest(url: source)
-        request.httpMethod = "GET"
-        // URLSession's request timeout is an idle timeout between packets: Android's read timeout.
-        request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
-        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        let task = session.dataTask(with: request)
-        let transfer = Transfer(requestId: requestId, destination: URL(fileURLWithPath: destination), promise: promise)
-        // Android's connect timeout: no response headers by then fails the download.
-        let timer = DispatchWorkItem { [weak self, weak task] in
-            guard let self, let task else { return }
-            self.delegateQueue.addOperation {
-                guard let transfer = self.transfers[task.taskIdentifier], transfer.statusCode == 0 else { return }
-                transfer.failure = "Connection timed out"
-                task.cancel()
+        AsyncFunction("openSocket") { (socketId: String, url: String, timeoutMs: Int, promise: Promise) in
+            Task { @MainActor in
+                guard let network = self.glassesWifi()?.network else { promise.reject("ERR_LOCAL_SOCKET", "Bluetooth SDK is closed"); return }
+                network.openSocket(
+                    socketId: socketId, url: url, timeoutMs: timeoutMs,
+                    onMessage: { [weak self] text in self?.sendEvent("socketMessage", ["socketId": socketId, "text": text]) },
+                    onClosed: { [weak self] reason in self?.sendEvent("socketClosed", ["socketId": socketId, "reason": reason]) }
+                ) { result in
+                    switch result {
+                    case .success: promise.resolve(nil)
+                    case let .failure(error): promise.reject(error.code, error.message)
+                    }
+                }
             }
         }
-        transfer.connectTimer = timer
-        lock.lock()
-        tasks.removeValue(forKey: requestId)?.cancel()
-        tasks[requestId] = task
-        lock.unlock()
-        delegateQueue.addOperation {
-            self.transfers[task.taskIdentifier] = transfer
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(1, connectionTimeoutMs)), execute: timer)
-            task.resume()
-        }
-    }
 
-    func cancel(_ requestId: String) {
-        lock.lock()
-        let task = tasks.removeValue(forKey: requestId)
-        lock.unlock()
-        task?.cancel()
-    }
+        AsyncFunction("socketSend") { (socketId: String, text: String, promise: Promise) in
+            Task { @MainActor in promise.resolve(self.glassesWifi()?.network.socketSend(socketId, text) ?? false) }
+        }
 
-    func invalidate() {
-        session.invalidateAndCancel()
-    }
-
-    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void)
-    {
-        guard let transfer = transfers[dataTask.taskIdentifier] else { completionHandler(.cancel); return }
-        transfer.connectTimer?.cancel()
-        guard let http = response as? HTTPURLResponse else {
-            transfer.failure = "Not an HTTP response"; completionHandler(.cancel); return
-        }
-        transfer.statusCode = http.statusCode
-        guard (200 ... 299).contains(http.statusCode) else {
-            transfer.failure = "HTTP \(http.statusCode)"; completionHandler(.cancel); return
-        }
-        var headers: [String: String] = [:]
-        for (key, value) in http.allHeaderFields {
-            if let key = key as? String { headers[key] = "\(value)" }
-        }
-        transfer.headers = headers
-        transfer.contentLength = http.expectedContentLength
-        do {
-            try FileManager.default.createDirectory(at: transfer.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard FileManager.default.createFile(atPath: transfer.destination.path, contents: nil) else {
-                throw HotspotError("Could not create \(transfer.destination.lastPathComponent)")
+        AsyncFunction("closeSocket") { (socketId: String, promise: Promise) in
+            Task { @MainActor in
+                self.glassesWifi()?.network.closeSocket(socketId)
+                promise.resolve(nil)
             }
-            transfer.file = try FileHandle(forWritingTo: transfer.destination)
-        } catch {
-            transfer.failure = error.localizedDescription; completionHandler(.cancel); return
         }
-        progress([
-            "requestId": transfer.requestId,
-            "bytesWritten": 0,
-            "contentLength": transfer.contentLength,
-            "statusCode": transfer.statusCode,
-            "headers": headers,
-        ])
-        completionHandler(.allow)
+
+        AsyncFunction("cancel") { (requestId: String, promise: Promise) in
+            Task { @MainActor in
+                self.glassesWifi()?.network.cancel(requestId)
+                promise.resolve(nil)
+            }
+        }
+
+        // JavaScript's holds end with it; the SDK module ends the link itself when it closes.
+        // A JavaScript reload makes a new module while the SDK's link may be up: copy it now.
+        OnCreate {
+            Task { @MainActor in _ = self.glassesWifi() }
+        }
+
+        OnDestroy {
+            Task { @MainActor in
+                self.pending.values.forEach { $0.cancel() }
+                self.pending = [:]
+                let held = Array(self.holds.values)
+                self.holds = [:]
+                self.removers.forEach { $0() }
+                self.removers = []
+                for hold in held { await hold.release() }
+            }
+        }
     }
 
-    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let transfer = transfers[dataTask.taskIdentifier], let file = transfer.file, transfer.failure == nil else { return }
-        do {
-            try file.write(contentsOf: data)
-        } catch {
-            transfer.failure = error.localizedDescription
-            dataTask.cancel()
+    /// The SDK's glasses Wi-Fi link, through the BluetoothSdk module that owns the SDK; its link
+    /// and join-failure listeners are wired on first use.
+    @MainActor
+    private func glassesWifi() -> GlassesWifi? {
+        guard let module = appContext?.moduleRegistry.get(moduleWithName: "BluetoothSdk") as? BluetoothSdkModule else { return nil }
+        let wifi = module.sharedSdk().glassesWifi
+        if !listening {
+            listening = true
+            setLink(wifi.link)
+            removers.append(wifi.addLinkListener { [weak self] binding in
+                self?.setLink(binding)
+                self?.sendEvent("glassesWifiLinkChanged", ["binding": binding?.toMap() as Any? ?? NSNull()])
+            })
+            removers.append(wifi.addWifiDirectJoinFailureListener { [weak self] failure in
+                self?.sendEvent("glassesWifiJoinFailure", [
+                    "stage": failure.error.stage.rawValue,
+                    "code": failure.error.code as Any? ?? NSNull(),
+                    "message": failure.error.message,
+                    "consumers": failure.consumers,
+                ])
+            })
+        }
+        return wifi
+    }
+
+    private func setLink(_ binding: GlassesWifiBinding?) {
+        linkLock.lock()
+        currentLink = binding?.toMap()
+        linkLock.unlock()
+    }
+
+    /// Asks JavaScript to run the hold's step before the join, and waits for its answer.
+    @MainActor
+    private func waitBeforeJoin(_ holdId: String, _ ssid: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            beforeJoins[holdId] = continuation
+            sendEvent("glassesWifiBeforeJoin", ["holdId": holdId, "ssid": ssid])
+        }
+    }
+
+    @MainActor
+    private func hold(_ holdId: String, _ consumer: String, _ purpose: String, _ beforeJoin: Bool, _ promise: Promise) {
+        guard let wifi = glassesWifi() else {
+            promise.resolve(["ok": false, "stage": NSNull(), "code": "sdk_closed", "message": "Bluetooth SDK is closed", "cancelled": false])
             return
         }
-        transfer.bytesWritten += Int64(data.count)
-        progress(["requestId": transfer.requestId, "bytesWritten": transfer.bytesWritten, "contentLength": transfer.contentLength])
-    }
-
-    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
-        transfer.connectTimer?.cancel()
-        try? transfer.file?.close()
-        lock.lock()
-        if tasks[transfer.requestId] === task { tasks.removeValue(forKey: transfer.requestId) }
-        lock.unlock()
-        if let message = transfer.failure ?? error?.localizedDescription {
-            transfer.promise.reject("ERR_LOCAL_DOWNLOAD", message)
-        } else {
-            transfer.promise.resolve([
-                "statusCode": transfer.statusCode,
-                "bytesWritten": transfer.bytesWritten,
-                "headers": transfer.headers,
-            ])
-        }
-    }
-}
-
-/// The glasses transport's Wi-Fi side: file uploads to the glasses and WebSockets to them. iOS
-/// routes the glasses' subnet over the joined hotspot itself, so neither needs binding.
-private final class LocalTransport: NSObject, URLSessionTaskDelegate {
-    private let send: (String, [String: Any]) -> Void
-    private let lock = NSLock()
-    private var uploads: [Int: String] = [:]
-    private var requests: [String: URLSessionTask] = [:]
-    private var sockets: [String: URLSessionWebSocketTask] = [:]
-    private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    }()
-
-    init(send: @escaping (String, [String: Any]) -> Void) {
-        self.send = send
-    }
-
-    func upload(requestId: String, url: String, source: String, headers: [String: String],
-                readTimeoutMs: Int, promise: Promise)
-    {
-        guard let target = URL(string: url), target.scheme == "http" else {
-            promise.reject("ERR_LOCAL_UPLOAD", "Invalid upload URL"); return
-        }
-        var request = URLRequest(url: target)
-        request.httpMethod = "POST"
-        request.timeoutInterval = TimeInterval(max(1, readTimeoutMs)) / 1000
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        let task = session.uploadTask(with: request, fromFile: URL(fileURLWithPath: source)) { [weak self] data, response, error in
-            self?.lock.locked { _ = self?.requests.removeValue(forKey: requestId) }
-            if let error { promise.reject("ERR_LOCAL_UPLOAD", error.localizedDescription); return }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            promise.resolve(["statusCode": status, "body": String(data: data ?? Data(), encoding: .utf8) ?? ""])
-        }
-        lock.locked {
-            requests.removeValue(forKey: requestId)?.cancel()
-            requests[requestId] = task
-            uploads[task.taskIdentifier] = requestId
-        }
-        task.resume()
-    }
-
-    func urlSession(_: URLSession, task: URLSessionTask, didSendBodyData _: Int64, totalBytesSent: Int64,
-                    totalBytesExpectedToSend: Int64)
-    {
-        guard let requestId = lock.locked({ uploads[task.taskIdentifier] }) else { return }
-        send("uploadProgress", ["requestId": requestId, "bytesSent": totalBytesSent, "contentLength": totalBytesExpectedToSend])
-    }
-
-    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError _: Error?) {
-        lock.locked { _ = uploads.removeValue(forKey: task.taskIdentifier) }
-    }
-
-    func cancel(_ requestId: String) {
-        lock.locked { requests.removeValue(forKey: requestId) }?.cancel()
-    }
-
-    /// Resolves once the socket is open: it has answered a ping. Its text messages come as
-    /// `socketMessage`, its end as `socketClosed`, once.
-    func openSocket(socketId: String, url: String, timeoutMs: Int, promise: Promise) {
-        guard let target = URL(string: url), target.scheme == "ws" else {
-            promise.reject("ERR_LOCAL_SOCKET", "Invalid socket URL"); return
-        }
-        var request = URLRequest(url: target)
-        request.timeoutInterval = TimeInterval(max(1, timeoutMs)) / 1000
-        let socket = session.webSocketTask(with: request)
-        lock.locked {
-            sockets.removeValue(forKey: socketId)?.cancel(with: .goingAway, reason: nil)
-            sockets[socketId] = socket
-        }
-        socket.resume()
-        socket.sendPing { [weak self] error in
-            guard let self else { return }
-            if let error {
-                self.drop(socketId, socket)
-                promise.reject("ERR_LOCAL_SOCKET", error.localizedDescription)
-                return
+        var step: (@MainActor (String) async throws -> Void)?
+        if beforeJoin {
+            step = { [weak self] ssid in
+                try await self?.waitBeforeJoin(holdId, ssid)
             }
-            promise.resolve(nil)
-            self.receive(socketId, socket)
         }
-    }
-
-    private func receive(_ socketId: String, _ socket: URLSessionWebSocketTask) {
-        socket.receive { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case let .success(.string(text)):
-                self.send("socketMessage", ["socketId": socketId, "text": text])
-                self.receive(socketId, socket)
-            case .success:
-                self.receive(socketId, socket)
-            case let .failure(error):
-                self.drop(socketId, socket)
-                self.send("socketClosed", ["socketId": socketId, "reason": error.localizedDescription])
+        let options = GlassesWifiHoldOptions(
+            consumer: consumer,
+            purpose: .fromWire(purpose),
+            beforeJoin: step,
+            onPermissionRequired: { [weak self] answer in
+                self?.sendEvent("glassesWifiPermissionRequired", ["holdId": holdId, "systemAnswer": answer])
+            },
+            report: { [weak self] line in self?.sendEvent("glassesWifiReport", ["holdId": holdId, "line": line]) }
+        )
+        pending[holdId] = Task { @MainActor in
+            do {
+                let hold = try await wifi.hold(options)
+                guard self.pending.removeValue(forKey: holdId) != nil else {
+                    // Released while the last step finished: give it back.
+                    await hold.release()
+                    promise.resolve(Self.cancelled())
+                    return
+                }
+                self.keep(holdId, hold)
+                promise.resolve(["ok": true, "binding": hold.binding.toMap()])
+            } catch {
+                self.pending.removeValue(forKey: holdId)
+                self.beforeJoins.removeValue(forKey: holdId)?.resume(throwing: CancellationError())
+                if error is CancellationError {
+                    promise.resolve(Self.cancelled())
+                } else if let failure = error as? GlassesWifiError {
+                    promise.resolve([
+                        "ok": false, "stage": failure.stage.rawValue, "code": failure.code as Any? ?? NSNull(),
+                        "message": failure.message, "cancelled": false,
+                    ])
+                } else {
+                    promise.resolve(["ok": false, "stage": NSNull(), "code": NSNull(), "message": glassesWifiMessage(error), "cancelled": false])
+                }
             }
         }
     }
 
-    private func drop(_ socketId: String, _ socket: URLSessionWebSocketTask) {
-        lock.locked { if sockets[socketId] === socket { _ = sockets.removeValue(forKey: socketId) } }
-        socket.cancel(with: .goingAway, reason: nil)
+    private static func cancelled() -> [String: Any] {
+        ["ok": false, "stage": NSNull(), "code": NSNull(), "message": GlassesWifiCancelled().message, "cancelled": true]
     }
 
-    /// False when the socket is gone; a failed send ends the socket, which reports `socketClosed`.
-    func socketSend(_ socketId: String, _ text: String) -> Bool {
-        guard let socket = lock.locked({ sockets[socketId] }) else { return false }
-        socket.send(.string(text)) { error in if error != nil { socket.cancel(with: .goingAway, reason: nil) } }
-        return true
-    }
-
-    func closeSocket(_ socketId: String) {
-        lock.locked { sockets.removeValue(forKey: socketId) }?.cancel(with: .normalClosure, reason: nil)
-    }
-
-    func invalidate() {
-        session.invalidateAndCancel()
+    /// Keeps a hold that is up, and forwards what it hears.
+    @MainActor
+    private func keep(_ holdId: String, _ hold: GlassesWifiHold) {
+        holds[holdId] = hold
+        hold.addListener { [weak self] event in
+            var body: [String: Any] = ["holdId": holdId]
+            switch event {
+            case let .lost(reason, deadlineAt):
+                body["type"] = "lost"
+                body["reason"] = reason
+                body["deadlineAt"] = Double(deadlineAt)
+            case let .restored(binding):
+                body["type"] = "restored"
+                body["binding"] = binding.toMap()
+            case let .ended(reason):
+                body["type"] = "ended"
+                body["reason"] = reason
+            }
+            self?.sendEvent("glassesWifiHoldEvent", body)
+        }
     }
 }
 
-private extension NSLock {
-    /// `withLock` needs iOS 17.
-    func locked<T>(_ body: () throws -> T) rethrows -> T {
-        lock(); defer { unlock() }
-        return try body()
-    }
-}

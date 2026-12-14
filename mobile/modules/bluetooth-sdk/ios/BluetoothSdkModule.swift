@@ -1018,6 +1018,13 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         #endif
     }
 
+    /// The SDK this module owns, for the other adapter modules: MentraLocalNetwork holds the
+    /// glasses Wi-Fi link through its `glassesWifi`.
+    @MainActor
+    func sharedSdk() -> MentraBluetoothSDK {
+        bluetoothSdk()
+    }
+
     @MainActor
     private func bluetoothSdk() -> MentraBluetoothSDK {
         if let sdk {
