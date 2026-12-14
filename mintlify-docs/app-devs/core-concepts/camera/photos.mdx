@@ -83,11 +83,44 @@ const photo = await session.camera.takePhoto({ size: "high", sound: false });
 // photo.thumbnail  – a small copy: { key, url, width, height, mimeType }
 ```
 
-The default `size`, `"auto"`, is a size for the link the photo comes over, which the glasses decide
-when they send it: 1280×960 at JPEG quality 60 over Bluetooth (the largest that arrives in about 2
-seconds), 2560×1920 (5 MP) over the glasses Wi-Fi link. For the full sensor, ask for `max`.
-A fixed `size` is `low` 640×480, `medium` 1280×960, `high` 2560×1920 and `max` 4032×3024, except that over Bluetooth `high` arrives at
-1600×1200 and `max` at 1920×1440; a larger one takes longer over Bluetooth. Glasses from before `auto` take it as `"medium"`.
+### Choose a resolution
+
+For a still from the glasses in the default `"photo"` mode, the glasses choose
+the link when they send the photo. The same `size` can deliver different pixel
+dimensions over Bluetooth and the glasses' Wi-Fi link.
+
+| Requested `size` | Bluetooth | Glasses Wi-Fi |
+|---|---|---|
+| `"auto"` (default) | 1280×960 | 2560×1920 |
+| `"low"` | 640×480 | 640×480 |
+| `"medium"` | 1280×960 | 1280×960 |
+| `"high"` | 1600×1200 | 2560×1920 |
+| `"max"` | 1920×1440 | 4032×3024 (full sensor) |
+
+Over Bluetooth, `"auto"` uses JPEG quality 60 to deliver the photo in about
+two seconds. Larger photos take longer. Glasses from before `"auto"` treat it
+as `"medium"`. For a [phone photo](#the-phones-camera) or a
+[stream frame](#photos-during-a-stream), different rules apply.
+
+### Photograph small print
+
+For a label or a page, try `mode: "text"`. The glasses choose the source
+resolution for this mode and can crop to the detected text. Detection and
+cropping can add several seconds before transfer. Use `"photo"` when you need
+the surrounding scene.
+
+```typescript
+const started = Date.now();
+const photo = await session.camera.takePhoto({ source: "glasses", mode: "text" });
+console.log({ elapsedMs: Date.now() - started, bytes: photo.size });
+```
+
+The text crop can vary between shots. To compare [fields of view](#field-of-view)
+or regions, record the applied `fov` and `roiPosition` and check the dimensions
+of the delivered image. `photo.size` counts bytes, and `photo.thumbnail` has
+its own dimensions.
+
+### Options and result
 
 All options are optional. The defaults are listed below.
 
@@ -95,6 +128,7 @@ All options are optional. The defaults are listed below.
 |---|---|---|---|
 | `source` | `"glasses" \| "phone"` | either | The camera to use ([above](#the-phones-camera)). |
 | `size` | `"auto" \| "low" \| "medium" \| "high" \| "max"` | `"auto"` | Resolution: `auto` by link, as above, or a fixed one. |
+| `mode` | `"photo"` \| `"text"` | `"photo"` | Use the requested size for a regular photo or let the glasses optimize for readable text. |
 | `compress` | `"none" \| "low" \| "medium" \| "high"` | `"none"` | JPEG compression applied on the glasses. |
 | `sound` | `boolean` | `true` | Play a shutter sound on the glasses. |
 | `saveToGallery` | `boolean` | `false` | Keep a copy in the glasses gallery. |
@@ -270,8 +304,8 @@ It now needs Mentra App 3.5.0 or later, so set `"minHostVersion": "3.5.0"` in
 your [manifest](/app-devs/core-concepts/miniapp-manifest). On an older Mentra
 App the call rejects and asks the user to update. Replace reads of `photoUrl`
 with `photo.url` on screen, or the bytes from `session.blob` everywhere else.
-The `transferMethod` option is gone: a photo for the phone always comes over
-Bluetooth.
+The `transferMethod` option is gone. The glasses use their Wi-Fi link when
+available and fall back to Bluetooth. See [Choose a resolution](#choose-a-resolution).
 
 ## Photos during a stream
 
