@@ -14,6 +14,7 @@ export {
   GlassesWifiError,
   holdGlassesWifi,
   PHONE_INTERNET_SETTLE_MS,
+  RESTORE_DEADLINE_MS,
   onWifiDirectJoinFailure,
   type GlassesWifiBinding,
   type GlassesWifiEvent,
@@ -22,6 +23,7 @@ export {
   type WifiDirectJoinFailure,
 } from "./service"
 export {createLink, linkState, onLinkChange, type GlassesLink, type LinkState} from "./link"
+export {whenGlassesReady} from "./connection"
 export {openCameraSession, type CameraSession, type HoldWarm} from "./camera-session"
 export type {HotspotStatus} from "../BluetoothSdk.types"
 

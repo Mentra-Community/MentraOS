@@ -14,14 +14,22 @@
  * - The media failed (the glasses' publisher stopped, the receiver failed): the consumer calls
  *   [GlassesStream.restart] and the stream rebuilds the receiver and the publisher.
  *
- * A rebuild that fails is tried again, a few times, before the stream gives up. A photo can pause
- * the publisher while the link and the receiver stay up.
+ * A rebuild that fails is tried again, a few times, before the stream gives up. Telling the glasses
+ * to publish takes Bluetooth, which can drop while the link stays up: a rebuild then waits for the
+ * glasses to come back, as long as the service waits for a lost link, and that costs no attempt.
+ * A photo can pause the publisher while the link and the receiver stay up.
  *
  * The stream knows nothing of the link's kind: the binding it gets from the service is the
  * phone's address and the glasses' address, whatever the radio.
  */
 
-import {holdGlassesWifi, type GlassesWifiHold, type GlassesWifiHoldOptions} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {
+  holdGlassesWifi,
+  RESTORE_DEADLINE_MS,
+  whenGlassesReady,
+  type GlassesWifiHold,
+  type GlassesWifiHoldOptions,
+} from "@mentra/bluetooth-sdk/glasses-wifi"
 import {PhotoPauseController} from "./PhotoPauseController"
 
 export const GLASSES_STREAM_STEPS = ["link", "receiver", "publish", "frame"] as const
@@ -106,6 +114,8 @@ export interface GlassesStreamOptions {
 export interface GlassesStreamDeps {
   /** The glasses Wi-Fi service's hold; tests pass a fake. */
   holdWifi?(options: GlassesWifiHoldOptions): Promise<GlassesWifiHold>
+  /** The glasses' Bluetooth, which publishing needs; tests pass a fake. */
+  whenGlassesReady?(signal: AbortSignal, timeoutMs: number): Promise<"ready" | "returned" | "away">
   sleep?(ms: number): Promise<void>
   now?(): number
 }
@@ -147,6 +157,7 @@ export class GlassesStream {
   private stopped: Promise<void> | null = null
   private readonly photoPause: PhotoPauseController
   private readonly holdWifi: (options: GlassesWifiHoldOptions) => Promise<GlassesWifiHold>
+  private readonly whenGlassesReady: (signal: AbortSignal, timeoutMs: number) => Promise<"ready" | "returned" | "away">
   private readonly sleep: (ms: number) => Promise<void>
   private readonly now: () => number
 
@@ -155,6 +166,7 @@ export class GlassesStream {
     deps: GlassesStreamDeps = {},
   ) {
     this.holdWifi = deps.holdWifi ?? holdGlassesWifi
+    this.whenGlassesReady = deps.whenGlassesReady ?? whenGlassesReady
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.now = deps.now ?? Date.now
     this.photoPause = new PhotoPauseController({
@@ -314,13 +326,26 @@ export class GlassesStream {
         }
         try {
           // A link that went down isn't the media failing: the service brings it back, and the
-          // rebuild waits for it. Every other rebuild counts, with a growing pause between them.
+          // rebuild waits for it. Nor are glasses off Bluetooth, which can't be told to publish:
+          // the rebuild waits for them as long. Every other rebuild counts, with a growing pause.
           if (!this.lost) {
-            if (this.attempts >= STREAM_REBUILD_ATTEMPTS) {
-              this.fail(new Error(why))
+            const glasses = await this.whenGlassesReady(this.stopping.signal, RESTORE_DEADLINE_MS).catch(
+              (error: unknown) => {
+                if (this.stopping.signal.aborted) throw new Cancelled()
+                throw error
+              },
+            )
+            if (glasses === "away") {
+              this.fail(new GlassesStreamError("publish", new Error("The glasses did not come back on Bluetooth")))
               return
             }
-            await this.sleep(REBUILD_BACKOFF_MS * 2 ** this.attempts++)
+            if (glasses === "ready") {
+              if (this.attempts >= STREAM_REBUILD_ATTEMPTS) {
+                this.fail(new Error(why))
+                return
+              }
+              await this.sleep(REBUILD_BACKOFF_MS * 2 ** this.attempts++)
+            }
           }
           this.checkpoint()
           await this.build()

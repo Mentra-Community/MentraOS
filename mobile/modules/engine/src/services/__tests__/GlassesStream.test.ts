@@ -63,6 +63,9 @@ function harness(overrides: Partial<GlassesStreamOptions> = {}) {
   const failed = mock((_error: Error) => {})
   const sleeps: number[] = []
   let now = 0
+  // The glasses' Bluetooth: ready unless the test takes them away.
+  let glasses: "ready" | "returned" | "away" = "ready"
+  const glassesWaits: number[] = []
   const options: GlassesStreamOptions = {
     consumer: "test",
     receiver: {
@@ -90,10 +93,25 @@ function harness(overrides: Partial<GlassesStreamOptions> = {}) {
   }
   const stream = new GlassesStream(options, {
     holdWifi,
+    whenGlassesReady: async (_signal, timeoutMs) => {
+      glassesWaits.push(timeoutMs)
+      return glasses
+    },
     sleep: async (ms) => void sleeps.push(ms),
     now: () => now,
   })
-  return {stream, options, calls, link, holdWifi, failed, sleeps, advance: (ms: number) => (now += ms)}
+  return {
+    stream,
+    options,
+    calls,
+    link,
+    holdWifi,
+    failed,
+    sleeps,
+    glassesWaits,
+    setGlasses: (next: typeof glasses) => (glasses = next),
+    advance: (ms: number) => (now += ms),
+  }
 }
 
 describe("GlassesStream", () => {
@@ -163,6 +181,30 @@ describe("GlassesStream", () => {
     h.stream.restart("publisher stopped")
     await tick()
     expect(h.failed).toHaveBeenCalledTimes(1)
+  })
+
+  test("glasses off Bluetooth while the link stays up: rebuilds wait for them and cost no attempt", async () => {
+    const h = harness()
+    await h.stream.start()
+    h.setGlasses("returned")
+    for (let failure = 1; failure <= 5; failure++) {
+      h.stream.restart("publisher stopped")
+      await tick()
+      expect(h.stream.state().phase).toBe("live")
+    }
+    expect(h.sleeps).toEqual([])
+    expect(h.glassesWaits.every((timeoutMs) => timeoutMs === 180_000)).toBe(true)
+    expect(h.failed).not.toHaveBeenCalled()
+  })
+
+  test("glasses that don't come back on Bluetooth fail the stream", async () => {
+    const h = harness()
+    await h.stream.start()
+    h.setGlasses("away")
+    h.stream.restart("publisher stopped")
+    await tick()
+    expect(h.failed).toHaveBeenCalledTimes(1)
+    expect(h.failed.mock.calls[0][0].message).toContain("did not come back on Bluetooth")
   })
 
   test("a healthy minute renews the rebuilds", async () => {
