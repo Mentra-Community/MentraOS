@@ -76,7 +76,7 @@ class MentraLiveGlassesReadyBurstTest {
     @Test fun `the readiness exchange ends with the BLE session`() = withLive { live, _ ->
         receive(live, socReady())
         val first = pendingReadyId(live)
-        invoke(live, "updateConnectionState", ConnTypes.DISCONNECTED)
+        live.updateConnectionState(ConnTypes.DISCONNECTED)
 
         receive(live, socReady())
         assertNotEquals(first, pendingReadyId(live))

@@ -1478,11 +1478,15 @@ class MentraLive : SGCManager() {
         return Math.min(100, base + besProgress * weight / 100)
     }
 
-    private fun updateConnectionState(state: String) {
+    internal fun updateConnectionState(state: String) {
         if (state == ConnTypes.DISCONNECTED) {
             wifiAdbPeerIdentity = null
-            DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
-            DeviceStore.remove("glasses", "deferredPhotosVersion")
+            // The ASG client's capabilities belong to these glasses while any link still reaches
+            // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
+            if (GlassesTransport.shared.routes(GlassesTransport.ASG).none { it != GlassesTransport.BLUETOOTH }) {
+                DeviceStore.apply("glasses", "hotspotOtaVersion", 0)
+                DeviceStore.remove("glasses", "deferredPhotosVersion")
+            }
             GlassesWifiDirect.onGlassesDisconnected()
         }
         val isEqual = state == connectionState
@@ -1520,7 +1524,8 @@ class MentraLive : SGCManager() {
             MentraLivePairingStateStore.update("session_ready") {
                 it.onSessionReady(explicitAttempt = false)
             }
-            DeviceStore.apply("glasses", "connected", true)
+            sessionConnected = true
+            publishConnected()
             // A ready report parked for the owner commit or for pairing_info must not be
             // promoted by this path.
             if (glassesReadyReceived &&
@@ -1551,7 +1556,8 @@ class MentraLive : SGCManager() {
 
         if (state == ConnTypes.DISCONNECTED) {
             DeviceStore.apply("glasses", "fullyBooted", false)
-            DeviceStore.apply("glasses", "connected", false)
+            sessionConnected = false
+            publishConnected()
             DeviceStore.apply("glasses", "signalStrength", -1)
             DeviceStore.apply("glasses", "signalStrengthUpdatedAt", 0L)
             resetWireNegotiationState()
@@ -3744,6 +3750,18 @@ class MentraLive : SGCManager() {
      * Open the BES update channel: the BES's own update service on this link. One at a time; it
      * blocks, so call it off this link's threads.
      */
+    /** This Bluetooth session reached ready, and hasn't ended since. */
+    @Volatile private var sessionConnected = false
+
+    /**
+     * The glasses are connected while this Bluetooth session is ready, or while the glasses
+     * transport reaches them over any link, as Wi-Fi does after Bluetooth dropped.
+     */
+    private fun publishConnected() {
+        if (isKilled) return
+        DeviceStore.apply("glasses", "connected", sessionConnected || GlassesTransport.shared.reachable())
+    }
+
     /** Whether the BES update channel can open now: glasses connected that offer it. */
     internal fun besUpdateAvailable(): Boolean = isConnected && bluetoothGatt != null && besUpdateCharacteristic != null
 
@@ -3794,7 +3812,7 @@ class MentraLive : SGCManager() {
 
     /** One request to Mentra Live 2's update handlers; they answer with `update_status`. */
     internal fun sendUpdateRequest(request: String): Boolean {
-        if (connectionState != ConnTypes.CONNECTED) return false
+        if (!GlassesTransport.shared.reachable()) return false
         return sendJson(JSONObject(request), false, true)
     }
 
@@ -4686,6 +4704,9 @@ class MentraLive : SGCManager() {
         GlassesTransport.shared.served = {
             GlassesTransport.glassesServe(isMentraLive2(), DeviceStore.get("glasses", "transportVersion"))
         }
+        GlassesTransport.shared.ownLinkReady = { glassesReady && connectionState == ConnTypes.CONNECTED }
+        // The glasses count as connected while any link reaches them, Wi-Fi alone included.
+        GlassesTransport.shared.setReachabilityListener { publishConnected() }
         GlassesTransport.shared.setLinks(GlassesTransport.ASG, listOf(transportBluetoothLink, TransportWifiLink.shared))
         // Files to the ASG client go over Wi-Fi; the BES firmware over the BES update channel.
         GlassesTransport.shared.setFileLinks(GlassesTransport.ASG, listOf(TransportWifiLink.shared))
@@ -7527,8 +7548,8 @@ class MentraLive : SGCManager() {
 
     /** Send a periodic test message to verify ACK system */
     private fun sendTestMessage() {
-        if (!glassesReady || connectionState != ConnTypes.CONNECTED) {
-            Bridge.log("LIVE: Skipping test message - glasses not ready or not connected")
+        if (!GlassesTransport.shared.reachable()) {
+            Bridge.log("LIVE: Skipping test message - the glasses aren't reachable")
             return
         }
 
@@ -10248,7 +10269,7 @@ class MentraLive : SGCManager() {
 
     /** Read glasses media step volume (0–15) via K900 cs_getvol / sr_getvol. */
     fun getGlassesMediaVolume(onSuccess: Consumer<Map<String, Any>>, onError: Consumer<String>) {
-        if (!glassesReady || connectionState != ConnTypes.CONNECTED) {
+        if (!GlassesTransport.shared.reachable()) {
             handler.post { onError.accept("glasses_not_ready") }
             return
         }
@@ -10276,7 +10297,7 @@ class MentraLive : SGCManager() {
             onSuccess: Consumer<Map<String, Any>>,
             onError: Consumer<String>
     ) {
-        if (!glassesReady || connectionState != ConnTypes.CONNECTED) {
+        if (!GlassesTransport.shared.reachable()) {
             handler.post { onError.accept("glasses_not_ready") }
             return
         }
@@ -11707,7 +11728,7 @@ class MentraLive : SGCManager() {
             offDurationMs: Int,
             count: Int
     ) {
-        if (!isConnected || !glassesReady) {
+        if (!GlassesTransport.shared.reachable()) {
             Bridge.log("LIVE: Cannot handle RGB LED control - glasses not connected")
             Bridge.sendRgbLedControlResponse(requestId, false, "glasses_not_connected")
             return
@@ -13172,7 +13193,7 @@ class MentraLive : SGCManager() {
     fun sendCameraFovSetting(requestId: String?, fov: Int, roiPosition: Int) {
         Bridge.log("LIVE: Sending camera FOV setting: fov=" + fov + ", roiPosition=" + roiPosition)
 
-        if (!isConnected) {
+        if (!GlassesTransport.shared.reachable()) {
             Log.w(TAG, "Cannot send camera FOV setting - not connected")
             return
         }
@@ -13233,7 +13254,7 @@ class MentraLive : SGCManager() {
     fun sendCameraTuningConfig(requestId: String?, anrOn: Boolean, gainOn: Boolean) {
         Bridge.log("LIVE: Sending camera tuning config: anr=$anrOn, gain=$gainOn")
 
-        if (!isConnected) {
+        if (!GlassesTransport.shared.reachable()) {
             Log.w(TAG, "Cannot send camera tuning config - not connected")
             return
         }
@@ -13265,7 +13286,7 @@ class MentraLive : SGCManager() {
     fun sendButtonMaxRecordingTime(requestId: String?, minutes: Int) {
         Bridge.log("LIVE: Sending button max recording time")
 
-        if (!isConnected) {
+        if (!GlassesTransport.shared.reachable()) {
             Bridge.log("LIVE: Cannot send button max recording time - not connected")
             return
         }
@@ -13328,7 +13349,7 @@ class MentraLive : SGCManager() {
                         maxRecordingTimeMinutes
         )
 
-        if (!isConnected) {
+        if (!GlassesTransport.shared.reachable()) {
             Log.w(TAG, "Cannot start video recording - not connected")
             return
         }
@@ -13368,7 +13389,7 @@ class MentraLive : SGCManager() {
     }
 
     override fun queryVideoRecordingStatus(requestId: String) {
-        if (!isConnected) {
+        if (!GlassesTransport.shared.reachable()) {
             Log.w(TAG, "Cannot query video recording status - not connected")
             return
         }
@@ -13390,7 +13411,7 @@ class MentraLive : SGCManager() {
                         (if (webhookUrl.isNullOrEmpty()) "none" else "set")
         )
 
-        if (!isConnected) {
+        if (!GlassesTransport.shared.reachable()) {
             Log.w(TAG, "Cannot stop video recording - not connected")
             return
         }

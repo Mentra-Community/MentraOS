@@ -69,6 +69,8 @@ class GlassesTransportCasesTest {
         transport.setLinks(GlassesTransport.ASG, links.values.toList())
         var served = true
         transport.served = { served }
+        var ownLink = false
+        transport.ownLinkReady = { ownLink }
         val delivered = mutableListOf<String>()
         val results = mutableListOf<String>()
         transport.setListener { _, message, link -> delivered += "${message.getString("type")} via $link" }
@@ -89,6 +91,7 @@ class GlassesTransportCasesTest {
                     transport.linkChanged()
                 }
                 step.has("served") -> served = step.getBoolean("served")
+                step.has("ownLink") -> ownLink = step.getBoolean("ownLink")
                 step.has("peer") -> transport.peer(if (step.isNull("peer")) null else step.getString("peer"))
                 step.has("advance") -> clock.advance(step.getLong("advance"))
                 step.has("ack") ->
@@ -120,6 +123,7 @@ class GlassesTransportCasesTest {
                             assertEquals("$where: $link sent", strings(sent.getJSONArray(link)), links.getValue(link).sent.map(::summary))
                         }
                     }
+                    if (expect.has("reachable")) assertEquals("$where: reachable", expect.getBoolean("reachable"), transport.reachable())
                     expect.optJSONArray("delivered")?.let { assertEquals("$where: delivered", strings(it), delivered.toList()) }
                     expect.optJSONArray("results")?.let { assertEquals("$where: results", strings(it), results.toList()) }
                     links.values.forEach { it.sent.clear() }

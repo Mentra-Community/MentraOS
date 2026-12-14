@@ -1,6 +1,30 @@
 {
-  "about": "The phone's glasses transport, the same cases for its Kotlin (GlassesTransportCasesTest) and Swift (GlassesTransportCasesTests) ports. Each case starts at time 0 with the phone's session \"p\", links bluetooth then wifi to the asg endpoint, both up, and glasses that serve the transport; ackMs 100, giveUpMs 600. Steps: send (a message type), link (up or down; a link coming up tells the transport), served, peer (the glasses the links reach, null when the device is disposed), advance (ms), ack (seq of ours, on a link), receive (a glasses message: session, seq, type, on a link), receiveText (raw text, with whether it was a frame), expect (frames each link sent as \"msg <type> #<seq>\" or \"ack <session>#<seq>\", messages delivered as \"<type> via <link>\", results as \"<type> acked over <link>\" or \"<type> failed: <reason>\", each list since the last expect).",
+  "about": "The phone's glasses transport, the same cases for its Kotlin (GlassesTransportCasesTest) and Swift (GlassesTransportCasesTests) ports. Each case starts at time 0 with the phone's session \"p\", links bluetooth then wifi to the asg endpoint, both up, and glasses that serve the transport; ackMs 100, giveUpMs 600. Steps: send (a message type), link (up or down; a link coming up tells the transport), served, peer (the glasses the links reach, null when the device is disposed), advance (ms), ack (seq of ours, on a link), receive (a glasses message: session, seq, type, on a link), receiveText (raw text, with whether it was a frame), ownLink (whether the device's own link reaches glasses that don't serve the transport; false at the start), expect (whether the glasses are reachable, frames each link sent as \"msg <type> #<seq>\" or \"ack <session>#<seq>\", messages delivered as \"<type> via <link>\", results as \"<type> acked over <link>\" or \"<type> failed: <reason>\", each list since the last expect).",
   "cases": [
+    {
+      "name": "glasses that serve the transport are reachable while any link is up",
+      "steps": [
+        {"expect": {"reachable": true}},
+        {"link": "bluetooth", "up": false},
+        {"expect": {"reachable": true}},
+        {"link": "wifi", "up": false},
+        {"expect": {"reachable": false}},
+        {"link": "wifi", "up": true},
+        {"expect": {"reachable": true}}
+      ]
+    },
+    {
+      "name": "glasses that don't serve the transport are reachable while the device's own link is",
+      "steps": [
+        {"served": false},
+        {"expect": {"reachable": false}},
+        {"ownLink": true},
+        {"expect": {"reachable": true}},
+        {"link": "bluetooth", "up": false},
+        {"link": "wifi", "up": false},
+        {"expect": {"reachable": true}}
+      ]
+    },
     {
       "name": "a message goes over Bluetooth when it's up, and ends when acknowledged",
       "steps": [

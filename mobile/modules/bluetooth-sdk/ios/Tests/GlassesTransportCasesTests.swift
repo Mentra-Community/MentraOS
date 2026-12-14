@@ -8,7 +8,9 @@ final class GlassesTransportCasesTests: XCTestCase {
         private var work: [(id: Int, at: Int64, run: () -> Void)] = []
         private var nextId = 0
 
-        func now() -> Int64 { time }
+        func now() -> Int64 {
+            time
+        }
 
         func schedule(_ delayMs: Int64, _ work: @escaping () -> Void) -> () -> Void {
             nextId += 1
@@ -33,9 +35,13 @@ final class GlassesTransportCasesTests: XCTestCase {
         var up = true
         var sent: [String] = []
 
-        init(_ name: String) { self.name = name }
+        init(_ name: String) {
+            self.name = name
+        }
 
-        func isUp() -> Bool { up }
+        func isUp() -> Bool {
+            up
+        }
 
         func send(_ frame: String) -> Bool {
             guard up else { return false }
@@ -53,8 +59,8 @@ final class GlassesTransportCasesTests: XCTestCase {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("test-cases/glasses-transport.json")
-        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-        for case let item as [String: Any] in root["cases"] as! [Any] {
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for case let item as [String: Any] in try XCTUnwrap(root["cases"] as? [Any]) {
             try run(item)
         }
     }
@@ -67,6 +73,8 @@ final class GlassesTransportCasesTests: XCTestCase {
         transport.setLinks(GlassesTransport.asg, [links["bluetooth"]!, links["wifi"]!])
         var served = true
         transport.served = { served }
+        var ownLink = false
+        transport.ownLinkReady = { ownLink }
         var delivered: [String] = []
         var results: [String] = []
         transport.setListener { _, message, link in delivered.append("\(message["type"] as! String) via \(link)") }
@@ -82,6 +90,8 @@ final class GlassesTransportCasesTests: XCTestCase {
                 transport.linkChanged()
             } else if let value = step["served"] as? Bool {
                 served = value
+            } else if let value = step["ownLink"] as? Bool {
+                ownLink = value
             } else if step.keys.contains("peer") {
                 transport.peer(step["peer"] as? String)
             } else if let ms = step["advance"] as? NSNumber {
@@ -107,6 +117,7 @@ final class GlassesTransportCasesTests: XCTestCase {
                         XCTAssertEqual(links[link]!.sent.map(summary), frames, "\(place): \(link) sent")
                     }
                 }
+                if let want = expect["reachable"] as? Bool { XCTAssertEqual(transport.reachable(), want, "\(place): reachable") }
                 if let want = expect["delivered"] as? [String] { XCTAssertEqual(delivered, want, "\(place): delivered") }
                 if let want = expect["results"] as? [String] { XCTAssertEqual(results, want, "\(place): results") }
                 links.values.forEach { $0.sent.removeAll() }
@@ -130,9 +141,13 @@ final class GlassesTransportCasesTests: XCTestCase {
             self.fast = fast
         }
 
-        func isUp() -> Bool { up }
+        func isUp() -> Bool {
+            up
+        }
 
-        func carries(_ file: TransportOutgoingFile) -> Bool { fast || !file.needsFastLink }
+        func carries(_ file: TransportOutgoingFile) -> Bool {
+            fast || !file.needsFastLink
+        }
 
         func sendFile(_: String, _ file: TransportOutgoingFile,
                       progress _: @escaping (Int64, Int64) -> Void, done: @escaping @Sendable (String?) -> Void)
@@ -146,8 +161,8 @@ final class GlassesTransportCasesTests: XCTestCase {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("test-cases/glasses-transport.json")
-        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-        for case let item as [String: Any] in root["fileCases"] as! [Any] {
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for case let item as [String: Any] in try XCTUnwrap(root["fileCases"] as? [Any]) {
             runFiles(item)
         }
     }

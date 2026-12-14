@@ -120,6 +120,26 @@ internal class GlassesTransport(
     /** Whether the connected glasses serve the transport now; set by the device that connects them. */
     @Volatile var served: () -> Boolean = { false }
 
+    /**
+     * Whether the device's own link carries messages to glasses that don't serve the transport
+     * (Mentra Live): set by the device that connects them.
+     */
+    @Volatile var ownLinkReady: () -> Boolean = { false }
+
+    @Volatile private var reachabilityListener: (() -> Unit)? = null
+
+    /**
+     * Whether a message reaches the glasses' ASG client now: over any of the transport's links to
+     * glasses that serve it, or over the device's own link to glasses that don't. The glasses count
+     * as connected while it holds, and every feature asks it rather than a link's state.
+     */
+    fun reachable(): Boolean = if (served()) linksOf(ASG).any { it.isUp() } else ownLinkReady()
+
+    /** Hears every link change, after which [reachable] may read otherwise. */
+    fun setReachabilityListener(listener: (() -> Unit)?) {
+        reachabilityListener = listener
+    }
+
     /** The links that reach [endpoint], first choice first. */
     fun setLinks(endpoint: String, routes: List<MessageLink>) {
         synchronized(lock) { links[endpoint] = routes }
@@ -286,6 +306,7 @@ internal class GlassesTransport(
             }
         waiting.sortedBy { it.frame.seq }.forEach(::attempt)
         waitingFiles.forEach(::tryFile)
+        reachabilityListener?.invoke()
     }
 
     /**

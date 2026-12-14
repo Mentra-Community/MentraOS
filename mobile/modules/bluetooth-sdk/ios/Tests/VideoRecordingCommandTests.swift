@@ -41,11 +41,15 @@ final class VideoRecordingCommandTests: XCTestCase {
         let savedConnected = store.getCategory("glasses")["connected"]
         let transport = VideoRecordingCommandTransport()
         transport.connectionState = ConnTypes.CONNECTED
+        // Commands go only while the glasses transport reaches the glasses: the fake's link is ready.
+        let savedOwnLinkReady = GlassesTransport.shared.ownLinkReady
+        GlassesTransport.shared.ownLinkReady = { true }
         DeviceManager.shared.sgc = transport
         DeviceStore.shared.apply("glasses", "connected", true)
         let sdk = MentraBluetoothSDK()
         defer {
             sdk.invalidate()
+            GlassesTransport.shared.ownLinkReady = savedOwnLinkReady
             DeviceManager.shared.sgc = previous
             if let savedConnected {
                 store.set("glasses", "connected", savedConnected)

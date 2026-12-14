@@ -216,6 +216,24 @@ final class GlassesTransport: @unchecked Sendable {
     /// Whether the connected glasses serve the transport now; set by the device that connects them.
     var served: () -> Bool = { false }
 
+    /// Whether the device's own link carries messages to glasses that don't serve the transport
+    /// (Mentra Live): set by the device that connects them.
+    var ownLinkReady: () -> Bool = { false }
+
+    private var reachabilityListener: (() -> Void)?
+
+    /// Whether a message reaches the glasses' ASG client now: over any of the transport's links to
+    /// glasses that serve it, or over the device's own link to glasses that don't. The glasses count
+    /// as connected while it holds, and every feature asks it rather than a link's state.
+    func reachable() -> Bool {
+        served() ? linksOf(Self.asg).contains { $0.isUp() } : ownLinkReady()
+    }
+
+    /// Hears every link change, after which `reachable()` may read otherwise.
+    func setReachabilityListener(_ listener: (() -> Void)?) {
+        lock.withLock { reachabilityListener = listener }
+    }
+
     init(clock: TransportClock, ackMs: Int64 = 3000, giveUpMs: Int64 = 30000,
          session: String = String(UInt64.random(in: 0 ... UInt64.max), radix: 16), fileWaitMs: Int64 = 180_000)
     {
@@ -413,6 +431,7 @@ final class GlassesTransport: @unchecked Sendable {
         }
         waiting.sorted { $0.frame.seq < $1.frame.seq }.forEach(attempt)
         waitingFiles.forEach(tryFile)
+        lock.withLock { reachabilityListener }?()
     }
 
     /// The text of a frame `link` carried: the glasses' message, acknowledged there and delivered
