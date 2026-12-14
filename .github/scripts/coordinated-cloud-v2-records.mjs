@@ -47,7 +47,7 @@ export const CLOUD_V2_TARGETS = Object.freeze({
     porterDeploymentTargetId: "87f939d6-b019-4955-9f4b-1050e8ff57bd",
     porterTarget: "aws-us-west-2-default",
     services: Object.freeze({
-      core: Object.freeze(["core.us-west-2.mentraglass.com", "core.mentraglass.com"]),
+      core: Object.freeze(["core.us-west-2.mentraglass.com", "core.mentraglass.com", "mcp.mentraglass.com"]),
       runtime: Object.freeze(["runtime.us-west-2.mentraglass.com", "runtime.mentraglass.com"]),
     }),
   }),
