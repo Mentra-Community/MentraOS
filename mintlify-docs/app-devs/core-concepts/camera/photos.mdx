@@ -118,7 +118,19 @@ console.log({ elapsedMs: Date.now() - started, bytes: photo.size });
 The text crop can vary between shots. To compare [fields of view](#field-of-view)
 or regions, record the applied `fov` and `roiPosition` and check the dimensions
 of the delivered image. `photo.size` counts bytes, and `photo.thumbnail` has
-its own dimensions.
+its own dimensions. If `photo.url` is available, pass it to your miniapp's
+screen and read the image's intrinsic dimensions there, before any CSS scaling.
+
+```typescript
+function logDimensions(url: string) {
+  const image = new Image();
+  image.onload = () => {
+    console.log({ width: image.naturalWidth, height: image.naturalHeight });
+  };
+  image.onerror = () => console.warn("Could not load the captured photo");
+  image.src = url;
+}
+```
 
 ### Options and result
 
