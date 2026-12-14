@@ -1006,8 +1006,8 @@ extension MentraLive: CBCentralManagerDelegate {
                 // setupAudioPairing(deviceName: deviceName)
             }
 
-            // Discover services
-            peripheral.discoverServices([SERVICE_UUID])
+            // Discover services: Mentra Live's, and the BES update service Mentra Live 2 offers.
+            peripheral.discoverServices([SERVICE_UUID, BES_UPDATE_SERVICE_UUID])
         }
     }
 
@@ -1051,6 +1051,9 @@ extension MentraLive: CBCentralManagerDelegate {
             self.isConnecting = false
 
             self.connectedPeripheral = nil
+            self.besUpdateChannel?.onLinkLost()
+            self.besUpdateChannel = nil
+            self.besUpdateCharacteristic = nil
             self.clearPhysicalReadiness()
             self.connected = false
             self.glassesSessionId = nil // Fresh BLE session starts with no sid known
@@ -1154,6 +1157,9 @@ extension MentraLive: CBPeripheralDelegate {
 
             guard let services = peripheral.services else { return }
 
+            for service in services where service.uuid == BES_UPDATE_SERVICE_UUID {
+                peripheral.discoverCharacteristics([BES_UPDATE_CHAR_UUID], for: service)
+            }
             for service in services where service.uuid == SERVICE_UUID {
                 Bridge.log("LIVE: Found UART service, discovering characteristics...")
                 peripheral.discoverCharacteristics(
@@ -1179,6 +1185,12 @@ extension MentraLive: CBPeripheralDelegate {
             }
 
             guard let characteristics = service.characteristics else { return }
+
+            // The BES update service is optional and sets nothing else up.
+            if service.uuid == BES_UPDATE_SERVICE_UUID {
+                self.besUpdateCharacteristic = characteristics.first { $0.uuid == self.BES_UPDATE_CHAR_UUID }
+                return
+            }
 
             for characteristic in characteristics {
                 // Log characteristic properties for debugging
@@ -1330,6 +1342,11 @@ extension MentraLive: CBPeripheralDelegate {
             // }
             // Bridge.log("Thread-\(threadId): 🔍 Processing received data - \(data.count) bytes")
 
+            if uuid == BES_UPDATE_CHAR_UUID {
+                self.besUpdateChannel?.onNotification(data)
+                return
+            }
+
             // Handle LC3 audio data separately (dedicated characteristic for LC3-capable devices)
             if uuid == LC3_READ_UUID && self.supportsLC3Audio {
                 // Bridge.log("LIVE: Received data on LC3_READ characteristic (audio input)")
@@ -1342,9 +1359,14 @@ extension MentraLive: CBPeripheralDelegate {
         }
     }
 
-    nonisolated func peripheral(_: CBPeripheral, didWriteValueFor _: CBCharacteristic, error: Error?) {
+    nonisolated func peripheral(_: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         let errorDescription = error?.localizedDescription
+        let uuid = characteristic.uuid
         DispatchQueue.main.async { [weak self] in
+            if uuid == self?.BES_UPDATE_CHAR_UUID {
+                self?.besUpdateChannel?.onWritten(errorDescription.map { BesUpdateChannelError(message: $0) })
+                return
+            }
             if let errorDescription {
                 Bridge.log("LIVE: Error writing characteristic: \(errorDescription)")
                 self?.logBleWriteTrace("write_callback", self?.pending?.trace, extra: [
@@ -1367,6 +1389,10 @@ extension MentraLive: CBPeripheralDelegate {
         let notifyError = error
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if uuid == self.BES_UPDATE_CHAR_UUID {
+                self.besUpdateChannel?.onSubscribed(errorDescription.map { BesUpdateChannelError(message: $0) })
+                return
+            }
             if let errorDescription {
                 Bridge.log("LIVE: Error updating notification state: \(errorDescription)")
                 // Insufficient authentication/encryption on the RX subscribe is the glasses
@@ -1695,6 +1721,9 @@ class MentraLive: NSObject, SGCManager {
     // LC3 Audio UUIDs (for K901+ devices with microphone support)
     private let LC3_READ_UUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
     private let LC3_WRITE_UUID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
+    // The BES's own update service: the BES update channel, which ends at the BES.
+    private let BES_UPDATE_SERVICE_UUID = CBUUID(string: "66666666-6666-6666-6666-666666666666")
+    private let BES_UPDATE_CHAR_UUID = CBUUID(string: "77777777-7777-7777-7777-777777777777")
 
     private let FILE_SAVE_DIR = "MentraLive_Images"
 
@@ -1794,9 +1823,34 @@ class MentraLive: NSObject, SGCManager {
     private var connectedPeripheral: CBPeripheral? {
         didSet { _ = beginBleNotificationSession(source: connectedPeripheral) }
     }
-    /// iOS identifier of the glasses this client is connected to, for the BES OTA GATT client.
-    var connectedPeripheralIdentifier: UUID? {
-        connectedPeripheral?.identifier
+    private var besUpdateCharacteristic: CBCharacteristic?
+    /// The open BES update channel, which this link routes its callbacks to.
+    private var besUpdateChannel: MentraLiveBesUpdateChannel?
+
+    /// The BES update channel: the BES's own update service on this link. One at a time; the
+    /// caller opens it (`open()` blocks) and closes it off the main thread.
+    func attachBesUpdateChannel() throws -> MentraLiveBesUpdateChannel {
+        guard let peripheral = connectedPeripheral else {
+            throw BesUpdateChannelError(message: "No Mentra Live glasses are connected")
+        }
+        guard let characteristic = besUpdateCharacteristic else {
+            throw BesUpdateChannelError(message: "These glasses do not offer the BES update service (6666/7777)")
+        }
+        guard besUpdateChannel == nil else {
+            throw BesUpdateChannelError(message: "The BES update channel is already open")
+        }
+        // An acknowledged single write is ATT MTU - 3, as an unacknowledged one is; a larger one
+        // would become a long write.
+        let channel = MentraLiveBesUpdateChannel(
+            gatt: MentraLiveBesUpdateGatt(live: self, peripheral: peripheral, characteristic: characteristic),
+            maxWriteSize: peripheral.maximumWriteValueLength(for: .withoutResponse)
+        )
+        besUpdateChannel = channel
+        return channel
+    }
+
+    fileprivate func releaseBesUpdateChannel(_ channel: MentraLiveBesUpdateChannel) {
+        if besUpdateChannel === channel { besUpdateChannel = nil }
     }
 
     /// Peripheral for the in-flight connect; used to ignore stale disconnect/fail callbacks.
@@ -9396,6 +9450,37 @@ extension MentraLive: PhoneAudioMonitorListener {
                 micSuspendedForAudio = false
                 startMicBeat()
             }
+        }
+    }
+}
+
+/// The BES update channel's way to the link's peripheral: on the main actor, as every other use of it.
+private final class MentraLiveBesUpdateGatt: BesUpdateGatt, @unchecked Sendable {
+    private weak var live: MentraLive?
+    private let peripheral: CBPeripheral
+    private let characteristic: CBCharacteristic
+
+    init(live: MentraLive, peripheral: CBPeripheral, characteristic: CBCharacteristic) {
+        self.live = live
+        self.peripheral = peripheral
+        self.characteristic = characteristic
+    }
+
+    func queueWrite(_ frame: Data) {
+        DispatchQueue.main.async { [peripheral, characteristic] in
+            peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+        }
+    }
+
+    func queueSubscription(_ enable: Bool) {
+        DispatchQueue.main.async { [peripheral, characteristic] in
+            peripheral.setNotifyValue(enable, for: characteristic)
+        }
+    }
+
+    func release(_ channel: MentraLiveBesUpdateChannel) {
+        DispatchQueue.main.async { [weak live] in
+            MainActor.assumeIsolated { live?.releaseBesUpdateChannel(channel) }
         }
     }
 }

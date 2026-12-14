@@ -45,6 +45,11 @@ internal class BleSendQueue<T> {
         synchronized(entries) { entries.addLast(entry) }
     }
 
+    /** Puts [entry] back at the head, to leave the queue next. */
+    fun addFirst(entry: Entry<T>) {
+        synchronized(entries) { entries.addFirst(entry) }
+    }
+
     fun peek(): T? = synchronized(entries) { entries.firstOrNull()?.payload }
 
     /**

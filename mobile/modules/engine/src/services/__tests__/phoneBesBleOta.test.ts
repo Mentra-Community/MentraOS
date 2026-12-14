@@ -7,19 +7,19 @@ mock.module("../currentOtaModelProfile", () => ({currentOtaModelProfile: () => p
 
 type Listener = (event: {phase: string; sent: number; total: number; message: string}) => void
 let listener: Listener | null = null
-let installImpl: (address: string, path: string) => Promise<{applyConfirmed: boolean}> = async () => ({
+let installImpl: (path: string) => Promise<{applyConfirmed: boolean}> = async () => ({
   applyConfirmed: true,
 })
-const installCalls: Array<[string, string]> = []
+const installCalls: string[] = []
 const ble = {
   onProgress: (cb: Listener) => {
     listener = cb
     return {remove: () => (listener = null)}
   },
   validateImage: mock(async () => ({size: 10, crc32: "00000000"})),
-  install: mock(async (address: string, path: string) => {
-    installCalls.push([address, path])
-    return {size: 10, crc32: "00000000", disconnected: true, ...(await installImpl(address, path))}
+  install: mock(async (path: string) => {
+    installCalls.push(path)
+    return {size: 10, crc32: "00000000", disconnected: true, ...(await installImpl(path))}
   }),
   isInstalling: () => false,
 }
@@ -121,7 +121,7 @@ describe("installBesOverPhoneBle", () => {
       return {applyConfirmed: true}
     }
     const out = await installBesOverPhoneBle(result, (s) => seen.push(`${s.phase}:${s.stepPercent}:${s.status}`))
-    expect(installCalls).toEqual([["", `/docs/ota_artifacts/${besEntry.sha256}`]])
+    expect(installCalls).toEqual([`/docs/ota_artifacts/${besEntry.sha256}`])
     expect(out.applyConfirmed).toBe(true)
     expect(seen).toEqual([
       "download:0:in_progress",

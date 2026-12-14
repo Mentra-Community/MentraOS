@@ -141,8 +141,7 @@ export async function installBesOverPhoneBle(
   const subscription = ble.onProgress((event) => onStatus(besBleProgressToStatus(event, steps)))
   try {
     await ble.validateImage(artifact.filePath)
-    // A blank address: the SDK sends to the glasses it is connected to.
-    const installed = await ble.install("", artifact.filePath)
+    const installed = await ble.install(artifact.filePath)
     onStatus(status("install", 100, "step_complete", undefined, steps))
     return {filePath: artifact.filePath, applyConfirmed: installed.applyConfirmed}
   } catch (error) {

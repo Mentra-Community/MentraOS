@@ -1,8 +1,5 @@
 package com.mentra.bluetoothsdk.besbleota
 
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
-import android.content.Context
 import android.os.PowerManager
 import com.mentra.bluetoothsdk.DeviceManager
 import com.mentra.bluetoothsdk.sgcs.MentraLive
@@ -16,7 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Expo surface for the Mentra Live 2 BES firmware update over BLE: the phone sends
- * `update_ota.bin` straight to the BES2700's OTA GATT service, without the glasses' Android side.
+ * `update_ota.bin` to the BES2700 over the connected glasses' BES update channel, which ends at
+ * the BES, without the glasses' Android side.
  *
  * Progress arrives as `besBleOtaProgress` events. `install` resolves once the BES has confirmed
  * Apply (and, when it can be seen, dropped the link to reboot), and rejects on any failure. The
@@ -38,14 +36,14 @@ class MentraBesBleOtaModule : Module() {
 
         Function("isInstalling") { running.get() }
 
-        AsyncFunction("install") { address: String, filePath: String, promise: Promise ->
+        AsyncFunction("install") { filePath: String, promise: Promise ->
             if (!running.compareAndSet(false, true)) {
                 promise.reject("bes_ble_ota_busy", "A BES BLE OTA is already running", null)
                 return@AsyncFunction
             }
             worker.execute {
                 try {
-                    promise.resolve(install(address, filePath))
+                    promise.resolve(install(filePath))
                 } catch (failure: Throwable) {
                     Log.e(BES_BLE_OTA_TAG, "BES BLE OTA failed", failure)
                     emit("failed", 0, 0, failure.message ?: failure::class.java.simpleName)
@@ -59,25 +57,20 @@ class MentraBesBleOtaModule : Module() {
         OnDestroy { worker.shutdownNow() }
     }
 
-    private fun install(address: String, filePath: String): Map<String, Any> {
+    private fun install(filePath: String): Map<String, Any> {
         val context = checkNotNull(appContext.reactContext?.applicationContext) { "No Android context" }
         emit("validating", 0, 0, "Checking $filePath")
         val image = BesBleOtaImage.read(File(filePath.removePrefix("file://")))
-        // A blank address means the Mentra Live glasses the SDK is connected to right now.
-        val target = address.trim().ifEmpty { connectedGlassesAddress() }.uppercase()
-        check(BluetoothAdapter.checkBluetoothAddress(target)) { "Invalid Bluetooth address: $target" }
-        val adapter = checkNotNull(context.getSystemService(BluetoothManager::class.java)?.adapter) { "Bluetooth is not available" }
-        check(adapter.isEnabled) { "Bluetooth is off" }
-        val device = adapter.getRemoteDevice(target)
+        val sgc = if (DeviceManager.isInitialized()) DeviceManager.getInstance().sgc else null
+        val live = sgc as? MentraLive ?: error("No Mentra Live glasses are connected")
 
         val wakeLock = context.getSystemService(PowerManager::class.java)
             ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mentra:BesBleOta")
         wakeLock?.acquire(20 * 60 * 1000L)
         try {
-            BesBleOtaGatt(context, device).use { gatt ->
-                emit("connecting", 0, image.size, "Connecting to the BES OTA service")
-                gatt.open()
-                val session = BesBleOtaSession(gatt)
+            emit("connecting", 0, image.size, "Opening the BES update channel")
+            live.openBesUpdateChannel().use { channel ->
+                val session = BesBleOtaSession(BesBleOtaChannelLink(channel))
                 session.transfer(image) { sent, total ->
                     emit("transferring", sent, total, "Segment verified at $sent of $total bytes")
                 }
@@ -85,26 +78,20 @@ class MentraBesBleOtaModule : Module() {
                 try {
                     session.apply()
                 } catch (failure: Exception) {
-                    if (gatt.isConnected) throw failure
+                    if (channel.isConnected) throw failure
                     // The BES can reboot before its Apply reply reaches us.
                     Log.w(BES_BLE_OTA_TAG, "BLE dropped before the Apply reply arrived", failure)
                     emit("rebooting", image.size, image.size, "Apply reply not seen; check the version after the reboot")
                     return result(image, applyConfirmed = false, disconnected = true)
                 }
                 emit("rebooting", image.size, image.size, "BES confirmed Apply, waiting for it to reboot")
-                val disconnected = gatt.awaitDisconnect(40)
+                val disconnected = channel.awaitLinkLost(40_000)
                 emit("done", image.size, image.size, if (disconnected) "BES rebooted" else "BES confirmed Apply but kept the link")
                 return result(image, applyConfirmed = true, disconnected = disconnected)
             }
         } finally {
             if (wakeLock?.isHeld == true) wakeLock.release()
         }
-    }
-
-    private fun connectedGlassesAddress(): String {
-        val sgc = if (DeviceManager.isInitialized()) DeviceManager.getInstance().sgc else null
-        val live = sgc as? MentraLive ?: error("No Mentra Live glasses are connected")
-        return live.connectedBleAddress ?: error("The connected glasses have no BLE address yet")
     }
 
     private fun result(image: ByteArray, applyConfirmed: Boolean, disconnected: Boolean) = mapOf(

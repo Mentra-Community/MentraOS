@@ -14,6 +14,7 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -218,6 +219,13 @@ class MentraLive : SGCManager() {
 
         private val LC3_READ_UUID: UUID = UUID.fromString("6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
         private val LC3_WRITE_UUID: UUID = UUID.fromString("6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
+
+        // The BES's own update service: the BES update channel, which ends at the BES.
+        private val BES_UPDATE_SERVICE_UUID: UUID = UUID.fromString("66666666-6666-6666-6666-666666666666")
+        private val BES_UPDATE_CHAR_UUID: UUID = UUID.fromString("77777777-7777-7777-7777-777777777777")
+        /** How many times a BES update operation waits out a busy GATT client (an RSSI read) before failing. */
+        private const val BES_UPDATE_BUSY_RETRIES = 50
+        private const val BES_UPDATE_BUSY_RETRY_MS = 20L
 
         /**
          * The one wait in reconnecting, for when listening again at once would only repeat a
@@ -692,14 +700,15 @@ class MentraLive : SGCManager() {
     @Volatile private var gattTeardownTimeoutRunnable: Runnable? = null
     private var connectedDevice: BluetoothDevice? = null
 
-    /** LE address of the glasses this client is connected to, for the BES OTA GATT client. */
-    internal val connectedBleAddress: String?
-        get() = (connectedDevice ?: bluetoothGatt?.device)?.address
-
     private var txCharacteristic: BluetoothGattCharacteristic? = null
     private var rxCharacteristic: BluetoothGattCharacteristic? = null
     private var lc3ReadCharacteristic: BluetoothGattCharacteristic? = null
     private var lc3WriteCharacteristic: BluetoothGattCharacteristic? = null
+    private var besUpdateCharacteristic: BluetoothGattCharacteristic? = null
+    /** The open BES update channel, which this link routes its GATT callbacks to. */
+    @Volatile private var besUpdateChannel: MentraLiveBesUpdateChannel? = null
+    /** A BES update channel operation awaits its GATT callback; nothing else is sent meanwhile. */
+    @Volatile private var besUpdateOperationInFlight = false
     private var handler = Handler(Looper.getMainLooper())
     private val fileProcessingThread =
             HandlerThread("MentraLive-FileProcessing").apply { start() }
@@ -805,9 +814,14 @@ class MentraLive : SGCManager() {
             val queuedAtMs: Long
     )
 
+    /** Where a queued GATT operation goes: the message characteristic, or the BES update channel. */
+    private enum class GattTarget { MESSAGE, BES_UPDATE_WRITE, BES_UPDATE_SUBSCRIPTION }
+
     private data class QueuedBleWrite(
             val data: ByteArray,
             val trace: BleWriteTrace?,
+            val target: GattTarget = GattTarget.MESSAGE,
+            val attempts: Int = 0,
     )
 
     private val sendQueue = BleSendQueue<QueuedBleWrite>()
@@ -1943,6 +1957,8 @@ class MentraLive : SGCManager() {
 
     /** Release side channels on every teardown, including missing disconnect callbacks. */
     private fun releaseGattSessionMedia() {
+        besUpdateChannel?.onLinkLost()
+        besUpdateChannel = null
         closeL2capFileChannel()
         fileProcessingHandler.removeCallbacksAndMessages(null)
         clearFilePacketBuffer()
@@ -1980,6 +1996,9 @@ class MentraLive : SGCManager() {
         rxCharacteristic = null
         lc3ReadCharacteristic = null
         lc3WriteCharacteristic = null
+        besUpdateCharacteristic = null
+        besUpdateOperationInFlight = false
+        inFlightBleWriteStartedAtMs = 0L
         handler.removeCallbacks(processSendQueueRunnable!!)
         stopReadinessCheckLoop()
         stopHeartbeat()
@@ -2856,6 +2875,10 @@ class MentraLive : SGCManager() {
                             // and receive an OTA without these characteristics.
                             lc3ReadCharacteristic = service.getCharacteristic(LC3_READ_UUID)
                             lc3WriteCharacteristic = service.getCharacteristic(LC3_WRITE_UUID)
+                            // Optional: Mentra Live 2's BES offers its update service on this link.
+                            besUpdateCharacteristic =
+                                    gatt.getService(BES_UPDATE_SERVICE_UUID)
+                                            ?.getCharacteristic(BES_UPDATE_CHAR_UUID)
 
                             // Match iOS: only the core transport pair is required for readiness.
                             val hasRequiredCharacteristics =
@@ -2988,6 +3011,12 @@ class MentraLive : SGCManager() {
                     if (!isActiveGattCallback(gatt)) {
                         return
                     }
+                    if (characteristic.uuid == BES_UPDATE_CHAR_UUID) {
+                        besUpdateOperationInFlight = false
+                        besUpdateChannel?.onWritten(status)
+                        handler.post(processSendQueueRunnable!!)
+                        return
+                    }
                     val trace = inFlightBleWriteTrace
                     val callbackAtMs = System.currentTimeMillis()
                     val callbackDelayMs =
@@ -3066,6 +3095,11 @@ class MentraLive : SGCManager() {
                         return
                     }
 
+                    if (uuid == BES_UPDATE_CHAR_UUID) {
+                        besUpdateChannel?.onNotification(data)
+                        return
+                    }
+
                     // FILE_READ characteristic (72FF) needs special handling for packet reassembly
                     // Android BLE fragments notifications larger than MTU into multiple callbacks
                     val isFileReadCharacteristic = uuid == FILE_READ_UUID
@@ -3112,6 +3146,12 @@ class MentraLive : SGCManager() {
                         status: Int
                 ) {
                     if (!isActiveGattCallback(gatt)) {
+                        return
+                    }
+                    if (descriptor.characteristic.uuid == BES_UPDATE_CHAR_UUID) {
+                        besUpdateOperationInFlight = false
+                        besUpdateChannel?.onSubscribed(status)
+                        handler.post(processSendQueueRunnable!!)
                         return
                     }
                     val threadId = Thread.currentThread().id
@@ -3490,10 +3530,33 @@ class MentraLive : SGCManager() {
         if (!isConnected || bluetoothGatt == null || txCharacteristic == null) {
             return
         }
+        // One GATT operation at a time once the BES update channel is in use: its callback runs
+        // the queue again.
+        if (besUpdateOperationInFlight) {
+            return
+        }
 
         // Check if we need to enforce rate limiting
         val currentTimeMs = System.currentTimeMillis()
         val timeSinceLastSendMs = currentTimeMs - lastSendTimeMs
+        val head = sendQueue.peek()
+        if (head != null && head.target != GattTarget.MESSAGE) {
+            // The BES update channel is not paced. It waits only for a message write still in
+            // flight, whose callback runs the queue again.
+            if (inFlightBleWriteStartedAtMs > 0L) {
+                return
+            }
+            val entry = sendQueue.poll(bleSessionGeneration.get()) ?: return
+            if (entry.payload.target == GattTarget.MESSAGE) {
+                // The BES operation ahead of it was stale and left the queue: send this one paced.
+                sendQueue.addFirst(entry)
+                handler.post(processSendQueueRunnable!!)
+                return
+            }
+            sendBesUpdateOperation(entry.payload)
+            entry.leftQueue()
+            return
+        }
 
         if (timeSinceLastSendMs < MIN_SEND_DELAY_MS) {
             // Not enough time has elapsed since last send
@@ -3552,6 +3615,112 @@ class MentraLive : SGCManager() {
             // Reply timers start now that the bytes went out, not while they waited in line.
             queuedWrite.leftQueue()
         }
+    }
+
+    /**
+     * Open the BES update channel: the BES's own update service on this link. One at a time; it
+     * blocks, so call it off this link's threads.
+     */
+    internal fun openBesUpdateChannel(): BesUpdateChannel {
+        check(isConnected && bluetoothGatt != null) { "No Mentra Live glasses are connected" }
+        checkNotNull(besUpdateCharacteristic) { "These glasses do not offer the BES update service (6666/7777)" }
+        val channel =
+                synchronized(connectionLock) {
+                    check(besUpdateChannel == null) { "The BES update channel is already open" }
+                    MentraLiveBesUpdateChannel(besUpdateGatt, maxWriteSize = currentMtu - 3).also {
+                        besUpdateChannel = it
+                    }
+                }
+        bluetoothGatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+        try {
+            channel.open()
+        } catch (failure: Throwable) {
+            channel.close()
+            throw failure
+        }
+        Bridge.log("LIVE: BES update channel open, max write ${channel.maxWriteSize}")
+        return channel
+    }
+
+    private val besUpdateGatt =
+            object : BesUpdateGatt {
+                override fun queueWrite(frame: ByteArray) =
+                        queueData(frame, target = GattTarget.BES_UPDATE_WRITE)
+
+                override fun queueSubscription(enable: Boolean) =
+                        queueData(
+                                if (enable) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                                else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE,
+                                target = GattTarget.BES_UPDATE_SUBSCRIPTION,
+                        )
+
+                override fun release(channel: MentraLiveBesUpdateChannel) {
+                    synchronized(connectionLock) {
+                        if (besUpdateChannel !== channel) return
+                        besUpdateChannel = null
+                    }
+                    if (channel.isConnected) {
+                        bluetoothGatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                    }
+                    Bridge.log("LIVE: BES update channel closed")
+                }
+            }
+
+    /** One BES update channel operation; a busy GATT client (an RSSI read) is waited out. */
+    @Suppress("DEPRECATION")
+    private fun sendBesUpdateOperation(write: QueuedBleWrite) {
+        val channel = besUpdateChannel ?: return
+        val gatt = bluetoothGatt
+        val characteristic = besUpdateCharacteristic
+        if (gatt == null || characteristic == null) {
+            channel.onLinkLost()
+            return
+        }
+        val started =
+                try {
+                    when (write.target) {
+                        GattTarget.BES_UPDATE_WRITE -> {
+                            val mode = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                gatt.writeCharacteristic(characteristic, write.data, mode) ==
+                                        BluetoothStatusCodes.SUCCESS
+                            } else {
+                                characteristic.writeType = mode
+                                characteristic.value = write.data
+                                gatt.writeCharacteristic(characteristic)
+                            }
+                        }
+                        GattTarget.BES_UPDATE_SUBSCRIPTION -> {
+                            val enable = !write.data.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+                            val descriptor = characteristic.getDescriptor(CLIENT_CHARACTERISTIC_CONFIG_UUID)
+                            descriptor != null &&
+                                    gatt.setCharacteristicNotification(characteristic, enable) &&
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        gatt.writeDescriptor(descriptor, write.data) == BluetoothStatusCodes.SUCCESS
+                                    } else {
+                                        descriptor.value = write.data
+                                        gatt.writeDescriptor(descriptor)
+                                    }
+                        }
+                        GattTarget.MESSAGE -> error("A message is not a BES update operation")
+                    }
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "BES update operation denied", e)
+                    false
+                }
+        if (started) {
+            besUpdateOperationInFlight = true
+            return
+        }
+        if (write.attempts < BES_UPDATE_BUSY_RETRIES) {
+            sendQueue.addFirst(
+                    BleSendQueue.Entry(write.copy(attempts = write.attempts + 1), bleSessionGeneration.get())
+            )
+            handler.postDelayed(processSendQueueRunnable!!, BES_UPDATE_BUSY_RETRY_MS)
+            return
+        }
+        Log.e(TAG, "Android would not start a BES update operation")
+        if (write.target == GattTarget.BES_UPDATE_WRITE) channel.onWritten(-1) else channel.onSubscribed(-1)
     }
 
     /** Send data through BLE */
@@ -3617,6 +3786,7 @@ class MentraLive : SGCManager() {
             trace: BleWriteTrace? = null,
             sessionGeneration: Long = bleSessionGeneration.get(),
             onDequeued: (() -> Unit)? = null,
+            target: GattTarget = GattTarget.MESSAGE,
     ) {
         if (data != null) {
             val queuedTrace =
@@ -3628,7 +3798,7 @@ class MentraLive : SGCManager() {
                     )
             sendQueue.add(
                     BleSendQueue.Entry(
-                            QueuedBleWrite(data, queuedTrace),
+                            QueuedBleWrite(data, queuedTrace, target),
                             sessionGeneration,
                             onDequeued,
                     )
@@ -6915,6 +7085,11 @@ class MentraLive : SGCManager() {
 
         if (rssiReadInProgress) {
             Bridge.log("LIVE: 📶 Skipping RSSI read - previous read still pending")
+            return
+        }
+
+        // A read would hold the GATT client the BES update channel is writing through.
+        if (besUpdateChannel != null) {
             return
         }
 

@@ -6,12 +6,10 @@ declare class MentraBesBleOtaModule extends NativeModule<MentraBesBleOtaModuleEv
   /** Check that `filePath` is a Vela BES `update_ota.bin` (framing, LZMA headers, CRC32). */
   validateImage(filePath: string): Promise<BesBleOtaImageInfo>
   /**
-   * Send `filePath` to the BES OTA GATT service of the glasses at `address` and apply it.
-   * A blank `address` means the Mentra Live glasses the SDK is connected to right now. Android
-   * takes a Bluetooth address, iOS the glasses' iOS identifier (a UUID).
-   * Installs whatever image it is given: it does not compare versions.
+   * Send `filePath` to the BES of the connected Mentra Live glasses over their BES update channel,
+   * and apply it. Installs whatever image it is given: it does not compare versions.
    */
-  install(address: string, filePath: string): Promise<BesBleOtaResult>
+  install(filePath: string): Promise<BesBleOtaResult>
   isInstalling(): boolean
 }
 

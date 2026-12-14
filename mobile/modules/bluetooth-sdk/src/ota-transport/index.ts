@@ -71,8 +71,8 @@ export const besBleOta = besModule
   ? Object.freeze({
       /** Check that `filePath` is a Vela BES `update_ota.bin` (framing, LZMA headers, CRC32). */
       validateImage: (filePath: string): Promise<BesBleOtaImageInfo> => besModule.validateImage(filePath),
-      /** Send `filePath` to the glasses at `address` (blank: the connected glasses) and apply it. */
-      install: (address: string, filePath: string): Promise<BesBleOtaResult> => besModule.install(address, filePath),
+      /** Send `filePath` to the connected glasses' BES over their BES update channel, and apply it. */
+      install: (filePath: string): Promise<BesBleOtaResult> => besModule.install(filePath),
       isInstalling: (): boolean => besModule.isInstalling(),
       onProgress: (listener: (event: BesBleOtaProgressEvent) => void): OtaTransportSubscription =>
         besModule.addListener("besBleOtaProgress", listener),

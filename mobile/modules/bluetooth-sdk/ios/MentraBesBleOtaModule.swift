@@ -5,12 +5,10 @@ import Foundation
 #endif
 
 /// Expo surface for the Mentra Live 2 BES firmware update over BLE on iOS: the phone sends
-/// `update_ota.bin` straight to the BES2700's OTA GATT service, without the glasses' Android side.
-/// The iOS twin of MentraBesBleOtaModule.kt, with the same JS API (src/bes-ble-ota).
-///
-/// iOS has no Bluetooth addresses: `install` takes the iOS identifier (a UUID) of the glasses, or
-/// a blank address for the Mentra Live glasses the SDK is connected to right now. The app must
-/// stay in the foreground: iOS gives a backgrounded app only a short grace period.
+/// `update_ota.bin` to the BES2700 over the connected glasses' BES update channel, without the
+/// glasses' Android side. The iOS twin of MentraBesBleOtaModule.kt, with the same JS API
+/// (src/bes-ble-ota). The app must stay in the foreground: iOS gives a backgrounded app only a
+/// short grace period.
 public class MentraBesBleOtaModule: Module {
     private let worker = DispatchQueue(label: "com.mentra.besbleota.worker")
     private let lock = NSLock()
@@ -31,7 +29,7 @@ public class MentraBesBleOtaModule: Module {
             return self.running
         }
 
-        AsyncFunction("install") { (address: String, filePath: String, promise: Promise) in
+        AsyncFunction("install") { (filePath: String, promise: Promise) in
             self.lock.lock()
             if self.running {
                 self.lock.unlock()
@@ -41,13 +39,13 @@ public class MentraBesBleOtaModule: Module {
             self.running = true
             self.lock.unlock()
             Task { @MainActor in
-                let target = Self.peripheralId(address)
+                let channel = Self.attachChannel()
                 self.worker.async {
                     defer {
                         self.lock.lock(); self.running = false; self.lock.unlock()
                     }
                     do {
-                        promise.resolve(try self.install(target, filePath))
+                        promise.resolve(try self.install(channel, filePath))
                     } catch {
                         let message = error.localizedDescription
                         Bridge.log("BesBleOta: BES BLE OTA failed: \(message)")
@@ -59,39 +57,27 @@ public class MentraBesBleOtaModule: Module {
         }
     }
 
-    /// The glasses to update: a UUID as given, or the Mentra Live glasses connected now.
+    /// The connected glasses' BES update channel, on their one Bluetooth link.
     @MainActor
-    private static func peripheralId(_ address: String) -> Result<UUID, BesBleOtaError> {
-        let trimmed = address.trimmingCharacters(in: .whitespaces)
-        if !trimmed.isEmpty {
-            guard let id = UUID(uuidString: trimmed) else {
-                return .failure(BesBleOtaError(
-                    message: "iOS identifies glasses by UUID, not \(trimmed): pass a blank address for the connected glasses"
-                ))
-            }
-            return .success(id)
-        }
+    private static func attachChannel() -> Result<MentraLiveBesUpdateChannel, Error> {
         guard let live = DeviceManager.shared.sgc as? MentraLive else {
             return .failure(BesBleOtaError(message: "No Mentra Live glasses are connected"))
         }
-        guard let id = live.connectedPeripheralIdentifier else {
-            return .failure(BesBleOtaError(message: "The connected glasses have no Bluetooth identifier yet"))
-        }
-        return .success(id)
+        return Result { try live.attachBesUpdateChannel() }
     }
 
-    private func install(_ target: Result<UUID, BesBleOtaError>, _ filePath: String) throws -> [String: Any] {
+    private func install(_ attached: Result<MentraLiveBesUpdateChannel, Error>, _ filePath: String) throws -> [String: Any] {
+        // An attached channel is closed whatever happens next, so the link stops routing to it.
+        let channel = try attached.get()
+        defer { channel.close() }
         emit("validating", 0, 0, "Checking \(filePath)")
         let image = try BesBleOtaImage.read(filePath)
-        let peripheralId = try target.get()
         let background = beginBackgroundTime()
         defer { endBackgroundTime(background) }
 
-        let gatt = BesBleOtaGatt(peripheralId: peripheralId)
-        defer { gatt.close() }
-        emit("connecting", 0, image.count, "Connecting to the BES OTA service")
-        try gatt.open()
-        let session = BesBleOtaSession(link: gatt)
+        emit("connecting", 0, image.count, "Opening the BES update channel")
+        try channel.open()
+        let session = BesBleOtaSession(link: try BesBleOtaChannelLink(channel))
         try session.transfer(image) { sent, total in
             self.emit("transferring", sent, total, "Segment verified at \(sent) of \(total) bytes")
         }
@@ -99,14 +85,13 @@ public class MentraBesBleOtaModule: Module {
         do {
             try session.apply()
         } catch {
-            if gatt.isConnected { throw error }
-            // The BES can reboot before its Apply reply reaches us.
+            if channel.isConnected { throw error }
             Bridge.log("BesBleOta: BLE dropped before the Apply reply arrived: \(error.localizedDescription)")
             emit("rebooting", image.count, image.count, "Apply reply not seen; check the version after the reboot")
             return result(image, applyConfirmed: false, disconnected: true)
         }
         emit("rebooting", image.count, image.count, "BES confirmed Apply, waiting for it to reboot")
-        let disconnected = gatt.awaitDisconnect(seconds: 40)
+        let disconnected = channel.awaitLinkLost(timeout: 40)
         emit("done", image.count, image.count, disconnected ? "BES rebooted" : "BES confirmed Apply but kept the link")
         return result(image, applyConfirmed: true, disconnected: disconnected)
     }
