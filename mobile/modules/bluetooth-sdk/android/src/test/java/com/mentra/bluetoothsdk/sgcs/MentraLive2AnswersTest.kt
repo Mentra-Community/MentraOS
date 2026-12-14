@@ -1,0 +1,97 @@
+package com.mentra.bluetoothsdk.sgcs
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.VersionInfoResponseAccumulator
+import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.MessageType
+import java.time.Duration
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+
+/**
+ * Mentra Live 2 answers the phone's requests; each answer reaches what the SDK waits for: the
+ * settings ack, the LED response and the crash-report ack for the phone's own request, failures
+ * included, and the version answer for its request_id.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], shadows = [G1PairingTest.ShadowLc3Cpp::class], instrumentedPackages = ["com.mentra.lc3Lib"])
+@LooperMode(LooperMode.Mode.PAUSED)
+class MentraLive2AnswersTest {
+    private val failed = MessageNode.Answer(null, "camera_busy", "Camera is busy")
+
+    @Test fun `a failed setting is a settings_ack error for its request`() {
+        val told = told { live ->
+            call(live, "emitSettingsAnswer", "camera_fov", JSONObject().put("request_id", "settings-1"), failed)
+            // A BES touch gesture setting it refused is a failure too.
+            call(live, "emitSettingsAnswer", MessageType.TOUCH_GESTURE_DEFAULT,
+                JSONObject().put("request_id", "settings-2"), MessageNode.Answer(null, "invalid", "invalid"))
+            // An ok for a setting sent with no request_id: no one waits.
+            call(live, "emitSettingsAnswer", "button_photo", JSONObject(), MessageNode.Answer(JSONObject(), null, null))
+        }
+        val acks = told.filter { it.first == "settings_ack" }.map { it.second }
+        assertEquals(2, acks.size)
+        assertEquals("settings-1", acks[0]["requestId"])
+        assertEquals("error", acks[0]["status"])
+        assertEquals("camera_busy", acks[0]["errorCode"])
+        assertEquals("camera_fov", acks[0]["setting"])
+        assertEquals("error", acks[1]["status"])
+    }
+
+    @Test fun `the LED and crash-report answers reach their waiters`() {
+        val told = told { live ->
+            call(live, "emitRgbLedAnswer", JSONObject().put("requestId", "led-1"), failed)
+            call(live, "emitBesCrashReportedAck",
+                JSONObject().put("incidentKey", "k1").put("reportId", "rep_1"),
+                MessageNode.Answer(null, "unknown_incident", "unknown"))
+        }.toMap()
+        assertEquals("led-1", told.getValue("rgb_led_control_response")["requestId"])
+        assertEquals("error", told.getValue("rgb_led_control_response")["state"])
+        val ack = told.getValue("bes_crash_reported_ack")
+        assertEquals("k1", ack["incidentKey"])
+        assertEquals(false, ack["ok"])
+        assertEquals("unknown_incident", ack["error"])
+    }
+
+    @Test fun `the version answer completes its request and names the Wi-Fi protocol`() {
+        val told = told { live ->
+            MentraLive::class.java.getDeclaredMethod("processMentraLive2Version", JSONObject::class.java, String::class.java)
+                .apply { isAccessible = true }
+                .invoke(live, JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"), "request-1")
+        }.toMap()
+        val info = told.getValue("version_info")
+        assertEquals("request-1", info[VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY])
+        assertEquals(1, info["wifiForgetResultVersion"])
+        assertEquals(1, info["savedWifiNetworksVersion"])
+        assertTrue((info["versionInfoType"] as String) == "version_info")
+    }
+
+    private fun call(live: MentraLive, name: String, vararg args: Any) {
+        val types = args.map { if (it is String) String::class.java else it.javaClass }.toTypedArray()
+        MentraLive::class.java.getDeclaredMethod(name, *types).apply { isAccessible = true }.invoke(live, *args)
+    }
+
+    private fun told(work: (MentraLive) -> Unit): List<Pair<String, Map<String, Any?>>> {
+        Bridge.initialize(ApplicationProvider.getApplicationContext())
+        val live = MentraLive()
+        val told = mutableListOf<Pair<String, Map<String, Any?>>>()
+        val sink = Bridge.addEventSink { type, body -> told.add(type to body.toMap()) }
+        try {
+            work(live)
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            Bridge.removeEventSink(sink)
+            live.destroy()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        }
+        return told
+    }
+}

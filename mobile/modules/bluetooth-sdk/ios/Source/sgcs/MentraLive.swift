@@ -3057,26 +3057,6 @@ class MentraLive: NSObject, SGCManager {
         sendJson(json, wakeUp: true)
     }
 
-    @objc func startRecordVideo() {
-        let json: [String: Any] = ["type": "start_record_video"]
-        sendJson(json, wakeUp: true)
-    }
-
-    @objc func stopRecordVideo() {
-        let json: [String: Any] = ["type": "stop_record_video"]
-        sendJson(json, wakeUp: true)
-    }
-
-    @objc func startVideoStream() {
-        let json: [String: Any] = ["type": "start_video_stream"]
-        sendJson(json, wakeUp: true)
-    }
-
-    @objc func stopVideoStream() {
-        let json: [String: Any] = ["type": "stop_video_stream"]
-        sendJson(json, wakeUp: true)
-    }
-
     // MARK: - Command Queue
 
     class PendingMessage {
@@ -3929,6 +3909,13 @@ class MentraLive: NSObject, SGCManager {
         return body
     }
 
+    /// True, logged, on Mentra Live 2, which has no message for Mentra Live's `command`.
+    private func noLive2Message(_ command: String) -> Bool {
+        guard isMentraLive2 else { return false }
+        Bridge.log("LIVE: \(command) isn't a Mentra Live 2 message, not sent")
+        return true
+    }
+
     /// Event `type` to `to` through the glasses transport.
     private func sendLive2(_ to: String, _ type: MessageType, _ body: [String: Any]) -> Bool {
         let id = trackLive2Message()
@@ -3943,43 +3930,139 @@ class MentraLive: NSObject, SGCManager {
         return true
     }
 
-    /// Request `type` of `to`: `ok` hears its ok's body on the main thread.
+    /// Request `type` of `to`: `onAnswer` hears its answer on the main thread.
     private func requestLive2(
         _ to: String,
         _ type: MessageType,
         _ body: [String: Any],
-        ok: @escaping ([String: Any]) -> Void
+        timeoutMs: Int64 = MessageNode.requestTimeoutMs,
+        onAnswer: @escaping (MessageNode.Answer) -> Void
     ) -> Bool {
         let id = trackLive2Message()
-        GlassesTransport.shared.messages.request(to, type.rawValue, body) { [weak self] answer in
+        GlassesTransport.shared.messages.request(to, type.rawValue, body, timeoutMs: timeoutMs) { [weak self] answer in
             DispatchQueue.main.async {
-                if answer.ok {
-                    ok(answer.body ?? [:])
-                } else {
+                if !answer.ok {
                     Bridge.log("LIVE: transport: \(type.rawValue) failed: \(answer.code ?? "?") \(answer.message ?? "")")
                 }
+                if to == Nodes.asg, answer.ok { self?.noteLive2AsgSession() }
+                onAnswer(answer)
                 self?.finishDelivery(id, delivered: answer.code != Codes.unreachable)
             }
         }
         return true
     }
 
-    /// A message to the ASG client from the generic path, as an event: its type must be a message
-    /// type.
+    /// Mentra Live 2: the settings the ASG client answers as requests, by type, each with the
+    /// setting its settings_ack names.
+    static let live2Settings: [MessageType: String] = [
+        .setGalleryServerEnabled: "gallery_server",
+        .saveInGalleryMode: "gallery_mode",
+        .cameraFovSetting: "camera_fov",
+        .cameraFovOverride: "camera_fov_override",
+        .cameraFovOverrideRelease: "camera_fov_override",
+        .cameraTuningConfig: "camera_tuning",
+        .buttonPhotoSetting: "button_photo",
+        .buttonVideoRecordingSetting: "button_video_recording",
+        .buttonMaxRecordingTime: "button_max_recording_time",
+    ]
+    /// Longer than any SDK wait on a setting (an FOV change's is 45 s): the SDK's own wait ends it.
+    static let live2SettingsTimeoutMs: Int64 = 60000
+    /// Mentra Live 2: the IMU commands, which the ASG client answers as requests.
+    static let live2ImuCommands: Set<MessageType> = [
+        .imuSingle, .imuStreamStart, .imuStreamStop, .imuSubscribeGesture, .imuUnsubscribeGesture,
+    ]
+
+    /// A message to the ASG client from the generic path: its type must be a message type. The
+    /// commands whose answer someone reads go as requests, each answer to its reader.
     private func sendLive2Json(_ json: [String: Any]) -> Bool {
         let name = json["type"] as? String ?? ""
         guard let type = MessageType(rawValue: name) else {
             Bridge.log("LIVE: transport: \(name.isEmpty ? "a message with no type" : name) isn't a Mentra Live 2 message, not sent")
             return false
         }
-        return sendLive2(Nodes.asg, type, json)
+        if let setting = Self.live2Settings[type] {
+            return requestLive2(Nodes.asg, type, json, timeoutMs: Self.live2SettingsTimeoutMs) { [weak self] answer in
+                self?.emitSettingsAnswer(setting, request: json, answer)
+            }
+        }
+        switch type {
+        case .rgbLedControlOn, .rgbLedControlOff:
+            return requestLive2(Nodes.asg, type, json) { answer in
+                Self.emitRgbLedAnswer(request: json, answer)
+            }
+        case .besCrashReported:
+            return requestLive2(Nodes.asg, type, json) { answer in
+                Self.emitBesCrashReportedAck(request: json, answer)
+            }
+        case _ where Self.live2ImuCommands.contains(type):
+            return requestLive2(Nodes.asg, type, json) { answer in
+                if answer.ok {
+                    Bridge.log("LIVE: IMU \(type.rawValue) acknowledged: \(answer.body ?? [:])")
+                } else {
+                    Bridge.log("LIVE: IMU error: \(answer.message ?? answer.code ?? "?")")
+                }
+            }
+        default:
+            return sendLive2(Nodes.asg, type, json)
+        }
+    }
+
+    /// Mentra Live 2: the answer to a settings request, as `setting`'s settings_ack for the
+    /// request's request_id. An ok with no body answers a setting sent with no request_id, which no
+    /// one waits for.
+    func emitSettingsAnswer(_ setting: String, request: [String: Any], _ answer: MessageNode.Answer) {
+        var ack: [String: Any] = answer.ok
+            ? answer.body ?? [:]
+            : ["status": "error", "error_code": answer.code ?? Codes.failed,
+               "error_message": answer.message ?? answer.code ?? Codes.failed]
+        let requestId = request["request_id"] as? String ?? ""
+        if answer.ok, ack.isEmpty, requestId.isEmpty { return }
+        if ack["setting"] == nil { ack["setting"] = setting }
+        if !requestId.isEmpty { ack["request_id"] = requestId }
+        emitSettingsAck(ack)
+    }
+
+    /// Mentra Live 2: an RGB LED command's answer, as the rgb_led_control_response for its requestId.
+    static func emitRgbLedAnswer(request: [String: Any], _ answer: MessageNode.Answer) {
+        Bridge.sendRgbLedControlResponse(
+            requestId: request["requestId"] as? String ?? "", success: answer.ok, error: answer.code
+        )
+    }
+
+    /// Mentra Live 2: bes_crash_reported's answer, as the bes_crash_reported_ack the SDK waits for.
+    static func emitBesCrashReportedAck(request: [String: Any], _ answer: MessageNode.Answer) {
+        var ack: [String: Any] = [
+            "incidentKey": request["incidentKey"] as? String ?? "",
+            "reportId": request["reportId"] as? String ?? "",
+            "ok": answer.ok,
+        ]
+        if !answer.ok { ack["error"] = answer.code ?? Codes.failed }
+        Bridge.log("LIVE: bes_crash_reported_ack incidentKey=\(ack["incidentKey"] ?? "") ok=\(answer.ok) \(answer.code ?? "")")
+        Bridge.sendTypedMessage("bes_crash_reported_ack", body: ack)
+    }
+
+    /// Mentra Live 2: the ASG client's session, which payloads naming a session (`sid`) carry, as
+    /// Mentra Live's glasses_ready tells it: stream control and the Wi-Fi protocol start under it.
+    private func noteLive2AsgSession() {
+        guard let ses = GlassesTransport.shared.messages.session(Nodes.asg) else { return }
+        let sid = Self.live2Sid(ses)
+        guard sid != glassesSessionId else { return }
+        glassesSessionId = sid
+        streamControlVersion = 1
+        Bridge.sendTypedMessage("wifi_protocol_session_ready", body: ["sid": sid])
+        Bridge.sendTypedMessage("stream_control_ready", body: ["sid": sid, "streamControlVersion": 1])
+    }
+
+    /// A session as payloads name it (sid): eight hex digits, as the ASG client writes its own.
+    static func live2Sid(_ ses: Int64) -> String {
+        String(format: "%08llx", ses)
     }
 
     /// Request `type` of the BES: its ok goes to the BES reader.
     @discardableResult
     private func requestLive2Bes(_ type: MessageType, _ body: [String: Any]) -> Bool {
         requestLive2(Nodes.bes, type, body) { [weak self] answer in
-            self?.handleLive2BesMessage(type.rawValue, answer)
+            if answer.ok { self?.handleLive2BesMessage(type.rawValue, answer.body ?? [:]) }
         }
     }
 
@@ -3999,6 +4082,7 @@ class MentraLive: NSObject, SGCManager {
             handleLive2BesMessage(type.rawValue, event.body)
             return
         }
+        if event.from == Nodes.asg { noteLive2AsgSession() }
         processJsonObject(renamed(event.body, type))
     }
 
@@ -5302,6 +5386,9 @@ class MentraLive: NSObject, SGCManager {
 
     /// MainActor performs identity validation and queue insertion without suspension.
     func sendWifiAdbState(_ enabled: Bool, expectedBluetoothMac: String) throws {
+        if noLive2Message("set_wifi_adb_state") {
+            throw BluetoothSdkError(code: "command_send_failed", message: "Mentra Live 2 has no Wi-Fi debugging message.")
+        }
         guard expectedBluetoothMac.range(of: "^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", options: .regularExpression) != nil,
               let identity = wifiAdbPeerIdentity,
               identity.mac.caseInsensitiveCompare(expectedBluetoothMac) == .orderedSame,
@@ -5320,6 +5407,7 @@ class MentraLive: NSObject, SGCManager {
     }
 
     func sendWifiAdbState(_ enabled: Bool) {
+        if noLive2Message("set_wifi_adb_state") { return }
         Bridge.log("LIVE: 🔧 Sending Wi-Fi ADB state: \(enabled)")
 
         let json: [String: Any] = [
@@ -5545,9 +5633,7 @@ class MentraLive: NSObject, SGCManager {
         if isMentraLive2 {
             let body: [String: Any] = ["request_id": requestId, "gesture": gesture.rawValue, "enabled": enabled]
             _ = requestLive2(Nodes.bes, .touchGestureDefault, body) { [weak self] answer in
-                var ack = body.merging(answer) { _, answered in answered }
-                ack["setting"] = MessageType.touchGestureDefault.rawValue
-                self?.emitSettingsAck(ack)
+                self?.emitSettingsAnswer(MessageType.touchGestureDefault.rawValue, request: body, answer)
             }
             return
         }
@@ -5593,6 +5679,7 @@ class MentraLive: NSObject, SGCManager {
     /// Called when user approves an update (onboarding or background mode).
     /// Triggers glasses to begin download and installation.
     func sendOtaStart(otaVersionUrl: String?) {
+        if noLive2Message("ota_start") { return }
         Bridge.log("LIVE: 📱 Sending ota_start command to glasses")
 
         var json: [String: Any] = [
@@ -5608,6 +5695,7 @@ class MentraLive: NSObject, SGCManager {
     }
 
     func sendOtaQueryStatus() {
+        if noLive2Message("ota_query_status") { return }
         Bridge.log("LIVE: 📱 Sending ota_query_status command to glasses")
 
         let json: [String: Any] = [
@@ -6834,6 +6922,8 @@ class MentraLive: NSObject, SGCManager {
     }
 
     private func sendBleMtuConfig() {
+        // No Mentra Live 2 node reads set_ble_mtu.
+        if isMentraLive2 { return }
         let effectiveMtu = min(currentMtu, bes2700MtuLimit)
         let json: [String: Any] = [
             "type": "set_ble_mtu",
@@ -7527,8 +7617,8 @@ class MentraLive: NSObject, SGCManager {
             json["request_id"] = requestId
         }
         if isMentraLive2 {
-            _ = requestLive2(Nodes.asg, MessageType.version, [:]) { [weak self] body in
-                self?.handleLive2Version(body, requestId: requestId)
+            _ = requestLive2(Nodes.asg, MessageType.version, [:]) { [weak self] answer in
+                if answer.ok { self?.handleLive2Version(answer.body ?? [:], requestId: requestId) }
             }
             return
         }
@@ -7536,12 +7626,19 @@ class MentraLive: NSObject, SGCManager {
         sendJson(json, wakeUp: true)
     }
 
-    /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`.
+    /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`. Every Mentra
+    /// Live 2 ASG client takes the Wi-Fi forget and saved-networks protocol (version 1), under its
+    /// session.
     func handleLive2Version(_ body: [String: Any], requestId: String?) {
         versionInfoRequestSession = nil
         let version: (String) -> String? = { (body[$0] as? String) ?? (body[$0] as? NSNumber)?.stringValue }
-        var fields: [String: Any] = [:]
+        var fields: [String: Any] = [
+            "version_info_type": "version_info",
+            "wifi_forget_result_version": 1,
+            "saved_wifi_networks_version": 1,
+        ]
         if let requestId { fields["request_id"] = requestId }
+        if let ses = GlassesTransport.shared.messages.session(Nodes.asg) { fields["sid"] = Self.live2Sid(ses) }
         if let asg = version("asg") {
             fields["build_number"] = asg
             DeviceStore.shared.apply("glasses", "buildNumber", asg)
@@ -9467,7 +9564,8 @@ extension MentraLive {
 
     /// Enable or disable the sr_micrms readout.
     func setMicRmsTelemetry(_ enabled: Bool) {
-        guard connectedPeripheral != nil, txCharacteristic != nil, peerMicTuning else { return }
+        // Every Mentra Live 2 BES has it.
+        guard connectedPeripheral != nil, txCharacteristic != nil, peerMicTuning || isMentraLive2 else { return }
         sendMicTuningCommand("cs_micrms", .micLevel, body: ["on": enabled ? 1 : 0])
     }
 

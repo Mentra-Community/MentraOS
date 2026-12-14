@@ -10,7 +10,6 @@ export type MessageType =
   | "bes_crash_reported"
   | "ble_photo_ready"
   | "bluetooth_address"
-  | "bluetooth_state"
   | "button"
   | "button_max_recording_time"
   | "button_mode_setting"
@@ -33,8 +32,6 @@ export type MessageType =
   | "disconnect_wifi"
   | "download"
   | "enable_android_audio"
-  | "error"
-  | "factory_reset"
   | "fetch_photo"
   | "file"
   | "firmware_update"
@@ -47,13 +44,12 @@ export type MessageType =
   | "glasses_heat"
   | "heat"
   | "hello"
-  | "hfp_state"
   | "hotspot"
   | "hotspot_error"
   | "hotspot_keepalive"
   | "i2s_ready"
+  | "imu_error"
   | "imu_gesture_response"
-  | "imu_gesture_subscribed"
   | "imu_response"
   | "imu_sample"
   | "imu_single"
@@ -167,7 +163,6 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "bes_crash_reported",
   "ble_photo_ready",
   "bluetooth_address",
-  "bluetooth_state",
   "button",
   "button_max_recording_time",
   "button_mode_setting",
@@ -190,8 +185,6 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "disconnect_wifi",
   "download",
   "enable_android_audio",
-  "error",
-  "factory_reset",
   "fetch_photo",
   "file",
   "firmware_update",
@@ -204,13 +197,12 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "glasses_heat",
   "heat",
   "hello",
-  "hfp_state",
   "hotspot",
   "hotspot_error",
   "hotspot_keepalive",
   "i2s_ready",
+  "imu_error",
   "imu_gesture_response",
-  "imu_gesture_subscribed",
   "imu_response",
   "imu_sample",
   "imu_single",

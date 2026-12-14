@@ -4,9 +4,10 @@ language: C (the BES), Kotlin (the shared module: Android and the ASG), Swift an
 Code names a type only through these, so a renamed or removed type fails to compile.
 
   python3 scripts/gen-glasses-message-types.py          # write
-  python3 scripts/gen-glasses-message-types.py --check  # fail if a written file is stale
+  python3 scripts/gen-glasses-message-types.py --check  # fail if a written file is stale, or if
+                                                        # code names a type with a raw literal
 """
-import json, os, re, sys
+import collections, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SDK = os.path.dirname(HERE)
@@ -97,6 +98,70 @@ OUT = {
 }
 
 
+# Where code sends, reads or registers a message, it names the type with a generated constant
+# (MessageType, M8_T_). These find a raw string literal there instead. A literal that isn't a
+# message type carries NOT_A_TYPE on its line.
+LIT = r'"([a-z][a-z0-9_]*)"'
+LITERAL_PATTERNS = {
+    "c": [r'"type"\s*,\s*' + LIT, r'\\"type\\"\s*:\s*\\"([a-z_]+)',
+          r'\bstrn?cmp\s*\(\s*[\w>.-]*type\w*\s*(?:->\s*valuestring)?\s*,\s*' + LIT,
+          r'\b(?:m8_bes_msg_(?:event|request|send)|m8_msg_(?:send|request))\s*\([^,;]+,\s*' + LIT,
+          r'\b(?:m8_bes_msg_on_(?:event|request)|mentra_uart_event)\s*\(\s*' + LIT,
+          r'\bm8_msg_on_(?:event|request)\s*\([^,;]+,\s*' + LIT],
+    "java": [r'put\(\s*"type"\s*,\s*' + LIT, r'\bonEvent\s*\([^,;]+,\s*' + LIT, r'\bonRequest\s*\(\s*' + LIT,
+             r'\b(?:send|request|sendMessage|requestMessage)\s*\(\s*Nodes\.\w+\s*,\s*' + LIT,
+             r'\bbesRequest\s*\(\s*' + LIT],
+    "swift": [r'"type"\s*:\s*' + LIT, r'MessageType\(rawValue:\s*' + LIT,
+              r'\b(?:sendLive2|requestLive2)\s*\(\s*Nodes\.\w+\s*,\s*' + LIT,
+              r'\bGlassesTransport\.shared\.(?:send|request)\s*\([^,]+,\s*' + LIT],
+}
+LANGUAGE = {".c": "c", ".cpp": "c", ".h": "c", ".java": "java", ".kt": "java", ".swift": "swift"}
+NOT_A_TYPE = "not a message type"
+# The glasses' code has none.
+GLASSES_CODE = ["mentra_live_2/bes", "mentra_live_2/asg_client/app/src/main"]
+# The phones' Mentra Live code still has Mentra Live's, listed in BASELINE, which only shrinks.
+PHONE_CODE = [
+    "public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLive.kt",
+    "public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLive.swift",
+]
+BASELINE = os.path.join(HERE, "glasses-message-literals.txt")
+
+
+def raw_literals(paths):
+    """'path type' for each raw type literal in the files under paths (relative to ROOT)."""
+    found = []
+    for rel in paths:
+        top = os.path.join(ROOT, rel)
+        files = [top] if os.path.isfile(top) else [
+            os.path.join(d, f) for d, _, fs in os.walk(top)
+            if not re.search(r"/(test|tests|host_tests|build|out)(/|$)", d) for f in fs]
+        for path in sorted(files):
+            lang = LANGUAGE.get(os.path.splitext(path)[1])
+            if not lang or os.path.basename(path) == "cJSON.c":
+                continue
+            for line in open(path, errors="ignore"):
+                if line.lstrip().startswith(("//", "*", "/*")) or NOT_A_TYPE in line:
+                    continue
+                for pattern in LITERAL_PATTERNS[lang]:
+                    found += [f"{os.path.relpath(path, ROOT)} {m.group(1)}" for m in re.finditer(pattern, line)]
+    return found
+
+
+def literal_problems():
+    problems = [f"  {hit}" for hit in raw_literals(GLASSES_CODE)]
+    phone = collections.Counter(raw_literals(PHONE_CODE))
+    baseline = collections.Counter(l for l in open(BASELINE).read().splitlines() if l and not l.startswith("#"))
+    present = collections.Counter({k: v for k, v in baseline.items() if os.path.exists(os.path.join(ROOT, k.split()[0]))})
+    problems += [f"  {hit}" for hit in sorted((phone - present).elements())]
+    if problems:
+        problems.insert(0, "raw message type literals: name the type with its generated constant, or mark a "
+                        f"literal that isn't one with // {NOT_A_TYPE}")
+    gone = sorted((present - phone).elements())
+    if gone:
+        problems += [f"gone from the code, delete from {os.path.relpath(BASELINE, ROOT)}:"] + [f"  {g}" for g in gone]
+    return problems
+
+
 def main():
     check = "--check" in sys.argv
     ts = types()
@@ -111,8 +176,11 @@ def main():
                 stale.append(rel)
         else:
             open(path, "w").write(text)
+    problems = literal_problems() if check else []
     if stale:
-        print("stale, run scripts/gen-glasses-message-types.py:\n  " + "\n  ".join(stale))
+        problems.insert(0, "stale, run scripts/gen-glasses-message-types.py:\n  " + "\n  ".join(stale))
+    if problems:
+        print("\n".join(problems))
         sys.exit(1)
 
 

@@ -249,6 +249,11 @@ final class MessageNode: @unchecked Sendable {
         "glasses message unhandled: \(type) from \(from) id \(id)"
     }
 
+    /// `node`'s current session: the `ses` of its last message here; nil before one.
+    func session(_ node: String) -> Int64? {
+        lock.withLock { sessions[node] }
+    }
+
     /// Hears a node that restarted, by name, until the returned closure is called.
     @discardableResult
     func addSessionListener(_ listener: @escaping (String) -> Void) -> () -> Void {

@@ -26,5 +26,9 @@ final class MentraLive2VersionTests: XCTestCase {
         XCTAssertEqual(result.buildNumber, "52")
         XCTAssertEqual(result.besFirmwareVersion, "3.5.0.12")
         XCTAssertEqual(answer[VersionInfoResponseAccumulator.responseRequestIdKey] as? String, "request-1")
+        // Every Mentra Live 2 ASG client takes the Wi-Fi forget and saved-networks protocol.
+        XCTAssertEqual(answer["versionInfoType"] as? String, "version_info")
+        XCTAssertEqual(answer["wifiForgetResultVersion"] as? Int, 1)
+        XCTAssertEqual(answer["savedWifiNetworksVersion"] as? Int, 1)
     }
 }

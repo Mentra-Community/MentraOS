@@ -165,6 +165,31 @@ class MentraLive : SGCManager() {
         private const val VOICE_ACTIVITY_DETECTION_SWITCH_TYPE = 8
         private const val LOUDNESS_GATE_SWITCH_TYPE = 10
         private const val AUTO_POWER_OFF_SWITCH_TYPE = 11
+        // Mentra Live 2: the settings the ASG client answers as requests, by type, each with the
+        // setting its settings_ack names.
+        private val MENTRA_LIVE_2_SETTINGS =
+                mapOf(
+                        MessageType.SET_GALLERY_SERVER_ENABLED to "gallery_server",
+                        MessageType.SAVE_IN_GALLERY_MODE to "gallery_mode",
+                        MessageType.CAMERA_FOV_SETTING to "camera_fov",
+                        MessageType.CAMERA_FOV_OVERRIDE to "camera_fov_override",
+                        MessageType.CAMERA_FOV_OVERRIDE_RELEASE to "camera_fov_override",
+                        MessageType.CAMERA_TUNING_CONFIG to "camera_tuning",
+                        MessageType.BUTTON_PHOTO_SETTING to "button_photo",
+                        MessageType.BUTTON_VIDEO_RECORDING_SETTING to "button_video_recording",
+                        MessageType.BUTTON_MAX_RECORDING_TIME to "button_max_recording_time",
+                )
+        // Longer than any SDK wait on a setting (an FOV change's is 45 s): the SDK's own wait ends it.
+        private const val MENTRA_LIVE_2_SETTINGS_TIMEOUT_MS = 60_000L
+        // Mentra Live 2: the IMU commands, which the ASG client answers as requests.
+        private val MENTRA_LIVE_2_IMU_COMMANDS =
+                setOf(
+                        MessageType.IMU_SINGLE,
+                        MessageType.IMU_STREAM_START,
+                        MessageType.IMU_STREAM_STOP,
+                        MessageType.IMU_SUBSCRIBE_GESTURE,
+                        MessageType.IMU_UNSUBSCRIBE_GESTURE,
+                )
         // Mic tuning field names, matching the BES cs_mictun body.
         private val MIC_TUNING_FIELDS =
                 listOf("gain", "open", "close", "attack", "hang", "sp_open", "sp_close", "sp_hold")
@@ -4735,7 +4760,68 @@ class MentraLive : SGCManager() {
         if (MessageType.TAKE_PHOTO == type) {
             transportLog("LIVE: PHOTO PIPELINE [4/4] glasses messages — " + summarizeOutgoingMessage(json), bridgeLogging)
         }
-        return sendMessage(Nodes.ASG, type, message, onSent)
+        // The commands whose answer someone reads go as requests, each answer to its reader.
+        val setting = MENTRA_LIVE_2_SETTINGS[type]
+        return when {
+            setting != null ->
+                    requestMessage(Nodes.ASG, type, message, MENTRA_LIVE_2_SETTINGS_TIMEOUT_MS, onSent) {
+                        emitSettingsAnswer(setting, message, it)
+                    }
+            type == MessageType.RGB_LED_CONTROL_ON || type == MessageType.RGB_LED_CONTROL_OFF ->
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { emitRgbLedAnswer(message, it) }
+            type == MessageType.BES_CRASH_REPORTED ->
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { emitBesCrashReportedAck(message, it) }
+            type in MENTRA_LIVE_2_IMU_COMMANDS ->
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { logImuAnswer(type, it) }
+            else -> sendMessage(Nodes.ASG, type, message, onSent)
+        }
+    }
+
+    /**
+     * Mentra Live 2: the answer to a settings request, as [setting]'s settings_ack for the
+     * request's request_id. An ok with no body answers a setting sent with no request_id, which no
+     * one waits for.
+     */
+    private fun emitSettingsAnswer(setting: String, request: JSONObject, answer: MessageNode.Answer) {
+        val ack =
+                if (answer.ok) JSONObject((answer.body ?: JSONObject()).toString())
+                else JSONObject().put("status", "error").put("error_code", answer.code)
+                        .put("error_message", answer.message ?: answer.code)
+        val requestId = request.optString("request_id")
+        if (answer.ok && ack.length() == 0 && requestId.isEmpty()) return
+        if (!ack.has("setting")) ack.put("setting", setting)
+        if (requestId.isNotEmpty()) ack.put("request_id", requestId)
+        emitSettingsAck(ack)
+    }
+
+    /** Mentra Live 2: an RGB LED command's answer, as the rgb_led_control_response for its requestId. */
+    private fun emitRgbLedAnswer(request: JSONObject, answer: MessageNode.Answer) {
+        Bridge.sendRgbLedControlResponse(request.optString("requestId"), answer.ok, answer.code)
+    }
+
+    /** Mentra Live 2: bes_crash_reported's answer, as the bes_crash_reported_ack the SDK waits for. */
+    private fun emitBesCrashReportedAck(request: JSONObject, answer: MessageNode.Answer) {
+        val ack = mutableMapOf<String, Any>(
+                "incidentKey" to request.optString("incidentKey"),
+                "reportId" to request.optString("reportId"),
+                "ok" to answer.ok,
+        )
+        if (!answer.ok) ack["error"] = answer.code ?: Codes.FAILED
+        Bridge.log("LIVE: bes_crash_reported_ack incidentKey=${ack["incidentKey"]} ok=${answer.ok} ${answer.code ?: ""}")
+        Bridge.sendTypedMessage("bes_crash_reported_ack", ack)
+    }
+
+    /** Mentra Live 2: an IMU command's answer; the readings come as their own events. */
+    private fun logImuAnswer(type: String, answer: MessageNode.Answer) {
+        if (answer.ok) Bridge.log("LIVE: IMU $type acknowledged: ${answer.body ?: ""}")
+        else Log.e(TAG, "IMU error: ${answer.message ?: answer.code}")
+    }
+
+    /** True, logged, on Mentra Live 2, which has no message for Mentra Live's [command]. */
+    private fun noMentraLive2Message(command: String): Boolean {
+        if (!isMentraLive2()) return false
+        Bridge.log("LIVE: $command isn't a Mentra Live 2 message, not sent")
+        return true
     }
 
     /** An event to a node of Mentra Live 2. Delivery follows the acknowledgement. */
@@ -4767,7 +4853,10 @@ class MentraLive : SGCManager() {
         GlassesTransport.shared.messages.request(to, type, body, timeoutMs = timeoutMs) { answer ->
             delivery.finish(answer.code != Codes.UNREACHABLE)
             if (!answer.ok) Bridge.log("LIVE: glasses messages: $type to $to failed: ${answer.code} ${answer.message ?: ""}")
-            gattLifecycleHandler.post { onAnswer(answer) }
+            gattLifecycleHandler.post {
+                if (to == Nodes.ASG && answer.ok) noteAsgSession()
+                onAnswer(answer)
+            }
         }
         onSent?.invoke()
         return true
@@ -4784,15 +4873,6 @@ class MentraLive : SGCManager() {
         besRequest(MessageType.SET_SWITCH, JSONObject().put(name, on))
     }
 
-    /** A request to Mentra Live 2's ASG client; its ok goes to the message reader as [type]. */
-    private fun asgRequest(type: String, message: JSONObject, timeoutMs: Long = MessageNode.REQUEST_TIMEOUT_MS): Boolean {
-        val body = JSONObject(message.toString()).put("type", type)
-        return requestMessage(Nodes.ASG, type, body, timeoutMs) { answer ->
-            if (answer.ok) noteAsgSession()
-            if (answer.ok) processJsonMessage(JSONObject((answer.body ?: JSONObject()).toString()).put("type", type))
-        }
-    }
-
     /**
      * Mentra Live 2: a message came from the ASG client. Its first session on this link, or a new
      * one (it restarted), runs readiness: Mentra Live 2 is ready once the message channel is up
@@ -4803,18 +4883,18 @@ class MentraLive : SGCManager() {
         val previous = readyAsgSession
         if (ses == previous || !isConnected) return
         readyAsgSession = ses
-        val sid = java.lang.Long.toHexString(ses)
+        val sid = live2Sid(ses)
         if (previous != null) {
-            Bridge.log("LIVE: 🔁 ASG client restarted (${java.lang.Long.toHexString(previous)} -> $sid), re-running readiness")
-            Bridge.sendTypedMessage(
-                    "glasses_session_changed",
-                    mapOf("previous_sid" to java.lang.Long.toHexString(previous), "sid" to sid)
-            )
+            Bridge.log("LIVE: 🔁 ASG client restarted (${live2Sid(previous)} -> $sid), re-running readiness")
+            Bridge.sendTypedMessage("glasses_session_changed", mapOf("previous_sid" to live2Sid(previous), "sid" to sid))
         }
         Bridge.log("LIVE: 🎉 Mentra Live 2 ASG client session $sid - ready")
         markPairingTiming("glasses_ready", "audioConnected=$audioConnected queueSize=${sendQueue.size}")
         runGlassesReady(sid, 1)
     }
+
+    /** A session as payloads name it (sid): eight hex digits, as the ASG client writes its own. */
+    private fun live2Sid(ses: Long): String = "%08x".format(ses)
 
     /** An event from a node of Mentra Live 2, to the reader of its type. */
     private fun processLiveTwoEvent(event: MessageNode.Event) {
@@ -5783,9 +5863,8 @@ class MentraLive : SGCManager() {
             // Removed: version_info_1 and version_info_2 cases
             // Now handled by flexible parsing in default case below
 
-            // Mentra Live 2 answers request_version with one version_info. Mentra Live's oldest
-            // service apps sent one too, in the format below, before the chunks.
-            MessageType.VERSION -> processMentraLive2Version(json)
+            // Mentra Live's oldest service apps answered request_version with one version_info, in
+            // the format below, before the chunks.
             "version_info" -> {
                 // Process version information from ASG client (legacy single-message format)
                 Bridge.log("LIVE: Received version info from ASG client")
@@ -6016,13 +6095,18 @@ class MentraLive : SGCManager() {
      * chunks, or Mentra Live 2's one version_info, the ok of request_version.
      */
     /**
-     * Mentra Live 2's answer to `version`: {asg: the ASG client's versionCode, bes: the BES
-     * firmware version, system: the system build number}, all strings.
+     * Mentra Live 2's answer to `version`: `asg` (the ASG client's build), `bes` and `system`, as
+     * one version_info for [requestId]. Every Mentra Live 2 ASG client takes the Wi-Fi forget and
+     * saved-networks protocol (version 1), under its session.
      */
-    private fun processMentraLive2Version(json: JSONObject) {
+    private fun processMentraLive2Version(json: JSONObject, requestId: String?) {
         versionInfoAnsweredSession = bleSessionGeneration.get()
         val fields = HashMap<String, Any>()
         fields["version_info_type"] = "version_info"
+        requestId?.let { fields["request_id"] = it }
+        GlassesTransport.shared.messages.session(Nodes.ASG)?.let { fields["sid"] = live2Sid(it) }
+        fields["wifi_forget_result_version"] = 1
+        fields["saved_wifi_networks_version"] = 1
         json.optString("asg").takeIf { it.isNotEmpty() }?.let {
             fields["build_number"] = it
             DeviceStore.apply("glasses", "buildNumber", it)
@@ -7489,6 +7573,7 @@ class MentraLive : SGCManager() {
      * their default version manifest.
      */
     fun sendOtaStart(otaVersionUrl: String? = null) {
+        if (noMentraLive2Message("ota_start")) return
         try {
             val json = JSONObject()
             json.put("type", "ota_start")
@@ -7504,6 +7589,7 @@ class MentraLive : SGCManager() {
     }
 
     fun sendOtaQueryStatus() {
+        if (noMentraLive2Message("ota_query_status")) return
         try {
             val json = JSONObject()
             json.put("type", "ota_query_status")
@@ -7529,7 +7615,9 @@ class MentraLive : SGCManager() {
             json.put("type", "request_version")
             requestId?.let { json.put("request_id", it) }
             if (isMentraLive2()) {
-                asgRequest(MessageType.VERSION, json)
+                requestMessage(Nodes.ASG, MessageType.VERSION, JSONObject()) { answer ->
+                    answer.body?.takeIf { answer.ok }?.let { processMentraLive2Version(it, requestId) }
+                }
                 return
             }
             // Wake ASG so the version request and its response can finish after idle.
@@ -7545,10 +7633,8 @@ class MentraLive : SGCManager() {
         if (!isConnected) throw BluetoothSdkException("not_connected", "Mentra Live glasses are not connected.")
         val body = JSONObject().put("request_id", requestId).put("gesture", gesture.wireName).put("enabled", enabled)
         if (isMentraLive2()) {
-            requestMessage(Nodes.BES, MessageType.TOUCH_GESTURE_DEFAULT, JSONObject(body.toString())) { answer ->
-                val ack = JSONObject(body.toString())
-                answer.body?.let { answered -> answered.keys().forEach { ack.put(it, answered.get(it)) } }
-                emitSettingsAck(ack.put("setting", MessageType.TOUCH_GESTURE_DEFAULT))
+            requestMessage(Nodes.BES, MessageType.TOUCH_GESTURE_DEFAULT, body) { answer ->
+                emitSettingsAnswer(MessageType.TOUCH_GESTURE_DEFAULT, body, answer)
             }
             return
         }
@@ -11676,26 +11762,6 @@ class MentraLive : SGCManager() {
         }
     }
 
-    fun sendStartVideoStream() {
-        try {
-            val command = JSONObject()
-            command.put("type", "start_video_stream")
-            sendJson(command, true)
-        } catch (e: JSONException) {
-            throw RuntimeException(e)
-        }
-    }
-
-    fun sendStopVideoStream() {
-        try {
-            val command = JSONObject()
-            command.put("type", "stop_video_stream")
-            sendJson(command, true)
-        } catch (e: JSONException) {
-            throw RuntimeException(e)
-        }
-    }
-
     /**
      * Sends WiFi credentials to the smart glasses
      *
@@ -11806,6 +11872,9 @@ class MentraLive : SGCManager() {
     }
 
     fun sendWifiAdbStateToPeer(enabled: Boolean, expectedBluetoothMac: String) {
+        if (noMentraLive2Message("set_wifi_adb_state")) {
+            throw BluetoothSdkException("command_send_failed", "Mentra Live 2 has no Wi-Fi debugging message.")
+        }
         val generation = bleSessionGeneration.get()
         val identity = wifiAdbPeerIdentity
         if (!wifiAdbPeerMatches(expectedBluetoothMac, identity, generation,
@@ -11820,6 +11889,7 @@ class MentraLive : SGCManager() {
     }
 
     override fun sendWifiAdbState(enabled: Boolean) {
+        if (noMentraLive2Message("set_wifi_adb_state")) return
         Bridge.log("LIVE: 🔧 Sending Wi-Fi ADB state to glasses - enabled: " + enabled)
         try {
             val command = JSONObject()
@@ -13007,6 +13077,8 @@ class MentraLive : SGCManager() {
      * By sending the actual MTU, glasses can use smaller packet sizes that fit within this limit.
      */
     private fun sendBleMtuConfig(mtu: Int) {
+        // No Mentra Live 2 node reads set_ble_mtu.
+        if (isMentraLive2()) return
         try {
             val json = JSONObject()
             json.put("type", "set_ble_mtu")
@@ -13233,9 +13305,9 @@ class MentraLive : SGCManager() {
         }
     }
 
-    /** Enable or disable the sr_micrms readout. */
+    /** Enable or disable the sr_micrms readout; every Mentra Live 2 BES has it. */
     override fun setMicRmsTelemetry(enabled: Boolean) {
-        if (!isConnected || !peerMicTuning) return
+        if (!isConnected || !(peerMicTuning || isMentraLive2())) return
         val body = JSONObject()
         body.put("on", if (enabled) 1 else 0)
         sendMicTuningCommand("cs_micrms", MessageType.MIC_LEVEL, body)
