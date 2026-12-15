@@ -15,6 +15,7 @@ import {useMarkdown, type MarkedStyles, type useMarkdownHookOptions} from "react
 import {SafeAreaView} from "react-native-safe-area-context"
 import Svg, {Path, Rect} from "react-native-svg"
 
+import type {OtaInstallPart} from "../services/OtaInstallCoordinator"
 import {OTA_ERROR_ENGLISH_COPY} from "../services/OtaErrorMapping"
 import {
   MINIMUM_OTA_BATTERY_LEVEL,
@@ -85,7 +86,11 @@ const ENGLISH_COPY: Record<string, string> = {
   "ota:componentMtk": "System firmware",
   "ota:componentBes": "Bluetooth firmware",
   "ota:updateFile": "File {{current}} of {{total}} · {{component}}",
-  "ota:updatePart": "Update {{current}} of {{total}} · {{component}}",
+  "ota:partWaiting": "Waiting",
+  "ota:partPreparing": "Getting ready…",
+  "ota:partInstalling": "Installing…",
+  "ota:partDone": "Done",
+  "ota:partFailed": "Failed",
 
   "common:continue": "Continue",
   "common:done": "Done",
@@ -532,37 +537,17 @@ function OtaFlowContent({
       : state.phase === "download"
         ? "Downloading…"
         : "Installing…"
-    const component = state.step ? translate(componentCopyKey[state.step]) : null
-    const hasStepCount =
-      state.currentStep !== null &&
-      state.totalSteps !== null &&
-      state.currentStep > 0 &&
-      state.currentStep <= state.totalSteps
     return (
       <FlowPage colors={colors} icon="download" title={title}>
-        {hotspot && component ? (
-          <BodyText colors={colors}>
-            {hasStepCount
-              ? translate("ota:updatePart", {
-                  current: String(state.currentStep),
-                  total: String(state.totalSteps),
-                  component,
-                })
-              : component}
-          </BodyText>
-        ) : null}
         {state.installingApkOnly ? (
           <ActivityIndicator size="large" color={colors.foreground} />
         ) : (
           <>
             <PercentText colors={colors} percent={state.progress ?? 0} />
-            <View style={[styles.progressTrack, {backgroundColor: colors.border}]}>
-              <View
-                style={[styles.progressFill, {backgroundColor: colors.primary, width: `${state.progress ?? 0}%`}]}
-              />
-            </View>
+            <ProgressBar colors={colors} percent={state.progress ?? 0} testID="ota-overall-progress" />
           </>
         )}
+        <PartList colors={colors} parts={state.parts} translate={translate} />
         <BodyText colors={colors}>Do not disconnect your glasses.</BodyText>
         {state.versionChange && state.phase === "install" ? (
           <BodyText colors={colors}>{translate("ota:downgradeDuration")}</BodyText>
@@ -575,6 +560,7 @@ function OtaFlowContent({
     return (
       <FlowPage colors={colors} icon="download" title={translate("ota:restartingGlasses", {deviceName})}>
         <ActivityIndicator size="large" color={colors.foreground} />
+        <PartList colors={colors} parts={state.parts} translate={translate} />
         <BodyText colors={colors}>{translate("ota:restartingGlassesMessage")}</BodyText>
         <BodyText colors={colors}>{translate("ota:restartingGlassesAutomatic")}</BodyText>
       </FlowPage>
@@ -639,7 +625,7 @@ function OtaFlowContent({
         icon="alert"
         title={translate("ota:updateFailed")}>
         <BodyText colors={colors}>{failureMessage(state.error, translate)}</BodyText>
-
+        <PartList colors={colors} parts={state.parts} translate={translate} />
       </FlowPage>
     )
   }
@@ -656,6 +642,7 @@ function OtaFlowContent({
       title="Glasses disconnected">
       <BodyText colors={colors}>Reconnecting…</BodyText>
       <ActivityIndicator size="large" color={colors.foreground} />
+      <PartList colors={colors} parts={state.parts} translate={translate} />
     </FlowPage>
   )
 }
@@ -692,6 +679,61 @@ function BodyText({children, colors}: {children: React.ReactNode; colors: Mentra
 
 function PercentText({colors, percent}: {colors: MentraLiveOtaFlowTheme; percent: number}) {
   return <Text style={[styles.percent, {color: colors.primary}]}>{Math.round(percent)}%</Text>
+}
+
+function ProgressBar({colors, percent, testID}: {colors: MentraLiveOtaFlowTheme; percent: number; testID?: string}) {
+  return (
+    <View style={[styles.progressTrack, {backgroundColor: colors.border}]} testID={testID}>
+      <View style={[styles.progressFill, {backgroundColor: colors.primary, width: `${percent}%`}]} />
+    </View>
+  )
+}
+
+function partStatus(part: OtaInstallPart, translate: MentraLiveOtaFlowTranslate): string {
+  if (part.state === "waiting") return translate("ota:partWaiting")
+  if (part.state === "done") return `✓ ${translate("ota:partDone")}`
+  if (part.state === "failed") return translate("ota:partFailed")
+  if (part.percent !== null) return `${part.percent}%`
+  return translate(part.phase === "prepare" ? "ota:partPreparing" : "ota:partInstalling")
+}
+
+/** One row per part of the update, each with its own state; Mentra Live 2's move together. */
+function PartList({
+  colors,
+  parts,
+  translate,
+}: {
+  colors: MentraLiveOtaFlowTheme
+  parts: OtaInstallPart[] | undefined
+  translate: MentraLiveOtaFlowTranslate
+}) {
+  if (!parts?.length) return null
+  return (
+    <View style={[styles.parts, {borderColor: colors.border}]} testID="ota-parts">
+      {parts.map((part) => (
+        <View key={part.kind} style={styles.part} testID={`ota-part-${part.kind}`}>
+          <View style={styles.partHeader}>
+            <Text style={[styles.partName, {color: colors.foreground}]}>{translate(componentCopyKey[part.kind])}</Text>
+            <Text
+              style={[
+                styles.partStatus,
+                {
+                  color:
+                    part.state === "failed"
+                      ? colors.error
+                      : part.state === "done" || part.state === "active"
+                        ? colors.primary
+                        : colors.textDim,
+                },
+              ]}>
+              {partStatus(part, translate)}
+            </Text>
+          </View>
+          {part.state === "active" ? <ProgressBar colors={colors} percent={part.percent ?? 0} /> : null}
+        </View>
+      ))}
+    </View>
+  )
 }
 
 function ChangelogMarkdown({colors, markdown}: {colors: MentraLiveOtaFlowTheme; markdown: string}) {
@@ -920,6 +962,11 @@ const styles = StyleSheet.create({
   percent: {fontSize: 30, fontVariant: ["tabular-nums"], fontWeight: "700"},
   progressTrack: {borderRadius: 4, height: 8, maxWidth: 420, overflow: "hidden", width: "100%"},
   progressFill: {borderRadius: 4, height: 8},
+  parts: {borderRadius: 16, borderWidth: 1, gap: 16, maxWidth: 420, padding: 16, width: "100%"},
+  part: {gap: 8},
+  partHeader: {alignItems: "center", flexDirection: "row", justifyContent: "space-between"},
+  partName: {fontSize: 15, fontWeight: "600"},
+  partStatus: {fontSize: 14, fontVariant: ["tabular-nums"], fontWeight: "600"},
   changelogCard: {
     borderRadius: 16,
     borderWidth: 1,

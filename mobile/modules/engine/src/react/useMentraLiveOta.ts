@@ -22,6 +22,7 @@ import {
   shouldShowChangeWifiForOtaDownloadFailure,
 } from "../services/OtaErrorMapping"
 import type {OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
+import {installPartsPercent, type OtaInstallPart} from "../services/otaInstallParts"
 import type {OtaCheckCurrentGlassesResult} from "../services/OtaUpdateCheckService"
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "../services/OtaDeviceSession"
 import type {ReleaseChangelog} from "../facades/ota"
@@ -109,7 +110,13 @@ export type MentraLiveOtaState = {
   step: MentraLiveOtaStep | null
   currentStep: number | null
   totalSteps: number | null
+  /** The whole update's percent: the overall bar. */
   progress: number | null
+  /**
+   * Each part of the update (system, glasses app, BES) with its own state; Mentra Live 2's run at
+   * the same time. Optional for source compatibility; this hook always sets it.
+   */
+  parts?: OtaInstallPart[]
   installingApkOnly: boolean
   firmwareRestarting: boolean
   error: MentraLiveOtaError | null
@@ -200,13 +207,9 @@ function releaseChangelogsForActiveChain(): ReleaseChangelog[] {
 function installProgress(snapshot: OtaInstallSnapshot): number | null {
   if (snapshot.displayState !== "updating") return null
   const otaStatus = snapshot.otaStatus
-  const isDownload = otaStatus?.phase === "download"
-  const totalSteps = otaStatus?.totalSteps ?? 1
-  const rawPercent = isDownload
-    ? (otaStatus?.stepPercent ?? 0)
-    : totalSteps >= 2
-      ? (otaStatus?.overallPercent ?? 0)
-      : (otaStatus?.stepPercent ?? 0)
+  // The whole update's bar: the glasses weigh their steps into overallPercent.
+  const rawPercent =
+    (otaStatus?.totalSteps ?? 1) >= 2 ? (otaStatus?.overallPercent ?? 0) : (otaStatus?.stepPercent ?? 0)
   return Math.min(Math.max(rawPercent, snapshot.mtkInstallStallSimulatedPercent ?? 0, 0), 100)
 }
 
@@ -342,6 +345,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         result.updateInfo.isDowngrade === true,
         releaseRangeTargetVersion(result),
         result.releaseVersion,
+        result.updates,
       )
       if (!admission.advance) return false
 
@@ -669,11 +673,16 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       const fromVersion = offeredReleaseTransition
         ? offeredReleaseTransition.fromVersion
         : currentReleaseVersion(snapshot.appVersion)
-      beginOtaAutoChain(updateFingerprint, isVersionChange, {
-        fromVersion,
-        toVersion: releaseRangeTargetVersion(result),
-        releaseVersion: result.releaseVersion,
-      })
+      beginOtaAutoChain(
+        updateFingerprint,
+        isVersionChange,
+        {
+          fromVersion,
+          toVersion: releaseRangeTargetVersion(result),
+          releaseVersion: result.releaseVersion,
+        },
+        result.updates,
+      )
     }
     navigateToProgress()
   }, [check, deviceRevision, isVersionChange, navigateToProgress, offeredReleaseTransition, page, updateFingerprint])
@@ -760,6 +769,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         hotspotPhase: "idle",
         hotspotArtifactPercent: null,
         hotspotArtifact: null,
+        parts: [],
         phase: null,
         step: null,
         currentStep: null,
@@ -799,10 +809,9 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         const versions = errorKind === "version_info" || errorKind === "bes_version"
         error = {
           code: "check_failed",
-          message:
-            versions
-              ? "Couldn't read the glasses software versions. Keep the glasses connected and try again."
-              : "Couldn't check for updates. Please check your connection and try again.",
+          message: versions
+            ? "Couldn't read the glasses software versions. Keep the glasses connected and try again."
+            : "Couldn't check for updates. Please check your connection and try again.",
           copyKey: versions ? "ota:versionInfoFailedMessage" : "ota:checkFailedMessage",
           glassesCode: null,
         }
@@ -829,6 +838,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         hotspotPhase: "idle",
         hotspotArtifactPercent: null,
         hotspotArtifact: null,
+        parts: [],
         phase: null,
         step: null,
         currentStep: null,
@@ -933,8 +943,14 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       step: installSnapshot.otaStatus?.stepType ?? null,
       currentStep: chainStatus?.currentStep ?? null,
       totalSteps,
-      progress: installProgress(installSnapshot),
+      // With its parts known, the bar is their share of the whole update's work.
+      progress: installSnapshot.parts.length
+        ? installPartsPercent(installSnapshot.parts)
+        : installProgress(installSnapshot),
+      parts: installSnapshot.parts,
+      // An app install alone reports no percent; beside another part, the bar follows that one.
       installingApkOnly:
+        installSnapshot.parts.length <= 1 &&
         installSnapshot.otaStatus?.stepType === "apk" &&
         installSnapshot.otaStatus.phase === "install" &&
         installSnapshot.otaStatus.totalSteps === 1,

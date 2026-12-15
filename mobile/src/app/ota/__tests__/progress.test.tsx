@@ -140,7 +140,7 @@ describe("progress.tsx display states", () => {
 
   it("transitions to updating on in_progress ota_status", () => {
     setGlassesConnected()
-    const {getByText} = render(<OtaProgressScreen />)
+    const {getByText, getAllByText} = render(<OtaProgressScreen />)
 
     act(() => {
       useGlassesStore.getState().setOtaStatus({
@@ -156,12 +156,13 @@ describe("progress.tsx display states", () => {
     })
 
     expect(getByText("Downloading…")).toBeDefined()
-    expect(getByText("25%")).toBeDefined()
+    // The transfer is the first half of the part's work: the overall bar and its row both read 12%.
+    expect(getAllByText("12%")).toHaveLength(2)
   })
 
-  it("clamps displayed percent to 100 when overallPercent exceeds 100", () => {
+  it("stays below 100% until the update completes, whatever the glasses report", () => {
     setGlassesConnected()
-    const {getByText} = render(<OtaProgressScreen />)
+    const {getByText, getAllByText} = render(<OtaProgressScreen />)
 
     act(() => {
       useGlassesStore.getState().setOtaStatus({
@@ -176,7 +177,7 @@ describe("progress.tsx display states", () => {
       })
     })
 
-    expect(getByText("100%")).toBeDefined()
+    expect(getAllByText("99%")).toHaveLength(2)
   })
 
   it("transitions to complete on complete ota_status even when a target build is known in store", () => {

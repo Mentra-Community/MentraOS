@@ -130,12 +130,19 @@ function requireSize(value: unknown, what: string): number {
  * nothing more done, once the run is no longer current.
  */
 export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Promise<void> {
+  // The step's own bar: the transfer is its first half and the install its second. It never
+  // falls back: not when the install starts at 0, nor when the engine reads below the install's report.
+  let bar = 0
   const publish = (
     phase: OtaStatus["phase"],
     percent: number,
     status: OtaStatus["status"] = "in_progress",
     bytesDownloaded?: number,
-  ) =>
+  ) => {
+    bar = Math.max(
+      bar,
+      status === "complete" ? 100 : phase === "download" ? Math.floor(percent / 2) : 50 + Math.floor(percent / 2),
+    )
     run.publish({
       sessionId: PHONE_ASG_SESSION_ID,
       totalSteps: 1,
@@ -143,11 +150,12 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
       stepType: step.component === "system" ? "mtk" : "apk",
       phase,
       stepPercent: percent,
-      overallPercent: percent,
+      overallPercent: bar,
       status,
       // Bytes arriving are the transfer's liveness, whatever the rounded percent shows.
       ...(bytesDownloaded !== undefined ? {bytesDownloaded} : {}),
     })
+  }
   const running = (state: Live2State) => String(step.component === "system" ? state.system : state.asg)
   const readState = async () => (await run.request("state", {}, UPDATE_ANSWER_MS)) as Live2State
   /** The glasses' state once they answer again, or null when the run stopped or `ms` passed. */

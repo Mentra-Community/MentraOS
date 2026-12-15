@@ -492,7 +492,11 @@ const en = {
     componentMtk: "System firmware",
     componentBes: "Bluetooth firmware",
     updateFile: "File {{current}} of {{total}} · {{component}}",
-    updatePart: "Update {{current}} of {{total}} · {{component}}",
+    partWaiting: "Waiting",
+    partPreparing: "Getting ready…",
+    partInstalling: "Installing…",
+    partDone: "Done",
+    partFailed: "Failed",
     checkingForUpdates: "Checking for updates",
     checkingForUpdatesMessage:
       "Connected devices will perform automatic updates. Automatic updates can be disabled in Device Settings.",

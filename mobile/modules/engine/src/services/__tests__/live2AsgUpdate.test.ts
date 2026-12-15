@@ -191,12 +191,16 @@ describe("runLive2AsgStep", () => {
     expect(g.system).toBe(systemStep.version)
 
     const downloads = r.published.filter((s) => s.phase === "download")
-    expect(downloads.map((s) => s.overallPercent)).toEqual([0, 50, 100])
+    expect(downloads.map((s) => s.stepPercent)).toEqual([0, 50, 100])
+    // The step's bar: the transfer fills its first half, the install its second, never falling back.
+    expect(downloads.map((s) => s.overallPercent)).toEqual([0, 25, 50])
     expect(downloads[1]).toMatchObject({stepType: "mtk", bytesDownloaded: systemStep.size / 2})
-    const installs = r.published.filter((s) => s.phase === "install").map((s) => s.overallPercent)
+    const installs = r.published.filter((s) => s.phase === "install").map((s) => s.stepPercent)
     // From the install's own progress, then from the engine's.
     expect(installs).toContain(10)
     expect(installs).toContain(50)
+    const bar = r.published.map((s) => s.overallPercent)
+    expect(bar).toEqual([...bar].sort((a, b) => a - b))
     expect(g.slot).toBe("_b")
     expect(r.published.at(-1)).toMatchObject({phase: "install", overallPercent: 100, status: "complete"})
   })

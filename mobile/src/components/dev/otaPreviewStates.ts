@@ -46,6 +46,11 @@ const progress: Partial<MentraLiveOtaState> = {
   currentStep: 2,
   totalSteps: 3,
   progress: 42,
+  parts: [
+    {kind: "apk", state: "done", phase: null, percent: null},
+    {kind: "mtk", state: "active", phase: "download", percent: 30},
+    {kind: "bes", state: "waiting", phase: null, percent: null},
+  ],
 }
 
 function page(label: string, state: Partial<MentraLiveOtaState>) {
@@ -73,14 +78,38 @@ export const OTA_PREVIEW_PAGES = [
   page("Joining hotspot", {screen: "preparing_hotspot", hotspotPhase: "joining_hotspot"}),
   page("Transferring to glasses", progress),
   page("Installing firmware", {...progress, phase: "install"}),
+  page("Mentra Live 2: system and Bluetooth firmware together", {
+    ...progress,
+    phase: "install",
+    totalSteps: 1,
+    currentStep: 1,
+    progress: 61,
+    parts: [
+      {kind: "mtk", state: "active", phase: "install", percent: 48},
+      {kind: "bes", state: "active", phase: "install", percent: 74},
+    ],
+  }),
   page("Installing glasses software", {
     ...progress,
     phase: "install",
     step: "apk",
     currentStep: 1,
+    totalSteps: 1,
     installingApkOnly: true,
+    parts: [{kind: "apk", state: "active", phase: "install", percent: null}],
   }),
-  page("Installing Bluetooth firmware", {...progress, phase: "install", step: "bes", currentStep: 3}),
+  page("Installing Bluetooth firmware", {
+    ...progress,
+    phase: "install",
+    step: "bes",
+    currentStep: 3,
+    progress: 85,
+    parts: [
+      {kind: "apk", state: "done", phase: null, percent: null},
+      {kind: "mtk", state: "done", phase: null, percent: null},
+      {kind: "bes", state: "active", phase: "install", percent: 70},
+    ],
+  }),
   page("Downloading over WiFi", {...progress, transport: "wifi"}),
   page("Installing over WiFi", {...progress, transport: "wifi", phase: "install"}),
   page("Installing version change", {...progress, phase: "install", versionChange: true}),

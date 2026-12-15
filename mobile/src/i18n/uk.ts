@@ -504,7 +504,11 @@ const uk: LocaleTranslations = {
     componentMtk: "Системна прошивка",
     componentBes: "Прошивка Bluetooth",
     updateFile: "Файл {{current}} з {{total}} · {{component}}",
-    updatePart: "Оновлення {{current}} з {{total}} · {{component}}",
+    partWaiting: "Очікування",
+    partPreparing: "Підготовка…",
+    partInstalling: "Встановлення…",
+    partDone: "Готово",
+    partFailed: "Не вдалося",
     checkingForUpdates: "Пошук оновлень",
     checkingForUpdatesMessage:
       "Підключені пристрої оновлюватимуться автоматично. Автоматичні оновлення можна вимкнути в налаштуваннях пристрою.",

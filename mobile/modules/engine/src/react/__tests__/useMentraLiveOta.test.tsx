@@ -72,6 +72,7 @@ let installSnapshot: OtaInstallSnapshot = {
   hotspotArtifactPercent: 45,
   hotspotArtifact: {kind: "mtk", index: 1, totalCount: 3, artifactPercent: 45, bytesWritten: 45, contentLength: 100},
   transport: "hotspot" as const,
+  parts: [],
 }
 
 let deviceRevision = 0
@@ -237,6 +238,7 @@ describe("useMentraLiveOta", () => {
         contentLength: 100,
       },
       transport: "hotspot",
+      parts: [],
     }
   })
 

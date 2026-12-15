@@ -137,6 +137,7 @@ export type {
   OtaUpdateInfo,
   ReleaseChangelog,
   OtaSnapshot,
+  OtaInstallPart,
   OtaInstallSnapshot,
 } from "./facades/ota"
 export {

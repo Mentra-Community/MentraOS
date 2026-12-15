@@ -14,7 +14,7 @@ import type {OtaStatus} from "@mentra/bluetooth-sdk-internal"
 
 import {OtaArtifactError} from "../../modules/engine/src/services/OtaArtifactDownloader"
 import {otaArtifactFailure} from "../../modules/engine/src/services/OtaArtifactFailure"
-import {otaInstallCoordinator} from "../../modules/engine/src/services/OtaInstallCoordinator"
+import {otaInstallCoordinator, sequentialInstallParts} from "../../modules/engine/src/services/OtaInstallCoordinator"
 import type {OtaCheckCurrentGlassesResult} from "../../modules/engine/src/services/OtaUpdateCheckService"
 import {
   BES_CONTINUE_LOCKOUT_MS,
@@ -3324,11 +3324,16 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     await flushNativeStartPromise()
     useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
     useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+    // Burned, but not Done until the glasses report the new version.
+    expect(otaInstallCoordinator.snapshot().parts).toEqual([
+      {kind: "bes", state: "active", phase: "install", percent: null},
+    ])
     await jest.advanceTimersByTimeAsync(25_000)
     const snapshot = otaInstallCoordinator.snapshot()
     expect(snapshot.displayState).toBe("failed")
     expect(snapshot.errorMsg).toContain("3.5.0.3036")
     expect(snapshot.errorMsg).toContain(target)
+    expect(snapshot.parts).toEqual([{kind: "bes", state: "failed", phase: null, percent: null}])
   })
 
   it("stays unfinished through the auto-chain's 750 ms finish while the glasses report the old BES, then fails", async () => {
@@ -3492,7 +3497,13 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
         if (to !== "asg" || !glasses.up) throw new GlassesError("unreachable", "No route")
         switch (type) {
           case "state":
-            return {asg: glasses.asg, system: glasses.system, slot: "_a", engine: {...glasses.engine}, files: glasses.files}
+            return {
+              asg: glasses.asg,
+              system: glasses.system,
+              slot: "_a",
+              engine: {...glasses.engine},
+              files: glasses.files,
+            }
           case "download": {
             const size = body.size as number
             if (slowBytes) {
@@ -3650,11 +3661,20 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     expect(mockPhoneBesInstall).toHaveBeenCalledTimes(1)
     expect(glasses.requests.map((request) => request.type)).toContain("download")
     expect(glasses.files).toEqual([])
+    // Both parts move at once, each on its own row.
+    expect(otaInstallCoordinator.snapshot().parts).toEqual([
+      {kind: "mtk", state: "active", phase: "download", percent: 0},
+      {kind: "bes", state: "active", phase: "install", percent: 10},
+    ])
 
     await jest.advanceTimersByTimeAsync(60_000)
     // The BES is back on its new version; the system transfer carried on through its restart.
     expect(useGlassesStore.getState().besFirmwareVersion).toBe(besTarget)
     expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "updating", errorMsg: ""})
+    expect(otaInstallCoordinator.snapshot().parts).toEqual([
+      {kind: "mtk", state: "active", phase: "download", percent: 0},
+      {kind: "bes", state: "done", phase: null, percent: null},
+    ])
 
     await jest.advanceTimersByTimeAsync(360_000)
     expect(glasses.requests.filter((request) => request.type === "reboot")).toHaveLength(1)
@@ -3686,6 +3706,10 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     const snapshot = otaInstallCoordinator.snapshot()
     expect(snapshot.displayState).toBe("failed")
     expect(snapshot.errorMsg).toContain("GATT 133")
+    expect(snapshot.parts).toEqual([
+      {kind: "mtk", state: "waiting", phase: null, percent: null},
+      {kind: "bes", state: "failed", phase: null, percent: null},
+    ])
     expect(glasses.requests.map((request) => request.type)).not.toContain("install")
   })
 
@@ -3698,5 +3722,22 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
     expect(snapshot.displayState).toBe("failed")
     expect(snapshot.errorMsg).toContain("update_engine_error=7")
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe("sequentialInstallParts", () => {
+  it("lists the glasses' steps in their order, done before the current one and waiting after", () => {
+    const status = inProgressStatus({stepType: "mtk", phase: "install", currentStep: 2, totalSteps: 3, stepPercent: 40})
+    expect(sequentialInstallParts(["apk", "mtk", "bes"], status)).toEqual([
+      {kind: "apk", state: "done", phase: null, percent: null},
+      {kind: "mtk", state: "active", phase: "install", percent: 70},
+      {kind: "bes", state: "waiting", phase: null, percent: null},
+    ])
+    expect(sequentialInstallParts(["apk", "mtk", "bes"], null).map((part) => part.state)).toEqual([
+      "waiting",
+      "waiting",
+      "waiting",
+    ])
+    expect(sequentialInstallParts(["mtk", "bes"], {...status, status: "failed"})[0].state).toBe("failed")
   })
 })

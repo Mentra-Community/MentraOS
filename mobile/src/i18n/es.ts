@@ -516,7 +516,11 @@ const es: LocaleTranslations = {
     componentMtk: "Firmware del sistema",
     componentBes: "Firmware de Bluetooth",
     updateFile: "Archivo {{current}} de {{total}} · {{component}}",
-    updatePart: "Actualización {{current}} de {{total}} · {{component}}",
+    partWaiting: "En espera",
+    partPreparing: "Preparando…",
+    partInstalling: "Instalando…",
+    partDone: "Listo",
+    partFailed: "Error",
     checkingForUpdates: "Buscando actualizaciones",
     checkingForUpdatesMessage:
       "Los dispositivos conectados se actualizarán automáticamente. Puedes desactivar las actualizaciones automáticas en Configuración del dispositivo.",

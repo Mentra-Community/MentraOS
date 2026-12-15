@@ -21,7 +21,7 @@ import {isGlassesConnected, isGlassesReady, useGlassesStore} from "../stores/gla
 import {resolveOtaManifestUrl} from "../services/otaManifestUrl"
 import {currentOtaModelProfile} from "../services/currentOtaModelProfile"
 import {hotspotOtaVersionFor, isPhoneOtaProfile} from "../services/otaModelProfile"
-import {otaInstallCoordinator, type OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
+import {otaInstallCoordinator, type OtaInstallPart, type OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
 import {startGlassesStatusProjection} from "../services/GlassesStatusProjection"
 import {startOtaService} from "../services/OtaService"
 import {
@@ -63,6 +63,7 @@ export type {
   OtaStatus,
   OtaUpdateInfo,
   ReleaseChangelog,
+  OtaInstallPart,
   OtaInstallSnapshot,
   OtaCheckCurrentGlassesOptions,
   OtaCheckCurrentGlassesResult,

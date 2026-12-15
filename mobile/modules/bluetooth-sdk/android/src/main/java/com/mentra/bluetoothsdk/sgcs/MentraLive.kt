@@ -6131,6 +6131,8 @@ class MentraLive : SGCManager() {
         json.optString("system").takeIf { it.isNotEmpty() }?.let {
             fields["mtk_fw_version"] = it
             DeviceStore.apply("glasses", "mtkFirmwareVersion", it)
+            // Device info's "Firmware version" row.
+            DeviceStore.apply("glasses", "firmwareVersion", it)
         }
         applyAppCapabilities(fields)
         Bridge.log("LIVE: Mentra Live 2 versions: $json")

@@ -29,6 +29,16 @@ import {waitForOtaInternet} from "./OtaInternetRecovery"
 import {submitOtaFailureReport, type OtaFailureReason} from "./OtaFailureReportService"
 import {isReportedWifiDirectJoinFailure} from "./WifiDirectJoinReportService"
 import {OtaArtifactError, type OtaArtifactDownloadProgress} from "./OtaArtifactDownloader"
+import {otaAutoChainPlannedUpdates} from "./OtaAutoChain"
+import {
+  installPartsPercent,
+  parallelInstallParts,
+  PART_ORDER,
+  plannedInstallParts,
+  sequentialInstallParts,
+  settledPart,
+  type OtaInstallPart,
+} from "./otaInstallParts"
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "./OtaDeviceSession"
 import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpdateCheckService"
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
@@ -85,6 +95,9 @@ const LIVE2_BES_LEG_VERIFY_MS = 180_000
  * over the glasses' update handlers, side by side. Each leg finishes on its own; the update
  * finishes when both have.
  */
+export type {OtaInstallPart} from "./otaInstallParts"
+export {installPartsPercent, sequentialInstallParts} from "./otaInstallParts"
+
 type PhoneLegs = {
   /** The BES leg's own progress, or null when the update has no BES. */
   bes: OtaStatus | null
@@ -94,6 +107,8 @@ type PhoneLegs = {
   asg: OtaStatus | null
   asgType: "mtk" | "apk"
   failed: boolean
+  /** The leg whose failure ended the update. */
+  failedLeg: "asg" | "bes" | null
 }
 
 /**
@@ -217,6 +232,8 @@ export interface OtaInstallSnapshot {
   hotspotArtifact: OtaArtifactDownloadProgress | null
   /** Known transport for this install; recovered device sessions may not report it. */
   transport: "wifi" | "hotspot" | null
+  /** Each part of the update and how far it is, in the order the screen lists them. */
+  parts: OtaInstallPart[]
 }
 
 type OtaStartOutcome = "pending" | "acknowledged" | "rejected"
@@ -646,22 +663,33 @@ class OtaInstallCoordinator {
     const connected = isGlassesConnected(state.connection)
     const otaStatus = this.otaStatusForAttempt(state.otaStatus)
     const otaProgress = this.otaProgressForAttempt(state.otaProgress)
+    const displayState = deriveDisplayState({
+      otaStatus,
+      otaProgress,
+      connected,
+      errorMsg: this.errorMsg,
+      sawReconnectEdge: this.sawReconnectEdge,
+      legacyApkSettleHold: this.legacyApkSettleHold,
+      apkCompletedViaBuildIncrease: this.apkCompletedViaBuildIncrease,
+      besRestartRecovery: this.besRestartRecovery,
+      versionChangeConverged: this.versionChangeConverged,
+      targetsReached: this.targetsReached,
+      versionUnverified: this.live2VersionUnverified(),
+      versionChangeSession: this.versionChangeSession,
+      versionChangeAfterReboot: this.versionChangeAfterReboot && this.isInVersionChangeDetour(),
+    })
+    const updates = this.preparedCheckResult?.updates ?? []
+    const parts = plannedInstallParts(
+      this.phoneLegs
+        ? parallelInstallParts(this.phoneLegs, this.hotspotPhase !== "idle")
+        : sequentialInstallParts(updates, otaStatus, this.mtkSimulatedPercent),
+      updates,
+      otaAutoChainPlannedUpdates(),
+      // Mentra Live 2 runs its system, then its app, beside the BES.
+      currentOtaModelProfile() === "live2_sw5100" ? ["mtk", "apk", "bes"] : PART_ORDER,
+    )
     return {
-      displayState: deriveDisplayState({
-        otaStatus,
-        otaProgress,
-        connected,
-        errorMsg: this.errorMsg,
-        sawReconnectEdge: this.sawReconnectEdge,
-        legacyApkSettleHold: this.legacyApkSettleHold,
-        apkCompletedViaBuildIncrease: this.apkCompletedViaBuildIncrease,
-        besRestartRecovery: this.besRestartRecovery,
-        versionChangeConverged: this.versionChangeConverged,
-        targetsReached: this.targetsReached,
-        versionUnverified: this.live2VersionUnverified(),
-        versionChangeSession: this.versionChangeSession,
-        versionChangeAfterReboot: this.versionChangeAfterReboot && this.isInVersionChangeDetour(),
-      }),
+      displayState,
       errorMsg: this.errorMsg,
       errorCopyKey: this.errorCopyKey,
       // Keep Continue disabled while the expected BES reboot is still in flight.
@@ -678,6 +706,11 @@ class OtaInstallCoordinator {
       hotspotArtifactPercent: this.hotspotArtifactPercent,
       hotspotArtifact: this.hotspotArtifact ? {...this.hotspotArtifact} : null,
       transport: this.observedTransport,
+      // A failure the phone saw (a version that never came, a watchdog) ends the part underway.
+      parts:
+        displayState === "failed"
+          ? parts.map((part) => (part.state === "active" ? settledPart(part.kind, "failed") : part))
+          : parts,
     }
   }
 
@@ -1950,6 +1983,7 @@ class OtaInstallCoordinator {
       asg: null,
       asgType: checked.updates.includes("mtk") ? "mtk" : "apk",
       failed: false,
+      failedLeg: null,
     }
     this.phoneLegs = legs
     // The 0% watchdog listens for the glasses' ota_status download, which no leg sends.
@@ -1981,7 +2015,7 @@ class OtaInstallCoordinator {
       this.publishPhoneLegs(legs, isCurrentAttempt)
     } catch (err) {
       console.warn("[OTA_PROGRESS] Live 2 BES leg failed", err)
-      this.failPhoneLegs(legs, ownership, isCurrentAttempt, err)
+      this.failPhoneLegs(legs, ownership, isCurrentAttempt, err, "bes")
     }
   }
 
@@ -2010,9 +2044,7 @@ class OtaInstallCoordinator {
   private publishPhoneLegs(legs: PhoneLegs, isCurrentAttempt: () => boolean): void {
     if (!isCurrentAttempt() || legs.failed || this.phoneLegs !== legs) return
     const asg = legs.asg
-    const asgPercent = asg?.status === "complete" ? 100 : (asg?.overallPercent ?? 0)
-    const besPercent = legs.besDone ? 100 : Math.min(99, legs.bes?.overallPercent ?? 0)
-    const percent = legs.hasBes ? Math.round((asgPercent + besPercent) / 2) : asgPercent
+    const percent = installPartsPercent(parallelInstallParts(legs, false))
     const status: OtaStatus = {
       sessionId: PHONE_ASG_SESSION_ID,
       totalSteps: 1,
@@ -2037,9 +2069,11 @@ class OtaInstallCoordinator {
     ownership: OtaStartOwnership,
     isCurrentAttempt: () => boolean,
     err: unknown,
+    leg: "asg" | "bes",
   ): void {
     if (!isCurrentAttempt() || legs.failed) return
     legs.failed = true
+    legs.failedLeg = leg
     ownership.outcome = "rejected"
     const message = err instanceof Error ? err.message : String(err)
     const current = this.phoneStepStatus
@@ -2097,7 +2131,7 @@ class OtaInstallCoordinator {
       if (step.component === "system") useGlassesStore.getState().setMtkUpdatedThisSession(true)
     } catch (err) {
       console.warn("[OTA_PROGRESS] Live 2 update step failed", err)
-      this.failPhoneLegs(legs, ownership, isCurrentAttempt, err)
+      this.failPhoneLegs(legs, ownership, isCurrentAttempt, err, "asg")
       return
     }
     await besLeg

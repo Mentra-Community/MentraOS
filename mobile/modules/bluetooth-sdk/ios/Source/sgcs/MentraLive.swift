@@ -7663,6 +7663,8 @@ class MentraLive: NSObject, SGCManager {
         if let system = version("system") {
             fields["mtk_fw_version"] = system
             DeviceStore.shared.apply("glasses", "mtkFirmwareVersion", system)
+            // Device info's "Firmware version" row.
+            DeviceStore.shared.apply("glasses", "firmwareVersion", system)
         }
         applyAppCapabilities(fields)
         // One complete answer, as the local version-info accumulator expects it.

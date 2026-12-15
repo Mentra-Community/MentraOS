@@ -11,6 +11,8 @@ type OtaAutoChainSession = {
   releaseRange: OtaAutoChainReleaseRange
   reconnectDeadline: number | null
   seenFingerprints: Set<string>
+  /** Every part ("apk", "mtk", "bes") any pass of this update planned, so the screen lists them all. */
+  plannedUpdates: string[]
 }
 
 export type OtaAutoChainReleaseRange = {
@@ -61,6 +63,7 @@ export function beginOtaAutoChain(
   initialFingerprint: string,
   approvedDowngrade: boolean,
   releaseRange: OtaAutoChainReleaseRange,
+  updates: readonly string[] = [],
 ): void {
   session = {
     deviceRevision: otaDeviceSessionRevision(),
@@ -69,6 +72,7 @@ export function beginOtaAutoChain(
     releaseRange: {...releaseRange},
     reconnectDeadline: null,
     seenFingerprints: new Set([initialFingerprint]),
+    plannedUpdates: [...updates],
   }
 }
 
@@ -79,6 +83,11 @@ export function isOtaAutoChainActive(): boolean {
 export function otaAutoChainReleaseRange(): OtaAutoChainReleaseRange | null {
   currentSession()
   return session ? {...session.releaseRange} : null
+}
+
+/** Every part a pass of the active chain planned; empty with no chain. */
+export function otaAutoChainPlannedUpdates(): string[] {
+  return currentSession()?.plannedUpdates.slice() ?? []
 }
 
 /** End the current chain. Safe to call when no chain is active. */
@@ -113,6 +122,7 @@ export function tryAdvanceOtaAutoChain(
   isDowngrade: boolean,
   targetVersion: string | null,
   releaseVersion: string | null = null,
+  updates: readonly string[] = [],
 ): OtaAutoChainAdvanceResult {
   currentSession()
   if (!session) {
@@ -136,6 +146,7 @@ export function tryAdvanceOtaAutoChain(
 
   session.seenFingerprints.add(fingerprint)
   session.passCount += 1
+  for (const update of updates) if (!session.plannedUpdates.includes(update)) session.plannedUpdates.push(update)
   if (targetVersion) session.releaseRange.toVersion = targetVersion
   if (releaseVersion) session.releaseRange.releaseVersion = releaseVersion
   return {advance: true, passCount: session.passCount}
