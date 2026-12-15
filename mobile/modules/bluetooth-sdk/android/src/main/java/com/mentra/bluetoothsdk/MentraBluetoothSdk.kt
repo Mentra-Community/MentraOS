@@ -2049,6 +2049,21 @@ class MentraBluetoothSdk private constructor(
         deviceManager.requestVersionInfo(requestId)
     }
 
+    /** The glasses refused the pending version request: its waiters fail now. */
+    private fun handleVersionInfoFailed(data: Map<String, Any>) {
+        synchronized(oneShotLock) {
+            val request = pendingVersionInfo ?: return
+            if (data["request_id"] != request.requestId) return
+            pendingVersionInfo = null
+            request.pending.reject(
+                BluetoothSdkException(
+                    "version_info_failed",
+                    "The glasses refused the version request: ${data["code"]} ${data["message"] ?: ""}".trim(),
+                ),
+            )
+        }
+    }
+
     private fun handleVersionInfoForRequest(data: Map<String, Any>) {
         synchronized(oneShotLock) {
             val request = pendingVersionInfo ?: return
@@ -2295,6 +2310,7 @@ class MentraBluetoothSdk private constructor(
                 handleSettingsAckForRequests(event)
                 dispatchToListeners { it.onSettingsAck(event) }
             }
+            "version_info_failed" -> handleVersionInfoFailed(data)
             "version_info" -> {
                 if (data["versionInfoType"] == "version_info_1" || data["versionInfoType"] == "version_info") {
                     applyWifiProtocolCapabilities(data)

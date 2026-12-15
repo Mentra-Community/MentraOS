@@ -7,6 +7,7 @@ import com.mentra.bluetoothsdk.utils.DeviceTypes
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,6 +41,17 @@ class VersionInfoRequestTest {
                 assertEquals(2, glasses.requestIds.size)
                 assertEquals("The restarted glasses are asked under the same id", 1, glasses.requestIds.toSet().size)
             }
+        }
+    }
+
+    @Test
+    fun aRefusedVersionRequestFailsAtOnceRatherThanAtItsTimeout() {
+        withSdk { sdk, glasses ->
+            glasses.onRequest = { _, requestId ->
+                Bridge.sendTypedMessage("version_info_failed", mapOf("request_id" to requestId, "code" to "failed", "message" to "service not running"))
+            }
+            val error = runBlocking { runCatching { withTimeout(1_000) { sdk.requestVersionInfo() } }.exceptionOrNull() }
+            assertEquals("version_info_failed", (error as? BluetoothSdkException)?.code)
         }
     }
 

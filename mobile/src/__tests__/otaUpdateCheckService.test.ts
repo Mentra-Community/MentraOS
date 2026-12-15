@@ -425,6 +425,36 @@ describe("OtaUpdateCheckService", () => {
       expect(result.updates).toEqual([])
     })
 
+    it("offers nothing and fails the check while the glasses have not proven their BES", async () => {
+      useGlassesStore.getState().setGlassesInfo({besFirmwareVersion: ""})
+      await useSettingsStore.getState().setSetting("super_mode", true, false)
+      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      global.fetch = serve({product: "mentra-live-2", sw5100_full_ota: fullOta, bes_firmware: besFirmware}) as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate({...options, waitForBesVersionMs: 5000})
+
+      expect(result.hasCheckCompleted).toBe(false)
+      expect(result.checkFailureReason).toBe("bes_version")
+      expect(result.updates).toEqual([])
+      expect(useGlassesStore.getState().otaUpdateAvailable).toBeNull()
+    })
+
+    it("fails the check on a manifest BES without a version", async () => {
+      await useSettingsStore.getState().setSetting("super_mode", true, false)
+      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      global.fetch = serve({
+        product: "mentra-live-2",
+        sw5100_full_ota: fullOta,
+        bes_firmware: {...besFirmware, version: ""},
+      }) as unknown as typeof fetch
+
+      const result = await checkCurrentGlassesForUpdate(options)
+
+      expect(result.hasCheckCompleted).toBe(false)
+      expect(result.checkFailureReason).toBe("pin_unavailable")
+      expect(result.updates).toEqual([])
+    })
+
     it("refuses a K900 paired as Live 2 that reports a Live 1 MTK date, before any fetch", async () => {
       useGlassesStore.getState().setGlassesInfo({deviceModel: "K900", mtkFirmwareVersion: "20260418"})
       await useSettingsStore.getState().setSetting("default_wearable", "Mentra Live 2", false)

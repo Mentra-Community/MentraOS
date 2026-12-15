@@ -3264,7 +3264,7 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     return inProgressStatus({sessionId: "phone-ble-bes", stepType: "bes", phase: "install", ...overrides})
   }
 
-  function startLive2Bes(updates: Array<"apk" | "mtk" | "bes"> = ["bes"]) {
+  function startLive2Bes(updates: Array<"apk" | "mtk" | "bes"> = ["bes"], besVersion: string | null = target) {
     void useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Mentra Live 2", false)
     useGlassesStore.getState().setGlassesInfo({
       connection: {state: "connected", fullyBooted: true},
@@ -3272,7 +3272,7 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
       besFirmwareVersion: "3.5.0.3036",
       wifi: {state: "connected", ssid: "test"},
     })
-    otaInstallCoordinator.prepare({...checkResult(), updates, besVersion: target})
+    otaInstallCoordinator.prepare({...checkResult(), updates, besVersion})
     otaInstallCoordinator.attach()
   }
 
@@ -3406,6 +3406,14 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     expect(mockPhoneBesInstall).toHaveBeenCalledTimes(2)
     expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
+  })
+
+  it("fails a BES step whose update names no BES version, without installing it", async () => {
+    startLive2Bes(["bes"], null)
+    await flushNativeStartPromise()
+    expect(mockPhoneBesInstall).not.toHaveBeenCalled()
+    expect(otaInstallCoordinator.snapshot()).toMatchObject({displayState: "failed"})
+    expect(otaInstallCoordinator.snapshot().errorMsg).toContain("no BES version")
   })
 
   it("leaves a Live 2 update without BES to the glasses", async () => {

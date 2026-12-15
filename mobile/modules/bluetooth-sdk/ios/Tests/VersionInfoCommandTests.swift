@@ -6,6 +6,8 @@ private final class VersionInfoCommandTransport: MentraLive {
     var requestId: String?
     var requestIds: [String] = []
     var reply = true
+    /// Mentra Live 2 glasses that refuse the request instead of answering it.
+    var refuse = false
     var includeResponseId = true
     var metadataOverrides: [String: Any] = [:]
     /// How many of the two response chunks the glasses get out for each request, in order;
@@ -26,6 +28,11 @@ private final class VersionInfoCommandTransport: MentraLive {
             let id = try XCTUnwrap(command["request_id"] as? String)
             requestId = id
             requestIds.append(id)
+            if refuse {
+                return handleLive2VersionAnswer(
+                    MessageNode.Answer(body: nil, code: "failed", message: "service not running"), requestId: id
+                )
+            }
             guard reply else { return }
             let sent = requestIds.count <= chunksSentPerRequest.count ? chunksSentPerRequest[requestIds.count - 1] : 2
             try sendVersionInfo(requestId: includeResponseId ? id : nil, chunks: sent)
@@ -179,6 +186,26 @@ final class VersionInfoCommandTests: XCTestCase {
             "registered", "response-waiting", "asked-restarted-glasses", "response-waiting", "response-complete",
             "resolved",
         ])
+    }
+
+    func testARefusedRequestFailsAtOnceRatherThanAtItsTimeout() async throws {
+        let previous = DeviceManager.shared.sgc
+        let transport = VersionInfoCommandTransport()
+        transport.refuse = true
+        DeviceManager.shared.sgc = transport
+        let sdk = MentraBluetoothSDK()
+        defer {
+            sdk.invalidate()
+            DeviceManager.shared.sgc = previous
+        }
+        let started = Date()
+        do {
+            _ = try await sdk.requestVersionInfo()
+            XCTFail("A refused request must fail")
+        } catch let error as BluetoothSdkError {
+            XCTAssertEqual(error.code, "version_info_failed")
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        }
     }
 
     func testNoResponseRetainsTheOriginalTimeoutAndElapsedTime() async throws {

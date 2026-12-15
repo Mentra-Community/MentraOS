@@ -1524,7 +1524,7 @@ class OtaInstallCoordinator {
     // The phone's own system and client steps finish only once the glasses run their version.
     const phoneBes = this.phoneStepStatus?.stepType === "bes" ? this.phoneStepStatus : null
     const finished = phoneBes?.status === "step_complete" || phoneBes?.status === "complete"
-    return finished && !!checked?.besVersion && this.reportedLive2Version("bes") !== checked.besVersion
+    return finished && this.reportedLive2Version("bes") !== checked?.besVersion
   }
 
   /** Ends the pending check once the glasses report its target; true when it did. */
@@ -1885,7 +1885,6 @@ class OtaInstallCoordinator {
     const target = checked.besVersion
     // The 0% watchdog listens for the glasses' download, which this step never starts.
     this.clearStuckTimeout()
-    console.log(`[OTA_PROGRESS] Live 2 BES ${target ?? "?"} over phone BLE; no ota_start to the glasses`)
     const publish = (status: OtaStatus) => {
       if (!isCurrentAttempt()) return
       this.phoneStepStatus = status
@@ -1895,6 +1894,9 @@ class OtaInstallCoordinator {
       this.react()
     }
     try {
+      // Success is the glasses reporting this exact version, so there is no update without one.
+      if (!target) throw new Error("The update has no BES version to install")
+      console.log(`[OTA_PROGRESS] Live 2 BES ${target} over phone BLE; no ota_start to the glasses`)
       await installBesOverPhoneBle(checked, publish)
     } catch (err) {
       console.warn("[OTA_PROGRESS] phone BLE BES step failed", err)
@@ -1929,10 +1931,8 @@ class OtaInstallCoordinator {
     }
     // After the reboot, the glasses must report the BES version this session installed. The
     // deadline starts at the reconnect; a reboot that never reconnects is the restart watchdog's.
-    if (target) {
-      this.expectLive2Version("bes", target, null)
-      if (this.besRestartRecovery === "complete") this.armLive2VersionDeadline(LIVE2_BES_VERIFY_MS)
-    }
+    this.expectLive2Version("bes", target, null)
+    if (this.besRestartRecovery === "complete") this.armLive2VersionDeadline(LIVE2_BES_VERIFY_MS)
     this.react()
   }
 

@@ -104,8 +104,10 @@ export interface OtaCheckResult {
    * trouble); "pin_unavailable" is permanent for this app build (manifest 404/gone,
    * unparseable, or carrying no valid ASG pin) — the remedy is updating the app.
    * "version_info" means fresh device versions or the legacy migration could not be verified.
+   * "bes_version" means Mentra Live 2's glasses have not proven their BES version yet (they prove
+   * it at link-up and after a BES restart): the check is retried, and nothing is offered meanwhile.
    */
-  checkFailureReason?: "network" | "pin_unavailable" | "version_info"
+  checkFailureReason?: "network" | "pin_unavailable" | "version_info" | "bes_version"
 }
 
 /**
@@ -323,7 +325,8 @@ export function getLatestVersionInfo(versionJson: VersionJson | null): VersionIn
 
 /**
  * Whether the manifest's BES firmware applies: its version differs from the installed one, in
- * either direction, or the installed one is unknown, mirroring the glasses-side `BesUpdateGate`.
+ * either direction, or, on Mentra Live, the installed one is unknown, mirroring its glasses-side
+ * `BesUpdateGate`. Mentra Live 2 never gets here without a proven version (checkForOtaUpdate).
  */
 export function checkBesUpdate(besFirmware: BesFirmware | undefined, currentVersion: string | undefined): boolean {
   if (!besFirmware) {
@@ -344,6 +347,21 @@ export function checkBesUpdate(besFirmware: BesFirmware | undefined, currentVers
  * the system is current, in either direction, as the manifest pins it. The phone installs Live 2's
  * BES and the glasses the system or the APK, side by side.
  */
+function failedCheck(checkFailureReason: NonNullable<OtaCheckResult["checkFailureReason"]>): OtaCheckResult {
+  return {
+    hasCheckCompleted: false,
+    updateAvailable: false,
+    latestVersionInfo: null,
+    updates: [],
+    mtkPatch: null,
+    besVersion: null,
+    isApkDowngrade: false,
+    manifestBody: null,
+    releaseVersion: null,
+    checkFailureReason,
+  }
+}
+
 export async function checkForOtaUpdate(
   otaVersionUrl: string,
   currentBuildNumber: string,
@@ -392,17 +410,19 @@ export async function checkForOtaUpdate(
           pinnedVersion,
         )}) - treating check as failed`,
       )
-      return {
-        hasCheckCompleted: false,
-        updateAvailable: false,
-        latestVersionInfo: null,
-        updates: [],
-        mtkPatch: null,
-        besVersion: null,
-        isApkDowngrade: false,
-        manifestBody: null,
-        releaseVersion: null,
-        checkFailureReason: "pin_unavailable",
+      return failedCheck("pin_unavailable")
+    }
+
+    // Mentra Live 2 compares exact BES versions: a manifest BES without a version can't be
+    // installed and verified, and glasses that have not proven their BES yet can't be compared.
+    if (live2 && versionJson.bes_firmware) {
+      if (!versionJson.bes_firmware.version) {
+        console.error(`OTA: manifest at ${otaVersionUrl} has a BES firmware without a version - treating check as failed`)
+        return failedCheck("pin_unavailable")
+      }
+      if (!currentBesVersion) {
+        console.log("OTA: the glasses have not proven their BES version yet - checking again later")
+        return failedCheck("bes_version")
       }
     }
 
@@ -612,8 +632,10 @@ export async function checkCurrentGlassesForUpdate(
     return emptyCheckResult("disconnected")
   }
 
+  // Mentra Live 2's version answer carries the BES version the glasses proved, or none yet: no
+  // wait, and no guess (checkForOtaUpdate).
   let besFirmwareVersion = useGlassesStore.getState().besFirmwareVersion
-  if (!besFirmwareVersion && waitForBesVersionMs > 0) {
+  if (!live2 && !besFirmwareVersion && waitForBesVersionMs > 0) {
     console.log("OTA: BES version still unknown - waiting up to 5s for it to arrive...")
     await waitForGlassesState("besFirmwareVersion", (value) => !!value, waitForBesVersionMs)
     besFirmwareVersion = useGlassesStore.getState().besFirmwareVersion

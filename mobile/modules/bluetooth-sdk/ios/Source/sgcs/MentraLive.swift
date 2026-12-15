@@ -7618,12 +7618,23 @@ class MentraLive: NSObject, SGCManager {
         }
         if isMentraLive2 {
             _ = requestLive2(Nodes.asg, MessageType.version, [:]) { [weak self] answer in
-                if answer.ok { self?.handleLive2Version(answer.body ?? [:], requestId: requestId) }
+                self?.handleLive2VersionAnswer(answer, requestId: requestId)
             }
             return
         }
         // Wake ASG so the version request and its response can finish after idle.
         sendJson(json, wakeUp: true)
+    }
+
+    /// Mentra Live 2's answer to `version` for `requestId`: its versions, or a refusal.
+    func handleLive2VersionAnswer(_ answer: MessageNode.Answer, requestId: String?) {
+        if answer.ok { return handleLive2Version(answer.body ?? [:], requestId: requestId) }
+        // A refused version request fails its waiter now, rather than at its timeout.
+        guard let requestId else { return }
+        Bridge.sendTypedMessage(
+            "version_info_failed",
+            body: ["request_id": requestId, "code": answer.code ?? "", "message": answer.message ?? ""]
+        )
     }
 
     /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`. Every Mentra
@@ -7643,10 +7654,10 @@ class MentraLive: NSObject, SGCManager {
             fields["build_number"] = asg
             DeviceStore.shared.apply("glasses", "buildNumber", asg)
         }
-        if let bes = version("bes") {
-            fields["bes_fw_version"] = bes
-            DeviceStore.shared.apply("glasses", "besFirmwareVersion", bes)
-        }
+        // The BES version the glasses proved, or "" until they have: never an earlier one.
+        let bes = version("bes") ?? ""
+        fields["bes_fw_version"] = bes
+        DeviceStore.shared.apply("glasses", "besFirmwareVersion", bes)
         if let system = version("system") {
             fields["firmware_version"] = system
             DeviceStore.shared.apply("glasses", "firmwareVersion", system)

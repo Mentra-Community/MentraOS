@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk.sgcs
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.VersionInfoResponseAccumulator
 import com.mentra.glasses.messages.MessageNode
 import com.mentra.glasses.messages.MessageType
@@ -72,6 +73,34 @@ class MentraLive2AnswersTest {
         assertEquals(1, info["wifiForgetResultVersion"])
         assertEquals(1, info["savedWifiNetworksVersion"])
         assertTrue((info["versionInfoType"] as String) == "version_info")
+    }
+
+    @Test fun `a version answer without a proven BES clears the BES version, leaving no earlier one`() {
+        val told = told { live ->
+            DeviceStore.apply("glasses", "besFirmwareVersion", "3.5.0.12")
+            call(live, "emitMentraLive2VersionAnswer",
+                MessageNode.Answer(JSONObject().put("asg", "52").put("bes", "").put("system", "1"), null, null), "request-1")
+        }.toMap()
+        assertEquals("", told.getValue("version_info")["besFirmwareVersion"])
+        assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
+    }
+
+    @Test fun `a refused version request fails its request at once`() {
+        val told = told { live -> call(live, "emitMentraLive2VersionAnswer", failed, "request-1") }.toMap()
+        val refusal = told.getValue("version_info_failed")
+        assertEquals("request-1", refusal["request_id"])
+        assertEquals("camera_busy", refusal["code"])
+        assertTrue("version_info" !in told)
+    }
+
+    @Test fun `the BES hello leaves the BES version to the version answer`() {
+        told { live ->
+            DeviceStore.apply("glasses", "besFirmwareVersion", "")
+            MentraLive::class.java.getDeclaredMethod("processBesCommand", String::class.java, JSONObject::class.java)
+                .apply { isAccessible = true }
+                .invoke(live, MessageType.HELLO, JSONObject().put("protocol_version", 1).put("firmware_version", "3.5.0.12"))
+        }
+        assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
     }
 
     private fun call(live: MentraLive, name: String, vararg args: Any) {

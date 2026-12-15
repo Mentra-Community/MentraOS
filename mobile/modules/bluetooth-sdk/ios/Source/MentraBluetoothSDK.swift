@@ -2827,6 +2827,16 @@ public final class MentraBluetoothSDK {
         DeviceManager.shared.requestVersionInfo(requestId: request.requestId)
     }
 
+    /// The glasses refused the pending version request: its waiters fail now.
+    private func handleVersionInfoFailed(_ data: [String: Any]) {
+        guard let request = pendingVersionInfo, data["request_id"] as? String == request.requestId else { return }
+        pendingVersionInfo = nil
+        let reason = "\(data["code"] as? String ?? "") \(data["message"] as? String ?? "")".trimmingCharacters(in: .whitespaces)
+        request.pending.reject(
+            BluetoothSdkError(code: "version_info_failed", message: "The glasses refused the version request: \(reason)")
+        )
+    }
+
     private func handleVersionInfoForRequest(_ data: [String: Any]) {
         guard let request = pendingVersionInfo else { return }
         let outcome = request.accumulator.accept(data)
@@ -3066,6 +3076,8 @@ public final class MentraBluetoothSDK {
             let event = SettingsAckEvent(values: data)
             handleSettingsAckForRequests(event)
             delegate?.mentraBluetoothSDK(self, didReceive: .settingsAck(event))
+        case "version_info_failed":
+            handleVersionInfoFailed(data)
         case "version_info":
             if let infoType = data["versionInfoType"] as? String, ["version_info_1", "version_info"].contains(infoType) {
                 applyWifiProtocolCapabilities(data)

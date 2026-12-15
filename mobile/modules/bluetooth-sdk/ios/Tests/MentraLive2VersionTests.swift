@@ -31,4 +31,18 @@ final class MentraLive2VersionTests: XCTestCase {
         XCTAssertEqual(answer["wifiForgetResultVersion"] as? Int, 1)
         XCTAssertEqual(answer["savedWifiNetworksVersion"] as? Int, 1)
     }
+
+    /// A version answer whose BES the glasses have not proven yet leaves no earlier version behind.
+    func testAnAnswerWithoutAProvenBesClearsTheBesVersion() {
+        let live = MentraLive()
+        defer { live.cleanup() }
+        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "3.5.0.12")
+
+        live.handleLive2Version(["asg": "52", "bes": "", "system": "20261214"], requestId: nil)
+
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "")
+        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "3.5.0.12")
+        live.handleLive2Version(["asg": "52", "system": "20261214"], requestId: nil)
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "")
+    }
 }

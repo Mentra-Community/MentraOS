@@ -250,7 +250,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
   const [checkState, setCheckState] = useState<CheckState>("checking")
   const [isUpdateRequired, setIsUpdateRequired] = useState(true)
   const [isVersionChange, setIsVersionChange] = useState(false)
-  const [errorKind, setErrorKind] = useState<"network" | "pin_unavailable" | "version_info">("network")
+  const [errorKind, setErrorKind] = useState<"network" | "pin_unavailable" | "version_info" | "bes_version">("network")
   const [unofficialClientPackage, setUnofficialClientPackage] = useState<string | null>(null)
   const [updateFingerprint, setUpdateFingerprint] = useState<string | null>(null)
   const [offeredReleaseTransition, setOfferedReleaseTransition] = useState<MentraLiveOtaReleaseTransition | null>(null)
@@ -496,7 +496,9 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         if (!result.hasCheckCompleted) {
           // A failed device verification is not a completed chain. Retain its
           // approval so Retry still verifies the release pin after legacy rescue.
-          if (result.checkFailureReason !== "version_info") stopOtaAutoChain()
+          if (result.checkFailureReason !== "version_info" && result.checkFailureReason !== "bes_version") {
+            stopOtaAutoChain()
+          }
           checkCompletedRef.current = true
           setErrorKind(result.checkFailureReason ?? "network")
           setCheckState("error")
@@ -794,13 +796,14 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
 
       let error: MentraLiveOtaError | null = null
       if (screen === "check_failed") {
+        const versions = errorKind === "version_info" || errorKind === "bes_version"
         error = {
           code: "check_failed",
           message:
-            errorKind === "version_info"
+            versions
               ? "Couldn't read the glasses software versions. Keep the glasses connected and try again."
               : "Couldn't check for updates. Please check your connection and try again.",
-          copyKey: errorKind === "version_info" ? "ota:versionInfoFailedMessage" : "ota:checkFailedMessage",
+          copyKey: versions ? "ota:versionInfoFailedMessage" : "ota:checkFailedMessage",
           glassesCode: null,
         }
       } else if (screen === "update_info_unavailable") {

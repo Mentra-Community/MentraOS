@@ -6090,10 +6090,17 @@ class MentraLive : SGCManager() {
         }
     }
 
-    /**
-     * A version_info message of the glasses' service app: Mentra Live's version_info_1 and _3
-     * chunks, or Mentra Live 2's one version_info, the ok of request_version.
-     */
+    /** Mentra Live 2's answer to `version` for [requestId]: its versions, or a refusal. */
+    private fun emitMentraLive2VersionAnswer(answer: MessageNode.Answer, requestId: String?) {
+        if (answer.ok) return processMentraLive2Version(answer.body ?: JSONObject(), requestId)
+        // A refused version request fails its waiter now, rather than at its timeout.
+        if (requestId == null) return
+        Bridge.sendTypedMessage(
+            "version_info_failed",
+            mapOf("request_id" to requestId, "code" to (answer.code ?: ""), "message" to (answer.message ?: "")),
+        )
+    }
+
     /**
      * Mentra Live 2's answer to `version`: `asg` (the ASG client's build), `bes` and `system`, as
      * one version_info for [requestId]. Every Mentra Live 2 ASG client takes the Wi-Fi forget and
@@ -6112,10 +6119,10 @@ class MentraLive : SGCManager() {
             DeviceStore.apply("glasses", "buildNumber", it)
             buildNumberInt = it.toIntOrNull() ?: 0
         }
-        json.optString("bes").takeIf { it.isNotEmpty() }?.let {
-            fields["bes_fw_version"] = it
-            DeviceStore.apply("glasses", "besFirmwareVersion", it)
-        }
+        // The BES version the glasses proved, or "" until they have: never an earlier one.
+        val bes = json.optString("bes")
+        fields["bes_fw_version"] = bes
+        DeviceStore.apply("glasses", "besFirmwareVersion", bes)
         json.optString("system").takeIf { it.isNotEmpty() }?.let {
             fields["firmware_version"] = it
             DeviceStore.apply("glasses", "firmwareVersion", it)
@@ -6124,6 +6131,10 @@ class MentraLive : SGCManager() {
         Bridge.sendVersionInfo(fields, "version_info")
     }
 
+    /**
+     * A version_info message of the glasses' service app: Mentra Live's version_info_1 and _3
+     * chunks, or Mentra Live 2's one version_info, the ok of request_version.
+     */
     private fun processVersionInfo(type: String, json: JSONObject) {
             Bridge.log("LIVE: Received " + type)
             versionInfoAnsweredSession = bleSessionGeneration.get()
@@ -6859,8 +6870,8 @@ class MentraLive : SGCManager() {
             // Mentra Live 2's BES greets the phone on the message channel.
             MessageType.HELLO -> {
                 val firmware = json.optString("firmware_version")
+                // The glasses' version answer is the BES version's one source (processMentraLive2Version).
                 Bridge.log("LIVE: Mentra Live 2 BES hello: protocol ${json.optInt("protocol_version")}, firmware $firmware")
-                if (firmware.isNotEmpty()) DeviceStore.apply("glasses", "besFirmwareVersion", firmware)
             }
             "sr_hrt" -> {
                 try {
@@ -7616,7 +7627,7 @@ class MentraLive : SGCManager() {
             requestId?.let { json.put("request_id", it) }
             if (isMentraLive2()) {
                 requestMessage(Nodes.ASG, MessageType.VERSION, JSONObject()) { answer ->
-                    answer.body?.takeIf { answer.ok }?.let { processMentraLive2Version(it, requestId) }
+                    emitMentraLive2VersionAnswer(answer, requestId)
                 }
                 return
             }
