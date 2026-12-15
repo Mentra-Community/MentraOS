@@ -63,10 +63,15 @@ class MentraLive2AnswersTest {
     }
 
     @Test fun `the version answer completes its request and names the Wi-Fi protocol`() {
+        var wifiDirect: Int? = null
+        var hotspotOta: Any? = null
         val told = told { live ->
             MentraLive::class.java.getDeclaredMethod("processMentraLive2Version", JSONObject::class.java, String::class.java)
                 .apply { isAccessible = true }
                 .invoke(live, JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"), "request-1")
+            // Read before the glasses disconnect, which clears them.
+            wifiDirect = com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect.version
+            hotspotOta = DeviceStore.get("glasses", "hotspotOtaVersion")
         }.toMap()
         val info = told.getValue("version_info")
         assertEquals("request-1", info[VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY])
@@ -74,6 +79,9 @@ class MentraLive2AnswersTest {
         // The system version goes where the update check reads it.
         assertEquals("1", info["mtkFirmwareVersion"])
         assertEquals("1", DeviceStore.get("glasses", "mtkFirmwareVersion"))
+        // What every Live 2 client supports, for the update transfer's Wi-Fi link.
+        assertEquals(1, wifiDirect)
+        assertEquals(1, hotspotOta)
         assertEquals(1, info["savedWifiNetworksVersion"])
         assertTrue((info["versionInfoType"] as String) == "version_info")
     }

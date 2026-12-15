@@ -6106,6 +6106,7 @@ class MentraLive : SGCManager() {
      * one version_info for [requestId]. Every Mentra Live 2 ASG client takes the Wi-Fi forget and
      * saved-networks protocol (version 1), under its session.
      */
+    // Every Mentra Live 2 ASG client has these capabilities: Live 2 starts at PVT, with no older clients.
     private fun processMentraLive2Version(json: JSONObject, requestId: String?) {
         versionInfoAnsweredSession = bleSessionGeneration.get()
         val fields = HashMap<String, Any>()
@@ -6114,6 +6115,9 @@ class MentraLive : SGCManager() {
         GlassesTransport.shared.messages.session(Nodes.ASG)?.let { fields["sid"] = live2Sid(it) }
         fields["wifi_forget_result_version"] = 1
         fields["saved_wifi_networks_version"] = 1
+        fields["deferred_photos"] = 2
+        fields["wifi_direct_version"] = 1
+        fields["hotspot_ota_version"] = 1
         json.optString("asg").takeIf { it.isNotEmpty() }?.let {
             fields["build_number"] = it
             DeviceStore.apply("glasses", "buildNumber", it)
@@ -6128,8 +6132,18 @@ class MentraLive : SGCManager() {
             fields["mtk_fw_version"] = it
             DeviceStore.apply("glasses", "mtkFirmwareVersion", it)
         }
+        applyAppCapabilities(fields)
         Bridge.log("LIVE: Mentra Live 2 versions: $json")
         Bridge.sendVersionInfo(fields, "version_info")
+    }
+
+    /** What the glasses' service app supports, from the version_info that speaks for it. */
+    private fun applyAppCapabilities(fields: Map<String, Any?>) {
+        GlassesAppCapabilities.from(fields)?.let {
+            DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
+            GlassesWifiDirect.version = it.wifiDirect
+            DeviceStore.apply("glasses", "hotspotOtaVersion", it.hotspotOta)
+        }
     }
 
     /**
@@ -6238,11 +6252,7 @@ class MentraLive : SGCManager() {
                     DeviceStore.apply("glasses", "systemTimeMs", v.toLong())
                 }
             }
-            GlassesAppCapabilities.from(fields)?.let {
-                DeviceStore.apply("glasses", "deferredPhotosVersion", it.deferredPhotos)
-                GlassesWifiDirect.version = it.wifiDirect
-                DeviceStore.apply("glasses", "hotspotOtaVersion", it.hotspotOta)
-            }
+            applyAppCapabilities(fields)
 
             // Negotiate wire caps from ANY version_info chunk, not only the one
             // carrying build_number: the glasses put wire_caps in version_info_3

@@ -4812,10 +4812,7 @@ class MentraLive: NSObject, SGCManager {
                 if let systemTimeMs = fields["system_time_ms"] as? NSNumber {
                     DeviceStore.shared.apply("glasses", "systemTimeMs", systemTimeMs.int64Value)
                 }
-                if let capabilities = GlassesAppCapabilities(fields: fields) {
-                    DeviceStore.shared.apply("glasses", "deferredPhotosVersion", capabilities.deferredPhotos)
-                    DeviceStore.shared.apply("glasses", "hotspotOtaVersion", capabilities.hotspotOta)
-                }
+                applyAppCapabilities(fields)
                 if let bluetoothMacAddress = nonEmptyStringValue(fields, "bt_mac_address") {
                     recordWifiAdbPeerIdentity(bluetoothMacAddress)
                     DeviceStore.shared.apply("glasses", "bluetoothMacAddress", bluetoothMacAddress)
@@ -7639,7 +7636,8 @@ class MentraLive: NSObject, SGCManager {
 
     /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`. Every Mentra
     /// Live 2 ASG client takes the Wi-Fi forget and saved-networks protocol (version 1), under its
-    /// session.
+    /// session, and has deferred photos (2), Wi-Fi Direct (1) and hotspot OTA (1): Live 2 starts at
+    /// PVT, with no older clients.
     func handleLive2Version(_ body: [String: Any], requestId: String?) {
         versionInfoRequestSession = nil
         let version: (String) -> String? = { (body[$0] as? String) ?? (body[$0] as? NSNumber)?.stringValue }
@@ -7647,6 +7645,9 @@ class MentraLive: NSObject, SGCManager {
             "version_info_type": "version_info",
             "wifi_forget_result_version": 1,
             "saved_wifi_networks_version": 1,
+            "deferred_photos": 2,
+            "wifi_direct_version": 1,
+            "hotspot_ota_version": 1,
         ]
         if let requestId { fields["request_id"] = requestId }
         if let ses = GlassesTransport.shared.messages.session(Nodes.asg) { fields["sid"] = Self.live2Sid(ses) }
@@ -7663,8 +7664,16 @@ class MentraLive: NSObject, SGCManager {
             fields["mtk_fw_version"] = system
             DeviceStore.shared.apply("glasses", "mtkFirmwareVersion", system)
         }
+        applyAppCapabilities(fields)
         // One complete answer, as the local version-info accumulator expects it.
         Bridge.sendVersionInfo(fields)
+    }
+
+    /// What the glasses' service app supports, from the version_info that speaks for it.
+    private func applyAppCapabilities(_ fields: [String: Any]) {
+        guard let capabilities = GlassesAppCapabilities(fields: fields) else { return }
+        DeviceStore.shared.apply("glasses", "deferredPhotosVersion", capabilities.deferredPhotos)
+        DeviceStore.shared.apply("glasses", "hotspotOtaVersion", capabilities.hotspotOta)
     }
 
     private func sendCoreTokenToAsgClient() {
