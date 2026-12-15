@@ -1,4 +1,5 @@
 import {Languages} from "lucide-react"
+import {useEffect} from "react"
 import {
   MiniappColumn,
   MiniappHeader,
@@ -34,6 +35,20 @@ type Page = "translation" | "settings"
 export function App() {
   const [page, setPage] = useHistoryState<Page>("page", "translation")
   const [showTargetLanguageSelector, setShowTargetLanguageSelector] = useHistoryState("languageSelector", false)
+  // The `ui_navigate` action (e.g. Mentra AI on "translation settings"): the route sent while this screen is up, or
+  // the one queued before it loaded. See background/uiNavigate.ts.
+  useEffect(() => {
+    const show = (route: string) => {
+      setShowTargetLanguageSelector(route === "/language")
+      if (route !== "/language") setPage(route === "/settings" ? "settings" : "translation")
+    }
+    const off = mentra.on("ui:navigate", ({route}) => show(route))
+    mentra.request("ui:take-navigate", undefined).then(
+      (queued) => queued && show(queued.route),
+      () => {},
+    )
+    return off
+  }, [setPage, setShowTargetLanguageSelector])
   const isDark = useColorScheme() === "dark"
   const {insets} = useSafeArea()
   const {developerMode, onVersionTap} = useDeveloperMode()

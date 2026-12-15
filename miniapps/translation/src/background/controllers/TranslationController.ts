@@ -30,6 +30,8 @@ import type {
 import {CaptionsFormatter} from "../../core/CaptionsFormatter"
 import type {Channels} from "../../shared/channels"
 import {MY_LANGUAGE, type DisplayPreview, type TranslationEntry, type TranslationSettings, type TranslationsSnapshot} from "../../shared/types"
+import {UI_PAGES} from "../../shared/uiPages"
+import {createNavigator} from "../uiNavigate"
 
 /** Primary language subtag, lowercased ("fr-FR" -> "fr", "FR" -> "fr"). */
 function primarySubtag(code: string | undefined): string {
@@ -120,6 +122,7 @@ export class TranslationController {
     send: Send
     on: On
     onOpen: (cb: () => void) => () => void
+    handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
   }
 
   // ── Settings state (SettingsManager) ─────────────────────────────────────
@@ -138,6 +141,12 @@ export class TranslationController {
   private lastDisplayPreview: DisplayPreview | null = null
   private cloudStatus: CloudClientStatus = {status: "disconnected", audioTransport: "none"}
 
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
+
   constructor(private readonly session: MiniappSession) {}
 
   /** Idempotent — safe to call multiple times. */
@@ -149,6 +158,7 @@ export class TranslationController {
       send: Send
       on: On
       onOpen: (cb: () => void) => () => void
+      handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
     }
 
     const refresh = () => this.refreshDisplay()
@@ -215,6 +225,8 @@ export class TranslationController {
       }),
     )
 
+    // A screen still loading when `ui_navigate` came takes its route once (background/uiNavigate.ts).
+    this.ui.handle("ui:take-navigate", () => this.nav.take())
     this.unsubs.push(
       this.ui.on("translation:request-snapshot", () => {
         this.sendSnapshot()
@@ -271,6 +283,8 @@ export class TranslationController {
   private registerActions(): void {
     try {
       this.unsubs.push(this.session.actions.handle("start_translation", (params) => this.startTranslation(params)))
+      // `ui_navigate` shows one of its pages (shared/uiPages.ts), "translation settings".
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
     } catch (err) {
       // actions module unavailable on this host, or already registered — the
       // miniapp still runs, it just can't be started via the action.

@@ -41,6 +41,7 @@ function makeDisplayController(savedTarget?: string) {
       send: (channel: string, payload: Record<string, unknown>) => uiSends.push({channel, payload}),
       on: noop,
       onOpen: noop,
+      handle: noop,
     },
     actions: {handle: noop},
     capabilities: {modelName: null as string | null, display: {width: 576, height: 288}},
