@@ -1,12 +1,17 @@
 import type {ReactNode} from "react"
-import {Platform, type ViewStyle} from "react-native"
-import {Pressable} from "react-native-gesture-handler"
+import {Platform, Pressable, type ViewStyle} from "react-native"
 
 import GlassView from "@/components/ui/GlassView"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {SIDE_COLUMN_CONTROL} from "@/stores/sideColumn"
 
-/** One button of the capsule: a press anywhere in it, by touch or by a screen reader. */
+/**
+ * One button of the capsule: a press anywhere in it, by touch or by a screen reader.
+ *
+ * React Native's own Pressable, as Home's buttons are: its testID is the identifier of the element accessibility
+ * shows. Gesture-handler's puts it on an inner view that the Mentra App on a Mac doesn't show, which left the capsule's
+ * buttons there with no identifier.
+ */
 export function CapsulePressable({
   label,
   testID,
