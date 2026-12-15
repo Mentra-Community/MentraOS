@@ -537,11 +537,14 @@ class MessageNode(
         return true
     }
 
-    /** [node] came back with a new session: what waited on it is lost there. */
+    /**
+     * [node] came back with a new session: what waited on it is lost there. It fails before the
+     * listeners hear of the restart, so what they ask the new session survives.
+     */
     private fun peerRestarted(node: String) {
-        sessionListeners.forEach { it(node) }
         val lost = synchronized(lock) { requests.filterValues { it.to == node }.keys.toList() }
         lost.forEach { finish(it, Answer(null, Codes.PEER_RESTARTED, "$node restarted")) }
+        sessionListeners.forEach { it(node) }
     }
 
     companion object {
