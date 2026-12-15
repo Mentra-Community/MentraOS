@@ -71,6 +71,9 @@ class MentraLive2AnswersTest {
         val info = told.getValue("version_info")
         assertEquals("request-1", info[VersionInfoResponseAccumulator.RESPONSE_REQUEST_ID_KEY])
         assertEquals(1, info["wifiForgetResultVersion"])
+        // The system version goes where the update check reads it.
+        assertEquals("1", info["mtkFirmwareVersion"])
+        assertEquals("1", DeviceStore.get("glasses", "mtkFirmwareVersion"))
         assertEquals(1, info["savedWifiNetworksVersion"])
         assertTrue((info["versionInfoType"] as String) == "version_info")
     }

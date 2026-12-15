@@ -7658,9 +7658,10 @@ class MentraLive: NSObject, SGCManager {
         let bes = version("bes") ?? ""
         fields["bes_fw_version"] = bes
         DeviceStore.shared.apply("glasses", "besFirmwareVersion", bes)
+        // The SoC's system version: the field every K900 update check reads (OtaUpdateCheckService).
         if let system = version("system") {
-            fields["firmware_version"] = system
-            DeviceStore.shared.apply("glasses", "firmwareVersion", system)
+            fields["mtk_fw_version"] = system
+            DeviceStore.shared.apply("glasses", "mtkFirmwareVersion", system)
         }
         // One complete answer, as the local version-info accumulator expects it.
         Bridge.sendVersionInfo(fields)

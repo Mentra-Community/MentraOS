@@ -6123,9 +6123,10 @@ class MentraLive : SGCManager() {
         val bes = json.optString("bes")
         fields["bes_fw_version"] = bes
         DeviceStore.apply("glasses", "besFirmwareVersion", bes)
+        // The SoC's system version: the field every K900 update check reads (OtaUpdateCheckService).
         json.optString("system").takeIf { it.isNotEmpty() }?.let {
-            fields["firmware_version"] = it
-            DeviceStore.apply("glasses", "firmwareVersion", it)
+            fields["mtk_fw_version"] = it
+            DeviceStore.apply("glasses", "mtkFirmwareVersion", it)
         }
         Bridge.log("LIVE: Mentra Live 2 versions: $json")
         Bridge.sendVersionInfo(fields, "version_info")

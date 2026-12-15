@@ -25,6 +25,9 @@ final class MentraLive2VersionTests: XCTestCase {
         guard case let .complete(result) = outcome else { return XCTFail("the request never completes") }
         XCTAssertEqual(result.buildNumber, "52")
         XCTAssertEqual(result.besFirmwareVersion, "3.5.0.12")
+        // The system version goes where the update check reads it.
+        XCTAssertEqual(answer["mtkFirmwareVersion"] as? String, "20261214")
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "mtkFirmwareVersion") as? String, "20261214")
         XCTAssertEqual(answer[VersionInfoResponseAccumulator.responseRequestIdKey] as? String, "request-1")
         // Every Mentra Live 2 ASG client takes the Wi-Fi forget and saved-networks protocol.
         XCTAssertEqual(answer["versionInfoType"] as? String, "version_info")
