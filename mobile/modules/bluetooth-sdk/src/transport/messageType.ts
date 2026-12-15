@@ -32,6 +32,7 @@ export type MessageType =
   | "disconnect_wifi"
   | "download"
   | "enable_android_audio"
+  | "factory_reset"
   | "fetch_photo"
   | "file"
   | "firmware_update"
@@ -185,6 +186,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "disconnect_wifi",
   "download",
   "enable_android_audio",
+  "factory_reset",
   "fetch_photo",
   "file",
   "firmware_update",

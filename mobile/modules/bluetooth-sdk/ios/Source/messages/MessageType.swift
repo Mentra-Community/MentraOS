@@ -32,6 +32,7 @@ public enum MessageType: String, CaseIterable {
     case disconnectWifi = "disconnect_wifi"
     case download = "download"
     case enableAndroidAudio = "enable_android_audio"
+    case factoryReset = "factory_reset"
     case fetchPhoto = "fetch_photo"
     case file = "file"
     case firmwareUpdate = "firmware_update"
