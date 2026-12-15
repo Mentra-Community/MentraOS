@@ -23,6 +23,8 @@
      "fields": {"kind": "ok", "id": 7, "rses": 200}},
     {"name": "ack", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"kind\":\"ack\",\"rses\":100,\"ack\":3,\"pri\":0}",
      "fields": {"kind": "ack", "rses": 100, "ack": 3}},
+    {"name": "sessions past 2^31", "json": "{\"to\":\"asg\",\"from\":\"bes\",\"ses\":4294967295,\"seq\":7,\"kind\":\"ok\",\"id\":3000000000,\"rses\":2147483648,\"pri\":1,\"body\":{}}",
+     "fields": {"ses": 4294967295, "kind": "ok", "id": 3000000000, "rses": 2147483648}},
     {"name": "error body", "json": "{\"to\":\"phone\",\"from\":\"bes\",\"ses\":300,\"seq\":4,\"kind\":\"err\",\"id\":2,\"rses\":200,\"pri\":0,\"body\":{\"code\":\"busy\",\"message\":\"capturing\"}}",
      "fields": {"kind": "err", "body": {"code": "busy", "message": "capturing"}}},
     {"name": "unknown kind still decodes", "json": "{\"to\":\"asg\",\"from\":\"phone\",\"ses\":200,\"seq\":6,\"kind\":\"cancel\",\"pri\":0}",
