@@ -48,6 +48,7 @@ import {
 } from "./lib/geometry"
 import {buildOsmLineMap, fetchOsmRoads, renderOsmLineMap} from "./lib/OsmLineMapRenderer"
 import type {PlaceDetails} from "./lib/places"
+import {errorMessage, resolvePlace, tooFarReason, type ResolvedPlace} from "./lib/resolvePlace"
 import {TEST_BITMAP_288_B64} from "./lib/testBitmap"
 import {AudioGuidanceManager, selectAudioGuidanceDistance} from "./managers/AudioGuidanceManager"
 import {CompassManager} from "./managers/CompassManager"
@@ -768,7 +769,9 @@ export class NavigationController {
       }
       return res
     } catch (err) {
-      const error = err instanceof Error ? err.message : String(err)
+      // The SDK's start() rejects with the host's plain {code, message} object
+      // when the route request fails: String() of it is "[object Object]".
+      const error = errorMessage(err)
       this.appendLog(`START error: ${error}`)
       this.rollbackTripToIdle()
       return {ok: false, error}
@@ -812,8 +815,18 @@ export class NavigationController {
       this.unsubs.push(this.session.actions.handle("start_navigation", (params) => this.startNavigationAction(params)))
       this.unsubs.push(this.session.actions.handle("get_saved_addresses", () => getSavedAddresses(this.storage)))
       this.unsubs.push(
+        this.session.actions.handle("stop_navigation", () => {
+          if (!this.trip.running) return {ok: true, stopped: false}
+          this.endTrip("STOP (stop_navigation action)")
+          return {ok: true, stopped: true}
+        }),
+      )
+      this.unsubs.push(
         this.session.actions.handle("set_saved_address", (params) =>
-          setSavedAddress(params, this.storage, (query) => this.resolveDestination(query)),
+          setSavedAddress(params, this.storage, async (query) => {
+            const found = await this.resolveDestination(query)
+            return found.ok ? found.place : null
+          }),
         ),
       )
     } catch (err) {
@@ -841,6 +854,7 @@ export class NavigationController {
     const query = typeof params.query === "string" && params.query.trim() ? params.query.trim() : null
 
     let dest: {lat: number; lng: number; name?: string} | null = null
+    let distanceM: number | null = null
     if (hasLat && hasLng) {
       // Validate as finite, in-range coordinates — `typeof NaN === "number"`, so
       // a bare typeof check would let NaN/Infinity flow into the native start.
@@ -856,8 +870,17 @@ export class NavigationController {
       }
       dest = {lat: latitude, lng: longitude, name: explicitName || undefined}
     } else if (query) {
-      dest = await this.resolveDestination(query)
-      if (!dest) return {ok: false, error: `Couldn't find a place matching "${query}".`}
+      const found = await this.resolveDestination(query)
+      if (!found.ok) return {ok: false, error: found.error}
+      // A far-away match for a walk is a wrong place: say so before a trip starts and fails (the screen would
+      // flash "Starting…" and drop back).
+      const tooFar = tooFarReason(query, found.place, found.distanceM, mode, (m) => formatDistance(m, this.unitSystem))
+      if (tooFar) {
+        this.appendLog(`START refused: ${tooFar}`)
+        return {ok: false, error: tooFar}
+      }
+      dest = found.place
+      distanceM = found.distanceM
     } else if (hasLat || hasLng) {
       return {ok: false, error: "Provide both latitude and longitude, or a destination query."}
     } else {
@@ -869,43 +892,90 @@ export class NavigationController {
       mode,
       destinationName: explicitName || dest.name,
     })
-    if (!res.ok) return {ok: false, error: res.error ?? "Failed to start navigation."}
+    if (!res.ok) {
+      const label = explicitName || dest.name || query || "the destination"
+      const away = distanceM !== null ? `, ${formatDistance(distanceM, this.unitSystem)} away` : ""
+      return {ok: false, error: `Couldn't start ${mode} navigation to ${label}${away}: ${res.error || "no reason given"}.`}
+    }
     return {ok: true, destination: dest}
   }
 
   /**
-   * Geocode a place name/address to coordinates via the Places facade, biased
-   * to the user's current location. Mirrors the UI's autocomplete → details
-   * pick. Returns null when there's no match or the lookup fails.
+   * Resolve a place name/address to one place near the wearer (lib/resolvePlace:
+   * "near me" words dropped, a local match preferred over a far literal one).
+   * Never throws; a failure carries the reason.
    */
-  private async resolveDestination(query: string): Promise<PlaceDetails | null> {
-    try {
-      let near = this.coords ? {lat: this.coords.lat, lng: this.coords.lng} : undefined
-      // A headless start_navigation invoke can be dispatched before the initial
-      // GPS fix lands (seedInitialFix runs later in start()). Grab a one-shot fix
-      // so place search is biased to the wearer, per the action contract — and
-      // seed this.coords so beginTrip has a start position too.
-      if (!near) {
-        try {
-          const d = await this.location.getOnce()
-          near = {lat: d.lat, lng: d.lng}
-          if (!this.coords) {
-            this.coords = {lat: d.lat, lng: d.lng, accuracy: d.accuracy, ts: d.timestamp ?? Date.now()}
-            this.lastCoordsAt = Date.now()
-            this.ui.send("nav:coords", this.coords)
-          }
-        } catch {
-          /* no fix yet — fall back to an unbiased search */
+  private async resolveDestination(query: string): Promise<ResolvedPlace> {
+    let near = this.coords ? {lat: this.coords.lat, lng: this.coords.lng} : undefined
+    // A headless start_navigation invoke can be dispatched before the initial
+    // GPS fix lands (seedInitialFix runs later in start()). Grab a one-shot fix
+    // so place search is biased to the wearer, per the action contract — and
+    // seed this.coords so beginTrip has a start position too.
+    if (!near) {
+      try {
+        const d = await this.location.getOnce()
+        near = {lat: d.lat, lng: d.lng}
+        if (!this.coords) {
+          this.coords = {lat: d.lat, lng: d.lng, accuracy: d.accuracy, ts: d.timestamp ?? Date.now()}
+          this.lastCoordsAt = Date.now()
+          this.ui.send("nav:coords", this.coords)
         }
+      } catch (err) {
+        this.appendLog(`resolveDestination: no fix, unbiased search (${errorMessage(err)})`)
       }
-      const suggestions = await this.places.autocomplete(query, near)
-      if (!suggestions.length) return null
-      const details = await this.places.details(suggestions[0].placeId)
-      return details
-    } catch (err) {
-      this.appendLog(`resolveDestination failed: ${err instanceof Error ? err.message : String(err)}`)
-      return null
     }
+    const found = await resolvePlace(query, near, {
+      autocomplete: (q, n) => this.places.autocomplete(q, n),
+      details: (placeId) => this.places.details(placeId),
+    })
+    const line =
+      found.ok
+        ? `resolveDestination "${query}" → ${found.place.name}${found.distanceM !== null ? ` (${Math.round(found.distanceM)} m)` : ""}`
+        : `resolveDestination "${query}" failed: ${found.error}`
+    this.appendLog(line)
+    console.log(`[navigation] ${line}`)
+    return found
+  }
+
+  /** Ends the trip in progress (the Stop button, or the stop_navigation action) and returns to idle. */
+  private endTrip(log: string): void {
+    this.appendLog(log)
+    this.audioGuidance.endTrip()
+    try {
+      this.navigation.stop()
+    } catch {
+      /* ignore */
+    }
+    this.cancelPendingRebuild()
+    this.tripStartCoords = null
+    this.lastStartOpts = null
+    this.lastAutoRebuildAt = 0
+    this.lastOffRouteBucket = 0
+    this.offRouteAdvisory = false
+    this.offRouteAdvisoryDistanceM = null
+    this.activePivot = null
+    this.upcomingPivot = null
+    this.cachedInstructions = null
+    this.trip = {
+      ...this.trip,
+      status: "idle",
+      running: false,
+      maneuver: null,
+      activeDestination: null,
+      routePoints: null,
+      routeSteps: null,
+      offRouteAt: null,
+      arrivalSide: null,
+    }
+    this.hasCompletedTrip = true
+    this.stopMinimapWatchdog()
+    // If the swipe-up large map is showing, drop out of it so the trip's
+    // end actually clears the glasses — otherwise refreshHUD() early-
+    // returns (it won't paint over the large map) and the big map lingers
+    // on screen after the trip is over.
+    this.exitLargeMap()
+    this.ui.send("nav:trip-state", this.trip)
+    this.refreshHUD()
   }
 
   // ── UI broadcast listeners ───────────────────────────────────────────
@@ -916,47 +986,7 @@ export class NavigationController {
         await this.beginTrip(opts)
       }),
     )
-    this.unsubs.push(
-      this.ui.on("nav:stop", () => {
-        this.appendLog("STOP")
-        this.audioGuidance.endTrip()
-        try {
-          this.navigation.stop()
-        } catch {
-          /* ignore */
-        }
-        this.cancelPendingRebuild()
-        this.tripStartCoords = null
-        this.lastStartOpts = null
-        this.lastAutoRebuildAt = 0
-        this.lastOffRouteBucket = 0
-        this.offRouteAdvisory = false
-        this.offRouteAdvisoryDistanceM = null
-        this.activePivot = null
-        this.upcomingPivot = null
-        this.cachedInstructions = null
-        this.trip = {
-          ...this.trip,
-          status: "idle",
-          running: false,
-          maneuver: null,
-          activeDestination: null,
-          routePoints: null,
-          routeSteps: null,
-          offRouteAt: null,
-          arrivalSide: null,
-        }
-        this.hasCompletedTrip = true
-        this.stopMinimapWatchdog()
-        // If the swipe-up large map is showing, drop out of it so the trip's
-        // end actually clears the glasses — otherwise refreshHUD() early-
-        // returns (it won't paint over the large map) and the big map lingers
-        // on screen after the trip is over.
-        this.exitLargeMap()
-        this.ui.send("nav:trip-state", this.trip)
-        this.refreshHUD()
-      }),
-    )
+    this.unsubs.push(this.ui.on("nav:stop", () => this.endTrip("STOP")))
     this.unsubs.push(
       this.ui.on("nav:deviate", () => {
         try {

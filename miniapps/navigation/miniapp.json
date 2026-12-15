@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.navigation",
-  "version": "1.1.39",
+  "version": "1.1.40",
   "name": "Mentra Maps",
   "description": "Turn-by-turn navigation with visual or spoken directions.",
   "icon": "icon.png",
@@ -84,6 +84,22 @@
           }
         },
         "required": ["ok"]
+      }
+    },
+    {
+      "id": "stop_navigation",
+      "description": "End the trip in progress (\"stop navigation\", \"cancel the directions\", or \"stop\" while navigating). The app keeps running. Returns stopped: false when no trip was running.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "stopped": {"type": "boolean"}
+        },
+        "required": ["ok", "stopped"]
       }
     },
     {
