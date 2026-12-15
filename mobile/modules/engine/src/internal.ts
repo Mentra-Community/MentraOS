@@ -112,7 +112,6 @@ export {
 export {
   buildMiniappGlobalsScript,
   buildMiniappLayoutUpdateScript,
-  sideColumnEdge,
   SIDE_COLUMN_AXIS,
   SIDE_COLUMN_CAPSULE_TOP,
   SIDE_COLUMN_CONTROL,
@@ -123,6 +122,7 @@ export {
   type CapsuleMenuRect,
   type MiniappColorScheme,
   type MiniappSafeArea,
+  type MiniappSideColumn,
 } from "./utils/miniappGlobals"
 
 // Speech/audio coordinators and model managers.

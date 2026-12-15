@@ -1,14 +1,14 @@
 /**
  * The capsule and what a miniapp's page declares for it: the action as its first button on a phone; in a side status
- * column, Back and the action as round buttons under it and the tabs as a rail at the column's foot.
+ * column, its controls in the system's bar there (the side column store) and the tabs as a rail at the column's foot.
  */
 import {act, fireEvent, render} from "@testing-library/react-native"
 import type {MiniappChrome} from "@mentra/engine/miniapp-view"
 
 import {useCapsuleStore} from "@/stores/capsule"
-import {useSideColumnStore} from "@/stores/sideColumn"
+import {columnBack, columnCapsule, useSideColumnStore} from "@/stores/sideColumn"
 
-import CapsuleMenu from "./CapsuleMenu"
+import CapsuleMenu, {CapsuleOnly} from "./CapsuleMenu"
 
 let mockInsets = {top: 59, bottom: 34, left: 0, right: 0}
 jest.mock("@/contexts/SaferAreaContext", () => ({useSaferAreaInsets: () => mockInsets}))
@@ -135,18 +135,61 @@ describe("on a phone", () => {
 })
 
 describe("in a side status column", () => {
-  // iPhone Duo folded.
-  beforeEach(() => (mockInsets = {top: 0, bottom: 20, left: 0, right: 84}))
+  // iPhone Duo folded: the system draws its column on the right.
+  beforeEach(() => act(() => useSideColumnStore.getState().setEdge("right")))
+  afterEach(() => act(() => useSideColumnStore.getState().setEdge(null)))
+  const column = () => columnCapsule(useSideColumnStore.getState())
 
-  test("Back and the action are round buttons under the capsule", () => {
+  test("gives the system's bar minimize, close, Back and the action, and draws none of them itself", () => {
     register({back: true, action: {icon: "info", label: "About"}, tabs: null})
-    const {getByTestId} = render(<CapsuleMenu forceShow />)
-    fireEvent.press(getByTestId("miniapp.back"))
+    const {queryByTestId} = render(<CapsuleMenu forceShow />)
+    expect(queryByTestId("miniapp.minimize")).toBeNull()
+    expect(queryByTestId("miniapp.action")).toBeNull()
+    expect(column()).toMatchObject({action: {icon: "info", label: "About"}, covers: true})
+    // An open miniapp is over the app's screens: the column's Back is its page's.
+    expect(columnBack(useSideColumnStore.getState())?.of).toBe("miniapp")
+    columnBack(useSideColumnStore.getState())?.onPress()
     expect(press).toHaveBeenLastCalledWith({type: "back"})
-    fireEvent.press(getByTestId("miniapp.action"))
+    column()?.onAction?.()
     expect(press).toHaveBeenLastCalledWith({type: "action"})
-    expect(getByTestId("miniapp.minimize")).toBeTruthy()
-    expect(getByTestId("miniapp.close")).toBeTruthy()
+    column()?.onMinimize()
+    expect(minimize).toHaveBeenCalledWith(true)
+    column()?.onClose()
+    expect(close).toHaveBeenCalledWith(true)
+  })
+
+  test("follows the page: no Back while it has nowhere to go back to", () => {
+    register({back: true, action: null, tabs: null})
+    render(<CapsuleMenu forceShow />)
+    expect(column()?.onBack).toBeTruthy()
+    register({back: false, action: null, tabs: null})
+    expect(column()?.onBack).toBeNull()
+  })
+
+  test("takes its controls out of the column when it goes", () => {
+    register()
+    const {unmount} = render(<CapsuleMenu forceShow />)
+    expect(column()).not.toBeNull()
+    unmount()
+    expect(column()).toBeNull()
+  })
+
+  test("a link's capsule shows in the column until the miniapp's own takes over; a zoom's picture of it shows none", () => {
+    const cancel = jest.fn()
+    const zoom = render(<CapsuleOnly onClose={() => {}} onMinimize={() => {}} decorative />)
+    expect(column()).toBeNull()
+    zoom.unmount()
+
+    const link = render(<CapsuleOnly onClose={cancel} onMinimize={cancel} />)
+    column()?.onClose()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    register({back: false, action: {icon: "settings", label: "Settings"}, tabs: null})
+    const own = render(<CapsuleMenu forceShow />)
+    expect(column()?.action).toMatchObject({label: "Settings"})
+    // The link's splash closes over the miniapp's own: its capsule stays.
+    link.unmount()
+    expect(column()?.action).toMatchObject({label: "Settings"})
+    own.unmount()
   })
 
   test("the tabs are a rail: each draws its own icon, the selected one in the miniapp's colour", () => {
@@ -170,13 +213,5 @@ describe("in a side status column", () => {
     expect(getByText("S")).toBeTruthy()
     fireEvent.press(getByTestId("miniapp.tab.search"))
     expect(press).toHaveBeenLastCalledWith({type: "tab", id: "search"})
-  })
-
-  test("says a capsule is in the column while it is drawn, so a screen's own Back goes under it", () => {
-    register()
-    const {unmount} = render(<CapsuleMenu forceShow />)
-    expect(useSideColumnStore.getState().capsules).toBe(1)
-    unmount()
-    expect(useSideColumnStore.getState().capsules).toBe(0)
   })
 })

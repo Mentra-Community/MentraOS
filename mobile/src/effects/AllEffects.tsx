@@ -11,6 +11,7 @@ import {BtClassicPairing} from "@/effects/BtClassicPairing"
 import {PairingModePopup} from "@/effects/PairingModePopup"
 import {ScreenshotFeedbackPrompt} from "@/effects/ScreenshotFeedbackPrompt"
 import NavigationHost from "@/effects/NavigationHost"
+import {SideColumnBar} from "@/effects/SideColumnBar"
 import CapsuleMenu from "@/effects/CapsuleMenu"
 import Compositor from "@/effects/Compositor"
 import {MiniappOpenWait} from "@/effects/MiniappOpenWait"
@@ -32,6 +33,7 @@ export const AllEffects = () => {
   return (
     <>
       <NavigationHost />
+      <SideColumnBar />
       <FirebaseAnalyticsSetup />
       <NetworkStatusLog />
       {selectionResolved && (

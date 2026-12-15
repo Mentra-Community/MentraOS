@@ -2,8 +2,8 @@
  * @fileoverview useCapsuleAction — the page's one action, drawn by the Mentra App beside its own minimize and close.
  *
  * A miniapp has room for one control at the top right, and the capsule is already there. Declare the action and the
- * app draws it: the capsule's first button on a phone, a round button under the capsule on a screen with its status
- * in a column at the side. Typical uses are Settings, the account, or Info:
+ * app draws it: the capsule's first button on a phone, a button in the column, under minimize and close, on a screen
+ * with its status in a column at the side. Typical uses are Settings, the account, or Info:
  *
  *   useCapsuleAction({icon: "settings", label: "Settings", onPress: () => setPage("settings")})
  *

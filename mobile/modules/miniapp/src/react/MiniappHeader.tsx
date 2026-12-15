@@ -9,8 +9,8 @@
  * - On a phone, `color` makes it a band in the miniapp's colour that runs up under the status bar, with the title at
  *   its left: the app's capsule is at its right. Without `color` it is a plain row on the page.
  * - On a screen with its status in a column at the side (a foldable folded, or opened in landscape), there is no
- *   band: the title is on the page, with the icon on a tile of the miniapp's colour, and the app draws Back in the
- *   column, under the capsule.
+ *   band: the title is on the page, with the icon on a tile of the miniapp's colour, and Back is the system's
+ *   Back button at the top of the column.
  *
  * Put it first in a root that pads the safe area (`useSafeArea().insets`), with nothing between them that clips. It
  * lines up with `MiniappColumn` on a wide window. `left` and `right` are slots for anything else; the screen's one

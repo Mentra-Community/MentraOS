@@ -1,5 +1,7 @@
 import {fireEvent, render} from "@testing-library/react-native"
 
+import {useSideColumnStore} from "@/stores/sideColumn"
+
 import {Header} from "./Header"
 
 jest.mock("@/contexts/ThemeContext", () => ({
@@ -13,6 +15,7 @@ jest.mock("@/contexts/ThemeContext", () => ({
 }))
 jest.mock("@/utils/useSafeAreaInsetsStyle", () => ({useSafeAreaInsetsStyle: () => ({})}))
 jest.mock("@/i18n", () => ({isRTL: false, translate: (key: string) => key}))
+jest.mock("@mentra/engine-host-internal", () => ({}))
 jest.mock("./Icon", () => ({
   Icon: ({color}: {color: string}) => {
     const {View} = require("react-native")
@@ -55,26 +58,44 @@ test("Back preserves the theme foreground and explicit icon color", () => {
 
 describe("on a screen with its status in a column at the side", () => {
   const {ColumnBackContext} = require("./columnBack") as typeof import("./columnBack")
-  const insets = jest.spyOn(require("@/contexts/SaferAreaContext"), "useSaferAreaInsets")
-  // iPhone Duo folded.
-  beforeEach(() => insets.mockReturnValue({top: 0, bottom: 20, left: 0, right: 84}))
-  afterAll(() => insets.mockRestore())
+  const backs = () => useSideColumnStore.getState().backs
+  // iPhone Duo folded: the system draws its column on the right.
+  beforeEach(() => useSideColumnStore.getState().setEdge("right"))
+  afterAll(() => useSideColumnStore.getState().setEdge(null))
 
-  test("Back is handed to the Screen, which draws it in the column, and the header draws no chevron", () => {
+  test("Back goes to the column while its screen is focused, and the header draws no chevron", () => {
     const goBack = jest.fn()
-    const setColumnBack = jest.fn()
-    const {queryByTestId, unmount} = render(
-      <ColumnBackContext.Provider value={setColumnBack}>
+    const {queryByTestId, rerender, unmount} = render(
+      <ColumnBackContext.Provider value={{focused: true, over: false}}>
         <Header title="Microphone" leftIcon="chevron-left" onLeftPress={goBack} />
       </ColumnBackContext.Provider>,
     )
     expect(queryByTestId("navigation.back")).toBeNull()
-    expect(setColumnBack).toHaveBeenCalledTimes(1)
-    setColumnBack.mock.calls[0][0]()
+    expect(backs()).toHaveLength(1)
+    expect(backs()[0].value.over).toBe(false)
+    backs()[0].value.onPress()
     expect(goBack).toHaveBeenCalledTimes(1)
 
+    // Another screen pushed over it: its Back is no longer the column's.
+    rerender(
+      <ColumnBackContext.Provider value={{focused: false, over: false}}>
+        <Header title="Microphone" leftIcon="chevron-left" onLeftPress={goBack} />
+      </ColumnBackContext.Provider>,
+    )
+    expect(backs()).toHaveLength(0)
+    expect(queryByTestId("navigation.back")).toBeNull()
     unmount()
-    expect(setColumnBack).toHaveBeenLastCalledWith(null)
+  })
+
+  test("a screen in a miniapp's host says so", () => {
+    const {unmount} = render(
+      <ColumnBackContext.Provider value={{focused: true, over: true}}>
+        <Header leftIcon="chevron-left" onLeftPress={() => {}} />
+      </ColumnBackContext.Provider>,
+    )
+    expect(backs()[0].value.over).toBe(true)
+    unmount()
+    expect(backs()).toHaveLength(0)
   })
 
   test("a header outside a Screen keeps its chevron, and so does any other left action", () => {
@@ -82,25 +103,23 @@ describe("on a screen with its status in a column at the side", () => {
     expect(outside.getByTestId("navigation.back")).toBeTruthy()
     outside.unmount()
 
-    const setColumnBack = jest.fn()
     const close = render(
-      <ColumnBackContext.Provider value={setColumnBack}>
+      <ColumnBackContext.Provider value={{focused: true, over: false}}>
         <Header leftIcon="x" onLeftPress={() => {}} />
       </ColumnBackContext.Provider>,
     )
     expect(close.getByTestId("header-icon")).toBeTruthy()
-    expect(setColumnBack).not.toHaveBeenCalled()
+    expect(backs()).toHaveLength(0)
   })
 })
 
-test("on a phone the Screen is told of no Back: the chevron stays in the header", () => {
+test("on a phone no Back goes to a column: the chevron stays in the header", () => {
   const {ColumnBackContext} = require("./columnBack") as typeof import("./columnBack")
-  const setColumnBack = jest.fn()
   const {getByTestId} = render(
-    <ColumnBackContext.Provider value={setColumnBack}>
+    <ColumnBackContext.Provider value={{focused: true, over: false}}>
       <Header leftIcon="chevron-left" onLeftPress={() => {}} />
     </ColumnBackContext.Provider>,
   )
   expect(getByTestId("navigation.back")).toBeTruthy()
-  expect(setColumnBack).not.toHaveBeenCalled()
+  expect(useSideColumnStore.getState().backs).toHaveLength(0)
 })

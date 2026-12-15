@@ -54,8 +54,8 @@ Returns an object with two fields.
 | Field | Type | Description |
 |---|---|---|
 | `insets` | `MiniappSafeAreaInsets` | Pixel insets around the WebView content. Apply as padding on your root element. |
-| `capsuleMenu` | `MiniappCapsuleMenuRect \| null` | Bounding rect of the host's floating capsule menu. `null` when no capsule sits over your page: the host doesn't render one (e.g. older builds), or it draws it in a side status column (a foldable's cover screen). |
-| `sideColumn` | `"left" \| "right" \| null` | The side of the screen's status column, where the host draws the capsule and your controls. `null` on a screen without one, such as a phone. |
+| `capsuleMenu` | `MiniappCapsuleMenuRect \| null` | Bounding rect of the host's floating capsule menu. `null` when no capsule sits over your page: the host doesn't render one (e.g. older builds), or its controls are in a side status column (a foldable's cover screen). |
+| `sideColumn` | `"left" \| "right" \| null` | The side of the screen's status column, where the system places the Mentra App's controls and yours, as the system reports it. `null` on a screen without one, such as a phone. |
 
 `insets` always has all four sides, defaulting to `0` when the host provides none
 (for example, a browser preview):
@@ -86,8 +86,9 @@ still works outside the Mentra App and on hosts that don't draw a menu.
 
 On iPhone Duo folded, and opened in landscape, the system keeps the clock and
 each app's own controls in a column at one side of the screen. The Mentra App
-draws the capsule there, as a vertical pill under the clock, and `capsuleMenu`
-is `null`: your header gets the whole top row. That column is in `insets.right`
+gives the system its minimize and close there, and the system places them under
+the clock (lower while the camera's housing grows to show the microphone or
+camera indicator), so `capsuleMenu` is `null`: your header gets the whole top row. That column is in `insets.right`
 (or `insets.left`), so a page padded by its insets keeps clear of it. The
 `--mentra-capsule-*` CSS variables keep the header row's top and height there,
 with a width of `0px`.
@@ -99,8 +100,8 @@ each where that screen keeps it:
 | Your screen has | On a phone | With a side column |
 |---|---|---|
 | A header (`<MiniappHeader>`) | A band of your color up under the status bar, title at its left | The title on the page, your icon on a tile of your color |
-| A way back (`onBack`) | A chevron at the header's left | A round Back button in the column, under the capsule |
-| One action (`useCapsuleAction`) | The capsule's first button, beside minimize and close | A round button in the column, under Back |
+| A way back (`onBack`) | A chevron at the header's left | The system's Back button, at the top of the column |
+| One action (`useCapsuleAction`) | The capsule's first button, beside minimize and close | A button in the column, under minimize and close |
 | Tabs (`<MiniappTabs>`) | A bar at the foot of your page | A rail at the foot of the column |
 
 A sheet, drawer or dialog that your page draws over itself, with `position:
@@ -219,8 +220,8 @@ function App() {
 
 A screen has room for one control at its top right, and the capsule is already
 there. Declare the action and the Mentra App draws it: the capsule's first
-button on a phone, a round button under the capsule on a screen with a side
-column. Use it for Settings, the account, or Info, instead of a tab or a button
+button on a phone, a button in the column, under minimize and close, on a
+screen with a side column. Use it for Settings, the account, or Info, instead of a tab or a button
 of your own in the header.
 
 ```tsx

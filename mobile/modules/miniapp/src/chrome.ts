@@ -3,7 +3,8 @@
  *
  * `MiniappHeader`, `useCapsuleAction` and `MiniappTabs` declare here. The page posts everything it declares to the
  * host in one message, and the host decides where each goes: the action in the capsule, and on a screen with its
- * status in a column at the side, Back under the capsule and the tabs as a rail at the column's foot. A press comes
+ * status in a column at the side, Back and the action in that column (the system places them) and the tabs as a rail at
+ * its foot. A press comes
  * back as an event on `window`. A miniapp names no device: it says what it has.
  *
  * A host says it draws them with `"chrome"` in `window.MentraOS.capabilities`. The message goes through the bridge

@@ -418,6 +418,13 @@ public class CrustModule: Module {
             Events("onLoad")
         }
 
+        // The app's own controls in the status column at the side of the screen (iPhone Duo), as the system's bar.
+        View(SideColumnBarView.self) {
+            Events("onPressItem", "onBarEdge")
+            Prop("back") { (view: SideColumnBarView, back: SideColumnItem?) in view.back = back }
+            Prop("groups") { (view: SideColumnBarView, groups: [SideColumnGroup]) in view.groups = groups }
+        }
+
         // MARK: - Image Processing Commands
 
         AsyncFunction("processGalleryImage") {

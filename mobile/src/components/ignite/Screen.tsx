@@ -1,6 +1,6 @@
-import {useScrollToTop} from "expo-router/react-navigation"
+import {NavigationContext, useScrollToTop} from "expo-router/react-navigation"
 import {StatusBar, StatusBarProps, StatusBarStyle} from "expo-status-bar"
-import {createContext, ReactNode, useContext, useRef, useState} from "react"
+import {createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState} from "react"
 import {
   KeyboardAvoidingView,
   KeyboardAvoidingViewProps,
@@ -19,9 +19,8 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {$styles} from "@/theme"
 import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsStyle"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
-import {sideColumnEdge} from "@mentra/engine-host-internal"
 
-import {ColumnBackContext} from "./columnBack"
+import {ColumnBackContext, OverAppContext} from "./columnBack"
 
 export const DEFAULT_BOTTOM_OFFSET = 50
 
@@ -266,10 +265,21 @@ function ScreenWithScrolling(props: ScreenProps) {
  * @param {ScreenProps} props - The props for the `Screen` component.
  * @returns {JSX.Element} The rendered `Screen` component.
  */
-/** The side column's Back button, loaded only on a screen that has such a column: every screen imports Screen. */
-function ColumnBack(props: {edge: "left" | "right"; onPress: () => void}) {
-  const {ColumnBack: Button} = require("@/components/ui/ColumnBack") as typeof import("@/components/ui/ColumnBack")
-  return <Button {...props} />
+/** Whether the screen this is on is the navigator's focused one; true outside a navigator. */
+function useScreenFocused(): boolean {
+  const navigation = useContext(NavigationContext)
+  const [focused, setFocused] = useState(() => navigation?.isFocused() ?? true)
+  useEffect(() => {
+    if (!navigation) return undefined
+    setFocused(navigation.isFocused())
+    const offFocus = navigation.addListener("focus", () => setFocused(true))
+    const offBlur = navigation.addListener("blur", () => setFocused(false))
+    return () => {
+      offFocus()
+      offBlur()
+    }
+  }, [navigation])
+  return focused
 }
 
 export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
@@ -298,15 +308,14 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
   const insets = useSaferAreaInsets()
   const sidesInsetAbove = useContext(SidesInsetContext)
   const insetSides = sideInsets && !sidesInsetAbove
-  // The outermost Screen draws its Header's Back in the side column; one inside it hands its own up.
-  const columnBackAbove = useContext(ColumnBackContext)
-  const columnEdge = sideColumnEdge(insets)
-  const columnBackRef = useRef<(() => void) | null>(null)
-  const [hasColumnBack, setHasColumnBack] = useState(false)
-  const setColumnBack = useRef((onPress: (() => void) | null) => {
-    columnBackRef.current = onPress
-    setHasColumnBack(onPress !== null)
-  }).current
+  // Tells its Header whether its Back is the side column's now: while this screen, and any around it, is focused.
+  const columnAbove = useContext(ColumnBackContext)
+  const overApp = useContext(OverAppContext)
+  const focused = useScreenFocused()
+  const columnScreen = useMemo(
+    () => ({focused: (columnAbove?.focused ?? true) && focused, over: (columnAbove?.over ?? false) || overApp}),
+    [columnAbove, focused, overApp],
+  )
   // Only a top-level Screen narrows the content: one inside it is already within the column. The Screen keeps the
   // full width and its background, and pads its sides instead: a narrower view would let whatever is behind it show.
   const {width: windowWidth} = useWindowDimensions()
@@ -346,7 +355,7 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
           {...KeyboardAvoidingViewProps}
           style={[$styles.flex1, KeyboardAvoidingViewProps?.style]}>
           <SidesInsetContext.Provider value={sidesInsetAbove || insetSides}>
-            <ColumnBackContext.Provider value={columnBackAbove ?? setColumnBack}>
+            <ColumnBackContext.Provider value={columnScreen}>
               {isNonScrolling(props.preset) ? (
                 <ScreenWithoutScrolling {...props} />
               ) : (
@@ -357,9 +366,6 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
         </KeyboardAvoidingView>
         {/* {debugCoreStatusBarEnabled && <CoreStatusBar />} */}
       </View>
-      {!columnBackAbove && columnEdge && hasColumnBack && (
-        <ColumnBack edge={columnEdge} onPress={() => columnBackRef.current?.()} />
-      )}
     </View>
   )
 }

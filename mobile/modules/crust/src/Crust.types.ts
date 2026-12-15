@@ -174,3 +174,30 @@ export type AppPermissionSnapshot = {
 }
 
 export type AppPermissionReceipt = AppPermissionSnapshot & {requestId: string}
+
+/** One button of the side column. */
+export type SideColumnItem = {
+  id: string
+  /** An SF Symbol's name. */
+  symbol: string
+  label: string
+  testID: string
+  /** Drawn in place of the symbol: an account's initials. */
+  initials?: string
+  enabled?: boolean
+}
+
+/** Buttons the system keeps together in the column. */
+export type SideColumnGroup = {items: SideColumnItem[]}
+
+/** The side the system draws its status column on, or null where it draws none. */
+export type SideColumnBarEdge = "left" | "right" | null
+
+export type SideColumnBarViewProps = {
+  /** The leading item, at the column's top. */
+  back?: SideColumnItem | null
+  /** The other groups, first at the top. */
+  groups: SideColumnGroup[]
+  onPressItem?: (event: {nativeEvent: {id: string}}) => void
+  onBarEdge?: (event: {nativeEvent: {edge: SideColumnBarEdge}}) => void
+}

@@ -1,24 +1,23 @@
 import {Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
-import {useCapsuleStore} from "@/stores/capsule"
+import {useCapsuleStore, type CapsuleRegistration} from "@/stores/capsule"
 import {translate} from "@/i18n"
 
 import {PixelRatio, Platform, Pressable, View, Image as RNImage} from "react-native"
-import {useEffect, useMemo, useState, useSyncExternalStore, type ComponentRef} from "react"
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef} from "react"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
-import {CapsulePressable, SideColumnButton} from "@/components/ui/SideColumnButton"
+import {CapsulePressable} from "@/components/ui/CapsulePressable"
 import {usePathname} from "expo-router"
 import {engine, isDevelopmentApp} from "@mentra/engine"
-import {sideColumnEdge} from "@mentra/engine-host-internal"
 import type {
   MiniappActionIcon,
   MiniappChromeAction,
+  MiniappChromeEvent,
   MiniappChromeTab,
   MiniappChromeTabs,
 } from "@mentra/engine/miniapp-view"
 import {
-  ChevronLeft,
   CircleQuestionMark,
   Ellipsis,
   Info,
@@ -33,11 +32,11 @@ import {
 import {SvgXml} from "react-native-svg"
 import {
   SIDE_COLUMN_AXIS,
-  SIDE_COLUMN_CAPSULE_TOP,
   SIDE_COLUMN_CONTROL,
-  SIDE_COLUMN_GAP,
   SIDE_COLUMN_RAIL_BOTTOM,
+  useColumnEdge,
   useSideColumnStore,
+  type ColumnCapsule,
 } from "@/stores/sideColumn"
 import {Directory, File, Paths} from "expo-file-system"
 import * as ImageManipulator from "expo-image-manipulator"
@@ -47,9 +46,7 @@ import {enqueueScreenshotPersistence} from "@/effects/screenshotPersistenceQueue
 interface CapsuleButtonProps {
   onRightPress?: () => void
   onLeftPress?: () => void
-  /** Minimize above close, for a side status column. */
-  vertical?: boolean
-  /** The miniapp's own action, the capsule's first button. Not in a column, where it is a round button of its own. */
+  /** The miniapp's own action, the capsule's first button. */
   action?: MiniappChromeAction | null
   onActionPress?: () => void
 }
@@ -58,30 +55,33 @@ interface CapsuleButtonProps {
 const CAPSULE_BUTTON_WIDTH = 40
 
 /**
- * Where the capsule goes. Over the content, in the top-right corner inside the safe area; or, on a screen with its
- * status in a column at the side (iPhone Duo folded, or opened in landscape), in that column, under the clock: the
- * system puts an app's own controls there, Back and Close first, and the miniapp keeps all of its own width. The
- * miniapp's page is told the same (`sideColumnEdge`).
+ * Where the capsule goes: over the content, in the top-right corner inside the safe area. On a screen with its status
+ * in a column at the side (iPhone Duo folded, or opened in landscape: `useColumnEdge`, as the system says), `column`
+ * is that side and nothing is drawn here: the system puts the miniapp's controls in its own bar in the column
+ * (`SideColumnBar`), and moves them when the camera's housing grows. The miniapp keeps all of its own width.
  */
 export function useCapsulePlacement(
   offsetTop = 0,
   offsetRight = 0,
-): {vertical: boolean; top: number; right?: number; left?: number} {
+): {column: "left" | "right" | null; top: number; right: number} {
   const insets = useSaferAreaInsets()
   const {theme} = useAppTheme()
-  const edge = sideColumnEdge(insets)
-  if (edge === "right") {
-    return {vertical: true, top: SIDE_COLUMN_CAPSULE_TOP, right: SIDE_COLUMN_AXIS - SIDE_COLUMN_CONTROL / 2}
-  }
-  if (edge === "left") {
-    return {vertical: true, top: SIDE_COLUMN_CAPSULE_TOP, left: SIDE_COLUMN_AXIS - SIDE_COLUMN_CONTROL / 2}
-  }
   // Miniapps fill the screen to its sides, so the capsule keeps clear of a side inset too, as it does of the status bar.
   return {
-    vertical: false,
+    column: useColumnEdge(),
     top: theme.spacing.s2 + offsetTop + insets.top,
     right: theme.spacing.s4 + offsetRight + insets.right,
   }
+}
+
+/**
+ * Gives the system's side column a capsule's controls while `controls` is set: the column shows the latest given, and
+ * the one before it again once that one goes.
+ */
+function useColumnCapsule(controls: ColumnCapsule | null) {
+  const [owner] = useState(() => ({}))
+  useEffect(() => useSideColumnStore.getState().setCapsule(owner, controls), [owner, controls])
+  useEffect(() => () => useSideColumnStore.getState().setCapsule(owner, null), [owner])
 }
 
 const ACTION_ICONS: Record<MiniappActionIcon, LucideIcon> = {
@@ -116,52 +116,37 @@ function ActionGlyph({action, size}: {action: MiniappChromeAction; size: number}
   return <Glyph size={size} color={theme.colors.foreground} />
 }
 
-function CapsuleButton({onRightPress, onLeftPress, vertical = false, action, onActionPress}: CapsuleButtonProps) {
+function CapsuleButton({onRightPress, onLeftPress, action, onActionPress}: CapsuleButtonProps) {
   const {theme} = useAppTheme()
 
   // On Android, GlassView is just a plain View with no blur, so the capsule
   // needs an explicit background to stay readable over arbitrary app content.
   const androidStyle = Platform.OS === "android" ? {backgroundColor: theme.colors.primary_foreground} : undefined
-  const round = vertical ? SIDE_COLUMN_CONTROL : CAPSULE_BUTTON_WIDTH
-  const first = vertical
-    ? {width: "100%" as const, height: SIDE_COLUMN_CONTROL, borderTopLeftRadius: round, borderTopRightRadius: round}
-    : {width: CAPSULE_BUTTON_WIDTH, height: "100%" as const, borderTopLeftRadius: round, borderBottomLeftRadius: round}
+  const round = CAPSULE_BUTTON_WIDTH
+  const first = {
+    width: CAPSULE_BUTTON_WIDTH,
+    height: "100%" as const,
+    borderTopLeftRadius: round,
+    borderBottomLeftRadius: round,
+  }
   const middle = {width: CAPSULE_BUTTON_WIDTH, height: "100%" as const}
-  const last = vertical
-    ? {
-        width: "100%" as const,
-        height: SIDE_COLUMN_CONTROL,
-        borderBottomLeftRadius: round,
-        borderBottomRightRadius: round,
-      }
-    : {
-        width: CAPSULE_BUTTON_WIDTH,
-        height: "100%" as const,
-        borderTopRightRadius: round,
-        borderBottomRightRadius: round,
-      }
-  const divider = vertical ? (
-    <View className="w-4 h-px bg-primary-foreground" />
-  ) : (
-    <View className="h-4 w-px bg-primary-foreground" />
-  )
-  // In a column the action is a round button under the capsule, drawn by CapsuleMenu.
-  const firstAction = !vertical && action ? action : null
+  const last = {
+    width: CAPSULE_BUTTON_WIDTH,
+    height: "100%" as const,
+    borderTopRightRadius: round,
+    borderBottomRightRadius: round,
+  }
+  const divider = <View className="h-4 w-px bg-primary-foreground" />
 
   return (
     <GlassView
       transparent={false}
-      className={`rounded-full items-center bg-background/60 ${vertical ? "flex-col" : "flex-row h-8"}`}
-      style={[
-        androidStyle,
-        vertical
-          ? {width: SIDE_COLUMN_CONTROL, height: SIDE_COLUMN_CONTROL * 2}
-          : {width: CAPSULE_BUTTON_WIDTH * (firstAction ? 3 : 2)},
-      ]}>
-      {firstAction && (
+      className="rounded-full items-center bg-background/60 flex-row h-8"
+      style={[androidStyle, {width: CAPSULE_BUTTON_WIDTH * (action ? 3 : 2)}]}>
+      {action && (
         <>
-          <CapsulePressable label={firstAction.label} testID="miniapp.action" onPress={onActionPress} style={first}>
-            <ActionGlyph action={firstAction} size={15} />
+          <CapsulePressable label={action.label} testID="miniapp.action" onPress={onActionPress} style={first}>
+            <ActionGlyph action={action} size={15} />
           </CapsulePressable>
           {divider}
         </>
@@ -170,13 +155,8 @@ function CapsuleButton({onRightPress, onLeftPress, vertical = false, action, onA
         label={translate("navigation:minimizeMiniapp")}
         testID="miniapp.minimize"
         onPress={onLeftPress}
-        style={firstAction ? middle : first}>
-        <Icon
-          name="minimize"
-          size={13}
-          color={theme.colors.foreground}
-          className={vertical || firstAction ? "" : "mr-0.5"}
-        />
+        style={action ? middle : first}>
+        <Icon name="minimize" size={13} color={theme.colors.foreground} className={action ? "" : "mr-0.5"} />
       </CapsulePressable>
       {divider}
       <CapsulePressable
@@ -184,7 +164,7 @@ function CapsuleButton({onRightPress, onLeftPress, vertical = false, action, onA
         testID="miniapp.close"
         onPress={onRightPress}
         style={last}>
-        <Icon name={"close"} size={14} color={theme.colors.foreground} className={vertical ? "z-0" : "z-0 ml-0.5"} />
+        <Icon name={"close"} size={14} color={theme.colors.foreground} className="z-0 ml-0.5" />
       </CapsulePressable>
     </GlassView>
   )
@@ -240,20 +220,28 @@ function TabRail({tabs, onPress}: {tabs: MiniappChromeTabs; onPress: (id: string
   )
 }
 
+/** Whether a dev build's development server is away, so it runs the last build it served; false for a release. */
+function useDevServerAway(appId: string | null): boolean {
+  return useSyncExternalStore(appId ? engine.miniapps.onDevServerChanged : subscribeToNothing, () =>
+    appId ? engine.miniapps.isDevServerAway(appId) : false,
+  )
+}
+
+const subscribeToNothing = () => () => {}
+
 /**
  * The dev app's marker in the miniapp's header (spec, "A miniapp's identity is its origin"): a small "Dev" chip beside
  * the capsule, so a dev build (`<pkg>@dev`, `<pkg>@local`) is never mistaken for the release beside it, and "last
- * snapshot" while its development server doesn't answer and it runs the last build it served.
+ * snapshot" while its development server doesn't answer and it runs the last build it served. In a side column the
+ * system's bar shows the same marker (`ColumnCapsule.devBuild`).
  */
-function DevChip({appId, vertical = false}: {appId: string; vertical?: boolean}) {
-  const serverAway = useSyncExternalStore(engine.miniapps.onDevServerChanged, () =>
-    engine.miniapps.isDevServerAway(appId),
-  )
+function DevChip({appId}: {appId: string}) {
+  const serverAway = useDevServerAway(appId)
   return (
     <View
       testID="miniapp.devChip"
       accessibilityRole="text"
-      className={`${vertical ? "" : "mr-2"} h-6 px-2 rounded-full items-center justify-center bg-background/60 border border-border`}>
+      className="mr-2 h-6 px-2 rounded-full items-center justify-center bg-background/60 border border-border">
       <Text
         className="text-foreground text-[11px] font-semibold"
         tx={serverAway ? "navigation:devBuildLastSnapshot" : "navigation:devBuild"}
@@ -262,9 +250,13 @@ function DevChip({appId, vertical = false}: {appId: string; vertical?: boolean})
   )
 }
 
-/** Counts a capsule drawn in the side column, so a screen's own Back goes under it rather than in its place. */
-function useCapsuleShown(shown: boolean) {
-  useEffect(() => (shown ? useSideColumnStore.getState().capsuleShown() : undefined), [shown])
+/** The active registration as of the last render, for handlers the column keeps between renders. */
+function useLatest<T>(value: T): {current: T} {
+  const ref = useRef(value)
+  useLayoutEffect(() => {
+    ref.current = value
+  })
+  return ref
 }
 
 /**
@@ -275,14 +267,14 @@ function useCapsuleShown(shown: boolean) {
  * owned by useRegisterCapsule, not here, because useFocusEffect must run inside
  * a screen.
  *
- * It also draws what the miniapp's page declared (`chrome`): its action as the capsule's first button, or, in a side
- * column, Back and the action as round buttons under the capsule and its tabs as a rail at the column's foot.
+ * It also draws what the miniapp's page declared (`chrome`): its action as the capsule's first button. In a side
+ * column it draws only the tabs, as a rail at the column's foot, and gives the system's bar the rest: minimize and
+ * close, Back, the action and the dev marker (`useColumnCapsule`).
  */
 export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
   const active = useCapsuleStore((s) => s.active)
   const pathname = usePathname()
-  const {vertical, top, right, left} = useCapsulePlacement(active?.offsetTop, active?.offsetRight)
-  const {theme} = useAppTheme()
+  const {column, top, right} = useCapsulePlacement(active?.offsetTop, active?.offsetRight)
 
   const isOnAllowedRoute = useMemo(() => {
     if (!active) return false
@@ -291,72 +283,93 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
     return routes.some((r) => pathname === r || pathname.startsWith(r.endsWith("/") ? r : r + "/"))
   }, [active, pathname])
   const shown = forceShow || (!!active && isOnAllowedRoute)
-  useCapsuleShown(shown && vertical)
+
+  const chrome = active?.chrome
+  const action = chrome?.action ?? null
+  const hasBack = !!chrome?.back
+  const devApp = active && isDevelopmentApp(active.packageName) ? active.packageName : null
+  const serverAway = useDevServerAway(devApp)
+  const latest = useLatest<CapsuleRegistration | null>(active)
+  const columnControls = useMemo<ColumnCapsule | null>(() => {
+    if (!shown || !column) return null
+    const press = (event: MiniappChromeEvent) => latest.current?.onChromePress?.(event)
+    return {
+      onMinimize: () => latest.current?.handleLeftPress(true),
+      onClose: () => latest.current?.handleRightPress(true),
+      action,
+      onAction: () => press({type: "action"}),
+      onBack: hasBack ? () => press({type: "back"}) : null,
+      devBuild: devApp ? (serverAway ? "lastSnapshot" : "serving") : undefined,
+      // Shown by a miniapp's host (forceShow), it is over the app's screens; by a route of the app, it is on one.
+      covers: forceShow,
+    }
+  }, [shown, column, action, hasBack, devApp, serverAway, forceShow, latest])
+  useColumnCapsule(columnControls)
 
   if (!shown) return null
 
-  const chrome = active?.chrome
   const press = active?.onChromePress
-  const action = chrome?.action ?? null
+
+  if (column) {
+    if (!chrome?.tabs) return null
+    // Centred on the column's line, as the system's own controls are.
+    const side = SIDE_COLUMN_AXIS - SIDE_COLUMN_CONTROL / 2 - 4
+    return (
+      <View
+        className="z-12 absolute items-center"
+        style={{bottom: SIDE_COLUMN_RAIL_BOTTOM, ...(column === "right" ? {right: side} : {left: side})}}
+        pointerEvents="box-none">
+        <TabRail tabs={chrome.tabs} onPress={(id) => press?.({type: "tab", id})} />
+      </View>
+    )
+  }
 
   return (
-    <>
-      <View
-        className={`z-12 absolute items-center ${vertical ? "flex-col justify-start" : "flex-row justify-end"}`}
-        style={[{top, right, left}, vertical && {gap: SIDE_COLUMN_GAP}]}
-        pointerEvents="box-none">
-        {!vertical && active && isDevelopmentApp(active.packageName) && <DevChip appId={active.packageName} />}
-        <CapsuleButton
-          vertical={vertical}
-          action={action}
-          onActionPress={() => press?.({type: "action"})}
-          onRightPress={() => active?.handleRightPress(true)}
-          onLeftPress={() => active?.handleLeftPress(true)}
-        />
-        {vertical && chrome?.back && (
-          <SideColumnButton
-            label={translate("common:back")}
-            testID="miniapp.back"
-            onPress={() => press?.({type: "back"})}>
-            <ChevronLeft size={22} color={theme.colors.foreground} />
-          </SideColumnButton>
-        )}
-        {vertical && action && (
-          <SideColumnButton label={action.label} testID="miniapp.action" onPress={() => press?.({type: "action"})}>
-            <ActionGlyph action={action} size={20} />
-          </SideColumnButton>
-        )}
-        {vertical && active && isDevelopmentApp(active.packageName) && <DevChip appId={active.packageName} vertical />}
-      </View>
-      {vertical && chrome?.tabs && (
-        <View
-          className="z-12 absolute items-center"
-          style={{
-            bottom: SIDE_COLUMN_RAIL_BOTTOM,
-            // Centred on the column's line, as the capsule is.
-            ...(right !== undefined ? {right: right - 4} : {left: (left ?? 0) - 4}),
-          }}
-          pointerEvents="box-none">
-          <TabRail tabs={chrome.tabs} onPress={(id) => press?.({type: "tab", id})} />
-        </View>
-      )}
-    </>
+    <View className="z-12 absolute items-center flex-row justify-end" style={{top, right}} pointerEvents="box-none">
+      {devApp && <DevChip appId={devApp} />}
+      <CapsuleButton
+        action={action}
+        onActionPress={() => press?.({type: "action"})}
+        onRightPress={() => active?.handleRightPress(true)}
+        onLeftPress={() => active?.handleLeftPress(true)}
+      />
+    </View>
   )
 }
 
 /**
  * The capsule as a screen not yet registered draws it (a link's screen, before its miniapp has one): the same place
- * and look as CapsuleMenu, so the miniapp's own capsule takes over without anything moving.
+ * and look as CapsuleMenu, so the miniapp's own capsule takes over without anything moving. In a side column it gives
+ * the system's bar its two controls, unless it is only `decorative`: a picture of the capsule, as in a zoom, which
+ * draws nothing there.
  */
-export function CapsuleOnly({onClose, onMinimize}: {onClose: () => void; onMinimize: () => void}) {
-  const {vertical, top, right, left} = useCapsulePlacement()
-  useCapsuleShown(vertical)
+export function CapsuleOnly({
+  onClose,
+  onMinimize,
+  decorative = false,
+}: {
+  onClose: () => void
+  onMinimize: () => void
+  decorative?: boolean
+}) {
+  const {column, top, right} = useCapsulePlacement()
+  const handlers = useLatest({onClose, onMinimize})
+  const columnControls = useMemo<ColumnCapsule | null>(
+    () =>
+      column && !decorative
+        ? {
+            onClose: () => handlers.current.onClose(),
+            onMinimize: () => handlers.current.onMinimize(),
+            covers: true,
+          }
+        : null,
+    [column, decorative, handlers],
+  )
+  useColumnCapsule(columnControls)
+  if (column) return null
   return (
-    <View
-      className="z-12 absolute items-center justify-end flex-row"
-      style={{top, right, left}}
-      pointerEvents="box-none">
-      <CapsuleButton vertical={vertical} onRightPress={onClose} onLeftPress={onMinimize} />
+    <View className="z-12 absolute items-center justify-end flex-row" style={{top, right}} pointerEvents="box-none">
+      <CapsuleButton onRightPress={onClose} onLeftPress={onMinimize} />
     </View>
   )
 }

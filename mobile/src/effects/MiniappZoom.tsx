@@ -137,7 +137,7 @@ export function MiniappZoomSurface() {
       </Animated.View>
       {/* No hardware layer: a window-sized one draws its first frame of motion as a black page. */}
       <Animated.View style={[$fill, capsuleStyle]}>
-        <CapsuleOnly onClose={noop} onMinimize={noop} />
+        <CapsuleOnly onClose={noop} onMinimize={noop} decorative />
       </Animated.View>
     </Animated.View>
   )

@@ -25,6 +25,7 @@ import {useNavigationStore, type NavInterceptor} from "@/stores/navigation"
 import CapsuleMenu from "@/effects/CapsuleMenu"
 import {useRegisterCapsule} from "@/stores/capsule"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {useColumnEdge} from "@/stores/sideColumn"
 import {getStreamPreviewCoordinator, STREAM_PREVIEW_BIND_TIMEOUT_MS} from "@/services/streamPreview"
 import {
   applyWebStorageReport,
@@ -87,6 +88,7 @@ function LocalMiniappView({
 }: LocalMiniappViewProps) {
   const {theme} = useAppTheme()
   const insets = useSaferAreaInsets()
+  const sideColumn = useColumnEdge()
 
   const onExitRef = useRef(onExit)
   onExitRef.current = onExit
@@ -451,6 +453,7 @@ function LocalMiniappView({
               left: insets.left,
               right: insets.right,
             }}
+            sideColumn={sideColumn}
             onStatus={handleStatus}
             onExit={handleTerminate}
             onCanGoBackChange={setWebViewCanGoBack}

@@ -9,7 +9,7 @@ export {
   type MiniappViewProps,
   type MiniappViewStatus,
 } from "./MiniappView"
-export type {MiniappColorScheme, MiniappSafeArea} from "../utils/miniappGlobals"
+export type {MiniappColorScheme, MiniappSafeArea, MiniappSideColumn} from "../utils/miniappGlobals"
 export type {
   MiniappActionIcon,
   MiniappChrome,

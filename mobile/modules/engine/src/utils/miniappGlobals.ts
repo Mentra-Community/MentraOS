@@ -8,7 +8,6 @@ import {Dimensions, Platform} from "react-native"
 
 import {
   capsuleMenuRect,
-  sideColumnEdge,
   miniappGlobalsScript,
   miniappLayoutUpdateScript,
   type BuildMiniappGlobalsOptions,
@@ -21,6 +20,7 @@ export type {
   CapsuleMenuRect,
   MiniappColorScheme,
   MiniappSafeArea,
+  MiniappSideColumn,
 } from "./miniappGlobalsScript"
 
 /** The capsule menu bounding rect in the WebView's own coordinate space; see `capsuleMenuRect`. */
@@ -28,7 +28,6 @@ export function getCapsuleMenuRect(topInsetOffset = 0, rightInsetOffset = 0): Ca
   return capsuleMenuRect(Dimensions.get("window").width, topInsetOffset, rightInsetOffset)
 }
 
-export {sideColumnEdge}
 export {
   SIDE_COLUMN_AXIS,
   SIDE_COLUMN_CAPSULE_TOP,

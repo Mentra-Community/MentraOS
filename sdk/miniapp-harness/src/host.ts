@@ -43,7 +43,6 @@ import {
   SIDE_COLUMN_CONTROL,
   SIDE_COLUMN_GAP,
   SIDE_COLUMN_RAIL_BOTTOM,
-  sideColumnEdge,
   type CapsuleMenuRect,
 } from "../../../mobile/modules/engine/src/utils/miniappGlobalsScript"
 
@@ -54,6 +53,8 @@ export interface Phone {
   height: number
   scale: number
   safeArea: {top: number; bottom: number; left: number; right: number}
+  /** The side whose status column the system puts an app's own controls in (iPhone Duo's), where it has one. */
+  sideColumn?: "left" | "right"
   platform: "ios" | "android"
 }
 
@@ -89,6 +90,7 @@ export const FOLDABLE_PHONES: Record<"folded" | "open" | "open-landscape", Phone
     height: 678,
     scale: 3,
     safeArea: {top: 0, bottom: 20, left: 0, right: 84},
+    sideColumn: "right",
     platform: "ios",
   },
   "open": {
@@ -350,7 +352,7 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
 
   // What the page declares for its host to draw (MiniappView's `chrome`): Back, one action and its tabs.
   const drawsControls = options.drawsControls ?? true
-  const column = sideColumnEdge(phone.safeArea)
+  const column = phone.sideColumn ?? null
   let chrome: MiniappChrome = NO_MINIAPP_CHROME
   const layout = () => ({
     safeAreaInsets: phone.safeArea,
@@ -358,6 +360,7 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     webviewFillsStatusBar: true,
     screenWidth: phone.width,
     capsuleAction: chrome.action !== null,
+    sideColumn: column,
   })
   const capsule = () =>
     column ? null : capsuleMenuRect(phone.width, phone.safeArea.top, phone.safeArea.right, chrome.action !== null)

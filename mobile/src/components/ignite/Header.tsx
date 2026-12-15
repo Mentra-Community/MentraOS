@@ -1,12 +1,11 @@
-import {ReactElement, useContext, useEffect, useRef} from "react"
+import {ReactElement, useContext, useEffect, useRef, useState} from "react"
 import {Pressable, StyleProp, TextStyle, TouchableOpacity, View, ViewStyle} from "react-native"
 
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {isRTL, translate} from "@/i18n"
 import type {ThemedStyle} from "@/theme"
 import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsStyle"
-import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
-import {sideColumnEdge} from "@mentra/engine-host-internal"
+import {useColumnEdge, useSideColumnStore} from "@/stores/sideColumn"
 
 import {Icon, IconTypes} from "./Icon"
 import {ColumnBackContext} from "./columnBack"
@@ -194,13 +193,13 @@ export function Header(props: HeaderProps) {
   const titleContent = titleTx ? translate(titleTx, titleTxOptions) : title
   const subtitleContent = subtitleTx ? translate(subtitleTx) : subtitle
 
-  // On a screen with its status in a column at the side, Back goes in that column, where the Screen draws it, and the
-  // title starts at the margin. Everywhere else it is the chevron here.
-  const setColumnBack = useContext(ColumnBackContext)
-  const inSideColumn = sideColumnEdge(useSaferAreaInsets()) !== null
+  // On a screen with its status in a column at the side, Back goes in that column, in the system's bar there, given
+  // while its screen is the focused one, and the title starts at the margin. Everywhere else it is the chevron here.
+  const columnScreen = useContext(ColumnBackContext)
+  const inSideColumn = useColumnEdge() !== null
   const backInColumn =
     inSideColumn &&
-    setColumnBack !== null &&
+    columnScreen !== null &&
     leftIcon === "chevron-left" &&
     !!onLeftPress &&
     !LeftActionComponent &&
@@ -208,11 +207,15 @@ export function Header(props: HeaderProps) {
     !leftText
   const onBackRef = useRef(onLeftPress)
   onBackRef.current = onLeftPress
+  const [columnOwner] = useState(() => ({}))
+  const giveBack = backInColumn && !!columnScreen?.focused
+  const over = columnScreen?.over ?? false
   useEffect(() => {
-    if (!backInColumn || !setColumnBack) return undefined
-    setColumnBack(() => onBackRef.current?.())
-    return () => setColumnBack(null)
-  }, [backInColumn, setColumnBack])
+    if (!giveBack) return undefined
+    const {setBack} = useSideColumnStore.getState()
+    setBack(columnOwner, {onPress: () => onBackRef.current?.(), over})
+    return () => setBack(columnOwner, null)
+  }, [giveBack, over, columnOwner])
 
   // const {theme} = useAppTheme()
 

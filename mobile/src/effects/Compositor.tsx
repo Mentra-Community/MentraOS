@@ -44,6 +44,7 @@ import {isOfflineHosted} from "@/components/miniapp/offlineHostedPackages"
 import {captureScreenshot, captureScreenshotForLater} from "@/effects/CapsuleMenu"
 import {engine, useForegroundApp, SETTINGS, useSetting} from "@mentra/engine"
 import {Screen} from "@/components/ignite/Screen"
+import {OverAppContext} from "@/components/ignite/columnBack"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useMiniappZoomContentStyle} from "@/effects/MiniappZoom"
@@ -629,61 +630,64 @@ export default function Compositor() {
       style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 10}, zoomStyle]}>
       <Animated.View pointerEvents="box-none" style={[{flex: 1}, animatedStyle]}>
         {/* <View ref={viewShotRef} className="h-30 w-30 absolute inset-0"> */}
-        <Screen
-          preset="fixed"
-          backgroundColor="transparent"
-          // A miniapp fills the screen to its sides and gets the side insets, as it does the top one.
-          sideInsets={false}
-          // A miniapp lays out its own width: a hosted app screen keeps to a readable column itself.
-          readableWidth={false}
-          // safeAreaEdges={Platform.OS === "android" ? ["top", "bottom"] : ["top"]}
-          KeyboardAvoidingViewProps={{enabled: false}}
-          className="px-0"
-          ref={viewShotRef}>
-          {isOfflineHosted(renderedApp.packageName) ? (
-            <OfflineAppHost
-              // Key by package for the same reason as LocalMiniappView below:
-              // switching between two offline-hosted apps must mount a fresh host
-              // (the internal stack only seeds from def.initialRoute on mount, so
-              // a reused instance would keep the previous app's stack).
-              key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
-              packageName={renderedApp.packageName}
-              appName={renderedApp.name}
-              iconUrl={renderedApp.logoUrl}
-              onExit={handleBack}
-              onClose={handleClose}
-              onMinimize={handleMinimize}
-              onShouldCapture={handleShouldCapture}
-              // In its final place from the frame the screen shows over the zoom, as on a web miniapp's screen. iOS
-              // waits a frame more: its glass capsule misdraws when configured under a hidden or moving ancestor.
-              showCapsule={Platform.OS === "android" || capsuleVisible}
-            />
-          ) : (
-            <LocalMiniappView
-              // Key by package so switching from app A to app B mounts a FRESH
-              // WebView instead of navigating the existing one to B's URL. Reusing
-              // the instance left A's page in WKWebView's back-history, so
-              // `webViewCanGoBack` became true under B — which disabled the
-              // Compositor's minimize-swipe and made the back-swipe pop to A's
-              // page instead of returning home.
-              key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
-              openingComplete={capsuleVisible}
-              onPageShown={handlePageShown}
-              packageName={renderedApp.packageName}
-              appName={renderedApp.name}
-              version={renderedApp.version}
-              devBuild={renderedApp.isMiniappDev === true}
-              iconUrl={renderedApp.logoUrl}
-              onExit={handleBack}
-              onClose={handleClose}
-              onMinimize={handleMinimize}
-              onShouldCapture={handleShouldCapture}
-              // The capsule is on the screen from the frame it shows over the zoom. iOS waits a frame more for it: its
-              // glass capsule misdraws when configured under a hidden or moving ancestor.
-              showCapsule={Platform.OS === "android" || capsuleVisible}
-            />
-          )}
-        </Screen>
+        {/* Over the app's own screens: the side column's Back is this miniapp's, or its hosted screens'. */}
+        <OverAppContext.Provider value={true}>
+          <Screen
+            preset="fixed"
+            backgroundColor="transparent"
+            // A miniapp fills the screen to its sides and gets the side insets, as it does the top one.
+            sideInsets={false}
+            // A miniapp lays out its own width: a hosted app screen keeps to a readable column itself.
+            readableWidth={false}
+            // safeAreaEdges={Platform.OS === "android" ? ["top", "bottom"] : ["top"]}
+            KeyboardAvoidingViewProps={{enabled: false}}
+            className="px-0"
+            ref={viewShotRef}>
+            {isOfflineHosted(renderedApp.packageName) ? (
+              <OfflineAppHost
+                // Key by package for the same reason as LocalMiniappView below:
+                // switching between two offline-hosted apps must mount a fresh host
+                // (the internal stack only seeds from def.initialRoute on mount, so
+                // a reused instance would keep the previous app's stack).
+                key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
+                packageName={renderedApp.packageName}
+                appName={renderedApp.name}
+                iconUrl={renderedApp.logoUrl}
+                onExit={handleBack}
+                onClose={handleClose}
+                onMinimize={handleMinimize}
+                onShouldCapture={handleShouldCapture}
+                // In its final place from the frame the screen shows over the zoom, as on a web miniapp's screen. iOS
+                // waits a frame more: its glass capsule misdraws when configured under a hidden or moving ancestor.
+                showCapsule={Platform.OS === "android" || capsuleVisible}
+              />
+            ) : (
+              <LocalMiniappView
+                // Key by package so switching from app A to app B mounts a FRESH
+                // WebView instead of navigating the existing one to B's URL. Reusing
+                // the instance left A's page in WKWebView's back-history, so
+                // `webViewCanGoBack` became true under B — which disabled the
+                // Compositor's minimize-swipe and made the back-swipe pop to A's
+                // page instead of returning home.
+                key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
+                openingComplete={capsuleVisible}
+                onPageShown={handlePageShown}
+                packageName={renderedApp.packageName}
+                appName={renderedApp.name}
+                version={renderedApp.version}
+                devBuild={renderedApp.isMiniappDev === true}
+                iconUrl={renderedApp.logoUrl}
+                onExit={handleBack}
+                onClose={handleClose}
+                onMinimize={handleMinimize}
+                onShouldCapture={handleShouldCapture}
+                // The capsule is on the screen from the frame it shows over the zoom. iOS waits a frame more for it: its
+                // glass capsule misdraws when configured under a hidden or moving ancestor.
+                showCapsule={Platform.OS === "android" || capsuleVisible}
+              />
+            )}
+          </Screen>
+        </OverAppContext.Provider>
         {/* </View> */}
         {isForeground && gestureEnabled && Platform.OS === "ios" && (
           <GestureDetector gesture={swipeGesture}>

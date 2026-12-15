@@ -5,7 +5,6 @@ import {Window} from "happy-dom"
 
 import {
   capsuleMenuRect,
-  sideColumnEdge,
   MINIAPP_LAYOUT_EVENT,
   miniappGlobalsScript,
   miniappLayoutUpdateScript,
@@ -119,24 +118,6 @@ describe("capsuleMenuRect", () => {
   })
 })
 
-describe("sideColumnEdge", () => {
-  test("finds iPhone Duo's status column, folded and opened in landscape", () => {
-    expect(sideColumnEdge({left: 0, right: 84})).toBe("right")
-  })
-
-  test("finds it on the left when the camera is there", () => {
-    expect(sideColumnEdge({left: 84, right: 0})).toBe("left")
-  })
-
-  test("leaves a phone's camera housing in landscape alone: it insets both sides", () => {
-    expect(sideColumnEdge({left: 62, right: 62})).toBeNull()
-  })
-
-  test("finds none with no side inset", () => {
-    expect(sideColumnEdge({left: 0, right: 0})).toBeNull()
-  })
-})
-
 describe("miniappGlobalsScript", () => {
   const insets = {top: 20, bottom: 0, left: 0, right: 44}
 
@@ -160,9 +141,10 @@ describe("miniappGlobalsScript", () => {
 })
 
 describe("miniappGlobalsScript in a side status column", () => {
-  // iPhone Duo folded: the capsule is in the column, not over the page.
+  // iPhone Duo folded: the host's controls are in the system's column, not over the page.
   const script = miniappGlobalsScript({
     safeAreaInsets: {top: 0, bottom: 20, left: 0, right: 84},
+    sideColumn: "right",
     webviewFillsStatusBar: true,
     platform: "ios",
     screenWidth: 466,
@@ -180,6 +162,21 @@ describe("miniappGlobalsScript in a side status column", () => {
     expect(script).toContain("--mentra-capsule-width: 0px;")
     expect(script).toContain("--mentra-capsule-top: 8px;")
     expect(script).toContain("--mentra-capsule-gutter: 100px;")
+  })
+
+  test("keeps the capsule over the page where the host has no column, whatever the side inset", () => {
+    // An Android phone in landscape with its camera cutout on one side insets that side alone.
+    const window = newWindow()
+    const landscape = miniappGlobalsScript({
+      safeAreaInsets: {top: 0, bottom: 0, left: 84, right: 0},
+      webviewFillsStatusBar: true,
+      platform: "android",
+      screenWidth: 900,
+    })
+    new Function("window", "document", landscape)(window, window.document)
+    const mentra = (window as unknown as {MentraOS: {capsuleMenu: unknown; sideColumn: unknown}}).MentraOS
+    expect(mentra.sideColumn).toBeNull()
+    expect(mentra.capsuleMenu).toMatchObject({width: 80})
   })
 })
 

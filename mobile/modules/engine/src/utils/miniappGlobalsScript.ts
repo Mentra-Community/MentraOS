@@ -39,29 +39,18 @@ const CAPSULE_BUTTON_WIDTH = 40
 const CAPSULE_MENU_TOP = 8
 const CAPSULE_MENU_RIGHT = 16
 
-/** Narrowest side inset that is a status column rather than a rounded corner or a sensor housing. */
-const SIDE_COLUMN_MIN_WIDTH = 60
-
-/** Narrowest inset on the other side for which the wide one is still the only column. */
-const OTHER_SIDE_MAX_WIDTH = 20
-
 /**
- * The side of the screen whose status column the host draws the capsule in, instead of over the content, or null.
- * iPhone Duo keeps the clock and the app's own controls in a column at one side, folded and opened in landscape, and
- * reports it as a wide inset on that side alone (84 points). A phone held sideways reports the same insets on both
- * sides, for its camera housing, and nothing goes there: the capsule stays over the content.
+ * The side of the screen whose status column holds the host's controls, or null where the host draws its capsule over
+ * the content. iPhone Duo keeps the clock and an app's own controls in a column at one side, folded and opened in
+ * landscape; the host learns it from the system (UIKit's vertical bar edge) and says it here.
  */
-export function sideColumnEdge(insets: {left: number; right: number}): "left" | "right" | null {
-  if (insets.right >= SIDE_COLUMN_MIN_WIDTH && insets.left <= OTHER_SIDE_MAX_WIDTH) return "right"
-  if (insets.left >= SIDE_COLUMN_MIN_WIDTH && insets.right <= OTHER_SIDE_MAX_WIDTH) return "left"
-  return null
-}
+export type MiniappSideColumn = "left" | "right" | null
 
-// A side status column, as iPhone Duo draws it (measured on the iOS 27.2 simulator: iOS has no API for these). The
-// clock and the status ring are centred on one vertical line, and the ring's dots end 151 points from the top.
+// How the miniapp harness draws a side column as iPhone Duo does, measured on the iOS 27.2 simulator. On the phone the
+// system places the controls itself, and moves them when the camera's housing grows; nothing here positions them.
 /** The distance from the screen's edge to the line the column's status items are centred on. */
 export const SIDE_COLUMN_AXIS = 48
-/** The capsule's top in the column: clear of the status items by about the gap the system leaves its own buttons. */
+/** Where the system starts an app's own controls in the column, below the status items, while the housing is at rest. */
 export const SIDE_COLUMN_CAPSULE_TOP = 174
 /** The width of the column's controls, and the height of each of their buttons: the system's 44-point touch target. */
 export const SIDE_COLUMN_CONTROL = 44
@@ -109,17 +98,19 @@ export interface MiniappLayoutOptions {
   screenWidth: number
   /** The miniapp declared an action, which the capsule shows as its first button. */
   capsuleAction?: boolean
+  /** See `BuildMiniappGlobalsOptions.sideColumn`. */
+  sideColumn?: MiniappSideColumn
 }
 
 /** The insets, the capsule menu's rect and the CSS variables that mirror them, for one window size. */
 function miniappLayout(opts: MiniappLayoutOptions): {
   safeAreaInsets: MiniappSafeArea
   capsuleMenu: CapsuleMenuRect | null
-  sideColumn: "left" | "right" | null
+  sideColumn: MiniappSideColumn
   cssVarsBlock: string
 } {
   const insets = opts.safeAreaInsets
-  const sideColumn = sideColumnEdge(insets)
+  const sideColumn = opts.sideColumn ?? null
   const inColumn = sideColumn !== null
   // The capsule's row as the page would see it over the content: in the side column, the page still gets that row
   // for its header's height and top, but no width to keep clear, since the capsule is in the inset it already pads.
@@ -212,6 +203,8 @@ export interface BuildMiniappGlobalsOptions {
   webviewFillsStatusBar?: boolean
   /** Current host color scheme. Miniapps may follow this to match the phone. */
   colorScheme?: MiniappColorScheme
+  /** The side whose status column holds the host's controls instead of a capsule over the page; none when absent. */
+  sideColumn?: MiniappSideColumn
 }
 
 /**

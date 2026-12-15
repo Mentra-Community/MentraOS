@@ -1,6 +1,6 @@
 /**
- * The account on a miniapp's home screen, the same in every miniapp that sells a plan (Mentra Call, Docs): the
- * account's initials at the top left, which open a sheet with the account's name, its plan (paid and unlimited, the
+ * The account on a miniapp's home screen, the same in every miniapp that sells a plan (Mentra Call, Docs): its action,
+ * a settings gear, opens a sheet with the account's name, its plan (paid and unlimited, the
  * free trial and its end, or what's left of the free allowance and when it's back) and the way to Settings. Never a
  * price or a way to buy. Only the counted thing ("calls", "sessions") and the paid plan's name differ.
  */

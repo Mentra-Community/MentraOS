@@ -44,6 +44,7 @@ import {
   buildMiniappLayoutUpdateScript,
   type MiniappColorScheme,
   type MiniappSafeArea,
+  type MiniappSideColumn,
 } from "../utils/miniappGlobals"
 import {MINIAPP_HOST_CAPABILITIES} from "../utils/miniappGlobalsScript"
 import {BgTimer} from "../utils/timers"
@@ -104,6 +105,11 @@ export interface MiniappViewProps {
   colorScheme?: MiniappColorScheme
   /** Insets the page should keep clear; the WebView fills the view edge to edge. */
   safeAreaInsets?: MiniappSafeArea
+  /**
+   * The side whose status column holds the host's controls (iPhone Duo's, as the system reports it), so the page leaves
+   * no room for a capsule over it; absent or null where the host draws its capsule over the page.
+   */
+  sideColumn?: MiniappSideColumn
   onStatus?: (status: MiniappViewStatus) => void
   /** The screen's content process ended; it closes and nothing restarts it until it is opened again. */
   onExit?: () => void
@@ -149,6 +155,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     version,
     colorScheme = "light",
     safeAreaInsets = NO_INSETS,
+    sideColumn = null,
     onStatus,
     onExit,
     onCanGoBackChange,
@@ -623,10 +630,11 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   const layoutDocumentRef = useRef(0)
   useEffect(() => {
     const geometry = [top, bottom, left, right, windowWidth, windowHeight]
-    const layout = [...geometry, capsuleAction].join(",")
+    const layout = [...geometry, capsuleAction, sideColumn].join(",")
     // A document that has just started knows what its injected globals said: this geometry and a capsule with no
     // action. Its page can have declared one already, in the same update that announced the document.
-    const previous = layoutDocumentRef.current === documentStarts ? layoutRef.current : [...geometry, false].join(",")
+    const previous =
+      layoutDocumentRef.current === documentStarts ? layoutRef.current : [...geometry, false, sideColumn].join(",")
     layoutDocumentRef.current = documentStarts
     layoutRef.current = layout
     if (previous === null || previous === layout) return
@@ -635,9 +643,10 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         safeAreaInsets: {top, bottom, left, right},
         webviewFillsStatusBar: true,
         capsuleAction,
+        sideColumn,
       }),
     )
-  }, [top, bottom, left, right, windowWidth, windowHeight, capsuleAction, documentStarts])
+  }, [top, bottom, left, right, windowWidth, windowHeight, capsuleAction, sideColumn, documentStarts])
   const injectedJS = useMemo(
     () =>
       [
@@ -652,12 +661,25 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           safeAreaInsets: {top, bottom, left, right},
           webviewFillsStatusBar: true,
           colorScheme,
+          sideColumn,
         }),
         buildMentraUiShim({packageName}),
         Platform.OS === "android" ? miniappHistoryBridge : "",
       ].join("\n"),
     // windowWidth: a page loaded after the window changed gets its capsule menu where it is now.
-    [beforeContentScript, packageName, devBuild, drawsChrome, top, bottom, left, right, colorScheme, windowWidth],
+    [
+      beforeContentScript,
+      packageName,
+      devBuild,
+      drawsChrome,
+      top,
+      bottom,
+      left,
+      right,
+      colorScheme,
+      sideColumn,
+      windowWidth,
+    ],
   )
 
   if (!screen || holdWebView) return null
