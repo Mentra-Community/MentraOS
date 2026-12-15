@@ -210,7 +210,7 @@ private data class PersistedCloudUrls(
 )
 
 val rgbLedColorOptions = RgbLedColor.values().map { it.value }
-val scanModelOptions = listOf(DeviceModel.MENTRA_LIVE, DeviceModel.G2)
+val scanModelOptions = listOf(DeviceModel.MENTRA_LIVE, DeviceModel.G2, DeviceModel.NIMO, DeviceModel.SIMULATED)
 const val MENTRA_LIVE_DEFAULT_HOTSPOT_PASSWORD = "00001111"
 const val PHOTO_EXPOSURE_MIN_NS = 1_000_000
 const val PHOTO_EXPOSURE_MAX_NS = 33_333_333

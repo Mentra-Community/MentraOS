@@ -11,6 +11,9 @@ import android.os.Looper
 import android.util.Log
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
 import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.Simulated
+import com.mentra.bluetoothsdk.simulated.SimulatedDeviceProfile
+import com.mentra.bluetoothsdk.simulated.SimulatedDeviceProfiles
 import com.mentra.bluetoothsdk.streaming.StreamSessionState
 import com.mentra.bluetoothsdk.transport.GlassesWifiFiles
 import com.mentra.bluetoothsdk.transport.GlassesWifiSockets
@@ -434,9 +437,10 @@ class MentraBluetoothSdk private constructor(
             return
         }
         val model = DeviceModel.fromDeviceType(productModel)
-        if (model != DeviceModel.SIMULATED) {
+        if (model != DeviceModel.SIMULATED && !deviceManager.isSimulatedTarget(productModel)) {
             requireBluetoothReady("scan for glasses")
         }
+        if (deviceManager.allowsUpdateCheck(model.deviceType)) updateCheck.start()
         discoveredDeviceNames.clear()
         DeviceStore.apply(ObservableStore.BLUETOOTH_CATEGORY, "searching", true)
         deviceManager.findCompatibleDevices(productModel)
@@ -551,9 +555,10 @@ class MentraBluetoothSdk private constructor(
                     "This Mentra product needs a newer app.",
             )
         }
-        if (device.model != DeviceModel.SIMULATED) {
+        if (device.model != DeviceModel.SIMULATED && !deviceManager.isSimulatedTarget(device.model.deviceType, device.name)) {
             requireBluetoothReady("connect to glasses")
         }
+        if (deviceManager.allowsUpdateCheck(device.model.deviceType, device.name)) updateCheck.start()
         val isController = ControllerTypes.ALL.contains(device.model.deviceType)
         if (options.cancelExistingConnectionAttempt) {
             if (isController) {
@@ -598,9 +603,10 @@ class MentraBluetoothSdk private constructor(
                     "default_device_missing",
                     "Set a default glasses device before calling connectDefault.",
                 )
-        if (defaultDevice.model != DeviceModel.SIMULATED) {
+        if (defaultDevice.model != DeviceModel.SIMULATED && !deviceManager.hasSimulatedDefault()) {
             requireBluetoothReady("connect to glasses")
         }
+        if (deviceManager.allowsUpdateCheck(defaultDevice.model.deviceType, defaultDevice.name)) updateCheck.start()
         if (options.cancelExistingConnectionAttempt) {
             cancelConnectionAttempt()
         }
@@ -615,8 +621,39 @@ class MentraBluetoothSdk private constructor(
         deviceManager.disconnect()
     }
 
-    internal fun connectSimulated() {
-        deviceManager.connectSimulated()
+    /** Connect the built-in simulated glasses and return a scriptable handle for native app tests. */
+    fun connectSimulated(): SimulatedGlasses = connectSimulated(SimulatedDeviceProfiles.default())
+
+    /**
+     * Connect a built-in simulated model, such as [DeviceModel.NIMO] or
+     * [DeviceModel.SIMULATED]. Both run under the simulated device type, so
+     * real device state (scan exemptions, saved default device) is untouched.
+     */
+    fun connectSimulated(model: DeviceModel): SimulatedGlasses =
+        when (model) {
+            DeviceModel.NIMO -> connectSimulated(SimulatedDeviceProfiles.nimo())
+            DeviceModel.SIMULATED -> connectSimulated()
+            else ->
+                throw BluetoothSdkException(
+                    "unsupported_simulated_model",
+                    "Only NIMO and SIMULATED have built-in simulated profiles.",
+                )
+        }
+
+    /** Connect the built-in simulated glasses using a custom capability profile. */
+    fun connectSimulated(profile: SimulatedDeviceProfile): SimulatedGlasses {
+        if (profile.behavior.offline || !profile.behavior.updateCheckEnabled) {
+            updateCheck.stop()
+        } else {
+            updateCheck.start()
+        }
+        deviceManager.connectSimulated(profile)
+        val simulated = deviceManager.sgc as? Simulated
+            ?: throw BluetoothSdkException(
+                "simulated_not_available",
+                "Simulated glasses failed to initialize.",
+            )
+        return simulated.snapshot()
     }
 
     fun disconnect() {
@@ -2101,6 +2138,10 @@ class MentraBluetoothSdk private constructor(
                 }
             }
             "head_up" -> dispatchToListeners { it.onHeadUpChanged(data["up"] as? Boolean ?: false) }
+            "simulated_disconnect" -> {
+                (data["reason"] as? String)?.let(analytics::noteSimulatedDisconnect)
+                dispatchToListeners { it.onRawEvent(eventName, data) }
+            }
             "voice_activity_detection_status" ->
                 dispatchToListeners {
                     it.onVoiceActivityDetectionStatus(

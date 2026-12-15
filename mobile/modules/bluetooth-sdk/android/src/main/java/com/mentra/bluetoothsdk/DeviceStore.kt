@@ -410,9 +410,13 @@ object DeviceStore {
             }
             "bluetooth" to "default_wearable" -> {
                 (value as? String)?.let { wearable ->
-                    Bridge.saveSetting("default_wearable", wearable)
                     if (wearable.contains(DeviceTypes.SIMULATED)) {
+                        // Simulated glasses are session-scoped: persisting the
+                        // type would make the next launch reach for a fake
+                        // device over real Bluetooth.
                         DeviceManager.getInstance().initSGC(wearable)
+                    } else {
+                        Bridge.saveSetting("default_wearable", wearable)
                     }
                 }
             }

@@ -108,6 +108,13 @@ internal class BluetoothSdkAnalytics(
     }
 
     @Synchronized
+    fun noteSimulatedDisconnect(reason: String) {
+        if (lastGlasses?.connected == true && pendingDisconnectReason == null) {
+            pendingDisconnectReason = reason
+        }
+    }
+
+    @Synchronized
     fun recordUsage(build: BluetoothSdkUsageTracker.() -> AnalyticsEvent?) {
         if (!config.isReady) return
         val event = usage.build() ?: return
