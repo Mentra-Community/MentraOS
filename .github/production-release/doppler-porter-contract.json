@@ -1224,7 +1224,6 @@
       "keys": [
         "AZURE_OPENAI_API_KEY",
         "AZURE_OPENAI_BASE_URL",
-        "CRM_LEADER_EMAILS",
         "CRM_MAILBOXES",
         "CRM_MODEL",
         "CRM_SYNC_ENABLED",
@@ -1269,7 +1268,6 @@
         "AZURE_OPENAI_BASE_URL",
         "CODEX_MODEL",
         "CODEX_REASONING_EFFORT",
-        "CRM_LEADER_EMAILS",
         "CRM_MAILBOXES",
         "CRM_MODEL",
         "CRM_SYNC_ENABLED",
