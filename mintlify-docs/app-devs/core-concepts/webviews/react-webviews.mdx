@@ -77,17 +77,19 @@ For request/response channels, mark the entry as an RPC shape so `mentra.request
 
 ## React hooks
 
-Each hook is a thin read over host-injected state or the `mentra` bridge. The host injects safe-area and color-scheme values once before content loads, so those hooks read at mount and do not update at runtime (a theme or orientation change forces a reload).
+Each hook is a thin read over host-injected state or the `mentra` bridge. The host injects safe-area and color-scheme values before content loads. The color scheme is read at mount (a theme change reloads the page); the safe-area values update when the screen changes, such as a rotation or a foldable opening, and `useSafeArea` re-renders with them.
 
 | Hook | Signature | Returns |
 |---|---|---|
 | `useConnected` | `useConnected(): boolean` | `true` while the `mentra` bridge is open (after `ready()`, before close). Tracks `onOpen`/`onClose`. |
 | `useColorScheme` | `useColorScheme(): MiniappColorScheme` | The host's color scheme, `"light"` or `"dark"`, read once at mount. |
-| `useSafeArea` | `useSafeArea(): UseSafeAreaResult` | `{ insets, capsuleMenu }`: pixel insets to pad your root with, plus the capsule menu rect (`null` when the host renders none). |
+| `useSafeArea` | `useSafeArea(): UseSafeAreaResult` | `{ insets, capsuleMenu, sideColumn }`: pixel insets to pad your root with, the capsule menu rect (`null` when none sits over your page), and the side of the screen's status column, if it has one. |
+| `useCapsuleAction` | `useCapsuleAction(action \| null): void` | Declares the screen's one action, such as Settings. The Mentra App draws it with its capsule. |
+| `useHostBack` | `useHostBack(onBack \| null): boolean` | For a header of your own: declares the screen's Back, and is `true` where the Mentra App draws it, so you leave yours out. `<MiniappHeader onBack>` does this itself. |
 | `useCapsuleHeaderStyle` | `useCapsuleHeaderStyle(options?): CSSProperties` | Ready-to-spread CSS that vertically aligns a header row with the floating capsule menu. |
 | `useCapabilities` | `useCapabilities(): GlassesCapabilities \| null` | Always `null` in the UI. The glasses profile is background-only; relay it over a channel instead (read `session.capabilities`, `session.ui.send` it, then `mentra.on` it). |
 | `useRpc` | `useRpc<Channels, C>(channel): RpcCallable` | A stable callable around `mentra.request(channel, …)` for one RPC channel, plus `.abort()`. |
-| `useHistoryState` | `useHistoryState<T>(key, initialValue): [T, SetHistoryState<T>]` | `useState` backed by browser history, so the phone's back gesture undoes each change. Use it for tabs, dialogs, and screens that are not routes. See [Back navigation](/app-devs/core-concepts/webviews/back-navigation). |
+| `useHistoryState` | `useHistoryState<T>(key, initialValue): [T, SetHistoryState<T>]` | `useState` backed by browser history, so the phone's back gesture undoes each change. Use it for dialogs and screens that are not routes. See [Back navigation](/app-devs/core-concepts/webviews/back-navigation). |
 
 `useRpc` recreates its `AbortController` per call: calling it again aborts the previous in-flight request (good for per-keystroke autocomplete), and unmount aborts everything pending. A caller-provided `options.signal` is merged with the internal one.
 
@@ -117,17 +119,17 @@ The optional root provider. Today it keeps `<html class="dark">` in sync with th
 
 ### `<MiniappHeader>`
 
-A drop-in header that aligns with the host's capsule menu, leaving the top-right clear. It has three slots: `left`, `title`, and `right`. A string `title` renders as a semantic `<h1>`; pass a node for custom markup. Set `onBack` to render a back chevron in the left slot (ignored if `left` is set). The component layers `useCapsuleHeaderStyle` underneath, so its `UseCapsuleHeaderStyleOptions` (`leftPadding`, `rightGap`, `fallbackHeight`, `fallbackMarginTop`) are accepted as props.
+Your miniapp's header on every screen shape. With `icon` and `color` it is a band of your color under the status bar on a phone, and a title with your icon on a tile where the screen keeps its status in a column at the side. A string `title` renders as a semantic `<h1>`; pass a node for custom markup. Set `onBack` on a screen that goes back to another of yours: a chevron on a phone, the Mentra App's own Back button in a side column. `left` and `right` are slots for anything else. The component layers `useCapsuleHeaderStyle` underneath, so its `UseCapsuleHeaderStyleOptions` (`leftPadding`, `rightGap`, `fallbackHeight`, `fallbackMarginTop`) are accepted as props.
 
 ```tsx
 import { MiniappHeader } from "@mentra/miniapp/react";
 
-<MiniappHeader
-  title="My Miniapp"
-  onBack={() => history.back()}
-  right={<Badge>Connected</Badge>}
-/>
+<MiniappHeader title="My Miniapp" icon={<Logo />} color="#16a34a" right={<Badge>Connected</Badge>} />
 ```
+
+### `<MiniappTabs>` and `<MiniappColumn>`
+
+`<MiniappTabs>` is a miniapp's sections: a bar at the foot of the page on a phone, a rail in the side column where the screen has one. `<MiniappColumn>` keeps a page's content to a centered column on a wide window, 672 points for content and 480 for full-width buttons, as the Mentra App's own screens do. Both are described in [Safe areas, header & controls](/app-devs/core-concepts/webviews/safe-areas).
 
 Use `useCapsuleHeaderStyle` directly when you want full control over header markup but want the alignment math done for you. For the capsule-menu rect, the safe-area insets, and where you may not place clickable content, see [Safe Areas & Layout](/app-devs/core-concepts/webviews/safe-areas).
 

@@ -50,6 +50,22 @@ describe("fakeSession", () => {
     expect(await fake.request("ping", {at: 3})).toEqual({pong: 3})
   })
 
+  test("a blob keeps the details it was stored with, a stream's merged with what it closes with", async () => {
+    const fake = fakeSession()
+    await fake.session.blob.set("a", new Uint8Array([1]), {meta: {kind: "photo"}})
+    expect((await fake.session.blob.get("a"))?.meta).toEqual({kind: "photo"})
+    const writer = await fake.session.blob.createWriteStream("b", {mimeType: "audio/wav", meta: {title: "Standup"}})
+    await writer.write(new Uint8Array([1, 2]))
+    expect(await writer.close({seconds: 12})).toMatchObject({bytes: 2, meta: {title: "Standup", seconds: 12}})
+    expect((await fake.session.blob.list()).map((blob) => blob.meta)).toEqual([
+      {kind: "photo"},
+      {title: "Standup", seconds: 12},
+    ])
+    expect((await fake.session.blob.copy("b", "c")).meta).toEqual({title: "Standup", seconds: 12})
+    await fake.session.blob.set("plain", new Uint8Array([1]))
+    expect(await fake.session.blob.get("plain")).not.toHaveProperty("meta")
+  })
+
   test("fetches and blob transfers go to the fetch given, and settle", async () => {
     const calls: string[] = []
     const fake = fakeSession({

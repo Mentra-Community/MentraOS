@@ -165,17 +165,20 @@ const looksLikeAddress = (text: string): boolean =>
  * the directory's listed miniapps, each with its address. Tapping one opens it; one the phone doesn't have yet
  * downloads behind its own opening screen, so there is nothing to install first. An address opens the miniapp there.
  * `fromY` is where Home's bar was on screen, and `top` where the bar ends up. Home's More tile opens it the same way, to
- * the whole list, without the keyboard over it (`browse`).
+ * the whole list, without the keyboard over it (`browse`). `inset` is how far Home's block starts from each side on a
+ * wide window: the bar and the list stay in that block.
  */
 export function HomeSearch({
   fromY,
   top,
+  inset = 0,
   onClose,
   onOpenApp,
   browse = false,
 }: {
   fromY: number
   top: number
+  inset?: number
   onClose: () => void
   onOpenApp: (app: ClientApp) => Promise<boolean>
   /** Opened to look through every miniapp rather than to type: the keyboard stays down until the field is tapped. */
@@ -498,8 +501,8 @@ export function HomeSearch({
   const restingStyle = useAnimatedStyle(() => ({opacity: interpolate(progress.value, [0, 0.4], [1, 0], "clamp")}))
   const barStyle = useAnimatedStyle(() => ({
     top: interpolate(progress.value, [0, 1], [fromY, top]),
-    left: interpolate(progress.value, [0, 1], [HOME_EDGE, SEARCH_EDGE]),
-    right: interpolate(progress.value, [0, 1], [HOME_EDGE, SEARCH_EDGE]),
+    left: inset + interpolate(progress.value, [0, 1], [HOME_EDGE, SEARCH_EDGE]),
+    right: inset + interpolate(progress.value, [0, 1], [HOME_EDGE, SEARCH_EDGE]),
   }))
   const listStyle = useAnimatedStyle(() => ({
     opacity: interpolate(progress.value, [0.75, 1], [0, 1], "clamp"),
@@ -511,7 +514,13 @@ export function HomeSearch({
       <Animated.View style={backdropStyle} className="absolute inset-0 bg-primary-foreground" />
       <Animated.View
         style={[
-          {position: "absolute", left: SEARCH_EDGE, right: SEARCH_EDGE, top: top + SEARCH_BAR_HEIGHT + 10, bottom: 0},
+          {
+            position: "absolute",
+            left: inset + SEARCH_EDGE,
+            right: inset + SEARCH_EDGE,
+            top: top + SEARCH_BAR_HEIGHT + 10,
+            bottom: 0,
+          },
           listStyle,
         ]}>
         <FlatList

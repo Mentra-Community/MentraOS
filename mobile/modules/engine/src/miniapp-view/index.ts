@@ -10,3 +10,11 @@ export {
   type MiniappViewStatus,
 } from "./MiniappView"
 export type {MiniappColorScheme, MiniappSafeArea} from "../utils/miniappGlobals"
+export type {
+  MiniappActionIcon,
+  MiniappChrome,
+  MiniappChromeAction,
+  MiniappChromeEvent,
+  MiniappChromeTab,
+  MiniappChromeTabs,
+} from "../utils/miniappChrome"

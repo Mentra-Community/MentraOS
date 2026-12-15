@@ -1,5 +1,6 @@
 import {ChevronDown} from "lucide-react"
 import {useEffect, useRef, useState} from "react"
+import {MiniappColumn} from "@mentra/miniapp/ui"
 
 import {TranslationEntry} from "../hooks/useTranslations"
 
@@ -49,19 +50,23 @@ export function TranslationList({
 
   return (
     <div className="h-full w-full flex flex-col relative">
-      <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full overflow-y-auto px-6 py-3 space-y-1.5">
+      <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full overflow-y-auto">
         {translations.length === 0 ? (
-          <EmptyState />
+          <MiniappColumn className="h-full px-6 py-3">
+            <EmptyState />
+          </MiniappColumn>
         ) : (
-          translations.map((translation, index) => (
-            <TranslationItem
-              key={translation.id}
-              translation={translation}
-              isFirst={index === 0}
-              isLast={index === translations.length - 1}
-              showOriginalText={showOriginalText}
-            />
-          ))
+          <MiniappColumn className="px-6 py-3 space-y-1.5">
+            {translations.map((translation, index) => (
+              <TranslationItem
+                key={translation.id}
+                translation={translation}
+                isFirst={index === 0}
+                isLast={index === translations.length - 1}
+                showOriginalText={showOriginalText}
+              />
+            ))}
+          </MiniappColumn>
         )}
       </div>
 

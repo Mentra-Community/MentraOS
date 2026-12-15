@@ -27,7 +27,10 @@ export interface MentraOSGlobals {
   packageName?: string
   /** "ios" | "android" | other. */
   platform?: string
-  /** Capabilities the host exposes to this miniapp (e.g. ["share", "open_url"]). */
+  /**
+   * Capabilities the host exposes to this miniapp (e.g. ["share", "open_url"]). `"chrome"` when it draws the Back,
+   * action and tabs the page declares.
+   */
   capabilities?: string[]
   /** Host marker for a local miniapp running in the Mentra App on the phone. */
   miniappLocal?: boolean
@@ -42,6 +45,12 @@ export interface MentraOSGlobals {
    */
   capsuleMenu?: MiniappCapsuleMenuRect
   /**
+   * The side of the screen that has its status in a column (iPhone Duo folded, or opened in landscape), where the
+   * host draws the capsule and the page's Back, action and tabs instead of over the page; null on every other screen.
+   * The page already keeps clear of it through `safeAreaInsets`.
+   */
+  sideColumn?: "left" | "right" | null
+  /**
    * The host's current color scheme. Miniapps can follow this to match the
    * phone's appearance. Updates at runtime arrive via the session's
    * `colorScheme` event — see `useColorScheme()` in @mentra/miniapp/react.
@@ -54,6 +63,13 @@ declare global {
     MentraOS?: MentraOSGlobals
   }
 }
+
+/**
+ * Dispatched on `window` when the host updates `safeAreaInsets`, `capsuleMenu` and `sideColumn` under a loaded page: a
+ * foldable folding or unfolding, the phone rotating, or the capsule gaining the page's action. The CSS variables
+ * (`--mentra-safe-*`, `--mentra-capsule-*`) follow by themselves.
+ */
+export const MENTRAOS_LAYOUT_EVENT = "mentraos:layout"
 
 /** Reads window.MentraOS safely — returns an empty object if not set. */
 export function getMentraOSGlobals(): MentraOSGlobals {

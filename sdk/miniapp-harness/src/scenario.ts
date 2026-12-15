@@ -4,7 +4,7 @@
  * runner plays each one on a `fakeSession` with the miniapp's real background, opens its built screen on the fake host
  * in light and dark, on a small and a large phone, checks what it shows and takes the screenshots.
  */
-import {mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs"
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {join} from "node:path"
 
 import {fakeSession, type FakeSession, type FakeSessionOptions} from "@mentra/miniapp/testing"
@@ -12,6 +12,7 @@ import {chromium, type Browser, type Locator, type Page} from "playwright-core"
 
 import {
   openScreen,
+  FOLDABLE_PHONES,
   PHONES,
   ScreenHost,
   ScreenServer,
@@ -126,6 +127,11 @@ export interface Miniapp<S extends Scenario = Scenario> {
 export interface Variant {
   phone: Phone
   colorScheme: ColorScheme
+  /**
+   * A Mentra App from before it drew the controls a page declares (Back, its action, its tabs): the Miniapp SDK draws
+   * them in the page.
+   */
+  olderApp?: boolean
 }
 
 export const VARIANTS: Variant[] = [
@@ -133,6 +139,16 @@ export const VARIANTS: Variant[] = [
   {phone: PHONES.small, colorScheme: "dark"},
   {phone: PHONES.large, colorScheme: "light"},
   {phone: PHONES.large, colorScheme: "dark"},
+]
+
+/** The small phone in light, on a Mentra App that doesn't draw the page's declared controls: `--older-app`. */
+export const OLDER_APP_VARIANTS: Variant[] = [{phone: PHONES.small, colorScheme: "light", olderApp: true}]
+
+/** A foldable iPhone closed, open and open on its side, in light: `--foldable`. */
+export const FOLDABLE_VARIANTS: Variant[] = [
+  {phone: FOLDABLE_PHONES.folded, colorScheme: "light"},
+  {phone: FOLDABLE_PHONES.open, colorScheme: "light"},
+  {phone: FOLDABLE_PHONES["open-landscape"], colorScheme: "light"},
 ]
 
 export interface Check {
@@ -204,7 +220,8 @@ const HEADED_STEP_MS = 700
 /** How long a `longPress` step holds: past the half second iOS and Android take for a long press. */
 export const LONG_PRESS_MS = 800
 
-export const variantName = ({phone, colorScheme}: Variant): string => `${phone.name}-${colorScheme}`
+export const variantName = ({phone, colorScheme, olderApp}: Variant): string =>
+  `${phone.name}-${colorScheme}${olderApp ? "-older-app" : ""}`
 
 const describe = (step: Step): string => {
   const [key, value] = Object.entries(step)[0]!
@@ -245,17 +262,29 @@ function withRoutes(
 const settle = async (fake: FakeSession, screen: Screen | null) => {
   await fake.settled(50)
   await screen?.delivered()
-  // The page paints what it was sent.
-  await screen?.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))))
+  // The page paints what it was sent: a frame for it to hear of it, one more to lay itself out.
+  await screen?.page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))),
+  )
 }
+
+const CONTROL_ROLES = ["button", "link", "tab", "switch", "checkbox", "menuitem"] as const
 
 /** The control a person would tap by this name: a button or link first, then any text. */
 async function control(page: Page, name: Text): Promise<Locator> {
-  for (const role of ["button", "link", "tab", "switch", "checkbox", "menuitem"] as const) {
-    const found = page.getByRole(role, {name})
+  const byText = page.getByText(name)
+  const named = (exact: boolean) => CONTROL_ROLES.map((role) => page.getByRole(role, {name, exact}))
+  // A control that is on its way (one the app draws for the page, say) is waited for, as `see` waits for text.
+  await named(false)
+    .reduce((any, next) => any.or(next), byText)
+    .first()
+    .waitFor({state: "attached", timeout: SEE_TIMEOUT_MS})
+    .catch(() => undefined)
+  // The control named exactly this first: "Back" is the Back button, not "Give feedback".
+  for (const found of [...(typeof name === "string" ? named(true) : []), ...named(false)]) {
     if ((await found.count()) > 0) return found.first()
   }
-  return page.getByText(name).first()
+  return byText.first()
 }
 
 /** Plays one scenario on one variant. */
@@ -326,6 +355,7 @@ async function play<S extends Scenario>(
                 packageName: miniapp.packageName,
                 phone: variant.phone,
                 colorScheme: variant.colorScheme,
+                drawsControls: !variant.olderApp,
                 // The page's clock where the background's is now.
                 now: new Date(),
                 hash: step.open,
@@ -553,11 +583,14 @@ async function contactSheet(browser: Browser, results: ScenarioResult[], out: st
   const first = results[0]?.variant
   const tiles = results.flatMap((result) =>
     result.variant === first || !result.ok
-      ? result.shots.map((shot) => ({
-          shot,
-          failed: !result.ok,
-          caption: `${result.ok ? "" : "FAILED "}${shot.replace(/\.png$/, "")}`,
-        }))
+      ? result.shots
+          // A screen that closed before its failure could be shot has no file.
+          .filter((shot) => existsSync(join(out, shot)))
+          .map((shot) => ({
+            shot,
+            failed: !result.ok,
+            caption: `${result.ok ? "" : "FAILED "}${shot.replace(/\.png$/, "")}`,
+          }))
       : [],
   )
   if (!tiles.length) return

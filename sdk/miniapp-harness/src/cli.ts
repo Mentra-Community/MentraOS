@@ -5,6 +5,9 @@
  *   bun run scenarios                       every scenario, in light and dark on a small and a large phone
  *   bun run scenarios --only vin,settings   these scenarios
  *   bun run scenarios --quick               the small phone in light only
+ *   bun run scenarios --foldable            a foldable iPhone closed, open, and open on its side (light)
+ *   bun run scenarios --older-app           the small phone in light on a Mentra App that doesn't draw the controls
+ *                                           a page declares (Back, its action, its tabs): the page draws them
  *   bun run scenarios --out <folder>        where the screenshots and results go (default: scenarios/out)
  *   bun run scenarios --video <file>        each scenario's first screen as it plays, as JPEGs ten a second (MJPEG)
  *   bun run scenarios --compare <folder>    then each shot that differs from that run's (the base branch's), before
@@ -17,7 +20,15 @@
 import {resolve} from "node:path"
 
 import {compare} from "./compare"
-import {launchChrome, runScenarios, VARIANTS, type Miniapp, type Scenario} from "./scenario"
+import {
+  FOLDABLE_VARIANTS,
+  launchChrome,
+  OLDER_APP_VARIANTS,
+  runScenarios,
+  VARIANTS,
+  type Miniapp,
+  type Scenario,
+} from "./scenario"
 import {personWatching} from "./watching"
 
 export async function main<S extends Scenario>(
@@ -40,7 +51,13 @@ export async function main<S extends Scenario>(
   const results = await runScenarios(miniapp, scenarios, {
     out,
     only: option("--only")?.split(","),
-    variants: args.includes("--quick") ? VARIANTS.slice(0, 1) : VARIANTS,
+    variants: args.includes("--foldable")
+      ? FOLDABLE_VARIANTS
+      : args.includes("--older-app")
+        ? OLDER_APP_VARIANTS
+        : args.includes("--quick")
+          ? VARIANTS.slice(0, 1)
+          : VARIANTS,
     video: option("--video"),
     headed,
     // Only a terminal is a person who can close them: an agent's run would wait on its windows forever.

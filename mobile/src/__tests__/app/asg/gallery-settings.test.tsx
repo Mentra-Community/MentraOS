@@ -37,6 +37,8 @@ jest.mock("@/contexts/SaferAreaContext", () => ({
 }))
 jest.mock("@mentra/engine-host-internal", () => ({
   cameraRollExportCoordinator: {},
+  // The Screen asks which side has a status column: none on this phone.
+  sideColumnEdge: jest.requireActual("../../../../modules/engine/src/utils/miniappGlobalsScript").sideColumnEdge,
   localStorageService: {getDownloadedFiles: jest.fn(async () => mockFiles)},
 }))
 

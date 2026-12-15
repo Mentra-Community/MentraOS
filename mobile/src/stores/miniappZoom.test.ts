@@ -1,5 +1,6 @@
 import {
   cardZoomFrame,
+  dismissMiniappZoom,
   LINK_ZOOM_KEY,
   miniappIconRect,
   playMiniappZoomClose,
@@ -94,6 +95,51 @@ test("a close shrinks back to the icon and stays there until the screen has gone
   expect(zoomProgress.value).toBe(0)
   expect(zoomPhase.value).toBe("closed")
   expect(done).toHaveBeenCalledTimes(1)
+})
+
+describe("a zoom whose screen goes before it has handed over", () => {
+  const origin = {rect: {x: 10, y: 20, width: 50, height: 50, radius: 12}}
+
+  it("goes with it while it waits to start, and never plays", () => {
+    jest.useFakeTimers()
+    const done = jest.fn()
+    playMiniappZoomOpen("link", origin, "#123456", done)
+    const {started} = useMiniappZoomStore.getState()
+    dismissMiniappZoom("link")
+    expect(zoomPhase.value).toBe("idle")
+    expect(useMiniappZoomStore.getState().started).toBeNull()
+    // The surface had its start in hand already.
+    started!()
+    jest.advanceTimersByTime(50)
+    jest.useRealTimers()
+    expect(zoomPhase.value).toBe("idle")
+    expect(done).not.toHaveBeenCalled()
+  })
+
+  it("goes with it once it fills the screen, where nothing else would take it down", () => {
+    jest.useFakeTimers()
+    playMiniappZoomOpen("link", origin, "#123456", jest.fn())
+    useMiniappZoomStore.getState().started!()
+    jest.advanceTimersByTime(50)
+    jest.useRealTimers()
+    expect(zoomPhase.value).toBe("open")
+    dismissMiniappZoom("link")
+    expect(zoomPhase.value).toBe("idle")
+  })
+
+  it("leaves another screen's zoom, and a close, alone", () => {
+    jest.useFakeTimers()
+    playMiniappZoomOpen("compositor", origin, "#123456", jest.fn())
+    dismissMiniappZoom("link")
+    expect(zoomPhase.value).toBe("pending")
+    expect(useMiniappZoomStore.getState().started).not.toBeNull()
+    playMiniappZoomClose("compositor", origin, "#123456", jest.fn())
+    dismissMiniappZoom("compositor")
+    expect(zoomPhase.value).toBe("closing")
+    jest.advanceTimersByTime(100)
+    jest.useRealTimers()
+    expect(zoomPhase.value).toBe("closed")
+  })
 })
 
 describe("cardZoomFrame", () => {

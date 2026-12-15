@@ -211,6 +211,7 @@
       },
       "devDependencies": {
         "@mentra/miniapp-cli": "workspace:*",
+        "@mentra/miniapp-harness": "workspace:*",
         "@types/node": "^25.8.0",
         "@types/react": "^19",
         "@types/react-dom": "^19",
@@ -232,6 +233,7 @@
       },
       "devDependencies": {
         "@mentra/miniapp-cli": "workspace:*",
+        "@mentra/miniapp-harness": "workspace:*",
         "@types/react": "^19.1.6",
         "@types/react-dom": "^19.1.6",
         "bun-plugin-tailwind": "^0.1.2",
@@ -250,6 +252,7 @@
       },
       "devDependencies": {
         "@mentra/miniapp-cli": "workspace:*",
+        "@mentra/miniapp-harness": "workspace:*",
         "@types/react": "^19.1.6",
         "@types/react-dom": "^19.1.6",
         "bun-plugin-tailwind": "^0.1.2",

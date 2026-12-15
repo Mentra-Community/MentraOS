@@ -1,9 +1,8 @@
 import {useEffect, useMemo, useRef, useState} from "react"
-import {AudioWaveform, Mic, Search, Trash2} from "lucide-react"
-import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
+import {AudioLines, AudioWaveform, Mic, Search, Trash2} from "lucide-react"
+import {MiniappColumn, MiniappHeader, useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
 
 import type {RecordingItem} from "../shared/types"
-import {Header} from "./components/Header"
 import {RecordingRow} from "./components/RecordingRow"
 import {RecordingScreen} from "./components/RecordingScreen"
 import {useRecorder} from "./hooks/useRecorder"
@@ -60,7 +59,8 @@ export function App() {
     paddingRight: insets.right,
   }
 
-  // While capturing, take over the whole screen.
+  // While capturing, take over the whole screen. Nothing between these roots and their header clips: the header's
+  // band runs up under the status bar.
   if (rec.isRecording && rec.status && screen !== "list") {
     return (
       <div className="w-screen h-screen flex flex-col overflow-hidden" style={frame}>
@@ -77,6 +77,7 @@ export function App() {
           onResume={rec.resumeRecording}
           onStop={rec.stopRecording}
           onCancel={rec.cancelRecording}
+          onBack={() => setScreen("list")}
         />
       </div>
     )
@@ -84,10 +85,10 @@ export function App() {
 
   return (
     <div className="w-screen h-screen flex flex-col overflow-hidden" style={frame}>
-      <Header />
+      <MiniappHeader title="Recorder" icon={<AudioLines strokeWidth={2.4} />} color="var(--accent-grad)" />
 
       {/* Search */}
-      <div className="px-4 pt-4 pb-3">
+      <MiniappColumn className="px-4 pt-4 pb-3">
         <div
           className="field relative flex items-center rounded-2xl px-3.5"
           style={{height: 48, background: "var(--surface)", border: "1px solid var(--border)"}}>
@@ -100,45 +101,48 @@ export function App() {
             style={{color: "var(--text)"}}
           />
         </div>
-      </div>
+      </MiniappColumn>
 
-      {/* List */}
-      <div className="flex-1 min-h-0 overflow-y-auto scrollbar-hide px-4 pb-28">
-        {!rec.ready ? (
-          <Centered>Loading…</Centered>
-        ) : rec.recordings.length === 0 ? (
-          <EmptyState hasMic={rec.hasMic} />
-        ) : groups.length === 0 ? (
-          <Centered>No matches for “{query}”.</Centered>
-        ) : (
-          groups.map(([label, items]) => (
-            <section key={label} className="mb-5">
-              <h2
-                className="px-1 pt-2 pb-2 text-[12px] font-semibold tracking-wider"
-                style={{color: "var(--text-muted)"}}>
-                {label}
-              </h2>
-              <div className="flex flex-col gap-2.5">
-                {items.map((item) => (
-                  <RecordingRow
-                    key={item.id}
-                    item={item}
-                    playing={rec.playingId === item.id}
-                    posMs={rec.playingId === item.id ? rec.playPosMs : 0}
-                    unavailable={rec.unavailableId === item.id}
-                    shareFailed={rec.shareFailedId === item.id}
-                    onPlay={() => rec.play(item.id)}
-                    onStopPlay={rec.stopPlay}
-                    onSeek={(positionMs) => rec.play(item.id, positionMs)}
-                    onExport={() => rec.exportRecording(item.id)}
-                    onExportTranscript={() => rec.exportTranscript(item.id)}
-                    onDelete={() => setPendingDelete(item)}
-                  />
-                ))}
-              </div>
-            </section>
-          ))
-        )}
+      {/* List: it scrolls from edge to edge, with its rows in the page's column. A message in place of the rows is
+          centred in the column's full height. */}
+      <div className="flex-1 min-h-0 overflow-y-auto scrollbar-hide">
+        <MiniappColumn className={`px-4 pb-28 ${rec.ready && groups.length > 0 ? "" : "h-full"}`}>
+          {!rec.ready ? (
+            <Centered>Loading…</Centered>
+          ) : rec.recordings.length === 0 ? (
+            <EmptyState hasMic={rec.hasMic} />
+          ) : groups.length === 0 ? (
+            <Centered>No matches for “{query}”.</Centered>
+          ) : (
+            groups.map(([label, items]) => (
+              <section key={label} className="mb-5">
+                <h2
+                  className="px-1 pt-2 pb-2 text-[12px] font-semibold tracking-wider"
+                  style={{color: "var(--text-muted)"}}>
+                  {label}
+                </h2>
+                <div className="flex flex-col gap-2.5">
+                  {items.map((item) => (
+                    <RecordingRow
+                      key={item.id}
+                      item={item}
+                      playing={rec.playingId === item.id}
+                      posMs={rec.playingId === item.id ? rec.playPosMs : 0}
+                      unavailable={rec.unavailableId === item.id}
+                      shareFailed={rec.shareFailedId === item.id}
+                      onPlay={() => rec.play(item.id)}
+                      onStopPlay={rec.stopPlay}
+                      onSeek={(positionMs) => rec.play(item.id, positionMs)}
+                      onExport={() => rec.exportRecording(item.id)}
+                      onExportTranscript={() => rec.exportTranscript(item.id)}
+                      onDelete={() => setPendingDelete(item)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </MiniappColumn>
       </div>
 
       {/* Scrim so the list fades out behind the floating FAB */}
@@ -147,10 +151,10 @@ export function App() {
         style={{height: insets.bottom + 110, background: "linear-gradient(to top, var(--bg) 28%, transparent)"}}
       />
 
-      {/* Record FAB */}
+      {/* Record FAB, centred on the page rather than on the screen */}
       <div
-        className="absolute inset-x-0 bottom-0 flex justify-center pointer-events-none"
-        style={{paddingBottom: insets.bottom + 24}}>
+        className="absolute bottom-0 flex justify-center pointer-events-none"
+        style={{left: insets.left, right: insets.right, paddingBottom: insets.bottom + 24}}>
         <button
           type="button"
           aria-label={rec.isRecording ? "Return to recording" : "Start recording"}
@@ -192,10 +196,17 @@ function ConfirmDeleteModal({
   onCancel: () => void
   onConfirm: () => void
 }) {
+  const {insets} = useSafeArea()
   return (
     <div
-      className="absolute inset-0 z-50 flex items-center justify-center p-6"
-      style={{background: "color-mix(in srgb, #000 55%, transparent)"}}
+      className="absolute inset-0 z-50 flex items-center justify-center"
+      style={{
+        background: "color-mix(in srgb, #000 55%, transparent)",
+        paddingTop: insets.top + 24,
+        paddingBottom: insets.bottom + 24,
+        paddingLeft: insets.left + 24,
+        paddingRight: insets.right + 24,
+      }}
       onClick={onCancel}>
       <div
         role="dialog"

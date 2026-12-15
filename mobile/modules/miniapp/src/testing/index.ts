@@ -262,12 +262,19 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
   }
 
   // ── blob storage ──
-  const put = (key: string, data: Uint8Array, mimeType = "application/octet-stream", name?: string): BlobMeta => {
+  const put = (
+    key: string,
+    data: Uint8Array,
+    mimeType = "application/octet-stream",
+    name?: string,
+    details?: BlobMeta["meta"],
+  ): BlobMeta => {
     const now = Date.now()
     blobs.set(key, data)
     const entry = {
       key,
       ...(name ? {name} : {}),
+      ...(details && Object.keys(details).length ? {meta: details} : {}),
       mimeType,
       bytes: data.length,
       createdAt: meta.get(key)?.createdAt ?? now,
@@ -530,12 +537,12 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       flush: ok,
     },
     blob: {
-      set: async (key, data, opts = {}) => put(key, bytesOf(data), opts.mimeType, opts.name),
+      set: async (key, data, opts = {}) => put(key, bytesOf(data), opts.mimeType, opts.name, opts.meta),
       setFromUrl: (key, url, opts = {}) =>
         track(async () => {
           const response = await fetch(url)
           if (!response.ok) throw new Error(`${url} answered ${response.status}.`)
-          return put(key, new Uint8Array(await response.arrayBuffer()), opts.mimeType)
+          return put(key, new Uint8Array(await response.arrayBuffer()), opts.mimeType, opts.name, opts.meta)
         }),
       upload: (key, url, opts = {}) =>
         track(async () => {
@@ -561,12 +568,16 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
             data.set(new Uint8Array(chunk), offset)
             chunks.splice(0, chunks.length, data)
           },
-          close: async () => put(key, concat(chunks), opts.mimeType, opts.name),
+          // As the host: what `close` is given merges into what the stream was opened with.
+          close: async (more) => put(key, concat(chunks), opts.mimeType, opts.name, {...opts.meta, ...more}),
           abort: async () => void (chunks.length = 0),
         }
         return writer as unknown as BlobWriter
       },
-      copy: async (from, key) => put(key, new Uint8Array(found(from)), meta.get(from)?.mimeType, meta.get(from)?.name),
+      copy: async (from, key) => {
+        const source = meta.get(from)
+        return put(key, new Uint8Array(found(from)), source?.mimeType, source?.name, source?.meta)
+      },
       setCached: async (key) => (found(key), meta.get(key)!),
       get: async (key) => meta.get(key) ?? null,
       stat: async (key) => meta.get(key) ?? null,

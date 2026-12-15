@@ -111,6 +111,13 @@ export {
 // WebView-injection script builders (miniapp globals + mentra-ui shim).
 export {
   buildMiniappGlobalsScript,
+  buildMiniappLayoutUpdateScript,
+  sideColumnEdge,
+  SIDE_COLUMN_AXIS,
+  SIDE_COLUMN_CAPSULE_TOP,
+  SIDE_COLUMN_CONTROL,
+  SIDE_COLUMN_GAP,
+  SIDE_COLUMN_RAIL_BOTTOM,
   getCapsuleMenuRect,
   type BuildMiniappGlobalsOptions,
   type CapsuleMenuRect,

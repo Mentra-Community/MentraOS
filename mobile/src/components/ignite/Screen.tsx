@@ -10,6 +10,7 @@ import {
   StyleProp,
   View,
   ViewStyle,
+  useWindowDimensions,
   type ScrollViewInstance,
 } from "react-native"
 import {KeyboardAwareScrollView} from "react-native-keyboard-controller"
@@ -18,8 +19,14 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {$styles} from "@/theme"
 import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsStyle"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {sideColumnEdge} from "@mentra/engine-host-internal"
+
+import {ColumnBackContext} from "./columnBack"
 
 export const DEFAULT_BOTTOM_OFFSET = 50
+
+/** The widest a Screen's content gets on a wide window, unless it passes readableWidth={false}. */
+export const READABLE_WIDTH = 672
 
 /** True inside a Screen that already keeps its content clear of the screen's sides. */
 const SidesInsetContext = createContext(false)
@@ -53,6 +60,12 @@ interface BaseScreenProps {
    * fills the screen and gets the insets. A Screen inside one that already applied them doesn't apply them again.
    */
   sideInsets?: boolean
+  /**
+   * On a wide window, like a foldable open or a phone in landscape, keep the content in a centered column of
+   * READABLE_WIDTH points rather than stretching it edge to edge. Defaults to true. Pass false for a screen whose
+   * content uses the whole width itself: the home grid, a camera, a gallery, a video or a miniapp.
+   */
+  readableWidth?: boolean
   /**
    * Skip the automatic Android 3-button nav bar bottom inset.
    * Use when a parent (e.g. tab bar) already handles bottom spacing.
@@ -253,6 +266,12 @@ function ScreenWithScrolling(props: ScreenProps) {
  * @param {ScreenProps} props - The props for the `Screen` component.
  * @returns {JSX.Element} The rendered `Screen` component.
  */
+/** The side column's Back button, loaded only on a screen that has such a column: every screen imports Screen. */
+function ColumnBack(props: {edge: "left" | "right"; onPress: () => void}) {
+  const {ColumnBack: Button} = require("@/components/ui/ColumnBack") as typeof import("@/components/ui/ColumnBack")
+  return <Button {...props} />
+}
+
 export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
   const {
     theme: {colors},
@@ -264,6 +283,7 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
     keyboardOffset = 0,
     safeAreaEdges,
     sideInsets = true,
+    readableWidth = true,
     extraAndroidInsets,
     StatusBarProps,
     statusBarStyle,
@@ -278,6 +298,23 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
   const insets = useSaferAreaInsets()
   const sidesInsetAbove = useContext(SidesInsetContext)
   const insetSides = sideInsets && !sidesInsetAbove
+  // The outermost Screen draws its Header's Back in the side column; one inside it hands its own up.
+  const columnBackAbove = useContext(ColumnBackContext)
+  const columnEdge = sideColumnEdge(insets)
+  const columnBackRef = useRef<(() => void) | null>(null)
+  const [hasColumnBack, setHasColumnBack] = useState(false)
+  const setColumnBack = useRef((onPress: (() => void) | null) => {
+    columnBackRef.current = onPress
+    setHasColumnBack(onPress !== null)
+  }).current
+  // Only a top-level Screen narrows the content: one inside it is already within the column. The Screen keeps the
+  // full width and its background, and pads its sides instead: a narrower view would let whatever is behind it show.
+  const {width: windowWidth} = useWindowDimensions()
+  const available = windowWidth - (insetSides ? insets.left + insets.right : 0)
+  const columnPadding =
+    readableWidth && !sidesInsetAbove && available > READABLE_WIDTH
+      ? (available - READABLE_WIDTH) / 2 + theme.spacing.s6
+      : 0
   if (Platform.OS === "android" && extraAndroidInsets) {
     // this additional s6 padding is intentional and is what the extraAndroidInsets prop is for
     $containerInsets = {...$containerInsets, paddingBottom: insets.bottom + theme.spacing.s6}
@@ -295,8 +332,11 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
       ]}>
       <View
         ref={ref}
-        className={`flex-1 px-6 ${className ?? ""}`}
-        style={{backgroundColor: backgroundColor || colors.background}}
+        className={`flex-1 ${columnPadding ? "" : "px-6"} ${className ?? ""}`}
+        style={[
+          {backgroundColor: backgroundColor || colors.background},
+          columnPadding > 0 && {paddingHorizontal: columnPadding},
+        ]}
         collapsable={false}
         collapsableChildren={false}>
         <StatusBar style={statusBarStyle || (themeContext === "dark" ? "light" : "dark")} {...StatusBarProps} />
@@ -306,11 +346,20 @@ export function Screen(props: ScreenProps & {ref?: any; className?: string}) {
           {...KeyboardAvoidingViewProps}
           style={[$styles.flex1, KeyboardAvoidingViewProps?.style]}>
           <SidesInsetContext.Provider value={sidesInsetAbove || insetSides}>
-            {isNonScrolling(props.preset) ? <ScreenWithoutScrolling {...props} /> : <ScreenWithScrolling {...props} />}
+            <ColumnBackContext.Provider value={columnBackAbove ?? setColumnBack}>
+              {isNonScrolling(props.preset) ? (
+                <ScreenWithoutScrolling {...props} />
+              ) : (
+                <ScreenWithScrolling {...props} />
+              )}
+            </ColumnBackContext.Provider>
           </SidesInsetContext.Provider>
         </KeyboardAvoidingView>
         {/* {debugCoreStatusBarEnabled && <CoreStatusBar />} */}
       </View>
+      {!columnBackAbove && columnEdge && hasColumnBack && (
+        <ColumnBack edge={columnEdge} onPress={() => columnBackRef.current?.()} />
+      )}
     </View>
   )
 }

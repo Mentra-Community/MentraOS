@@ -3,7 +3,13 @@
 import {afterEach, describe, expect, test} from "bun:test"
 import {Window} from "happy-dom"
 
-import {capsuleMenuRect, miniappGlobalsScript} from "../miniappGlobalsScript"
+import {
+  capsuleMenuRect,
+  sideColumnEdge,
+  MINIAPP_LAYOUT_EVENT,
+  miniappGlobalsScript,
+  miniappLayoutUpdateScript,
+} from "../miniappGlobalsScript"
 
 const SCRIPT = miniappGlobalsScript({
   platform: "android",
@@ -82,13 +88,52 @@ test("adds one stylesheet when the script runs twice", async () => {
   expect(injectedStyles(absent).length).toBe(1)
 })
 
+describe("the host's capabilities", () => {
+  const capabilities = (script: string) => {
+    const window = newWindow()
+    new Function("window", "document", script)(window, window.document)
+    return (window as unknown as {MentraOS: {capabilities: string[]}}).MentraOS.capabilities
+  }
+  const base = {safeAreaInsets: {top: 0, bottom: 0, left: 0, right: 0}, platform: "ios", screenWidth: 390}
+
+  test("a host that says nothing draws none of the page's Back, action or tabs", () => {
+    expect(capabilities(miniappGlobalsScript(base))).toEqual(["share", "open_url", "copy_clipboard", "download"])
+  })
+
+  test("a host that draws them says so", () => {
+    expect(capabilities(miniappGlobalsScript({...base, capabilities: ["share", "chrome"]}))).toContain("chrome")
+  })
+})
+
 describe("capsuleMenuRect", () => {
+  test("is three buttons wide with the miniapp's action", () => {
+    expect(capsuleMenuRect(390, 59, 0, true)).toMatchObject({left: 390 - 16 - 120, width: 120, top: 67})
+  })
+
   test("sits 16 points in from the right and 8 below the top", () => {
     expect(capsuleMenuRect(400)).toEqual({top: 8, right: 16, bottom: 40, left: 304, width: 80, height: 32})
   })
 
   test("keeps clear of a status area at the top and at the side", () => {
     expect(capsuleMenuRect(700, 20, 44)).toEqual({top: 28, right: 60, bottom: 60, left: 560, width: 80, height: 32})
+  })
+})
+
+describe("sideColumnEdge", () => {
+  test("finds iPhone Duo's status column, folded and opened in landscape", () => {
+    expect(sideColumnEdge({left: 0, right: 84})).toBe("right")
+  })
+
+  test("finds it on the left when the camera is there", () => {
+    expect(sideColumnEdge({left: 84, right: 0})).toBe("left")
+  })
+
+  test("leaves a phone's camera housing in landscape alone: it insets both sides", () => {
+    expect(sideColumnEdge({left: 62, right: 62})).toBeNull()
+  })
+
+  test("finds none with no side inset", () => {
+    expect(sideColumnEdge({left: 0, right: 0})).toBeNull()
   })
 })
 
@@ -111,5 +156,82 @@ describe("miniappGlobalsScript", () => {
     const script = miniappGlobalsScript({safeAreaInsets: insets, platform: "ios", screenWidth: 700})
     expect(script).toContain("--mentra-capsule-right: 16px;")
     expect(script).toContain("--mentra-capsule-top: 8px;")
+  })
+})
+
+describe("miniappGlobalsScript in a side status column", () => {
+  // iPhone Duo folded: the capsule is in the column, not over the page.
+  const script = miniappGlobalsScript({
+    safeAreaInsets: {top: 0, bottom: 20, left: 0, right: 84},
+    webviewFillsStatusBar: true,
+    platform: "ios",
+    screenWidth: 466,
+  })
+
+  test("tells the page no capsule sits over it, and which side the column is on", () => {
+    const window = newWindow()
+    new Function("window", "document", script)(window, window.document)
+    const mentra = (window as unknown as {MentraOS: {capsuleMenu: unknown; sideColumn: unknown}}).MentraOS
+    expect(mentra.capsuleMenu).toBeNull()
+    expect(mentra.sideColumn).toBe("right")
+  })
+
+  test("keeps the header row's CSS variables, with nothing to keep clear but the column", () => {
+    expect(script).toContain("--mentra-capsule-width: 0px;")
+    expect(script).toContain("--mentra-capsule-top: 8px;")
+    expect(script).toContain("--mentra-capsule-gutter: 100px;")
+  })
+})
+
+describe("miniappLayoutUpdateScript", () => {
+  // A foldable opened: the cover screen's side status area goes, the inner screen's top one comes.
+  const update = miniappLayoutUpdateScript({
+    safeAreaInsets: {top: 44, bottom: 20, left: 0, right: 0},
+    webviewFillsStatusBar: true,
+    screenWidth: 669,
+  })
+  const run = (window: Window, script: string) => new Function("window", "document", script)(window, window.document)
+
+  test("gives a loaded page the new insets and capsule, in its globals and CSS variables, and tells it", () => {
+    const window = newWindow()
+    inject(window)
+    let told = 0
+    window.addEventListener(MINIAPP_LAYOUT_EVENT, () => told++)
+
+    run(window, update)
+
+    const mentra = (window as unknown as {MentraOS: {safeAreaInsets: unknown; capsuleMenu: {left: number}}}).MentraOS
+    expect(mentra.safeAreaInsets).toEqual({top: 44, bottom: 20, left: 0, right: 0})
+    expect(mentra.capsuleMenu.left).toBe(669 - 16 - 80)
+    expect(cssVar(window, "--mentra-safe-top")).toBe("44px")
+    expect(cssVar(window, "--mentra-capsule-top")).toBe("52px")
+    expect(told).toBe(1)
+  })
+
+  test("widens the capsule by a button when the miniapp declares an action", () => {
+    const window = newWindow()
+    inject(window)
+    run(
+      window,
+      miniappLayoutUpdateScript({
+        safeAreaInsets: {top: 40, bottom: 48, left: 0, right: 0},
+        webviewFillsStatusBar: true,
+        screenWidth: 412,
+        capsuleAction: true,
+      }),
+    )
+    const mentra = (window as unknown as {MentraOS: {capsuleMenu: {left: number; width: number}; sideColumn: unknown}})
+      .MentraOS
+    expect(mentra.capsuleMenu).toMatchObject({left: 412 - 16 - 120, width: 120})
+    expect(mentra.sideColumn).toBeNull()
+    expect(cssVar(window, "--mentra-capsule-gutter")).toBe("152px")
+  })
+
+  test("replaces its own stylesheet when the layout changes again", () => {
+    const window = newWindow()
+    inject(window)
+    run(window, update)
+    run(window, update)
+    expect(window.document.querySelectorAll("style[data-mentra-layout]").length).toBe(1)
   })
 })

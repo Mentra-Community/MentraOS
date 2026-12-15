@@ -3,7 +3,10 @@ import {create} from "zustand"
 import {cameraPackageName, mentraAiPackageName, mentraCallPackageName, settingsPackageName} from "@/constants/miniapps"
 import {storage} from "@/utils/storage"
 
-/** Home shows two rows of four: six miniapps, then Settings, then More, which lists every miniapp. */
+/**
+ * Home shows eight tiles, two rows of four on a phone and one row of eight on a wide window: six miniapps, then
+ * Settings, then More, which lists every miniapp.
+ */
 export const HOME_APP_LIMIT = 8
 const SLOTS = HOME_APP_LIMIT - 2
 const STORAGE_KEY = "home_apps"

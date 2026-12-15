@@ -7,7 +7,7 @@ export default function MiniApp() {
   const {goBack} = useNavigationStore.getState()
 
   return (
-    <Screen preset="fixed" safeAreaEdges={[]}>
+    <Screen preset="fixed" safeAreaEdges={[]} readableWidth={false}>
       <Header
         title="Miniapp"
         titleMode="center"

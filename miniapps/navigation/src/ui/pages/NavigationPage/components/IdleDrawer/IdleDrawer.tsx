@@ -1,4 +1,5 @@
 import {useEffect, useState} from "react"
+import {MiniappColumn} from "@mentra/miniapp/ui"
 
 import type {LatLng, PlaceDetails, SavedPlace} from "@/shared/types"
 import {Drawer} from "@/ui/components/Drawer/Drawer"
@@ -38,9 +39,8 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
       expanded={expanded}
       onExpandedChange={setExpanded}
       className="[font-synthesis:none] pointer-events-auto w-full flex flex-col rounded-tl-[28px] rounded-tr-[28px] bg-[#FFFFFFB3] dark:bg-[#161619CC] border-t border-t-solid border-t-[#FFFFFF99] dark:border-t-[#FFFFFF1A] [backdrop-filter:blur(40px)_saturate(180%)] [box-shadow:#0000001A_0px_-8px_28px] antialiased overflow-hidden">
-
       {/* Sticky top: Home + Work quick-access cards, then Add Place. */}
-      <div className="flex gap-2.5 px-5 pb-6 shrink-0">
+      <MiniappColumn className="flex gap-2.5 px-5 pb-6 shrink-0">
         {/* Home */}
         {(() => {
           const home = savedPlaces.find((p) => p.type === "home") ?? null
@@ -56,7 +56,9 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
                 <div className="tracking-[-0.005em] text-[#000000E6] dark:text-zinc-50 font-sans font-semibold text-sm/4.5">
                   {home.savedName || "Home"}
                 </div>
-                <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[11px]/3.5 truncate">{home.name || home.address}</div>
+                <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[11px]/3.5 truncate">
+                  {home.name || home.address}
+                </div>
               </div>
             </button>
           ) : (
@@ -68,7 +70,9 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
                 <HomeIconFilled />
               </div>
               <div className="min-w-0 w-full">
-                <div className="tracking-[-0.005em] text-[#000000E6] dark:text-zinc-50 font-sans font-semibold text-sm/4.5">Home</div>
+                <div className="tracking-[-0.005em] text-[#000000E6] dark:text-zinc-50 font-sans font-semibold text-sm/4.5">
+                  Home
+                </div>
                 <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[11px]/3.5">Add address</div>
               </div>
             </button>
@@ -90,7 +94,9 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
                 <div className="tracking-[-0.005em] text-[#000000E6] dark:text-zinc-50 font-sans font-semibold text-sm/4.5">
                   {work.savedName || "Work"}
                 </div>
-                <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[11px]/3.5 truncate">{work.name || work.address}</div>
+                <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[11px]/3.5 truncate">
+                  {work.name || work.address}
+                </div>
               </div>
             </button>
           ) : (
@@ -102,7 +108,9 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
                 <WorkIconFilled />
               </div>
               <div className="min-w-0 w-full">
-                <div className="tracking-[-0.005em] text-[#000000E6] dark:text-zinc-50 font-sans font-semibold text-sm/4.5">Work</div>
+                <div className="tracking-[-0.005em] text-[#000000E6] dark:text-zinc-50 font-sans font-semibold text-sm/4.5">
+                  Work
+                </div>
                 <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-[11px]/3.5">Add address</div>
               </div>
             </button>
@@ -122,82 +130,90 @@ export function IdleDrawer({onSelect, onAddPlace, refreshKey}: Props) {
             <span>place</span>
           </div>
         </button>
-      </div>
+      </MiniappColumn>
 
       {/* Scrollable area: saved places + recents. Home/Work are
           surfaced via the sticky-top quick-access cards above, so we
           filter them out of the flat list to avoid showing them twice. */}
-      <div
-        className="h-55 overflow-y-auto px-5 pb-8"
-        onPointerDownCapture={(e) => e.stopPropagation()}>
-        {(() => {
-          const otherSaved = savedPlaces.filter((p) => p.type !== "home" && p.type !== "work")
-          return otherSaved.length > 0 ? (
-          <>
-            <div className="flex items-center gap-2 mb-3">
-              <div className="tracking-[0.16em] uppercase text-[#0000008C] dark:text-zinc-400 font-sans font-semibold text-[11px]/3.5">Saved</div>
-              <div className="h-px grow shrink basis-[0%] bg-[#0000001A] dark:bg-[#FFFFFF26]" />
-            </div>
-            <div className="flex flex-col gap-1 mb-4">
-              {otherSaved.map((place) => (
-                <button
-                  key={place.placeId}
-                  type="button"
-                  onClick={() => onSelect(place)}
-                  className="flex items-center py-2.5 px-1 gap-3 w-full text-left">
-                  <div className="flex items-center justify-center shrink-0 rounded-2xl bg-[#0000000F] dark:bg-[#FFFFFF1A] size-8">
-                    <StarIcon />
+      <div className="h-55 overflow-y-auto" onPointerDownCapture={(e) => e.stopPropagation()}>
+        <MiniappColumn className="px-5 pb-8">
+          {(() => {
+            const otherSaved = savedPlaces.filter((p) => p.type !== "home" && p.type !== "work")
+            return otherSaved.length > 0 ? (
+              <>
+                <div className="flex items-center gap-2 mb-3">
+                  <div className="tracking-[0.16em] uppercase text-[#0000008C] dark:text-zinc-400 font-sans font-semibold text-[11px]/3.5">
+                    Saved
                   </div>
-                  <div className="grow shrink basis-[0%] min-w-0">
-                    <div className="text-[#000000E6] dark:text-zinc-50 font-sans font-medium text-[15px]/4.5 truncate">
-                      {place.savedName || place.name || place.address}
-                    </div>
-                    <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-xs/4 truncate">{place.address}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </>
-          ) : null
-        })()}
+                  <div className="h-px grow shrink basis-[0%] bg-[#0000001A] dark:bg-[#FFFFFF26]" />
+                </div>
+                <div className="flex flex-col gap-1 mb-4">
+                  {otherSaved.map((place) => (
+                    <button
+                      key={place.placeId}
+                      type="button"
+                      onClick={() => onSelect(place)}
+                      className="flex items-center py-2.5 px-1 gap-3 w-full text-left">
+                      <div className="flex items-center justify-center shrink-0 rounded-2xl bg-[#0000000F] dark:bg-[#FFFFFF1A] size-8">
+                        <StarIcon />
+                      </div>
+                      <div className="grow shrink basis-[0%] min-w-0">
+                        <div className="text-[#000000E6] dark:text-zinc-50 font-sans font-medium text-[15px]/4.5 truncate">
+                          {place.savedName || place.name || place.address}
+                        </div>
+                        <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-xs/4 truncate">
+                          {place.address}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null
+          })()}
 
-        {/* Recent searches */}
-        {recents.length > 0 && (
-          <>
-            <div className="flex items-center gap-2 mb-3 mt-5">
-              <div className="tracking-[0.16em] uppercase text-[#0000008C] dark:text-zinc-400 font-sans font-semibold text-[11px]/3.5">Recent</div>
-              <div className="h-px grow shrink basis-[0%] bg-[#0000001A] dark:bg-[#FFFFFF26]" />
-            </div>
-            <div className="flex flex-col gap-1">
-              {recents.map((place) => (
-                <button
-                  key={place.placeId}
-                  type="button"
-                  onClick={() => onSelect(place)}
-                  className="flex items-center py-2.5 px-1 gap-3 w-full text-left">
-                  <div className="flex items-center justify-center shrink-0 rounded-2xl bg-[#0000000F] dark:bg-[#FFFFFF1A] size-8">
-                    <ClockIcon />
-                  </div>
-                  <div className="grow shrink basis-[0%] min-w-0">
-                    <div className="text-[#000000E6] dark:text-zinc-50 font-sans font-medium text-[15px]/4.5 truncate">
-                      {place.name || place.address}
+          {/* Recent searches */}
+          {recents.length > 0 && (
+            <>
+              <div className="flex items-center gap-2 mb-3 mt-5">
+                <div className="tracking-[0.16em] uppercase text-[#0000008C] dark:text-zinc-400 font-sans font-semibold text-[11px]/3.5">
+                  Recent
+                </div>
+                <div className="h-px grow shrink basis-[0%] bg-[#0000001A] dark:bg-[#FFFFFF26]" />
+              </div>
+              <div className="flex flex-col gap-1">
+                {recents.map((place) => (
+                  <button
+                    key={place.placeId}
+                    type="button"
+                    onClick={() => onSelect(place)}
+                    className="flex items-center py-2.5 px-1 gap-3 w-full text-left">
+                    <div className="flex items-center justify-center shrink-0 rounded-2xl bg-[#0000000F] dark:bg-[#FFFFFF1A] size-8">
+                      <ClockIcon />
                     </div>
-                    <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-xs/4 truncate">{place.address}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
+                    <div className="grow shrink basis-[0%] min-w-0">
+                      <div className="text-[#000000E6] dark:text-zinc-50 font-sans font-medium text-[15px]/4.5 truncate">
+                        {place.name || place.address}
+                      </div>
+                      <div className="text-[#0000008C] dark:text-zinc-400 font-sans text-xs/4 truncate">
+                        {place.address}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
-        {savedPlaces.filter((p) => p.type !== "home" && p.type !== "work").length === 0 && recents.length === 0 && (
-          <div className="flex items-center justify-center py-6">
-            <span className="text-[13px] text-[#0000004D] dark:text-zinc-500">No saved places or recent searches</span>
-          </div>
-        )}
+          {savedPlaces.filter((p) => p.type !== "home" && p.type !== "work").length === 0 && recents.length === 0 && (
+            <div className="flex items-center justify-center py-6">
+              <span className="text-[13px] text-[#0000004D] dark:text-zinc-500">
+                No saved places or recent searches
+              </span>
+            </div>
+          )}
+        </MiniappColumn>
       </div>
     </Drawer>
   )
 }
-
-

@@ -163,7 +163,7 @@ export default function MiniappDeveloperScannerScreen() {
 
   if (!permission) {
     return (
-      <Screen preset="fixed">
+      <Screen preset="fixed" readableWidth={false}>
         <Header
           title={translate("debugSettings:miniappScanTitle")}
           leftIcon="chevron-left"
@@ -178,7 +178,7 @@ export default function MiniappDeveloperScannerScreen() {
 
   if (!permission.granted) {
     return (
-      <Screen preset="fixed">
+      <Screen preset="fixed" readableWidth={false}>
         <Header
           title={translate("debugSettings:miniappScanTitle")}
           leftIcon="chevron-left"
@@ -218,7 +218,7 @@ export default function MiniappDeveloperScannerScreen() {
   }
 
   return (
-    <Screen preset="fixed">
+    <Screen preset="fixed" readableWidth={false}>
       <Header
         title={translate("debugSettings:miniappScanTitle")}
         leftIcon="chevron-left"

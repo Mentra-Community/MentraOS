@@ -3,7 +3,7 @@
 import {describe, expect, test} from "bun:test"
 import vm from "node:vm"
 
-import {buildMentraUiShim} from "../mentraUiShim"
+import {buildMentraUiShim, MENTRA_UI_PAGE_STARTED, MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT} from "../mentraUiShim"
 
 interface ShimGlobals {
   mentra?: {
@@ -13,17 +13,23 @@ interface ShimGlobals {
     onClose: (cb: () => void) => () => void
     ready: () => void
   }
-  __mentra?: {recv: (env: unknown) => void}
+  __mentra?: {recv: (env: unknown) => void; post: (message: unknown) => void}
   ReactNativeWebView?: {postMessage: (s: string) => void}
+  /** What the shim posted as it was installed. */
+  announced: unknown[]
+  /** What it posted since. */
   outboundQueue: string[]
   setInterval: typeof setInterval
   clearInterval: typeof clearInterval
 }
 
-function evalShim(packageName = "com.test", page: Record<string, unknown> = {}): ShimGlobals {
+function evalShim(packageName = "com.test", page: Record<string, unknown> = {}, bridge = true): ShimGlobals {
   const sandbox: Record<string, unknown> = {...page}
   sandbox.globalThis = sandbox
   sandbox.window = sandbox
+  // The WebView's top document, unless the test makes it a frame.
+  sandbox.self = sandbox
+  if (!("top" in sandbox)) sandbox.top = sandbox
   sandbox.console = console
   // No timers needed — the shim no longer schedules anything (heartbeat
   // removed since WebViews are foreground-only).
@@ -41,8 +47,12 @@ function evalShim(packageName = "com.test", page: Record<string, unknown> = {}):
       ;(sandbox as ShimGlobals).outboundQueue.push(s)
     },
   }
+  const postMessage = (sandbox as ShimGlobals).ReactNativeWebView
+  if (!bridge) delete (sandbox as ShimGlobals).ReactNativeWebView
   vm.createContext(sandbox)
   vm.runInContext(buildMentraUiShim({packageName}), sandbox)
+  ;(sandbox as ShimGlobals).announced = (sandbox as ShimGlobals).outboundQueue.splice(0).map((s) => JSON.parse(s))
+  if (!bridge) (sandbox as ShimGlobals).ReactNativeWebView = postMessage
   return sandbox as unknown as ShimGlobals
 }
 
@@ -232,12 +242,76 @@ describe("buildMentraUiShim", () => {
     expect(g.outboundQueue.map((s) => JSON.parse(s).type)).toEqual(["ready", "msg", "page_loaded"])
   })
 
-  test("stays silent when installed after the page's scripts, so the host retries", () => {
+  test("never announces 'page_loaded' when installed after the page's scripts, so the host retries", () => {
     for (const readyState of ["loading", "interactive", "complete"]) {
       const {fireLoad, globals} = page([{src: "ui.js"}], readyState)
       const g = evalShim("com.test", globals)
       fireLoad()
       expect(g.outboundQueue).toHaveLength(0)
     }
+  })
+
+  test("says 'page_loaded' again when the host asks, only for a document that has", () => {
+    const ask = (g: ShimGlobals) => vm.runInContext(MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT, g as unknown as vm.Context)
+    const loaded = page([])
+    const g = evalShim("com.test", loaded.globals)
+    // Still loading: the host's question may come from the load start of this very document.
+    ask(g)
+    expect(g.outboundQueue).toHaveLength(0)
+    loaded.fireLoad()
+    ask(g)
+    expect(g.outboundQueue.map((s) => JSON.parse(s))).toEqual([{type: "page_loaded"}, {type: "page_loaded"}])
+
+    // A shim that came after the page's scripts never said it, and a document with no shim has nothing to ask.
+    const late = page([{src: "ui.js"}], "complete")
+    const l = evalShim("com.test", late.globals)
+    late.fireLoad()
+    ask(l)
+    expect(l.outboundQueue).toHaveLength(0)
+    expect(() => vm.runInContext(MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT, vm.createContext({window: {}}))).not.toThrow()
+  })
+
+  test("announces each new document as it is installed, ahead of everything else", () => {
+    expect(evalShim().announced).toEqual([{type: MENTRA_UI_PAGE_STARTED}])
+    // A shim that reached the page late says so too: the page told the host nothing before it.
+    expect(evalShim("com.test", page([{src: "ui.js"}], "complete").globals).announced).toEqual([
+      {type: MENTRA_UI_PAGE_STARTED},
+    ])
+  })
+
+  test("window.__mentra.post sends the Miniapp SDK's message to the host as it is", () => {
+    const g = evalShim()
+    const chrome = {type: "mentra_chrome", back: true, action: null, tabs: null}
+    g.__mentra!.post(chrome)
+    // Not a message: nothing for the host to read.
+    g.__mentra!.post("mentra_chrome")
+    g.__mentra!.post({back: true})
+    g.__mentra!.post(null)
+    expect(g.outboundQueue.map((s) => JSON.parse(s))).toEqual([chrome])
+  })
+
+  test("a document whose native bridge comes late is announced before what its page declared", () => {
+    const g = evalShim("com.test", {}, false)
+    // Nothing could be posted as it was installed; the bridge is there by the time the page's scripts run.
+    expect(g.announced).toEqual([])
+    g.__mentra!.post({type: "mentra_chrome", back: false, action: null, tabs: null})
+    expect(g.outboundQueue.map((s) => JSON.parse(s).type)).toEqual([MENTRA_UI_PAGE_STARTED, "mentra_chrome"])
+  })
+
+  test("a frame inside the page gets no bridge and tells the host nothing", () => {
+    // Android runs the shim in every frame; `top` there is the page's window, another object.
+    const {fireLoad, globals} = page([])
+    const g = evalShim("com.test", {...globals, top: {}})
+    fireLoad()
+    expect(g.mentra).toBeUndefined()
+    expect(g.__mentra).toBeUndefined()
+    expect(g.announced).toEqual([])
+    expect(g.outboundQueue).toHaveLength(0)
+  })
+
+  test("a second injection into the same document announces nothing", () => {
+    const g = evalShim()
+    vm.runInContext(buildMentraUiShim({packageName: "com.test"}), g as unknown as vm.Context)
+    expect(g.outboundQueue).toHaveLength(0)
   })
 })

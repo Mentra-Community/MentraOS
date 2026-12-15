@@ -2,7 +2,8 @@ import {act, fireEvent, render, screen} from "@testing-library/react-native"
 import {useRef} from "react"
 import {BackHandler} from "react-native"
 
-import {beginMiniappLinkOpen, cancelMiniappLinkOpens} from "@/stores/miniappLinkOpen"
+import {beginMiniappLinkOpen, cancelMiniappLinkOpens, useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
+import {useMiniappZoomStore, zoomOwner, zoomPhase} from "@/stores/miniappZoom"
 
 import {MiniappLinkOpen} from "./MiniappLinkOpen"
 
@@ -24,7 +25,10 @@ function useMockSharedValue(initial: unknown) {
 }
 require("react-native-reanimated").useSharedValue = useMockSharedValue
 
-afterEach(() => cancelMiniappLinkOpens())
+afterEach(() => {
+  act(() => cancelMiniappLinkOpens())
+  jest.useRealTimers()
+})
 
 test("shows nothing until a link is opened", () => {
   render(<MiniappLinkOpen />)
@@ -82,4 +86,58 @@ test("its capsule's close stops the link", () => {
   fireEvent.press(screen.getByTestId("link-capsule-close"))
   expect(opening.cancelled).toBe(true)
   expect(screen.queryByTestId("miniapp-link-open")).toBeNull()
+})
+
+test("takes its zoom's surface with it when the link ends before the zoom has: nothing is left over where the person was", () => {
+  jest.useFakeTimers()
+  render(<MiniappLinkOpen />)
+  let opening!: ReturnType<typeof beginMiniappLinkOpen>
+  act(() => {
+    opening = beginMiniappLinkOpen()
+  })
+  expect(screen.getByTestId("miniapp-link-open")).toBeTruthy()
+  expect(zoomOwner.value).toBe("link")
+  expect(zoomPhase.value).toBe("pending")
+  // The surface has the zoom's start in hand when the link turns out to be one that can't be opened.
+  const {started} = useMiniappZoomStore.getState()
+  act(() => opening.end())
+  expect(screen.queryByTestId("miniapp-link-open")).toBeNull()
+  expect(zoomPhase.value).toBe("idle")
+  act(() => {
+    started!()
+    jest.advanceTimersByTime(1000)
+  })
+  expect(zoomPhase.value).toBe("idle")
+  expect(useMiniappLinkOpenStore.getState().zooming).toBe(false)
+})
+
+test("takes down a surface that filled the screen just as the link ended", () => {
+  jest.useFakeTimers()
+  render(<MiniappLinkOpen />)
+  let opening!: ReturnType<typeof beginMiniappLinkOpen>
+  act(() => {
+    opening = beginMiniappLinkOpen()
+  })
+  // The zoom ends on the UI thread; its end reaches this thread after the screen has gone.
+  act(() => useMiniappZoomStore.getState().started!())
+  act(() => opening.end())
+  act(() => jest.advanceTimersByTime(1000))
+  expect(screen.queryByTestId("miniapp-link-open")).toBeNull()
+  expect(zoomPhase.value).toBe("idle")
+})
+
+test("stays up once its zoom is over, while the link is still being opened", () => {
+  jest.useFakeTimers()
+  render(<MiniappLinkOpen />)
+  act(() => {
+    beginMiniappLinkOpen()
+  })
+  act(() => {
+    useMiniappZoomStore.getState().started!()
+    jest.advanceTimersByTime(1000)
+  })
+  expect(screen.getByTestId("miniapp-link-open")).toBeTruthy()
+  // The surface went once this screen had taken its place.
+  expect(zoomPhase.value).toBe("idle")
+  expect(useMiniappLinkOpenStore.getState().zooming).toBe(false)
 })

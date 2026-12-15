@@ -634,6 +634,8 @@ export default function Compositor() {
           backgroundColor="transparent"
           // A miniapp fills the screen to its sides and gets the side insets, as it does the top one.
           sideInsets={false}
+          // A miniapp lays out its own width: a hosted app screen keeps to a readable column itself.
+          readableWidth={false}
           // safeAreaEdges={Platform.OS === "android" ? ["top", "bottom"] : ["top"]}
           KeyboardAvoidingViewProps={{enabled: false}}
           className="px-0"

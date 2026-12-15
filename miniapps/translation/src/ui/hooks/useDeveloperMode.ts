@@ -1,48 +1,29 @@
 import {useCallback, useRef, useState} from "react"
 
 /**
- * Hidden developer mode, toggled by pressing and holding the settings gear in
- * the bottom nav for {@link HOLD_DURATION_MS}. Developer-only chrome (cloud
- * transport status, debug trays) stays hidden until this flips on, keeping the
- * default UI looking like a native app rather than a debug console.
+ * Hidden developer mode, toggled by tapping the version at the foot of
+ * Settings {@link TAPS} times in a row, as a phone's About screen unlocks its
+ * developer options. Developer-only chrome (cloud transport status, debug
+ * trays) stays hidden until this flips on, keeping the default UI looking like
+ * a native app rather than a debug console.
  *
  * The flag lives in memory only — it resets on reload, which is the right
  * default for a debug affordance nobody should land in by accident.
  */
-const HOLD_DURATION_MS = 5000
+const TAPS = 7
+/** Taps further apart than this start the count again. */
+const TAP_GAP_MS = 1500
 
-export interface HoldHandlers {
-  onPointerDown: () => void
-  onPointerUp: () => void
-  onPointerLeave: () => void
-  onPointerCancel: () => void
-}
-
-export function useDeveloperMode(): {developerMode: boolean; holdHandlers: HoldHandlers} {
+export function useDeveloperMode(): {developerMode: boolean; onVersionTap: () => void} {
   const [developerMode, setDeveloperMode] = useState(false)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const taps = useRef({count: 0, last: 0})
 
-  const clear = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
+  const onVersionTap = useCallback(() => {
+    const now = Date.now()
+    const count = now - taps.current.last > TAP_GAP_MS ? 1 : taps.current.count + 1
+    taps.current = {count: count >= TAPS ? 0 : count, last: now}
+    if (count >= TAPS) setDeveloperMode((on) => !on)
   }, [])
 
-  const onPointerDown = useCallback(() => {
-    clear()
-    timerRef.current = setTimeout(() => {
-      setDeveloperMode((on) => !on)
-    }, HOLD_DURATION_MS)
-  }, [clear])
-
-  return {
-    developerMode,
-    holdHandlers: {
-      onPointerDown,
-      onPointerUp: clear,
-      onPointerLeave: clear,
-      onPointerCancel: clear,
-    },
-  }
+  return {developerMode, onVersionTap}
 }

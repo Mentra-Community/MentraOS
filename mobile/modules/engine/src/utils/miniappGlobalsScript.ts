@@ -29,14 +29,46 @@ export interface CapsuleMenuRect {
  * The capsule menu bounding rect in the WebView's own coordinate space.
  *
  * Keep in sync with CapsuleMenu.tsx:
- *   - CapsuleButton is `h-8 w-20` (32×80)
+ *   - CapsuleButton is 32 high and 40 wide for each of its buttons: minimize and close (80), and before them the
+ *     miniapp's action when it declares one (120)
  *   - Positioned at right = theme.spacing.s4 (16px) in from insets.right, and
  *     top = theme.spacing.s2 (8px) below insets.top
  */
 const CAPSULE_MENU_HEIGHT = 32
-const CAPSULE_MENU_WIDTH = 80
+const CAPSULE_BUTTON_WIDTH = 40
 const CAPSULE_MENU_TOP = 8
 const CAPSULE_MENU_RIGHT = 16
+
+/** Narrowest side inset that is a status column rather than a rounded corner or a sensor housing. */
+const SIDE_COLUMN_MIN_WIDTH = 60
+
+/** Narrowest inset on the other side for which the wide one is still the only column. */
+const OTHER_SIDE_MAX_WIDTH = 20
+
+/**
+ * The side of the screen whose status column the host draws the capsule in, instead of over the content, or null.
+ * iPhone Duo keeps the clock and the app's own controls in a column at one side, folded and opened in landscape, and
+ * reports it as a wide inset on that side alone (84 points). A phone held sideways reports the same insets on both
+ * sides, for its camera housing, and nothing goes there: the capsule stays over the content.
+ */
+export function sideColumnEdge(insets: {left: number; right: number}): "left" | "right" | null {
+  if (insets.right >= SIDE_COLUMN_MIN_WIDTH && insets.left <= OTHER_SIDE_MAX_WIDTH) return "right"
+  if (insets.left >= SIDE_COLUMN_MIN_WIDTH && insets.right <= OTHER_SIDE_MAX_WIDTH) return "left"
+  return null
+}
+
+// A side status column, as iPhone Duo draws it (measured on the iOS 27.2 simulator: iOS has no API for these). The
+// clock and the status ring are centred on one vertical line, and the ring's dots end 151 points from the top.
+/** The distance from the screen's edge to the line the column's status items are centred on. */
+export const SIDE_COLUMN_AXIS = 48
+/** The capsule's top in the column: clear of the status items by about the gap the system leaves its own buttons. */
+export const SIDE_COLUMN_CAPSULE_TOP = 174
+/** The width of the column's controls, and the height of each of their buttons: the system's 44-point touch target. */
+export const SIDE_COLUMN_CONTROL = 44
+/** The gap between the capsule and the round buttons under it. */
+export const SIDE_COLUMN_GAP = 10
+/** How far the tab rail's foot is from the bottom of the screen. */
+export const SIDE_COLUMN_RAIL_BOTTOM = 20
 
 /**
  * @param screenWidth       the window's width.
@@ -47,21 +79,123 @@ const CAPSULE_MENU_RIGHT = 16
  * @param rightInsetOffset  the same for the right edge: `insets.right` when the
  *   WebView reaches the side of the screen, as on a foldable's cover screen with
  *   its status area at the side.
+ * @param action            whether the capsule has the miniapp's action as its first button.
  */
-export function capsuleMenuRect(screenWidth: number, topInsetOffset = 0, rightInsetOffset = 0): CapsuleMenuRect {
+export function capsuleMenuRect(
+  screenWidth: number,
+  topInsetOffset = 0,
+  rightInsetOffset = 0,
+  action = false,
+): CapsuleMenuRect {
   const top = topInsetOffset + CAPSULE_MENU_TOP
   const right = rightInsetOffset + CAPSULE_MENU_RIGHT
+  const width = CAPSULE_BUTTON_WIDTH * (action ? 3 : 2)
   return {
     top,
     right,
     bottom: top + CAPSULE_MENU_HEIGHT,
-    left: screenWidth - right - CAPSULE_MENU_WIDTH,
-    width: CAPSULE_MENU_WIDTH,
+    left: screenWidth - right - width,
+    width,
     height: CAPSULE_MENU_HEIGHT,
   }
 }
 
+/** The screen's geometry the globals carry, for the window it is given. */
+export interface MiniappLayoutOptions {
+  safeAreaInsets: MiniappSafeArea
+  /** See `BuildMiniappGlobalsOptions.webviewFillsStatusBar`. */
+  webviewFillsStatusBar?: boolean
+  /** The window's width. */
+  screenWidth: number
+  /** The miniapp declared an action, which the capsule shows as its first button. */
+  capsuleAction?: boolean
+}
+
+/** The insets, the capsule menu's rect and the CSS variables that mirror them, for one window size. */
+function miniappLayout(opts: MiniappLayoutOptions): {
+  safeAreaInsets: MiniappSafeArea
+  capsuleMenu: CapsuleMenuRect | null
+  sideColumn: "left" | "right" | null
+  cssVarsBlock: string
+} {
+  const insets = opts.safeAreaInsets
+  const sideColumn = sideColumnEdge(insets)
+  const inColumn = sideColumn !== null
+  // The capsule's row as the page would see it over the content: in the side column, the page still gets that row
+  // for its header's height and top, but no width to keep clear, since the capsule is in the inset it already pads.
+  const row = capsuleMenuRect(
+    opts.screenWidth,
+    opts.webviewFillsStatusBar ? insets.top : 0,
+    opts.webviewFillsStatusBar ? insets.right : 0,
+    opts.capsuleAction,
+  )
+  const capsule = inColumn ? {...row, left: row.left + row.width, width: 0} : row
+  // CSS custom properties that mirror the capsule menu / safe-area data.
+  // Miniapp CSS (or Tailwind arbitrary values) can read these without
+  // touching JS: e.g. `style="margin-top: var(--mentra-capsule-top)"`.
+  const cssVars: Record<string, string> = {
+    "--mentra-safe-top": `${insets.top}px`,
+    "--mentra-safe-bottom": `${insets.bottom}px`,
+    "--mentra-safe-left": `${insets.left}px`,
+    "--mentra-safe-right": `${insets.right}px`,
+    "--mentra-capsule-top": `${capsule.top}px`,
+    "--mentra-capsule-bottom": `${capsule.bottom}px`,
+    "--mentra-capsule-left": `${capsule.left}px`,
+    "--mentra-capsule-right": `${capsule.right}px`,
+    "--mentra-capsule-width": `${capsule.width}px`,
+    "--mentra-capsule-height": `${capsule.height}px`,
+    "--mentra-capsule-center-y": `${capsule.top + capsule.height / 2}px`,
+    // Right-side gutter so content doesn't slide under the capsule:
+    // host right offset + capsule width + 16px breathing room.
+    "--mentra-capsule-gutter": `${inColumn ? insets.right + 16 : capsule.right + capsule.width + 16}px`,
+  }
+  const cssVarsBlock = Object.entries(cssVars)
+    .map(([k, v]) => `${k}: ${v};`)
+    .join(" ")
+  // `null` in the column: no capsule sits over the page, so its header keeps its own height and both its corners.
+  return {safeAreaInsets: insets, capsuleMenu: inColumn ? null : capsule, sideColumn, cssVarsBlock}
+}
+
+/** The event a miniapp's page gets on `window` when its insets or capsule menu change after it loaded. */
+export const MINIAPP_LAYOUT_EVENT = "mentraos:layout"
+
+/**
+ * The script that tells a loaded page its new geometry: a foldable folding or unfolding, or the phone rotating, gives
+ * the web view another size and other insets, and the globals the page was loaded with describe the old ones. It
+ * updates `window.MentraOS.safeAreaInsets`, `capsuleMenu` and `sideColumn` and the CSS variables, then dispatches
+ * `MINIAPP_LAYOUT_EVENT` on `window`. The same when the capsule gains or loses the miniapp's action.
+ */
+export function miniappLayoutUpdateScript(opts: MiniappLayoutOptions): string {
+  const layout = miniappLayout(opts)
+  return `
+    (function() {
+      try {
+        var mentra = window.MentraOS || (window.MentraOS = {});
+        mentra.safeAreaInsets = ${JSON.stringify(layout.safeAreaInsets)};
+        mentra.capsuleMenu = ${JSON.stringify(layout.capsuleMenu)};
+        mentra.sideColumn = ${JSON.stringify(layout.sideColumn)};
+        var root = document.head || document.documentElement;
+        if (root) {
+          var styleEl = document.querySelector("style[data-mentra-layout]");
+          if (!styleEl) {
+            styleEl = document.createElement("style");
+            styleEl.setAttribute("data-mentra-layout", "1");
+          }
+          styleEl.textContent = ":root { ${layout.cssVarsBlock} }";
+          // Last in <head>, so it overrides the variables injected at load.
+          root.appendChild(styleEl);
+        }
+        window.dispatchEvent(new Event(${JSON.stringify(MINIAPP_LAYOUT_EVENT)}));
+      } catch (_) {}
+    })();
+    true;
+  `
+}
+
 export type MiniappColorScheme = "light" | "dark"
+
+/** What every host of a miniapp's page offers it; one that draws its Back, action and tabs adds `MINIAPP_CHROME_CAPABILITY`. */
+export const MINIAPP_HOST_CAPABILITIES = ["share", "open_url", "copy_clipboard", "download"]
 
 export interface BuildMiniappGlobalsOptions {
   packageName?: string
@@ -85,7 +219,7 @@ export interface BuildMiniappGlobalsOptions {
  * loads. Sets window.MentraOS with the standard fields miniapps read:
  *
  *   window.MentraOS = {
- *     platform, packageName?, capabilities, safeAreaInsets, capsuleMenu,
+ *     platform, packageName?, capabilities, safeAreaInsets, capsuleMenu, sideColumn,
  *     miniappLocal?, miniappDeveloperMode?
  *   }
  *
@@ -95,44 +229,20 @@ export interface BuildMiniappGlobalsOptions {
 export function miniappGlobalsScript(
   opts: BuildMiniappGlobalsOptions & {platform: string; screenWidth: number},
 ): string {
-  const capsuleTopOffset = opts.webviewFillsStatusBar ? opts.safeAreaInsets.top : 0
-  const capsuleRightOffset = opts.webviewFillsStatusBar ? opts.safeAreaInsets.right : 0
+  const layout = miniappLayout(opts)
   const globals: Record<string, unknown> = {
     platform: opts.platform,
-    capabilities: opts.capabilities ?? ["share", "open_url", "copy_clipboard", "download"],
-    safeAreaInsets: opts.safeAreaInsets,
-    capsuleMenu: capsuleMenuRect(opts.screenWidth, capsuleTopOffset, capsuleRightOffset),
+    capabilities: opts.capabilities ?? MINIAPP_HOST_CAPABILITIES,
+    safeAreaInsets: layout.safeAreaInsets,
+    capsuleMenu: layout.capsuleMenu,
+    sideColumn: layout.sideColumn,
   }
   if (opts.packageName) globals.packageName = opts.packageName
   if (opts.miniappLocal) globals.miniappLocal = true
   if (opts.miniappDeveloperMode) globals.miniappDeveloperMode = true
   if (opts.colorScheme) globals.colorScheme = opts.colorScheme
 
-  // CSS custom properties that mirror the capsule menu / safe-area data.
-  // Miniapp CSS (or Tailwind arbitrary values) can read these without
-  // touching JS: e.g. `style="margin-top: var(--mentra-capsule-top)"`.
-  const capsule = globals.capsuleMenu as CapsuleMenuRect
-  const insets = opts.safeAreaInsets
-  const capsuleCenter = capsule.top + capsule.height / 2
-  const cssVars: Record<string, string> = {
-    "--mentra-safe-top": `${insets.top}px`,
-    "--mentra-safe-bottom": `${insets.bottom}px`,
-    "--mentra-safe-left": `${insets.left}px`,
-    "--mentra-safe-right": `${insets.right}px`,
-    "--mentra-capsule-top": `${capsule.top}px`,
-    "--mentra-capsule-bottom": `${capsule.bottom}px`,
-    "--mentra-capsule-left": `${capsule.left}px`,
-    "--mentra-capsule-right": `${capsule.right}px`,
-    "--mentra-capsule-width": `${capsule.width}px`,
-    "--mentra-capsule-height": `${capsule.height}px`,
-    "--mentra-capsule-center-y": `${capsuleCenter}px`,
-    // Right-side gutter so content doesn't slide under the capsule:
-    // host right offset + capsule width + 16px breathing room.
-    "--mentra-capsule-gutter": `${capsule.right + capsule.width + 16}px`,
-  }
-  const cssVarsBlock = Object.entries(cssVars)
-    .map(([k, v]) => `${k}: ${v};`)
-    .join(" ")
+  const cssVarsBlock = layout.cssVarsBlock
 
   // Console-tap shim: wrap console.log/warn/error/info/debug so each call
   // also forwards a `dev_log` envelope back to the phone via

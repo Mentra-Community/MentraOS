@@ -177,6 +177,35 @@ describe("validateInstallBundleArchive", () => {
     await expect(validateInstallBundleArchive(bytes)).rejects.toThrow("declared limit")
   })
 
+  test("accepts an empty file, as a bundler writes for a page with no script", async () => {
+    const signed = await signedBundleFixture({packageName: "com.example.app", version: "1.0.0"}, (zip) => {
+      zip.file("background/index.js", "export {}")
+      zip.file("ui/chunk-empty.js", "")
+    })
+    await expect(validateInstallBundleArchive(signed)).resolves.toMatchObject({packageName: "com.example.app"})
+
+    const zip = new JSZip()
+    zip.file("miniapp.json", JSON.stringify({packageName: "com.example.app", version: "1.0.0"}))
+    zip.file("ui/chunk-empty.js", "")
+    const unsigned = await zip.generateAsync({type: "uint8array", compression: "DEFLATE"})
+    await expect(validateInstallBundleArchive(unsigned)).resolves.toMatchObject({packageName: "com.example.app"})
+  })
+
+  test("rejects an entry that declares no content but carries some", async () => {
+    // JSZip reads such an entry as empty without inflating it; native extraction would inflate what it carries.
+    const zip = new JSZip()
+    zip.file("miniapp.json", JSON.stringify({packageName: "com.example.app", version: "1.0.0"}))
+    zip.file("bomb.txt", "x".repeat(2 * 1024 * 1024))
+    const bytes = await zip.generateAsync({type: "uint8array", compression: "DEFLATE"})
+    patchCentralField(bytes, "bomb.txt", 24, 0)
+    await expect(validateInstallBundleArchive(bytes)).rejects.toThrow("declares no content but carries some")
+
+    const stored = await zip.generateAsync({type: "uint8array"})
+    patchCentralField(stored, "bomb.txt", 24, 0)
+    patchCentralField(stored, "bomb.txt", 20, 0)
+    await expect(validateInstallBundleArchive(stored)).rejects.toThrow("declares no content but carries some")
+  })
+
   test("checks CRC while streaming within the host expansion limit", async () => {
     const bytes = await bundle({packageName: "com.example.app", version: "1.0.0"})
     patchCentralField(bytes, "background/index.js", 16, 0)

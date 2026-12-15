@@ -5,7 +5,14 @@ import {join} from "node:path"
 
 import type {Browser} from "playwright-core"
 
-import {launchChrome, runScenarios as runIn, VARIANTS, type Miniapp} from "./scenario"
+import {
+  FOLDABLE_VARIANTS,
+  launchChrome,
+  OLDER_APP_VARIANTS,
+  runScenarios as runIn,
+  VARIANTS,
+  type Miniapp,
+} from "./scenario"
 
 // One Chrome for the file: under Bun 1.3 on CI's Linux runner, a run that launched its own Chrome after a dozen others
 // lost it about 25 s in, its pipe to Chrome closed under it, and hung.
@@ -33,6 +40,12 @@ const run = (name: string, see = "Hello") =>
 test("a page answered through the app's bridge passes", async () => {
   const [result] = await run("clean", "Hello from the background")
   expect(result!.checks).toEqual([{step: 'see "Hello from the background"', ok: true}])
+  expect(result!.ok).toBe(true)
+}, 30_000)
+
+test("a file whose name has a space in it is served", async () => {
+  const [result] = await run("spaced-asset")
+  expect(result!.checks.filter((check) => !check.ok)).toEqual([])
   expect(result!.ok).toBe(true)
 }, 30_000)
 
@@ -172,6 +185,88 @@ test("the capsule menu comes back when the page takes out an open dialog it was 
   )
   expect(result!.checks).toContainEqual(expect.objectContaining({step: 'tap "Under"', ok: false}))
   expect(result!.checks).not.toContainEqual(expect.objectContaining({step: 'tap "Remove"', ok: false}))
+}, 30_000)
+
+test("the action a page declares is the capsule's first button, and its press reaches the page", async () => {
+  const [result] = await runScenarios(
+    page("controls"),
+    [
+      {
+        name: "controls",
+        about: "controls",
+        steps: [
+          {open: ""},
+          {see: "The host draws"},
+          // The capsule is three buttons wide once it holds the action, and the page is told.
+          {see: "Capsule 120"},
+          {tap: "Settings"},
+          {see: "Pressed action"},
+          // A new document starts with nothing declared, and declares again.
+          {reopen: true},
+          {see: "Capsule 120"},
+          {tap: "Settings"},
+          {see: "Pressed action"},
+        ],
+      },
+    ],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks.filter((check) => !check.ok)).toEqual([])
+  expect(result!.ok).toBe(true)
+}, 60_000)
+
+test("in a side column, Back and the action are buttons under the capsule and the tabs are a rail", async () => {
+  const [result] = await runScenarios(
+    page("controls"),
+    [
+      {
+        name: "controls-column",
+        about: "controls",
+        steps: [
+          {open: ""},
+          {see: "Capsule in the column"},
+          {tap: "Back"},
+          {see: "Pressed back"},
+          {tap: "Settings"},
+          {see: "Pressed action"},
+          {tap: "All notes"},
+          {see: "Pressed tab all"},
+          {tap: "Today"},
+          {see: "Pressed tab today"},
+          {shot: "column"},
+        ],
+      },
+    ],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: FOLDABLE_VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks.filter((check) => !check.ok)).toEqual([])
+  expect(result!.ok).toBe(true)
+}, 60_000)
+
+test("a control moving out from under a capsule that just widened isn't under it, and a tap goes to the control named exactly", async () => {
+  const [result] = await runScenarios(
+    page("controls-late"),
+    [
+      {
+        name: "controls-late",
+        about: "controls",
+        steps: [{open: ""}, {tap: "Show action"}, {see: "Pressed show"}, {tap: "Back"}, {see: "Pressed back"}],
+      },
+    ],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks.filter((check) => !check.ok)).toEqual([])
+  expect(result!.ok).toBe(true)
+}, 30_000)
+
+test("an older app draws nothing a page declares: the page is told so, and the capsule stays two buttons", async () => {
+  const [result] = await runScenarios(
+    page("controls"),
+    [{name: "controls-older", about: "controls", steps: [{open: ""}, {see: "The page draws"}, {see: "Capsule 80"}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: OLDER_APP_VARIANTS},
+  )
+  expect(result!.ok).toBe(true)
+  expect(result!.variant).toBe("small-light-older-app")
 }, 30_000)
 
 test("with video, each scenario's first screen streams as JPEGs, ten a second, while it plays", async () => {

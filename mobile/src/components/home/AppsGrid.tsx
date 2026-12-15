@@ -13,6 +13,7 @@ import {warmCachedRemoteImageSources} from "@/hooks/useCachedRemoteImageSource"
 import {Icon, Text} from "@/components/ignite"
 import {settingsPackageName, SYSTEM_APPS} from "@/constants/miniapps"
 import {homeCandidates, pickHomeApps, useHomeAppsStore} from "@/components/home/homeApps"
+import {homeGridColumns} from "@/components/home/homeGridColumns"
 import AppIcon from "@/components/home/AppIcon"
 import {SquircleView} from "expo-squircle-view"
 import {useAppTheme} from "@/contexts/ThemeContext"
@@ -51,7 +52,6 @@ const FILL = {position: "absolute", top: 0, right: 0, bottom: 0, left: 0} as con
 /** One device pixel. */
 const HAIRLINE = 1 / PixelRatio.get()
 
-const GRID_COLUMNS = 4
 const POPOVER_WIDTH = 164
 const ROW_HEIGHT = 38
 const SCREEN_PADDING = 4 * 12
@@ -75,7 +75,7 @@ const LABEL_SHADOW = {
 // Rows of the placeholder grid × item height. Used as a minHeight so the
 // absolutely-filled skeleton cover lays out correctly before the grid underneath
 // has measured.
-const SKELETON_MIN_HEIGHT = Math.ceil(PLACEHOLDER_COUNT / GRID_COLUMNS) * GRID_ITEM_HEIGHT
+const skeletonMinHeight = (columns: number) => Math.ceil(PLACEHOLDER_COUNT / columns) * GRID_ITEM_HEIGHT
 
 type MasonryAppItem = ClientApp & {id: string; height: number}
 
@@ -258,6 +258,7 @@ const PlaceholderGrid: React.FC<{asCover?: boolean; count?: number; pulse?: bool
   count = PLACEHOLDER_COUNT,
   pulse: pulseEnabled = true,
 }) => {
+  const columns = homeGridColumns(useWindowDimensions().width)
   const pulse = useSharedValue(0.4)
 
   useEffect(() => {
@@ -284,7 +285,7 @@ const PlaceholderGrid: React.FC<{asCover?: boolean; count?: number; pulse?: bool
           // real grid item (renderItem: "flex-1 items-center justify-center pt-3")
           // so skeleton rows line up exactly with the grid rows. The masonry forces
           // every item to this height; natural content height drifts row-by-row.
-          <View key={i} style={{width: `${100 / GRID_COLUMNS}%`, height: GRID_ITEM_HEIGHT}}>
+          <View key={i} style={{width: `${100 / columns}%`, height: GRID_ITEM_HEIGHT}}>
             <View className="flex-1 items-center justify-center pt-3">
               <View className="w-16 h-16 rounded-2xl bg-foreground/10" />
               <View className="w-full h-9 my-1 items-center justify-start">
@@ -407,6 +408,7 @@ export function AppsGrid({
   onMore,
 }: AppsGridProps) {
   const {theme} = useAppTheme()
+  const columns = homeGridColumns(useWindowDimensions().width)
 
   const startApplet = useStart()
   const stopApplet = useStop()
@@ -502,17 +504,17 @@ export function AppsGrid({
 
     // add dummy apps so we can place apps anywhere in the grid:
     const totalItems = filteredApps.length
-    const remainder = totalItems % GRID_COLUMNS
+    const remainder = totalItems % columns
     const MIN_APPS = 20
-    let emptySlots = GRID_COLUMNS - remainder
+    let emptySlots = columns - remainder
     if (remainder == 0) {
       emptySlots = 0
     }
     while (emptySlots + totalItems < MIN_APPS) {
-      emptySlots += GRID_COLUMNS
+      emptySlots += columns
     }
-    if (emptySlots < GRID_COLUMNS) {
-      emptySlots += GRID_COLUMNS
+    if (emptySlots < columns) {
+      emptySlots += columns
     }
 
     // Fill gaps in workingOrderMap with dummy apps
@@ -545,7 +547,7 @@ export function AppsGrid({
     }
 
     if (showAllApps) {
-      emptySlots = Math.min(emptySlots, GRID_COLUMNS * 2)
+      emptySlots = Math.min(emptySlots, columns * 2)
       for (let i = 0; i < emptySlots; i++) {
         let index = filteredApps.length + i + 100
         filteredApps.push({...DUMMY_APPLET, packageName: `@empty${index}`})
@@ -595,7 +597,7 @@ export function AppsGrid({
     }))
 
     return {gridData: data, nextOrderMap: workingOrderMap}
-  }, [apps, orderMap, showAllApps, searchQuery, homeApps])
+  }, [apps, orderMap, showAllApps, searchQuery, homeApps, columns])
 
   // Commit the updated orderMap to state only when it actually differs from
   // the current one. Equality is shallow (key set + numeric values), which
@@ -1150,11 +1152,11 @@ export function AppsGrid({
         <View className="mt-5">
           <View ref={containerRef} className="flex-row flex-wrap" testID="home.apps">
             {visibleGridData.map((item) => (
-              <View key={item.packageName} style={{width: `${100 / GRID_COLUMNS}%`, height: HOME_ITEM_HEIGHT}}>
+              <View key={item.packageName} style={{width: `${100 / columns}%`, height: HOME_ITEM_HEIGHT}}>
                 {renderItem({item})}
               </View>
             ))}
-            <View style={{width: `${100 / GRID_COLUMNS}%`, height: HOME_ITEM_HEIGHT}}>
+            <View style={{width: `${100 / columns}%`, height: HOME_ITEM_HEIGHT}}>
               <MoreTile onPress={onMore} />
             </View>
           </View>
@@ -1178,7 +1180,7 @@ export function AppsGrid({
             renderItem={renderItem}
             rowGap={0}
             columnGap={0}
-            columns={GRID_COLUMNS}
+            columns={columns}
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
             onDragChange={handleDragChange}
@@ -1214,14 +1216,14 @@ export function AppsGrid({
   // no second skeleton, no layout jump.
   const covering = skeletonOverlayVisible
   return (
-    <View className="flex-1 mt-3" style={covering ? {minHeight: SKELETON_MIN_HEIGHT} : undefined}>
+    <View className="flex-1 mt-3" style={covering ? {minHeight: skeletonMinHeight(columns)} : undefined}>
       <View ref={containerRef} onLayout={handleGridWrapperLayout} style={{opacity: covering ? 0 : 1}}>
         <DraggableMasonryList
           data={visibleGridData}
           renderItem={renderItem}
           rowGap={0}
           columnGap={0}
-          columns={GRID_COLUMNS}
+          columns={columns}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
           onDragChange={handleDragChange}

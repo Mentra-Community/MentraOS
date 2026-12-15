@@ -239,7 +239,7 @@ export function PhoneCameraOverlay() {
 
   return (
     <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={cancel}>
-      <Screen preset="fixed" backgroundColor={theme.colors.background}>
+      <Screen preset="fixed" backgroundColor={theme.colors.background} readableWidth={false}>
         <Header title={title} leftIcon="chevron-left" onLeftPress={cancel} />
         {body}
       </Screen>

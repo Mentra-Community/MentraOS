@@ -1,13 +1,22 @@
-import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
+import {Languages} from "lucide-react"
+import {
+  MiniappColumn,
+  MiniappHeader,
+  useCapsuleAction,
+  useColorScheme,
+  useHistoryState,
+  useSafeArea,
+} from "@mentra/miniapp/ui"
 
-import {BottomNav} from "./components/BottomNav"
-import {Header} from "./components/Header"
 import {Settings} from "./components/Settings"
+import {TargetLanguageBar} from "./components/TargetLanguageBar"
 import {TargetLanguageSelector} from "./components/TargetLanguageSelector"
 import {TranslationList} from "./components/TranslationList"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useSettings} from "./hooks/useSettings"
 import {useTranslations} from "./hooks/useTranslations"
+
+type Page = "translation" | "settings"
 
 /**
  * App — the WebView root for the local translation miniapp.
@@ -17,13 +26,17 @@ import {useTranslations} from "./hooks/useTranslations"
  * channel bus (mentra.on / mentra.send) instead of SSE + REST. The
  * @mentra/react useMentraAuth/frontendToken plumbing is gone — there is no
  * cross-origin backend to authenticate against in the local runtime.
+ *
+ * One screen, the translation list under its target language bar, with
+ * Settings behind the capsule's gear and the target language picker as a
+ * step on top of it.
  */
 export function App() {
-  const [activeTab, setActiveTab] = useHistoryState<"translation" | "settings">("tab", "translation")
+  const [page, setPage] = useHistoryState<Page>("page", "translation")
   const [showTargetLanguageSelector, setShowTargetLanguageSelector] = useHistoryState("languageSelector", false)
   const isDark = useColorScheme() === "dark"
   const {insets} = useSafeArea()
-  const {developerMode, holdHandlers} = useDeveloperMode()
+  const {developerMode, onVersionTap} = useDeveloperMode()
   const {
     settings,
     updateTargetLanguage,
@@ -44,6 +57,11 @@ export function App() {
     displayPreview,
     cloudStatus,
   } = useTranslations()
+  useCapsuleAction(
+    page === "translation" && !showTargetLanguageSelector
+      ? {icon: "settings", label: "Settings", onPress: () => setPage("settings")}
+      : null,
+  )
 
   const handleSaveTargetLanguage = async (targetLanguage: string) => {
     await updateTargetLanguage(targetLanguage)
@@ -51,90 +69,83 @@ export function App() {
   }
 
   const presentation = getCloudPresentation(cloudStatus, isDark)
+  // The header's colour: the band on a phone, the icon's tile where the Mentra App draws no band.
   const appBarBackground = isDark ? "#174A73" : "#2089F3"
 
   return (
+    // Nothing between this root and the header clips: the header's band runs up under the status bar.
     <div
-      className="w-screen h-screen flex overflow-hidden font-sans"
+      className="w-screen h-screen flex flex-col overflow-hidden font-sans bg-zinc-100 dark:bg-zinc-950"
       style={{
-        // Paint the safe-area insets with the app-bar surface so the status-bar
-        // area blends into the header instead of showing the cloud-status color.
-        backgroundColor: appBarBackground,
         paddingTop: insets.top,
         paddingBottom: insets.bottom,
         paddingLeft: insets.left,
         paddingRight: insets.right,
       }}>
-      <div className="min-h-0 flex-1 bg-zinc-100 dark:bg-zinc-950 flex flex-col overflow-hidden">
-        <Header
+      {page === "settings" ? (
+        <MiniappHeader title="Settings" color={appBarBackground} onBack={() => setPage("translation")} />
+      ) : (
+        <MiniappHeader title="Translation" icon={<Languages />} color={appBarBackground} />
+      )}
+
+      {error && <ConnectionError error={error} onReconnect={reconnect} />}
+
+      {page === "translation" && !showTargetLanguageSelector && (
+        <TargetLanguageBar
           connected={connected}
-          appBarBackground={appBarBackground}
           accentColor={presentation.accentColor}
           accentForeground={presentation.accentForeground}
-          error={error}
           settings={settings}
-          onToggleTargetLanguageSelector={() => setShowTargetLanguageSelector(true)}
-          onReconnect={reconnect}
-          isTargetLanguageSelectorOpen={showTargetLanguageSelector}
+          onPress={() => setShowTargetLanguageSelector(true)}
         />
+      )}
 
-        {/* Main Content Area */}
-        <div className="flex-1 overflow-hidden relative">
-          {showTargetLanguageSelector && settings ? (
-            <TargetLanguageSelector
-              currentTargetLanguage={settings.targetLanguage}
-              myLanguage={settings.myLanguage}
-              accentColor={presentation.accentColor}
-              accentForeground={presentation.accentForeground}
-              onSave={handleSaveTargetLanguage}
-              onCancel={() => setShowTargetLanguageSelector(false)}
-            />
-          ) : activeTab === "settings" ? (
-            <Settings
-              settings={settings}
-              displayPreview={displayPreview}
-              accentColor={presentation.accentColor}
-              accentForeground={presentation.accentForeground}
-              onUpdateDisplayLines={updateDisplayLines}
-              onUpdateDisplayWidth={updateDisplayWidth}
-              onUpdateWordBreaking={updateWordBreaking}
-              onUpdateShowOriginalText={updateShowOriginalText}
-              onUpdateGlassesDisplayMode={updateGlassesDisplayMode}
-            />
-          ) : (
-            <TranslationList
-              translations={translations}
-              isRecording={isRecording}
-              onToggleRecording={toggleRecording}
-              onClearTranslations={clearTranslations}
-              accentColor={presentation.accentColor}
-              showOriginalText={settings?.showOriginalText ?? true}
-            />
-          )}
-        </div>
-
-        {/* Bottom Navigation */}
-        {!showTargetLanguageSelector && (
-          <div className="w-full flex flex-col">
-            {developerMode && (
-              <CloudStatusFooter
-                label={presentation.label}
-                detail={presentation.detail}
-                accentColor={presentation.accentColor}
-                accentForeground={presentation.accentForeground}
-                dark={presentation.dark}
-              />
-            )}
-            <BottomNav
-              activeTab={activeTab}
-              onTabChange={setActiveTab}
-              accentColor={presentation.accentColor}
-              accentForeground={presentation.accentForeground}
-              settingsHoldHandlers={holdHandlers}
-            />
-          </div>
+      {/* Main Content Area */}
+      <div className="flex-1 min-h-0 overflow-hidden relative">
+        {showTargetLanguageSelector && settings ? (
+          <TargetLanguageSelector
+            currentTargetLanguage={settings.targetLanguage}
+            myLanguage={settings.myLanguage}
+            accentColor={presentation.accentColor}
+            accentForeground={presentation.accentForeground}
+            onSave={handleSaveTargetLanguage}
+            onCancel={() => setShowTargetLanguageSelector(false)}
+          />
+        ) : page === "settings" ? (
+          <Settings
+            settings={settings}
+            displayPreview={displayPreview}
+            accentColor={presentation.accentColor}
+            accentForeground={presentation.accentForeground}
+            onUpdateDisplayLines={updateDisplayLines}
+            onUpdateDisplayWidth={updateDisplayWidth}
+            onUpdateWordBreaking={updateWordBreaking}
+            onUpdateShowOriginalText={updateShowOriginalText}
+            onUpdateGlassesDisplayMode={updateGlassesDisplayMode}
+            developerMode={developerMode}
+            onVersionTap={onVersionTap}
+          />
+        ) : (
+          <TranslationList
+            translations={translations}
+            isRecording={isRecording}
+            onToggleRecording={toggleRecording}
+            onClearTranslations={clearTranslations}
+            accentColor={presentation.accentColor}
+            showOriginalText={settings?.showOriginalText ?? true}
+          />
         )}
       </div>
+
+      {developerMode && !showTargetLanguageSelector && (
+        <CloudStatusFooter
+          label={presentation.label}
+          detail={presentation.detail}
+          accentColor={presentation.accentColor}
+          accentForeground={presentation.accentForeground}
+          dark={presentation.dark}
+        />
+      )}
     </div>
   )
 }
@@ -197,6 +208,25 @@ function getCloudPresentation(
   }
 }
 
+/** A lost connection to the miniapp's background, with a way to try again. */
+function ConnectionError({error, onReconnect}: {error: string; onReconnect: () => void}) {
+  return (
+    <div className="w-full shrink-0 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-900">
+      <MiniappColumn className="px-4 py-2 flex justify-between items-center gap-2">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <div className="w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" />
+          <span className="text-amber-800 dark:text-amber-200 text-sm font-medium truncate">{error}</span>
+        </div>
+        <button
+          onClick={onReconnect}
+          className="px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-full flex-shrink-0 transition-colors">
+          Retry
+        </button>
+      </MiniappColumn>
+    </div>
+  )
+}
+
 function CloudStatusFooter({
   label,
   detail,
@@ -212,22 +242,24 @@ function CloudStatusFooter({
 }) {
   return (
     <div
-      className={`w-full px-5 py-2 border-t flex items-center justify-between gap-3 ${
+      className={`w-full shrink-0 border-t ${
         dark
           ? "bg-zinc-900 border-zinc-800 text-white"
           : "bg-white/90 border-zinc-200 text-zinc-800 dark:bg-zinc-900/90 dark:border-zinc-800 dark:text-zinc-200"
       }`}>
-      <div className="flex items-center gap-2 min-w-0">
+      <MiniappColumn className="px-5 py-2 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+            style={{backgroundColor: accentColor, border: dark ? undefined : `1px solid ${accentForeground}22`}}
+          />
+          <span className="text-sm font-semibold truncate">{label}</span>
+        </div>
         <span
-          className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-          style={{backgroundColor: accentColor, border: dark ? undefined : `1px solid ${accentForeground}22`}}
-        />
-        <span className="text-sm font-semibold truncate">{label}</span>
-      </div>
-      <span
-        className={`text-xs font-medium flex-shrink-0 ${dark ? "text-zinc-300" : "text-zinc-500 dark:text-zinc-400"}`}>
-        {detail}
-      </span>
+          className={`text-xs font-medium flex-shrink-0 ${dark ? "text-zinc-300" : "text-zinc-500 dark:text-zinc-400"}`}>
+          {detail}
+        </span>
+      </MiniappColumn>
     </div>
   )
 }

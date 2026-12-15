@@ -18,7 +18,7 @@
  * (its `miniappOrigin` prop serves the bundle from the package's own origin).
  */
 import {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react"
-import {AppState, Linking, Platform} from "react-native"
+import {AppState, Linking, Platform, useWindowDimensions} from "react-native"
 import {WebView, type WebViewMessageEvent, type WebViewProps} from "react-native-webview"
 
 import {getConfigValues} from "../runtime/bootstrap"
@@ -26,11 +26,26 @@ import appRegistry from "../services/AppRegistry"
 import devServerBridge from "../services/DevServerBridge"
 import {fleetEvents} from "../services/fleet/fleetEvents"
 import localMiniappRuntime from "../services/LocalMiniappRuntime"
-import {buildMentraUiShim} from "../services/mentraUiShim"
+import {buildMentraUiShim, MENTRA_UI_PAGE_STARTED, MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT} from "../services/mentraUiShim"
 import {miniappLauncher} from "../services/MiniappLauncher"
 import {recordMiniappScreenOrigin} from "../services/miniappScreenOrigin"
 import {getMiniappEngine} from "../services/MiniappEngine"
-import {buildMiniappGlobalsScript, type MiniappColorScheme, type MiniappSafeArea} from "../utils/miniappGlobals"
+import {
+  MINIAPP_CHROME_CAPABILITY,
+  miniappChromeEventScript,
+  NO_MINIAPP_CHROME,
+  parseMiniappChrome,
+  sameMiniappChrome,
+  type MiniappChrome,
+  type MiniappChromeEvent,
+} from "../utils/miniappChrome"
+import {
+  buildMiniappGlobalsScript,
+  buildMiniappLayoutUpdateScript,
+  type MiniappColorScheme,
+  type MiniappSafeArea,
+} from "../utils/miniappGlobals"
+import {MINIAPP_HOST_CAPABILITIES} from "../utils/miniappGlobalsScript"
 import {BgTimer} from "../utils/timers"
 import {packageNameOfApp} from "../services/miniappAppId"
 import {miniappHistoryBridge} from "./historyBridge"
@@ -79,6 +94,8 @@ export type MiniappViewStatus =
 export interface MiniappViewHandle {
   /** Go back in the screen's own history; false when it has none. */
   goBack(): boolean
+  /** Tell the page one of the controls it declared (`onChromeChange`) was pressed. */
+  pressChrome(event: MiniappChromeEvent): void
 }
 
 export interface MiniappViewProps {
@@ -92,6 +109,12 @@ export interface MiniappViewProps {
   onExit?: () => void
   /** Whether the screen has history of its own to go back through. */
   onCanGoBackChange?: (canGoBack: boolean) => void
+  /**
+   * The Back, action and tabs the page declares, for a host that draws them (the Mentra App's capsule): giving this
+   * tells the page so, and it then draws none of them itself. Each call replaces the last; a new document starts with
+   * none, as its shim announces (`MENTRA_UI_PAGE_STARTED`).
+   */
+  onChromeChange?: (chrome: MiniappChrome) => void
   /**
    * Runs once the launcher resolved the screen, before the WebView loads it. `checkpoint` throws once this launch
    * is superseded.
@@ -129,6 +152,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onStatus,
     onExit,
     onCanGoBackChange,
+    onChromeChange,
     prepareScreen,
     beforeContentScript = "",
     holdSource = false,
@@ -146,13 +170,36 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onStatus,
     onExit,
     onCanGoBackChange,
+    onChromeChange,
     prepareScreen,
     onMessage,
     onWebView,
     onLoadError,
     onPainted,
   })
-  callbacks.current = {onStatus, onExit, onCanGoBackChange, prepareScreen, onMessage, onWebView, onLoadError, onPainted}
+  callbacks.current = {
+    onStatus,
+    onExit,
+    onCanGoBackChange,
+    onChromeChange,
+    prepareScreen,
+    onMessage,
+    onWebView,
+    onLoadError,
+    onPainted,
+  }
+  const drawsChrome = !!onChromeChange
+  // What the page declared last. Its action is the capsule's first button, which the page's header keeps clear of.
+  const chromeRef = useRef<MiniappChrome>(NO_MINIAPP_CHROME)
+  const [capsuleAction, setCapsuleAction] = useState(false)
+  // How many documents have started in the WebView (`MENTRA_UI_PAGE_STARTED`).
+  const [documentStarts, setDocumentStarts] = useState(0)
+  const setChrome = useCallback((chrome: MiniappChrome) => {
+    if (sameMiniappChrome(chromeRef.current, chrome)) return
+    chromeRef.current = chrome
+    setCapsuleAction(chrome.action !== null)
+    callbacks.current.onChromeChange?.(chrome)
+  }, [])
   const holdSourceRef = useRef(holdSource)
   holdSourceRef.current = holdSource
   // The launch's own work (its state updates, a storage reader's WebView) waits while the WebView is held, too: each
@@ -201,6 +248,10 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   //   attemptsRef   — the reload counter the timer reads/bumps.
   //   readyTimerRef — the pending ready-timeout timer, if any.
   //   pageLoadedRef — the shim announced `page_loaded` for the current document.
+  //                   A new document's shim ends it (`page_started`). So does
+  //                   a load start, which a document the shim never reaches
+  //                   still gets; Android reports one for a navigation inside
+  //                   a page too, so the document is asked to say it again.
   const [connected, setConnected] = useState(false)
   const connectedRef = useRef(false)
   // The UI router holds this UI for its background until the background's init
@@ -292,6 +343,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         }
         return false
       },
+      pressChrome: (event) => webViewRef.current?.injectJavaScript(miniappChromeEventScript(event)),
     }),
     [],
   )
@@ -402,8 +454,21 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           setCanGoBack(message.depth > 0 || nativeCanGoBack.current)
           return
         }
+        if (message.type === MENTRA_UI_PAGE_STARTED) {
+          // A new document has declared nothing yet and has not loaded. Its shim says so, not the WebView's load
+          // start: Android reports one for every navigation inside a page, after the page has declared again.
+          pageLoadedRef.current = false
+          setChrome(NO_MINIAPP_CHROME)
+          setDocumentStarts((starts) => starts + 1)
+          return
+        }
         if (message.type === "page_loaded") {
           pageLoadedRef.current = true
+          return
+        }
+        const chrome = parseMiniappChrome(message)
+        if (chrome) {
+          if (callbacks.current.onChromeChange) setChrome(chrome)
           return
         }
         if (forwardDevtools(packageName, screenRef.current?.devBuild === true, webViewRef.current, message)) return
@@ -417,7 +482,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       if (forwardWebViewDevLog(packageName, data)) return
       getMiniappEngine()?.uiRouter.routeFromWebView(packageName, data)
     },
-    [packageName, markConnected, setCanGoBack],
+    [packageName, markConnected, setCanGoBack, setChrome],
   )
 
   // The miniapp's own document stays on its origin; frames may show web content;
@@ -451,11 +516,16 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   )
 
   // A new document (a reload, a new build, the held source arriving) has not
-  // heard from its own shim yet. Its DevTools link stays: the WebView reports a
-  // load start for in-page navigation too, and can report it after a new page
-  // has already announced its agent, which replaces the link anyway.
+  // heard from its own shim yet, and may never: forget that the last one
+  // loaded. Android reports a load start for a navigation inside a page too,
+  // where the document stays, so a document that had loaded is asked to say so
+  // again: forgetting it would reload a page that only never called
+  // mentra.ready(). Its DevTools link stays: a load start can also come after
+  // a new page has already announced its agent, which replaces the link anyway.
   const handleLoadStart = useCallback(() => {
+    if (!pageLoadedRef.current) return
     pageLoadedRef.current = false
+    webViewRef.current?.injectJavaScript(MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT)
   }, [])
 
   // onLoadEnd means the WebView painted, not that the miniapp is ready. Arm a
@@ -544,7 +614,30 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   )
 
   const {top, bottom, left, right} = safeAreaInsets
+  const {width: windowWidth, height: windowHeight} = useWindowDimensions()
   const devBuild = screen?.devBuild === true
+
+  // The globals above are injected once, when a page loads. A foldable folding or unfolding, or the phone rotating,
+  // changes the window and its insets under a page that stays loaded: tell it its new geometry.
+  const layoutRef = useRef<string | null>(null)
+  const layoutDocumentRef = useRef(0)
+  useEffect(() => {
+    const geometry = [top, bottom, left, right, windowWidth, windowHeight]
+    const layout = [...geometry, capsuleAction].join(",")
+    // A document that has just started knows what its injected globals said: this geometry and a capsule with no
+    // action. Its page can have declared one already, in the same update that announced the document.
+    const previous = layoutDocumentRef.current === documentStarts ? layoutRef.current : [...geometry, false].join(",")
+    layoutDocumentRef.current = documentStarts
+    layoutRef.current = layout
+    if (previous === null || previous === layout) return
+    webViewRef.current?.injectJavaScript(
+      buildMiniappLayoutUpdateScript({
+        safeAreaInsets: {top, bottom, left, right},
+        webviewFillsStatusBar: true,
+        capsuleAction,
+      }),
+    )
+  }, [top, bottom, left, right, windowWidth, windowHeight, capsuleAction, documentStarts])
   const injectedJS = useMemo(
     () =>
       [
@@ -555,6 +648,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           packageName: packageNameOfApp(packageName),
           miniappLocal: true,
           miniappDeveloperMode: devBuild,
+          capabilities: drawsChrome ? [...MINIAPP_HOST_CAPABILITIES, MINIAPP_CHROME_CAPABILITY] : undefined,
           safeAreaInsets: {top, bottom, left, right},
           webviewFillsStatusBar: true,
           colorScheme,
@@ -562,7 +656,8 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
         buildMentraUiShim({packageName}),
         Platform.OS === "android" ? miniappHistoryBridge : "",
       ].join("\n"),
-    [beforeContentScript, packageName, devBuild, top, bottom, left, right, colorScheme],
+    // windowWidth: a page loaded after the window changed gets its capsule menu where it is now.
+    [beforeContentScript, packageName, devBuild, drawsChrome, top, bottom, left, right, colorScheme, windowWidth],
   )
 
   if (!screen || holdWebView) return null

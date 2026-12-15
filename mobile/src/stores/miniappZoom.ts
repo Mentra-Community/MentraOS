@@ -10,7 +10,15 @@
  */
 import type {ComponentRef} from "react"
 import type {View} from "react-native"
-import {Easing, ReduceMotion, makeMutable, withSequence, withTiming, type SharedValue} from "react-native-reanimated"
+import {
+  Easing,
+  ReduceMotion,
+  cancelAnimation,
+  makeMutable,
+  withSequence,
+  withTiming,
+  type SharedValue,
+} from "react-native-reanimated"
 import {scheduleOnRN, scheduleOnUI} from "react-native-worklets"
 import {create} from "zustand"
 
@@ -310,6 +318,21 @@ export function settleMiniappZoom(owner: ZoomOwner): void {
       if (jsPhase === "open" || jsPhase === "closed") setPhase("idle")
     }),
   )
+}
+
+/**
+ * The owner's screen went while its zoom was waiting, playing or just over (a link that can't be opened, a wait that
+ * ended): the surface goes with it, at once. Nothing else takes it down: a zoom left to play ends as a surface the
+ * size of the window, with its capsule, over wherever the person is.
+ */
+export function dismissMiniappZoom(owner: ZoomOwner): void {
+  if (jsOwner !== owner) return
+  if (jsPhase !== "pending" && jsPhase !== "opening" && jsPhase !== "open") return
+  // Its start and its end, if they are still to come, are no longer a zoom's.
+  playing = nextId++
+  setStarter(playing, null)
+  cancelAnimation(zoomProgress)
+  setPhase("idle")
 }
 
 /**

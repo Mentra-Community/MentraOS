@@ -1,6 +1,8 @@
 /** Report same-document history changes that Android WebView misses. */
 export const miniappHistoryBridge = `
 (function () {
+  // The page's history, not a frame's: Android runs this in every frame of the page.
+  try { if (window.top && window.top !== window.self) return; } catch (_) { return; }
   if (window.__mentraHistoryInstalled) return;
   window.__mentraHistoryInstalled = true;
   var key = "__mentraHistoryDepth";

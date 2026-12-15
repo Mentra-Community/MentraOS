@@ -24,7 +24,13 @@ import {
   type MiniappOpenWaitPhase,
   useMiniappOpenWaitStore,
 } from "@/stores/miniappOpenWait"
-import {playMiniappZoomOpen, prepareMiniappZoom, settleMiniappZoom, takeMiniappZoomOrigin} from "@/stores/miniappZoom"
+import {
+  dismissMiniappZoom,
+  playMiniappZoomOpen,
+  prepareMiniappZoom,
+  settleMiniappZoom,
+  takeMiniappZoomOrigin,
+} from "@/stores/miniappZoom"
 
 export function MiniappOpenWait() {
   const wait = useMiniappOpenWaitStore((state) => state.wait)
@@ -62,6 +68,8 @@ function WaitingSplash({wait}: {wait: Wait}) {
     playMiniappZoomOpen("wait", takeMiniappZoomOrigin(wait.packageName), theme.colors.background, () =>
       settleMiniappZoom("wait"),
     )
+    // A wait that ends mid-zoom takes its surface with it.
+    return () => dismissMiniappZoom("wait")
     // Once, as it appears.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

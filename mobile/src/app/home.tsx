@@ -13,7 +13,7 @@ import {CustomBackground} from "@/components/home/CustomBackground"
 import {GlassesStatus} from "@/components/home/DeviceStatus"
 import {HomeSearch, HomeSearchBar} from "@/components/home/HomeSearch"
 import {MiniappInstallStatus} from "@/components/home/MiniappInstallStatus"
-import {Screen, Text} from "@/components/ignite"
+import {READABLE_WIDTH, Screen, Text} from "@/components/ignite"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {attemptReconnectToDefaultWearable} from "@/effects/Reconnect"
@@ -59,7 +59,10 @@ export default function Homepage() {
   const insets = useSaferAreaInsets()
   const blurTargetRef = useRef<ComponentRef<typeof View>>(null)
   const {theme} = useAppTheme()
-  const {height} = useWindowDimensions()
+  const {width, height} = useWindowDimensions()
+  // On a wide window the logo, the search field and the apps are one block in the middle, as wide as any other
+  // screen's content, instead of stretching from edge to edge.
+  const blockInset = Math.max(0, (width - insets.left - insets.right - READABLE_WIDTH) / 2)
   // Where Home's search bar was on screen when search opened, or null while search is closed.
   const rootRef = useRef<ComponentRef<typeof View>>(null)
   const [menu, setMenu] = useState<HomeMenu | null>(null)
@@ -138,10 +141,13 @@ export default function Homepage() {
   }, [glassesConnected, isSearching, pairedModel])
 
   return (
-    <Screen preset="fixed" className="px-0" KeyboardAvoidingViewProps={{enabled: false}}>
+    <Screen preset="fixed" className="px-0" KeyboardAvoidingViewProps={{enabled: false}} readableWidth={false}>
       <BlurTargetView ref={blurTargetRef} style={{flex: 1}}>
         <CustomBackground />
-        <View ref={rootRef} collapsable={false} style={{flex: 1, paddingHorizontal: EDGE, paddingTop: pageTop}}>
+        <View
+          ref={rootRef}
+          collapsable={false}
+          style={{flex: 1, paddingHorizontal: EDGE + blockInset, paddingTop: pageTop}}>
           <View className="items-center pb-7">
             <MentraLogo width={170} height={46} color={theme.colors.foreground} markColor={MARK_GREEN} />
           </View>
@@ -161,6 +167,7 @@ export default function Homepage() {
           <HomeSearch
             fromY={searchFromY}
             top={top}
+            inset={blockInset}
             browse={browsing}
             onClose={() => setSearchFromY(null)}
             onOpenApp={(app) => openInstalledMiniapp(app.packageName, "zoom")}

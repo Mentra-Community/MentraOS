@@ -1,12 +1,15 @@
-import {ReactElement} from "react"
+import {ReactElement, useContext, useEffect, useRef} from "react"
 import {Pressable, StyleProp, TextStyle, TouchableOpacity, View, ViewStyle} from "react-native"
 
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {isRTL, translate} from "@/i18n"
 import type {ThemedStyle} from "@/theme"
 import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsStyle"
+import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
+import {sideColumnEdge} from "@mentra/engine-host-internal"
 
 import {Icon, IconTypes} from "./Icon"
+import {ColumnBackContext} from "./columnBack"
 import {Text, TextProps} from "./Text"
 
 interface HeaderProps {
@@ -191,24 +194,46 @@ export function Header(props: HeaderProps) {
   const titleContent = titleTx ? translate(titleTx, titleTxOptions) : title
   const subtitleContent = subtitleTx ? translate(subtitleTx) : subtitle
 
+  // On a screen with its status in a column at the side, Back goes in that column, where the Screen draws it, and the
+  // title starts at the margin. Everywhere else it is the chevron here.
+  const setColumnBack = useContext(ColumnBackContext)
+  const inSideColumn = sideColumnEdge(useSaferAreaInsets()) !== null
+  const backInColumn =
+    inSideColumn &&
+    setColumnBack !== null &&
+    leftIcon === "chevron-left" &&
+    !!onLeftPress &&
+    !LeftActionComponent &&
+    !leftTx &&
+    !leftText
+  const onBackRef = useRef(onLeftPress)
+  onBackRef.current = onLeftPress
+  useEffect(() => {
+    if (!backInColumn || !setColumnBack) return undefined
+    setColumnBack(() => onBackRef.current?.())
+    return () => setColumnBack(null)
+  }, [backInColumn, setColumnBack])
+
   // const {theme} = useAppTheme()
 
   return (
     <View style={[themed($wrapper), $containerInsets, {backgroundColor}, $styleOverride]}>
-      <HeaderAction
-        tx={leftTx}
-        text={leftText}
-        icon={leftIcon}
-        iconColor={leftIconColor}
-        accessibilityLabel={
-          leftIconAccessibilityLabel ?? (leftIcon === "chevron-left" ? translate("common:back") : undefined)
-        }
-        testID={leftIcon === "chevron-left" ? "navigation.back" : undefined}
-        onPress={onLeftPress}
-        txOptions={leftTxOptions}
-        backgroundColor={backgroundColor}
-        ActionComponent={LeftActionComponent}
-      />
+      {!backInColumn && (
+        <HeaderAction
+          tx={leftTx}
+          text={leftText}
+          icon={leftIcon}
+          iconColor={leftIconColor}
+          accessibilityLabel={
+            leftIconAccessibilityLabel ?? (leftIcon === "chevron-left" ? translate("common:back") : undefined)
+          }
+          testID={leftIcon === "chevron-left" ? "navigation.back" : undefined}
+          onPress={onLeftPress}
+          txOptions={leftTxOptions}
+          backgroundColor={backgroundColor}
+          ActionComponent={LeftActionComponent}
+        />
+      )}
 
       {!!MiddleActionComponent && (
         <HeaderAction
@@ -228,6 +253,7 @@ export function Header(props: HeaderProps) {
           style={[
             titleMode === "center" && themed($titleWrapperCenter),
             titleMode === "flex" && themed($titleWrapperFlex),
+            backInColumn && titleMode === "flex" && $titleAtMargin,
             $titleContainerStyleOverride,
           ]}
           pointerEvents="none">
@@ -337,6 +363,10 @@ const $actionIconContainer: ThemedStyle<ViewStyle> = ({spacing}) => ({
   paddingHorizontal: spacing.s4,
   zIndex: 2,
 })
+
+const $titleAtMargin: ViewStyle = {
+  paddingLeft: 0,
+}
 
 const $actionFillerContainer: ViewStyle = {
   width: 16,

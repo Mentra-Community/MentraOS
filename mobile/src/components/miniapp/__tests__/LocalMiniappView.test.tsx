@@ -76,8 +76,14 @@ jest.mock("../../../../modules/engine/src/services/AppRegistry", () => {
 })
 jest.mock("../../../../modules/engine/src/services/fleet/fleetEvents", () => ({fleetEvents: {crash: jest.fn()}}))
 jest.mock("../../../../modules/engine/src/runtime/bootstrap", () => ({getConfigValues: () => ({})}))
-jest.mock("../../../../modules/engine/src/utils/miniappGlobals", () => ({buildMiniappGlobalsScript: () => ""}))
-jest.mock("../../../../modules/engine/src/services/mentraUiShim", () => ({buildMentraUiShim: () => ""}))
+jest.mock("../../../../modules/engine/src/utils/miniappGlobals", () => ({
+  ...jest.requireActual("../../../../modules/engine/src/utils/miniappGlobals"),
+  buildMiniappGlobalsScript: () => "",
+}))
+jest.mock("../../../../modules/engine/src/services/mentraUiShim", () => ({
+  ...jest.requireActual("../../../../modules/engine/src/services/mentraUiShim"),
+  buildMentraUiShim: () => "",
+}))
 jest.mock("../../../../modules/engine/src/utils/timers", () => ({
   BgTimer: {
     setInterval: jest.fn(),
@@ -506,6 +512,46 @@ describe("the ready handshake", () => {
     expect(splashError(view)).toBeUndefined()
   })
 
+  it("asks a loaded page to say so again after a navigation inside it, which Android reports as a load start", async () => {
+    const injectJavaScript = jest.fn()
+    const view = render(<LocalMiniappView {...props} />, {createNodeMock: () => ({injectJavaScript})})
+    await finishLaunch()
+    load(view, {type: "page_started"}, {type: "page_loaded"})
+    injectJavaScript.mockClear()
+    const webView = miniappWebView(view)!
+    // The page pushes a route. Its document stays, and answers.
+    act(() => webView.props.onLoadStart())
+    expect(injectJavaScript.mock.calls).toEqual([[expect.stringContaining("repeatPageLoaded")]])
+    act(() => {
+      webView.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_loaded"})}})
+      webView.props.onLoadEnd()
+    })
+    act(() => jest.advanceTimersByTime(READY_TIMEOUT_MS))
+    // Not reloaded: it loaded and never called mentra.ready().
+    expect(splashError(view)).toBe("common:miniappFailedToLoad")
+    expect(devServerBridge.forwardLog).toHaveBeenCalledWith(
+      "com.mentra.test",
+      "error",
+      [expect.stringContaining("never called mentra.ready()")],
+      expect.any(Number),
+      "ui",
+    )
+  })
+
+  it("retries a new document whose shim came too late, after an earlier one reported page_loaded", async () => {
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    const webView = miniappWebView(view)!
+    // The new document's shim announces it before the WebView's load start is heard, or with none at all.
+    act(() => {
+      webView.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_loaded"})}})
+      webView.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_started"})}})
+      webView.props.onLoadEnd()
+    })
+    act(() => jest.advanceTimersByTime(READY_TIMEOUT_MS))
+    expect(splashError(view)).toBeUndefined()
+  })
+
   it("retries a new development build's page the shim never reached", async () => {
     const build = {
       uiUri: "https://invalid.dev.com.mentra.test.miniapp.invalid/ui/index.html",
@@ -528,6 +574,78 @@ describe("the ready handshake", () => {
     act(() => jest.advanceTimersByTime(READY_TIMEOUT_MS))
     expect(splashError(view)).toBeUndefined()
     expect(devServerBridge.forwardLog).not.toHaveBeenCalled()
+  })
+})
+
+describe("the controls a page declares", () => {
+  const HOME = {
+    type: "mentra_chrome",
+    back: false,
+    action: {icon: "settings", label: "Settings"},
+    tabs: null,
+  }
+  const SETTINGS = {type: "mentra_chrome", back: true, action: null, tabs: null}
+
+  const post = (view: ReturnType<typeof render>, message: object) =>
+    act(() => miniappWebView(view)!.props.onMessage({nativeEvent: {data: JSON.stringify(message)}}))
+  /** What the capsule was last given to draw. */
+  const drawn = () => jest.mocked(useRegisterCapsule).mock.lastCall![0].chrome
+
+  beforeEach(() => {
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(INSTALLED)
+  })
+
+  it("stay through a navigation inside the page, which Android reports as a load start", async () => {
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    post(view, {type: "page_started"})
+    post(view, {type: "ready"})
+    post(view, HOME)
+    expect(drawn()).toEqual({back: false, action: {icon: "settings", label: "Settings"}, tabs: null})
+
+    // To the page's settings and back: each time the page declares before the WebView reports the navigation.
+    post(view, SETTINGS)
+    act(() => miniappWebView(view)!.props.onLoadStart())
+    expect(drawn()).toEqual({back: true, action: null, tabs: null})
+    post(view, HOME)
+    act(() => miniappWebView(view)!.props.onLoadStart())
+    expect(drawn()).toEqual({back: false, action: {icon: "settings", label: "Settings"}, tabs: null})
+  })
+
+  it("end with the document: the next one's shim announces it before the page declares anything", async () => {
+    const view = render(<LocalMiniappView {...props} />)
+    await finishLaunch()
+    post(view, {type: "page_started"})
+    post(view, HOME)
+    expect(drawn()!.action).not.toBeNull()
+
+    post(view, {type: "page_started"})
+    expect(drawn()).toEqual({back: false, action: null, tabs: null})
+    post(view, SETTINGS)
+    expect(drawn()).toEqual({back: true, action: null, tabs: null})
+  })
+
+  it("tell a reloaded page the capsule holds its action, even when it declared it in the update that announced it", async () => {
+    const injectJavaScript = jest.fn()
+    const view = render(<LocalMiniappView {...props} />, {
+      createNodeMock: (element) => (element.type === "WebView" ? {injectJavaScript} : null),
+    })
+    await finishLaunch()
+    const layoutUpdates = () =>
+      injectJavaScript.mock.calls.filter(([script]) => String(script).includes("mentraos:layout")).length
+    post(view, {type: "page_started"})
+    expect(layoutUpdates()).toBe(0)
+    post(view, HOME)
+    expect(layoutUpdates()).toBe(1)
+
+    // The reload's document starts with globals that say the capsule has no action.
+    const webView = miniappWebView(view)!
+    act(() => {
+      webView.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_started"})}})
+      webView.props.onMessage({nativeEvent: {data: JSON.stringify(HOME)}})
+    })
+    expect(drawn()!.action).not.toBeNull()
+    expect(layoutUpdates()).toBe(2)
   })
 })
 

@@ -2,6 +2,7 @@ import {AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent, u
 import type {PanInfo} from "motion/react"
 import {useEffect, useLayoutEffect, useRef, useState} from "react"
 import type {ReactNode} from "react"
+import {useSafeArea} from "@mentra/miniapp/ui"
 
 import {useDrawerOffset} from "@/ui/components/Drawer/DrawerOffsetContext"
 
@@ -44,9 +45,7 @@ const SWIPE_VELOCITY_THRESHOLD = 500 // px/s — fling commits regardless of dis
 const DISMISS_VELOCITY = 800 // px/s — only dismiss on fast flings down past peek
 
 export function Drawer(props: Props) {
-  return (
-    <AnimatePresence>{props.open ? <DrawerInner key="drawer" {...props} /> : null}</AnimatePresence>
-  )
+  return <AnimatePresence>{props.open ? <DrawerInner key="drawer" {...props} /> : null}</AnimatePresence>
 }
 
 /**
@@ -191,6 +190,9 @@ function DrawerInner({
     }
   }
 
+  // The sheet keeps out of a status column at the side of the screen, which the map runs under.
+  const {insets} = useSafeArea()
+
   function onHandleTap() {
     if (hasPeek) {
       onExpandedChange?.(!expanded)
@@ -200,7 +202,7 @@ function DrawerInner({
   }
 
   return (
-    <div className="fixed left-0 right-0 bottom-0 z-40 pointer-events-none">
+    <div className="fixed bottom-0 z-40 pointer-events-none" style={{left: insets.left, right: insets.right}}>
       <motion.div
         ref={sheetRef}
         drag="y"
@@ -226,11 +228,7 @@ function DrawerInner({
 
 function DrawerHandleInternal({onTap}: {onTap: () => void}) {
   return (
-    <button
-      type="button"
-      onClick={onTap}
-      className="w-full flex justify-center pt-4 pb-4"
-      aria-label="Drawer handle">
+    <button type="button" onClick={onTap} className="w-full flex justify-center pt-4 pb-4" aria-label="Drawer handle">
       <div className="w-9 h-1 rounded-full bg-[#00000033] dark:bg-[#FFFFFF4D]" />
     </button>
   )

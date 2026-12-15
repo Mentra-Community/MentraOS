@@ -1,11 +1,12 @@
 import {useEffect, useRef, useState} from "react"
+import {CapsuleActionButton, useSafeArea} from "@mentra/miniapp/ui"
 import {motion, useMotionValue, useTransform} from "motion/react"
 import type {Map as MbMap, Marker as MbMarker} from "mapbox-gl"
 
 import {useNavStore} from "@/ui/store/navStore"
 import {bearingDeg, haversineMeters, rdpSmooth} from "@/ui/lib/geometry"
 import {formatDistance} from "@/ui/lib/formatDistance"
-import {RecenterIcon, SettingsIcon} from "@/ui/components/icons"
+import {RecenterIcon} from "@/ui/components/icons"
 
 // Experiment toggle: render the route line with RDP smoothing applied or
 // straight from the raw points the engine returned. Flip to false to see the
@@ -45,7 +46,6 @@ export function NavMap({
   hideControls = false,
   onLongPress,
   onPlaceTap,
-  onOpenSettings,
 }: {
   me: LatLng | null
   destination: LatLng | null
@@ -92,9 +92,6 @@ export function NavMap({
    * ignored.
    */
   onPlaceTap?: (name: string, coord: LatLng) => void
-  /** Fires when the user taps the settings gear in the right-rail.
-   *  Parent navigates to the settings page. */
-  onOpenSettings?: () => void
 }) {
   // Map readiness is local — driven directly by the Mapbox token resolve +
   // first map `load`. Decoupled from `useNavStore` so a stalled background
@@ -112,6 +109,8 @@ export function NavMap({
   const drawerOffset = useDrawerOffset()
   const fallbackZero = useMotionValue(0)
   const railBottom = useTransform(drawerOffset ?? fallbackZero, (h: number) => h + 12)
+  // The map runs under a status column at the side of the screen; the rail keeps clear of it.
+  const {insets} = useSafeArea()
 
   useEffect(() => {
     let alive = true
@@ -429,9 +428,7 @@ export function NavMap({
           </div>
         </div>`
       meArrowElRef.current = el.querySelector("[data-arrow]") as HTMLElement
-      meMarkerRef.current = new mapboxgl.Marker({element: el, anchor: "center"})
-        .setLngLat(toLngLat(me))
-        .addTo(map)
+      meMarkerRef.current = new mapboxgl.Marker({element: el, anchor: "center"}).setLngLat(toLngLat(me)).addTo(map)
     } else {
       meMarkerRef.current.setLngLat(toLngLat(me))
     }
@@ -701,9 +698,7 @@ export function NavMap({
         if (p.direction) road.style.cssText = "opacity:0.92;font-weight:600"
         road.textContent = p.label
         el.appendChild(road)
-        const marker = new mapboxgl.Marker({element: el, anchor: "bottom"})
-          .setLngLat([p.lng, p.lat])
-          .addTo(map)
+        const marker = new mapboxgl.Marker({element: el, anchor: "bottom"}).setLngLat([p.lng, p.lat]).addTo(map)
         pivotLabelsRef.current.push(marker)
       }
     }
@@ -777,31 +772,30 @@ export function NavMap({
         </div>
       ) : null}
 
-      {ready && !hideControls ? (
-        <motion.div style={{bottom: railBottom}} className="absolute right-3 z-50 flex flex-col gap-2">
-          <button
-            type="button"
-            aria-label="Recenter on me"
-            className="flex items-center justify-center rounded-[22px] bg-white [box-shadow:#0000001F_0px_4px_14px] w-11 h-11 shrink-0 active:opacity-70"
-            onClick={() => {
-              const m = mapRef.current
-              if (!m || !me) return
-              m.panTo(toLngLat(me))
-              setFollowUser(true)
-            }}>
-            <RecenterIcon active={followUser} />
-          </button>
+      {!hideControls ? (
+        <motion.div
+          style={{bottom: railBottom, right: insets.right + 12}}
+          className="absolute z-50 flex flex-col gap-2">
+          {ready ? (
+            <button
+              type="button"
+              aria-label="Recenter on me"
+              className="flex items-center justify-center rounded-[22px] bg-white [box-shadow:#0000001F_0px_4px_14px] w-11 h-11 shrink-0 active:opacity-70"
+              onClick={() => {
+                const m = mapRef.current
+                if (!m || !me) return
+                m.panTo(toLngLat(me))
+                setFollowUser(true)
+              }}>
+              <RecenterIcon active={followUser} />
+            </button>
+          ) : null}
 
-          <button
-            type="button"
-            aria-label="Settings"
-            className="flex items-center justify-center rounded-[22px] bg-white [box-shadow:#0000001F_0px_4px_14px] w-11 h-11 shrink-0 active:opacity-70"
-            onClick={() => {
-              console.log("[NavMap] settings button tapped")
-              onOpenSettings?.()
-            }}>
-            <SettingsIcon size={20} color="#000000D9" />
-          </button>
+          {/* The page's action, on a Mentra App whose capsule menu doesn't draw it: nothing on one that does. It
+              doesn't wait for the map, so Settings opens even when the map can't load. */}
+          <div className="flex items-center justify-center rounded-[22px] bg-white text-[#000000D9] [box-shadow:#0000001F_0px_4px_14px] w-11 h-11 shrink-0 empty:hidden">
+            <CapsuleActionButton />
+          </div>
         </motion.div>
       ) : null}
     </div>

@@ -1,7 +1,14 @@
-import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
+import {
+  MiniappColumn,
+  MiniappHeader,
+  useCapsuleAction,
+  useColorScheme,
+  useHistoryState,
+  useSafeArea,
+} from "@mentra/miniapp/ui"
 
-import {BottomNav} from "./components/BottomNav"
-import {Header} from "./components/Header"
+import CCIcon from "./assets/icons/path0.svg"
+import {LanguageBar} from "./components/LanguageBar"
 import {LanguageSelector} from "./components/LanguageSelector"
 import {OfflineModelNotice} from "./components/OfflineModelNotice"
 import {Settings} from "./components/Settings"
@@ -9,6 +16,8 @@ import {TranscriptList} from "./components/TranscriptList"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useSettings} from "./hooks/useSettings"
 import {useTranscripts} from "./hooks/useTranscripts"
+
+type Page = "captions" | "settings"
 
 /**
  * App — the WebView root for the local captions miniapp.
@@ -18,13 +27,16 @@ import {useTranscripts} from "./hooks/useTranscripts"
  * channel bus (mentra.on / mentra.send) instead of SSE + REST. The
  * @mentra/react useMentraAuth/frontendToken plumbing is gone — there is no
  * cross-origin backend to authenticate against in the local runtime.
+ *
+ * One screen, the transcript list under its language bar, with Settings
+ * behind the capsule's gear and the language picker as a step on top of it.
  */
 export function App() {
-  const [activeTab, setActiveTab] = useHistoryState<"captions" | "settings">("tab", "captions")
+  const [page, setPage] = useHistoryState<Page>("page", "captions")
   const [showLanguageSelector, setShowLanguageSelector] = useHistoryState("languageSelector", false)
   const isDark = useColorScheme() === "dark"
-  const {insets} = useSafeArea()
-  const {developerMode, holdHandlers} = useDeveloperMode()
+  const {insets, sideColumn} = useSafeArea()
+  const {developerMode, onVersionTap} = useDeveloperMode()
   const {
     settings,
     canPosition,
@@ -50,6 +62,12 @@ export function App() {
     cloudStatus,
   } = useTranscripts()
 
+  useCapsuleAction(
+    page === "captions" && !showLanguageSelector
+      ? {icon: "settings", label: "Settings", onPress: () => setPage("settings")}
+      : null,
+  )
+
   const handleSaveLanguage = async (language: string, hints: string[]) => {
     await updateLanguage(language)
     await updateHints(hints)
@@ -71,99 +89,108 @@ export function App() {
         dark: isDark,
       }
 
+  // The logo keeps its own size on the header's band. Where the header is a title on the page instead, beside a
+  // column at the side, it goes on the header's tile of the miniapp's colour.
+  const logo = <img src={CCIcon} alt="CC" className="w-7 h-5" />
+
   return (
+    // Nothing between this root and the header clips: the header's band runs up under the status bar.
     <div
-      className="w-screen h-screen flex overflow-hidden font-sans"
+      className="w-screen h-screen flex flex-col overflow-hidden font-sans bg-zinc-100 dark:bg-zinc-950"
       style={{
-        backgroundColor: presentation.accentColor,
         paddingTop: insets.top,
         paddingBottom: insets.bottom,
         paddingLeft: insets.left,
         paddingRight: insets.right,
       }}>
-      <div className="min-h-0 flex-1 bg-zinc-100 dark:bg-zinc-950 flex flex-col overflow-hidden">
-        <Header
+      {page === "settings" ? (
+        <MiniappHeader
+          title="Settings"
+          color={presentation.accentColor}
+          foreground={presentation.accentForeground}
+          onBack={() => setPage("captions")}
+        />
+      ) : (
+        <MiniappHeader
+          title="Captions"
+          color={presentation.accentColor}
+          foreground={presentation.accentForeground}
+          {...(sideColumn ? {icon: logo} : {left: logo})}
+        />
+      )}
+
+      {error && <ConnectionError error={error} onReconnect={reconnect} />}
+
+      {page === "captions" && !showLanguageSelector && (
+        <LanguageBar
           connected={connected}
           accentColor={presentation.accentColor}
           accentForeground={presentation.accentForeground}
-          error={error}
           settings={settings}
-          onUpdateLanguage={updateLanguage}
-          onUpdateHints={updateHints}
-          onToggleLanguageSelector={() => setShowLanguageSelector(true)}
-          onReconnect={reconnect}
-          isLanguageSelectorOpen={showLanguageSelector}
+          onPress={() => setShowLanguageSelector(true)}
         />
+      )}
 
-        {/* Main Content Area */}
-        <div className="flex-1 overflow-hidden relative">
-          {showLanguageSelector && settings ? (
-            <LanguageSelector
-              currentLanguage={settings.language}
-              currentHints={settings.languageHints}
-              myLanguage={settings.myLanguage}
-              accentColor={presentation.accentColor}
-              accentForeground={presentation.accentForeground}
-              onSave={handleSaveLanguage}
-              onCancel={() => setShowLanguageSelector(false)}
-            />
-          ) : activeTab === "settings" ? (
-            <Settings
-              settings={settings}
-              canPosition={canPosition}
-              offlineModelStatus={offlineModelStatus}
-              displayPreview={displayPreview}
-              accentColor={presentation.accentColor}
-              accentForeground={presentation.accentForeground}
-              onUpdateUseOfflineStt={updateUseOfflineStt}
-              onUpdateDisplayLines={updateDisplayLines}
-              onUpdateDisplayWidth={updateDisplayWidth}
-              onUpdateCaptionPosition={updateCaptionPosition}
-              onUpdateWordBreaking={updateWordBreaking}
-              onUpdateCaptionTimeoutSeconds={updateCaptionTimeoutSeconds}
-            />
-          ) : (
-            <div className="h-full flex flex-col">
+      {/* Main Content Area */}
+      <div className="flex-1 min-h-0 overflow-hidden relative">
+        {showLanguageSelector && settings ? (
+          <LanguageSelector
+            currentLanguage={settings.language}
+            currentHints={settings.languageHints}
+            myLanguage={settings.myLanguage}
+            accentColor={presentation.accentColor}
+            accentForeground={presentation.accentForeground}
+            onSave={handleSaveLanguage}
+            onCancel={() => setShowLanguageSelector(false)}
+          />
+        ) : page === "settings" ? (
+          <Settings
+            settings={settings}
+            canPosition={canPosition}
+            offlineModelStatus={offlineModelStatus}
+            displayPreview={displayPreview}
+            accentColor={presentation.accentColor}
+            accentForeground={presentation.accentForeground}
+            onUpdateUseOfflineStt={updateUseOfflineStt}
+            onUpdateDisplayLines={updateDisplayLines}
+            onUpdateDisplayWidth={updateDisplayWidth}
+            onUpdateCaptionPosition={updateCaptionPosition}
+            onUpdateWordBreaking={updateWordBreaking}
+            onUpdateCaptionTimeoutSeconds={updateCaptionTimeoutSeconds}
+            developerMode={developerMode}
+            onVersionTap={onVersionTap}
+          />
+        ) : (
+          <div className="h-full flex flex-col">
+            <MiniappColumn className="px-4 shrink-0">
               <OfflineModelNotice
                 enabled={settings?.useOfflineStt === true}
                 status={offlineModelStatus}
-                className="mx-4 mt-3"
+                className="mt-3"
               />
-              <div className="min-h-0 flex-1">
-                <TranscriptList
-                  transcripts={transcripts}
-                  isRecording={isRecording}
-                  onToggleRecording={toggleRecording}
-                  onClearTranscripts={clearTranscripts}
-                  accentColor={presentation.accentColor}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Bottom Navigation */}
-        {!showLanguageSelector && (
-          <div className="w-full flex flex-col">
-            {developerMode && (
-              <CloudStatusFooter
-                label={presentation.label}
-                detail={presentation.detail}
+            </MiniappColumn>
+            <div className="min-h-0 flex-1">
+              <TranscriptList
+                transcripts={transcripts}
+                isRecording={isRecording}
+                onToggleRecording={toggleRecording}
+                onClearTranscripts={clearTranscripts}
                 accentColor={presentation.accentColor}
-                accentForeground={presentation.accentForeground}
-                dark={presentation.dark}
               />
-            )}
-            <BottomNav
-              activeTab={activeTab}
-              onTabChange={setActiveTab}
-              accentColor={presentation.accentColor}
-              accentForeground={presentation.accentForeground}
-              settingsHoldHandlers={holdHandlers}
-            />
+            </div>
           </div>
         )}
       </div>
+
+      {developerMode && !showLanguageSelector && (
+        <CloudStatusFooter
+          label={presentation.label}
+          detail={presentation.detail}
+          accentColor={presentation.accentColor}
+          accentForeground={presentation.accentForeground}
+          dark={presentation.dark}
+        />
+      )}
     </div>
   )
 }
@@ -226,6 +253,25 @@ function getCloudPresentation(
   }
 }
 
+/** A lost connection to the miniapp's background, with a way to try again. */
+function ConnectionError({error, onReconnect}: {error: string; onReconnect: () => void}) {
+  return (
+    <div className="w-full shrink-0 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-900">
+      <MiniappColumn className="px-4 py-2 flex justify-between items-center gap-2">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <div className="w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" />
+          <span className="text-amber-800 dark:text-amber-200 text-sm font-medium truncate">{error}</span>
+        </div>
+        <button
+          onClick={onReconnect}
+          className="px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-full flex-shrink-0 transition-colors">
+          Retry
+        </button>
+      </MiniappColumn>
+    </div>
+  )
+}
+
 function CloudStatusFooter({
   label,
   detail,
@@ -241,22 +287,24 @@ function CloudStatusFooter({
 }) {
   return (
     <div
-      className={`w-full px-5 py-2 border-t flex items-center justify-between gap-3 ${
+      className={`w-full shrink-0 border-t ${
         dark
           ? "bg-zinc-900 border-zinc-800 text-white"
           : "bg-white/90 dark:bg-zinc-900/90 border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200"
       }`}>
-      <div className="flex items-center gap-2 min-w-0">
+      <MiniappColumn className="px-5 py-2 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+            style={{backgroundColor: accentColor, border: dark ? undefined : `1px solid ${accentForeground}22`}}
+          />
+          <span className="text-sm font-semibold truncate">{label}</span>
+        </div>
         <span
-          className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-          style={{backgroundColor: accentColor, border: dark ? undefined : `1px solid ${accentForeground}22`}}
-        />
-        <span className="text-sm font-semibold truncate">{label}</span>
-      </div>
-      <span
-        className={`text-xs font-medium flex-shrink-0 ${dark ? "text-zinc-300" : "text-zinc-500 dark:text-zinc-400"}`}>
-        {detail}
-      </span>
+          className={`text-xs font-medium flex-shrink-0 ${dark ? "text-zinc-300" : "text-zinc-500 dark:text-zinc-400"}`}>
+          {detail}
+        </span>
+      </MiniappColumn>
     </div>
   )
 }

@@ -85,11 +85,13 @@ export interface MentraUiGlobal<TChannels extends object = Record<string, unknow
 // React adapters are re-exported here so authors can import everything
 // from a single sub-path. The actual hooks live in src/react/ and are
 // already shipped as a separate sub-path for backwards-compat.
-export {
-  MentraProvider,
-  type MentraProviderProps,
-} from "../react/MentraProvider"
-export {MiniappHeader} from "../react/MiniappHeader"
+export {MentraProvider, type MentraProviderProps} from "../react/MentraProvider"
+export {CapsuleActionButton, MiniappHeader, type MiniappHeaderProps} from "../react/MiniappHeader"
+export {useCapsuleAction, type CapsuleAction} from "../react/useCapsuleAction"
+export {useHostBack} from "../react/useHostBack"
+export {MiniappTabs, type MiniappTab, type MiniappTabsProps} from "../react/MiniappTabs"
+export {MiniappColumn, MINIAPP_BUTTON_WIDTH, MINIAPP_PAGE_WIDTH, type MiniappColumnProps} from "../react/MiniappColumn"
+export type {MiniappActionIcon} from "../chrome"
 export {useColorScheme} from "../react/useColorScheme"
 export {useCapabilities} from "../react/useCapabilities"
 export {useConnected} from "../react/useConnected"
@@ -100,7 +102,14 @@ export {useHistoryState, type SetHistoryState} from "../react/useHistoryState"
 export {StreamPreview} from "../react/StreamPreview"
 export {emptyFormTemplate, FORM_PREVIEW_COPY, FormPreview, freshFormId} from "../react/FormPreview"
 export type {FormControls, FormPreviewCopy, FormPreviewProps, FormSource} from "../react/FormPreview"
-export type {ConfigurationFile, ConfigurationIcon, FormField, FormFieldType, FormTable, FormTemplate} from "../modules/configuration"
+export type {
+  ConfigurationFile,
+  ConfigurationIcon,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+} from "../modules/configuration"
 export type {StreamPreviewProps, StreamPreviewStatus, PreviewFit, PreviewConnectionState} from "../react/StreamPreview"
 
 /**

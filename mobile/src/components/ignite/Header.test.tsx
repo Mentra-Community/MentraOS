@@ -52,3 +52,55 @@ test("Back preserves the theme foreground and explicit icon color", () => {
   rerender(<Header leftIcon="chevron-left" leftIconColor="red" onLeftPress={() => {}} />)
   expect(getByTestId("header-icon").props.style.color).toBe("red")
 })
+
+describe("on a screen with its status in a column at the side", () => {
+  const {ColumnBackContext} = require("./columnBack") as typeof import("./columnBack")
+  const insets = jest.spyOn(require("@/contexts/SaferAreaContext"), "useSaferAreaInsets")
+  // iPhone Duo folded.
+  beforeEach(() => insets.mockReturnValue({top: 0, bottom: 20, left: 0, right: 84}))
+  afterAll(() => insets.mockRestore())
+
+  test("Back is handed to the Screen, which draws it in the column, and the header draws no chevron", () => {
+    const goBack = jest.fn()
+    const setColumnBack = jest.fn()
+    const {queryByTestId, unmount} = render(
+      <ColumnBackContext.Provider value={setColumnBack}>
+        <Header title="Microphone" leftIcon="chevron-left" onLeftPress={goBack} />
+      </ColumnBackContext.Provider>,
+    )
+    expect(queryByTestId("navigation.back")).toBeNull()
+    expect(setColumnBack).toHaveBeenCalledTimes(1)
+    setColumnBack.mock.calls[0][0]()
+    expect(goBack).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(setColumnBack).toHaveBeenLastCalledWith(null)
+  })
+
+  test("a header outside a Screen keeps its chevron, and so does any other left action", () => {
+    const outside = render(<Header leftIcon="chevron-left" onLeftPress={() => {}} />)
+    expect(outside.getByTestId("navigation.back")).toBeTruthy()
+    outside.unmount()
+
+    const setColumnBack = jest.fn()
+    const close = render(
+      <ColumnBackContext.Provider value={setColumnBack}>
+        <Header leftIcon="x" onLeftPress={() => {}} />
+      </ColumnBackContext.Provider>,
+    )
+    expect(close.getByTestId("header-icon")).toBeTruthy()
+    expect(setColumnBack).not.toHaveBeenCalled()
+  })
+})
+
+test("on a phone the Screen is told of no Back: the chevron stays in the header", () => {
+  const {ColumnBackContext} = require("./columnBack") as typeof import("./columnBack")
+  const setColumnBack = jest.fn()
+  const {getByTestId} = render(
+    <ColumnBackContext.Provider value={setColumnBack}>
+      <Header leftIcon="chevron-left" onLeftPress={() => {}} />
+    </ColumnBackContext.Provider>,
+  )
+  expect(getByTestId("navigation.back")).toBeTruthy()
+  expect(setColumnBack).not.toHaveBeenCalled()
+})

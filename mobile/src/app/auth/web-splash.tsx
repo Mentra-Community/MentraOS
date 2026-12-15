@@ -37,7 +37,7 @@ export default function WebSplash() {
   }, [url, goBack])
 
   return (
-    <Screen preset="fixed">
+    <Screen preset="fixed" readableWidth={false}>
       <SplashVideo />
     </Screen>
   )

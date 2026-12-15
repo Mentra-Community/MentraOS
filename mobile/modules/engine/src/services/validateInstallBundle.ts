@@ -293,10 +293,12 @@ function compressedMetadata(entry: JSZip.JSZipObject): {
   const data = (entry as LoadedZipEntry)._data
   const uncompressedSize = data?.uncompressedSize
   const crc = data?.crc32
-  // JSZip represents generated implicit directory entries with a promise for
-  // empty content rather than compressed metadata. Stream them under a zero
-  // byte ceiling, but there is no source CRC to compare.
-  if (entry.dir && uncompressedSize === undefined && crc === undefined) {
+  // JSZip keeps no compressed metadata for an entry its directory declares
+  // empty, a folder or a file of zero bytes: it holds empty content in its
+  // place and never reads what the entry carries (inspectCentralDirectory has
+  // checked that it carries nothing). Stream it under a zero byte ceiling;
+  // there is no source CRC to compare.
+  if (uncompressedSize === undefined && crc === undefined) {
     return {uncompressedSize: 0, crc32: 0, verifyCrc: false}
   }
   if (!Number.isSafeInteger(uncompressedSize) || (uncompressedSize ?? -1) < 0 || !Number.isInteger(crc)) {
@@ -429,6 +431,8 @@ function inspectCentralDirectory(bytes: Uint8Array): void {
     if (readU32(view, cursor) !== CENTRAL_SIGNATURE) throw new Error("bundle ZIP central entry is malformed")
     const madeBy = readU16(view, cursor + 4)
     const flags = readU16(view, cursor + 8)
+    const crc32 = readU32(view, cursor + 16)
+    const compressedSize = readU32(view, cursor + 20)
     const uncompressedSize = readU32(view, cursor + 24)
     const nameLength = readU16(view, cursor + 28)
     const extraLength = readU16(view, cursor + 30)
@@ -450,6 +454,11 @@ function inspectCentralDirectory(bytes: Uint8Array): void {
     const unixMode = externalAttributes >>> 16
     if (creatorOs === 3 && (unixMode & 0o170000) === 0o120000) {
       throw new Error(`bundle contains a symbolic link: ${name}`)
+    }
+    // JSZip never inflates an entry declared empty, so the streamed checks
+    // can't see what it carries, and native extraction would still read it.
+    if (uncompressedSize === 0 && (compressedSize !== 0 || crc32 !== 0)) {
+      throw new Error(`bundle entry declares no content but carries some: ${name}`)
     }
     expanded += uncompressedSize
     if (expanded > MAX_EXPANDED_BYTES) throw new Error("bundle expands beyond the host limit")

@@ -35,10 +35,14 @@ export function initials(name: string | null | undefined): string {
 
 export function Avatar({
   name,
+  initials: given,
   size = 36,
   muted = false,
 }: {
-  name: string | null | undefined
+  /** The person's name, shown as its initials. */
+  name?: string | null
+  /** The initials themselves, when that is all there is: shown as they are. */
+  initials?: string
   size?: number
   muted?: boolean
 }) {
@@ -48,7 +52,7 @@ export function Avatar({
       className={`mentra-avatar ${muted ? "muted" : ""}`}
       style={{width: size, height: size, fontSize: Math.round(size * 0.38)}}
       aria-hidden="true">
-      {initials(name)}
+      {given || initials(name)}
     </span>
   )
 }

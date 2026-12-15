@@ -24,6 +24,8 @@ shows and takes the screenshots. Docs' ten scenarios, four screens each, take ab
 bun run scenarios                        # from the miniapp's folder (miniapps/documentation)
 bun run scenarios --only vin-misheard    # some scenarios
 bun run scenarios --quick                # the small phone in light only
+bun run scenarios --foldable             # a foldable iPhone (iPhone Duo) closed, open, and open on its side
+bun run scenarios --older-app            # a Mentra App that draws only the capsule: the page draws its own controls
 bun run scenarios --list
 bun run scenarios --headless             # no windows, as CI runs it
 bun run scenarios --compare <base out>   # before/after images for each screenshot that changed
@@ -58,6 +60,12 @@ of a miniapp's routine passes its recorder's pipe, and shows the video live at t
 - **The capsule menu** (minimize, close) is drawn over the page where the Mentra App draws it, at the `capsuleMenu`
   the page is given: it's in every screenshot and takes the taps under it. A button, link or field the screen shows
   under it fails the scenario, unless it was scrolled there.
+- **The controls a page declares** (`useCapsuleAction`, `MiniappHeader`'s `onBack`, `MiniappTabs`) are drawn as the
+  Mentra App draws them, and work: the action is the capsule's first button on a phone; on the foldable's screens
+  with a status column, the capsule is a vertical pill there with round Back and action buttons under it and the tabs
+  as a rail at its foot. They carry the page's labels, so a scenario presses them by name, as any control
+  (`{tap: "Settings"}`, `{tap: "Back"}`). With `--older-app` the harness draws the capsule only, as a Mentra App from
+  before these controls does, and the SDK's components draw them in the page.
 - **Time** starts at the same moment every run (2026-06-01 10:30 Pacific) in both the page and the background, and
   runs, so a scenario's screenshots are the same from one run to the next.
 

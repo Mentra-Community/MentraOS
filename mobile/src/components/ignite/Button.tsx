@@ -1,5 +1,6 @@
-import {ComponentType} from "react"
+import {ComponentRef, ComponentType, useLayoutEffect, useRef, useState} from "react"
 import {
+  LayoutChangeEvent,
   Pressable,
   PressableProps,
   PressableStateCallbackType,
@@ -15,6 +16,15 @@ import {$styles, spacing} from "@/theme"
 
 import {Text, TextProps} from "./Text"
 import {withUniwind} from "uniwind"
+
+/**
+ * The widest a button gets. A button that fills its row on a phone would be a long bar across a wide window, such as
+ * a foldable's open screen: there it stops at this width, in the middle of its row.
+ */
+export const BUTTON_MAX_WIDTH = 480
+
+/** Whether a button this wide has reached BUTTON_MAX_WIDTH, allowing for the rounding of a layout to pixels. */
+const atMaxWidth = (width: number) => width >= BUTTON_MAX_WIDTH - 0.5
 
 type Presets = "default" | "primary" | "secondary" | "accent" | "warning" | "destructive" | "outlined" | "alternate"
 
@@ -151,10 +161,25 @@ function OriginalButton(props: ButtonProps) {
     flex = false,
     flexContainer = false,
     compactIcon = false,
+    onLayout,
     ...rest
   } = props
 
   const {themed} = useAppTheme()
+
+  // Only a button that reached the widest it gets is moved to the middle of its row. Every other button keeps the
+  // layout its parent gives it, whatever that is: this can't know a parent's direction or alignment.
+  const [capped, setCapped] = useState(false)
+  const pressable = useRef<ComponentRef<typeof Pressable>>(null)
+  useLayoutEffect(() => {
+    // Measured before the first paint where the platform can, so the button doesn't start at the side of its row.
+    const width = pressable.current?.getBoundingClientRect?.().width
+    if (typeof width === "number") setCapped(atMaxWidth(width))
+  }, [])
+  const handleLayout = (event: LayoutChangeEvent) => {
+    setCapped(atMaxWidth(event.nativeEvent.layout.width))
+    onLayout?.(event)
+  }
 
   const preset: Presets = props.preset ?? "default"
   /**
@@ -166,6 +191,7 @@ function OriginalButton(props: ButtonProps) {
     return [
       themed($viewPresets[preset]),
       !!pressed && themed([$pressedViewPresets[preset], $pressedViewStyleOverride]),
+      capped && $cappedViewStyle,
       !!flex && {flex: 1},
       (!!compact || !!compactIcon) && themed($compactViewStyle),
       !!compactIcon && themed($compactIconStyle),
@@ -191,7 +217,9 @@ function OriginalButton(props: ButtonProps) {
 
   return (
     <Pressable
+      ref={pressable}
       style={$viewStyle}
+      onLayout={handleLayout}
       accessibilityRole="button"
       accessibilityState={{disabled: !!disabled}}
       {...rest}
@@ -239,6 +267,7 @@ export const Button = withUniwind(OriginalButton)
 
 const $baseViewStyle: ThemedStyle<ViewStyle> = ({spacing, colors, isDark}) => ({
   minHeight: 44,
+  maxWidth: BUTTON_MAX_WIDTH,
   borderRadius: 50,
   justifyContent: "center",
   alignItems: "center",
@@ -249,6 +278,9 @@ const $baseViewStyle: ThemedStyle<ViewStyle> = ({spacing, colors, isDark}) => ({
   borderWidth: isDark ? 0 : 1,
   borderColor: isDark ? undefined : colors.border,
 })
+
+/** A button at its widest sits in the middle of its row, still as wide as it can be. */
+const $cappedViewStyle: ViewStyle = {alignSelf: "center", width: "100%"}
 
 const $compactViewStyle: StyleProp<ViewStyle> = {
   minHeight: 0,

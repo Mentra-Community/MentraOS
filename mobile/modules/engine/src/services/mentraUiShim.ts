@@ -6,16 +6,33 @@
  * (Android, where the `BeforeContentLoaded` prop is documented unreliable
  * per react-native-webview issues #1099 / #1609).
  *
+ * The shim installs itself in the WebView's top document only. Android runs
+ * the injected script in every frame of a page as well; a frame is not the
+ * miniapp's page, gets no bridge and tells the host nothing.
+ *
  * The shim:
  *   - Buffers `mentra.send(channel, payload)` calls until `mentra.ready()`
  *     fires + the host acks the channel is open. WebView-side BUFFERS (the
  *     WebView is the short-lived side and shouldn't drop user input).
  *   - Installs `window.__mentra.recv(envelope)` for the host to push
  *     background → WebView messages via `webview.injectJavaScript(...)`.
+ *   - Posts `{type:'page_started'}` (`MENTRA_UI_PAGE_STARTED`) as it is
+ *     installed, ahead of everything else the document posts: what an
+ *     earlier document in the same WebView told the host about itself, such
+ *     as the controls it declared for the host to draw, is over. The
+ *     WebView's own load events don't say that: Android reports a load start
+ *     for every navigation inside a page.
+ *   - Installs `window.__mentra.post(message)` for the Miniapp SDK's page
+ *     code to tell the host itself (not the background) something, such as
+ *     those controls. It shares the queue below, so the host hears it after
+ *     `page_started` and in the order the page posted.
  *   - Posts `{type:'page_loaded'}` on the window `load` event when it was
  *     installed before any of the page's scripts, so the host can tell a
  *     page that never called `mentra.ready()` from one the shim reached
- *     too late.
+ *     too late. `window.__mentra.repeatPageLoaded()` posts it again for a
+ *     document that has: the host asks after a load start
+ *     (`MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT`), which may be a navigation
+ *     inside this document or the start of a new one.
  *   - Sends `__heartbeat__` every 5s; host considers the WebView gone
  *     after 15s of silence.
  *   - Maintains monotonic seq numbers; the host's per-WebView dedup window
@@ -34,6 +51,21 @@
  * (provided when the host sets `injectedJavaScriptObject`).
  */
 
+/**
+ * The `type` of the shim's first message from each new document. A host that keeps anything a page told it about
+ * itself drops it here.
+ */
+export const MENTRA_UI_PAGE_STARTED = "page_started"
+
+/**
+ * For the host to run in the page when the WebView reports a load start. That
+ * is a new document on iOS; on Android it is also every navigation inside a
+ * page, whose document stays. A document whose shim announced `page_loaded`
+ * announces it again; a new document, or one with no shim, says nothing.
+ */
+export const MENTRA_UI_REPEAT_PAGE_LOADED_SCRIPT =
+  "window.__mentra&&window.__mentra.repeatPageLoaded&&window.__mentra.repeatPageLoaded();true;"
+
 export interface MentraUiShimOptions {
   packageName: string
   /** @deprecated No longer used — heartbeat removed since WebViews are foreground-only. */
@@ -48,6 +80,10 @@ export function buildMentraUiShim(options: MentraUiShimOptions): string {
   return `
 (function () {
   if (typeof window === 'undefined') return;
+  // The bridge is the WebView's top document's: the miniapp's page. Android
+  // runs a document-start script in every frame of the page too (iOS only in
+  // the main frame); a frame gets no window.mentra and tells the host nothing.
+  try { if (window.top && window.top !== window.self) return; } catch (_) { return; }
   if (window.mentra && window.__mentra) return;
   var packageName = ${packageNameJson};
   // Resolve window.ReactNativeWebView.postMessage LAZILY, not once at shim-eval.
@@ -119,6 +155,19 @@ export function buildMentraUiShim(options: MentraUiShimOptions): string {
       try { rnPost(JSON.stringify(wireQueue.shift())); } catch (_) {}
     }
     try { rnPost(JSON.stringify(envelope)); } catch (_) {}
+  }
+
+  // A new document: first on the wire, so the host forgets what the last one
+  // in this WebView told it before it hears anything from this one. A shim
+  // that arrives after the page's scripts says so too; the page found no
+  // window.MentraOS before it and told the host nothing.
+  postEnvelope({ type: ${JSON.stringify(MENTRA_UI_PAGE_STARTED)} });
+
+  // For the Miniapp SDK's page code: a message for the host itself, in order
+  // with everything else this document posts.
+  function postToHost(message) {
+    if (!message || typeof message !== 'object' || typeof message.type !== 'string') return;
+    postEnvelope(message);
   }
 
   function send(channel, payload) {
@@ -391,8 +440,13 @@ export function buildMentraUiShim(options: MentraUiShimOptions): string {
   // already have failed without window.mentra, and a reload can recover it.
   var doc = window.document;
   var installedBeforePageScripts = !!(doc && doc.scripts && doc.scripts.length === 0);
+  var pageLoadedAnnounced = false;
   function announcePageLoaded() {
+    pageLoadedAnnounced = true;
     postEnvelope({ type: 'page_loaded' });
+  }
+  function repeatPageLoaded() {
+    if (pageLoadedAnnounced) postEnvelope({ type: 'page_loaded' });
   }
   if (installedBeforePageScripts && typeof window.addEventListener === 'function') {
     window.addEventListener('load', announcePageLoaded, { once: true });
@@ -408,7 +462,7 @@ export function buildMentraUiShim(options: MentraUiShimOptions): string {
     /** @internal — packageName for diagnostic logs only. */
     _packageName: packageName,
   };
-  window.__mentra = { recv: recv };
+  window.__mentra = { recv: recv, post: postToHost, repeatPageLoaded: repeatPageLoaded };
 })();
 `.trim()
 }

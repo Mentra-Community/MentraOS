@@ -1,5 +1,5 @@
 import {act, render} from "@testing-library/react-native"
-import {Alert} from "react-native"
+import {Alert, StyleSheet} from "react-native"
 
 import {hasAlertHost, ModalProvider, showAlert, waitForAlertHost} from "@/contexts/ModalContext"
 
@@ -129,5 +129,29 @@ describe("alert handle", () => {
     })
     expect(notSwipeable.queryByTestId("alert.handle")).toBeNull()
     notSwipeable.unmount()
+  })
+})
+
+describe("alert sheet width", () => {
+  const sheetStyle = async (width: number) => {
+    const dimensions = jest.spyOn(require("react-native"), "useWindowDimensions")
+    dimensions.mockReturnValue({width, height: 669, scale: 3, fontScale: 1})
+    const screen = render(<ModalProvider>{null}</ModalProvider>)
+    await act(async () => {
+      void showAlert({title: "Permissions Required", buttons: [{text: "Cancel", style: "cancel"}, {text: "Next"}]})
+    })
+    const style = StyleSheet.flatten(screen.getByTestId("alert.sheet").props.style)
+    screen.unmount()
+    dimensions.mockRestore()
+    return style
+  }
+
+  it("spans a phone's width, and floats at a readable width on a wide window", async () => {
+    expect((await sheetStyle(402)).left).toBeUndefined()
+
+    const wide = await sheetStyle(951)
+    expect(wide.left).toBe((951 - 520) / 2)
+    expect(wide.right).toBe((951 - 520) / 2)
+    expect(wide.borderRadius).toBe(24)
   })
 })

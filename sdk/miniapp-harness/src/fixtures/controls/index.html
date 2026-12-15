@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+  <body>
+    <p id="host"></p>
+    <p id="capsule"></p>
+    <p id="pressed">Nothing pressed</p>
+    <script>
+      // What the Miniapp SDK posts for a page with Back, an action and two tabs, and the event it listens for.
+      const icon =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>'
+      let tab = "today"
+      const declare = () =>
+        window.__mentra.post({
+          type: "mentra_chrome",
+          back: true,
+          action: {icon: "settings", label: "Settings"},
+          tabs: {
+            items: [
+              {id: "today", label: "Today", icon},
+              {id: "all", label: "All notes"},
+            ],
+            value: tab,
+            tint: "#2563eb",
+          },
+        })
+      const capsule = () => {
+        const menu = window.MentraOS.capsuleMenu
+        document.getElementById("capsule").textContent = menu ? `Capsule ${menu.width}` : "Capsule in the column"
+      }
+      window.addEventListener("mentraos:layout", capsule)
+      window.addEventListener("mentraos:chrome", ({detail}) => {
+        document.getElementById("pressed").textContent = `Pressed ${detail.type}${detail.id ? ` ${detail.id}` : ""}`
+        if (detail.type === "tab") {
+          tab = detail.id
+          declare()
+        }
+      })
+      const draws = window.MentraOS.capabilities.includes("chrome")
+      document.getElementById("host").textContent = draws ? "The host draws" : "The page draws"
+      capsule()
+      if (draws) declare()
+      mentra.ready()
+    </script>
+  </body>
+</html>

@@ -9,6 +9,7 @@ import {useNavigationStore} from "@/stores/navigation"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {captureScreenshot} from "@/effects/CapsuleMenu"
 import {BgTimer, engine} from "@mentra/engine"
+import type {MiniappChrome, MiniappChromeEvent} from "@mentra/engine/miniapp-view"
 
 export interface CapsuleRegistration {
   packageName: string
@@ -22,6 +23,10 @@ export interface CapsuleRegistration {
   handleLeftPress: (shouldGoBack?: boolean) => Promise<void> | void
   offsetTop?: number
   offsetRight?: number
+  /** The Back, action and tabs the miniapp's page declared, which the capsule draws for it. */
+  chrome?: MiniappChrome
+  /** One of them was pressed. */
+  onChromePress?: (event: MiniappChromeEvent) => void
 }
 
 interface CapsuleStore {
@@ -47,6 +52,8 @@ interface UseRegisterCapsuleArgs {
   onMinimizePress?: () => void
   offsetTop?: number
   offsetRight?: number
+  chrome?: MiniappChrome
+  onChromePress?: (event: MiniappChromeEvent) => void
 }
 
 /**
@@ -68,6 +75,8 @@ export function useRegisterCapsule({
   onBackPress,
   onClosePress,
   onMinimizePress,
+  chrome,
+  onChromePress,
 }: UseRegisterCapsuleArgs) {
   const insets = useSaferAreaInsets()
   const {goBack} = useNavigationStore.getState()
@@ -138,6 +147,11 @@ export function useRegisterCapsule({
     void captureScreenshot(viewShotRef, packageName, insetsTopRef.current)
   })
 
+  // Read through a ref, so a new callback each render doesn't register the capsule again.
+  const onChromePressRef = useRef(onChromePress)
+  onChromePressRef.current = onChromePress
+  const pressChrome = useCallback((event: MiniappChromeEvent) => onChromePressRef.current?.(event), [])
+
   // Register / update / unregister the capsule entry in the store.
   const routesKey = visibleOnRoutes?.join("|") ?? ""
   useEffect(() => {
@@ -151,6 +165,8 @@ export function useRegisterCapsule({
       handleLeftPress,
       offsetTop,
       offsetRight,
+      chrome,
+      onChromePress: pressChrome,
     })
     return () => {
       const current = useCapsuleStore.getState().active
@@ -159,5 +175,17 @@ export function useRegisterCapsule({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [packageName, viewShotRef, appNameOverride, iconUrlOverride, routesKey, handleRightPress, handleLeftPress, offsetTop, offsetRight])
+  }, [
+    packageName,
+    viewShotRef,
+    appNameOverride,
+    iconUrlOverride,
+    routesKey,
+    handleRightPress,
+    handleLeftPress,
+    offsetTop,
+    offsetRight,
+    chrome,
+    pressChrome,
+  ])
 }

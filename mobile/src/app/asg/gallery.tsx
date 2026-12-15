@@ -19,6 +19,7 @@ export default function AsgGallery() {
   return (
     <Screen
       preset="fixed"
+      readableWidth={false}
       safeAreaEdges={[]}
       className="px-0"
       KeyboardAvoidingViewProps={{enabled: false}}

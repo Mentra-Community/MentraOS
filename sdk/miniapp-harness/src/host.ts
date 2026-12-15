@@ -9,7 +9,7 @@
  */
 import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
-import {extname, join, normalize} from "node:path"
+import {extname, isAbsolute, join, normalize, relative, sep} from "node:path"
 
 import type {FakeSession, UISendEnvelope} from "@mentra/miniapp/testing"
 import {
@@ -22,10 +22,28 @@ import {
 } from "playwright-core"
 
 import {MentraUIRouter} from "../../../mobile/modules/engine/src/services/MentraUIRouter"
-import {buildMentraUiShim} from "../../../mobile/modules/engine/src/services/mentraUiShim"
+import {buildMentraUiShim, MENTRA_UI_PAGE_STARTED} from "../../../mobile/modules/engine/src/services/mentraUiShim"
+import {
+  MINIAPP_CHROME_CAPABILITY,
+  MINIAPP_CHROME_EVENT,
+  NO_MINIAPP_CHROME,
+  parseMiniappChrome,
+  sameMiniappChrome,
+  type MiniappActionIcon,
+  type MiniappChrome,
+  type MiniappChromeTabs,
+} from "../../../mobile/modules/engine/src/utils/miniappChrome"
 import {
   capsuleMenuRect,
+  MINIAPP_HOST_CAPABILITIES,
   miniappGlobalsScript,
+  miniappLayoutUpdateScript,
+  SIDE_COLUMN_AXIS,
+  SIDE_COLUMN_CAPSULE_TOP,
+  SIDE_COLUMN_CONTROL,
+  SIDE_COLUMN_GAP,
+  SIDE_COLUMN_RAIL_BOTTOM,
+  sideColumnEdge,
   type CapsuleMenuRect,
 } from "../../../mobile/modules/engine/src/utils/miniappGlobalsScript"
 
@@ -55,6 +73,38 @@ export const PHONES: Record<"small" | "large", Phone> = {
     height: 932,
     scale: 3,
     safeArea: {top: 59, bottom: 34, left: 0, right: 0},
+    platform: "ios",
+  },
+}
+
+/**
+ * A foldable iPhone's three windows (the iPhone Duo, iOS 27.1): the cover screen closed, whose status area and controls
+ * are a column at its right side, and the inner screen open, in portrait and in landscape. Sizes from Xcode 27.2's
+ * iPhone Duo simulator (1398×2034 and 2007×2853 pixels at 3×).
+ */
+export const FOLDABLE_PHONES: Record<"folded" | "open" | "open-landscape", Phone> = {
+  "folded": {
+    name: "duo-folded",
+    width: 466,
+    height: 678,
+    scale: 3,
+    safeArea: {top: 0, bottom: 20, left: 0, right: 84},
+    platform: "ios",
+  },
+  "open": {
+    name: "duo-open",
+    width: 669,
+    height: 951,
+    scale: 3,
+    safeArea: {top: 44, bottom: 20, left: 0, right: 0},
+    platform: "ios",
+  },
+  "open-landscape": {
+    name: "duo-open-landscape",
+    width: 951,
+    height: 669,
+    scale: 3,
+    safeArea: {top: 24, bottom: 20, left: 0, right: 0},
     platform: "ios",
   },
 }
@@ -115,9 +165,19 @@ export class ScreenServer {
       const bytes = this.sessions.get(Number(blob[1]))?.get(decodeURIComponent(blob[2]!))
       return bytes ? new Response(bytes as BodyInit) : new Response(null, {status: 404})
     }
-    const file = normalize(join(this.root, pathname === "/" ? "index.html" : pathname))
-    if (!file.startsWith(this.root) || !existsSync(file) || !statSync(file).isFile())
-      return new Response(null, {status: 404})
+    // A file's name as it is on disk: "Property 1=Twitch.svg" is asked for with its space encoded.
+    let path = pathname
+    try {
+      path = decodeURIComponent(pathname)
+    } catch {
+      // Not an encoding: the name as asked.
+    }
+    const file = normalize(join(this.root, path === "/" ? "index.html" : path))
+    // Inside the folder, by its path from there: a folder beside it whose name starts the same ("ui-private" beside
+    // "ui") is not, and a decoded name can spell its way out ("..%2f").
+    const within = relative(this.root, file)
+    const outside = within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)
+    if (outside || !existsSync(file) || !statSync(file).isFile()) return new Response(null, {status: 404})
     return new Response(readFileSync(file), {
       headers: {"Content-Type": TYPES[extname(file)] ?? "application/octet-stream"},
     })
@@ -140,6 +200,11 @@ export interface OpenScreenOptions {
   timezoneId?: string
   /** The route to open, after `#` (a hash router's path), or nothing. */
   hash?: string
+  /**
+   * Whether the host draws the controls the page declares (Back, its action, its tabs), as the Mentra App does. False
+   * is a Mentra App from before it did, where the Miniapp SDK draws them in the page. Default true.
+   */
+  drawsControls?: boolean
   /**
    * The miniapp's backend as its screen loads it itself (an `<img>` of a photo URL the backend signed): the page's
    * requests under `url` are answered by `fetch`, the session's backend, as the background's are.
@@ -169,8 +234,12 @@ export interface Screen {
   context: BrowserContext
   /** What went wrong on the page: uncaught errors, console errors, requests it tried to make off the local origin. */
   problems: string[]
-  /** Where the Mentra App's capsule menu (minimize, close) sits over the page, as the page's `capsuleMenu` gives it. */
-  capsule: CapsuleMenuRect
+  /**
+   * Where the Mentra App's capsule menu (minimize, close, and before them the action the page declares) sits over the
+   * page right now, as the page's `capsuleMenu` gives it. Null on a screen whose status is a column at its side: the
+   * capsule is in that column, over nothing of the page's.
+   */
+  readonly capsule: CapsuleMenuRect | null
   /**
    * Adds to `problems` each control the page shows under the capsule menu, where a person's tap reaches the app's
    * menu instead. A control scrolled under it doesn't count.
@@ -204,12 +273,17 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
   // The page loads its own files and blobs, nothing else: a request elsewhere is a finding, not a dependency.
   const {backend} = options
   await context.route("**/*", async (route) => {
-    const request = route.request(), url = request.url()
+    const request = route.request(),
+      url = request.url()
     if (url.startsWith(server.origin) || url.startsWith("data:") || url.startsWith("blob:")) return route.continue()
     if (backend && url.startsWith(backend.url)) {
       const body = request.postDataBuffer()
       const response = await backend
-        .fetch(url, {method: request.method(), headers: request.headers(), ...(body ? {body: new Uint8Array(body)} : {})})
+        .fetch(url, {
+          method: request.method(),
+          headers: request.headers(),
+          ...(body ? {body: new Uint8Array(body)} : {}),
+        })
         .catch((error: Error) => new Response(error.message, {status: 502}))
       return route.fulfill({
         status: response.status,
@@ -226,12 +300,25 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     (ws) => {
       const url = ws.url()
       if (backend?.socket && url.startsWith(backend.url.replace(/^http/i, "ws"))) {
-        backend.socket({
-          url,
-          send: (data) => ws.send(data),
-          onMessage: (handler) => ws.onMessage((message) => handler(message.toString())),
-          close: () => void ws.close(),
-        })
+        const socket = backend.socket
+        // The page's socket opens once this returns, and what a backend sends before then can be lost: the backend
+        // hears of the connection a moment later, as over a network, with what the page sent meanwhile.
+        const early: string[] = []
+        let deliver: (message: string) => void = (message) => void early.push(message)
+        ws.onMessage((message) => deliver(message.toString()))
+        setTimeout(
+          () =>
+            socket({
+              url,
+              send: (data) => ws.send(data),
+              onMessage: (handler) => {
+                deliver = handler
+                for (const message of early.splice(0)) handler(message)
+              },
+              close: () => void ws.close(),
+            }),
+          SOCKET_OPEN_MS,
+        )
         return
       }
       problems.push(`the page tried to open a socket to ${url}`)
@@ -261,25 +348,88 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     if (message.type() === "error") problems.push(`console error: ${message.text()}`)
   })
 
+  // What the page declares for its host to draw (MiniappView's `chrome`): Back, one action and its tabs.
+  const drawsControls = options.drawsControls ?? true
+  const column = sideColumnEdge(phone.safeArea)
+  let chrome: MiniappChrome = NO_MINIAPP_CHROME
+  const layout = () => ({
+    safeAreaInsets: phone.safeArea,
+    // As the Mentra App's MiniappView: the web view fills the screen, under the status bar.
+    webviewFillsStatusBar: true,
+    screenWidth: phone.width,
+    capsuleAction: chrome.action !== null,
+  })
+  const capsule = () =>
+    column ? null : capsuleMenuRect(phone.width, phone.safeArea.top, phone.safeArea.right, chrome.action !== null)
+  const controls = (): HostControls => ({
+    dark: colorScheme === "dark",
+    event: MINIAPP_CHROME_EVENT,
+    pill: capsule(),
+    column: column
+      ? {
+          axis: column === "right" ? phone.width - SIDE_COLUMN_AXIS : SIDE_COLUMN_AXIS,
+          top: SIDE_COLUMN_CAPSULE_TOP,
+          control: SIDE_COLUMN_CONTROL,
+          gap: SIDE_COLUMN_GAP,
+          railBottom: SIDE_COLUMN_RAIL_BOTTOM,
+        }
+      : null,
+    back: chrome.back,
+    action: chrome.action && {...chrome.action, glyph: ACTION_GLYPHS[chrome.action.icon]},
+    tabs: chrome.tabs,
+  })
+  const redraw = () => host.inject(`window.__harnessControls(${JSON.stringify(controls())})`)
+
   // What the Mentra App injects before the page's scripts, in its order.
-  await page.exposeBinding("__harnessPost", (_source, raw: string) => host.fromPage(raw))
+  await page.exposeBinding("__harnessPost", (_source, raw: string) => {
+    let message: unknown = null
+    try {
+      message = JSON.parse(raw)
+    } catch {
+      // Not JSON: the router's to refuse.
+    }
+    // A new document declares nothing yet: its shim says so first, as to MiniappView.
+    if ((message as {type?: unknown} | null)?.type === MENTRA_UI_PAGE_STARTED) {
+      chrome = NO_MINIAPP_CHROME
+      return redraw()
+    }
+    const declared = drawsControls ? parseMiniappChrome(message) : null
+    if (!declared) return host.fromPage(raw)
+    if (sameMiniappChrome(declared, chrome)) return
+    const hadAction = chrome.action !== null
+    chrome = declared
+    redraw()
+    // The capsule is wider with an action in it: the page's `capsuleMenu` and its CSS variables follow.
+    if (hadAction !== (chrome.action !== null)) host.inject(miniappLayoutUpdateScript(layout()))
+  })
   await page.addInitScript(
     miniappGlobalsScript({
+      ...layout(),
       packageName,
       miniappLocal: true,
-      safeAreaInsets: phone.safeArea,
-      // As the Mentra App's MiniappView: the web view fills the screen, under the status bar.
-      webviewFillsStatusBar: true,
       colorScheme,
       platform: phone.platform,
-      screenWidth: phone.width,
+      capabilities: drawsControls ? [...MINIAPP_HOST_CAPABILITIES, MINIAPP_CHROME_CAPABILITY] : undefined,
     }),
   )
-  await page.addInitScript("window.ReactNativeWebView = {postMessage: function (raw) { window.__harnessPost(raw) }};")
+  await page.addInitScript(
+    // `__harnessPosts` settles once the host has handled everything the page posted so far.
+    `window.__harnessPosts = Promise.resolve();
+    window.ReactNativeWebView = {postMessage: function (raw) {
+      var handled = Promise.resolve(window.__harnessPost(raw)).catch(function () {});
+      window.__harnessPosts = Promise.all([window.__harnessPosts, handled]);
+    }};`,
+  )
   await page.addInitScript(buildMentraUiShim({packageName}))
-  // The capsule menu, as the app draws it over the web view: in every screenshot, and taking the taps under it.
-  const capsule = capsuleMenuRect(phone.width, phone.safeArea.top)
-  await page.addInitScript(drawCapsule, {capsule, dark: colorScheme === "dark"})
+  // The capsule menu and the controls the page declares, as the app draws them over the web view: in every screenshot,
+  // and taking the taps under them.
+  await page.addInitScript(drawHostControls, controls())
+
+  // Both ways: the host has handled what the page posted, and the page has run what the host injected for it.
+  const delivered = async () => {
+    await page.evaluate("window.__harnessPosts").catch(() => undefined)
+    await host.delivered()
+  }
 
   host.bind(page)
   await page.goto(`${server.origin}/${options.hash ? `#${options.hash}` : ""}`)
@@ -287,14 +437,28 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     page,
     context,
     problems,
-    capsule,
+    get capsule() {
+      return capsule()
+    },
     checkCapsule: async () => {
-      for (const control of await page.evaluate(controlsUnder, capsule).catch(() => [])) {
+      // A capsule that has just widened for the page's action is one the page is still moving out from under: only a
+      // control that stays under it counts.
+      let under: string[] | null = null
+      for (let look = 0; look < CAPSULE_LOOKS; look++) {
+        if (look) await page.waitForTimeout(CAPSULE_LOOK_MS)
+        await delivered()
+        const rect = capsule()
+        if (!rect) return
+        const now = await page.evaluate(controlsUnder, rect).catch(() => [] as string[])
+        under = under ? under.filter((control) => now.includes(control)) : now
+        if (!under.length) return
+      }
+      for (const control of under ?? []) {
         const problem = `${control} is under the capsule menu, where a tap reaches the app's minimize and close`
         if (!problems.includes(problem)) problems.push(problem)
       }
     },
-    delivered: () => host.delivered(),
+    delivered,
     screenshot: appWindowed
       ? async (path) => {
           // Playwright's own screenshot ignores the phone emulation appWindow sets over CDP: CDP's honors it.
@@ -422,10 +586,13 @@ export class ScreenHost {
 
   bind(page: Page): void {
     this.page = page
-    this.router.bindWebView(this.packageName, (source) => {
-      // In order, as the web view runs injected scripts; a page that closed meanwhile drops them.
-      this.injected = this.injected.then(() => this.page?.evaluate(source).catch(() => undefined))
-    })
+    this.router.bindWebView(this.packageName, this.inject)
+  }
+
+  /** Runs a script in the page, as the app injects one into its web view. */
+  inject = (source: string): void => {
+    // In order, as the web view runs injected scripts; a page that closed meanwhile drops them.
+    this.injected = this.injected.then(() => this.page?.evaluate(source).catch(() => undefined))
   }
 
   unbind(): void {
@@ -438,33 +605,186 @@ export class ScreenHost {
   }
 }
 
+/** How long after the page opens a socket its backend hears of it. */
+const SOCKET_OPEN_MS = 50
+
+/** How often `checkCapsule` looks before a control counts as under the capsule, and how long between looks. */
+const CAPSULE_LOOKS = 3
+const CAPSULE_LOOK_MS = 150
+
+/** The action icons' shapes (Lucide's, as the Miniapp SDK's own), on a 24-unit grid. */
+const ACTION_GLYPHS: Record<MiniappActionIcon, string> = {
+  settings:
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  account: '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  add: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  search: '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
+  share: '<path d="M12 2v13"/><path d="m16 6-4-4-4 4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>',
+  edit: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+}
+
+/** What the host draws over the page: the capsule menu, and the controls the page declared. */
+interface HostControls {
+  dark: boolean
+  /** The event a press sends the page (`MINIAPP_CHROME_EVENT`). */
+  event: string
+  /** The capsule over the page, or null when it is in the side column. */
+  pill: CapsuleMenuRect | null
+  /** The side column: its centre line's x, and CapsuleMenu.tsx's measurements. */
+  column: {axis: number; top: number; control: number; gap: number; railBottom: number} | null
+  back: boolean
+  action: {label: string; glyph: string; avatar?: string} | null
+  tabs: MiniappChromeTabs | null
+}
+
 /**
- * Runs in the page before its scripts: draws the capsule menu (CapsuleMenu.tsx's 80×32 pill with minimize and close)
- * at `capsule`, in a closed shadow root outside `body` (inside the topmost modal dialog while one is open), so the
- * page's own queries never find it. The app draws it above the web view, so it's a popover in the top layer, raised
- * again over each modal dialog or popover the page opens later (the top layer stacks in the order things enter it).
+ * Runs in the page before its scripts: draws what the Mentra App draws over a miniapp's web view (CapsuleMenu.tsx), and
+ * redraws it when `window.__harnessControls` is given what the page declared since.
+ *
+ * On a phone that is the capsule: a pill with minimize and close, and before them the page's action. On a screen with
+ * its status in a column at the side, the capsule stands in that column with Back and the action as round buttons
+ * under it, and the tabs are a rail at the column's foot. The declared controls are real buttons with the labels the
+ * page gave them, so a scenario taps them by name, and each press sends the page the event the app sends.
+ *
+ * It is all in a shadow root outside `body` (inside the topmost modal dialog while one is open), so the page's own
+ * queries never find it. The app draws it above the web view, so it's a popover in the top layer, raised again over
+ * each modal dialog or popover the page opens later (the top layer stacks in the order things enter it).
  */
-function drawCapsule({capsule, dark}: {capsule: CapsuleMenuRect; dark: boolean}): void {
-  const draw = () => {
-    const host = document.createElement("mentra-harness-capsule")
-    host.setAttribute("aria-hidden", "true")
+function drawHostControls(first: HostControls): void {
+  // Over the page, not inside each of its frames: an init script runs in those too.
+  if (window.top !== window.self) return
+  let latest = first
+  let draw: ((controls: HostControls) => void) | null = null
+  ;(window as unknown as {__harnessControls: (controls: HostControls) => void}).__harnessControls = (controls) => {
+    latest = controls
+    draw?.(controls)
+  }
+  const start = () => {
+    const host = document.createElement("mentra-harness-controls")
     host.popover = "manual"
-    host.style.cssText = `all:initial;position:fixed;inset:auto;margin:0;top:${capsule.top}px;left:${capsule.left}px;
-      width:${capsule.width}px;height:${capsule.height}px;overflow:visible;background:transparent;border:0;padding:0`
-    const root = host.attachShadow({mode: "closed"})
-    const ink = dark ? "#FFFFFF" : "#000000"
-    root.innerHTML = `<div style="width:100%;height:100%;border-radius:9999px;display:flex;align-items:center;
-      justify-content:space-around;background:${dark ? "rgba(40,40,40,0.85)" : "rgba(255,255,255,0.85)"};
-      box-shadow:0 2px 8px rgba(0,0,0,0.12);backdrop-filter:blur(12px)">
-      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" stroke="${ink}" stroke-width="2" stroke-linecap="round"/></svg>
-      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="${ink}" stroke-width="2" stroke-linecap="round"/></svg>
-    </div>`
+    host.style.cssText = `all:initial;position:fixed;inset:auto;margin:0;top:0;left:0;width:0;height:0;
+      overflow:visible;background:transparent;border:0;padding:0`
+    const root = host.attachShadow({mode: "open"})
+    draw = ({dark, event, pill, column, back, action, tabs}) => {
+      const ink = dark ? "#FFFFFF" : "#000000"
+      const paper = dark ? "#000000" : "#FFFFFF"
+      const glass = `background:${dark ? "rgba(40,40,40,0.85)" : "rgba(255,255,255,0.85)"};
+        box-shadow:0 2px 8px rgba(0,0,0,0.12);backdrop-filter:blur(12px)`
+      const centred = "display:flex;align-items:center;justify-content:center"
+      const icon = (shapes: string, size: number, width = 2) =>
+        `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shapes}</svg>`
+      const box = (style: string, html = ""): HTMLElement => {
+        const element = document.createElement("div")
+        element.style.cssText = style
+        element.innerHTML = html
+        return element
+      }
+      // A declared control: a button by the page's own label, whose press the page hears as the app sends it.
+      const button = (label: string, detail: object, style: string, html = ""): HTMLButtonElement => {
+        const element = document.createElement("button")
+        element.type = "button"
+        element.setAttribute("aria-label", label)
+        element.style.cssText = `all:initial;cursor:pointer;color:${ink};${centred};${style}`
+        element.innerHTML = html
+        element.addEventListener("click", () => window.dispatchEvent(new CustomEvent(event, {detail})))
+        return element
+      }
+      const actionGlyph = (size: number): string | HTMLElement => {
+        if (!action?.avatar) return icon(action?.glyph ?? "", size)
+        const initials = box(
+          `${centred};width:${size + 6}px;height:${size + 6}px;border-radius:50%;box-sizing:border-box;
+            border:1.5px solid ${ink};color:${ink};font:600 ${Math.round(size * 0.55)}px system-ui,sans-serif`,
+        )
+        initials.setAttribute("aria-hidden", "true")
+        initials.textContent = action.avatar
+        return initials
+      }
+      const actionButton = (style: string, size: number): HTMLButtonElement => {
+        const glyph = actionGlyph(size)
+        const element = button(action!.label, {type: "action"}, style, typeof glyph === "string" ? glyph : "")
+        if (typeof glyph !== "string") element.append(glyph)
+        return element
+      }
+      const minimize = (size: number) =>
+        box(`${centred};width:${size}px;height:${size}px;color:${ink}`, icon('<path d="M5 12h14"/>', 15, 2.5))
+      const close = (size: number) =>
+        box(
+          `${centred};width:${size}px;height:${size}px;color:${ink}`,
+          icon('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>', 15, 2.5),
+        )
+      root.replaceChildren()
+      if (pill) {
+        // CapsuleMenu.tsx's pill: 40 points a button, the action first.
+        const capsule = box(
+          `position:fixed;top:${pill.top}px;left:${pill.left}px;width:${pill.width}px;height:${pill.height}px;
+            border-radius:9999px;display:flex;align-items:center;${glass}`,
+        )
+        const each = pill.width / (action ? 3 : 2)
+        if (action) capsule.append(actionButton(`width:${each}px;height:100%;border-radius:9999px 0 0 9999px`, 15))
+        const menu = box(`display:flex;align-items:center;height:100%`)
+        menu.setAttribute("aria-hidden", "true")
+        menu.append(minimize(each), close(each))
+        capsule.append(menu)
+        root.append(capsule)
+      }
+      if (column) {
+        const {axis, top, control, gap, railBottom} = column
+        const round = `width:${control}px;height:${control}px;border-radius:50%;${glass}`
+        const stack = box(
+          `position:fixed;top:${top}px;left:${axis - control / 2}px;width:${control}px;display:flex;
+            flex-direction:column;align-items:center;gap:${gap}px`,
+        )
+        const capsule = box(`width:${control}px;height:${control * 2}px;border-radius:9999px;${glass}`)
+        capsule.setAttribute("aria-hidden", "true")
+        capsule.append(minimize(control), close(control))
+        stack.append(capsule)
+        if (back) stack.append(button("Back", {type: "back"}, round, icon('<path d="m15 18-6-6 6-6"/>', 22)))
+        if (action) stack.append(actionButton(round, 20))
+        root.append(stack)
+        if (tabs) {
+          const rail = box(
+            `position:fixed;bottom:${railBottom}px;left:${axis - control / 2 - 4}px;width:${control + 8}px;
+              padding:4px 0;box-sizing:border-box;border-radius:9999px;display:flex;flex-direction:column;
+              align-items:center;${glass}`,
+          )
+          rail.setAttribute("role", "tablist")
+          for (const tab of tabs.items) {
+            const selected = tab.id === tabs.value
+            const colour = selected ? (tabs.tint ? "#ffffff" : paper) : dark ? "#A3A3A3" : "#737373"
+            const element = button(
+              tab.label,
+              {type: "tab", id: tab.id},
+              `width:${control}px;height:${control}px;border-radius:50%;color:${colour};
+                font:600 15px system-ui,sans-serif;${selected ? `background:${tabs.tint ?? ink}` : ""}`,
+              tab.icon ?? "",
+            )
+            element.setAttribute("role", "tab")
+            element.setAttribute("aria-selected", String(selected))
+            const drawing = element.querySelector("svg")
+            if (drawing) {
+              drawing.setAttribute("width", "21")
+              drawing.setAttribute("height", "21")
+              drawing.setAttribute("aria-hidden", "true")
+            } else element.textContent = tab.label.slice(0, 1).toUpperCase()
+            rail.append(element)
+          }
+          root.append(rail)
+        }
+      }
+    }
+    draw(latest)
     document.documentElement.appendChild(host)
     host.showPopover()
     // Shown over everything, in the topmost modal dialog while one is open (a modal makes everything outside it inert,
     // and the capsule keeps its taps), else in the document. `raise` puts it back on top of the top layer.
     const place = (raise: boolean) => {
-      const modal = Array.from(document.querySelectorAll("dialog")).filter((dialog) => dialog.matches(":modal")).pop()
+      const modal = Array.from(document.querySelectorAll("dialog"))
+        .filter((dialog) => dialog.matches(":modal"))
+        .pop()
       const parent = modal ?? document.documentElement
       const open = host.matches(":popover-open")
       if (!raise && open && host.parentNode === parent) return
@@ -480,8 +800,8 @@ function drawCapsule({capsule, dark}: {capsule: CapsuleMenuRect; dark: boolean})
     // Another popover.
     document.addEventListener("toggle", (event) => event.target !== host && place(true), {capture: true})
   }
-  if (document.documentElement) draw()
-  else document.addEventListener("DOMContentLoaded", draw, {once: true})
+  if (document.documentElement) start()
+  else document.addEventListener("DOMContentLoaded", start, {once: true})
 }
 
 /**
@@ -500,7 +820,9 @@ function controlsUnder(capsule: CapsuleMenuRect): string[] {
     // `fixed`: the control, or a container between it and `node`, is fixed, so containers above it neither clip nor
     // scroll it, up to the one it's fixed in: a transform (`translate`, `rotate` and `scale` too), filter or containment makes a container hold its fixed
     // descendants, and that one clips them again.
-    let pinned = false, scrolled = false, fixed = false
+    let pinned = false,
+      scrolled = false,
+      fixed = false
     for (let node: HTMLElement | null = element; node; node = node.parentElement) {
       const style = getComputedStyle(node)
       const holdsFixed =
@@ -530,7 +852,10 @@ function controlsUnder(capsule: CapsuleMenuRect): string[] {
     const overlaps =
       right > left &&
       bottom > top &&
-      left < capsule.left + capsule.width && right > capsule.left && top < capsule.top + capsule.height && bottom > capsule.top
+      left < capsule.left + capsule.width &&
+      right > capsule.left &&
+      top < capsule.top + capsule.height &&
+      bottom > capsule.top
     if (!overlaps || scrolled || (window.scrollY > 0 && !pinned)) continue
     const name = element.getAttribute("aria-label") || element.textContent?.trim().replace(/\s+/g, " ").slice(0, 40)
     found.push(`"${name || element.tagName.toLowerCase()}"`)

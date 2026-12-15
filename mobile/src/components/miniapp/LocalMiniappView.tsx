@@ -14,6 +14,8 @@ import SlowLoadBar from "@/components/miniapp/SlowLoadBar"
 import {BgTimer, engine, SETTINGS, useSetting} from "@mentra/engine"
 import {
   MiniappView,
+  type MiniappChrome,
+  type MiniappChromeEvent,
   type MiniappScreen,
   type MiniappViewHandle,
   type MiniappViewStatus,
@@ -312,10 +314,16 @@ function LocalMiniappView({
     return () => setForceGestureEnabled(false)
   }, [webViewCanGoBack, setForceGestureEnabled])
 
+  // The Back, action and tabs the page declares, which the capsule draws; a press goes back to the page.
+  const [chrome, setChrome] = useState<MiniappChrome | undefined>(undefined)
+  const pressChrome = useCallback((event: MiniappChromeEvent) => miniappViewRef.current?.pressChrome(event), [])
+
   useRegisterCapsule({
     packageName: packageName as string,
     viewShotRef,
     visibleOnRoutes: ["/intentionally-not-a-real-route"],
+    chrome,
+    onChromePress: pressChrome,
     onBackPress: handleWebViewBack,
     onClosePress: () => {
       navigationActive.current = false
@@ -446,6 +454,7 @@ function LocalMiniappView({
             onStatus={handleStatus}
             onExit={handleTerminate}
             onCanGoBackChange={setWebViewCanGoBack}
+            onChromeChange={setChrome}
             prepareScreen={prepareScreen}
             beforeContentScript={storageKeeperScript}
             holdSource={holdSource}

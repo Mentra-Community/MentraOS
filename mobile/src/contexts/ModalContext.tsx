@@ -137,6 +137,9 @@ const SHOW = {duration: 280, easing: Easing.out(Easing.cubic)}
 const HIDE = {duration: 220, easing: Easing.in(Easing.cubic)}
 /** A drag past this distance or speed answers with cancel; less springs the sheet back. */
 const DISMISS_DISTANCE = 96
+/** A window at least this wide shows the alert sheet floating, FLOATING_SHEET_WIDTH points wide. */
+const FLOATING_SHEET_MIN_WINDOW = 600
+const FLOATING_SHEET_WIDTH = 520
 const DISMISS_VELOCITY = 800
 const BUTTON_TEXT: TextStyle = {fontSize: 16}
 /** The label style the Button preset ends up with, for measuring labels outside a button. */
@@ -234,7 +237,10 @@ function SheetButtons({
 
 export function ModalProvider({children}: {children: ReactNode}) {
   const insets = useSafeAreaInsets()
-  const {height: windowHeight} = useWindowDimensions()
+  const {width: windowWidth, height: windowHeight} = useWindowDimensions()
+  // On a wide window (a foldable open, a phone on its side) the sheet floats at a readable width instead of spanning
+  // the screen, as iOS presents sheets on a regular-width window.
+  const floatingSide = windowWidth >= FLOATING_SHEET_MIN_WINDOW ? (windowWidth - FLOATING_SHEET_WIDTH) / 2 : 0
 
   const queue = useRef<QueuedAlert[]>([])
   const nextId = useRef(1)
@@ -400,7 +406,17 @@ export function ModalProvider({children}: {children: ReactNode}) {
           <GestureDetector gesture={drag}>
             <Animated.View
               key={current.id}
-              style={[sheetStyle, {maxHeight: windowHeight * 0.9, paddingBottom: Math.max(insets.bottom, 16) + 8}]}
+              style={[
+                sheetStyle,
+                {maxHeight: windowHeight * 0.9, paddingBottom: Math.max(insets.bottom, 16) + 8},
+                floatingSide > 0 && {
+                  left: floatingSide,
+                  right: floatingSide,
+                  bottom: Math.max(insets.bottom, 16),
+                  paddingBottom: 24,
+                  borderRadius: 24,
+                },
+              ]}
               className="absolute bottom-0 left-0 right-0 rounded-t-3xl bg-background px-6"
               testID="alert.sheet">
               <View className="h-6 items-center justify-center">

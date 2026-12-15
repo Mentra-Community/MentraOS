@@ -896,6 +896,22 @@ const mockIslandEntries = () => {
     // The host's copy of miniapp screens' localStorage (real, over the MMKV mock); one data partition.
     ...jest.requireActual("./modules/engine/src/services/miniappWebStorage"),
     resolveMiniappDataPartition: jest.fn(() => ({id: "test-partition", personalUserId: "test-user"})),
+    // Which side of the screen has a status column, and that column's measurements: pure, so screens get the real ones.
+    ...(({
+      sideColumnEdge,
+      SIDE_COLUMN_AXIS,
+      SIDE_COLUMN_CAPSULE_TOP,
+      SIDE_COLUMN_CONTROL,
+      SIDE_COLUMN_GAP,
+      SIDE_COLUMN_RAIL_BOTTOM,
+    }) => ({
+      sideColumnEdge,
+      SIDE_COLUMN_AXIS,
+      SIDE_COLUMN_CAPSULE_TOP,
+      SIDE_COLUMN_CONTROL,
+      SIDE_COLUMN_GAP,
+      SIDE_COLUMN_RAIL_BOTTOM,
+    }))(jest.requireActual("./modules/engine/src/utils/miniappGlobalsScript")),
     __esModule: true,
     // Real glasses store + its selectors/helpers (useGlassesStore, selectors,
     // waitForGlassesState, getGlasesInfoPartial, getGlassesSystemTimeMs, predicates)

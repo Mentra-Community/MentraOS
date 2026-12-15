@@ -1,23 +1,27 @@
 import {useEffect} from "react"
-import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
+import {ScrollText} from "lucide-react"
+import {MiniappHeader, useCapsuleAction, useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
 
-import {BottomNav, type Tab} from "./components/BottomNav"
-import {Header} from "./components/Header"
 import {ScriptView} from "./components/ScriptView"
 import {SettingsView} from "./components/SettingsView"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useTeleprompter} from "./hooks/useTeleprompter"
 import {HEADER_FROM, HEADER_TO} from "./lib/theme"
 
+type Page = "script" | "settings"
+
+/** The header's colour: the band on a phone, the icon's tile where the Mentra App draws no band. */
+const HEADER_COLOR = `linear-gradient(90deg, ${HEADER_FROM}, ${HEADER_TO})`
+
 /**
  * App — the WebView root for the teleprompter miniapp.
  *
  * The background JSContext owns all teleprompter logic; this UI is a thin
- * control surface over the channel bus. Two tabs: the Script cockpit
- * (preview + transport + editor) and Settings.
+ * control surface over the channel bus. One screen, the Script cockpit
+ * (preview + transport + editor), with Settings behind the capsule's gear.
  */
 export function App() {
-  const [activeTab, setActiveTab] = useHistoryState<Tab>("tab", "script")
+  const [page, setPage] = useHistoryState<Page>("page", "script")
   const scheme = useColorScheme()
   const {insets} = useSafeArea()
 
@@ -26,65 +30,80 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", scheme === "dark")
   }, [scheme])
-  const {developerMode, holdHandlers} = useDeveloperMode()
+  const {developerMode, onVersionTap} = useDeveloperMode()
   const tp = useTeleprompter()
+  useCapsuleAction(page === "script" ? {icon: "settings", label: "Settings", onPress: () => setPage("settings")} : null)
 
   return (
+    // Nothing between this root and the header clips: the header's band runs up under the status bar.
     <div
-      className="w-screen h-screen flex overflow-hidden font-sans"
+      className="w-screen h-screen flex flex-col overflow-hidden font-sans bg-zinc-100 dark:bg-zinc-950"
       style={{
-        backgroundImage: `linear-gradient(90deg, ${HEADER_FROM}, ${HEADER_TO})`,
         paddingTop: insets.top,
         paddingBottom: insets.bottom,
         paddingLeft: insets.left,
         paddingRight: insets.right,
       }}>
-      <div className="min-h-0 flex-1 bg-zinc-100 dark:bg-zinc-950 flex flex-col overflow-hidden">
-        <Header connected={tp.connected} />
-
-        <div className="flex-1 min-h-0 overflow-hidden">
-          {!tp.settings ? (
-            <div className="flex items-center justify-center h-full">
-              <p className="text-zinc-400 dark:text-zinc-500 text-sm">Loading…</p>
-            </div>
-          ) : activeTab === "settings" ? (
-            <SettingsView
-              settings={tp.settings}
-              onSetWpm={tp.setWpm}
-              onSetLines={tp.setLines}
-              onSetWidth={tp.setWidth}
-              onSetAutoRestart={tp.setAutoRestart}
-              onSetShowTimecode={tp.setShowTimecode}
+      {page === "settings" ? (
+        <MiniappHeader title="Settings" color={HEADER_COLOR} onBack={() => setPage("script")} />
+      ) : (
+        <MiniappHeader
+          title="Teleprompter"
+          icon={<ScrollText strokeWidth={2.2} />}
+          color={HEADER_COLOR}
+          right={
+            <span
+              className={`w-2.5 h-2.5 rounded-full bg-current transition-opacity ${
+                tp.connected ? "opacity-100" : "opacity-40"
+              }`}
+              title={tp.connected ? "Connected" : "Connecting…"}
             />
-          ) : (
-            <ScriptView
-              settings={tp.settings}
-              status={tp.status}
-              onSetScript={tp.setScript}
-              onPlay={tp.play}
-              onPause={tp.pause}
-              onRestart={tp.restart}
-              onSeek={tp.seek}
-              onNudge={tp.nudge}
-              onSetVoiceFollow={tp.setVoiceFollow}
-            />
-          )}
-        </div>
+          }
+        />
+      )}
 
-        {developerMode && tp.status && (
-          <div className="w-full px-4 py-1.5 bg-zinc-900 text-zinc-300 text-[11px] font-mono flex items-center justify-between">
-            <span>
-              w {tp.status.wordIndex}/{tp.status.totalWords} · ln {tp.status.topLine}/{tp.status.totalLines}
-            </span>
-            <span>
-              {tp.status.state}
-              {tp.status.voiceMode ? " · voice" : " · timed"} · disp {tp.status.hasDisplay ? "1" : "0"}
-            </span>
+      <div className="flex-1 min-h-0 overflow-hidden">
+        {!tp.settings ? (
+          <div className="flex items-center justify-center h-full">
+            <p className="text-zinc-400 dark:text-zinc-500 text-sm">Loading…</p>
           </div>
+        ) : page === "settings" ? (
+          <SettingsView
+            settings={tp.settings}
+            onSetWpm={tp.setWpm}
+            onSetLines={tp.setLines}
+            onSetWidth={tp.setWidth}
+            onSetAutoRestart={tp.setAutoRestart}
+            onSetShowTimecode={tp.setShowTimecode}
+            developerMode={developerMode}
+            onVersionTap={onVersionTap}
+          />
+        ) : (
+          <ScriptView
+            settings={tp.settings}
+            status={tp.status}
+            onSetScript={tp.setScript}
+            onPlay={tp.play}
+            onPause={tp.pause}
+            onRestart={tp.restart}
+            onSeek={tp.seek}
+            onNudge={tp.nudge}
+            onSetVoiceFollow={tp.setVoiceFollow}
+          />
         )}
-
-        <BottomNav activeTab={activeTab} onTabChange={setActiveTab} settingsHoldHandlers={holdHandlers} />
       </div>
+
+      {developerMode && tp.status && (
+        <div className="w-full px-4 py-1.5 bg-zinc-900 text-zinc-300 text-[11px] font-mono flex items-center justify-between">
+          <span>
+            w {tp.status.wordIndex}/{tp.status.totalWords} · ln {tp.status.topLine}/{tp.status.totalLines}
+          </span>
+          <span>
+            {tp.status.state}
+            {tp.status.voiceMode ? " · voice" : " · timed"} · disp {tp.status.hasDisplay ? "1" : "0"}
+          </span>
+        </div>
+      )}
     </div>
   )
 }

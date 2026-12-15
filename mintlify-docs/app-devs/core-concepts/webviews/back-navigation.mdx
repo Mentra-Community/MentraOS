@@ -51,26 +51,40 @@ import { MiniappHeader } from "@mentra/miniapp/ui";
 <MiniappHeader title="Settings" onBack={() => history.back()} />
 ```
 
-## Tabs, dialogs, and screens: `useHistoryState`
+`onBack` is also how the Mentra App knows the screen has a way back. On a screen that keeps each app's controls in a column at its side, such as a foldable's cover screen, the app draws Back there instead of in your header, and calls the same handler.
 
-For UI state that is not a route, such as tabs, dialogs, sheets, pickers, or a multi-step screen, use `useHistoryState` from `@mentra/miniapp/ui`. It works like `useState`, except that the phone's back gesture undoes each change.
+## Dialogs and screens: `useHistoryState`
+
+For UI state that is not a route, such as a screen opened from another, a dialog, a sheet, a picker, or a multi-step flow, use `useHistoryState` from `@mentra/miniapp/ui`. It works like `useState`, except that the phone's back gesture undoes each change.
 
 ```tsx
-import { useHistoryState } from "@mentra/miniapp/ui";
+import { MiniappHeader, useCapsuleAction, useHistoryState } from "@mentra/miniapp/ui";
 
 export function App() {
-  const [tab, setTab] = useHistoryState<"home" | "settings">("tab", "home");
+  const [page, setPage] = useHistoryState<"home" | "settings">("page", "home");
   const [pickerOpen, setPickerOpen] = useHistoryState("languagePicker", false);
+  // Settings opens from the capsule's action, and Back returns from it.
+  useCapsuleAction(
+    page === "home" ? { icon: "settings", label: "Settings", onPress: () => setPage("settings") } : null,
+  );
 
   return (
     <>
-      {tab === "home" ? <Home onOpenPicker={() => setPickerOpen(true)} /> : <Settings />}
+      {page === "home" ? (
+        <Home onOpenPicker={() => setPickerOpen(true)} />
+      ) : (
+        <>
+          <MiniappHeader title="Settings" onBack={() => setPage("home")} />
+          <Settings />
+        </>
+      )}
       {pickerOpen && <LanguagePicker onClose={() => setPickerOpen(false)} />}
-      <BottomNav active={tab} onSelect={setTab} />
     </>
   );
 }
 ```
+
+Tabs are different: switching between a miniapp's sections is not a step that back undoes, so keep the selected tab of [`<MiniappTabs>`](/app-devs/core-concepts/webviews/safe-areas#tabs-miniapptabs) in plain `useState`.
 
 | Action | Result |
 |---|---|

@@ -16,6 +16,7 @@ import {useMiniappZoomContentStyle} from "@/effects/MiniappZoom"
 import {useOpensHeldStore} from "@/stores/miniappLaunch"
 import {cancelMiniappLinkOpens, useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
 import {
+  dismissMiniappZoom,
   LINK_ZOOM_KEY,
   playMiniappZoomOpen,
   prepareMiniappZoom,
@@ -58,6 +59,8 @@ function OpeningScreen() {
     return () => {
       current = false
       endZooming()
+      // A link that asks first, can't be opened or was stopped closes this screen mid-zoom: its surface goes too.
+      dismissMiniappZoom("link")
     }
     // Once, as it appears: the colour is fixed then.
     // eslint-disable-next-line react-hooks/exhaustive-deps

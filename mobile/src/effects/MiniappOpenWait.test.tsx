@@ -4,6 +4,7 @@ import {useRef} from "react"
 
 import {DEFAULT_MINIAPPS_IDLE, useDefaultMiniappsStore} from "@/stores/defaultMiniapps"
 import {startMiniappOpenWait, useMiniappOpenWaitStore} from "@/stores/miniappOpenWait"
+import {zoomOwner, zoomPhase} from "@/stores/miniappZoom"
 
 import {MiniappOpenWait} from "./MiniappOpenWait"
 
@@ -117,4 +118,18 @@ test("closing leaves the wait, and nothing opens afterwards", async () => {
 
   await act(async () => setApps([ai]))
   expect(open).not.toHaveBeenCalled()
+})
+
+test("a wait closed before its zoom has played takes the zoom's surface with it", async () => {
+  startMiniappOpenWait(
+    ai,
+    jest.fn(async () => {}),
+  )
+  render(<MiniappOpenWait />)
+  expect(zoomOwner.value).toBe("wait")
+  expect(zoomPhase.value).toBe("pending")
+
+  await act(async () => fireEvent.press(screen.getByTestId("miniapp-open-wait.close")))
+  expect(screen.queryByTestId("miniapp-open-wait")).toBeNull()
+  expect(zoomPhase.value).toBe("idle")
 })

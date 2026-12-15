@@ -17,7 +17,7 @@ index 1b5c4c9..99a1845 100644
          if(mHasOnOpenWindowEvent) {
              newWebView.setWebViewClient(new WebViewClient(){
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
-index 80c6803..5fa57ac 100644
+index 80c6803..94259a9 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
 @@ -12,12 +12,14 @@ import android.view.View;
@@ -156,7 +156,19 @@ index 80c6803..5fa57ac 100644
      }
  
      @Override
-@@ -309,6 +396,18 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -253,6 +340,11 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+             this.bridgeListener = new WebViewCompat.WebMessageListener() {
+               @Override
+               public void onPostMessage(@NonNull WebView view, @NonNull WebMessageCompat message, @NonNull Uri sourceOrigin, boolean isMainFrame, @NonNull JavaScriptReplyProxy replyProxy) {
++                // MentraOS patch: the bridge is the page's own. Every frame in the page gets this object too,
++                // whatever it shows, and what a frame posts is not the page's.
++                if (!isMainFrame) {
++                  return;
++                }
+                 RNCWebView.this.onMessage(message.getData(), sourceOrigin.toString());
+               }
+             };
+@@ -309,6 +401,18 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
      }
  
      public void callInjectedJavaScriptBeforeContentLoaded() {
@@ -175,7 +187,7 @@ index 80c6803..5fa57ac 100644
          if (getSettings().getJavaScriptEnabled() &&
                  injectedJSBeforeContentLoaded != null &&
                  !TextUtils.isEmpty(injectedJSBeforeContentLoaded)) {
-@@ -317,6 +416,55 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -317,6 +421,55 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
          }
      }
  
@@ -1462,7 +1474,7 @@ index 1f637c1..b9d0668 100644
  @property (nonatomic, assign) BOOL pullToRefreshEnabled;
  @property (nonatomic, assign) BOOL refreshControlLightMode;
 diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
-index 3890426..8680065 100644
+index 3890426..a8af6b8 100644
 --- a/apple/RNCWebViewImpl.m
 +++ b/apple/RNCWebViewImpl.m
 @@ -9,6 +9,7 @@
@@ -1512,7 +1524,19 @@ index 3890426..8680065 100644
    }
    if (_javaScriptCanOpenWindowsAutomatically) {
      [prefs setValue:@TRUE forKey:@"javaScriptCanOpenWindowsAutomatically"];
-@@ -827,6 +841,72 @@ RCTAutoInsetsProtocol>
+@@ -796,6 +810,11 @@ RCTAutoInsetsProtocol>
+       _onLoadingFinish(event);
+     }
+   } else if ([message.name isEqualToString:MessageHandlerName]) {
++    // MentraOS patch: the bridge is the page's own. A frame in the page has no window.ReactNativeWebView,
++    // but can reach this handler by its name, and what a frame posts is not the page's.
++    if (!message.frameInfo.isMainFrame) {
++      return;
++    }
+     if (_onMessage) {
+       NSMutableDictionary<NSString *, id> *event = [self baseEvent];
+       [event addEntriesFromDictionary: @{@"data": message.body}];
+@@ -827,6 +846,72 @@ RCTAutoInsetsProtocol>
    }
  }
  
@@ -1585,7 +1609,7 @@ index 3890426..8680065 100644
  - (void)setContentInset:(UIEdgeInsets)contentInset
  {
  #if !TARGET_OS_OSX
-@@ -853,7 +933,7 @@ RCTAutoInsetsProtocol>
+@@ -853,7 +938,7 @@ RCTAutoInsetsProtocol>
    NSString *html = [RCTConvert NSString:_source[@"html"]];
    if (html) {
      NSURL *baseURL = [RCTConvert NSURL:_source[@"baseUrl"]];
@@ -1594,7 +1618,7 @@ index 3890426..8680065 100644
        baseURL = [NSURL URLWithString:@"about:blank"];
      }
      [_webView loadHTMLString:html baseURL:baseURL];
-@@ -871,6 +951,12 @@ RCTAutoInsetsProtocol>
+@@ -871,6 +956,12 @@ RCTAutoInsetsProtocol>
    NSURLRequest *request = [self requestForSource:_source];
    __weak WKWebView *webView = _webView;
    NSString *allowingReadAccessToURL = _allowingReadAccessToURL;
@@ -1607,7 +1631,7 @@ index 3890426..8680065 100644
  
    [self syncCookiesToWebView:^{
      // Add observer to sync cookies from webview to sharedHTTPCookieStorage
-@@ -1362,6 +1448,12 @@ RCTAutoInsetsProtocol>
+@@ -1362,6 +1453,12 @@ RCTAutoInsetsProtocol>
      BOOL isTopFrame = [request.URL isEqual:request.mainDocumentURL];
      BOOL hasTargetFrame = navigationAction.targetFrame != nil;
  
@@ -1620,7 +1644,7 @@ index 3890426..8680065 100644
      if (_onOpenWindow && !hasTargetFrame) {
        // When OnOpenWindow should be called, we want to prevent the navigation
        // If not prevented, the `decisionHandler` is called first and after that `createWebViewWithConfiguration` is called
-@@ -1629,6 +1721,9 @@ didFinishNavigation:(WKNavigation *)navigation
+@@ -1629,6 +1726,9 @@ didFinishNavigation:(WKNavigation *)navigation
     */
    NSURLRequest *request = [self requestForSource:self.source];
  

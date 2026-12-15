@@ -1,6 +1,6 @@
 ---
-title: "Safe areas & the capsule menu"
-description: "Lay out your webview UI around the host chrome: notch insets and the floating capsule menu."
+title: "Safe areas, header & controls"
+description: "Lay out your webview UI around the host chrome, and let the Mentra App place your header, Back, action and tabs on every screen shape."
 icon: "crop"
 ---
 
@@ -39,8 +39,13 @@ function App() {
 }
 ```
 
-The host injects these values before your content loads. The hook reads them once
-at mount. They don't change at runtime today, so there's nothing to re-render on.
+The host injects these values before your content loads, and sends new ones when
+the screen changes: the phone rotates, or a foldable such as iPhone Duo opens or
+closes. `useSafeArea()` re-renders with them, and so do `useCapsuleHeaderStyle()`
+and `<MiniappHeader>`. The `--mentra-safe-*` and `--mentra-capsule-*` CSS
+variables update at the same moment. Code outside React can listen for the
+`MENTRAOS_LAYOUT_EVENT` event on `window`, exported from `@mentra/miniapp`, and
+read `getMentraOSGlobals()` again.
 
 ## `useSafeArea()`
 
@@ -49,7 +54,8 @@ Returns an object with two fields.
 | Field | Type | Description |
 |---|---|---|
 | `insets` | `MiniappSafeAreaInsets` | Pixel insets around the WebView content. Apply as padding on your root element. |
-| `capsuleMenu` | `MiniappCapsuleMenuRect \| null` | Bounding rect of the host's floating capsule menu. `null` when the host doesn't render one (e.g. older builds). |
+| `capsuleMenu` | `MiniappCapsuleMenuRect \| null` | Bounding rect of the host's floating capsule menu. `null` when no capsule sits over your page: the host doesn't render one (e.g. older builds), or it draws it in a side status column (a foldable's cover screen). |
+| `sideColumn` | `"left" \| "right" \| null` | The side of the screen's status column, where the host draws the capsule and your controls. `null` on a screen without one, such as a phone. |
 
 `insets` always has all four sides, defaulting to `0` when the host provides none
 (for example, a browser preview):
@@ -77,6 +83,41 @@ interactive elements out from under the menu, since taps there reach the host.
 Coordinates are in CSS pixels. Always handle `capsuleMenu === null` so your layout
 still works outside the Mentra App and on hosts that don't draw a menu.
 </Note>
+
+On iPhone Duo folded, and opened in landscape, the system keeps the clock and
+each app's own controls in a column at one side of the screen. The Mentra App
+draws the capsule there, as a vertical pill under the clock, and `capsuleMenu`
+is `null`: your header gets the whole top row. That column is in `insets.right`
+(or `insets.left`), so a page padded by its insets keeps clear of it. The
+`--mentra-capsule-*` CSS variables keep the header row's top and height there,
+with a width of `0px`.
+
+You don't lay out for that screen yourself. Say what your screen has (a header,
+a way back, one action, tabs) with the components below, and the Mentra App puts
+each where that screen keeps it:
+
+| Your screen has | On a phone | With a side column |
+|---|---|---|
+| A header (`<MiniappHeader>`) | A band of your color up under the status bar, title at its left | The title on the page, your icon on a tile of your color |
+| A way back (`onBack`) | A chevron at the header's left | A round Back button in the column, under the capsule |
+| One action (`useCapsuleAction`) | The capsule's first button, beside minimize and close | A round button in the column, under Back |
+| Tabs (`<MiniappTabs>`) | A bar at the foot of your page | A rail at the foot of the column |
+
+A sheet, drawer or dialog that your page draws over itself, with `position:
+fixed`, isn't padded by your page's root: keep it out of the column too, or the
+capsule and your tabs sit on top of it. The SDK's `<Sheet>` does. For your own,
+use the CSS variables:
+
+```css
+.drawer {
+  position: fixed;
+  bottom: 0;
+  left: var(--mentra-safe-left, 0px);
+  right: var(--mentra-safe-right, 0px);
+}
+```
+
+Its dimming can still cover the whole screen.
 
 ## `useCapsuleHeaderStyle()`
 
@@ -114,10 +155,23 @@ a left child and a right child split to opposite ends of the row.
 
 ## `<MiniappHeader>`
 
-For a stock header, `<MiniappHeader>` renders the aligned row for you. It has three
-slots (`left`, `title`, `right`) and respects the safe area and capsule menu the
-same way. It also accepts every `useCapsuleHeaderStyle()` option as a prop. Render
-it inside a root that is already padded by `insets`, as in the first example.
+`<MiniappHeader>` is your miniapp's header on every screen shape. Give it the
+title, your icon and your color:
+
+```tsx
+<MiniappHeader title="Teleprompter" icon={<ScrollText />} color="#16a34a" />
+```
+
+On a phone that is a band of your color that runs up under the status bar, with
+the icon and title at its left and the capsule at its right. On a screen with a
+side column there is no band: the title is on the page with the icon on a tile of
+your color, and the top row is yours. Without `color` it is a plain row on the
+page. `left` and `right` are slots for anything else, and it accepts every
+`useCapsuleHeaderStyle()` option as a prop.
+
+Render it first inside a root that is already padded by `insets`, as in the first
+example, with nothing between the two that clips (`overflow: hidden`): the band
+reaches the top of the screen through that padding.
 
 ```tsx
 import { MiniappHeader, useSafeArea } from "@mentra/miniapp/react";
@@ -147,16 +201,121 @@ function App() {
 | Prop | Type | Description |
 |---|---|---|
 | `title` | `ReactNode` | A string renders as a semantic `<h1>`. Pass a node for custom markup. |
-| `left` | `ReactNode` | Left slot, typically a back button or logo. Overrides `onBack` if both are set. |
-| `onBack` | `() => void` | Renders a back chevron in the left slot that calls this handler. Ignored when `left` is set. |
-| `right` | `ReactNode` | Right slot, typically a badge or action buttons. Sits to the left of the capsule. |
+| `icon` | `ReactNode` | Your miniapp's icon, beside the title: an SVG or an image. |
+| `color` | `string` | Your miniapp's color: any CSS background, a gradient included. The band on a phone, the tile behind `icon` on a screen with a side column. |
+| `foreground` | `string` | The color of the title and icon on the band. Default white. |
+| `left` | `ReactNode` | Left slot, typically a logo. Overrides `onBack` if both are set. |
+| `onBack` | `() => void` | This screen goes back to another of yours. A back chevron in the left slot on a phone; the host's Back button in the side column. Ignored when `left` is set. |
+| `right` | `ReactNode` | Right slot, typically a status badge. Sits to the left of the capsule. The screen's one action goes to `useCapsuleAction` instead. |
 | `className` | `string` | Applied to the header element. |
 | `style` | `CSSProperties` | Inline overrides merged over the computed layout style. |
 | `bottomSpacer` | `boolean` | Adds an 8px spacer below the header so the next content isn't flush against it. Default `true`. |
 
 `<MiniappHeader>` also forwards `leftPadding`, `rightGap`, `fallbackHeight`, and
-`fallbackMarginTop` through to the underlying `useCapsuleHeaderStyle()`. The
-component ships only the layout, so use `className` or `style` for colors and fonts.
+`fallbackMarginTop` through to the underlying `useCapsuleHeaderStyle()`. Use
+`className` or `style` for fonts and anything else of your own.
+
+## One action: `useCapsuleAction()`
+
+A screen has room for one control at its top right, and the capsule is already
+there. Declare the action and the Mentra App draws it: the capsule's first
+button on a phone, a round button under the capsule on a screen with a side
+column. Use it for Settings, the account, or Info, instead of a tab or a button
+of your own in the header.
+
+```tsx
+import { useCapsuleAction, useHistoryState } from "@mentra/miniapp/ui";
+
+function App() {
+  const [page, setPage] = useHistoryState<"home" | "settings">("page", "home");
+  useCapsuleAction(
+    page === "home"
+      ? { icon: "settings", label: "Settings", onPress: () => setPage("settings") }
+      : null,
+  );
+  // ...
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `icon` | `"settings" \| "account" \| "info" \| "help" \| "more" \| "add" \| "search" \| "share" \| "edit"` | One of the icons the host draws in its own style. |
+| `label` | `string` | What a screen reader says, such as "Settings". |
+| `avatar` | `string` | Initials drawn in place of the icon, as an account's picture. |
+| `onPress` | `() => void` | Called when the person presses it. |
+
+Pass `null` on a screen that has none, such as a sub-screen with Back. A page has
+one action at a time.
+
+## Tabs: `<MiniappTabs>`
+
+For a miniapp with two to five sections. On a phone the tabs are a bar at the
+foot of your page; on a screen with a side column the Mentra App draws them as a
+rail at the foot of that column, and your page keeps its full height.
+
+```tsx
+import { useState } from "react";
+import { MiniappTabs } from "@mentra/miniapp/ui";
+
+const [tab, setTab] = useState<"notes" | "search">("notes");
+
+<MiniappTabs
+  value={tab}
+  onChange={setTab}
+  tint="#dc2626"
+  tabs={[
+    { id: "notes", label: "Notes", icon: <FileText /> },
+    { id: "search", label: "Search", icon: <Search /> },
+  ]}
+/>
+```
+
+Put it last in a root that pads the safe area and is laid out as a column, with
+nothing between them that clips: the bar's surface runs out to the screen's
+sides and its foot. Icons are SVG elements, such as lucide-react's. Keep the selected tab in plain state rather than in history:
+switching tabs is not a step that Back undoes. Settings is not a tab: it is the
+screen's action.
+
+| Prop | Type | Description |
+|---|---|---|
+| `tabs` | `Array<{ id, label, icon? }>` | Two to five tabs. |
+| `value` | `string` | The selected tab's id. |
+| `onChange` | `(id) => void` | Called with the tab the person chose. |
+| `tint` | `string` | The selected tab's color. Defaults to the SDK's accent. |
+| `className`, `style` | | Applied to the bar on a phone. |
+
+## Wide windows: `<MiniappColumn>`
+
+On a foldable opened, or a tablet, text that runs from edge to edge is too long
+to read, and a full-width button is a bar across the screen. The Mentra App's own
+screens keep to a centered column 672 points wide, and its buttons stop at 480.
+`<MiniappColumn>` gives your page the same; on a phone it changes nothing.
+
+```tsx
+import { MiniappColumn } from "@mentra/miniapp/ui";
+
+<MiniappColumn>
+  {/* the page's content */}
+  <MiniappColumn width="button">
+    <button>Start</button>
+  </MiniappColumn>
+</MiniappColumn>
+```
+
+`width` is `"page"` (672, the default), `"button"` (480) or a number of your own.
+Keep your page's background outside the column, so it still reaches the edges.
+`<MiniappHeader>` and `<MiniappTabs>` line up with it by themselves.
+
+## Older versions of the Mentra App
+
+A Mentra App from before it drew these controls doesn't know them, and your
+miniapp still works there: `<MiniappHeader>` draws the action as a button at its
+right and Back as its chevron, and `<MiniappTabs>` draws its own bar, on every
+screen. You write nothing for it. If you build a header of your own, put
+`<CapsuleActionButton />` where its action should go: it draws the action on
+such an app and nothing on a current one. For its Back, call
+`useHostBack(onBack)` and draw your own button unless it returns `true`: the
+Mentra App draws Back itself on a screen with a side column.
 
 ## Status bar and home indicator colors
 
