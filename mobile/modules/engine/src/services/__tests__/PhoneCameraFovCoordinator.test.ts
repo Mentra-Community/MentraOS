@@ -23,12 +23,15 @@ beforeEach(() => {
 })
 
 describe("PhoneCameraFovCoordinator", () => {
-  test("preserves the camera_busy code and leaves a rejected override available for retry", async () => {
+  test("passes through the SDK rejection without claiming a lease and allows a retry", async () => {
     const coordinator = new PhoneCameraFovCoordinator()
     const busy = Object.assign(new Error("Capture in progress"), {code: "camera_busy"})
     setCameraFovOverride.mockRejectedValueOnce(busy)
 
-    await expect(coordinator.setOverride("com.a", {fov: 118})).rejects.toMatchObject({code: "camera_busy"})
+    await expect(coordinator.setOverride("com.a", {fov: 118})).rejects.toMatchObject({
+      code: "camera_busy",
+      message: "Capture in progress",
+    })
     expect(coordinator.getDiagnosticSnapshot().owners).toEqual([])
 
     await coordinator.setOverride("com.a", {fov: 118})
