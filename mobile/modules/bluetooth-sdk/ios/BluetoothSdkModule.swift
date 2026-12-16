@@ -202,13 +202,13 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("setDefaultDevice") { (device: [String: Any]?) in
             await MainActor.run {
-                self.bluetoothSdk().setDefaultDevice(Device(dictionary: device))
+                self.bluetoothSdk().setDefaultDevice(device.flatMap { Device(values: $0) })
             }
         }
 
         AsyncFunction("connectWithOptions") { (device: [String: Any], options: [String: Any]) in
             try await MainActor.run {
-                guard let target = Device(dictionary: device) else {
+                guard let target = Device(values: device) else {
                     throw BluetoothSdkError(
                         code: "invalid_device",
                         message: "connect requires a Device with model and name."
@@ -1252,41 +1252,6 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         var body: [String: Any] = ["error": error.message]
         if let failureCode = error.failureCode { body["code"] = failureCode }
         sendEvent("pair_failure", body)
-    }
-}
-
-private extension Device {
-    init?(dictionary values: [String: Any]?) {
-        guard let values else { return nil }
-        guard let model = values["model"] as? String ?? values["deviceModel"] as? String else { return nil }
-        guard let name = values["name"] as? String ?? values["deviceName"] as? String else { return nil }
-        let identifier = values["address"] as? String ?? values["deviceAddress"] as? String
-        let rssi: Int?
-        switch values["rssi"] {
-        case let value as Int:
-            rssi = value
-        case let value as Double:
-            rssi = Int(value)
-        case let value as NSNumber:
-            rssi = value.intValue
-        default:
-            rssi = nil
-        }
-        let id = values["id"] as? String
-        self.init(
-            model: DeviceModel.fromDeviceType(model),
-            name: name,
-            identifier: identifier?.isEmpty == true ? nil : identifier,
-            projectName: (values["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            rssi: rssi,
-            id: id,
-            pairingMode: values["pairingMode"] as? Bool,
-            pairingCode: (values["pairingCode"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            // The pairing flow reads it to tell a declined secure pair from a failed legacy one.
-            securePairingCapable: values["securePairingCapable"] as? Bool,
-            // Mentra Live 2 shares `.mentraLive`; the model string picks its manager.
-            productName: model
-        )
     }
 }
 
