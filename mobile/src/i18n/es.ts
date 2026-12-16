@@ -1473,6 +1473,7 @@ const es: LocaleTranslations = {
   navigation: {
     minimizeMiniapp: "Minimizar miniapp",
     closeMiniapp: "Cerrar miniapp",
+    glassesReconnecting: "Gafas desconectadas, reconectando",
     devBuild: "Dev",
     devBuildLastSnapshot: "Dev · última instantánea",
     home: "Inicio",

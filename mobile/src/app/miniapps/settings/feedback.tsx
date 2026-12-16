@@ -1,4 +1,3 @@
-import {useLocalSearchParams} from "expo-router"
 import * as ImagePicker from "expo-image-picker"
 import * as Clipboard from "expo-clipboard"
 import {useRef, useState, type ComponentRef} from "react"
@@ -22,11 +21,12 @@ import showAlert from "@/utils/AlertUtils"
 import {logPermissionAlert} from "@/utils/permissionLog"
 import {useRegisterCapsule} from "@/stores/capsule"
 import {useFeedbackFormOpen} from "@/effects/ScreenshotFeedbackPrompt"
+import {useRouteParams} from "@/components/miniapp/hostedRouteParams"
 import {deploymentStore} from "@/services/deployment"
 
 export default function FeedbackPage() {
   useFeedbackFormOpen()
-  const params = useLocalSearchParams<{
+  const params = useRouteParams<{
     triggerSource?: string
     triggerReason?: string
     sourceRoute?: string

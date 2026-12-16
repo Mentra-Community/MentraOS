@@ -87,7 +87,7 @@ export interface MentraUiGlobal<TChannels extends object = Record<string, unknow
 // already shipped as a separate sub-path for backwards-compat.
 export {MentraProvider, type MentraProviderProps} from "../react/MentraProvider"
 export {CapsuleActionButton, MiniappHeader, type MiniappHeaderProps} from "../react/MiniappHeader"
-export {useCapsuleAction, type CapsuleAction} from "../react/useCapsuleAction"
+export {MAX_CAPSULE_ACTIONS, useCapsuleAction, type CapsuleAction} from "../react/useCapsuleAction"
 export {useHostBack} from "../react/useHostBack"
 export {MiniappTabs, type MiniappTab, type MiniappTabsProps} from "../react/MiniappTabs"
 export {MiniappColumn, MINIAPP_BUTTON_WIDTH, MINIAPP_PAGE_WIDTH, type MiniappColumnProps} from "../react/MiniappColumn"

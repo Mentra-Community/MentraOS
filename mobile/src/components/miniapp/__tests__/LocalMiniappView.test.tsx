@@ -24,6 +24,7 @@ jest.mock("@/effects/CapsuleMenu", () => () => {
   return <View testID="capsule" />
 })
 jest.mock("@/stores/capsule", () => ({useRegisterCapsule: jest.fn()}))
+jest.mock("@/components/home/DeviceStatus", () => ({useGlassesReconnecting: () => false}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 jest.mock("../MiniappSplash", () => (props: {error?: string; label?: string}) => {
   const {Text} = require("react-native")
@@ -581,10 +582,10 @@ describe("the controls a page declares", () => {
   const HOME = {
     type: "mentra_chrome",
     back: false,
-    action: {icon: "settings", label: "Settings"},
+    actions: [{id: "settings", icon: "settings", label: "Settings"}],
     tabs: null,
   }
-  const SETTINGS = {type: "mentra_chrome", back: true, action: null, tabs: null}
+  const SETTINGS = {type: "mentra_chrome", back: true, actions: [], tabs: null}
 
   const post = (view: ReturnType<typeof render>, message: object) =>
     act(() => miniappWebView(view)!.props.onMessage({nativeEvent: {data: JSON.stringify(message)}}))
@@ -601,15 +602,15 @@ describe("the controls a page declares", () => {
     post(view, {type: "page_started"})
     post(view, {type: "ready"})
     post(view, HOME)
-    expect(drawn()).toEqual({back: false, action: {icon: "settings", label: "Settings"}, tabs: null})
+    expect(drawn()).toEqual({back: false, actions: [{id: "settings", icon: "settings", label: "Settings"}], tabs: null})
 
     // To the page's settings and back: each time the page declares before the WebView reports the navigation.
     post(view, SETTINGS)
     act(() => miniappWebView(view)!.props.onLoadStart())
-    expect(drawn()).toEqual({back: true, action: null, tabs: null})
+    expect(drawn()).toEqual({back: true, actions: [], tabs: null})
     post(view, HOME)
     act(() => miniappWebView(view)!.props.onLoadStart())
-    expect(drawn()).toEqual({back: false, action: {icon: "settings", label: "Settings"}, tabs: null})
+    expect(drawn()).toEqual({back: false, actions: [{id: "settings", icon: "settings", label: "Settings"}], tabs: null})
   })
 
   it("end with the document: the next one's shim announces it before the page declares anything", async () => {
@@ -617,12 +618,12 @@ describe("the controls a page declares", () => {
     await finishLaunch()
     post(view, {type: "page_started"})
     post(view, HOME)
-    expect(drawn()!.action).not.toBeNull()
+    expect(drawn()!.actions).toHaveLength(1)
 
     post(view, {type: "page_started"})
-    expect(drawn()).toEqual({back: false, action: null, tabs: null})
+    expect(drawn()).toEqual({back: false, actions: [], tabs: null})
     post(view, SETTINGS)
-    expect(drawn()).toEqual({back: true, action: null, tabs: null})
+    expect(drawn()).toEqual({back: true, actions: [], tabs: null})
   })
 
   it("tell a reloaded page the capsule holds its action, even when it declared it in the update that announced it", async () => {
@@ -644,7 +645,7 @@ describe("the controls a page declares", () => {
       webView.props.onMessage({nativeEvent: {data: JSON.stringify({type: "page_started"})}})
       webView.props.onMessage({nativeEvent: {data: JSON.stringify(HOME)}})
     })
-    expect(drawn()!.action).not.toBeNull()
+    expect(drawn()!.actions).toHaveLength(1)
     expect(layoutUpdates()).toBe(2)
   })
 })

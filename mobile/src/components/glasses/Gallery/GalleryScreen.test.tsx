@@ -36,6 +36,27 @@ jest.mock("expo-router", () => ({
   },
 }))
 const refocus = () => act(() => mockFocusEffects.forEach((effect) => effect()))
+// Another screen comes in front: each focus effect is undone, as when the screen loses the focus.
+const blur = () =>
+  act(() =>
+    mockFocusEffects.forEach((effect) => {
+      const undo = (effect as () => unknown)()
+      if (typeof undo === "function") undo()
+    }),
+  )
+// What the screen gives the capsule: its action and what a press of it does.
+let mockCapsule: {
+  packageName: string
+  visibleOnRoutes?: string[]
+  chrome?: {actions: {id: string; label: string; icon: string}[]}
+  onChromePress?: (event: {type: "action"; id: string}) => void
+}
+jest.mock("@/stores/capsule", () => ({
+  useRegisterCapsule: (registration: typeof mockCapsule) => {
+    mockCapsule = registration
+  },
+}))
+const capsuleActions = () => mockCapsule.chrome?.actions ?? []
 jest.mock("expo-status-bar", () => ({
   StatusBar: ({style}: {style: string}) => {
     const {View} = require("react-native")
@@ -153,7 +174,7 @@ const photos = (count: number, each: (index: number) => Partial<MockFile> = () =
 const style = (element: {props: {style?: unknown}}) =>
   StyleSheet.flatten(element.props.style as never) as never as Record<string, number>
 const open = async () => {
-  render(<GalleryScreen />)
+  render(<GalleryScreen viewShotRef={{current: null}} />)
   await act(async () => {})
 }
 /** Each row of the wall as it is drawn: its height, and its tiles' widths. */
@@ -254,63 +275,65 @@ test("while a sync is being prepared the wall shows a placeholder for each item 
   expect(screen.getAllByTestId("wall-row")).toHaveLength(2)
 })
 
-test("the settings button floats at the top left on the capsule's line, at its height, and opens Gallery Settings", async () => {
+test("Gallery Settings is the capsule's action, its gear, and pressing it opens Gallery Settings", async () => {
   await open()
 
-  const settings = screen.getByRole("button", {name: "Gallery Settings"})
-  // Outside the wall, so it stays put while the photos scroll under it.
-  expect(within(screen.getByTestId("wall")).queryByRole("button", {name: "Gallery Settings"})).toBeNull()
-  const controls = screen.getByTestId("gallery.topLeftControls")
-  expect(within(controls).getByRole("button", {name: "Gallery Settings"})).toBe(settings)
-  // A 48-point touch target centred on the capsule's line, with the 32-point disc inside it 16 from the edge.
-  expect(style(controls)).toMatchObject({
-    position: "absolute",
-    top: CAPSULE.top - 8,
-    left: CAPSULE.side - 8,
-    height: 48,
-  })
-  expect(style(settings)).toMatchObject({width: 48, height: 48})
-  expect(settings.props.hitSlop).toBe(6)
-  // It wears the capsule's look at every scroll position.
-  expect(style(settings.children[0] as never)).toMatchObject({width: CAPSULE.height, height: CAPSULE.height})
-  act(() => mockWall.onScroll({nativeEvent: {contentOffset: {y: SCREEN_HEIGHT}}}))
-  expect(style(settings.children[0] as never)).toMatchObject({width: CAPSULE.height, height: CAPSULE.height})
+  expect(mockCapsule).toMatchObject({packageName: "com.mentra.camera", visibleOnRoutes: ["/asg/gallery"]})
+  expect(capsuleActions()).toEqual([{id: "settings", label: "Gallery Settings", icon: "settings"}])
+  // Gallery draws no gear of its own.
+  expect(screen.queryByRole("button", {name: "Gallery Settings"})).toBeNull()
 
-  fireEvent.press(settings)
+  act(() => mockCapsule.onChromePress?.({type: "action", id: "settings"}))
   expect(useNavigationStore.getState().push).toHaveBeenCalledWith("/asg/gallery-settings")
 })
 
-test("nothing of Gallery's is in the capsule's corner or immediately left of it", async () => {
+test("the capsule's gear is Gallery's only while Gallery is in front", async () => {
   await open()
 
-  // The only control at the top is anchored to the left edge, and the header's text is below the capsule's line.
-  expect(screen.getAllByRole("button").map((button) => button.props.accessibilityLabel)).toEqual(["Gallery Settings"])
-  expect(style(screen.getByTestId("gallery.topLeftControls"))).not.toHaveProperty("right")
+  blur()
+  expect(capsuleActions()).toEqual([])
+  refocus()
+  expect(capsuleActions()).toHaveLength(1)
+})
+
+test("nothing of Gallery's is at the top of the screen until photos are selected", async () => {
+  await open()
+
+  expect(screen.queryByTestId("gallery.topLeftControls")).toBeNull()
+  expect(screen.queryAllByRole("button")).toEqual([])
   expect(style(screen.getByTestId("gallery.header")).paddingTop).toBeGreaterThanOrEqual(CAPSULE.top + CAPSULE.height)
 })
 
-test("an empty gallery still has its title and settings button, and no count", async () => {
+test("an empty gallery still has its title and the capsule's gear, and no count", async () => {
   mockFiles = {}
   await open()
 
   expect(screen.getByText("Gallery")).toBeTruthy()
   expect(screen.queryByText(/\d (photo|video)/)).toBeNull()
   expect(screen.getByText("No photos yet")).toBeTruthy()
-  expect(screen.getByRole("button", {name: "Gallery Settings"})).toBeTruthy()
+  expect(capsuleActions()).toHaveLength(1)
   expect(screen.queryByTestId("wall")).toBeNull()
 })
 
-test("selecting photos swaps the settings button for the selection's controls in the same spot, at the capsule's height", async () => {
+test("selecting photos takes the gear out of the capsule and floats the selection's controls on its line", async () => {
   await open()
 
   fireEvent(screen.getAllByTestId("photo")[0], "longPress")
 
-  expect(screen.queryByRole("button", {name: "Gallery Settings"})).toBeNull()
+  expect(capsuleActions()).toEqual([])
   const controls = screen.getByTestId("gallery.topLeftControls")
+  // Outside the wall, so they stay put while the photos scroll under them.
+  expect(within(screen.getByTestId("wall")).queryByTestId("gallery.topLeftControls")).toBeNull()
   // The count of selected photos.
   expect(within(controls).getByText("1")).toBeTruthy()
-  // The pill fills its 48-point row, which is centred on the capsule's line: 8 points above and below it.
-  expect(style(controls)).toMatchObject({top: CAPSULE.top - 8, height: 48})
+  // The pill fills its 48-point row at the left, which is centred on the capsule's line: 8 points above and below it.
+  expect(style(controls)).toMatchObject({
+    position: "absolute",
+    top: CAPSULE.top - 8,
+    left: CAPSULE.side - 8,
+    height: 48,
+  })
+  expect(style(controls)).not.toHaveProperty("right")
   expect(CAPSULE.top - 8 + 48 / 2).toBe(CAPSULE.top + CAPSULE.height / 2)
   const surface = style(within(controls).getByTestId("gallery.selectionSurface"))
   expect(surface).toMatchObject({top: 0, bottom: 0, borderRadius: 24})
@@ -326,6 +349,10 @@ test("selecting photos swaps the settings button for the selection's controls in
   expect(style(within(controls).getByText("1"))).toMatchObject({fontSize: 18})
   // The header stays where it is, so the photos do not jump.
   expect(within(screen.getByTestId("wall-header")).getByText("Gallery")).toBeTruthy()
+
+  // Leaving the selection gives the capsule its gear again.
+  fireEvent.press(within(controls).UNSAFE_getAllByType(TouchableOpacity)[0])
+  expect(capsuleActions()).toHaveLength(1)
 })
 
 test("the Sync button is the card it was before the redesign, named for what it offers", async () => {
@@ -368,7 +395,7 @@ test("the wall starts at the top when Gallery is opened again, and stays put aft
   mockWall.scrollToOffset.mockClear()
 
   // Back from Gallery Settings: the wall is where it was left.
-  fireEvent.press(screen.getByRole("button", {name: "Gallery Settings"}))
+  act(() => mockCapsule.onChromePress?.({type: "action", id: "settings"}))
   refocus()
   expect(mockWall.scrollToOffset).not.toHaveBeenCalled()
 

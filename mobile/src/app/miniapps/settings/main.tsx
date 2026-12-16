@@ -11,6 +11,7 @@ import {Spacer} from "@/components/ui/Spacer"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
+import {openFeedback} from "@/services/bugReport/openFeedback"
 import {refreshMyWorkspace, useMyWorkspaceStore} from "@/services/fleet/myWorkspace"
 import {useDeployment} from "@/services/deployment"
 import {isMiniappDevelopmentAllowed} from "@/services/deployment/miniappDevelopmentPolicy"
@@ -125,12 +126,8 @@ export default function MainSettingsPage() {
             <RouteButton
               icon={<Icon name="message-2-star" size={24} color={theme.colors.secondary_foreground} />}
               label={translate("settings:feedback")}
-              onPress={() =>
-                push("/miniapps/settings/feedback", {
-                  triggerSource: "settings",
-                  sourceRoute: "/miniapps/settings/",
-                })
-              }
+              // Feedback is a miniapp of its own: it opens over Settings, as any miniapp does.
+              onPress={() => void openFeedback({triggerSource: "settings", sourceRoute: "/miniapps/settings/main"})}
             />
           </Group>
         </View>

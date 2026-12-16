@@ -109,9 +109,15 @@ function BackChevron({onBack}: {onBack: () => void}): ReactNode {
 export function CapsuleActionButton(): ReactNode {
   useMiniappUiStyles()
   const hostDraws = useHostDrawsChrome()
-  const {action} = useChrome()
-  if (hostDraws || !action) return null
-  return <ActionButton action={action} />
+  const {actions} = useChrome()
+  if (hostDraws || !actions?.length) return null
+  return (
+    <>
+      {actions.map((action) => (
+        <ActionButton key={action.id} action={action} />
+      ))}
+    </>
+  )
 }
 
 function ActionButton({action}: {action: ChromeAction}): ReactNode {

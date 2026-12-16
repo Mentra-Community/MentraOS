@@ -1,4 +1,13 @@
-import {useCallback, useEffect, useRef, type ComponentRef, type RefObject} from "react"
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type RefObject,
+} from "react"
 import {Image as RNImage, PixelRatio, Platform, View} from "react-native"
 import {captureRef} from "react-native-view-shot"
 import * as ImageManipulator from "expo-image-manipulator"
@@ -38,6 +47,25 @@ export const useCapsuleStore = create<CapsuleStore>((set) => ({
   active: null,
   setActive: (reg) => set({active: reg}),
 }))
+
+/** What a hosted screen gives its host's capsule: the chrome it declares, and where its presses go. */
+export interface HostedChrome {
+  chrome: MiniappChrome
+  onChromePress: (event: MiniappChromeEvent) => void
+}
+
+/**
+ * Given to each screen an offline miniapp's host (`OfflineAppHost`) stacks. The host owns that miniapp's capsule, so a
+ * screen there registers none of its own: the one on top of the host's stack (`front`) gives the host its chrome, and
+ * the host's capsule draws it. A screen of the app's own routes has none, and registers its capsule itself.
+ */
+export interface HostedCapsule {
+  front: boolean
+  /** `owner` gives its chrome, or takes back what it gave with null. */
+  setChrome: (owner: object, chrome: HostedChrome | null) => void
+}
+
+export const HostedCapsuleContext = createContext<HostedCapsule | null>(null)
 
 interface UseRegisterCapsuleArgs {
   packageName: string
@@ -152,9 +180,23 @@ export function useRegisterCapsule({
   onChromePressRef.current = onChromePress
   const pressChrome = useCallback((event: MiniappChromeEvent) => onChromePressRef.current?.(event), [])
 
+  // In an offline miniapp's host, the host's capsule is the one shown: give it this screen's chrome while the screen is
+  // in front, rather than registering a capsule the host's would replace.
+  const hosted = useContext(HostedCapsuleContext)
+  const [owner] = useState(() => ({}))
+  const hostedFront = !!hosted?.front
+  const setHostedChrome = hosted?.setChrome
+  useEffect(() => {
+    if (!setHostedChrome || !hostedFront || !chrome) return undefined
+    setHostedChrome(owner, {chrome, onChromePress: pressChrome})
+    return () => setHostedChrome(owner, null)
+  }, [setHostedChrome, hostedFront, chrome, pressChrome, owner])
+
   // Register / update / unregister the capsule entry in the store.
   const routesKey = visibleOnRoutes?.join("|") ?? ""
+  const inHost = !!hosted
   useEffect(() => {
+    if (inHost) return undefined
     useCapsuleStore.getState().setActive({
       packageName,
       viewShotRef,
@@ -187,5 +229,6 @@ export function useRegisterCapsule({
     offsetRight,
     chrome,
     pressChrome,
+    inHost,
   ])
 }

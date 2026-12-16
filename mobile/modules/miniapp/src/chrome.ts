@@ -1,9 +1,9 @@
 /**
- * @fileoverview What a miniapp's page declares for the Mentra App to draw around it: Back, one action and its tabs.
+ * @fileoverview What a miniapp's page declares for the Mentra App to draw around it: Back, its actions and its tabs.
  *
  * `MiniappHeader`, `useCapsuleAction` and `MiniappTabs` declare here. The page posts everything it declares to the
- * host in one message, and the host decides where each goes: the action in the capsule, and on a screen with its
- * status in a column at the side, Back and the action in that column (the system places them) and the tabs as a rail at
+ * host in one message, and the host decides where each goes: the actions in the capsule, and on a screen with its
+ * status in a column at the side, Back and the actions in that column (the system places them) and the tabs as a rail at
  * its foot. A press comes
  * back as an event on `window`. A miniapp names no device: it says what it has.
  *
@@ -26,6 +26,8 @@ const CHROME_MESSAGE = "mentra_chrome"
 export type MiniappActionIcon = "settings" | "account" | "info" | "help" | "more" | "add" | "search" | "share" | "edit"
 
 export interface ChromeAction {
+  /** Which of the page's actions it is, as a press names it. */
+  id: string
   icon: MiniappActionIcon
   /** What a screen reader says. */
   label: string
@@ -45,19 +47,19 @@ export interface ChromeTabs {
 
 export interface ChromeState {
   back: (() => void) | null
-  action: ChromeAction | null
+  actions: ChromeAction[] | null
   tabs: ChromeTabs | null
 }
 
 type Slot = keyof ChromeState
 
-const EMPTY: ChromeState = {back: null, action: null, tabs: null}
+const EMPTY: ChromeState = {back: null, actions: null, tabs: null}
 
 // Each control can be declared by more than one mounted component (a page under a sheet, a screen leaving while the
 // next arrives): the latest declaration counts, and retracting it brings back the one before.
 const declared: {[S in Slot]: Array<{owner: object; value: NonNullable<ChromeState[S]>}>} = {
   back: [],
-  action: [],
+  actions: [],
   tabs: [],
 }
 let state: ChromeState = EMPTY
@@ -90,11 +92,19 @@ function top<S extends Slot>(slot: S): ChromeState[S] {
 }
 
 function wire(): Record<string, unknown> {
-  const {back, action, tabs} = state
+  const {back, actions, tabs} = state
+  const wired = (actions ?? []).map((action) => ({
+    id: action.id,
+    icon: action.icon,
+    label: action.label,
+    ...(action.avatar ? {avatar: action.avatar} : {}),
+  }))
   return {
     type: CHROME_MESSAGE,
     back: back !== null,
-    action: action ? {icon: action.icon, label: action.label, ...(action.avatar ? {avatar: action.avatar} : {})} : null,
+    actions: wired,
+    // A Mentra App from before lists reads this one and draws the first.
+    action: wired[0] ?? null,
     tabs: tabs ? {items: tabs.items, value: tabs.value, ...(tabs.tint ? {tint: tabs.tint} : {})} : null,
   }
 }
@@ -112,12 +122,15 @@ function post(): void {
 function onHostPress(event: Event): void {
   const detail = (event as CustomEvent<{type?: string; id?: string} | undefined>).detail
   if (detail?.type === "back") state.back?.()
-  else if (detail?.type === "action") state.action?.onPress()
-  else if (detail?.type === "tab" && typeof detail.id === "string") state.tabs?.onChange(detail.id)
+  else if (detail?.type === "action") {
+    // A Mentra App from before lists names none: it drew the first.
+    const actions = state.actions ?? []
+    ;(typeof detail.id === "string" ? actions.find((action) => action.id === detail.id) : actions[0])?.onPress()
+  } else if (detail?.type === "tab" && typeof detail.id === "string") state.tabs?.onChange(detail.id)
 }
 
 function changed(): void {
-  state = {back: top("back"), action: top("action"), tabs: top("tabs")}
+  state = {back: top("back"), actions: top("actions"), tabs: top("tabs")}
   listeners.forEach((listener) => listener())
   if (typeof window === "undefined") return
   if (!listening) {
@@ -162,7 +175,7 @@ export function getChrome(): ChromeState {
 /** Tests only: forget every declaration and what was posted. */
 export function resetChromeForTests(): void {
   declared.back.length = 0
-  declared.action.length = 0
+  declared.actions.length = 0
   declared.tabs.length = 0
   state = EMPTY
   lastPosted = null

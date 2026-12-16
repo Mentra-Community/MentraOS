@@ -203,7 +203,7 @@ export interface OpenScreenOptions {
   /** The route to open, after `#` (a hash router's path), or nothing. */
   hash?: string
   /**
-   * Whether the host draws the controls the page declares (Back, its action, its tabs), as the Mentra App does. False
+   * Whether the host draws the controls the page declares (Back, its actions, its tabs), as the Mentra App does. False
    * is a Mentra App from before it did, where the Miniapp SDK draws them in the page. Default true.
    */
   drawsControls?: boolean
@@ -237,7 +237,7 @@ export interface Screen {
   /** What went wrong on the page: uncaught errors, console errors, requests it tried to make off the local origin. */
   problems: string[]
   /**
-   * Where the Mentra App's capsule menu (minimize, close, and before them the action the page declares) sits over the
+   * Where the Mentra App's capsule menu (minimize, close, and before them the actions the page declares) sits over the
    * page right now, as the page's `capsuleMenu` gives it. Null on a screen whose status is a column at its side: the
    * capsule is in that column, over nothing of the page's.
    */
@@ -350,7 +350,7 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     if (message.type() === "error") problems.push(`console error: ${message.text()}`)
   })
 
-  // What the page declares for its host to draw (MiniappView's `chrome`): Back, one action and its tabs.
+  // What the page declares for its host to draw (MiniappView's `chrome`): Back, its actions and its tabs.
   const drawsControls = options.drawsControls ?? true
   const column = phone.sideColumn ?? null
   let chrome: MiniappChrome = NO_MINIAPP_CHROME
@@ -359,11 +359,11 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     // As the Mentra App's MiniappView: the web view fills the screen, under the status bar.
     webviewFillsStatusBar: true,
     screenWidth: phone.width,
-    capsuleAction: chrome.action !== null,
+    capsuleButtons: chrome.actions.length,
     sideColumn: column,
   })
   const capsule = () =>
-    column ? null : capsuleMenuRect(phone.width, phone.safeArea.top, phone.safeArea.right, chrome.action !== null)
+    column ? null : capsuleMenuRect(phone.width, phone.safeArea.top, phone.safeArea.right, chrome.actions.length)
   const controls = (): HostControls => ({
     dark: colorScheme === "dark",
     event: MINIAPP_CHROME_EVENT,
@@ -378,7 +378,7 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
         }
       : null,
     back: chrome.back,
-    action: chrome.action && {...chrome.action, glyph: ACTION_GLYPHS[chrome.action.icon]},
+    actions: chrome.actions.map((action) => ({...action, glyph: ACTION_GLYPHS[action.icon]})),
     tabs: chrome.tabs,
   })
   const redraw = () => host.inject(`window.__harnessControls(${JSON.stringify(controls())})`)
@@ -399,11 +399,11 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
     const declared = drawsControls ? parseMiniappChrome(message) : null
     if (!declared) return host.fromPage(raw)
     if (sameMiniappChrome(declared, chrome)) return
-    const hadAction = chrome.action !== null
+    const hadActions = chrome.actions.length
     chrome = declared
     redraw()
-    // The capsule is wider with an action in it: the page's `capsuleMenu` and its CSS variables follow.
-    if (hadAction !== (chrome.action !== null)) host.inject(miniappLayoutUpdateScript(layout()))
+    // The capsule is wider by a button for each action: the page's `capsuleMenu` and its CSS variables follow.
+    if (hadActions !== chrome.actions.length) host.inject(miniappLayoutUpdateScript(layout()))
   })
   await page.addInitScript(
     miniappGlobalsScript({
@@ -444,7 +444,7 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
       return capsule()
     },
     checkCapsule: async () => {
-      // A capsule that has just widened for the page's action is one the page is still moving out from under: only a
+      // A capsule that has just widened for the page's actions is one the page is still moving out from under: only a
       // control that stays under it counts.
       let under: string[] | null = null
       for (let look = 0; look < CAPSULE_LOOKS; look++) {
@@ -639,7 +639,7 @@ interface HostControls {
   /** The side column: its centre line's x, and CapsuleMenu.tsx's measurements. */
   column: {axis: number; top: number; control: number; gap: number; railBottom: number} | null
   back: boolean
-  action: {label: string; glyph: string; avatar?: string} | null
+  actions: Array<{id: string; label: string; glyph: string; avatar?: string}>
   tabs: MiniappChromeTabs | null
 }
 
@@ -647,9 +647,9 @@ interface HostControls {
  * Runs in the page before its scripts: draws what the Mentra App draws over a miniapp's web view (CapsuleMenu.tsx), and
  * redraws it when `window.__harnessControls` is given what the page declared since.
  *
- * On a phone that is the capsule: a pill with minimize and close, and before them the page's action. On a screen with
- * its status in a column at the side, the capsule stands in that column with Back and the action as round buttons
- * under it, and the tabs are a rail at the column's foot. The declared controls are real buttons with the labels the
+ * On a phone that is the capsule: a pill with minimize and close, and before them the page's actions, the first nearest
+ * minimize. On a screen with its status in a column at the side, the capsule stands in that column, close, minimize
+ * and the actions from the top, with Back as a round button under it, and the tabs are a rail at the column's foot. The declared controls are real buttons with the labels the
  * page gave them, so a scenario taps them by name, and each press sends the page the event the app sends.
  *
  * It is all in a shadow root outside `body` (inside the topmost modal dialog while one is open), so the page's own
@@ -671,7 +671,7 @@ function drawHostControls(first: HostControls): void {
     host.style.cssText = `all:initial;position:fixed;inset:auto;margin:0;top:0;left:0;width:0;height:0;
       overflow:visible;background:transparent;border:0;padding:0`
     const root = host.attachShadow({mode: "open"})
-    draw = ({dark, event, pill, column, back, action, tabs}) => {
+    draw = ({dark, event, pill, column, back, actions, tabs}) => {
       const ink = dark ? "#FFFFFF" : "#000000"
       const paper = dark ? "#000000" : "#FFFFFF"
       const glass = `background:${dark ? "rgba(40,40,40,0.85)" : "rgba(255,255,255,0.85)"};
@@ -696,8 +696,8 @@ function drawHostControls(first: HostControls): void {
         element.addEventListener("click", () => window.dispatchEvent(new CustomEvent(event, {detail})))
         return element
       }
-      const actionGlyph = (size: number): string | HTMLElement => {
-        if (!action?.avatar) return icon(action?.glyph ?? "", size)
+      const actionGlyph = (action: HostControls["actions"][number], size: number): string | HTMLElement => {
+        if (!action.avatar) return icon(action.glyph, size)
         const initials = box(
           `${centred};width:${size + 6}px;height:${size + 6}px;border-radius:50%;box-sizing:border-box;
             border:1.5px solid ${ink};color:${ink};font:600 ${Math.round(size * 0.55)}px system-ui,sans-serif`,
@@ -706,9 +706,10 @@ function drawHostControls(first: HostControls): void {
         initials.textContent = action.avatar
         return initials
       }
-      const actionButton = (style: string, size: number): HTMLButtonElement => {
-        const glyph = actionGlyph(size)
-        const element = button(action!.label, {type: "action"}, style, typeof glyph === "string" ? glyph : "")
+      const actionButton = (action: HostControls["actions"][number], style: string, size: number) => {
+        const glyph = actionGlyph(action, size)
+        const html = typeof glyph === "string" ? glyph : ""
+        const element = button(action.label, {type: "action", id: action.id}, style, html)
         if (typeof glyph !== "string") element.append(glyph)
         return element
       }
@@ -721,13 +722,17 @@ function drawHostControls(first: HostControls): void {
         )
       root.replaceChildren()
       if (pill) {
-        // CapsuleMenu.tsx's pill: 40 points a button, the action first.
+        // CapsuleMenu.tsx's pill: 40 points a button, the actions first, the first of them nearest minimize.
         const capsule = box(
           `position:fixed;top:${pill.top}px;left:${pill.left}px;width:${pill.width}px;height:${pill.height}px;
             border-radius:9999px;display:flex;align-items:center;${glass}`,
         )
-        const each = pill.width / (action ? 3 : 2)
-        if (action) capsule.append(actionButton(`width:${each}px;height:100%;border-radius:9999px 0 0 9999px`, 15))
+        const each = pill.width / (actions.length + 2)
+        const leftToRight = [...actions].reverse()
+        for (const [index, action] of leftToRight.entries()) {
+          const round = index ? "" : "border-radius:9999px 0 0 9999px"
+          capsule.append(actionButton(action, `width:${each}px;height:100%;${round}`, 15))
+        }
         const menu = box(`display:flex;align-items:center;height:100%`)
         menu.setAttribute("aria-hidden", "true")
         menu.append(minimize(each), close(each))
@@ -741,12 +746,15 @@ function drawHostControls(first: HostControls): void {
           `position:fixed;top:${top}px;left:${axis - control / 2}px;width:${control}px;display:flex;
             flex-direction:column;align-items:center;gap:${gap}px`,
         )
-        const capsule = box(`width:${control}px;height:${control * 2}px;border-radius:9999px;${glass}`)
-        capsule.setAttribute("aria-hidden", "true")
-        capsule.append(minimize(control), close(control))
+        // The system's bar: close, minimize and the actions from the top, one capsule.
+        const capsule = box(`width:${control}px;border-radius:9999px;display:flex;flex-direction:column;${glass}`)
+        const menu = box(`display:flex;flex-direction:column`)
+        menu.setAttribute("aria-hidden", "true")
+        menu.append(close(control), minimize(control))
+        capsule.append(menu)
+        for (const action of actions) capsule.append(actionButton(action, `width:${control}px;height:${control}px`, 20))
         stack.append(capsule)
         if (back) stack.append(button("Back", {type: "back"}, round, icon('<path d="m15 18-6-6 6-6"/>', 22)))
-        if (action) stack.append(actionButton(round, 20))
         root.append(stack)
         if (tabs) {
           const rail = box(

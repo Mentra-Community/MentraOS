@@ -1,22 +1,34 @@
 /**
- * @fileoverview useCapsuleAction — the page's one action, drawn by the Mentra App beside its own minimize and close.
+ * @fileoverview useCapsuleAction — the page's actions, drawn by the Mentra App in its capsule beside its own minimize
+ * and close.
  *
- * A miniapp has room for one control at the top right, and the capsule is already there. Declare the action and the
- * app draws it: the capsule's first button on a phone, a button in the column, under minimize and close, on a screen
- * with its status in a column at the side. Typical uses are Settings, the account, or Info:
+ * A miniapp's top right is the capsule's. Declare an action, or a few, and the app draws them: before minimize on a
+ * phone, the first nearest it, and under close and minimize in the capsule in a side column. Each slides in as it comes
+ * and out as it goes. Typical uses are Settings, the account, or Info:
  *
  *   useCapsuleAction({icon: "settings", label: "Settings", onPress: () => setPage("settings")})
+ *   useCapsuleAction([
+ *     {id: "search", icon: "search", label: "Search", onPress: openSearch},
+ *     {id: "settings", icon: "settings", label: "Settings", onPress: () => setPage("settings")},
+ *   ])
  *
- * Pass `null` on a screen that has none (a sub-screen with Back, say). The icon is one of a fixed set the app draws
- * in its own style; `avatar` shows a person's initials instead.
+ * The capsule has room for `MAX_CAPSULE_ACTIONS`; any after them aren't drawn. Pass `null`, or `[]`, on a screen that
+ * has none (a sub-screen with Back, say). The icon is one of a fixed set the app draws in its own style; `avatar` shows
+ * a person's initials instead. Give each action of a list its own `id`.
  *
- * On a Mentra App that doesn't draw it, `MiniappHeader` draws it at its right (see `CapsuleActionButton`).
+ * On a Mentra App that doesn't draw them, `MiniappHeader` draws them at its right (see `CapsuleActionButton`). One
+ * from before lists draws the first.
  */
 import {useEffect, useRef} from "react"
 
 import {declareChrome, retractChrome, type MiniappActionIcon} from "../chrome"
 
+/** How many actions the Mentra App draws in its capsule. */
+export const MAX_CAPSULE_ACTIONS = 3
+
 export interface CapsuleAction {
+  /** Which action it is, unique among the page's; by default its place in the list. */
+  id?: string
   icon: MiniappActionIcon
   /** What a screen reader says: "Settings". */
   label: string
@@ -25,16 +37,30 @@ export interface CapsuleAction {
   onPress: () => void
 }
 
-export function useCapsuleAction(action: CapsuleAction | null | undefined): void {
+export function useCapsuleAction(action: CapsuleAction | readonly CapsuleAction[] | null | undefined): void {
   const owner = useRef({}).current
-  const onPress = useRef(action?.onPress)
-  onPress.current = action?.onPress
-  const icon = action?.icon
-  const label = action?.label
-  const avatar = action?.avatar
+  const given = (Array.isArray(action) ? action : action ? [action] : []) as readonly CapsuleAction[]
+  const actions = given.filter((entry) => entry.icon && entry.label).slice(0, MAX_CAPSULE_ACTIONS)
+  const presses = useRef<Array<() => void>>([])
+  presses.current = actions.map((entry) => entry.onPress)
+  // What is drawn: a new declaration only when that changes, not on every render's new callbacks.
+  const drawn = JSON.stringify(
+    actions.map(({id, icon, label, avatar}, index) => [id ?? String(index), icon, label, avatar]),
+  )
   useEffect(() => {
-    if (!icon || !label) return undefined
-    declareChrome("action", owner, {icon, label, avatar, onPress: () => onPress.current?.()})
-    return () => retractChrome("action", owner)
-  }, [owner, icon, label, avatar])
+    const entries = JSON.parse(drawn) as Array<[string, MiniappActionIcon, string, string | undefined]>
+    if (!entries.length) return undefined
+    declareChrome(
+      "actions",
+      owner,
+      entries.map(([id, icon, label, avatar], index) => ({
+        id,
+        icon,
+        label,
+        avatar: avatar ?? undefined,
+        onPress: () => presses.current[index]?.(),
+      })),
+    )
+    return () => retractChrome("actions", owner)
+  }, [owner, drawn])
 }

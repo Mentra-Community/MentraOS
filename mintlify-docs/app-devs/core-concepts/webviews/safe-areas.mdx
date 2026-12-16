@@ -94,14 +94,14 @@ camera indicator), so `capsuleMenu` is `null`: your header gets the whole top ro
 with a width of `0px`.
 
 You don't lay out for that screen yourself. Say what your screen has (a header,
-a way back, one action, tabs) with the components below, and the Mentra App puts
+a way back, its actions, tabs) with the components below, and the Mentra App puts
 each where that screen keeps it:
 
 | Your screen has | On a phone | With a side column |
 |---|---|---|
 | A header (`<MiniappHeader>`) | A band of your color up under the status bar, title at its left | The title on the page, your icon on a tile of your color |
 | A way back (`onBack`) | A chevron at the header's left | The system's Back button, at the top of the column |
-| One action (`useCapsuleAction`) | The capsule's first button, beside minimize and close | A button in the column, under minimize and close |
+| Actions (`useCapsuleAction`), up to three | The capsule's first buttons, the first beside minimize; each slides in and out as you set and clear it | Buttons in the column's capsule, under close and minimize, in your order, sliding in and out the same way |
 | Tabs (`<MiniappTabs>`) | A bar at the foot of your page | A rail at the foot of the column |
 
 A sheet, drawer or dialog that your page draws over itself, with `position:
@@ -207,7 +207,7 @@ function App() {
 | `foreground` | `string` | The color of the title and icon on the band. Default white. |
 | `left` | `ReactNode` | Left slot, typically a logo. Overrides `onBack` if both are set. |
 | `onBack` | `() => void` | This screen goes back to another of yours. A back chevron in the left slot on a phone; the host's Back button in the side column. Ignored when `left` is set. |
-| `right` | `ReactNode` | Right slot, typically a status badge. Sits to the left of the capsule. The screen's one action goes to `useCapsuleAction` instead. |
+| `right` | `ReactNode` | Right slot, typically a status badge. Sits to the left of the capsule. The screen's actions go to `useCapsuleAction` instead. |
 | `className` | `string` | Applied to the header element. |
 | `style` | `CSSProperties` | Inline overrides merged over the computed layout style. |
 | `bottomSpacer` | `boolean` | Adds an 8px spacer below the header so the next content isn't flush against it. Default `true`. |
@@ -216,13 +216,15 @@ function App() {
 `fallbackMarginTop` through to the underlying `useCapsuleHeaderStyle()`. Use
 `className` or `style` for fonts and anything else of your own.
 
-## One action: `useCapsuleAction()`
+## Actions: `useCapsuleAction()`
 
-A screen has room for one control at its top right, and the capsule is already
-there. Declare the action and the Mentra App draws it: the capsule's first
-button on a phone, a button in the column, under minimize and close, on a
-screen with a side column. Use it for Settings, the account, or Info, instead of a tab or a button
-of your own in the header.
+A screen's top right is where the capsule is. Declare your screen's actions and
+the Mentra App draws them in it: on a phone, before minimize and close, the
+first beside minimize; on a screen with a side column, in the column's capsule
+under close and minimize. Each one slides in as you declare it and out as you
+take it away, the capsule growing and shrinking with them. Use them for
+Settings, the account, Search or Info, instead of a tab or buttons of your own
+in the header.
 
 ```tsx
 import { useCapsuleAction, useHistoryState } from "@mentra/miniapp/ui";
@@ -238,15 +240,35 @@ function App() {
 }
 ```
 
+Pass a list for more than one, in order; the first is nearest minimize:
+
+```tsx
+useCapsuleAction([
+  { id: "search", icon: "search", label: "Search", onPress: openSearch },
+  { id: "settings", icon: "settings", label: "Settings", onPress: openSettings },
+]);
+```
+
 | Field | Type | Description |
 |---|---|---|
+| `id` | `string` | Optional. Tells your actions apart, so each keeps its place, and its slide, as the others come and go. Without one, an action is known by its place in the list. |
 | `icon` | `"settings" \| "account" \| "info" \| "help" \| "more" \| "add" \| "search" \| "share" \| "edit"` | One of the icons the host draws in its own style. |
 | `label` | `string` | What a screen reader says, such as "Settings". |
 | `avatar` | `string` | Initials drawn in place of the icon, as an account's picture. |
 | `onPress` | `() => void` | Called when the person presses it. |
 
-Pass `null` on a screen that has none, such as a sub-screen with Back. A page has
-one action at a time.
+Pass `null` (or `[]`) on a screen that has none, such as a sub-screen with Back.
+A screen has at most three (`MAX_CAPSULE_ACTIONS`): the capsule draws the first
+three and leaves out the rest. One call declares them all: a later
+`useCapsuleAction` on the page replaces what an earlier one declared.
+
+The Mentra App puts its own status in the capsule too: while the person's
+glasses reconnect, a gray arc goes round the capsule, and an icon of crossed-out
+glasses slides in after your actions. `capsuleMenu` and the
+`--mentra-capsule-*` variables always give the capsule's width as it is, so a
+header that keeps clear of them keeps clear of every button in it.
+
+A Mentra App from before lists draws only the first action.
 
 ## Tabs: `<MiniappTabs>`
 

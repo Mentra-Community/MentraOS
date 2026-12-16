@@ -61,9 +61,9 @@ of a miniapp's routine passes its recorder's pipe, and shows the video live at t
   the page is given: it's in every screenshot and takes the taps under it. A button, link or field the screen shows
   under it fails the scenario, unless it was scrolled there.
 - **The controls a page declares** (`useCapsuleAction`, `MiniappHeader`'s `onBack`, `MiniappTabs`) are drawn as the
-  Mentra App draws them, and work: the action is the capsule's first button on a phone; on the foldable's screens
-  with a status column, minimize and close are in that column with Back and the action, roughly where the system's
-  own bar puts them on the phone (which moves them as the camera's housing grows), and the tabs are a rail at its
+  Mentra App draws them, and work: the actions are the capsule's first buttons on a phone, the first nearest
+  minimize; on the foldable's screens with a status column, close, minimize and the actions are one capsule in that
+  column, with Back under it, roughly where the system's own bar puts them on the phone (which moves them as the camera's housing grows), and the tabs are a rail at its
   foot. They carry the page's labels, so a scenario presses them by name, as any control
   (`{tap: "Settings"}`, `{tap: "Back"}`). With `--older-app` the harness draws the capsule only, as a Mentra App from
   before these controls does, and the SDK's components draw them in the page.

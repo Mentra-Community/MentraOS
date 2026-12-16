@@ -2,6 +2,7 @@ import {useState, useEffect} from "react"
 import {Pressable, View, ViewStyle, TextStyle, ScrollView} from "react-native"
 
 import {Screen, Text} from "@/components/ignite"
+import {useColumnBack} from "@/components/ignite/columnBack"
 import {FLOATING_TOUCH_INSET, FloatingRoundButton} from "@/components/glasses/Gallery/FloatingControls"
 import {GalleryCameraRollSetting} from "@/components/glasses/Gallery/GalleryCameraRollSetting"
 import {GALLERY} from "@/components/glasses/Gallery/galleryMetrics"
@@ -21,6 +22,8 @@ export default function GallerySettingsScreen() {
   const {theme, themed} = useAppTheme()
   const insets = useSaferAreaInsets()
   const [defaultWearable] = useSetting(SETTINGS.default_wearable.key)
+  // On a screen with a side column, Back is the system's bar's there, as every screen's is; here it floats.
+  const backInColumn = useColumnBack(goBack)
 
   const [localPhotoCount, setLocalPhotoCount] = useState(0)
   const [localVideoCount, setLocalVideoCount] = useState(0)
@@ -182,19 +185,21 @@ export default function GallerySettingsScreen() {
         </View>
       </ScrollView>
 
-      {/* Floating at the top left on the line of the host's capsule, as Gallery's settings button does. */}
-      <View
-        style={[
-          $back,
-          {top: GALLERY.capsule.top - FLOATING_TOUCH_INSET, left: GALLERY.capsule.side - FLOATING_TOUCH_INSET},
-        ]}>
-        <FloatingRoundButton
-          icon="chevron-left"
-          onPress={() => goBack()}
-          accessibilityLabel={translate("common:back")}
-          testID="navigation.back"
-        />
-      </View>
+      {/* Floating at the top left, on the line of the host's capsule. */}
+      {!backInColumn && (
+        <View
+          style={[
+            $back,
+            {top: GALLERY.capsule.top - FLOATING_TOUCH_INSET, left: GALLERY.capsule.side - FLOATING_TOUCH_INSET},
+          ]}>
+          <FloatingRoundButton
+            icon="chevron-left"
+            onPress={() => goBack()}
+            accessibilityLabel={translate("common:back")}
+            testID="navigation.back"
+          />
+        </View>
+      )}
     </Screen>
   )
 }

@@ -18,3 +18,4 @@ export type {
   MiniappChromeTab,
   MiniappChromeTabs,
 } from "../utils/miniappChrome"
+export {MAX_MINIAPP_ACTIONS} from "../utils/miniappChrome"

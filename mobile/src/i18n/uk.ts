@@ -1428,6 +1428,7 @@ const uk: LocaleTranslations = {
   navigation: {
     minimizeMiniapp: "Згорнути мінізастосунок",
     closeMiniapp: "Закрити мінізастосунок",
+    glassesReconnecting: "Окуляри від’єднано, повторне підключення",
     devBuild: "Dev",
     devBuildLastSnapshot: "Dev · останній знімок",
     home: "Головна",

@@ -54,33 +54,71 @@ test("an open miniapp over a screen: its own controls, and its page's Back rathe
     useSideColumnStore.getState().setBack(screen, {onPress: screenBack, over: false})
     useSideColumnStore.getState().setCapsule(miniapp, {
       ...controls,
-      action: {icon: "settings", label: "Account and settings"},
+      actions: [{id: "settings", icon: "settings", label: "Account and settings"}],
       devBuild: "lastSnapshot",
       covers: true,
     })
   })
   expect(mockBar?.back?.testID).toBe("miniapp.back")
   expect(mockBar?.groups.map((group) => group.items.map((item) => item.testID))).toEqual([
-    ["miniapp.action"],
-    ["miniapp.close", "miniapp.minimize"],
+    ["miniapp.close", "miniapp.minimize", "miniapp.action"],
     ["miniapp.devChip"],
   ])
-  expect(mockBar?.groups[0].items[0]).toMatchObject({symbol: "gearshape", label: "Account and settings"})
-  expect(mockBar?.groups[2].items[0]).toMatchObject({enabled: false, label: "navigation:devBuildLastSnapshot"})
+  expect(mockBar?.groups[0].items[2]).toMatchObject({
+    id: "action:settings",
+    symbol: "gearshape",
+    label: "Account and settings",
+  })
+  expect(mockBar?.groups[1].items[0]).toMatchObject({enabled: false, label: "navigation:devBuildLastSnapshot"})
 
   press("back")
   press("minimize")
   press("close")
-  press("action")
+  press("action:settings")
   expect(controls.onBack).toHaveBeenCalledTimes(1)
   expect(controls.onMinimize).toHaveBeenCalledTimes(1)
   expect(controls.onClose).toHaveBeenCalledTimes(1)
-  expect(controls.onAction).toHaveBeenCalledTimes(1)
+  expect(controls.onAction).toHaveBeenCalledWith("settings")
   expect(screenBack).not.toHaveBeenCalled()
 
   // At its page's root, it has no Back: the hidden screen's isn't shown in its place.
   act(() => useSideColumnStore.getState().setCapsule(miniapp, {...controls, onBack: null, covers: true}))
   expect(mockBar?.back).toBeNull()
+})
+
+test("a miniapp's actions follow minimize in its order, and the glasses' icon after them while they reconnect", () => {
+  const controls = {onMinimize: jest.fn(), onClose: jest.fn(), onAction: jest.fn()}
+  render(<SideColumnBar />)
+  const ids = () => mockBar?.groups.map((group) => group.items.map((item) => item.id))
+  act(() => useSideColumnStore.getState().setCapsule(miniapp, {...controls, covers: true}))
+  expect(ids()).toEqual([["close", "minimize"]])
+  act(() =>
+    useSideColumnStore.getState().setCapsule(miniapp, {
+      ...controls,
+      actions: [
+        {id: "search", icon: "search", label: "Search"},
+        {id: "help", icon: "help", label: "Help"},
+      ],
+      glassesReconnecting: true,
+      covers: true,
+    }),
+  )
+  expect(ids()).toEqual([["close", "minimize", "action:search", "action:help", "glasses"]])
+  expect(mockBar?.groups[0].items.map((item) => item.testID)).toEqual([
+    "miniapp.close",
+    "miniapp.minimize",
+    "miniapp.action",
+    "miniapp.action.help",
+    "miniapp.glassesReconnecting",
+  ])
+  expect(mockBar?.groups[0].items[4]).toMatchObject({
+    symbol: "eyeglasses.slash",
+    label: "navigation:glassesReconnecting",
+    enabled: false,
+    pulsing: true,
+  })
+  press("action:help")
+  expect(controls.onAction).toHaveBeenCalledWith("help")
 })
 
 test("a screen of the app that shows a miniapp's capsule keeps its own Back", () => {

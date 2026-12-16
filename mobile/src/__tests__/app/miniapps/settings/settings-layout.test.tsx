@@ -12,6 +12,7 @@ let mockDeployment = {
 }
 let mockUser = {name: "Test User", email: "user@example.test", provider: "email", createdAt: "2026-01-01"}
 
+jest.mock("@/services/bugReport/openFeedback", () => ({openFeedback: jest.fn()}))
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({loading: false, logout: jest.fn(), user: mockUser}),
 }))

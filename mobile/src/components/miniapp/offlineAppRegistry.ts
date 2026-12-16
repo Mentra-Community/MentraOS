@@ -62,7 +62,6 @@ const settingsRoutes: Record<string, ComponentType<any>> = {
   "/miniapps/settings/data-export": DataExportScreen,
   "/miniapps/settings/debug": DebugSettings,
   "/miniapps/settings/device-info": DeviceInfoScreen,
-  "/miniapps/settings/feedback": FeedbackScreen,
   "/miniapps/settings/glasses-menu": GlassesMenuSettings,
   "/miniapps/settings/language": LanguageSettings,
   "/miniapps/settings/layout": LayoutSettings,

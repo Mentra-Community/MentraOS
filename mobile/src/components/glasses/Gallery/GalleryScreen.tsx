@@ -8,7 +8,7 @@ import {FlashList} from "@shopify/flash-list"
 import {LinearGradient} from "expo-linear-gradient"
 import {useFocusEffect} from "expo-router"
 import {StatusBar} from "expo-status-bar"
-import {useCallback, useEffect, useMemo, useRef, useState} from "react"
+import {useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject} from "react"
 import {
   ActivityIndicator,
   Animated,
@@ -28,7 +28,7 @@ import * as RNFS from "@dr.pogodin/react-native-fs"
 import {createShimmerPlaceholder} from "react-native-shimmer-placeholder"
 
 import {createMediaViewerSnapshot, MediaViewer} from "@/components/glasses/Gallery/MediaViewer"
-import {FLOATING_TOUCH_INSET, FloatingRoundButton, FloatingSurface} from "@/components/glasses/Gallery/FloatingControls"
+import {FLOATING_TOUCH_INSET, FloatingSurface} from "@/components/glasses/Gallery/FloatingControls"
 import {justifyRows, type JustifiedRow} from "@/components/glasses/Gallery/galleryLayout"
 import {
   createGalleryLoadCoordinator,
@@ -41,9 +41,12 @@ import {validateGalleryFiles} from "@/components/glasses/Gallery/validateGallery
 import {Icon, Text} from "@/components/ignite"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
+import {cameraPackageName} from "@/constants/miniapps"
+import {useRegisterCapsule} from "@/stores/capsule"
 import {useNavigationStore} from "@/stores/navigation"
 import {isRTL, translate} from "@/i18n"
 import {engine, MediaLibraryPermissions, SETTINGS, useSetting} from "@mentra/engine"
+import type {MiniappChrome, MiniappChromeEvent} from "@mentra/engine/miniapp-view"
 import {cameraRollExportCoordinator, localStorageService} from "@mentra/engine-host-internal"
 import {spacing, ThemedStyle} from "@/theme"
 import {PhotoInfo} from "@/types/asg"
@@ -88,7 +91,11 @@ type WallRow = JustifiedRow<GalleryItem>
 
 const getWallRowKey = (row: WallRow) => row.tiles[0].item.id
 
-export function GalleryScreen() {
+/** The capsule's action that opens Gallery Settings. */
+const SETTINGS_ACTION = "settings"
+
+/** Gallery, the camera's miniapp. `viewShotRef` is its screen's, for the switcher's picture of it. */
+export function GalleryScreen({viewShotRef}: {viewShotRef: RefObject<ComponentRef<typeof View> | null>}) {
   const {push} = useNavigationStore.getState()
   const {theme, themed} = useAppTheme()
   const insets = useSaferAreaInsets()
@@ -648,65 +655,69 @@ export function GalleryScreen() {
           } not been confirmed in your camera roll and may be permanently lost.`
         : " Copies already saved to your camera roll will not be affected."
 
-    showAlert("Delete selected items?", `Are you sure you want to delete ${selectedCount} ${itemText}?${exportWarning}`, [
-      {text: translate("common:cancel"), style: "cancel"},
-      {
-        text: translate("common:delete"),
-        style: "destructive",
-        onPress: async () => {
-          try {
-            const photosToDelete = Array.from(selectedPhotos)
+    showAlert(
+      "Delete selected items?",
+      `Are you sure you want to delete ${selectedCount} ${itemText}?${exportWarning}`,
+      [
+        {text: translate("common:cancel"), style: "cancel"},
+        {
+          text: translate("common:delete"),
+          style: "destructive",
+          onPress: async () => {
+            try {
+              const photosToDelete = Array.from(selectedPhotos)
 
-            // All photos in gallery screen are local (downloaded) photos
-            // Server photos are only shown during sync
-            const localPhotos = photosToDelete
+              // All photos in gallery screen are local (downloaded) photos
+              // Server photos are only shown during sync
+              const localPhotos = photosToDelete
 
-            let deleteErrors: string[] = []
-            const deletedPhotoNames: string[] = []
+              let deleteErrors: string[] = []
+              const deletedPhotoNames: string[] = []
 
-            // Delete local photos
-            if (localPhotos.length > 0) {
-              for (const photoName of localPhotos) {
-                try {
-                  const deleted = await cameraRollExportCoordinator.deleteLocalMedia(photoName)
-                  if (deleted) {
-                    deletedPhotoNames.push(photoName)
-                  } else {
+              // Delete local photos
+              if (localPhotos.length > 0) {
+                for (const photoName of localPhotos) {
+                  try {
+                    const deleted = await cameraRollExportCoordinator.deleteLocalMedia(photoName)
+                    if (deleted) {
+                      deletedPhotoNames.push(photoName)
+                    } else {
+                      deleteErrors.push(`Failed to delete ${photoName} from local storage`)
+                    }
+                  } catch (err) {
+                    console.error(`Error deleting local photo ${photoName}:`, err)
                     deleteErrors.push(`Failed to delete ${photoName} from local storage`)
                   }
-                } catch (err) {
-                  console.error(`Error deleting local photo ${photoName}:`, err)
-                  deleteErrors.push(`Failed to delete ${photoName} from local storage`)
                 }
+                console.log(`[GalleryScreen] Deleted ${localPhotos.length} photos from local storage`)
               }
-              console.log(`[GalleryScreen] Deleted ${localPhotos.length} photos from local storage`)
+
+              if (deletedPhotoNames.length > 0) {
+                setDownloadedPhotos((prev) => prev.filter((photo) => !deletedPhotoNames.includes(photo.name)))
+                engine.gallery.removeFilesFromQueue(deletedPhotoNames)
+              }
+
+              // Refresh gallery
+              await loadDownloadedPhotos()
+
+              // Exit selection mode
+              exitSelectionMode()
+
+              if (deleteErrors.length > 0) {
+                showAlert("Partial Success", deleteErrors.join(". "), [{text: translate("common:ok")}])
+              } else {
+                showAlert("Success", `${selectedCount} ${itemText} deleted successfully!`, [
+                  {text: translate("common:ok")},
+                ])
+              }
+            } catch (err) {
+              console.error("Error deleting photos:", err)
+              showAlert("Error", "Failed to delete photos", [{text: translate("common:ok")}])
             }
-
-            if (deletedPhotoNames.length > 0) {
-              setDownloadedPhotos((prev) => prev.filter((photo) => !deletedPhotoNames.includes(photo.name)))
-              engine.gallery.removeFilesFromQueue(deletedPhotoNames)
-            }
-
-            // Refresh gallery
-            await loadDownloadedPhotos()
-
-            // Exit selection mode
-            exitSelectionMode()
-
-            if (deleteErrors.length > 0) {
-              showAlert("Partial Success", deleteErrors.join(". "), [{text: translate("common:ok")}])
-            } else {
-              showAlert("Success", `${selectedCount} ${itemText} deleted successfully!`, [
-                {text: translate("common:ok")},
-              ])
-            }
-          } catch (err) {
-            console.error("Error deleting photos:", err)
-            showAlert("Error", "Failed to delete photos", [{text: translate("common:ok")}])
-          }
+          },
         },
-      },
-    ])
+      ],
+    )
   }
 
   // Handle sharing multiple selected photos/videos
@@ -1068,10 +1079,7 @@ export function GalleryScreen() {
   const isSyncing = syncState === "syncing"
 
   const shouldShowSyncButton =
-    glassesGalleryStatus.hasContent ||
-    galleryStatus.isSyncing ||
-    syncState === "complete" ||
-    syncState === "error"
+    glassesGalleryStatus.hasContent || galleryStatus.isSyncing || syncState === "complete" || syncState === "error"
 
   // The Sync button is the card it has always been: the width of the screen less its margins, well above the
   // bottom edge. The wall ends with the room it takes, whatever its height is at the moment.
@@ -1391,6 +1399,38 @@ export function GalleryScreen() {
   // stays where it was left. (The photo viewer is a modal over this screen, so it never takes the focus away.)
   const wall = useRef<{scrollToOffset: (to: {offset: number; animated?: boolean}) => void} | null>(null)
   const isReturningFromSettings = useRef(false)
+  // Gallery Settings is the capsule's action, its gear before minimize, as any miniapp's page declares one; on a screen
+  // with a side column the system's bar there shows it. It is Gallery's while Gallery is in front and nothing is
+  // selected: the selection has its own controls.
+  const [focused, setFocused] = useState(true)
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true)
+      return () => setFocused(false)
+    }, []),
+  )
+  const chrome = useMemo<MiniappChrome>(
+    () => ({
+      back: false,
+      actions:
+        focused && !isSelectionMode
+          ? [{id: SETTINGS_ACTION, label: translate("glasses:gallerySettings"), icon: "settings"}]
+          : [],
+      tabs: null,
+    }),
+    [focused, isSelectionMode],
+  )
+  useRegisterCapsule({
+    packageName: cameraPackageName,
+    viewShotRef,
+    visibleOnRoutes: ["/asg/gallery"],
+    chrome,
+    onChromePress: (event: MiniappChromeEvent) => {
+      if (event.type !== "action" || event.id !== SETTINGS_ACTION) return
+      isReturningFromSettings.current = true
+      push("/asg/gallery-settings")
+    },
+  })
   useFocusEffect(
     useCallback(() => {
       if (isReturningFromSettings.current) {
@@ -1566,16 +1606,16 @@ export function GalleryScreen() {
           style={$fill}
         />
       </Animated.View>
-      {/* Floating over the photos at the top left, on the line of the host's capsule at the top right. The space
-          immediately left of the capsule stays empty: a search button can go there. */}
-      <View
-        testID="gallery.topLeftControls"
-        style={[
-          themed($topLeftControls),
-          {top: insets.top + GALLERY.capsule.top - touchInset, left: GALLERY.capsule.side - touchInset},
-        ]}
-        pointerEvents="box-none">
-        {isSelectionMode ? (
+      {/* While photos are selected, their controls float over the photos at the top left, on the line of the
+          capsule at the top right. */}
+      {isSelectionMode && (
+        <View
+          testID="gallery.topLeftControls"
+          style={[
+            themed($topLeftControls),
+            {top: insets.top + GALLERY.capsule.top - touchInset, left: GALLERY.capsule.side - touchInset},
+          ]}
+          pointerEvents="box-none">
           <View style={[themed($selectionBar), {marginLeft: touchInset}]}>
             <FloatingSurface testID="gallery.selectionSurface" style={themed($selectionBarSurface)} />
             <TouchableOpacity onPress={() => exitSelectionMode()} style={themed($selectionAction)}>
@@ -1605,17 +1645,8 @@ export function GalleryScreen() {
               <Icon name="share" size={GALLERY.selectionIcon} color={theme.colors.foreground} />
             </TouchableOpacity>
           </View>
-        ) : (
-          <FloatingRoundButton
-            icon="settings"
-            onPress={() => {
-              isReturningFromSettings.current = true
-              push("/asg/gallery-settings")
-            }}
-            accessibilityLabel={translate("glasses:gallerySettings")}
-          />
-        )}
-      </View>
+        </View>
+      )}
 
       {renderStatusBar()}
 

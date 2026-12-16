@@ -9,9 +9,11 @@ export {SIDE_COLUMN_AXIS, SIDE_COLUMN_CONTROL, SIDE_COLUMN_RAIL_BOTTOM} from "@m
 export interface ColumnCapsule {
   onMinimize: () => void
   onClose: () => void
-  /** The miniapp's own action, and what a press on it does. */
-  action?: MiniappChromeAction | null
-  onAction?: () => void
+  /** The miniapp's own actions, first nearest minimize, and what a press on one does. */
+  actions?: readonly MiniappChromeAction[]
+  onAction?: (id: string) => void
+  /** The glasses are away and the phone is reconnecting to them: the capsule says so. */
+  glassesReconnecting?: boolean
   /** Back in the miniapp's own page, when the page has somewhere to go back to. */
   onBack?: (() => void) | null
   /** A dev build's marker: whether its development server answers. Absent for a release. */

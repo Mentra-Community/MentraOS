@@ -185,6 +185,8 @@ export type SideColumnItem = {
   /** Drawn in place of the symbol: an account's initials. */
   initials?: string
   enabled?: boolean
+  /** Something is under way that the person waits for, such as the glasses reconnecting: the symbol pulses. */
+  pulsing?: boolean
 }
 
 /** Buttons the system keeps together in the column. */

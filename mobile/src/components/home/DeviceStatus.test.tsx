@@ -374,6 +374,18 @@ describe("the closed ring's touch target", () => {
     await useSettingsStore.getState().setSetting(SETTINGS.default_wearable.key, "Simulated Glasses", false)
   })
 
+  // iPhone Duo folded: the system's column takes part of the window, so the window is wider than Home.
+  it("opens to the width of the area it is drawn in, not the window's", () => {
+    const screen = render(<GlassesStatus top={40} edge={24} />)
+    fireEvent(screen.getByTestId("home.glasses.area"), "layout", {
+      nativeEvent: {layout: {x: 0, y: 0, width: 382, height: 678}},
+    })
+    fireEvent.press(screen.getByTestId("home.glasses.open"))
+    expect(screen.getByTestId("home.glasses.contents").props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({width: 334})]),
+    )
+  })
+
   it("reaches 12 past the 54 ring on every side, around where the ring is drawn", () => {
     const screen = render(<GlassesStatus top={40} edge={24} />)
     const target = screen.getByTestId("home.glasses.open")
@@ -440,6 +452,38 @@ describe("the closed ring's spoken value", () => {
     expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({
       text: "connection:connecting",
     })
+  })
+
+  it("goes round in gray while the phone reconnects to them, and stops once they are back", async () => {
+    let notify = () => {}
+    ;(engine.glasses.onStatus as jest.Mock).mockImplementation((listener) => {
+      notify = listener
+      return () => {}
+    })
+    let scanned: (scanning: boolean) => void = () => {}
+    engine.pairing.onScanning = jest.fn((listener) => {
+      scanned = listener
+      return () => {}
+    })
+    ;(engine.pairing.scanning as jest.Mock).mockReturnValue(true)
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({state: "disconnected", fullyBooted: false}))
+    const screen = render(<GlassesStatus />)
+    expect(screen.getByTestId("home.glasses.reconnecting")).toBeTruthy()
+    act(() => {
+      ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
+      ;(engine.glasses.status as jest.Mock).mockReturnValue(status({}))
+      scanned(false)
+      notify()
+    })
+    // The card holds "searching" a moment past the search, so Connect glasses doesn't flash before they connect.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(screen.queryByTestId("home.glasses.reconnecting")).toBeNull()
+  })
+
+  it("does not go round while the glasses are just disconnected", () => {
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({state: "disconnected", fullyBooted: false}))
+    const screen = render(<GlassesStatus />)
+    expect(screen.queryByTestId("home.glasses.reconnecting")).toBeNull()
   })
 })
 

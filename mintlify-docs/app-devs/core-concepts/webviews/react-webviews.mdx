@@ -84,7 +84,7 @@ Each hook is a thin read over host-injected state or the `mentra` bridge. The ho
 | `useConnected` | `useConnected(): boolean` | `true` while the `mentra` bridge is open (after `ready()`, before close). Tracks `onOpen`/`onClose`. |
 | `useColorScheme` | `useColorScheme(): MiniappColorScheme` | The host's color scheme, `"light"` or `"dark"`, read once at mount. |
 | `useSafeArea` | `useSafeArea(): UseSafeAreaResult` | `{ insets, capsuleMenu, sideColumn }`: pixel insets to pad your root with, the capsule menu rect (`null` when none sits over your page), and the side of the screen's status column, if it has one. |
-| `useCapsuleAction` | `useCapsuleAction(action \| null): void` | Declares the screen's one action, such as Settings. The Mentra App draws it with its capsule. |
+| `useCapsuleAction` | `useCapsuleAction(action \| action[] \| null): void` | Declares the screen's actions, up to three, such as Search and Settings. The Mentra App draws them in its capsule. |
 | `useHostBack` | `useHostBack(onBack \| null): boolean` | For a header of your own: declares the screen's Back, and is `true` where the Mentra App draws it, so you leave yours out. `<MiniappHeader onBack>` does this itself. |
 | `useCapsuleHeaderStyle` | `useCapsuleHeaderStyle(options?): CSSProperties` | Ready-to-spread CSS that vertically aligns a header row with the floating capsule menu. |
 | `useCapabilities` | `useCapabilities(): GlassesCapabilities \| null` | Always `null` in the UI. The glasses profile is background-only; relay it over a channel instead (read `session.capabilities`, `session.ui.send` it, then `mentra.on` it). |

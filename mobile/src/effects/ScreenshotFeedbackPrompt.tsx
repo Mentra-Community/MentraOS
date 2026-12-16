@@ -6,8 +6,7 @@ import * as ScreenCapture from "expo-screen-capture"
 import {useNavigationStore} from "@/stores/navigation"
 import {showAlert} from "@/contexts/ModalContext"
 import {translate} from "@/i18n"
-
-export const FEEDBACK_ROUTE = "/miniapps/settings/feedback"
+import {openFeedback} from "@/services/bugReport/openFeedback"
 
 /** How many feedback forms are mounted. The form opens on the root stack or inside a hosted miniapp
  * (Settings, Feedback), whose screens never reach the root route history, so the form counts itself. */
@@ -52,7 +51,7 @@ export function shouldPromptForScreenshot(state: ScreenshotPromptState, formOpen
  * AirPlay), screenshot events are ignored.
  */
 export function ScreenshotFeedbackPrompt() {
-  const {getCurrentRoute, push} = useNavigationStore.getState()
+  const {getCurrentRoute} = useNavigationStore.getState()
   const stateRef = useRef<ScreenshotPromptState>({open: false, lastShownAtMs: null})
 
   useEffect(() => {
@@ -84,7 +83,7 @@ export function ScreenshotFeedbackPrompt() {
         })
 
         if (result === 1 && !isFeedbackFormOpen()) {
-          push(FEEDBACK_ROUTE, {
+          void openFeedback({
             triggerSource: "screenshot_feedback_prompt",
             triggerReason: "screenshot_detected",
             sourceRoute: getCurrentRoute() ?? undefined,
@@ -104,7 +103,7 @@ export function ScreenshotFeedbackPrompt() {
       cancelled = true
       subscription?.remove()
     }
-  }, [getCurrentRoute, push])
+  }, [getCurrentRoute])
 
   return null
 }

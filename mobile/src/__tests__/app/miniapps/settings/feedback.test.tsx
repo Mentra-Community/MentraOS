@@ -6,6 +6,7 @@ import {TextInput} from "react-native"
 import FeedbackPage from "@/app/miniapps/settings/feedback"
 
 jest.mock("expo-router", () => ({useLocalSearchParams: () => ({})}))
+jest.mock("@/services/bugReport/openFeedback", () => ({openFeedback: jest.fn()}))
 jest.mock("expo-image-picker", () => ({}))
 jest.mock("expo-clipboard", () => ({setStringAsync: jest.fn()}))
 jest.mock("@mentra/engine", () => ({

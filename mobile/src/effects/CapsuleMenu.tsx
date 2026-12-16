@@ -4,11 +4,22 @@ import {useCapsuleStore, type CapsuleRegistration} from "@/stores/capsule"
 import {translate} from "@/i18n"
 
 import {PixelRatio, Platform, Pressable, View, Image as RNImage} from "react-native"
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef} from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentRef,
+  type ReactNode,
+} from "react"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import GlassView from "@/components/ui/GlassView"
 import {CapsulePressable} from "@/components/ui/CapsulePressable"
 import {usePathname} from "expo-router"
+import {useGlassesReconnecting} from "@/components/home/DeviceStatus"
 import {engine, isDevelopmentApp} from "@mentra/engine"
 import type {
   MiniappActionIcon,
@@ -20,6 +31,7 @@ import type {
 import {
   CircleQuestionMark,
   Ellipsis,
+  Glasses,
   Info,
   Pencil,
   Plus,
@@ -29,7 +41,17 @@ import {
   UserRound,
   type LucideIcon,
 } from "lucide-react-native"
-import {SvgXml} from "react-native-svg"
+import Animated, {
+  cancelAnimation,
+  Easing,
+  runOnJS,
+  useAnimatedProps,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated"
+import Svg, {Path, Rect, SvgXml} from "react-native-svg"
 import {
   SIDE_COLUMN_AXIS,
   SIDE_COLUMN_CONTROL,
@@ -46,9 +68,11 @@ import {enqueueScreenshotPersistence} from "@/effects/screenshotPersistenceQueue
 interface CapsuleButtonProps {
   onRightPress?: () => void
   onLeftPress?: () => void
-  /** The miniapp's own action, the capsule's first button. */
-  action?: MiniappChromeAction | null
-  onActionPress?: () => void
+  /** The miniapp's own actions, before minimize: the first nearest it. */
+  actions?: readonly MiniappChromeAction[]
+  onActionPress?: (id: string) => void
+  /** The glasses are away and the phone is reconnecting: a gray arc goes round the capsule and their icon is in it. */
+  glassesReconnecting?: boolean
 }
 
 /** The width of each of the horizontal capsule's buttons; `capsuleMenuRect` tells the miniapp's page the same. */
@@ -116,8 +140,155 @@ function ActionGlyph({action, size}: {action: MiniappChromeAction; size: number}
   return <Glyph size={size} color={theme.colors.foreground} />
 }
 
-function CapsuleButton({onRightPress, onLeftPress, action, onActionPress}: CapsuleButtonProps) {
+/** How long a button of the capsule takes to slide in as it comes, or out as it goes, the capsule growing or shrinking. */
+const ACTION_SLIDE_MS = 240
+/** How far a coming button's glyph slides in, from beside minimize. */
+const ACTION_SLIDE_FROM = 14
+/** The capsule's height (`h-8`). */
+const CAPSULE_HEIGHT = 32
+/** The reconnecting arc: its gap from the capsule, its width, its share of the way round and one turn's time. */
+const RING_GAP = 2.5
+const RING_WIDTH = 3
+const RING_ARC = 0.28
+const RING_TURN_MS = 1100
+
+/** One of the capsule's extra buttons, by a key that stays as it comes and goes. */
+type CapsuleItem = {key: string; kind: "action"; action: MiniappChromeAction} | {key: string; kind: "glasses"}
+
+/**
+ * The items as drawn: each one given, and each one gone until it has slid out (`present` false then), in their order,
+ * a gone one where it was.
+ */
+function usePresence(items: readonly CapsuleItem[]): {
+  shown: Array<{item: CapsuleItem; present: boolean}>
+  gone: (key: string) => void
+} {
+  const [leaving, setLeaving] = useState<Array<{item: CapsuleItem; after: string | null}>>([])
+  const previous = useRef(items)
+  if (previous.current !== items) {
+    const keys = new Set(items.map((item) => item.key))
+    const left = previous.current
+      .map((item, index) => ({item, after: index > 0 ? previous.current[index - 1]!.key : null}))
+      .filter(({item}) => !keys.has(item.key) && !leaving.some((entry) => entry.item.key === item.key))
+    const back = leaving.filter((entry) => !keys.has(entry.item.key))
+    previous.current = items
+    if (left.length || back.length !== leaving.length) setLeaving([...back, ...left])
+  }
+  const shown: Array<{item: CapsuleItem; present: boolean}> = items.map((item) => ({item, present: true}))
+  for (const {item, after} of leaving) {
+    const at = after === null ? 0 : shown.findIndex((entry) => entry.item.key === after) + 1
+    shown.splice(at > 0 || after === null ? at : shown.length, 0, {item, present: false})
+  }
+  const gone = useCallback((key: string) => setLeaving((now) => now.filter((entry) => entry.item.key !== key)), [])
+  return {shown, gone}
+}
+
+/**
+ * One extra button's room in the capsule: it widens from nothing as the button comes, its glyph sliding in beside
+ * minimize, and narrows back as it goes, after which `onGone`.
+ */
+function CapsuleSlot({present, onGone, children}: {present: boolean; onGone: () => void; children: ReactNode}) {
+  const shown = useSharedValue(0)
+  // Only coming or going starts a slide: the capsule redraws as it resizes, and a new `onGone` each time mustn't.
+  const latestGone = useLatest(onGone)
+  const finish = useCallback(() => latestGone.current(), [latestGone])
+  useEffect(() => {
+    shown.value = withTiming(present ? 1 : 0, {duration: ACTION_SLIDE_MS, easing: Easing.out(Easing.cubic)}, (done) => {
+      if (done && !present) runOnJS(finish)()
+    })
+  }, [present, shown, finish])
+  const slotStyle = useAnimatedStyle(() => ({width: CAPSULE_BUTTON_WIDTH * shown.value}))
+  const glyphStyle = useAnimatedStyle(() => ({
+    opacity: shown.value,
+    transform: [{translateX: (1 - shown.value) * ACTION_SLIDE_FROM}],
+  }))
+  return (
+    <Animated.View className="flex-row items-center h-full overflow-hidden justify-end" style={slotStyle}>
+      <Animated.View className="flex-row items-center h-full" style={glyphStyle}>
+        {children}
+      </Animated.View>
+    </Animated.View>
+  )
+}
+
+/** Glasses with a line through them: the glasses are away. */
+function GlassesAway({size, color}: {size: number; color: string}) {
+  return (
+    <View style={{width: size, height: size}}>
+      <Glasses size={size} color={color} />
+      <Svg width={size} height={size} viewBox="0 0 24 24" style={{position: "absolute"}}>
+        <Path d="M3 3 21 21" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      </Svg>
+    </View>
+  )
+}
+
+const AnimatedRect = Animated.createAnimatedComponent(Rect)
+
+/**
+ * A gray arc going round the capsule, `width` wide: the glasses are reconnecting. It travels by its stroke's offset, as
+ * Home's ring does, so only the drawing changes and Android's accessibility tree stays still.
+ */
+function ReconnectingRing({width}: {width: number}) {
   const {theme} = useAppTheme()
+  const turn = useSharedValue(0)
+  useEffect(() => {
+    turn.value = withRepeat(withTiming(1, {duration: RING_TURN_MS, easing: Easing.linear}), -1)
+    return () => cancelAnimation(turn)
+  }, [turn])
+  const w = width + RING_GAP * 2 + RING_WIDTH
+  const h = CAPSULE_HEIGHT + RING_GAP * 2 + RING_WIDTH
+  const round = h / 2
+  const perimeter = 2 * (w - h) + Math.PI * h
+  const arcProps = useAnimatedProps(() => ({strokeDashoffset: -turn.value * perimeter}))
+  const outer = RING_GAP + RING_WIDTH
+  return (
+    <Svg
+      testID="miniapp.capsule.reconnecting"
+      pointerEvents="none"
+      width={w + RING_WIDTH}
+      height={h + RING_WIDTH}
+      style={{position: "absolute", left: -outer, top: -outer}}>
+      <AnimatedRect
+        x={RING_WIDTH / 2}
+        y={RING_WIDTH / 2}
+        width={w}
+        height={h}
+        rx={round}
+        ry={round}
+        fill="none"
+        stroke={theme.colors.muted_foreground}
+        strokeWidth={RING_WIDTH}
+        strokeLinecap="round"
+        strokeDasharray={`${perimeter * RING_ARC} ${perimeter}`}
+        animatedProps={arcProps}
+      />
+    </Svg>
+  )
+}
+
+/**
+ * The capsule: minimize and close, and before them the miniapp's actions, the first nearest minimize, then the
+ * glasses' icon while they reconnect. Each of those slides in as it comes, the capsule growing to its left and keeping
+ * its right edge, and back out as it goes. While the glasses reconnect, a gray arc goes round it as round Home's ring.
+ */
+function CapsuleButton({
+  onRightPress,
+  onLeftPress,
+  actions = [],
+  onActionPress,
+  glassesReconnecting = false,
+}: CapsuleButtonProps) {
+  const {theme} = useAppTheme()
+  const items = useMemo<CapsuleItem[]>(
+    () => [
+      ...actions.map((action) => ({key: `action:${action.id}`, kind: "action" as const, action})),
+      ...(glassesReconnecting ? [{key: "glasses", kind: "glasses" as const}] : []),
+    ],
+    [actions, glassesReconnecting],
+  )
+  const {shown, gone} = usePresence(items)
+  const [width, setWidth] = useState(CAPSULE_BUTTON_WIDTH * 2)
 
   // On Android, GlassView is just a plain View with no blur, so the capsule
   // needs an explicit background to stay readable over arbitrary app content.
@@ -137,36 +308,57 @@ function CapsuleButton({onRightPress, onLeftPress, action, onActionPress}: Capsu
     borderBottomRightRadius: round,
   }
   const divider = <View className="h-4 w-px bg-primary-foreground" />
+  const firstAction = actions[0]?.id
+  // Left to right: the furthest from minimize first.
+  const drawn = [...shown].reverse()
 
   return (
-    <GlassView
-      transparent={false}
-      className="rounded-full items-center bg-background/60 flex-row h-8"
-      style={[androidStyle, {width: CAPSULE_BUTTON_WIDTH * (action ? 3 : 2)}]}>
-      {action && (
-        <>
-          <CapsulePressable label={action.label} testID="miniapp.action" onPress={onActionPress} style={first}>
-            <ActionGlyph action={action} size={15} />
-          </CapsulePressable>
-          {divider}
-        </>
-      )}
-      <CapsulePressable
-        label={translate("navigation:minimizeMiniapp")}
-        testID="miniapp.minimize"
-        onPress={onLeftPress}
-        style={action ? middle : first}>
-        <Icon name="minimize" size={13} color={theme.colors.foreground} className={action ? "" : "mr-0.5"} />
-      </CapsulePressable>
-      {divider}
-      <CapsulePressable
-        label={translate("navigation:closeMiniapp")}
-        testID="miniapp.close"
-        onPress={onRightPress}
-        style={last}>
-        <Icon name={"close"} size={14} color={theme.colors.foreground} className="z-0 ml-0.5" />
-      </CapsulePressable>
-    </GlassView>
+    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+      {glassesReconnecting && <ReconnectingRing width={width} />}
+      <GlassView
+        transparent={false}
+        className="rounded-full items-center bg-background/60 flex-row h-8 overflow-hidden"
+        style={androidStyle}>
+        {drawn.map(({item, present}, index) => (
+          <CapsuleSlot key={item.key} present={present} onGone={() => gone(item.key)}>
+            {item.kind === "action" ? (
+              <CapsulePressable
+                label={item.action.label}
+                testID={item.action.id === firstAction ? "miniapp.action" : `miniapp.action.${item.action.id}`}
+                onPress={present ? () => onActionPress?.(item.action.id) : undefined}
+                style={index === 0 ? first : middle}>
+                <ActionGlyph action={item.action} size={15} />
+              </CapsulePressable>
+            ) : (
+              <View
+                accessible
+                accessibilityLabel={translate("navigation:glassesReconnecting")}
+                testID="miniapp.glassesReconnecting"
+                className="items-center justify-center"
+                style={index === 0 ? first : middle}>
+                <GlassesAway size={16} color={theme.colors.muted_foreground} />
+              </View>
+            )}
+            {divider}
+          </CapsuleSlot>
+        ))}
+        <CapsulePressable
+          label={translate("navigation:minimizeMiniapp")}
+          testID="miniapp.minimize"
+          onPress={onLeftPress}
+          style={drawn.length ? middle : first}>
+          <Icon name="minimize" size={13} color={theme.colors.foreground} className={drawn.length ? "" : "mr-0.5"} />
+        </CapsulePressable>
+        {divider}
+        <CapsulePressable
+          label={translate("navigation:closeMiniapp")}
+          testID="miniapp.close"
+          onPress={onRightPress}
+          style={last}>
+          <Icon name={"close"} size={14} color={theme.colors.foreground} className="z-0 ml-0.5" />
+        </CapsulePressable>
+      </GlassView>
+    </View>
   )
 }
 
@@ -271,6 +463,8 @@ function useLatest<T>(value: T): {current: T} {
  * column it draws only the tabs, as a rail at the column's foot, and gives the system's bar the rest: minimize and
  * close, Back, the action and the dev marker (`useColumnCapsule`).
  */
+const NO_ACTIONS: readonly MiniappChromeAction[] = []
+
 export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
   const active = useCapsuleStore((s) => s.active)
   const pathname = usePathname()
@@ -285,7 +479,8 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
   const shown = forceShow || (!!active && isOnAllowedRoute)
 
   const chrome = active?.chrome
-  const action = chrome?.action ?? null
+  const actions = chrome?.actions ?? NO_ACTIONS
+  const glassesReconnecting = useGlassesReconnecting()
   const hasBack = !!chrome?.back
   const devApp = active && isDevelopmentApp(active.packageName) ? active.packageName : null
   const serverAway = useDevServerAway(devApp)
@@ -296,14 +491,15 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
     return {
       onMinimize: () => latest.current?.handleLeftPress(true),
       onClose: () => latest.current?.handleRightPress(true),
-      action,
-      onAction: () => press({type: "action"}),
+      actions,
+      onAction: (id) => press({type: "action", id}),
+      glassesReconnecting,
       onBack: hasBack ? () => press({type: "back"}) : null,
       devBuild: devApp ? (serverAway ? "lastSnapshot" : "serving") : undefined,
       // Shown by a miniapp's host (forceShow), it is over the app's screens; by a route of the app, it is on one.
       covers: forceShow,
     }
-  }, [shown, column, action, hasBack, devApp, serverAway, forceShow, latest])
+  }, [shown, column, actions, glassesReconnecting, hasBack, devApp, serverAway, forceShow, latest])
   useColumnCapsule(columnControls)
 
   if (!shown) return null
@@ -328,8 +524,9 @@ export default function CapsuleMenu({forceShow}: {forceShow: boolean}) {
     <View className="z-12 absolute items-center flex-row justify-end" style={{top, right}} pointerEvents="box-none">
       {devApp && <DevChip appId={devApp} />}
       <CapsuleButton
-        action={action}
-        onActionPress={() => press?.({type: "action"})}
+        actions={actions}
+        onActionPress={(id) => press?.({type: "action", id})}
+        glassesReconnecting={glassesReconnecting}
         onRightPress={() => active?.handleRightPress(true)}
         onLeftPress={() => active?.handleLeftPress(true)}
       />

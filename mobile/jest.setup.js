@@ -238,6 +238,7 @@ jest.mock("react-native-reanimated", () => {
     default: Animated,
     runOnJS: (fn) => fn,
     useAnimatedStyle: (updater) => (typeof updater === "function" ? updater() : updater),
+    useAnimatedProps: (updater) => (typeof updater === "function" ? updater() : updater),
     useDerivedValue: (updater) => ({value: typeof updater === "function" ? updater() : updater}),
     useSharedValue: (value) => ({value}),
     makeMutable: (value) => ({value}),

@@ -23,6 +23,7 @@ import {
 import {localMiniappRuntime, useAppStatusStore} from "@mentra/engine-host-internal"
 import {useNavigationStore, type NavInterceptor} from "@/stores/navigation"
 import CapsuleMenu from "@/effects/CapsuleMenu"
+import {useGlassesReconnecting} from "@/components/home/DeviceStatus"
 import {useRegisterCapsule} from "@/stores/capsule"
 import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useColumnEdge} from "@/stores/sideColumn"
@@ -89,6 +90,7 @@ function LocalMiniappView({
   const {theme} = useAppTheme()
   const insets = useSaferAreaInsets()
   const sideColumn = useColumnEdge()
+  const glassesReconnecting = useGlassesReconnecting()
 
   const onExitRef = useRef(onExit)
   onExitRef.current = onExit
@@ -458,6 +460,8 @@ function LocalMiniappView({
             onExit={handleTerminate}
             onCanGoBackChange={setWebViewCanGoBack}
             onChromeChange={setChrome}
+            // The capsule's glasses icon while they reconnect: the page keeps clear of it as of the capsule.
+            capsuleStatusButtons={glassesReconnecting ? 1 : 0}
             prepareScreen={prepareScreen}
             beforeContentScript={storageKeeperScript}
             holdSource={holdSource}

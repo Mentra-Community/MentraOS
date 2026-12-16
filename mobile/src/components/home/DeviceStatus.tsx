@@ -10,12 +10,15 @@ import {
 import {useCallback, useEffect, useRef, useState} from "react"
 import {ActivityIndicator, BackHandler, Image, Pressable, View, useWindowDimensions} from "react-native"
 import Animated, {
+  cancelAnimation,
   Easing,
   interpolate,
   interpolateColor,
+  useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
+  withRepeat,
   withTiming,
 } from "react-native-reanimated"
 import Svg, {Circle, Path, Rect} from "react-native-svg"
@@ -221,6 +224,21 @@ export function useGlassesCard() {
   }
 }
 
+/** Whether the person has glasses: paired, or chosen and connected. */
+const hasGlasses = (card: ReturnType<typeof useGlassesCard>): boolean =>
+  card.identity.kind === "paired" || (card.identity.kind === "pending" && card.ready)
+
+/**
+ * The phone is reconnecting to the person's glasses: what Home's ring shows by going round in gray, and a miniapp's
+ * capsule by going round in gray with the glasses' crossed-out icon.
+ */
+export function useGlassesReconnecting(): boolean {
+  return glassesReconnecting(useGlassesCard())
+}
+
+const glassesReconnecting = (card: ReturnType<typeof useGlassesCard>): boolean =>
+  card.isSearching && !card.simulated && hasGlasses(card)
+
 /** How faded the status row's Bluetooth, Wi-Fi and battery are while the glasses aren't connected: all alike. */
 const GREYED = 0.45
 
@@ -257,6 +275,10 @@ const DISC = 44
 const RING_SLOP = 12
 const RING_RADIUS = 25.5
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS
+/** While the glasses reconnect, a gray arc this much of the ring goes round it, once in this long. */
+const RECONNECT_ARC = 0.28
+const RECONNECT_TURN_MS = 1100
+const AnimatedCircle = Animated.createAnimatedComponent(Circle)
 const IMAGE_WIDTH = 150
 const IMAGE_HEIGHT = 66
 const IMAGE_TOP = 14
@@ -356,7 +378,10 @@ export const GlassesStatus = ({
   onOpenBottom?: (y: number) => void
 }) => {
   const {theme} = useAppTheme()
-  const {width: screenWidth} = useWindowDimensions()
+  // The card spans the area Home gives it, measured: the window's width is not always the app's (on iPhone Duo folded,
+  // the system's column takes part of the window).
+  const {width: windowWidth} = useWindowDimensions()
+  const [areaWidth, setAreaWidth] = useState(windowWidth)
   const card = useGlassesCard()
   const [open, setOpen] = useState(defaultOpen)
   // The card's contents stay mounted until it has closed, so they can fade out.
@@ -366,9 +391,9 @@ export const GlassesStatus = ({
   const ring = useSharedValue(defaultOpen ? 0 : 1)
   const closing = useSharedValue(0)
 
-  const noGlasses = card.identity.kind !== "paired" && !(card.identity.kind === "pending" && card.ready)
+  const noGlasses = !hasGlasses(card)
   // The card grows left and down from the ring: the ring's own top and right edges are the card's.
-  const cardWidth = screenWidth - edge * 2
+  const cardWidth = areaWidth - edge * 2
   const cardHeight = CONTENT_TOP + contentHeight + 12
 
   // The open card's height is known while it is closed too (its contents stay laid out, hidden), so the page can be
@@ -448,6 +473,23 @@ export const GlassesStatus = ({
   })
   const phoneStyle = useAnimatedStyle(() => ({transform: [{scale: interpolate(progress.value, [0, 1], [1, 2.2])}]}))
   const ringStyle = useAnimatedStyle(() => ({opacity: ring.value}))
+  // While the glasses reconnect, a gray arc goes round the ring in place of their battery.
+  const reconnecting = glassesReconnecting(card)
+  const spin = useSharedValue(0)
+  useEffect(() => {
+    if (!reconnecting) {
+      cancelAnimation(spin)
+      spin.value = 0
+      return
+    }
+    spin.value = 0
+    spin.value = withRepeat(withTiming(1, {duration: RECONNECT_TURN_MS, easing: Easing.linear}), -1)
+    return () => cancelAnimation(spin)
+  }, [reconnecting, spin])
+  // The arc travels along the circle by its stroke's offset, starting at the top. Only the drawing changes: a view
+  // turning on screen would change its accessibility tree every frame, and Android's screen readers and its
+  // uiautomator would never find the screen still.
+  const arcProps = useAnimatedProps(() => ({strokeDashoffset: RING_LENGTH * (0.25 - spin.value)}))
   const scrimStyle = useAnimatedStyle(() => ({opacity: progress.value * 0.22}))
 
   // In Phone Mode the phone is the glasses, so the battery shown is its own.
@@ -608,7 +650,11 @@ export const GlassesStatus = ({
   }
 
   return (
-    <View style={FILL} pointerEvents="box-none">
+    <View
+      style={FILL}
+      pointerEvents="box-none"
+      testID="home.glasses.area"
+      onLayout={(event) => setAreaWidth(Math.round(event.nativeEvent.layout.width))}>
       {mounted && (
         <Animated.View style={[FILL, {backgroundColor: "#14161a"}, scrimStyle]}>
           <Pressable style={FILL} accessibilityLabel={translate("common:close")} onPress={hide} disabled={!open} />
@@ -673,6 +719,7 @@ export const GlassesStatus = ({
             {position: "absolute", right: 0, width: cardWidth, top: CONTENT_TOP, transformOrigin: "right top"},
             contentsStyle,
           ]}
+          testID="home.glasses.contents"
           onLayout={(event) => setContentHeight(Math.ceil(event.nativeEvent.layout.height))}
           pointerEvents={open ? "auto" : "none"}
           accessibilityElementsHidden={!open}
@@ -697,7 +744,28 @@ export const GlassesStatus = ({
             />
           )}
         </Svg>
-        {!card.ready && !card.simulated && (
+        {reconnecting && (
+          <Svg
+            width={RING}
+            height={RING}
+            viewBox="0 0 54 54"
+            fill="none"
+            testID="home.glasses.reconnecting"
+            pointerEvents="none"
+            style={{position: "absolute", left: 0, top: 0}}>
+            <AnimatedCircle
+              cx={27}
+              cy={27}
+              r={RING_RADIUS}
+              stroke={muted}
+              strokeWidth={3}
+              strokeLinecap="round"
+              strokeDasharray={`${RING_LENGTH * RECONNECT_ARC} ${RING_LENGTH}`}
+              animatedProps={arcProps}
+            />
+          </Svg>
+        )}
+        {!card.ready && !card.simulated && !reconnecting && (
           <View
             className="absolute bg-background rounded-full items-center justify-center"
             style={{width: 20, height: 20, left: (RING - 20) / 2, bottom: -8}}>

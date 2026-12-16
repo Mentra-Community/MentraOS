@@ -169,7 +169,7 @@ All hooks share a single session per app, created on first `useSession()` call.
 | `useVisibility()`         | `"foreground" \| "background"`                                                                                          |
 | `useColorScheme()`        | `"light" \| "dark"` (host theme)                                                                                        |
 | `useSafeArea()`           | `{insets, capsuleMenu, sideColumn}` — pixel insets, the capsule menu's rect, and the side of the screen's status column |
-| `useCapsuleAction()`      | Declares the screen's one action (Settings, the account): the Mentra App draws it with its capsule                      |
+| `useCapsuleAction()`      | Declares the screen's actions, up to three (Search, Settings, the account): the Mentra App draws them in its capsule   |
 | `useHostBack()`           | For a header of your own: declares Back, and is `true` where the Mentra App draws it                                    |
 | `useHistoryState()`       | `useState` backed by browser history, so the phone's back gesture undoes each change                                    |
 | `useCapsuleHeaderStyle()` | Pre-computed CSS for a header row that aligns with the capsule menu                                                     |

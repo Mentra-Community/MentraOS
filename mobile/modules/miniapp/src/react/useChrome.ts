@@ -6,7 +6,7 @@ import {useSyncExternalStore} from "react"
 
 import {getChrome, hostDrawsChrome, subscribeChrome, type ChromeState} from "../chrome"
 
-const NOTHING: ChromeState = {back: null, action: null, tabs: null}
+const NOTHING: ChromeState = {back: null, actions: null, tabs: null}
 
 /** Everything the page declares now. */
 export function useChrome(): ChromeState {

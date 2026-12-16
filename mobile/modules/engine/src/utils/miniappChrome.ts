@@ -1,9 +1,9 @@
 /**
- * miniappChrome — the controls a miniapp's page asks its host to draw around it: Back, one action and its tabs.
+ * miniappChrome — the controls a miniapp's page asks its host to draw around it: Back, its actions and its tabs.
  *
  * The page says what it has (`MINIAPP_CHROME_MESSAGE`, posted by the Miniapp SDK through the page's shim,
  * `window.__mentra.post`, behind the shim's `MENTRA_UI_PAGE_STARTED` for that document) and the host decides where each
- * goes: the action in the capsule, and on a screen with its status in a column at the side, Back under the capsule and
+ * goes: the actions in the capsule, and on a screen with its status in a column at the side, Back under the capsule and
  * the tabs as a rail at the column's foot. A press comes back to the page as `MINIAPP_CHROME_EVENT` on `window`. A
  * host says it draws them with `MINIAPP_CHROME_CAPABILITY` in `window.MentraOS.capabilities`; for one that doesn't,
  * the SDK draws them in the page.
@@ -35,6 +35,8 @@ export const MINIAPP_ACTION_ICONS = [
 export type MiniappActionIcon = (typeof MINIAPP_ACTION_ICONS)[number]
 
 export interface MiniappChromeAction {
+  /** Which of the page's actions it is, as a press names it back. */
+  id: string
   /** What a screen reader says. */
   label: string
   icon: MiniappActionIcon
@@ -59,13 +61,17 @@ export interface MiniappChromeTabs {
 
 export interface MiniappChrome {
   back: boolean
-  action: MiniappChromeAction | null
+  /** The capsule's buttons the page gave, in order from the capsule's own: at most `MAX_MINIAPP_ACTIONS`. */
+  actions: MiniappChromeAction[]
   tabs: MiniappChromeTabs | null
 }
 
-export const NO_MINIAPP_CHROME: MiniappChrome = {back: false, action: null, tabs: null}
+export const NO_MINIAPP_CHROME: MiniappChrome = {back: false, actions: [], tabs: null}
 
-export type MiniappChromeEvent = {type: "back"} | {type: "action"} | {type: "tab"; id: string}
+/** How many buttons a page can add to the capsule; any after these are left out. */
+export const MAX_MINIAPP_ACTIONS = 3
+
+export type MiniappChromeEvent = {type: "back"} | {type: "action"; id: string} | {type: "tab"; id: string}
 
 const MAX_LABEL = 60
 const MAX_ID = 40
@@ -91,13 +97,36 @@ function color(value: unknown): string | undefined {
   return /^#[0-9a-f]{3,8}$/i.test(trimmed) || /^rgba?\([\d\s.,%/]+\)$/i.test(trimmed) ? trimmed : undefined
 }
 
-function parseAction(value: unknown): MiniappChromeAction | null {
+/** The id a page's single `action` gets: one from a Miniapp SDK that gave one action, and no ids. */
+const SINGLE_ACTION_ID = "action"
+
+function parseAction(value: unknown, fallbackId: string): MiniappChromeAction | null {
   if (!value || typeof value !== "object") return null
-  const {label, icon, avatar} = value as Record<string, unknown>
+  const {id, label, icon, avatar} = value as Record<string, unknown>
   const parsedLabel = text(label, MAX_LABEL)
   if (!parsedLabel || !MINIAPP_ACTION_ICONS.includes(icon as MiniappActionIcon)) return null
   const parsedAvatar = text(avatar, 3)
-  return {label: parsedLabel, icon: icon as MiniappActionIcon, ...(parsedAvatar ? {avatar: parsedAvatar} : {})}
+  return {
+    id: text(id, MAX_ID) ?? fallbackId,
+    label: parsedLabel,
+    icon: icon as MiniappActionIcon,
+    ...(parsedAvatar ? {avatar: parsedAvatar} : {}),
+  }
+}
+
+/**
+ * The page's actions: its list (`actions`), or, from a Miniapp SDK before lists, its one `action`. One that isn't
+ * well formed, or repeats an id, is left out, and so is any after `MAX_MINIAPP_ACTIONS`.
+ */
+function parseActions(list: unknown, single: unknown): MiniappChromeAction[] {
+  const given = Array.isArray(list) ? list : [single]
+  const parsed: MiniappChromeAction[] = []
+  for (const value of given) {
+    const action = parseAction(value, Array.isArray(list) ? String(parsed.length) : SINGLE_ACTION_ID)
+    if (action && !parsed.some((other) => other.id === action.id)) parsed.push(action)
+    if (parsed.length === MAX_MINIAPP_ACTIONS) break
+  }
+  return parsed
 }
 
 function parseTabs(value: unknown): MiniappChromeTabs | null {
@@ -125,9 +154,9 @@ function parseTabs(value: unknown): MiniappChromeTabs | null {
  */
 export function parseMiniappChrome(message: unknown): MiniappChrome | null {
   if (!message || typeof message !== "object") return null
-  const {type, back, action, tabs} = message as Record<string, unknown>
+  const {type, back, action, actions, tabs} = message as Record<string, unknown>
   if (type !== MINIAPP_CHROME_MESSAGE) return null
-  return {back: back === true, action: parseAction(action), tabs: parseTabs(tabs)}
+  return {back: back === true, actions: parseActions(actions, action), tabs: parseTabs(tabs)}
 }
 
 /** Whether two declarations would be drawn the same. */

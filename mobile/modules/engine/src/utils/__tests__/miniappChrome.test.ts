@@ -14,7 +14,7 @@ describe("parseMiniappChrome", () => {
     expect(parseMiniappChrome(null)).toBeNull()
   })
 
-  test("reads Back, the action and the tabs", () => {
+  test("reads Back, the action and the tabs from a Mentra App's SDK before lists", () => {
     expect(
       parseMiniappChrome({
         type: "mentra_chrome",
@@ -31,7 +31,7 @@ describe("parseMiniappChrome", () => {
       }),
     ).toEqual({
       back: true,
-      action: {icon: "account", label: "Account", avatar: "SG"},
+      actions: [{id: "action", icon: "account", label: "Account", avatar: "SG"}],
       tabs: {
         value: "search",
         tint: "rgb(220, 38, 38)",
@@ -44,15 +44,49 @@ describe("parseMiniappChrome", () => {
   })
 
   test("a message with nothing in it declares nothing", () => {
-    expect(parseMiniappChrome({type: "mentra_chrome"})).toEqual({back: false, action: null, tabs: null})
+    expect(parseMiniappChrome({type: "mentra_chrome"})).toEqual({back: false, actions: [], tabs: null})
   })
 
   test("leaves out an action whose icon the host doesn't draw, and keeps the rest", () => {
     expect(parseMiniappChrome({type: "mentra_chrome", back: true, action: {icon: "rocket", label: "Go"}})).toEqual({
       back: true,
-      action: null,
+      actions: [],
       tabs: null,
     })
+  })
+
+  test("reads a list of actions in order, in place of the single action sent beside it", () => {
+    expect(
+      parseMiniappChrome({
+        type: "mentra_chrome",
+        actions: [
+          {id: "search", icon: "search", label: "Search"},
+          {id: "settings", icon: "settings", label: "Settings"},
+        ],
+        action: {id: "search", icon: "search", label: "Search"},
+      })?.actions,
+    ).toEqual([
+      {id: "search", icon: "search", label: "Search"},
+      {id: "settings", icon: "settings", label: "Settings"},
+    ])
+  })
+
+  test("keeps the first three well-formed actions, each id once, an action without an id named by its place", () => {
+    const actions = (list: unknown[]) => parseMiniappChrome({type: "mentra_chrome", actions: list})?.actions
+    expect(
+      actions([
+        {icon: "search", label: "Search"},
+        {id: "x", icon: "rocket", label: "Go"},
+        {id: "a", icon: "settings", label: "Settings"},
+        {id: "a", icon: "share", label: "Share"},
+        {id: "b", icon: "share", label: "Share"},
+        {id: "c", icon: "account", label: "Account"},
+      ]),
+    ).toEqual([
+      {id: "0", icon: "search", label: "Search"},
+      {id: "a", icon: "settings", label: "Settings"},
+      {id: "b", icon: "share", label: "Share"},
+    ])
   })
 
   test("leaves out tabs that are one, too many, repeated, or selected on none", () => {
@@ -103,6 +137,7 @@ test("miniappChromeEventScript tells the page which control was pressed", async 
   const run = (script: string) => new Function("window", "CustomEvent", script)(window, window.CustomEvent)
   run(miniappChromeEventScript({type: "back"}))
   run(miniappChromeEventScript({type: "tab", id: "search"}))
-  expect(seen).toEqual([{type: "back"}, {type: "tab", id: "search"}])
+  run(miniappChromeEventScript({type: "action", id: "settings"}))
+  expect(seen).toEqual([{type: "back"}, {type: "tab", id: "search"}, {type: "action", id: "settings"}])
   await window.happyDOM.close()
 })

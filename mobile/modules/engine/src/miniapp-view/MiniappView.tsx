@@ -116,11 +116,16 @@ export interface MiniappViewProps {
   /** Whether the screen has history of its own to go back through. */
   onCanGoBackChange?: (canGoBack: boolean) => void
   /**
-   * The Back, action and tabs the page declares, for a host that draws them (the Mentra App's capsule): giving this
+   * The Back, actions and tabs the page declares, for a host that draws them (the Mentra App's capsule): giving this
    * tells the page so, and it then draws none of them itself. Each call replaces the last; a new document starts with
    * none, as its shim announces (`MENTRA_UI_PAGE_STARTED`).
    */
   onChromeChange?: (chrome: MiniappChrome) => void
+  /**
+   * How many buttons of its own the host has in the capsule beside the page's actions (such as the glasses' status),
+   * which the page's header keeps clear of too.
+   */
+  capsuleStatusButtons?: number
   /**
    * Runs once the launcher resolved the screen, before the WebView loads it. `checkpoint` throws once this launch
    * is superseded.
@@ -160,6 +165,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onExit,
     onCanGoBackChange,
     onChromeChange,
+    capsuleStatusButtons,
     prepareScreen,
     beforeContentScript = "",
     holdSource = false,
@@ -196,15 +202,16 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onPainted,
   }
   const drawsChrome = !!onChromeChange
-  // What the page declared last. Its action is the capsule's first button, which the page's header keeps clear of.
+  // What the page declared last. Its actions are the capsule's first buttons, which the page's header keeps clear of.
   const chromeRef = useRef<MiniappChrome>(NO_MINIAPP_CHROME)
-  const [capsuleAction, setCapsuleAction] = useState(false)
+  const [capsuleActions, setCapsuleActions] = useState(0)
+  const capsuleButtons = capsuleActions + (capsuleStatusButtons ?? 0)
   // How many documents have started in the WebView (`MENTRA_UI_PAGE_STARTED`).
   const [documentStarts, setDocumentStarts] = useState(0)
   const setChrome = useCallback((chrome: MiniappChrome) => {
     if (sameMiniappChrome(chromeRef.current, chrome)) return
     chromeRef.current = chrome
-    setCapsuleAction(chrome.action !== null)
+    setCapsuleActions(chrome.actions.length)
     callbacks.current.onChromeChange?.(chrome)
   }, [])
   const holdSourceRef = useRef(holdSource)
@@ -630,11 +637,11 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   const layoutDocumentRef = useRef(0)
   useEffect(() => {
     const geometry = [top, bottom, left, right, windowWidth, windowHeight]
-    const layout = [...geometry, capsuleAction, sideColumn].join(",")
-    // A document that has just started knows what its injected globals said: this geometry and a capsule with no
-    // action. Its page can have declared one already, in the same update that announced the document.
+    const layout = [...geometry, capsuleButtons, sideColumn].join(",")
+    // A document that has just started knows what its injected globals said: this geometry and a capsule of its own two
+    // buttons. Its page can have declared actions already, in the same update that announced the document.
     const previous =
-      layoutDocumentRef.current === documentStarts ? layoutRef.current : [...geometry, false, sideColumn].join(",")
+      layoutDocumentRef.current === documentStarts ? layoutRef.current : [...geometry, 0, sideColumn].join(",")
     layoutDocumentRef.current = documentStarts
     layoutRef.current = layout
     if (previous === null || previous === layout) return
@@ -642,11 +649,11 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       buildMiniappLayoutUpdateScript({
         safeAreaInsets: {top, bottom, left, right},
         webviewFillsStatusBar: true,
-        capsuleAction,
+        capsuleButtons,
         sideColumn,
       }),
     )
-  }, [top, bottom, left, right, windowWidth, windowHeight, capsuleAction, sideColumn, documentStarts])
+  }, [top, bottom, left, right, windowWidth, windowHeight, capsuleButtons, sideColumn, documentStarts])
   const injectedJS = useMemo(
     () =>
       [

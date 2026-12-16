@@ -11,6 +11,8 @@ struct SideColumnItem: Record {
     /// Drawn in place of the symbol: an account's initials.
     @Field var initials: String?
     @Field var enabled: Bool = true
+    /// Something is under way that the person waits for, such as the glasses reconnecting: the symbol pulses.
+    @Field var pulsing: Bool = false
 }
 
 /// Buttons the system keeps together in the column.
@@ -125,27 +127,66 @@ class SideColumnBarView: ExpoView {
         onBarEdge(["edge": edge as Any])
     }
 
+    /// Each button, by its id, kept from one update to the next, so that the bar changes what it shows in place rather
+    /// than build its buttons anew, and a button that comes or goes slides in or out.
+    private var buttons: [String: UIBarButtonItem] = [:]
+    /// The ids of Back and of each group's items, as the bar was last given them.
+    private var layout: [[String]] = []
+
     private func updateItems() {
         let item = content.navigationItem
-        item.leftBarButtonItems = back.map { [barButton($0)] } ?? []
         item.hidesBackButton = true
-        // In the column, the system lays the trailing groups out below Back in order, each group's items top first.
-        item.trailingItemGroups = groups.map { group in
-            UIBarButtonItemGroup(barButtonItems: group.items.map(barButton), representativeItem: nil)
+        let all = (back.map { [$0] } ?? []) + groups.flatMap { $0.items }
+        for entry in all { configure(button(for: entry), entry) }
+        let nextLayout = [back.map { [$0.id] } ?? []] + groups.map { $0.items.map(\.id) }
+        guard nextLayout != layout else { return }
+        let animated = window != nil && !layout.allSatisfy { $0.isEmpty }
+        layout = nextLayout
+        let apply = {
+            item.leftBarButtonItems = self.back.map { [self.buttons[$0.id]!] } ?? []
+            // In the column, the system lays the trailing groups out below Back in order, each group's items top first.
+            item.trailingItemGroups = self.groups.map { group in
+                UIBarButtonItemGroup(barButtonItems: group.items.compactMap { self.buttons[$0.id] }, representativeItem: nil)
+            }
         }
+        if animated {
+            // Given new groups inside an animation, the system grows or shrinks the capsule around a button that comes
+            // or goes and fades it in or out; a button's own `isHidden` isn't animated.
+            let bar = navigation.navigationBar
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                apply()
+                bar.layoutIfNeeded()
+            }
+        } else {
+            apply()
+        }
+        buttons = buttons.filter { id, _ in all.contains { $0.id == id } }
     }
 
-    private func barButton(_ item: SideColumnItem) -> UIBarButtonItem {
+    private func button(for item: SideColumnItem) -> UIBarButtonItem {
+        if let button = buttons[item.id] { return button }
         let id = item.id
         let button = UIBarButtonItem(
             title: nil,
-            image: image(for: item),
+            image: nil,
             primaryAction: UIAction { [weak self] _ in self?.onPressItem(["id": id]) }
         )
+        buttons[id] = button
+        return button
+    }
+
+    private func configure(_ button: UIBarButtonItem, _ item: SideColumnItem) {
+        button.image = image(for: item)
         button.accessibilityLabel = item.label
         button.accessibilityIdentifier = item.testID
         button.isEnabled = item.enabled
-        return button
+        if #available(iOS 17.0, *) {
+            if item.pulsing {
+                button.addSymbolEffect(.pulse, options: .repeating)
+            } else {
+                button.removeAllSymbolEffects()
+            }
+        }
     }
 
     private func image(for item: SideColumnItem) -> UIImage? {

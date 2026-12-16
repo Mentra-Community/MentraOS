@@ -281,7 +281,7 @@ describe("buildMentraUiShim", () => {
 
   test("window.__mentra.post sends the Miniapp SDK's message to the host as it is", () => {
     const g = evalShim()
-    const chrome = {type: "mentra_chrome", back: true, action: null, tabs: null}
+    const chrome = {type: "mentra_chrome", back: true, actions: [], tabs: null}
     g.__mentra!.post(chrome)
     // Not a message: nothing for the host to read.
     g.__mentra!.post("mentra_chrome")
@@ -294,7 +294,7 @@ describe("buildMentraUiShim", () => {
     const g = evalShim("com.test", {}, false)
     // Nothing could be posted as it was installed; the bridge is there by the time the page's scripts run.
     expect(g.announced).toEqual([])
-    g.__mentra!.post({type: "mentra_chrome", back: false, action: null, tabs: null})
+    g.__mentra!.post({type: "mentra_chrome", back: false, actions: [], tabs: null})
     expect(g.outboundQueue.map((s) => JSON.parse(s).type)).toEqual([MENTRA_UI_PAGE_STARTED, "mentra_chrome"])
   })
 

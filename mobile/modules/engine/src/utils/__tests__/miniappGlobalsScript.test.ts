@@ -205,7 +205,7 @@ describe("miniappLayoutUpdateScript", () => {
     expect(told).toBe(1)
   })
 
-  test("widens the capsule by a button when the miniapp declares an action", () => {
+  test("widens the capsule by a button for each of its buttons past minimize and close", () => {
     const window = newWindow()
     inject(window)
     run(
@@ -214,14 +214,14 @@ describe("miniappLayoutUpdateScript", () => {
         safeAreaInsets: {top: 40, bottom: 48, left: 0, right: 0},
         webviewFillsStatusBar: true,
         screenWidth: 412,
-        capsuleAction: true,
+        capsuleButtons: 2,
       }),
     )
     const mentra = (window as unknown as {MentraOS: {capsuleMenu: {left: number; width: number}; sideColumn: unknown}})
       .MentraOS
-    expect(mentra.capsuleMenu).toMatchObject({left: 412 - 16 - 120, width: 120})
+    expect(mentra.capsuleMenu).toMatchObject({left: 412 - 16 - 160, width: 160})
     expect(mentra.sideColumn).toBeNull()
-    expect(cssVar(window, "--mentra-capsule-gutter")).toBe("152px")
+    expect(cssVar(window, "--mentra-capsule-gutter")).toBe("192px")
   })
 
   test("replaces its own stylesheet when the layout changes again", () => {

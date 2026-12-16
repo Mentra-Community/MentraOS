@@ -1,14 +1,13 @@
-import {ReactElement, useContext, useEffect, useRef, useState} from "react"
+import {ReactElement} from "react"
 import {Pressable, StyleProp, TextStyle, TouchableOpacity, View, ViewStyle} from "react-native"
 
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {isRTL, translate} from "@/i18n"
 import type {ThemedStyle} from "@/theme"
 import {ExtendedEdge, useSafeAreaInsetsStyle} from "@/utils/useSafeAreaInsetsStyle"
-import {useColumnEdge, useSideColumnStore} from "@/stores/sideColumn"
 
 import {Icon, IconTypes} from "./Icon"
-import {ColumnBackContext} from "./columnBack"
+import {useColumnBack} from "./columnBack"
 import {Text, TextProps} from "./Text"
 
 interface HeaderProps {
@@ -195,27 +194,10 @@ export function Header(props: HeaderProps) {
 
   // On a screen with its status in a column at the side, Back goes in that column, in the system's bar there, given
   // while its screen is the focused one, and the title starts at the margin. Everywhere else it is the chevron here.
-  const columnScreen = useContext(ColumnBackContext)
-  const inSideColumn = useColumnEdge() !== null
-  const backInColumn =
-    inSideColumn &&
-    columnScreen !== null &&
-    leftIcon === "chevron-left" &&
-    !!onLeftPress &&
-    !LeftActionComponent &&
-    !leftTx &&
-    !leftText
-  const onBackRef = useRef(onLeftPress)
-  onBackRef.current = onLeftPress
-  const [columnOwner] = useState(() => ({}))
-  const giveBack = backInColumn && !!columnScreen?.focused
-  const over = columnScreen?.over ?? false
-  useEffect(() => {
-    if (!giveBack) return undefined
-    const {setBack} = useSideColumnStore.getState()
-    setBack(columnOwner, {onPress: () => onBackRef.current?.(), over})
-    return () => setBack(columnOwner, null)
-  }, [giveBack, over, columnOwner])
+  const backInColumn = useColumnBack(
+    onLeftPress,
+    leftIcon === "chevron-left" && !LeftActionComponent && !leftTx && !leftText,
+  )
 
   // const {theme} = useAppTheme()
 

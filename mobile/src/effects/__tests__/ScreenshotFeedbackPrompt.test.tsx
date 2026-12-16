@@ -2,8 +2,8 @@ import {act, render} from "@testing-library/react-native"
 import CrustModule from "@mentra/crust"
 
 import {showAlert} from "@/contexts/ModalContext"
+import {openFeedback} from "@/services/bugReport/openFeedback"
 import {
-  FEEDBACK_ROUTE,
   SCREENSHOT_PROMPT_COOLDOWN_MS,
   ScreenshotFeedbackPrompt,
   shouldPromptForScreenshot,
@@ -13,7 +13,6 @@ import {
 let mockScreenshotListener: (() => void) | null = null
 // Hosted miniapps (Settings, Feedback) keep their screens off the root history: the route stays Home.
 const mockRoute = "/home"
-const mockPush = jest.fn()
 
 jest.mock("expo-screen-capture", () => ({
   addScreenshotListener: jest.fn((listener: () => void) => {
@@ -27,8 +26,9 @@ jest.mock("@mentra/crust", () => ({
 }))
 jest.mock("@/contexts/ModalContext", () => ({showAlert: jest.fn()}))
 jest.mock("@/stores/navigation", () => ({
-  useNavigationStore: {getState: () => ({getCurrentRoute: () => mockRoute, push: mockPush})},
+  useNavigationStore: {getState: () => ({getCurrentRoute: () => mockRoute})},
 }))
+jest.mock("@/services/bugReport/openFeedback", () => ({openFeedback: jest.fn()}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 
 const NOW = 1_800_000_000_000
@@ -88,9 +88,8 @@ describe("ScreenshotFeedbackPrompt", () => {
 
     await screenshot()
     expect(showAlert).toHaveBeenCalledTimes(1)
-    expect(mockPush).toHaveBeenCalledWith(
-      FEEDBACK_ROUTE,
-      expect.objectContaining({triggerReason: "screenshot_detected"}),
+    expect(openFeedback).toHaveBeenCalledWith(
+      expect.objectContaining({triggerSource: "screenshot_feedback_prompt", triggerReason: "screenshot_detected"}),
     )
 
     // The form opens inside the hosted Feedback miniapp, with the root route still Home: screenshot events
@@ -135,6 +134,6 @@ describe("ScreenshotFeedbackPrompt", () => {
     })
     expect(showAlert).toHaveBeenCalledTimes(1)
     await act(async () => answer(0))
-    expect(mockPush).not.toHaveBeenCalled()
+    expect(openFeedback).not.toHaveBeenCalled()
   })
 })

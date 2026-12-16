@@ -68,17 +68,18 @@ export const SIDE_COLUMN_RAIL_BOTTOM = 20
  * @param rightInsetOffset  the same for the right edge: `insets.right` when the
  *   WebView reaches the side of the screen, as on a foldable's cover screen with
  *   its status area at the side.
- * @param action            whether the capsule has the miniapp's action as its first button.
+ * @param buttons           how many buttons the capsule has before minimize and close: the miniapp's actions, and
+ *   the host's own.
  */
 export function capsuleMenuRect(
   screenWidth: number,
   topInsetOffset = 0,
   rightInsetOffset = 0,
-  action = false,
+  buttons = 0,
 ): CapsuleMenuRect {
   const top = topInsetOffset + CAPSULE_MENU_TOP
   const right = rightInsetOffset + CAPSULE_MENU_RIGHT
-  const width = CAPSULE_BUTTON_WIDTH * (action ? 3 : 2)
+  const width = CAPSULE_BUTTON_WIDTH * (2 + buttons)
   return {
     top,
     right,
@@ -96,8 +97,8 @@ export interface MiniappLayoutOptions {
   webviewFillsStatusBar?: boolean
   /** The window's width. */
   screenWidth: number
-  /** The miniapp declared an action, which the capsule shows as its first button. */
-  capsuleAction?: boolean
+  /** How many buttons the capsule has before minimize and close: the miniapp's actions, and the host's own. */
+  capsuleButtons?: number
   /** See `BuildMiniappGlobalsOptions.sideColumn`. */
   sideColumn?: MiniappSideColumn
 }
@@ -118,7 +119,7 @@ function miniappLayout(opts: MiniappLayoutOptions): {
     opts.screenWidth,
     opts.webviewFillsStatusBar ? insets.top : 0,
     opts.webviewFillsStatusBar ? insets.right : 0,
-    opts.capsuleAction,
+    opts.capsuleButtons,
   )
   const capsule = inColumn ? {...row, left: row.left + row.width, width: 0} : row
   // CSS custom properties that mirror the capsule menu / safe-area data.

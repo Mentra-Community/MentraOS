@@ -1,5 +1,5 @@
 /**
- * What a page declares for the host to draw (Back, one action, tabs): what it posts, where each is drawn on a phone,
+ * What a page declares for the host to draw (Back, its actions, tabs): what it posts, where each is drawn on a phone,
  * in a side column and on a Mentra App that draws none of them, and that a press from the host reaches the page.
  */
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, test} from "bun:test"
@@ -124,10 +124,12 @@ describe("on a phone, in a Mentra App that draws the action", () => {
   test("the action goes to the app and the page draws none; the band has the title at its left", async () => {
     act(() => root.render(<Screen />))
     await settle()
+    // The list, and its first for a Mentra App from before lists.
     expect(last()).toEqual({
       type: "mentra_chrome",
       back: false,
-      action: {icon: "settings", label: "Settings"},
+      actions: [{id: "0", icon: "settings", label: "Settings"}],
+      action: {id: "0", icon: "settings", label: "Settings"},
       tabs: null,
     })
     expect(container.querySelector("button")).toBeNull()
@@ -143,16 +145,40 @@ describe("on a phone, in a Mentra App that draws the action", () => {
   test("a press of the app's button runs the action; the next screen declares Back and no action", async () => {
     act(() => root.render(<Screen />))
     await settle()
-    press({type: "action"})
+    press({type: "action", id: "0"})
     await settle()
     expect(container.textContent).toContain("settings page")
-    expect(last()).toEqual({type: "mentra_chrome", back: true, action: null, tabs: null})
+    expect(last()).toEqual({type: "mentra_chrome", back: true, actions: [], action: null, tabs: null})
     // On a phone Back is the header's chevron.
     const chevron = container.querySelector('button[aria-label="Back"]') as HTMLButtonElement
     act(() => chevron.click())
     await settle()
     expect(container.textContent).toContain("tab notes")
     expect(last()).toMatchObject({back: false, action: {icon: "settings"}})
+  })
+
+  test("a page's actions go to the app in order, and a press runs the one it names", async () => {
+    const pressed: string[] = []
+    function Two() {
+      useCapsuleAction([
+        {id: "search", icon: "search", label: "Search", onPress: () => pressed.push("search")},
+        {id: "settings", icon: "settings", label: "Settings", onPress: () => pressed.push("settings")},
+      ])
+      return null
+    }
+    act(() => root.render(<Two />))
+    await settle()
+    expect(last()).toMatchObject({
+      actions: [
+        {id: "search", icon: "search"},
+        {id: "settings", icon: "settings"},
+      ],
+      action: {id: "search"},
+    })
+    press({type: "action", id: "settings"})
+    // A Mentra App from before lists names none: it drew the first.
+    press({type: "action"})
+    expect(pressed).toEqual(["settings", "search"])
   })
 
   test("the tabs are a bar in the page, and nothing is declared for them", async () => {

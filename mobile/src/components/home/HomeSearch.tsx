@@ -23,6 +23,7 @@ import {RunningStack} from "@/components/home/RunningStack"
 import {Text} from "@/components/ignite"
 import {settingsPackageName} from "@/constants/miniapps"
 import {showAlert} from "@/contexts/ModalContext"
+import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useForegroundApps} from "@/hooks/useAppsExtras"
 import {translate} from "@/i18n"
@@ -496,6 +497,7 @@ export function HomeSearch({
   }
 
   // Home is gone before the bar crosses it, and the list arrives once the bar is nearly in place.
+  const sides = useSaferAreaInsets()
   const backdropStyle = useAnimatedStyle(() => ({opacity: interpolate(progress.value, [0, 0.3], [0, 1], "clamp")}))
   const arrowStyle = useAnimatedStyle(() => ({opacity: interpolate(progress.value, [0, 0.4], [0, 1], "clamp")}))
   const restingStyle = useAnimatedStyle(() => ({opacity: interpolate(progress.value, [0, 0.4], [1, 0], "clamp")}))
@@ -511,7 +513,12 @@ export function HomeSearch({
 
   return (
     <View className="absolute inset-0" testID="home.search">
-      <Animated.View style={backdropStyle} className="absolute inset-0 bg-primary-foreground" />
+      {/* The backdrop reaches past Home's sides to the window's: under a side column's status too (iPhone Duo), which
+          the Screen keeps Home's own content clear of. */}
+      <Animated.View
+        style={[backdropStyle, {left: -sides.left, right: -sides.right}]}
+        className="absolute top-0 bottom-0 bg-primary-foreground"
+      />
       <Animated.View
         style={[
           {
