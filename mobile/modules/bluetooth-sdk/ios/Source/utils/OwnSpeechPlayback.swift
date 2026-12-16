@@ -46,6 +46,16 @@ enum OwnSpeechPlayback {
         return now < audibleUntilMs + tailMs
     }
 
+    /// After the app's own speech ends, how long the microphone may still hear it: the room's reverb and the
+    /// Bluetooth output latency.
+    static let micTailMs: Int64 = 400
+
+    /// Whether a microphone buffer captured now may hold the app's own speech: `ownSpeechAudible` on `mic_pcm`, for
+    /// miniapps that send the microphone on while the app speaks.
+    static func audibleToMic(now: Int64 = nowMs()) -> Bool {
+        audible(tailMs: micTailMs, now: now)
+    }
+
     /// For tests.
     static func reset() {
         lock.lock()

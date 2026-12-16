@@ -33,11 +33,15 @@ final class PhoneEchoCanceller: @unchecked Sendable {
         let blocksPassedThrough: Int64
         /// AEC3 removes the echo of what plays now (see `removesEcho`).
         let removingEcho: Bool
+        /// Times AEC3's delay changed, each one starting its learning of the echo path over.
+        let delayChanges: Int64
+        /// Times a player's playout time jumped from where its audio so far ended.
+        let referenceResyncs: Int64
 
         var description: String {
             "cancelling=\(cancelling) removing=\(removingEcho) aecDelayMs=\(aecDelayMs) (lead \(referenceLeadMs)) "
                 + "erleDb=\(String(format: "%.1f", erleDb)) blocks cancelled=\(blocksCancelled) "
-                + "passed=\(blocksPassedThrough)"
+                + "passed=\(blocksPassedThrough) delayChanges=\(delayChanges) resyncs=\(referenceResyncs)"
         }
     }
 
@@ -126,7 +130,9 @@ final class PhoneEchoCanceller: @unchecked Sendable {
             erleDb: raw.erle_db,
             blocksCancelled: raw.blocks_cancelled,
             blocksPassedThrough: raw.blocks_passed_through,
-            removingEcho: raw.removing_echo != 0
+            removingEcho: raw.removing_echo != 0,
+            delayChanges: raw.delay_changes,
+            referenceResyncs: raw.reference_resyncs
         )
     }
 

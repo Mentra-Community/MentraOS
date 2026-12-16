@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk.utils.audio
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -27,13 +28,40 @@ class EchoCancellerTimingTest {
         assertEquals(4_970_000L, EchoCancellerTiming.frameTimeUs(48_000, 5_000_000_000L, 47_520, 16_000))
     }
 
+    @Before
+    fun forgetTheSpeakersLatency() {
+        EchoCancellerTiming.forgetOutputLatency()
+    }
+
     @Test
-    fun aFrameWrittenAfterTheTrackRanDryIsHeardNoEarlierThanNow() {
-        // The timestamp stopped at frame 16000, t = 1 s, when the track ran dry; it is now t = 3 s.
-        // Frame 16000 extrapolates to t = 1 s, but it can't be heard before now.
-        assertEquals(3_000_000L, EchoCancellerTiming.heardAtUs(16_000, 1_000_000_000L, 16_000, 16_000, 3_000_000_000L))
-        // While the track plays, the timestamp's own time stands.
-        assertEquals(3_000_000L, EchoCancellerTiming.heardAtUs(8_000, 2_000_000_000L, 24_000, 16_000, 2_100_000_000L))
+    fun whileTheTrackPlaysItsTimestampStandsAndTeachesTheSpeakersLatency() {
+        // Frame 8000 was heard at t = 2 s, so frame 24000 is heard at 3 s. At t = 2.1 s, while frame
+        // 9600 is heard, the head is at 10240: frames leave it 40 ms before they are heard.
+        assertEquals(3_000_000L, EchoCancellerTiming.heardAtUs(8_000, 2_000_000_000L, 10_240, 24_000, 16_000, 2_100_000_000L))
+        assertEquals(40_000L, EchoCancellerTiming.outputLatencyUs)
+    }
+
+    @Test
+    fun beforeItsFirstTimestampATrackIsHeardAfterTheLearnedLatency() {
+        EchoCancellerTiming.heardAtUs(8_000, 2_000_000_000L, 10_240, 24_000, 16_000, 2_100_000_000L)
+        // A new track at t = 5 s, not playing yet: its frame 2400 (150 ms of lead-in) is heard
+        // 150 ms + 40 ms later, as the one before it would have been.
+        assertEquals(5_190_000L, EchoCancellerTiming.heardAtUs(null, 0, 0, 2_400, 16_000, 5_000_000_000L))
+    }
+
+    @Test
+    fun aFrameWrittenAfterTheTrackRanDryIsHeardAfterTheLearnedLatency() {
+        EchoCancellerTiming.heardAtUs(8_000, 2_000_000_000L, 10_240, 24_000, 16_000, 2_100_000_000L)
+        // The timestamp stopped at frame 16000, t = 1 s, when the track ran dry; it is now t = 3 s
+        // and the head is at 16000. Frame 16000 extrapolates to t = 1 s, but it plays from now,
+        // and is heard the speaker's latency later.
+        assertEquals(3_040_000L, EchoCancellerTiming.heardAtUs(16_000, 1_000_000_000L, 16_000, 16_000, 16_000, 3_000_000_000L))
+        assertEquals(40_000L, EchoCancellerTiming.outputLatencyUs)
+    }
+
+    @Test
+    fun withNoLatencyLearnedYetTheHeadAlonePlacesTheFrame() {
+        assertEquals(3_000_000L, EchoCancellerTiming.heardAtUs(null, 0, 16_000, 16_000, 16_000, 3_000_000_000L))
     }
 
     @Test

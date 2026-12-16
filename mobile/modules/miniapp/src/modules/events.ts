@@ -180,6 +180,15 @@ export interface AudioChunkData {
   data: string
   sampleRate?: number
   format?: string
+  /**
+   * The app's own speech may be in this chunk: a miniapp's speech was playing
+   * where this microphone hears it, and the phone mic's echo canceller wasn't
+   * removing it (it does once it has learned that playback's echo). A
+   * miniapp that sends the microphone on while it speaks, so the user can talk
+   * over it, holds such a chunk back, or it hears itself. Absent on hosts that
+   * predate it.
+   */
+  ownSpeechAudible?: boolean
 }
 
 // ---------------------------------------------------------------------------

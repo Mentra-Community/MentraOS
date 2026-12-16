@@ -12,6 +12,10 @@
 //    way WebRTC's AudioProcessing runs them. The output is AEC3's while the
 //    app's own speech plays and for kCancelTailUs after, and the unchanged
 //    capture otherwise.
+//  - AEC3 is made once and kept: what it learned of the echo path (its filter
+//    and the delay it found) stays across playbacks and across recordings, so
+//    each answer after the first is cancelled from its first syllable. A new
+//    AEC3 needs a few seconds of the app's speech to learn it again.
 
 #include "mentra_echo_canceller.h"
 
@@ -153,6 +157,8 @@ struct MentraAec {
   std::unordered_map<int32_t, RenderStream> streams;
   int64_t last_audible_end_us = INT64_MIN;  // playout time
   int64_t latest_capture_us = INT64_MIN;    // the last capture chunk's time
+  // Times a stream's playout time jumped from where its audio so far ended.
+  int64_t reference_resyncs = 0;
 
   // --- Capture thread only.
   uint64_t capture_generation = 0;
@@ -177,6 +183,9 @@ struct MentraAec {
   std::atomic<double> erle_db{0};
   std::atomic<int64_t> blocks_cancelled{0};
   std::atomic<int64_t> blocks_passed_through{0};
+  // Times AEC3's reported delay changed: each change makes it start learning
+  // the echo path over.
+  std::atomic<int64_t> delay_changes{0};
 };
 
 namespace {
@@ -186,8 +195,8 @@ const webrtc::StreamConfig& MonoConfig() {
   return config;
 }
 
-void ResetCapture(MentraAec* aec, uint64_t generation) {
-  aec->capture_generation = generation;
+// A new AEC3, which has learned nothing yet. Made once per canceller.
+void CreateAec3(MentraAec* aec) {
   webrtc::EchoCanceller3Config config;
   config.ep_strength.default_gain = kDefaultEchoPathGain;
   // The user talking over the app: AEC3 lets the voice through once it finds
@@ -204,6 +213,12 @@ void ResetCapture(MentraAec* aec, uint64_t generation) {
   aec->hpf = std::make_unique<webrtc::HighPassFilter>(kRate, 1);
   aec->render_buffer = std::make_unique<webrtc::AudioBuffer>(kRate, 1, kRate, 1, kRate, 1);
   aec->capture_buffer = std::make_unique<webrtc::AudioBuffer>(kRate, 1, kRate, 1, kRate, 1);
+}
+
+// A new recording: its audio starts over, and AEC3 goes on with what it learned.
+void ResetCapture(MentraAec* aec, uint64_t generation) {
+  aec->capture_generation = generation;
+  if (!aec->aec3) CreateAec3(aec);
   aec->in_fifo.clear();
   // One block of the constant output delay; AEC3 (or pass_delay) adds the rest.
   aec->out_fifo.assign(kBlock, 0);
@@ -212,8 +227,6 @@ void ResetCapture(MentraAec* aec, uint64_t generation) {
   aec->playback_blocks = 0;
   aec->cancelling = 0;
   aec->removing_echo = 0;
-  aec->aec_delay_ms = 0;
-  aec->erle_db = 0;
 }
 
 // Resample one block of a stream's pending input to 16 kHz and add it to the
@@ -305,6 +318,7 @@ void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int64_t time_
   if ((aec->blocks_cancelled + aec->blocks_passed_through) % 50 == 0 ||
       aec->playback_blocks == kRemovingAfterBlocks) {
     const webrtc::EchoControl::Metrics metrics = aec->aec3->GetMetrics();
+    if (aec->aec_delay_ms != 0 && metrics.delay_ms != aec->aec_delay_ms) aec->delay_changes++;
     aec->aec_delay_ms = metrics.delay_ms;
     aec->erle_db = metrics.echo_return_loss_enhancement;
   }
@@ -350,6 +364,7 @@ void mentra_aec_render(MentraAec* aec, int32_t stream_id, const int16_t* pcm, in
       stream.pending_start_us +
       static_cast<int64_t>(stream.pending.size()) * 1000000 / std::max(1, stream.rate);
   if (fresh || std::llabs(playout_time_us - expected_us) > kResyncUs) {
+    if (!fresh) aec->reference_resyncs++;
     stream.generation = aec->generation;
     stream.rate = sample_rate;
     stream.channels = channels;
@@ -425,6 +440,11 @@ void mentra_aec_get_stats(MentraAec* aec, MentraAecStats* stats) {
   stats->erle_db = aec->erle_db;
   stats->blocks_cancelled = aec->blocks_cancelled;
   stats->blocks_passed_through = aec->blocks_passed_through;
+  stats->delay_changes = aec->delay_changes;
+  {
+    std::lock_guard<std::mutex> guard(aec->lock);
+    stats->reference_resyncs = aec->reference_resyncs;
+  }
 }
 
 }  // extern "C"

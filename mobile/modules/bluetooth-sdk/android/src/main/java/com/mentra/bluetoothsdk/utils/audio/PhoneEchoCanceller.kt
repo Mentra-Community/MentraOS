@@ -102,19 +102,24 @@ object PhoneEchoCanceller {
             val blocksPassedThrough: Long,
             /** AEC3 removes the echo of what plays now (see [removesEcho]). */
             val removingEcho: Boolean,
+            /** Times AEC3's delay changed, each one starting its learning of the echo path over. */
+            val delayChanges: Long,
+            /** Times a player's playout time jumped from where its audio so far ended. */
+            val referenceResyncs: Long,
     ) {
         override fun toString(): String =
                 "cancelling=$cancelling removing=$removingEcho aecDelayMs=$aecDelayMs (lead $referenceLeadMs) " +
                         "erleDb=${"%.1f".format(erleDb)} blocks cancelled=$blocksCancelled " +
-                        "passed=$blocksPassedThrough"
+                        "passed=$blocksPassedThrough delayChanges=$delayChanges resyncs=$referenceResyncs " +
+                        "outputLatencyMs=${EchoCancellerTiming.outputLatencyUs / 1000}"
     }
 
     fun stats(): Stats? {
         val h = handle
         if (h == 0L) return null
-        val out = LongArray(7)
+        val out = LongArray(9)
         EchoCancellerNative.getStats(h, out)
-        return Stats(out[0] != 0L, out[1].toInt(), out[2].toInt(), out[3] / 100.0, out[4], out[5], out[6] != 0L)
+        return Stats(out[0] != 0L, out[1].toInt(), out[2].toInt(), out[3] / 100.0, out[4], out[5], out[6] != 0L, out[7], out[8])
     }
 
     /**
@@ -134,12 +139,18 @@ object PhoneEchoCanceller {
             }
 
     /**
-     * When frame [framePosition] of [track] is heard, from the track's latest timestamp. Falls back
-     * to the frames still ahead of the playback head when the track has no timestamp yet (it gets
-     * one shortly after it starts); the canceller's delay estimator covers the output latency that
-     * leaves out.
+     * When frame [framePosition] of [track] is heard. From the track's latest timestamp while the
+     * track plays; when it has none yet (it gets one shortly after it starts) or the timestamp
+     * stopped (the track ran dry), from the frames still ahead of the playback head plus the
+     * speaker's output latency, learned from earlier timestamps ([EchoCancellerTiming]).
      */
-    fun playoutTimeUs(track: AudioTrack, framePosition: Long, sampleRate: Int, timestamp: AudioTimestamp): Long {
+    internal fun playoutTimeUs(
+            track: AudioTrack,
+            framePosition: Long,
+            sampleRate: Int,
+            timestamp: AudioTimestamp,
+            tally: EchoCancellerTiming.PlayoutTally? = null,
+    ): Long {
         val nowNs = System.nanoTime()
         val hasTimestamp =
                 try {
@@ -147,11 +158,16 @@ object PhoneEchoCanceller {
                 } catch (_: Exception) {
                     false
                 }
-        if (hasTimestamp) {
-            return EchoCancellerTiming.heardAtUs(timestamp.framePosition, timestamp.nanoTime, framePosition, sampleRate, nowNs)
-        }
         val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-        return EchoCancellerTiming.heardAtUs(head, nowNs, framePosition, sampleRate, nowNs)
+        return EchoCancellerTiming.heardAtUs(
+                if (hasTimestamp) timestamp.framePosition else null,
+                timestamp.nanoTime,
+                head,
+                framePosition,
+                sampleRate,
+                nowNs,
+                tally,
+        )
     }
 
     /**
@@ -187,13 +203,92 @@ internal object EchoCancellerTiming {
     fun frameTimeUs(anchorFrame: Long, anchorNs: Long, frame: Long, sampleRate: Int): Long =
             anchorNs / 1000 + (frame - anchorFrame) * 1_000_000L / sampleRate
 
+    /** Longest output latency past the playback head taken from a timestamp. */
+    private const val MAX_OUTPUT_LATENCY_US = 500_000L
+
+    /** A timestamp this far behind what the playback head says is a stopped one (the track ran dry). */
+    private const val STOPPED_TIMESTAMP_US = 10_000L
+
     /**
-     * When frame [frame], about to be written, is heard: from the anchor, but never before
-     * [nowNs]. After the track ran dry its timestamp stops, and extrapolating from it would put the
-     * next frames in the past.
+     * How long the phone speaker takes to play a frame once the track's playback head has passed
+     * it, learned from track timestamps (0 until the first one). The canceller places the
+     * reference by when it is heard; were the frames before a track's first timestamp, or after it
+     * ran dry, placed without this latency, the reference would move against its echo by it
+     * whenever a track starts or stops and starts again, and AEC3 would start learning the echo
+     * path over each time. Only the phone speaker's tracks are timed, so it is the speaker's.
      */
-    fun heardAtUs(anchorFrame: Long, anchorNs: Long, frame: Long, sampleRate: Int, nowNs: Long): Long =
-            maxOf(frameTimeUs(anchorFrame, anchorNs, frame, sampleRate), nowNs / 1000)
+    @Volatile
+    var outputLatencyUs = 0L
+        private set
+
+    @Volatile private var learnedOutputLatency = false
+
+    internal fun forgetOutputLatency() {
+        outputLatencyUs = 0L
+        learnedOutputLatency = false
+    }
+
+    /**
+     * When frame [frame], about to be written, is heard. [headFrame] is the track's playback head
+     * at [nowNs]; [timestampFrame] was heard at [timestampNs], or is null without a timestamp.
+     * The frames up to [frame] play from the head on, then the speaker's output latency passes:
+     * the timestamp says how long that is while the track plays, and stands. A timestamp from
+     * before the track ran dry would put the frame in the past; then, and before the first
+     * timestamp, the latency learned from earlier timestamps does.
+     */
+    fun heardAtUs(
+            timestampFrame: Long?,
+            timestampNs: Long,
+            headFrame: Long,
+            frame: Long,
+            sampleRate: Int,
+            nowNs: Long,
+            tally: PlayoutTally? = null,
+    ): Long {
+        val fromHead = frameTimeUs(headFrame, nowNs, frame, sampleRate)
+        if (timestampFrame == null) {
+            tally?.let { it.beforeTimestamp++ }
+            return fromHead + outputLatencyUs
+        }
+        val fromTimestamp = frameTimeUs(timestampFrame, timestampNs, frame, sampleRate)
+        val latency = fromTimestamp - fromHead
+        if (latency < -STOPPED_TIMESTAMP_US || latency > MAX_OUTPUT_LATENCY_US) {
+            tally?.let { it.afterStop++ }
+            return fromHead + outputLatencyUs
+        }
+        tally?.noteTimestamp(latency)
+        if (latency >= 0) {
+            // The head moves in mixer periods: average over the timestamps.
+            outputLatencyUs = if (learnedOutputLatency) (outputLatencyUs * 7 + latency) / 8 else latency
+            learnedOutputLatency = true
+        }
+        return fromTimestamp
+    }
+
+    /** How a stream's reference was placed: its log line says, when the stream ends. */
+    internal class PlayoutTally {
+        var byTimestamp = 0
+        var beforeTimestamp = 0
+        var afterStop = 0
+        private var minLatencyUs = Long.MAX_VALUE
+        private var maxLatencyUs = Long.MIN_VALUE
+
+        fun noteTimestamp(latencyUs: Long) {
+            byTimestamp++
+            minLatencyUs = minOf(minLatencyUs, latencyUs)
+            maxLatencyUs = maxOf(maxLatencyUs, latencyUs)
+        }
+
+        val slices: Int
+            get() = byTimestamp + beforeTimestamp + afterStop
+
+        override fun toString(): String {
+            val range = if (byTimestamp > 0) "${minLatencyUs / 1000} to ${maxLatencyUs / 1000} ms" else "none"
+            return "$slices slices placed: $byTimestamp by the track's timestamp (speaker latency past the head " +
+                    "$range), $beforeTimestamp before its first timestamp, $afterStop after it stopped; " +
+                    "learned speaker latency ${EchoCancellerTiming.outputLatencyUs / 1000} ms"
+        }
+    }
 
     /** Bytes in one render slice of whole frames. */
     fun renderSliceBytes(sampleRate: Int, bytesPerFrame: Int): Int =

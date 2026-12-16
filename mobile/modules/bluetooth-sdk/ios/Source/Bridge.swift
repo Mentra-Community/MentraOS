@@ -149,6 +149,9 @@ class Bridge {
             // rather than assume it. Read now, not captured: the point is which microphone is
             // selected for this buffer. Empty when the SDK has not selected one.
             "source": DeviceStore.shared.get("bluetooth", "currentMic") as? String ?? "",
+            // The app's own speech may be in this buffer (OwnSpeechPlayback): a miniapp that sends the
+            // microphone on while the app speaks holds it back, or it hears itself.
+            "ownSpeechAudible": OwnSpeechPlayback.audibleToMic(),
         ]
     }
 

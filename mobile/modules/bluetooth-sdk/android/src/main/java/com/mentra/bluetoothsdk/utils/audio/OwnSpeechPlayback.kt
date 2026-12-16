@@ -33,4 +33,16 @@ object OwnSpeechPlayback {
 
     /** Whether the app's own speech is (or may still be) audible, with [tailMs] after it ends. */
     fun audible(tailMs: Long, now: Long = System.currentTimeMillis()): Boolean = now < audibleUntilMs + tailMs
+
+    /**
+     * After the app's own speech ends, how long the microphone may still hear it: the room's reverb and the Bluetooth
+     * output latency.
+     */
+    const val MIC_TAIL_MS = 400L
+
+    /**
+     * Whether a microphone buffer captured now may hold the app's own speech: `ownSpeechAudible` on `mic_pcm`, for
+     * miniapps that send the microphone on while the app speaks.
+     */
+    fun audibleToMic(now: Long = System.currentTimeMillis()): Boolean = audible(MIC_TAIL_MS, now)
 }

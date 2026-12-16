@@ -205,6 +205,7 @@ public class Bridge private constructor() {
             // assume it. Read from the store, not from a captured value: the whole point is to
             // report the microphone that is selected right now.
             body["source"] = DeviceStore.store.get("bluetooth", "currentMic") as? String ?: ""
+            body["ownSpeechAudible"] = com.mentra.bluetoothsdk.utils.audio.OwnSpeechPlayback.audibleToMic()
             return body
         }
 

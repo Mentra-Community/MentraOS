@@ -52,6 +52,17 @@ typedef struct MentraAecStats {
   /** 10 ms capture blocks processed by AEC3, and passed through unchanged. */
   int64_t blocks_cancelled;
   int64_t blocks_passed_through;
+  /**
+   * Times the delay AEC3 found changed. AEC3 starts learning the echo path over
+   * at each change, so on a phone whose playout and capture times are steady it
+   * changes once, when AEC3 first finds the delay.
+   */
+  int64_t delay_changes;
+  /**
+   * Times a player's playout time jumped (by more than 20 ms) from where its
+   * audio so far ended, moving its reference against the echo.
+   */
+  int64_t reference_resyncs;
 } MentraAecStats;
 
 MentraAec* mentra_aec_create(void);
@@ -59,7 +70,8 @@ void mentra_aec_destroy(MentraAec* aec);
 
 /**
  * Start (enabled != 0) or stop cancelling: on while the phone's own mic records.
- * Either way, the canceller and its reference start over.
+ * Either way, the reference and the capture stream start over; AEC3 keeps what
+ * it learned of the echo path, so the next recording cancels from its start.
  */
 void mentra_aec_set_enabled(MentraAec* aec, int32_t enabled);
 

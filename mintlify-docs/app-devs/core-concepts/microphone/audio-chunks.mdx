@@ -33,6 +33,14 @@ Each `AudioChunkData` has:
 | `data` | `string` | Base64-encoded audio. PCM or LC3 depending on the phone's mic mode. |
 | `sampleRate` | `number?` | Sample rate, when reported. |
 | `format` | `string?` | The encoding, when reported. |
+| `ownSpeechAudible` | `boolean?` | `true` when your miniapp's own speech may be in this chunk: it was playing where this microphone hears it, and the phone mic's echo canceller wasn't removing it. |
+
+If your miniapp keeps sending the microphone on while it speaks, so the user can
+talk over it, hold back the chunks with `ownSpeechAudible` (or send silence in
+their place): otherwise whatever listens hears your miniapp's own voice as the
+user's. On the phone's own microphone the echo canceller removes your speech
+from the phone speaker once it has learned that playback's echo, and from then
+on the chunks don't carry the flag, so the user can interrupt you. Glasses microphones have no echo canceller.
 
 ## Voice activity
 

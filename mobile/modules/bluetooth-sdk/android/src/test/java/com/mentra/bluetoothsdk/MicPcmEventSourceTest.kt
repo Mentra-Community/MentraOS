@@ -63,6 +63,15 @@ class MicPcmEventSourceTest {
     assertThat(decoded.source).isNotEqualTo(MicTypes.GLASSES_CUSTOM)
   }
 
+  /** Whether the app's own speech may be in the frame crosses the bridge, and is false from older builds. */
+  @Test
+  fun ownSpeechAudibleRoundTripsAndDefaultsToFalse() {
+    val heard = frame(MicTypes.PHONE_INTERNAL).copy(ownSpeechAudible = true).toMap()
+    assertThat(heard["ownSpeechAudible"]).isEqualTo(true)
+    assertThat(MicPcmEvent(heard).ownSpeechAudible).isTrue()
+    assertThat(MicPcmEvent(frame(MicTypes.PHONE_INTERNAL).toMap() - "ownSpeechAudible").ownSpeechAudible).isFalse()
+  }
+
   /** 16 kHz mono PCM16, 10 ms per LC3 frame: the size the call's base64 round trip has to preserve. */
   @Test
   fun aDecodedLc3FrameIsOneHundredAndSixtySamples() {

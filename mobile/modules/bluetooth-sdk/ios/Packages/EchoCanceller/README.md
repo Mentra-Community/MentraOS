@@ -26,7 +26,12 @@ normal audio mode and gives AEC3 the reference itself.
   `mentra_aec_render`, with the time its first frame is heard (Android's
   `AudioTrack.getTimestamp`, iOS's player render time plus output latency),
   only while the phone mic records and the audio plays from the built-in
-  speaker. Several streams are mixed on one timeline.
+  speaker. Several streams are mixed on one timeline. On Android, before a
+  track's first timestamp and after it ran dry, the frames still ahead of its
+  playback head place it, plus the speaker's latency past the head that
+  earlier timestamps measured: placed one way at a track's start and another
+  once it plays, the reference would move against its echo, and AEC3 starts
+  learning the echo path over whenever its delay changes.
 - **Capture:** the phone mic's 16 kHz mono PCM passes through
   `mentra_aec_process_capture` with its capture time, before anything else
   hears it. The output trails the input by 18 ms (288 frames), the same while
@@ -51,10 +56,20 @@ normal audio mode and gives AEC3 the reference itself.
   over a story reached the speech model as ", I did two plus two". The tests
   `keepsTheUsersVoiceOverTheFirstSound` and
   `keepsTheStartOfTheUsersVoiceOverALoudPhoneSpeaker` hold both.
+- **Learning the echo path, once:** AEC3 needs a few seconds of the app's
+  speech to learn the echo path, and leaks the echo meanwhile (in the lab it
+  reported 0-1 dB of ERLE through short answers, and fast voice's server took
+  their echo for the user). So it is made once and kept, across playbacks and
+  recordings: an answer after the first is cancelled from its start. The stats
+  count AEC3's delay changes (`delay_changes`) and the reference's jumps
+  (`reference_resyncs`), each of which costs some of what it learned; the app
+  logs them with the rest. `cancelsALaterAnswerFromItsStart` and
+  `keepsTheEchoPathAcrossRecordings` hold this.
 - **When:** AEC3 only runs from the first audible reference until 30 s after
-  the last; otherwise the mic's audio is passed through unchanged. Nothing is
-  allocated while the phone mic is off. The glasses' mic and Bluetooth headset
-  mics never pass through it.
+  the last; otherwise the mic's audio is passed through unchanged. While the
+  phone mic is off only AEC3 itself stays allocated (about 350 KB), with what
+  it learned. The glasses' mic and Bluetooth headset mics never pass through
+  it.
 
 On a desktop x86 core it costs about 1.2% of one core (120 µs per 10 ms).
 

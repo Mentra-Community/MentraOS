@@ -1144,6 +1144,13 @@ export type MicPcmEvent = {
    * that told a remote party which microphone it is sending can check rather than assume.
    */
   source: string
+  /**
+   * The app's own speech may be in this buffer: it was playing where this microphone hears it, and
+   * the phone mic's echo canceller wasn't removing it. A consumer that sends the microphone on while
+   * the app speaks, like a voice assistant the user can talk over, holds such a buffer back, or it
+   * hears itself. Absent from SDKs that predate it.
+   */
+  ownSpeechAudible?: boolean
 }
 
 export type MicLc3Event = {

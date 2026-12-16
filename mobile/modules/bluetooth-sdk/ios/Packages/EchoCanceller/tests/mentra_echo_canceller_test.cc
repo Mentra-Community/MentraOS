@@ -254,6 +254,101 @@ double EchoReductionDb(const Result& r) {
   return Db(Energy(r.echo, from, to) / Energy(r.out, from, to));
 }
 
+// A session of answers from a phone speaker at full volume, each its own
+// stream, the way Mentra AI plays them: `restart_mic` stops and starts the
+// recording (and so the canceller) a second before each answer after the first.
+struct Answer {
+  double at_s, length_s, from_s;  // when it plays, how long, and where in the fixture it starts
+};
+struct SessionResult {
+  // Per answer: echo reduction in its first half second and over the rest, and
+  // how long it took to say it removes the echo (-1: never).
+  std::vector<double> first_half_second_db, rest_db;
+  std::vector<int> removing_after_ms;
+  MentraAecStats stats{};
+};
+SessionResult RunSession(const std::vector<Answer>& answers, bool restart_mic) {
+  const std::vector<float> far = LoadSpeech("far_speech_16k.raw");
+  const double seconds = answers.back().at_s + answers.back().length_s + 2.0;
+  const size_t n = size_t(seconds * kRate);
+  std::vector<float> heard(n, 0.f);
+  for (const Answer& a : answers) {
+    const size_t at = size_t(a.at_s * kRate), from = size_t(a.from_s * kRate), len = size_t(a.length_s * kRate);
+    for (size_t i = 0; i < len && from + i < far.size() && at + i < n; ++i) heard[at + i] = far[from + i];
+  }
+  for (float& v : heard) v = 4.f * 12000.f * std::tanh(v / 12000.f * 1.5f);
+  const std::vector<float> echo = Convolve(heard, RoomImpulseResponse(kRate * 2 / 1000), n);
+  std::mt19937 rng(3);
+  std::normal_distribution<float> floor(0.f, 30.f);
+  std::vector<float> capture(n);
+  for (size_t i = 0; i < n; ++i) capture[i] = echo[i] + floor(rng);
+  std::vector<int16_t> pcm = ToPcm(capture);
+
+  MentraAec* aec = mentra_aec_create();
+  mentra_aec_set_enabled(aec, 1);
+  const int64_t start_us = 1'000'000'000;
+  const size_t chunk = kRate / 50;
+  std::vector<size_t> rendered(answers.size(), 0);
+  std::vector<MentraAecStats> stats;
+  for (size_t at = 0; at < n; at += chunk) {
+    const int64_t now_us = start_us + int64_t(at) * 1'000'000 / kRate;
+    for (size_t k = 0; k < answers.size(); ++k) {
+      const Answer& a = answers[k];
+      const int64_t answer_us = start_us + int64_t(a.at_s * 1e6);
+      if (restart_mic && k > 0 && now_us >= answer_us - 1'000'000 && now_us < answer_us - 1'000'000 + 20'000) {
+        mentra_aec_set_enabled(aec, 0);
+        mentra_aec_set_enabled(aec, 1);
+      }
+      const size_t len = size_t(a.length_s * kRate), from = size_t(a.from_s * kRate);
+      while (rendered[k] < len) {
+        const int64_t playout_us = answer_us + int64_t(rendered[k]) * 1'000'000 / kRate;
+        if (playout_us > now_us + 120'000) break;  // 120 ms of track buffer
+        const size_t frames = std::min(chunk, len - rendered[k]);
+        std::vector<int16_t> block(frames);
+        for (size_t f = 0; f < frames; ++f) block[f] = int16_t(far[from + rendered[k] + f]);
+        mentra_aec_render(aec, int32_t(100 + k), block.data(), int32_t(frames), kRate, 1, playout_us);
+        rendered[k] += frames;
+        if (rendered[k] == len) mentra_aec_render_end(aec, int32_t(100 + k));
+      }
+    }
+    mentra_aec_process_capture(aec, pcm.data() + at, int32_t(std::min(chunk, n - at)), now_us);
+    stats.emplace_back();
+    mentra_aec_get_stats(aec, &stats.back());
+  }
+  SessionResult r;
+  mentra_aec_get_stats(aec, &r.stats);
+  mentra_aec_destroy(aec);
+
+  std::vector<float> out(n, 0.f);
+  for (size_t i = 0; i + kDelay < n; ++i) out[i] = pcm[i + kDelay];
+  for (const Answer& a : answers) {
+    const size_t at = size_t(a.at_s * kRate), half = kRate / 2, end = size_t((a.at_s + a.length_s) * kRate);
+    r.first_half_second_db.push_back(Db(Energy(echo, at, at + half) / Energy(out, at, at + half)));
+    r.rest_db.push_back(Db(Energy(echo, at + half, end) / Energy(out, at + half, end)));
+    int removing = -1;
+    for (size_t c = size_t(a.at_s * 50); c < size_t((a.at_s + a.length_s) * 50) && c < stats.size(); ++c) {
+      if (stats[c].removing_echo) {
+        removing = int(c - size_t(a.at_s * 50)) * 20;
+        break;
+      }
+    }
+    r.removing_after_ms.push_back(removing);
+  }
+  return r;
+}
+
+// Mentra AI's answers to three questions, 20 s apart: 2.5 s, then two of 1.5 s.
+const std::vector<Answer> kAnswers = {{1.0, 2.5, 0.5}, {23.5, 1.5, 3.0}, {45.0, 1.5, 4.5}};
+
+void PrintSession(const SessionResult& r) {
+  for (size_t k = 0; k < r.first_half_second_db.size(); ++k) {
+    std::printf("  answer %zu: echo reduced %.1f dB in its first 0.5 s, %.1f dB after; removing after %d ms\n", k + 1,
+                r.first_half_second_db[k], r.rest_db[k], r.removing_after_ms[k]);
+  }
+  std::printf("  AEC3 delay %d ms, changed %lld times; reference resyncs %lld\n", r.stats.aec_delay_ms,
+              (long long)r.stats.delay_changes, (long long)r.stats.reference_resyncs);
+}
+
 void Test(const char* name, const std::function<void()>& body) {
   std::printf("%s\n", name);
   const int before = g_failures;
@@ -390,6 +485,34 @@ int main(int argc, char** argv) {
     std::printf("  removing in %d of %zu chunks, ERLE %.1f dB\n", removing, r.stats_every_20ms.size(),
                 r.stats.erle_db);
     CHECK(removing == 0, "said it removed echo in %d chunks", removing);
+  });
+
+  Test("cancelsALaterAnswerFromItsStart", [] {
+    // What AEC3 learned of the echo path during the first answer cancels the
+    // next ones from their first syllable: "Hey Mentra" can interrupt them, and
+    // fast voice's server doesn't hear their start as the user.
+    const SessionResult r = RunSession(kAnswers, /*restart_mic=*/false);
+    PrintSession(r);
+    for (size_t k = 1; k < kAnswers.size(); ++k) {
+      CHECK(r.first_half_second_db[k] >= 20.0, "answer %zu: echo reduced by %.1f dB in its first 0.5 s, want at least 20",
+            k + 1, r.first_half_second_db[k]);
+      CHECK(r.removing_after_ms[k] >= 0 && r.removing_after_ms[k] <= 1000,
+            "answer %zu: removing after %d ms, want within a second", k + 1, r.removing_after_ms[k]);
+    }
+    CHECK(r.stats.delay_changes <= 1, "AEC3's delay changed %lld times", (long long)r.stats.delay_changes);
+    CHECK(r.stats.reference_resyncs == 0, "%lld reference resyncs", (long long)r.stats.reference_resyncs);
+  });
+
+  Test("keepsTheEchoPathAcrossRecordings", [] {
+    // The phone mic stops and starts between answers: AEC3 goes on with the
+    // echo path it learned rather than learning it again (a new AEC3 reduced
+    // the echo by 3 dB in each answer's first half second).
+    const SessionResult r = RunSession(kAnswers, /*restart_mic=*/true);
+    PrintSession(r);
+    for (size_t k = 1; k < kAnswers.size(); ++k) {
+      CHECK(r.first_half_second_db[k] >= 20.0, "answer %zu: echo reduced by %.1f dB in its first 0.5 s, want at least 20",
+            k + 1, r.first_half_second_db[k]);
+    }
   });
 
   Test("disabledLeavesAudioUntouched", [] {

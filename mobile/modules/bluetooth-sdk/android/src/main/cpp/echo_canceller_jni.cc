@@ -53,20 +53,23 @@ Java_com_mentra_bluetoothsdk_utils_audio_EchoCancellerNative_processCapture(
 }
 
 // out: [cancelling, aec delay ms, reference lead ms, ERLE in hundredths of a dB,
-//       blocks cancelled, blocks passed through, removing echo]
+//       blocks cancelled, blocks passed through, removing echo, delay changes,
+//       reference resyncs]
 JNIEXPORT void JNICALL Java_com_mentra_bluetoothsdk_utils_audio_EchoCancellerNative_getStats(
     JNIEnv* env, jclass, jlong handle, jlongArray out) {
   MentraAecStats stats;
   mentra_aec_get_stats(Aec(handle), &stats);
-  const jlong values[7] = {stats.cancelling,
+  const jlong values[9] = {stats.cancelling,
                            stats.aec_delay_ms,
                            stats.reference_lead_ms,
                            static_cast<jlong>(stats.erle_db * 100.0),
                            stats.blocks_cancelled,
                            stats.blocks_passed_through,
-                           stats.removing_echo};
-  if (env->GetArrayLength(out) < 7) return;
-  env->SetLongArrayRegion(out, 0, 7, values);
+                           stats.removing_echo,
+                           stats.delay_changes,
+                           stats.reference_resyncs};
+  if (env->GetArrayLength(out) < 9) return;
+  env->SetLongArrayRegion(out, 0, 9, values);
 }
 
 }  // extern "C"

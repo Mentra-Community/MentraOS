@@ -23,6 +23,13 @@ data class MicPcmEvent(
      * one it advertised. Empty when the SDK has not selected a microphone.
      */
     val source: String,
+    /**
+     * The app's own speech may be in this buffer: it was playing where this microphone hears it, and the phone mic's
+     * echo canceller wasn't removing it ([com.mentra.bluetoothsdk.utils.audio.OwnSpeechPlayback]). A consumer that
+     * sends the microphone on while the app speaks, like a voice assistant the user can talk over, holds such a
+     * buffer back, or it hears itself.
+     */
+    val ownSpeechAudible: Boolean = false,
 ) {
     constructor(values: Map<String, Any>) : this(
         pcm = values["pcm"] as? ByteArray ?: ByteArray(0),
@@ -34,6 +41,7 @@ data class MicPcmEvent(
             boolValue(values, "voiceActivityDetectionEnabled")
                 ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED,
         source = stringValue(values, "source") ?: "",
+        ownSpeechAudible = boolValue(values, "ownSpeechAudible") ?: false,
     )
 
     fun toMap(): Map<String, Any> =
@@ -46,6 +54,7 @@ data class MicPcmEvent(
             "encoding" to encoding,
             "voiceActivityDetectionEnabled" to voiceActivityDetectionEnabled,
             "source" to source,
+            "ownSpeechAudible" to ownSpeechAudible,
         )
 
     companion object {

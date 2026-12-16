@@ -122,6 +122,7 @@ constructor(
     /** This stream's audio to [PhoneEchoCanceller], on the feeder thread. */
     private val echoStreamId = PhoneEchoCanceller.newStreamId()
     private val echoTimestamp = android.media.AudioTimestamp()
+    private val echoTally = EchoCancellerTiming.PlayoutTally()
     private val echoSliceBytes = EchoCancellerTiming.renderSliceBytes(sampleRate, bytesPerFrame)
     @Volatile private var playbackStarted = false
 
@@ -418,7 +419,7 @@ constructor(
                         end - off,
                         sampleRate,
                         bytesPerFrame / 2,
-                        PhoneEchoCanceller.playoutTimeUs(audioTrack, frame, sampleRate, echoTimestamp),
+                        PhoneEchoCanceller.playoutTimeUs(audioTrack, frame, sampleRate, echoTimestamp, echoTally),
                 )
             }
             while (off < end) {
@@ -464,6 +465,7 @@ constructor(
                 }
         if (!shouldRelease) return
         PhoneEchoCanceller.renderEnd(echoStreamId)
+        if (echoTally.slices > 0) Log.d(TAG, "[$streamId] echo reference: $echoTally")
         try {
             audioTrack.release()
         } catch (e: Exception) {
