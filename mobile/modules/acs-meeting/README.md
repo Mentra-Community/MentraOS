@@ -1097,6 +1097,13 @@ UplinkGate ─▶ PcmUplinkChain (DelayLine ─▶ PcmResampler) ─▶ UplinkPa
   session queue can be blocked for seconds by an ACS mute round trip, and `pushOutgoingPcm`
   runs on the JavaScript thread about fifty times a second, so PCM never waits on that queue.
 - `PcmBridge.swift` is only the 30 s WAV dump and the 1 Hz `P4 pcm` level line now.
+- `PhoneMicCapturer.swift` never sets the `AVAudioSession` itself. It asks the Bluetooth
+  SDK's `AudioSessionOwner`, the one writer of the session's category, mode and activation,
+  for the phone's own mic (`startRecording(.phoneInternal, for: .call)`), as the SDK's
+  `PhoneMic` does for Mentra AI. Each mic keeps its own claim, so one stopping never takes the
+  other's input away, and when the last stops the owner deactivates the session and gives the
+  app's playback its `.playback` back. On Android, `PhoneMicCapturer.kt` never touches
+  `AudioManager`'s mode, which `PhoneMic.kt` in the SDK owns.
 
 Screen-off and background operation already work in the Mentra App through its existing
 Bluetooth background modes, and bulk gallery transfers over SoftAP already run in the

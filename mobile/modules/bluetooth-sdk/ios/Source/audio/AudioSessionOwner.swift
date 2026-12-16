@@ -3,21 +3,34 @@ import Foundation
 import AVFoundation
 #endif
 
-/// The one writer of the shared audio session's category and mode, on iOS.
+/// The one writer of the shared audio session's category, mode and activation, on iOS.
 ///
-/// The phone mic records in `.playAndRecord`; the app's own sounds play in `.playback`. Every part
-/// of the SDK that needs either asks here rather than setting the category itself: `PhoneMic` while
-/// it records, the app's playback (`configureForPlayback`, which the engine calls before it plays),
-/// and the Bluetooth route probe. `configureForPlayback` also says whether the phone mic records, so
-/// the app holds back a player library's own category write (expo-audio's `setAudioModeAsync`) then.
+/// A recorder records in `.playAndRecord`; the app's own sounds play in `.playback`. Every part of
+/// the app that needs either asks here rather than setting the session itself: the SDK's
+/// `PhoneMic` and a Teams call's phone mic (acs-meeting's `PhoneMicCapturer`) while they record,
+/// the app's playback (`configureForPlayback`, which the engine calls before it plays), and the
+/// Bluetooth route probe. `configureForPlayback` also says whether anything records, so the app
+/// holds back a player library's own category write (expo-audio's `setAudioModeAsync`) then.
 ///
-/// While the phone mic records, playback keeps its `.playAndRecord`, which already plays, from the
-/// speaker: switching to `.playback` would take the mic's input away. Once it stops, the playback
-/// category comes back, so the recording category never lingers.
+/// Each recorder holds its own claim. The session records, and stays active, while any claim
+/// holds: one recorder stopping never takes the input away from another, nor deactivates the
+/// session under it (deactivating stops every running audio object). While anything records,
+/// playback keeps its `.playAndRecord`, which already plays, from the speaker: switching to
+/// `.playback` would take the input away. Once the last recorder stops, the session is
+/// deactivated and the playback category comes back, so the recording category never lingers.
 ///
 /// The decisions are plain values so they're testable on every platform; iOS applies them to
 /// `AVAudioSession`.
-final class AudioSessionOwner: @unchecked Sendable {
+public final class AudioSessionOwner: @unchecked Sendable {
+    /// Who records. Each keeps its own claim; when two claim at once, the first listed here sets
+    /// the session.
+    public enum Recorder: String, CaseIterable {
+        /// The SDK's `PhoneMic`: the wake word, local STT and the cloud's transcription.
+        case phoneMic
+        /// A Teams call's phone mic, which feeds the call's uplink (acs-meeting).
+        case call
+    }
+
     enum Category: String {
         case playAndRecord
         case playback
@@ -48,8 +61,8 @@ final class AudioSessionOwner: @unchecked Sendable {
         }
     }
 
-    /// What the phone mic records through.
-    enum Recording: String {
+    /// What a recorder records through.
+    public enum Recording: String {
         /// The phone's own mic, the app's speech from its speaker.
         case phoneInternal
         /// A Bluetooth headset's hands-free mic.
@@ -86,66 +99,83 @@ final class AudioSessionOwner: @unchecked Sendable {
         category: .playAndRecord, mode: .default, options: [.allowBluetooth, .allowBluetoothA2DP]
     )
 
-    /// What the session should be: recording wins, then playback; nil leaves it as it is.
-    static func desired(recording: Recording?, playbackRequested: Bool) -> Configuration? {
-        if let recording { return recording.configuration }
+    /// What the session should be: recording wins, then playback; nil leaves it as it is. Of two
+    /// recorders, the first in `Recorder.allCases` sets it.
+    static func desired(recordings: [Recorder: Recording], playbackRequested: Bool) -> Configuration? {
+        if let recording = winner(of: recordings) { return recording.configuration }
         return playbackRequested ? playback : nil
+    }
+
+    private static func winner(of recordings: [Recorder: Recording]) -> Recording? {
+        Recorder.allCases.lazy.compactMap { recordings[$0] }.first
     }
 
     private let session: AudioSessionOwnerSession
     /// Recursive: a session notification the owner's own change posts may call back in.
     private let lock = NSRecursiveLock()
-    private var recordingUse: Recording?
+    private var recordings: [Recorder: Recording] = [:]
     private var playbackRequested = false
 
     init(session: AudioSessionOwnerSession) {
         self.session = session
     }
 
+    /// What the session records through now, if anything records.
     var recording: Recording? {
         lock.lock()
         defer { lock.unlock() }
-        return recordingUse
+        return Self.winner(of: recordings)
     }
 
-    /// The phone mic starts recording through `recording`.
-    func startRecording(_ recording: Recording) throws {
+    /// `recorder` starts recording through `recording`: the session takes its category and is
+    /// activated. If this throws, the caller still calls `stopRecording(for:)`.
+    public func startRecording(_ recording: Recording, for recorder: Recorder) throws {
         lock.lock()
         defer { lock.unlock() }
-        recordingUse = recording
+        recordings[recorder] = recording
+        Bridge.log("AUDIO_SESSION: \(recorder.rawValue) records (\(recording.rawValue))")
         try applyLocked()
+        try session.setActive(true)
     }
 
-    /// The phone mic stopped, or didn't start. Playback gets its category back.
-    func stopRecording() {
+    /// `recorder` stopped, or didn't start. Once nothing records, the session is deactivated and
+    /// playback gets its category back; until then the session stays as the other recorder needs.
+    public func stopRecording(for recorder: Recorder) {
         lock.lock()
         defer { lock.unlock() }
-        guard recordingUse != nil else { return }
-        recordingUse = nil
+        guard recordings.removeValue(forKey: recorder) != nil else { return }
+        Bridge.log("AUDIO_SESSION: \(recorder.rawValue) stopped recording")
+        if recordings.isEmpty {
+            do {
+                try session.setActive(false)
+            } catch {
+                Bridge.log("AUDIO_SESSION: deactivating failed: \(error)")
+            }
+        }
         do {
             try applyLocked()
         } catch {
-            Bridge.log("AUDIO_SESSION: restoring playback failed: \(error)")
+            Bridge.log("AUDIO_SESSION: restoring the session failed: \(error)")
         }
     }
 
-    /// The app is about to play. While the phone mic records, its category already plays. Returns
-    /// whether the phone mic records: nothing else may set the category then.
+    /// The app is about to play. While anything records, its category already plays. Returns
+    /// whether anything records: nothing else may set the category then.
     @discardableResult
     func configureForPlayback() throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
         playbackRequested = true
         try applyLocked()
-        return recordingUse != nil
+        return !recordings.isEmpty
     }
 
     /// Runs `body` with the session briefly in `configuration`, then puts it back as it was. Not
-    /// while the phone mic records: nil then, and the session is untouched.
+    /// while anything records: nil then, and the session is untouched.
     func withTemporaryConfiguration<T>(_ configuration: Configuration, _ body: () -> T) -> T? {
         lock.lock()
         defer { lock.unlock() }
-        guard recordingUse == nil else { return nil }
+        guard recordings.isEmpty else { return nil }
         return try? session.withConfiguration(configuration, body)
     }
 
@@ -154,10 +184,11 @@ final class AudioSessionOwner: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try? applyLocked(force: true)
+        if !recordings.isEmpty { try? session.setActive(true) }
     }
 
     private func applyLocked(force: Bool = false) throws {
-        guard let wanted = Self.desired(recording: recordingUse, playbackRequested: playbackRequested) else { return }
+        guard let wanted = Self.desired(recordings: recordings, playbackRequested: playbackRequested) else { return }
         if !force, session.current == wanted { return }
         try session.apply(wanted)
         Bridge.log("AUDIO_SESSION: \(wanted)")
@@ -169,13 +200,14 @@ protocol AudioSessionOwnerSession: AnyObject {
     /// The session's category now, if it is one the owner sets.
     var current: AudioSessionOwner.Configuration? { get }
     func apply(_ configuration: AudioSessionOwner.Configuration) throws
+    func setActive(_ active: Bool) throws
     /// Runs `body` in `configuration`, then restores the session's previous category exactly.
     func withConfiguration<T>(_ configuration: AudioSessionOwner.Configuration, _ body: () -> T) throws -> T
 }
 
 #if !os(macOS) && canImport(AVFoundation)
 extension AudioSessionOwner {
-    static let shared: AudioSessionOwner = {
+    public static let shared: AudioSessionOwner = {
         let owner = AudioSessionOwner(session: SystemAudioSession())
         // A media services reset clears the session; set it again.
         _ = NotificationCenter.default.addObserver(
@@ -221,6 +253,10 @@ private final class SystemAudioSession: AudioSessionOwnerSession {
             options.insert(system)
         }
         try AVAudioSession.sharedInstance().setCategory(category, mode: mode, options: options)
+    }
+
+    func setActive(_ active: Bool) throws {
+        try AVAudioSession.sharedInstance().setActive(active)
     }
 
     func withConfiguration<T>(_ configuration: Owner.Configuration, _ body: () -> T) throws -> T {

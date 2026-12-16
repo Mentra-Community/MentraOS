@@ -139,7 +139,7 @@ class AudioSessionMonitor {
             )
         }
         // The category belongs to AudioSessionOwner, which sets it only for the probe and never
-        // while the phone mic records.
+        // while a mic records (the phone mic, or a Teams call's).
         guard let probe = AudioSessionOwner.shared.withTemporaryConfiguration(
             AudioSessionOwner.bluetoothProbe, { (session.currentRoute.outputs, session.availableInputs) }
         ) else {

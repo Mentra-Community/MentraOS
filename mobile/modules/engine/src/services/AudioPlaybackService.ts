@@ -185,16 +185,17 @@ class AudioPlaybackService {
    *
    * On iOS the shared AVAudioSession's category has one owner, the Bluetooth
    * SDK's AudioSessionOwner, which sets it here: `.playback`, or the phone mic's
-   * `.playAndRecord` (which plays from the speaker) while the mic records. Once
-   * the mic stops, the owner puts `.playback` back itself, so a miniapp that
+   * `.playAndRecord` (which plays from the speaker) while a mic records (the
+   * phone mic, or a Teams call's). Once the last mic stops, the owner puts
+   * `.playback` back itself, so a miniapp that
    * records and then plays (the Recorder) is audible on the speaker. Android has
    * no session category; the SDK call does nothing there.
    *
    * expo-audio needs its own mode too (background playback, ducking), and it
    * keeps it, so setAudioModeAsync runs once. It also always sets the category,
-   * which while the phone mic records would take the mic's input away (no PCM
-   * reaches the wake word or local STT), so it waits for a play when the mic
-   * doesn't record. Until then a sound playing as the app goes to the background
+   * which while a mic records would take the mic's input away (no PCM reaches
+   * the wake word, local STT or the call), so it waits for a play when no mic
+   * records. Until then a sound playing as the app goes to the background
    * pauses (expo-audio's default) and resumes when the app comes back.
    */
   private async ensureAudioModeConfigured(): Promise<void> {
