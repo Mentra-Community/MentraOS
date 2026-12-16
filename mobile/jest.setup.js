@@ -454,6 +454,11 @@ const mockIslandEntries = () => {
     ...realOtaAutoChain,
     ...realOtaErrorMapping,
     deriveDisplayState: realOtaDisplayState.deriveDisplayState,
+    // Each glasses model's OTA manifest override (Debug settings) — real (pure).
+    OTA_MANIFEST_OVERRIDE_SETTING: jest.requireActual("./modules/engine/src/services/otaManifestUrl")
+      .OTA_MANIFEST_OVERRIDE_SETTING,
+    otaManifestOverrideModels: jest.requireActual("./modules/engine/src/services/otaManifestUrl")
+      .otaManifestOverrideModels,
     // Settings contract on the public entry (real store-backed): SETTINGS registry,
     // per-key hook, and the pure device-model key helpers.
     SETTINGS: realSettings.SETTINGS,

@@ -12,14 +12,46 @@ import {sha256Hex} from "../utils/sha256"
 /**
  * The apps pin a release's OTA index (public/mentraos/.github/scripts/ota-index.mjs), which names each glasses model's own
  * manifest: `{releaseVersion, mentra_live: {url, sha256}, mentra_live_2: {url, sha256}}`. Both models
- * resolve it the same way: fetch the developer override (super mode) or else the release pin, take
- * their model's entry and check its sha256; the glasses get that manifest. An index names one model or
+ * resolve it the same way: fetch their model's developer override (super mode) or else the release pin, take
+ * their model's entry and check its sha256; the glasses get that manifest. Each model has its own override
+ * (OTA_MANIFEST_OVERRIDE_SETTING): an index sets the models it names, a model manifest only its model. An index names one model or
  * both and holds nothing else; any other file is a model manifest itself (a release before the index, a self-hosted deployment's, or an
  * override pointing straight at one): Mentra Live 2's carries `product: "mentra-live-2"`, any other
  * is Mentra Live's. Pre-39 Live 1 glasses take their legacy manifest as it is (otaManifestPolicy).
  * `refreshOtaManifestUrl` resolves before each check; the rest read the result.
  */
 export type OtaManifestModel = "mentra_live" | "mentra_live_2"
+
+/** Each model's developer override (super mode): an index or that model's manifest, empty for the release pin. */
+export const OTA_MANIFEST_OVERRIDE_SETTING: Record<OtaManifestModel, string> = {
+  mentra_live: "ota_manifest_override_mentra_live",
+  mentra_live_2: "ota_manifest_override_mentra_live_2",
+}
+
+const MODELS: readonly OtaManifestModel[] = ["mentra_live", "mentra_live_2"]
+
+/**
+ * The models an index names, or null when the file is not an index. An index names one model or both and holds
+ * nothing else. Releases before the index pinned Mentra Live's manifest with a nested mentra_live_2 pointer: that
+ * file, with its firmware keys, is Mentra Live's manifest.
+ */
+function indexModels(record: Record<string, unknown>): OtaManifestModel[] | null {
+  const keys = Object.keys(record)
+  const isIndex =
+    keys.some((key) => MODELS.includes(key as OtaManifestModel)) &&
+    keys.every((key) => key === "releaseVersion" || MODELS.includes(key as OtaManifestModel))
+  return isIndex ? MODELS.filter((model) => model in record) : null
+}
+
+function asRecord(file: unknown): Record<string, unknown> {
+  return file && typeof file === "object" && !Array.isArray(file) ? (file as Record<string, unknown>) : {}
+}
+
+/** The models `file` sets as an override: an index the models it names, a model manifest its own model. */
+export function otaManifestOverrideModels(file: unknown): OtaManifestModel[] {
+  const record = asRecord(file)
+  return indexModels(record) ?? [record.product === "mentra-live-2" ? "mentra_live_2" : "mentra_live"]
+}
 
 function currentModel(): OtaManifestModel | null {
   const profile = currentOtaModelProfile()
@@ -36,7 +68,7 @@ let resolved: {model: OtaManifestModel; source: string; url: string | null} | nu
 function modernSource(glassesUrl?: string | null, glassesBuildNumber?: string | null): string | null {
   if (isLive2()) {
     return selectModernOtaManifestPin({
-      developerOverride: getOtaVersionUrlDevOverride(),
+      developerOverride: getOtaManifestOverride("mentra_live_2"),
       hostReleasePin: getHostReleasePin(),
       engineReleasePin: getEmbeddedEngineReleasePin(),
     })
@@ -46,7 +78,7 @@ function modernSource(glassesUrl?: string | null, glassesBuildNumber?: string | 
     hostPolicyConfigured: hasDeploymentOtaPolicy(),
     glassesUrl,
     glassesBuildNumber,
-    developerOverride: getOtaVersionUrlDevOverride(),
+    developerOverride: getOtaManifestOverride("mentra_live"),
     hostReleasePin: getHostReleasePin(),
     engineReleasePin: getEmbeddedEngineReleasePin(),
   })
@@ -89,14 +121,8 @@ export async function modelManifestUrl(
   model: OtaManifestModel,
   fetchImpl: typeof fetch,
 ): Promise<string | null> {
-  const record = file && typeof file === "object" ? (file as Record<string, unknown>) : {}
-  // An index names one model or both and holds nothing else. Releases before the index pinned Mentra Live's
-  // manifest with a nested mentra_live_2 pointer: that file, with its firmware keys, is Mentra Live's manifest.
-  const keys = Object.keys(record)
-  const isIndex =
-    keys.some((key) => key === "mentra_live" || key === "mentra_live_2") &&
-    keys.every((key) => key === "releaseVersion" || key === "mentra_live" || key === "mentra_live_2")
-  if (!isIndex) {
+  const record = asRecord(file)
+  if (!indexModels(record)) {
     const live2Manifest = record.product === "mentra-live-2"
     if (live2Manifest === (model === "mentra_live_2")) return source
     console.log(`OTA: ${source} is not a ${model} manifest`)
@@ -168,13 +194,13 @@ export function resetOtaManifestUrl(): void {
   resolved = null
 }
 
-function getOtaVersionUrlDevOverride(): string | null {
+function getOtaManifestOverride(model: OtaManifestModel | null): string | null {
   // Super mode only: a wrong OTA manifest can brick glasses, so a saved
   // override is inert unless super mode is currently enabled.
-  if (!useSettingsStore.getState().getSetting(SETTINGS.super_mode.key)) {
+  if (!model || !useSettingsStore.getState().getSetting(SETTINGS.super_mode.key)) {
     return null
   }
-  const value = useSettingsStore.getState().getSetting(SETTINGS.ota_version_url.key)
+  const value = useSettingsStore.getState().getSetting(OTA_MANIFEST_OVERRIDE_SETTING[model])
   const trimmed = typeof value === "string" ? value.trim() : ""
   return trimmed || null
 }
@@ -199,7 +225,7 @@ function getEmbeddedEngineReleasePin(): string | null {
 export function hasConfiguredModernOtaManifestPin(): boolean {
   return Boolean(
     selectModernOtaManifestPin({
-      developerOverride: getOtaVersionUrlDevOverride(),
+      developerOverride: getOtaManifestOverride(currentModel()),
       hostReleasePin: getHostReleasePin(),
       engineReleasePin: getEmbeddedEngineReleasePin(),
     }),
@@ -214,7 +240,7 @@ export function isLegacyOtaManifestSelected(glassesBuildNumber?: string | null):
 
 /** An override is set, and these glasses' service app can't take a manifest URL: they are where it took them. */
 export function isHeldByOtaOverride(glassesBuildNumber?: string | null): boolean {
-  return Boolean(getOtaVersionUrlDevOverride()) && isLegacyOtaManifestSelected(glassesBuildNumber)
+  return Boolean(getOtaManifestOverride("mentra_live")) && isLegacyOtaManifestSelected(glassesBuildNumber)
 }
 
 /** The manifest the connected glasses get, as last resolved by refreshOtaManifestUrl. */
@@ -230,7 +256,7 @@ export function resolveOtaManifestUrl(glassesUrl?: string | null, glassesBuildNu
     hostPolicyConfigured: hasDeploymentOtaPolicy(),
     glassesUrl,
     glassesBuildNumber,
-    developerOverride: getOtaVersionUrlDevOverride(),
+    developerOverride: getOtaManifestOverride("mentra_live"),
     hostReleasePin: getHostReleasePin(),
     engineReleasePin: getEmbeddedEngineReleasePin(),
   })

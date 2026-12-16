@@ -262,11 +262,17 @@ export const SETTINGS: Record<string, Setting> = {
     saveOnServer: false,
     persist: true,
   },
-  // Developer override for the ASG OTA manifest URL. null/empty = no override;
-  // the normal selection applies (legacy-glasses gate, EXPO_PUBLIC_ASG_OTA_VERSION_URL,
-  // glasses-reported URL, then production). See resolveOtaManifestUrl.
-  ota_version_url: {
-    key: "ota_version_url",
+  // Developer overrides of each glasses model's OTA manifest (super mode): an OTA index or that model's
+  // manifest. null/empty = the release's pin for that model. See otaManifestUrl.ts.
+  ota_manifest_override_mentra_live: {
+    key: "ota_manifest_override_mentra_live",
+    defaultValue: () => null,
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
+  ota_manifest_override_mentra_live_2: {
+    key: "ota_manifest_override_mentra_live_2",
     defaultValue: () => null,
     writable: true,
     saveOnServer: false,
@@ -967,7 +973,8 @@ export const PHONE_WIDE_SETTING_KEYS: ReadonlySet<string> = new Set([
   "cloud_runtime_url",
   "cloud_url_deployment",
   "saved_cloud_url_pairs",
-  "ota_version_url",
+  "ota_manifest_override_mentra_live",
+  "ota_manifest_override_mentra_live_2",
   "saved_ota_version_urls",
   "cached_required_version",
   "dismissed_ota_version",
@@ -1042,10 +1049,13 @@ export interface SettingsState {
 }
 
 const getDefaultSettings = () =>
-  Object.keys(SETTINGS).reduce((acc, key) => {
-    acc[key] = SETTINGS[key].defaultValue()
-    return acc
-  }, {} as Record<string, any>)
+  Object.keys(SETTINGS).reduce(
+    (acc, key) => {
+      acc[key] = SETTINGS[key].defaultValue()
+      return acc
+    },
+    {} as Record<string, any>,
+  )
 
 // Single-flight for loadAllSettings: the host fires it at module load and
 // engine.start()'s device-store hydration awaits it — without the memo the

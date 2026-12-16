@@ -49,7 +49,8 @@ const CLEARED_DEBUG_OVERRIDES = {
   [SETTINGS.cloud_core_url.key]: "",
   [SETTINGS.cloud_runtime_url.key]: "",
   [SETTINGS.cloud_url_deployment.key]: "",
-  [SETTINGS.ota_version_url.key]: "",
+  [SETTINGS.ota_manifest_override_mentra_live.key]: "",
+  [SETTINGS.ota_manifest_override_mentra_live_2.key]: "",
   [SETTINGS.cached_required_version.key]: "",
 }
 

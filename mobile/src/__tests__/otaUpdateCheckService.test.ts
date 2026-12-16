@@ -213,7 +213,7 @@ describe("OtaUpdateCheckService", () => {
   it("reports glasses held by a developer override as up to date, not as a development build", async () => {
     // A service app before 39 can't take the override's URL: the glasses are where the override took them.
     await useSettingsStore.getState().setSetting("super_mode", true, false)
-    await useSettingsStore.getState().setSetting("ota_version_url", "https://ota.example/older-set.json", false)
+    await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live", "https://ota.example/older-set.json", false)
     useGlassesStore.getState().setGlassesInfo({buildNumber: "36"})
     global.fetch = jest.fn() as unknown as typeof fetch
 
@@ -255,7 +255,7 @@ describe("OtaUpdateCheckService", () => {
   it("refuses an unidentified pair, and a developer manifest URL does not bypass that", async () => {
     useGlassesStore.getState().setGlassesInfo({buildNumber: "120", deviceModel: ""})
     await useSettingsStore.getState().setSetting("super_mode", true, false)
-    await useSettingsStore.getState().setSetting("ota_version_url", "https://ota.example/override.json", false)
+    await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live", "https://ota.example/override.json", false)
     global.fetch = jest.fn() as unknown as typeof fetch
 
     const result = await checkCurrentGlassesForUpdate({
@@ -346,7 +346,7 @@ describe("OtaUpdateCheckService", () => {
 
     it("offers the system and BES from a developer manifest, and no APK to Thundercomm's client", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = serve({
         product: "mentra-live-2",
         apps: {"com.mentra.asg_client": {versionCode: 99}},
@@ -374,7 +374,7 @@ describe("OtaUpdateCheckService", () => {
 
     it("offers the stock client the pinned ASG APK, newer or older, only when the system is current", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       const manifest = (versionCode: number, system: string, bes: string) =>
         serve({
           product: "mentra-live-2",
@@ -411,7 +411,7 @@ describe("OtaUpdateCheckService", () => {
     it("offers nothing once the glasses run the pinned build and BES", async () => {
       useGlassesStore.getState().setGlassesInfo({mtkFirmwareVersion: "37863", besFirmwareVersion: "3.6.0.4912"})
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = serve({
         product: "mentra-live-2",
         sw5100_full_ota: fullOta,
@@ -428,7 +428,7 @@ describe("OtaUpdateCheckService", () => {
     it("offers nothing and fails the check while the glasses have not proven their BES", async () => {
       useGlassesStore.getState().setGlassesInfo({besFirmwareVersion: ""})
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = serve({product: "mentra-live-2", sw5100_full_ota: fullOta, bes_firmware: besFirmware}) as unknown as typeof fetch
 
       const result = await checkCurrentGlassesForUpdate({...options, waitForBesVersionMs: 5000})
@@ -441,7 +441,7 @@ describe("OtaUpdateCheckService", () => {
 
     it("fails the check on a manifest BES without a version", async () => {
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = serve({
         product: "mentra-live-2",
         sw5100_full_ota: fullOta,
@@ -459,7 +459,7 @@ describe("OtaUpdateCheckService", () => {
       useGlassesStore.getState().setGlassesInfo({deviceModel: "K900", mtkFirmwareVersion: "20260418"})
       await useSettingsStore.getState().setSetting("default_wearable", "Mentra Live 2", false)
       await useSettingsStore.getState().setSetting("super_mode", true, false)
-      await useSettingsStore.getState().setSetting("ota_version_url", "http://192.168.1.2:8080/live2.json", false)
+      await useSettingsStore.getState().setSetting("ota_manifest_override_mentra_live_2", "http://192.168.1.2:8080/live2.json", false)
       global.fetch = jest.fn() as unknown as typeof fetch
 
       const result = await checkCurrentGlassesForUpdate(options)
@@ -652,7 +652,7 @@ describe("OtaUpdateCheckService", () => {
       settings: {
         ...state.settings,
         [SETTINGS.super_mode.key]: true,
-        [SETTINGS.ota_version_url.key]: "https://ota.example/manual-version.json",
+        [SETTINGS.ota_manifest_override_mentra_live.key]: "https://ota.example/manual-version.json",
       },
     }))
     global.fetch = jest.fn(() =>

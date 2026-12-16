@@ -17,9 +17,23 @@ jest.mock("@/components/ui/GlassView", () => ({__esModule: true, default: requir
 jest.mock("@/components/ignite", () => {
   const {Text, Pressable} = require("react-native")
   return {
-    Text: ({tx, children, ...props}: {tx?: string; children?: React.ReactNode}) => <Text {...props}>{tx ?? children}</Text>,
-    Button: ({text, tx, onPress, disabled}: {text?: string; tx?: string; onPress: () => void; disabled?: boolean}) => (
-      <Pressable onPress={onPress} disabled={disabled}>
+    Text: ({tx, children, ...props}: {tx?: string; children?: React.ReactNode}) => (
+      <Text {...props}>{tx ?? children}</Text>
+    ),
+    Button: ({
+      text,
+      tx,
+      onPress,
+      disabled,
+      accessibilityLabel,
+    }: {
+      text?: string
+      tx?: string
+      onPress: () => void
+      disabled?: boolean
+      accessibilityLabel?: string
+    }) => (
+      <Pressable onPress={onPress} disabled={disabled} accessibilityLabel={accessibilityLabel}>
         <Text>{text ?? tx}</Text>
       </Pressable>
     ),
@@ -29,7 +43,8 @@ jest.mock("@/components/ignite", () => {
 beforeEach(async () => {
   jest.clearAllMocks()
   await engine.settings.setManyLocal({
-    [SETTINGS.ota_version_url.key]: null,
+    [SETTINGS.ota_manifest_override_mentra_live.key]: null,
+    [SETTINGS.ota_manifest_override_mentra_live_2.key]: null,
     [SETTINGS.saved_ota_version_urls.key]: [],
   })
   jest.spyOn(global, "fetch").mockResolvedValue({ok: true, status: 200, json: async () => ({apps: {}})} as Response)
@@ -47,7 +62,7 @@ it("lists the April and January factory sets without any bookmarks", () => {
 })
 
 it.each(OTA_MANIFEST_PRESETS.map((preset) => [translate(preset.labelTx), preset.url]))(
-  "fills, tests and saves %s like a bookmark",
+  "fills, tests and saves %s like a bookmark, as Mentra Live's override only",
   async (label, url) => {
     const screen = render(<OtaVersionUrl />)
     fireEvent.press(screen.getByText(label))
@@ -55,7 +70,8 @@ it.each(OTA_MANIFEST_PRESETS.map((preset) => [translate(preset.labelTx), preset.
 
     await act(async () => fireEvent.press(screen.getByText("Save & Test URL")))
     expect(global.fetch).toHaveBeenCalledWith(url, expect.objectContaining({method: "GET"}))
-    expect(engine.settings.get(SETTINGS.ota_version_url.key)).toBe(url)
+    expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBe(url)
+    expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live_2.key)).toBeNull()
     expect(engine.settings.get(SETTINGS.saved_ota_version_urls.key)).toEqual([])
   },
 )
@@ -64,4 +80,43 @@ it("does not offer to remove a preset on long press", () => {
   const screen = render(<OtaVersionUrl />)
   fireEvent(screen.getByText(translate("debug:otaPresetBatch3April")), "longPress")
   expect(mockAlert).not.toHaveBeenCalled()
+})
+
+const INDEX = {
+  releaseVersion: "1",
+  mentra_live: {url: "https://cdn.example/live.json", sha256: "a".repeat(64)},
+  mentra_live_2: {url: "https://cdn.example/live2.json", sha256: "b".repeat(64)},
+}
+
+async function save(screen: ReturnType<typeof render>, url: string, manifest: unknown) {
+  jest.spyOn(global, "fetch").mockResolvedValue({ok: true, status: 200, json: async () => manifest} as Response)
+  fireEvent.changeText(screen.getByPlaceholderText(placeholder), url)
+  await act(async () => fireEvent.press(screen.getByText("Save & Test URL")))
+}
+
+it("sets both models from an index, then one model from its own manifest, keeping the other", async () => {
+  const screen = render(<OtaVersionUrl />)
+  await save(screen, "https://cdn.example/index.json", INDEX)
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBe("https://cdn.example/index.json")
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live_2.key)).toBe("https://cdn.example/index.json")
+
+  await save(screen, "https://cdn.example/live2-older.json", {product: "mentra-live-2", releaseVersion: "0"})
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBe("https://cdn.example/index.json")
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live_2.key)).toBe(
+    "https://cdn.example/live2-older.json",
+  )
+  expect(screen.getByText("Mentra Live 2: https://cdn.example/live2-older.json")).toBeTruthy()
+})
+
+it("resets one model, or both", async () => {
+  const screen = render(<OtaVersionUrl />)
+  await save(screen, "https://cdn.example/index.json", INDEX)
+  await act(async () => fireEvent.press(screen.getByLabelText("Reset Mentra Live 2 OTA manifest")))
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBe("https://cdn.example/index.json")
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live_2.key)).toBeNull()
+  expect(screen.queryByLabelText("Reset Mentra Live 2 OTA manifest")).toBeNull()
+
+  await act(async () => fireEvent.press(screen.getByText("common:reset")))
+  expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBeNull()
+  expect(screen.queryByLabelText("Reset Mentra Live OTA manifest")).toBeNull()
 })

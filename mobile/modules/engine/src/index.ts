@@ -129,6 +129,8 @@ export {
   OtaProgressMessages,
 } from "./services/otaInstallPolicy"
 export {deriveDisplayState} from "./services/otaDisplayState"
+export {OTA_MANIFEST_OVERRIDE_SETTING, otaManifestOverrideModels} from "./services/otaManifestUrl"
+export type {OtaManifestModel} from "./services/otaManifestUrl"
 export type {DisplayState} from "./services/otaDisplayState"
 export type {
   OtaProgress,

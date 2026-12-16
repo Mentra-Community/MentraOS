@@ -199,12 +199,16 @@ it.each(["activate", "returnToMentra", "beginWorkspaceSelection", "clearSelectio
       core: "https://debug.example",
       runtime: "https://debug.example",
     })
-    engine.settings.setManyLocal({ota_version_url: "https://debug.example/ota.json"})
+    engine.settings.setManyLocal({
+      ota_manifest_override_mentra_live: "https://debug.example/ota.json",
+      ota_manifest_override_mentra_live_2: "https://debug.example/ota.json",
+    })
     if (action === "activate") await deploymentStore.activate(workspace)
     else await deploymentStore[action as "returnToMentra" | "beginWorkspaceSelection" | "clearSelection"]()
     expect(engine.settings.get(SETTINGS.cloud_core_url.key)).toBe("")
     expect(engine.settings.get(SETTINGS.cloud_runtime_url.key)).toBe("")
-    expect(engine.settings.get(SETTINGS.ota_version_url.key)).toBe("")
+    expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBe("")
+    expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live_2.key)).toBe("")
     expect(deploymentDebugOverrides(deploymentStore.getActive()).core).toBeUndefined()
   },
 )
@@ -315,14 +319,14 @@ it.each(["activate", "returnToMentra", "beginWorkspaceSelection", "clearSelectio
       runtime: "https://debug-runtime.example",
     })
     await engine.settings.setManyLocal({
-      ota_version_url: "https://debug-ota.example/version.json",
+      ota_manifest_override_mentra_live: "https://debug-ota.example/version.json",
       cached_required_version: "runtime:99.0.0",
     })
     const keys = [
       "cloud_core_url",
       "cloud_runtime_url",
       "cloud_url_deployment",
-      "ota_version_url",
+      "ota_manifest_override_mentra_live",
       "cached_required_version",
     ]
     const oldValues = Object.fromEntries(keys.map((key) => [key, engine.settings.get(key)]))
