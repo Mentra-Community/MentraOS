@@ -506,6 +506,7 @@ const uk: LocaleTranslations = {
     updateFile: "Файл {{current}} з {{total}} · {{component}}",
     partWaiting: "Очікування",
     partPreparing: "Підготовка…",
+    partDownloadingToPhone: "На телефон: {{done}}/{{total}} МБ",
     partInstalling: "Встановлення…",
     partDone: "Готово",
     partFailed: "Не вдалося",

@@ -518,6 +518,7 @@ const es: LocaleTranslations = {
     updateFile: "Archivo {{current}} de {{total}} · {{component}}",
     partWaiting: "En espera",
     partPreparing: "Preparando…",
+    partDownloadingToPhone: "Al teléfono: {{done}}/{{total}} MB",
     partInstalling: "Instalando…",
     partDone: "Listo",
     partFailed: "Error",

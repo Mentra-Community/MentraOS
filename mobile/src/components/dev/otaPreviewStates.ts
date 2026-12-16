@@ -45,7 +45,6 @@ const progress: Partial<MentraLiveOtaState> = {
   step: "mtk",
   currentStep: 2,
   totalSteps: 3,
-  progress: 42,
   parts: [
     {kind: "apk", state: "done", phase: null, percent: null},
     {kind: "mtk", state: "active", phase: "download", percent: 30},
@@ -83,10 +82,24 @@ export const OTA_PREVIEW_PAGES = [
     phase: "install",
     totalSteps: 1,
     currentStep: 1,
-    progress: 61,
     parts: [
       {kind: "mtk", state: "active", phase: "install", percent: 48},
       {kind: "bes", state: "active", phase: "install", percent: 74},
+    ],
+  }),
+  page("Mentra Live 2: system downloading to the phone", {
+    ...progress,
+    totalSteps: 1,
+    currentStep: 1,
+    parts: [
+      {
+        kind: "mtk",
+        state: "active",
+        phase: "prepare",
+        percent: 40,
+        phoneDownload: {bytesWritten: 163_400_000, contentLength: 408_500_000},
+      },
+      {kind: "bes", state: "active", phase: "install", percent: 49},
     ],
   }),
   page("Installing glasses software", {
@@ -103,7 +116,6 @@ export const OTA_PREVIEW_PAGES = [
     phase: "install",
     step: "bes",
     currentStep: 3,
-    progress: 85,
     parts: [
       {kind: "apk", state: "done", phase: null, percent: null},
       {kind: "mtk", state: "done", phase: null, percent: null},

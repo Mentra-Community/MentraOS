@@ -684,7 +684,11 @@ class OtaInstallCoordinator {
     const updates = this.preparedCheckResult?.updates ?? []
     const parts = plannedInstallParts(
       this.phoneLegs
-        ? parallelInstallParts(this.phoneLegs, this.hotspotPhase !== "idle")
+        ? parallelInstallParts(
+            this.phoneLegs,
+            this.hotspotPhase !== "idle",
+            this.hotspotPhase === "downloading" ? this.hotspotArtifact : null,
+          )
         : sequentialInstallParts(updates, otaStatus, this.mtkSimulatedPercent),
       updates,
       otaAutoChainPlannedUpdates(),

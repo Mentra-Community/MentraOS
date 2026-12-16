@@ -156,8 +156,8 @@ describe("progress.tsx display states", () => {
     })
 
     expect(getByText("Downloading…")).toBeDefined()
-    // The transfer is the first half of the part's work: the overall bar and its row both read 12%.
-    expect(getAllByText("12%")).toHaveLength(2)
+    // The transfer is the first half of the part's work: its row reads 12%.
+    expect(getAllByText("12%")).toHaveLength(1)
   })
 
   it("stays below 100% until the update completes, whatever the glasses report", () => {
@@ -177,7 +177,7 @@ describe("progress.tsx display states", () => {
       })
     })
 
-    expect(getAllByText("99%")).toHaveLength(2)
+    expect(getAllByText("99%")).toHaveLength(1)
   })
 
   it("transitions to complete on complete ota_status even when a target build is known in store", () => {

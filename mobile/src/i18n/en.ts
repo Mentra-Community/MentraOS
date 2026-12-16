@@ -494,6 +494,7 @@ const en = {
     updateFile: "File {{current}} of {{total}} · {{component}}",
     partWaiting: "Waiting",
     partPreparing: "Getting ready…",
+    partDownloadingToPhone: "To phone: {{done}}/{{total}} MB",
     partInstalling: "Installing…",
     partDone: "Done",
     partFailed: "Failed",

@@ -88,6 +88,7 @@ const ENGLISH_COPY: Record<string, string> = {
   "ota:updateFile": "File {{current}} of {{total}} · {{component}}",
   "ota:partWaiting": "Waiting",
   "ota:partPreparing": "Getting ready…",
+  "ota:partDownloadingToPhone": "To phone: {{done}}/{{total}} MB",
   "ota:partInstalling": "Installing…",
   "ota:partDone": "Done",
   "ota:partFailed": "Failed",
@@ -539,14 +540,7 @@ function OtaFlowContent({
         : "Installing…"
     return (
       <FlowPage colors={colors} icon="download" title={title}>
-        {state.installingApkOnly ? (
-          <ActivityIndicator size="large" color={colors.foreground} />
-        ) : (
-          <>
-            <PercentText colors={colors} percent={state.progress ?? 0} />
-            <ProgressBar colors={colors} percent={state.progress ?? 0} testID="ota-overall-progress" />
-          </>
-        )}
+        {state.installingApkOnly ? <ActivityIndicator size="large" color={colors.foreground} /> : null}
         <PartList colors={colors} parts={state.parts} translate={translate} />
         <BodyText colors={colors}>Do not disconnect your glasses.</BodyText>
         {state.versionChange && state.phase === "install" ? (
@@ -693,6 +687,13 @@ function partStatus(part: OtaInstallPart, translate: MentraLiveOtaFlowTranslate)
   if (part.state === "waiting") return translate("ota:partWaiting")
   if (part.state === "done") return `✓ ${translate("ota:partDone")}`
   if (part.state === "failed") return translate("ota:partFailed")
+  if (part.phoneDownload) {
+    const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(0)
+    return translate("ota:partDownloadingToPhone", {
+      done: megabytes(part.phoneDownload.bytesWritten),
+      total: megabytes(part.phoneDownload.contentLength),
+    })
+  }
   if (part.percent !== null) return `${part.percent}%`
   return translate(part.phase === "prepare" ? "ota:partPreparing" : "ota:partInstalling")
 }

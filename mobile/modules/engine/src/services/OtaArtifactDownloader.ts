@@ -221,6 +221,7 @@ async function prepareArtifactsNow(
       if (await RNFS.exists(cachedPath)) {
         const cachedHash = (await RNFS.hash(cachedPath, "sha256")).toLowerCase()
         if (cachedHash === entry.sha256) {
+          console.log(`[OTA_PROGRESS] ${entry.kind} package already on the phone`)
           prepared.push({...entry, filePath: cachedPath})
           continue
         }
@@ -241,10 +242,17 @@ async function prepareArtifactsNow(
     let bytesWritten = 0
     let contentLength = 0
     let httpStatus: number | undefined
+    let loggedTenth = -1
+    console.log(`[OTA_PROGRESS] downloading the ${entry.kind} package to the phone`)
     try {
       const reportProgress = (written: number, length: number) => {
         bytesWritten = written
         contentLength = length
+        const tenth = contentLength > 0 ? Math.floor((bytesWritten / contentLength) * 10) : -1
+        if (tenth > loggedTenth) {
+          loggedTenth = tenth
+          console.log(`[OTA_PROGRESS] ${entry.kind} package: ${downloadedText(bytesWritten, contentLength)}`)
+        }
         onProgress?.({
           kind: entry.kind,
           index,
@@ -289,6 +297,12 @@ async function prepareArtifactsNow(
     }
   }
   return prepared
+}
+
+/** Bytes downloaded of a package, for the logs: "163.2 of 408.0 MB (40%)". */
+function downloadedText(bytesWritten: number, contentLength: number): string {
+  const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1)
+  return `${mb(bytesWritten)} of ${mb(contentLength)} MB (${Math.floor((bytesWritten / contentLength) * 100)}%)`
 }
 
 const RESUMABLE = new Set<OtaArtifactFailure["category"]>(["connection", "internet", "timeout"])

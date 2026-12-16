@@ -110,7 +110,7 @@ export type MentraLiveOtaState = {
   step: MentraLiveOtaStep | null
   currentStep: number | null
   totalSteps: number | null
-  /** The whole update's percent: the overall bar. */
+  /** The whole update's percent, for a host that draws one bar for it. */
   progress: number | null
   /**
    * Each part of the update (system, glasses app, BES) with its own state; Mentra Live 2's run at

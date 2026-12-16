@@ -1,9 +1,10 @@
 /**
  * The parts of a glasses update (system, glasses app, BES) as the progress screen lists them, and
- * the overall bar they make: derived from the progress the update already reports.
+ * the whole update's percent they make: derived from the progress the update already reports.
  */
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
 
+import type {OtaArtifactDownloadProgress} from "./OtaArtifactDownloader"
 import {PHONE_ASG_SESSION_ID} from "./live2AsgUpdate"
 import {PHONE_BES_SESSION_ID} from "./phoneBesSession"
 
@@ -15,6 +16,8 @@ export type OtaInstallPart = {
   phase: "prepare" | "download" | "install" | null
   /** An active part's own percent; null when it reports none (an app install, getting ready). */
   percent: number | null
+  /** While the phone downloads this part's package: the bytes it has and the package's size. */
+  phoneDownload?: {bytesWritten: number; contentLength: number}
 }
 
 /** The order the glasses run their steps in, one at a time (Mentra Live). */
@@ -71,8 +74,9 @@ export function plannedInstallParts(
 }
 
 /**
- * The whole update's percent, the overall bar: each part's share of the work, done or not. Below
- * 100 until the update completes, which only the glasses' reported versions decide.
+ * The whole update's percent: each part's share of the work on the glasses, done or not. The
+ * phone getting a part ready counts as none of it. Below 100 until the update completes, which
+ * only the glasses' reported versions decide.
  */
 export function installPartsPercent(parts: readonly OtaInstallPart[]): number {
   if (parts.length === 0) return 0
@@ -81,7 +85,7 @@ export function installPartsPercent(parts: readonly OtaInstallPart[]): number {
       sum +
       (part.state === "done"
         ? 100
-        : part.state === "active"
+        : part.state === "active" && part.phase !== "prepare"
           ? (part.percent ?? (part.phase === "install" ? 50 : 0))
           : 0),
     0,
@@ -115,11 +119,22 @@ export function sequentialInstallParts(
   })
 }
 
+function preparingPart(kind: OtaInstallPart["kind"], download: OtaArtifactDownloadProgress | null): OtaInstallPart {
+  const prepare = {kind, state: "active" as const, phase: "prepare" as const}
+  if (!download || download.kind !== kind || download.contentLength <= 0) return {...prepare, percent: null}
+  return {
+    ...prepare,
+    percent: Math.max(0, Math.min(99, Math.floor((download.bytesWritten / download.contentLength) * 100))),
+    phoneDownload: {bytesWritten: download.bytesWritten, contentLength: download.contentLength},
+  }
+}
+
 /**
  * Mentra Live 2's legs, which run at the same time: the system or app beside the BES. Before
- * the glasses start the system or app, the phone is getting it ready (`preparing`). That row
- * shows no percent and counts as nothing in the overall bar, so neither goes back when the
- * transfer to the glasses starts.
+ * the glasses start the system or app, the phone is getting it ready (`preparing`). While the
+ * phone downloads that part's package (`download`), its row shows the download's own progress;
+ * otherwise it shows none. Only the glasses' progress counts in the overall percent, so that
+ * does not go back when the transfer to the glasses starts.
  */
 export function parallelInstallParts(
   legs: {
@@ -135,6 +150,7 @@ export function parallelInstallParts(
     failedLeg: "asg" | "bes" | null
   },
   preparing: boolean,
+  download: OtaArtifactDownloadProgress | null = null,
 ): OtaInstallPart[] {
   const asg =
     legs.failedLeg === "asg"
@@ -144,7 +160,7 @@ export function parallelInstallParts(
         : legs.asg
           ? activePart(legs.asg)
           : preparing
-            ? {kind: legs.asgType, state: "active" as const, phase: "prepare" as const, percent: null}
+            ? preparingPart(legs.asgType, download)
             : waitingPart(legs.asgType)
   // A failed leg stops the other, which a retry runs again.
   const stopped = (part: OtaInstallPart) => (legs.failedLeg && part.state === "active" ? waitingPart(part.kind) : part)

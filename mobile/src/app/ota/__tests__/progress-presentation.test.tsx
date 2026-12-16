@@ -154,8 +154,7 @@ test.each([
     step,
     currentStep: 2,
     totalSteps: 3,
-    progress: 60,
-    parts: [{kind: step, state: "active", phase: "download", percent: 100}],
+    parts: [{kind: step, state: "active", phase: "download", percent: 60}],
   }
   const screen = render(flow())
   expect(screen.getByText("Transferring update to glasses…")).toBeDefined()
@@ -165,7 +164,6 @@ test.each([
   state = {
     ...state,
     phase: "install",
-    progress: 70,
     parts: [{kind: step, state: "active", phase: "install", percent: 20}],
   }
   screen.rerender(flow())
@@ -174,7 +172,7 @@ test.each([
   expect(screen.queryByText("Transferring update to glasses…")).toBeNull()
 })
 
-test("shows one overall bar and a row per part, moving together", () => {
+test("shows a row per part, moving together, and no overall bar", () => {
   state = {
     ...state,
     screen: "updating",
@@ -187,8 +185,8 @@ test("shows one overall bar and a row per part, moving together", () => {
     ],
   }
   const screen = render(flow())
-  expect(screen.getByTestId("ota-overall-progress")).toBeDefined()
-  expect(screen.getByText("55%")).toBeDefined()
+  expect(screen.queryByTestId("ota-overall-progress")).toBeNull()
+  expect(screen.queryByText("55%")).toBeNull()
   expect(screen.getByText("System firmware")).toBeDefined()
   expect(screen.getByText("80%")).toBeDefined()
   expect(screen.getByText("Bluetooth firmware")).toBeDefined()
@@ -206,6 +204,31 @@ test("shows one overall bar and a row per part, moving together", () => {
   expect(screen.getByText("✓ Done")).toBeDefined()
   expect(screen.getByText("Installing…")).toBeDefined()
   expect(screen.getByText("Waiting")).toBeDefined()
+})
+
+test("shows the phone's download of a part it gets ready", () => {
+  state = {
+    ...state,
+    screen: "updating",
+    phase: "download",
+    step: "mtk",
+    parts: [
+      {
+        kind: "mtk",
+        state: "active",
+        phase: "prepare",
+        percent: 40,
+        phoneDownload: {bytesWritten: 163_400_000, contentLength: 408_500_000},
+      },
+      {kind: "bes", state: "active", phase: "install", percent: 30},
+    ],
+  }
+  const screen = render(flow())
+  expect(screen.getByText("To phone: 163/409 MB")).toBeDefined()
+
+  state = {...state, parts: [{kind: "mtk", state: "active", phase: "prepare", percent: null}]}
+  screen.rerender(flow())
+  expect(screen.getByText("Getting ready…")).toBeDefined()
 })
 
 test("names the part that failed", () => {
