@@ -28,7 +28,9 @@ In the Mentra monorepo, run `scripts/get-logs report <rep_id> --env <env>` from
 its root (the get-logs skill); elsewhere,
 `./scripts/fetch-incident-logs.sh <rep_id> --env <env>` from this folder. Both
 pick the environment's own key (`MENTRA_PROD_ADMIN_TOKEN`,
-`MENTRA_STAGING_ADMIN_TOKEN`, `MENTRA_DEV_ADMIN_TOKEN`) and, when a key is
+`MENTRA_STAGING_ADMIN_TOKEN`, `MENTRA_DEV_ADMIN_TOKEN`; in the monorepo,
+get-logs also reads them from Doppler, as `MENTRA_ADMIN_TOKEN_PROD`, `_STAGING`
+and `_DEV` in `agents-product`, so don't look for them yourself) and, when a key is
 missing or rejected or the report is on another environment, print the exact
 fix: pass it on rather than investigating the script. Check a key by its
 variable's name only; never print it, enable shell tracing or extract browser
