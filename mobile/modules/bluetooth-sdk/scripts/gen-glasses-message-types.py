@@ -123,6 +123,10 @@ GLASSES_CODE = ["mentra_live_2/bes", "mentra_live_2/asg_client/app/src/main"]
 PHONE_CODE = [
     "public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLive.kt",
     "public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLive.swift",
+    "public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt",
+    "public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift",
+    "public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLive2.kt",
+    "public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLive2.swift",
 ]
 BASELINE = os.path.join(HERE, "glasses-message-literals.txt")
 
