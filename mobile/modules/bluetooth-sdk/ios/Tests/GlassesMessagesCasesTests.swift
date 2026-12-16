@@ -86,17 +86,20 @@ final class GlassesMessagesCasesTests: XCTestCase {
     }
 
     /// Every old BES body key the phone still speaks to Mentra Live has its readable name for Mentra
-    /// Live 2 there too.
+    /// Live 2 in the Mentra Live managers too.
     func testThePhoneSpeaksTheReadableBodyNames() throws {
         let bodies = try XCTUnwrap(try root()["bodies"] as? [String: [String: String]])
-        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+        let sgcs = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Source/sgcs/MentraLive.swift"), encoding: .utf8)
+            .appendingPathComponent("Source/sgcs")
+        let source = try ["MentraLiveBase.swift", "MentraLive.swift", "MentraLive2.swift"]
+            .map { try String(contentsOf: sgcs.appendingPathComponent($0), encoding: .utf8) }
+            .joined(separator: "\n")
         // set_switch's keys are the old switch numbers, not field names: any quoted digit matches them.
         let missing = Set(bodies.values.flatMap { $0 }
             .filter { Int($0.key) == nil && source.contains("\"\($0.key)\"") }.map(\.value))
             .filter { !source.contains("\"\($0)\"") }.sorted()
-        XCTAssertEqual(missing, [], "MentraLive.swift doesn't speak \(missing)")
+        XCTAssertEqual(missing, [], "The Mentra Live managers don't speak \(missing)")
     }
 
     func testCases() throws {
