@@ -1283,7 +1283,9 @@ private extension Device {
             pairingMode: values["pairingMode"] as? Bool,
             pairingCode: (values["pairingCode"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             // The pairing flow reads it to tell a declined secure pair from a failed legacy one.
-            securePairingCapable: values["securePairingCapable"] as? Bool
+            securePairingCapable: values["securePairingCapable"] as? Bool,
+            // Mentra Live 2 shares `.mentraLive`; the model string picks its manager.
+            productName: model
         )
     }
 }
