@@ -430,7 +430,7 @@ final class IncidentLogDispatchTests: XCTestCase {
                 XCTAssertEqual((error as? BluetoothSdkError)?.code, "incident_relay_busy")
             }
 
-            now += MentraLive.incidentRelayOwnershipSeconds
+            now += MentraLiveIncidentPolicy.relayOwnershipSeconds
             try live.sendIncidentId(collidingIncident, apiBaseUrl: cloudBase)
             XCTAssertEqual(live.bleIncidentLogRelays[name]?.incidentId, collidingIncident)
         }

@@ -50,7 +50,7 @@ class MentraLive: MentraLiveBase {
 
                 // First check if the message needs chunking
                 // Create a test C-wrapped version to check size
-                var testWrapper: [String: Any] = [K900ProtocolUtils.FIELD_C: jsonString]
+                var testWrapper: [String: Any] = [K900Codec.FIELD_C: jsonString]
                 if wakeUp {
                     testWrapper["W"] = 1
                 }
@@ -80,10 +80,10 @@ class MentraLive: MentraLiveBase {
                         if let chunkStr = String(data: chunkData, encoding: .utf8) {
                             // Pack each chunk using the normal K900 protocol
                             let packedData =
-                                packJson(
+                                K900Codec.packJson(
                                     chunkStr,
                                     wakeUp: wakeUp && index == 0,
-                                    bridgeLogging: bridgeLogging
+                                    littleEndian: peerK900Le
                                 ) ?? Data() // Only wakeup on first chunk
 
                             // Queue the chunk for sending
@@ -129,10 +129,10 @@ class MentraLive: MentraLiveBase {
                         ? jsonString : "<\(commandInfo.commandType) with credentials omitted>"
                     transportLog("LIVE: Sending data to glasses: \(loggedPayload)", bridgeLogging: bridgeLogging)
                     let packedData =
-                        packJson(
+                        K900Codec.packJson(
                             jsonString,
                             wakeUp: wakeUp,
-                            bridgeLogging: bridgeLogging
+                            littleEndian: peerK900Le
                         ) ?? Data()
                     let trace = createBleWriteTrace(
                         commandInfo: commandInfo,
@@ -364,11 +364,11 @@ class MentraLive: MentraLiveBase {
 
     override func advertiseFilePayloadCapabilityToBes() {
         guard peerFilePayloadV2 else { return }
-        let body = "{\"max\":\(K900ProtocolUtils.FILE_PACK_SIZE)}"
+        let body = "{\"max\":\(K900Codec.FILE_PACK_SIZE)}"
         let command: [String: Any] = ["C": "cs_file_payload", "B": body]
         if sendRawK900Command(command) {
             Bridge.log(
-                "LIVE: 📦 Advertised file payload ceiling \(K900ProtocolUtils.FILE_PACK_SIZE) to BES"
+                "LIVE: 📦 Advertised file payload ceiling \(K900Codec.FILE_PACK_SIZE) to BES"
             )
         }
     }

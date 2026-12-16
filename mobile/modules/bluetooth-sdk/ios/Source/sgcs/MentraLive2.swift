@@ -99,7 +99,7 @@ class MentraLive2: MentraLiveBase {
 
     /// A whole, checked file from Mentra Live 2: to its photo, incident relay or the received files.
     private func handleBluetoothFile(_ fileName: String, _ data: Data) {
-        let id = (fileName as NSString).deletingPathExtension
+        let id = MentraLiveFileRouting.idWithoutPathExtension(fileName)
         if let relay = bleIncidentLogRelays[id] {
             uploadBleIncidentLogRelay(relay: relay, fileName: fileName, data: data)
         } else if let photo = blePhotoTransfers.removeValue(forKey: id) {
@@ -613,7 +613,7 @@ class MentraLive2: MentraLiveBase {
 
     /// Mentra Live 2's messages go as envelopes (`sendLive2`): no K900 string frame goes on GATT.
     override func gattAccepts(_ data: Data) -> Bool {
-        guard data.count >= 7, data[data.startIndex + 2] == K900ProtocolUtils.CMD_TYPE_STRING else { return true }
+        guard data.count >= 7, data[data.startIndex + 2] == K900Codec.CMD_TYPE_STRING else { return true }
         Bridge.log("LIVE: transport: a K900 frame on Mentra Live 2, dropped")
         return false
     }

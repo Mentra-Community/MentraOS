@@ -71,7 +71,6 @@ import com.mentra.bluetoothsdk.utils.K900LengthCodec
 import com.mentra.bluetoothsdk.utils.K900ProtocolUtils
 import com.mentra.bluetoothsdk.utils.MessageChunkReassembler
 import com.mentra.bluetoothsdk.utils.MessageChunker
-import com.mentra.bluetoothsdk.utils.PhoneAudioMonitor
 import com.mentra.bluetoothsdk.utils.audio.Lc3Player
 import com.mentra.lc3Lib.Lc3Cpp
 import java.io.File

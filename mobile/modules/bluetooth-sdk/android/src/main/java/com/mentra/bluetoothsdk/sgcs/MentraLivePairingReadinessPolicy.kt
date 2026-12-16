@@ -66,6 +66,41 @@ internal object MentraLivePairingReadinessPolicy {
         }
     }
 
+    enum class ReadinessOutcome {
+        /** No `glasses_ready` in this session yet. */
+        AWAIT_GLASSES_READY,
+        /** Readiness was already reported (`fullyBooted`). */
+        ALREADY_READY,
+        /** Readiness is parked until `pairing_info` or its bounded wait. */
+        AWAIT_PAIRING_INFO,
+        /** Secure target without the BLE bond or the owner commit yet. */
+        AWAIT_OWNER_COMMIT,
+        /** Report the glasses ready now. */
+        READY,
+    }
+
+    /**
+     * Whether an event after `glasses_ready` (the connection reaching CONNECTED, the CTKD bond,
+     * A2DP, `pairing_info`'s owner commit) promotes the session to ready. Each caller passes what
+     * it consults: one that does not check [alreadyReady] or [awaitingPairingInfo] passes false.
+     *
+     * @param ownerCommitPending the caller's owner-commit gate: the parked flag, the bond rule
+     *   ([MentraLiveOwnerLossPolicy.shouldDeferReadyForBond]) or the audio rule
+     */
+    fun readinessOutcome(
+            glassesReady: Boolean,
+            alreadyReady: Boolean,
+            awaitingPairingInfo: Boolean,
+            ownerCommitPending: Boolean,
+    ): ReadinessOutcome =
+            when {
+                !glassesReady -> ReadinessOutcome.AWAIT_GLASSES_READY
+                alreadyReady -> ReadinessOutcome.ALREADY_READY
+                awaitingPairingInfo -> ReadinessOutcome.AWAIT_PAIRING_INFO
+                ownerCommitPending -> ReadinessOutcome.AWAIT_OWNER_COMMIT
+                else -> ReadinessOutcome.READY
+            }
+
     /**
      * `mentra_live_secure_firmware` once a ready session's [SECURE_FIRMWARE_REFRESH_MS] has
      * passed: false when no `pairing_info` arrived, so glasses rolled back to old firmware stop

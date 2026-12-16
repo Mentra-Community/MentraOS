@@ -206,31 +206,21 @@ final class DeviceManagerReconnectTests: XCTestCase {
         }
     }
 
-    func testWatchdogRespectsSuspensionAndGivesResumeAFreshDeadline() {
+    func testWatchdogStopsExpectingAudioWhenDemandEnds() {
         withRecordingDevice { manager, store in
             var now: TimeInterval = 0
             manager.micWatchdogNow = { now }
             store.apply("glasses", "fullyBooted", true)
             store.apply("bluetooth", "should_send_pcm", true)
             let device = manager.sgc as! ReconnectRecordingDevice
-            device.isMicSuspendedForAudio = true
-            now = 100
-            manager.checkAndReinitGlassesMic()
             XCTAssertEqual(device.micChanges, [true])
-            device.isMicSuspendedForAudio = false
-            now = 200
-            manager.checkAndReinitGlassesMic()
-            XCTAssertEqual(device.micChanges, [true])
-            now = 205
-            manager.checkAndReinitGlassesMic()
-            XCTAssertEqual(device.micChanges, [true, true])
 
             store.apply("bluetooth", "should_send_pcm", false)
             // A late firmware ACK can leave the shared cache true after demand ends.
             store.set("glasses", "micEnabled", true)
             now = 300
             manager.checkAndReinitGlassesMic()
-            XCTAssertEqual(device.micChanges, [true, true, false])
+            XCTAssertEqual(device.micChanges, [true, false])
         }
     }
 
@@ -288,7 +278,6 @@ private final class ReconnectRecordingDevice: SGCManager {
     var micChanges: [Bool] = []
     var positions: [(Int, Int)] = []
     var onPosition: (() -> Void)?
-    var isMicSuspendedForAudio = false
 
     func clearSceneElements(_: [String]) async {}
     func sendTextWall(_: String) async {}

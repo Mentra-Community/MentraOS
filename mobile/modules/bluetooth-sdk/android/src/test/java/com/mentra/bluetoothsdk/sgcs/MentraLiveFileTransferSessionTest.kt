@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 class MentraLiveFileTransferSessionTest {
     @Test fun dynamicPayloadUsesTrueSizeEvenWhenDivisibleBy400() {
         for (pack in listOf(244, 474, 800)) {
-            val session = MentraLiveBase.FileTransferSession("photo", 80000, 2)
+            val session = FileTransferSession("photo", 80000, 2)
             session.recalculateTotalPackets(pack)
             assertEquals((80000 + pack - 1) / pack, session.totalPackets)
             for (index in 0 until session.totalPackets) {
@@ -26,7 +26,7 @@ class MentraLiveFileTransferSessionTest {
         // After a reconnect the first packet through can be the last, short one.
         for (flags in listOf(0, 2)) {
             val source = ByteArray(4611) { (it % 251).toByte() }
-            val session = MentraLiveBase.FileTransferSession("T1", source.size, flags)
+            val session = FileTransferSession("T1", source.size, flags)
             session.recalculateTotalPackets(211)
             assertTrue(session.addPacket(11, source.copyOfRange(4400, 4611)))
             for (index in 0 until 11) {
@@ -44,7 +44,7 @@ class MentraLiveFileTransferSessionTest {
                 listOf(221, 80000, 43982, 200),
                 listOf(400, 80000, 79777, 200),
                 listOf(800, 80000, 80000, 100))) {
-            val session = MentraLiveBase.FileTransferSession("photo", headerSize, 1)
+            val session = FileTransferSession("photo", headerSize, 1)
             session.recalculateTotalPackets(pack)
             assertEquals(packets, session.totalPackets)
             val source = ByteArray(actualSize) { (it % 251).toByte() }
@@ -58,7 +58,7 @@ class MentraLiveFileTransferSessionTest {
     }
 
     @Test fun malformedOrDuplicatePacketsCannotCompleteFile() {
-        val session = MentraLiveBase.FileTransferSession("photo", 1000, 2)
+        val session = FileTransferSession("photo", 1000, 2)
         session.recalculateTotalPackets(800)
         assertFalse(session.addPacket(0, ByteArray(799)))
         assertFalse(session.addPacket(2, ByteArray(200)))

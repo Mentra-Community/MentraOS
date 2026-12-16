@@ -134,10 +134,10 @@ final class BesCrashReportTests: XCTestCase {
     }
 
     func testRelayFileNamesAreRecognized() {
-        XCTAssertTrue(MentraLive.isIncidentRelayFileName("Brep_01m4hbvt88d"))
-        XCTAssertTrue(MentraLive.isIncidentRelayFileName("Lrep_01m4hbvt88d"))
+        XCTAssertTrue(MentraLiveIncidentPolicy.isRelayFileName("Brep_01m4hbvt88d"))
+        XCTAssertTrue(MentraLiveIncidentPolicy.isRelayFileName("Lrep_01m4hbvt88d"))
         for name in ["I000123456", "I000123456.jpg", "ble_1234567890", "Brep_01m4hbvt88d.json", "Xrep_01m4hbvt88d", ""] {
-            XCTAssertFalse(MentraLive.isIncidentRelayFileName(name), name)
+            XCTAssertFalse(MentraLiveIncidentPolicy.isRelayFileName(name), name)
         }
     }
 }

@@ -21,7 +21,7 @@ struct MentraLiveFileTransferSession {
         self.fileSize = fileSize
         dynamicPayload = (flags & 0x0002) != 0
         let computedPackets =
-            (fileSize + K900ProtocolUtils.FILE_PACK_SIZE - 1) / K900ProtocolUtils.FILE_PACK_SIZE
+            (fileSize + K900Codec.FILE_PACK_SIZE - 1) / K900Codec.FILE_PACK_SIZE
         if let announced = announcedPackets, announced > 0 {
             totalPackets = announced
             isAnnounced = true
@@ -44,7 +44,7 @@ struct MentraLiveFileTransferSession {
     /// Recalculate total packets based on actual pack size from received packet.
     /// Dynamic headers carry the true byte count. Only legacy small packs use inflated sizes.
     mutating func recalculateTotalPackets(actualPackSize: Int) {
-        guard actualPackSize > 0, actualPackSize <= K900ProtocolUtils.FILE_PACK_SIZE else { return }
+        guard actualPackSize > 0, actualPackSize <= K900Codec.FILE_PACK_SIZE else { return }
 
         self.actualPackSize = actualPackSize
 

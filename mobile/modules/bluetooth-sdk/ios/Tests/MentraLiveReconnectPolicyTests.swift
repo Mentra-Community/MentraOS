@@ -57,14 +57,16 @@ final class MentraLiveReconnectPolicyTests: XCTestCase {
     }
 
     func testStaleRetryLeavesANewerAttemptOrLinkAlone() {
-        XCTAssertFalse(MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
-            forDroppedPeripheral: false, isConnecting: false, hasLinkedPeripheral: true))
-        XCTAssertFalse(MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
-            forDroppedPeripheral: false, isConnecting: true, hasLinkedPeripheral: false))
-        XCTAssertTrue(MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
-            forDroppedPeripheral: false, isConnecting: false, hasLinkedPeripheral: false))
+        func plan(dropped: Bool, connecting: Bool, linked: Bool) -> MentraLiveConnectionAttemptPolicy.ReconnectPlan {
+            MentraLiveConnectionAttemptPolicy.reconnectPlan(
+                isKilled: false, automaticConnectBlocked: false, pairingPaused: false,
+                forDroppedPeripheral: dropped, isConnecting: connecting, hasLinkedPeripheral: linked
+            )
+        }
+        XCTAssertEqual(plan(dropped: false, connecting: false, linked: true), .joinPending)
+        XCTAssertEqual(plan(dropped: false, connecting: true, linked: false), .joinPending)
+        XCTAssertEqual(plan(dropped: false, connecting: false, linked: false), .attempt)
         // A disconnect callback passes the peripheral it cleared: always reconnect.
-        XCTAssertTrue(MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
-            forDroppedPeripheral: true, isConnecting: false, hasLinkedPeripheral: false))
+        XCTAssertEqual(plan(dropped: true, connecting: true, linked: true), .attempt)
     }
 }

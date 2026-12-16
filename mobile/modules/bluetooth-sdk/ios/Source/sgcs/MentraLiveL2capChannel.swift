@@ -248,7 +248,7 @@ final class K900FileFrameAssembler {
             guard receiveBuffer.count >= Self.frameHeaderSize else { return }
 
             let payloadSize = (Int(receiveBuffer[3]) << 8) | Int(receiveBuffer[4])
-            guard payloadSize <= K900ProtocolUtils.FILE_PACK_SIZE else {
+            guard payloadSize <= K900Codec.FILE_PACK_SIZE else {
                 receiveBuffer.removeFirst()
                 continue
             }

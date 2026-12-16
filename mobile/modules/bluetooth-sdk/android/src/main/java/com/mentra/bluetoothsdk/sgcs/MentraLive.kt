@@ -71,7 +71,6 @@ import com.mentra.bluetoothsdk.utils.K900LengthCodec
 import com.mentra.bluetoothsdk.utils.K900ProtocolUtils
 import com.mentra.bluetoothsdk.utils.MessageChunkReassembler
 import com.mentra.bluetoothsdk.utils.MessageChunker
-import com.mentra.bluetoothsdk.utils.PhoneAudioMonitor
 import com.mentra.bluetoothsdk.utils.audio.Lc3Player
 import com.mentra.lc3Lib.Lc3Cpp
 import java.io.File
@@ -203,12 +202,8 @@ open class MentraLive : MentraLiveBase() {
     }
 
     override fun sendTouchGestureDefault(body: JSONObject, sessionGeneration: Long) {
-        val command = JSONObject().put("C", "cs_tpdef").put("V", 1).put("B", body.toString())
-        val packet = K900ProtocolUtils.packDataToK900(
-            command.toString().toByteArray(StandardCharsets.UTF_8),
-            K900ProtocolUtils.CMD_TYPE_STRING,
-            k900LengthEndian(),
-        ) ?: throw BluetoothSdkException("command_send_failed", "Could not encode the touch gesture setting.")
+        val packet = K900Codec.command("cs_tpdef", body.toString(), v = 1, endian = k900LengthEndian())
+                ?: throw BluetoothSdkException("command_send_failed", "Could not encode the touch gesture setting.")
         queueData(packet, sessionGeneration = sessionGeneration)
     }
 
@@ -218,9 +213,6 @@ open class MentraLive : MentraLiveBase() {
         heartbeatCounter = 0
         heartbeatHandler.removeCallbacks(heartbeatRunnable!!) // Remove any existing callbacks
         heartbeatHandler.postDelayed(heartbeatRunnable!!, HEARTBEAT_INTERVAL_MS.toLong())
-
-        // Also start test messages for ACK verification
-        // startTestMessages();
     }
 
     override fun sendUnpair() {
@@ -237,20 +229,11 @@ open class MentraLive : MentraLiveBase() {
      */
     override fun sendEnableCustomAudioTxMessage(enable: Boolean) {
         try {
-            val cmd = JSONObject()
-            cmd.put("C", "enable_custom_audio_tx")
             val enableObj = JSONObject()
             enableObj.put("enable", enable)
-            cmd.put("B", enableObj.toString())
-
-            val jsonStr = cmd.toString()
+            val jsonStr = K900Codec.commandJson("enable_custom_audio_tx", enableObj.toString())
             Bridge.log("LIVE: Sending hrt command: " + jsonStr)
-            val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            jsonStr.toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
-                    )
+            val packedData = K900Codec.pack(jsonStr, k900LengthEndian())
 
             queueData(packedData)
         } catch (e: JSONException) {
@@ -260,18 +243,9 @@ open class MentraLive : MentraLiveBase() {
 
     override fun requestBatteryK900() {
         try {
-            val cmdObject = JSONObject()
-            cmdObject.put("C", "cs_batv") // Video command
-            cmdObject.put("V", 1) // Version is always 1
-            cmdObject.put("B", "") // Add the body
-            val jsonStr = cmdObject.toString()
+            val jsonStr = K900Codec.commandJson("cs_batv", "", v = 1)
             Bridge.log("LIVE: Sending hotspot command: " + jsonStr)
-            val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            jsonStr.toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
-                    )
+            val packedData = K900Codec.pack(jsonStr, k900LengthEndian())
             queueData(packedData)
         } catch (e: JSONException) {
             Log.e(TAG, "Error creating video command", e)
@@ -280,17 +254,8 @@ open class MentraLive : MentraLiveBase() {
 
     override fun sendGlassesMediaVolumeGetCommand(): Boolean {
         try {
-            val cmdObject = JSONObject()
-            cmdObject.put("C", "cs_getvol")
-            cmdObject.put("V", 1)
-            cmdObject.put("B", "")
-            val jsonStr = cmdObject.toString()
-            val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            jsonStr.toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
-                    )
+            val jsonStr = K900Codec.commandJson("cs_getvol", "", v = 1)
+            val packedData = K900Codec.pack(jsonStr, k900LengthEndian())
             Bridge.log("LIVE: AUDIO: Sending cs_getvol command: " + jsonStr)
             queueData(packedData, onDequeued = ::startGlassesMediaVolumeTimeoutOnceSent)
             return true
@@ -305,17 +270,7 @@ open class MentraLive : MentraLiveBase() {
         try {
             val bData = JSONObject()
             bData.put("vol", clamped)
-            val cmdObject = JSONObject()
-            cmdObject.put("C", "cs_vol")
-            cmdObject.put("V", 1)
-            cmdObject.put("B", bData.toString())
-            val jsonStr = cmdObject.toString()
-            val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            jsonStr.toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
-                    )
+            val packedData = K900Codec.command("cs_vol", bData.toString(), v = 1, endian = k900LengthEndian())
             queueData(packedData, onDequeued = ::startGlassesMediaVolumeTimeoutOnceSent)
             return true
         } catch (e: JSONException) {
@@ -337,14 +292,11 @@ open class MentraLive : MentraLiveBase() {
     override fun advertiseFilePayloadCapabilityToBes() {
         if (!peerFilePayloadV2) return
         try {
-            val command = JSONObject()
-            command.put("C", "cs_file_payload")
-            command.put("B", "{\"max\":" + K900ProtocolUtils.FILE_PACK_SIZE + "}")
             val packed =
-                    K900ProtocolUtils.packDataToK900(
-                            command.toString().toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
+                    K900Codec.command(
+                            "cs_file_payload",
+                            "{\"max\":" + K900ProtocolUtils.FILE_PACK_SIZE + "}",
+                            endian = k900LengthEndian(),
                     )
             queueData(packed)
             Bridge.log(
@@ -406,17 +358,7 @@ open class MentraLive : MentraLiveBase() {
 
     override fun sendMicTuning(body: JSONObject, serialized: String) {
 
-        val cmdObject = JSONObject()
-        cmdObject.put("C", "cs_mictun")
-        cmdObject.put("V", 1)
-        cmdObject.put("B", body.toString())
-
-        val packedData =
-                K900ProtocolUtils.packDataToK900(
-                        cmdObject.toString().toByteArray(StandardCharsets.UTF_8),
-                        K900ProtocolUtils.CMD_TYPE_STRING,
-                        k900LengthEndian()
-                )
+        val packedData = K900Codec.command("cs_mictun", body.toString(), v = 1, endian = k900LengthEndian())
         if (packedData == null) {
             Bridge.log("LIVE: Failed to pack mic tuning command")
             return
@@ -432,16 +374,7 @@ open class MentraLive : MentraLiveBase() {
     /** [command] with [body] on Mentra Live, request [type] on Mentra Live 2. */
     override fun sendWearCommand(command: String, type: String, body: JSONObject) {
         try {
-            val cmdObject = JSONObject()
-            cmdObject.put("C", command)
-            cmdObject.put("V", 1)
-            cmdObject.put("B", body.toString())
-            val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            cmdObject.toString().toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
-                    )
+            val packedData = K900Codec.command(command, body.toString(), v = 1, endian = k900LengthEndian())
             if (packedData == null) {
                 Bridge.log("LIVE: Failed to pack " + command)
                 return
@@ -456,16 +389,7 @@ open class MentraLive : MentraLiveBase() {
     /** [command] with [body] on Mentra Live, request [type] on Mentra Live 2. */
     override fun sendMicTuningCommand(command: String, type: String, body: JSONObject) {
         try {
-            val cmdObject = JSONObject()
-            cmdObject.put("C", command)
-            cmdObject.put("V", 1)
-            cmdObject.put("B", body.toString())
-            val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            cmdObject.toString().toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
-                    )
+            val packedData = K900Codec.command(command, body.toString(), v = 1, endian = k900LengthEndian())
             if (packedData == null) {
                 Bridge.log("LIVE: Failed to pack " + command)
                 return
@@ -491,21 +415,16 @@ open class MentraLive : MentraLiveBase() {
             body.put("type", type)
             body.put("switch", if (on) 1 else 0)
 
-            val cmdObject = JSONObject()
-            cmdObject.put("C", "cs_swit")
-            cmdObject.put("V", 1)
-            cmdObject.put("B", body.toString())
-            if (glassesSwitch == GlassesSwitch.AUTO_POWER_OFF) {
-                // Wake the MTK like iOS does: the ASG only sees the BES's mirror of this write while
-                // it's awake, and a pair marked persist.mentra.wear_detection_off undoes it there.
-                cmdObject.put("W", 1)
-            }
-
+            // Wake the MTK like iOS does on auto power-off: the ASG only sees the BES's mirror of
+            // this write while it's awake, and a pair marked persist.mentra.wear_detection_off
+            // undoes it there.
             val packedData =
-                    K900ProtocolUtils.packDataToK900(
-                            cmdObject.toString().toByteArray(StandardCharsets.UTF_8),
-                            K900ProtocolUtils.CMD_TYPE_STRING,
-                            k900LengthEndian()
+                    K900Codec.command(
+                            "cs_swit",
+                            body.toString(),
+                            v = 1,
+                            wake = glassesSwitch == GlassesSwitch.AUTO_POWER_OFF,
+                            endian = k900LengthEndian(),
                     )
             if (packedData == null) {
                 Bridge.log("LIVE: Failed to pack cs_swit type=$type")

@@ -367,11 +367,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             return
         }
 
-        if (sgc?.isMicSuspendedForAudio == true) {
-            Bridge.log("MAN: Glasses mic intentionally suspended for phone audio; skipping mic recovery")
-            return
-        }
-
         if (PhoneAudioMonitor.getInstance(Bridge.getContext()).isOwnAppAudioPlaying()) {
             Bridge.log("MAN: Mentra audio is playing; skipping glasses mic recovery")
             return

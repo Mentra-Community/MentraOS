@@ -986,7 +986,6 @@ struct ViewState {
         // shared micEnabled flag alone is not evidence of a running hardware stream.
         let expected = micEnabled && currentMic == MicTypes.GLASSES_CUSTOM
             && sgc?.fullyBooted == true && sgc?.hasMic == true
-            && sgc?.isMicSuspendedForAudio != true
             && !PhoneAudioMonitor.getInstance().isOwnAppAudioPlaying()
         micWatchdog.expectAudio(expected, at: micWatchdogNow())
     }

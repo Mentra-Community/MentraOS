@@ -57,7 +57,6 @@ protocol SGCManager {
     // MARK: - Audio Control
 
     func setMicEnabled(_ enabled: Bool)
-    var isMicSuspendedForAudio: Bool { get }
     func sortMicRanking(list: [String]) -> [String]
 
     // MARK: - Messaging
@@ -295,10 +294,6 @@ extension SGCManager {
 
     var sceneHandoffRequiresClear: Bool {
         true
-    }
-
-    var isMicSuspendedForAudio: Bool {
-        false
     }
 
     var publishesAudioSetup: Bool {

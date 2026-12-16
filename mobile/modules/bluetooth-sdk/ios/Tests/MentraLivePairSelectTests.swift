@@ -64,7 +64,7 @@ final class MentraLivePairSelectTests: XCTestCase {
         for modelId in [MentraLivePairingAdvertisement.modelIdLive, MentraLivePairingAdvertisement.modelIdLive2,
                         MentraLivePairingAdvertisement.modelIdLive]
         {
-            let model = try! XCTUnwrap(MentraLive.modelForAdvertisement(modelId: modelId, name: "Mentra_Live_03BE"))
+            let model = try! XCTUnwrap(MentraLiveAdvertisement.modelForAdvertisement(modelId: modelId, name: "Mentra_Live_03BE"))
             manager.initSGC(model)
             XCTAssertEqual(manager.sgc?.type, model)
             XCTAssertEqual(manager.sgc is MentraLive2, model == DeviceTypes.LIVE_2)

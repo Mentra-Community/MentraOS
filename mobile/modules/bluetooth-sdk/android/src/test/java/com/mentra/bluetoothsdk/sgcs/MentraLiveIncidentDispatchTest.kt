@@ -296,7 +296,7 @@ class MentraLiveIncidentDispatchTest {
             // Part of the MTK file arrived, then the link dropped: nothing will ever finish it.
             val mtkRelay = (get(live, "bleIncidentLogRelays") as Map<*, *>)[mtkName]!!
             mtkRelay.javaClass.getDeclaredField("session").apply { isAccessible = true }
-                .set(mtkRelay, MentraLiveBase.FileTransferSession(mtkName, 100_000))
+                .set(mtkRelay, FileTransferSession(mtkName, 100_000))
 
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(31_000))
             assertNull(cloud.requests.poll(300, TimeUnit.MILLISECONDS))
@@ -422,7 +422,7 @@ class MentraLiveIncidentDispatchTest {
             expectCode("incident_relay_busy") { live.sendIncidentId(collidingIncident, cloud.base) }
             live.sendIncidentId(incident, cloud.base)
 
-            ShadowSystemClock.advanceBy(Duration.ofMillis(MentraLiveBase.INCIDENT_RELAY_OWNERSHIP_MS))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(MentraLiveIncidentPolicy.INCIDENT_RELAY_OWNERSHIP_MS))
             live.sendIncidentId(collidingIncident, cloud.base)
             assertEquals(collidingIncident, relayOwner(live, name))
         }

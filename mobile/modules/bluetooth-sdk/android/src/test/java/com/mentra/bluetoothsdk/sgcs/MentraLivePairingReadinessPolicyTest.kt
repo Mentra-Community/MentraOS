@@ -2,6 +2,7 @@ package com.mentra.bluetoothsdk.sgcs
 
 import android.bluetooth.BluetoothDevice
 import com.mentra.bluetoothsdk.sgcs.MentraLivePairingReadinessPolicy.Readiness
+import com.mentra.bluetoothsdk.sgcs.MentraLivePairingReadinessPolicy.ReadinessOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -10,6 +11,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MentraLivePairingReadinessPolicyTest {
+    @Test
+    fun nothingIsPromotedBeforeGlassesReady() {
+        assertEquals(ReadinessOutcome.AWAIT_GLASSES_READY, outcome(glassesReady = false, alreadyReady = true, awaitingPairingInfo = true, ownerCommitPending = true))
+        assertEquals(ReadinessOutcome.AWAIT_GLASSES_READY, outcome(glassesReady = false))
+    }
+
+    @Test
+    fun anAlreadyReadySessionWinsOverEveryWait() {
+        assertEquals(ReadinessOutcome.ALREADY_READY, outcome(alreadyReady = true, awaitingPairingInfo = true, ownerCommitPending = true))
+    }
+
+    @Test
+    fun pairingInfoIsAwaitedBeforeTheOwnerCommit() {
+        assertEquals(ReadinessOutcome.AWAIT_PAIRING_INFO, outcome(awaitingPairingInfo = true, ownerCommitPending = true))
+        assertEquals(ReadinessOutcome.AWAIT_OWNER_COMMIT, outcome(ownerCommitPending = true))
+    }
+
+    @Test
+    fun glassesReadyWithNothingPendingPromotes() {
+        assertEquals(ReadinessOutcome.READY, outcome())
+    }
+
+    private fun outcome(
+            glassesReady: Boolean = true,
+            alreadyReady: Boolean = false,
+            awaitingPairingInfo: Boolean = false,
+            ownerCommitPending: Boolean = false,
+    ) = MentraLivePairingReadinessPolicy.readinessOutcome(glassesReady, alreadyReady, awaitingPairingInfo, ownerCommitPending)
+
     private val bonded = BluetoothDevice.BOND_BONDED
     private val unbonded = BluetoothDevice.BOND_NONE
 

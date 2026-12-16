@@ -24,6 +24,8 @@ internal data class MentraLivePairingAdvertisement(
 )
 
 internal object MentraLivePairingAdvertisementParser {
+    /** The company ID Mentra's manufacturer data is advertised under. */
+    const val MANUFACTURER_ID = 0xB822
     private const val PAIRING_FLAG_OFFSET = 5
     private const val PAIRING_DISCOVERABLE: Byte = 0x01
     private const val PROTOCOL_VERSION_OFFSET = PAIRING_FLAG_OFFSET + 1
@@ -92,6 +94,13 @@ internal object MentraLivePairingAdvertisementParser {
             modelIdAdvertised = modelIdAdvertised,
         )
     }
+
+    /** True when the advertisement carries a secure-pairing trailer with the pairing flag set. */
+    fun isPairingDiscoverable(manufacturerData: ByteArray?): Boolean =
+            parse(manufacturerData)?.pairingMode == true
+
+    /** True when the advertisement carries a secure-pairing trailer, whatever its pairing flag. */
+    fun advertisesPairingFlag(manufacturerData: ByteArray?): Boolean = parse(manufacturerData) != null
 }
 
 /**
@@ -140,6 +149,20 @@ internal data class MentraDiscovery(
             if (name.lowercase().startsWith("mentralive2_")) return DeviceTypes.LIVE_2
             if (isLegacyName(name)) return DeviceTypes.LIVE
             return null
+        }
+
+        /** Any name a Mentra Live or Mentra Live 2 has advertised or been stored under. */
+        fun isMentraLiveBluetoothName(name: String?): Boolean {
+            if (name.isNullOrEmpty()) {
+                return false
+            }
+            return name == "Xy_A" ||
+                    name.startsWith("XyBLE_") ||
+                    name.startsWith("MENTRA_LIVE_BLE") ||
+                    name.startsWith("MENTRA_LIVE_BT") ||
+                    name.lowercase().startsWith("mentra_live") ||
+                    // Mentra Live 2 (MentraLive2_XXXX): a name older app versions don't list.
+                    name.lowercase().startsWith("mentralive2_")
         }
 
         fun classify(name: String?, manufacturerData: ByteArray?, sawManufacturerData: Boolean): MentraDiscovery {

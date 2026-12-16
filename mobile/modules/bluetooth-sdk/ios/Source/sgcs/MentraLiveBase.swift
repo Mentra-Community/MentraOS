@@ -25,691 +25,6 @@ struct MentraLiveDevice {
     let address: String
 }
 
-enum MentraLivePendingPairingTarget {
-    static func matches(
-        connectedName: String,
-        connectedIdentifier: String,
-        pendingName: String,
-        pendingIdentifier: String
-    ) -> Bool {
-        if !pendingIdentifier.isEmpty {
-            return connectedIdentifier.caseInsensitiveCompare(pendingIdentifier) == .orderedSame
-        }
-        return !pendingName.isEmpty && connectedName == pendingName
-    }
-
-    static func shouldRecover(
-        isConnected: Bool,
-        connectedName: String,
-        connectedIdentifier: String,
-        pendingName: String,
-        pendingIdentifier: String
-    ) -> Bool {
-        isConnected && matches(
-            connectedName: connectedName,
-            connectedIdentifier: connectedIdentifier,
-            pendingName: pendingName,
-            pendingIdentifier: pendingIdentifier
-        )
-    }
-}
-
-// MARK: - BlePhotoUploadService
-
-class BlePhotoUploadService {
-    static let TAG = "BlePhotoUploadService"
-
-    /// Callback protocol
-    protocol UploadCallback {
-        func onSuccess(requestId: String)
-        func onError(requestId: String, error: String)
-    }
-
-    enum PhotoUploadError: LocalizedError {
-        case decodingFailed
-        case avifNotSupported
-        case uploadFailed(String)
-        case invalidData
-
-        var errorDescription: String? {
-            switch self {
-            case .decodingFailed:
-                return "Failed to decode image data"
-            case .avifNotSupported:
-                return "AVIF format not supported on this iOS version"
-            case let .uploadFailed(message):
-                return "Upload failed: \(message)"
-            case .invalidData:
-                return "Invalid image data"
-            }
-        }
-    }
-
-    /**
-     * Process image data and upload to webhook
-     * - Parameters:
-     *   - imageData: Raw image data (AVIF or JPEG)
-     *   - requestId: Original request ID for tracking
-     *   - webhookUrl: Destination webhook URL
-     *   - authToken: Optional authentication token for upload
-     *   - callback: Callback for success/error
-     */
-    static func processAndUploadPhoto(
-        imageData: Data,
-        requestId: String,
-        webhookUrl: String,
-        authToken: String?,
-        onSuccess: ((String, String) -> Void)? = nil,
-        onError: ((String, String) -> Void)? = nil
-    ) {
-        Task {
-            do {
-                Bridge.log(
-                    "\(TAG): Processing BLE photo for upload. Image size: \(imageData.count) bytes"
-                )
-
-                let jpegData = try convertToJpegPreservingExif(imageData: imageData)
-                Bridge.log("\(TAG): Converted to JPEG for upload. Size: \(jpegData.count) bytes")
-
-                // Upload to webhook
-                let responseBody = try await uploadToWebhook(
-                    jpegData: jpegData,
-                    requestId: requestId,
-                    webhookUrl: webhookUrl,
-                    authToken: authToken
-                )
-
-                Bridge.log("\(TAG): Photo uploaded successfully for requestId: \(requestId)")
-                onSuccess?(requestId, responseBody)
-
-            } catch {
-                Bridge.log(
-                    "\(TAG): Error processing BLE photo for requestId: \(requestId), error: \(error)"
-                )
-                onError?(requestId, error.localizedDescription)
-            }
-        }
-    }
-
-    /**
-     * Process image data and keep it on the phone as a JPEG file in `directory`.
-     * Nothing is uploaded; the caller owns the file from then on.
-     * - Parameters:
-     *   - imageData: Raw image data (AVIF or JPEG)
-     *   - requestId: Original request ID for tracking
-     *   - directory: Where the file goes; created when missing
-     */
-    static func processAndSavePhoto(
-        imageData: Data,
-        requestId: String,
-        directory: URL,
-        onSaved: @escaping (String, URL, Int) -> Void,
-        onError: @escaping (String, String) -> Void
-    ) {
-        Task {
-            do {
-                let jpegData = try convertToJpegPreservingExif(imageData: imageData)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let file = directory.appendingPathComponent("photo_\(UUID().uuidString).jpg")
-                try jpegData.write(to: file, options: .atomic)
-                Bridge.log(
-                    "\(TAG): Saved BLE photo on the phone for requestId: \(requestId) (\(jpegData.count) bytes)"
-                )
-                onSaved(requestId, file, jpegData.count)
-            } catch {
-                Bridge.log("\(TAG): Error saving BLE photo for requestId: \(requestId), error: \(error)")
-                onError(requestId, error.localizedDescription)
-            }
-        }
-    }
-
-    private static func convertToJpegPreservingExif(imageData: Data) throws -> Data {
-        logIncomingImageDiagnostics(imageData: imageData)
-        if isJpeg(imageData) {
-            Bridge.log(
-                "\(TAG): BLE relay pass-through: input already JPEG (\(imageData.count) bytes), skipping decode/re-encode"
-            )
-            return imageData
-        }
-
-        let imuJson = readImuJsonFromImageData(imageData)
-
-        guard let image = decodeImage(imageData: imageData) else {
-            throw NSError(
-                domain: "BlePhotoUpload",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to decode image data"]
-            )
-        }
-
-        Bridge.log(
-            "\(TAG): Decoded image to bitmap: \(Int(image.size.width))x\(Int(image.size.height))"
-        )
-
-        // AVIF sources already went through a lossy pass on the glasses; re-encode
-        // at high-but-not-max quality. JPEG fast-path payloads upload as-is.
-        guard var jpegData = image.jpegData(compressionQuality: 0.9) else {
-            throw NSError(
-                domain: "BlePhotoUpload",
-                code: -2,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to convert image to JPEG"]
-            )
-        }
-
-        if let imuJson, !imuJson.isEmpty {
-            jpegData = try writeImuJsonToJpegData(jpegData, imuJson: imuJson)
-            Bridge.log("\(TAG): Re-attached IMU EXIF UserComment on output JPEG (\(imuJson.count) chars)")
-        } else {
-            let rawHasExif = containsExifMarker(in: imageData)
-            Bridge.log(
-                "\(TAG): No IMU from ImageIO (container=\(describeContainer(imageData)), rawHasExifMarker=\(rawHasExif))"
-            )
-        }
-
-        return jpegData
-    }
-
-    private static func logIncomingImageDiagnostics(imageData: Data) {
-        Bridge.log(
-            "\(TAG): BLE image diagnostics: size=\(imageData.count) bytes, container=\(describeContainer(imageData)), rawHasExifMarker=\(containsExifMarker(in: imageData))"
-        )
-    }
-
-    private static func isJpeg(_ data: Data) -> Bool {
-        let bytes = [UInt8](data.prefix(2))
-        return bytes.count >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8
-    }
-
-    private static func describeContainer(_ data: Data) -> String {
-        let bytes = [UInt8](data.prefix(12))
-        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xD8 { return "jpeg" }
-        if bytes.count >= 12, bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 {
-            let brand = String(bytes: bytes[8 ..< 12], encoding: .ascii) ?? "?"
-            return "iso_bmff/ftyp=\(brand)"
-        }
-        return "unknown"
-    }
-
-    private static func containsExifMarker(in data: Data) -> Bool {
-        let marker: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0, 0]
-        let bytes = [UInt8](data)
-        guard bytes.count >= marker.count else { return false }
-        for i in 0 ... (bytes.count - marker.count) {
-            if Array(bytes[i ..< (i + marker.count)]) == marker { return true }
-        }
-        return false
-    }
-
-    private static func readImuJsonFromImageData(_ imageData: Data) -> String? {
-        // Primary: ImageIO EXIF (works for JPEG and well-formed AVIF)
-        if let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
-        {
-            let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
-            let userComment = exif?[kCGImagePropertyExifUserComment as String] as? String
-            let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
-            let description = tiff?[kCGImagePropertyTIFFImageDescription as String] as? String
-            Bridge.log(
-                "\(TAG): ImageIO EXIF UserComment=\(describeExifAttribute(userComment)), ImageDescription=\(describeExifAttribute(description))"
-            )
-            if let userComment, !userComment.isEmpty { return userComment }
-            if let description, !description.isEmpty { return description }
-        } else {
-            Bridge.log("\(TAG): ImageIO: could not read properties")
-        }
-
-        // Fallback: raw TIFF scan for AVIFs where ImageIO doesn't expose the embedded Exif block
-        if containsExifMarker(in: imageData) {
-            if let tiffResult = readImuJsonFromTiff(imageData) {
-                Bridge.log("\(TAG): Read IMU UserComment via TIFF scan (\(tiffResult.count) chars)")
-                return tiffResult
-            }
-        }
-        return nil
-    }
-
-    /// Scans raw bytes for the {@code Exif\0\0} TIFF header and reads UserComment (0x9286).
-    private static func readImuJsonFromTiff(_ data: Data) -> String? {
-        let bytes = [UInt8](data)
-        let marker: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0, 0]
-        var searchFrom = 0
-        while searchFrom <= bytes.count - marker.count {
-            guard let exifOff = findBytes(marker, in: bytes, from: searchFrom) else { break }
-            let tiff = exifOff + 6
-            guard tiff + 8 <= bytes.count else { break }
-            let littleEndian = bytes[tiff] == 0x49 && bytes[tiff + 1] == 0x49
-            let bigEndian = bytes[tiff] == 0x4D && bytes[tiff + 1] == 0x4D
-            guard littleEndian || bigEndian else { searchFrom = exifOff + 1; continue }
-            let magic = readU16(bytes, at: tiff + 2, le: littleEndian)
-            guard magic == 0x002A else { searchFrom = exifOff + 1; continue }
-            let ifd0Off = Int(readU32(bytes, at: tiff + 4, le: littleEndian))
-            if let result = readTagFromIfd(
-                bytes, tiff: tiff, ifdOff: tiff + ifd0Off, tag: 0x9286, le: littleEndian
-            ) {
-                return result
-            }
-            searchFrom = exifOff + 1
-        }
-        return nil
-    }
-
-    private static func readTagFromIfd(
-        _ bytes: [UInt8], tiff: Int, ifdOff: Int, tag: UInt16, le: Bool
-    ) -> String? {
-        guard ifdOff + 2 <= bytes.count else { return nil }
-        let count = Int(readU16(bytes, at: ifdOff, le: le))
-        var off = ifdOff + 2
-        for _ in 0 ..< count {
-            guard off + 12 <= bytes.count else { break }
-            let entryTag = readU16(bytes, at: off, le: le)
-            let type = readU16(bytes, at: off + 2, le: le)
-            let valueCount = Int(readU32(bytes, at: off + 4, le: le))
-            if entryTag == tag {
-                let byteLen = valueCount
-                let valueOff: Int
-                if byteLen > 4 {
-                    valueOff = tiff + Int(readU32(bytes, at: off + 8, le: le))
-                } else {
-                    valueOff = off + 8
-                }
-                // UserComment starts with 8-byte charset prefix
-                let startOff = (tag == 0x9286 && byteLen > 8) ? valueOff + 8 : valueOff
-                let len = (tag == 0x9286 && byteLen > 8) ? byteLen - 8 : byteLen
-                guard startOff + len <= bytes.count else { return nil }
-                return String(bytes: Array(bytes[startOff ..< startOff + len]), encoding: .utf8)?
-                    .trimmingCharacters(in: .init(charactersIn: "\0"))
-            }
-            // Follow Exif IFD pointer
-            if entryTag == 0x8769, type == 4 {
-                let subOff = tiff + Int(readU32(bytes, at: off + 8, le: le))
-                if let r = readTagFromIfd(bytes, tiff: tiff, ifdOff: subOff, tag: tag, le: le) {
-                    return r
-                }
-            }
-            off += 12
-        }
-        return nil
-    }
-
-    private static func findBytes(_ needle: [UInt8], in haystack: [UInt8], from: Int) -> Int? {
-        guard haystack.count >= needle.count else { return nil }
-        for i in from ... (haystack.count - needle.count) {
-            if Array(haystack[i ..< i + needle.count]) == needle { return i }
-        }
-        return nil
-    }
-
-    private static func readU16(_ bytes: [UInt8], at off: Int, le: Bool) -> UInt16 {
-        let a = UInt16(bytes[off]), b = UInt16(bytes[off + 1])
-        return le ? a | (b << 8) : (a << 8) | b
-    }
-
-    private static func readU32(_ bytes: [UInt8], at off: Int, le: Bool) -> UInt32 {
-        let a = UInt32(bytes[off]), b = UInt32(bytes[off + 1]),
-            c = UInt32(bytes[off + 2]), d = UInt32(bytes[off + 3])
-        return le ? a | (b << 8) | (c << 16) | (d << 24) : (a << 24) | (b << 16) | (c << 8) | d
-    }
-
-    private static func describeExifAttribute(_ value: String?) -> String {
-        guard let value else { return "null" }
-        if value.isEmpty { return "empty" }
-        let preview = value.count > 80 ? String(value.prefix(80)) + "…" : value
-        return "len=\(value.count) preview=\"\(preview)\""
-    }
-
-    private static func writeImuJsonToJpegData(_ jpegData: Data, imuJson: String) throws -> Data {
-        guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
-              let imageType = CGImageSourceGetType(source),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else {
-            throw PhotoUploadError.decodingFailed
-        }
-
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            output, imageType, 1, nil
-        ) else {
-            throw PhotoUploadError.decodingFailed
-        }
-
-        var properties =
-            (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]) ?? [:]
-        var exif =
-            (properties[kCGImagePropertyExifDictionary as String] as? [String: Any]) ?? [:]
-        exif[kCGImagePropertyExifUserComment as String] = imuJson
-        properties[kCGImagePropertyExifDictionary as String] = exif
-
-        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else {
-            throw PhotoUploadError.decodingFailed
-        }
-        return output as Data
-    }
-
-    /**
-     * Decode image data (AVIF or JPEG).
-     * AVIF arriving from glasses has a TIFF EXIF block appended to {@code mdat}; iOS ImageIO
-     * rejects those bytes the same way Android does. Strip the Exif tail before decoding.
-     */
-    private static func decodeImage(imageData: Data) -> SdkImage? {
-        let isAvif = isAvifData(imageData)
-        var decodeData = imageData
-        if isAvif && containsExifMarker(in: imageData) {
-            let stripped = stripAvifExifTail(imageData)
-            if stripped.count < imageData.count {
-                Bridge.log(
-                    "\(TAG): Stripped Exif metadata item for decode: \(imageData.count) -> \(stripped.count) bytes"
-                )
-                decodeData = stripped
-            }
-        }
-
-        if let image = SdkImage(data: decodeData) {
-            return image
-        }
-
-        if isAvif {
-            if #available(iOS 16.0, macOS 13.0, *) {
-                return SdkImage(data: decodeData)
-            } else {
-                Bridge.log("\(TAG): AVIF decoding not supported on iOS < 16")
-                return nil
-            }
-        }
-        return nil
-    }
-
-    private static func isAvifData(_ data: Data) -> Bool {
-        let bytes = [UInt8](data.prefix(12))
-        return bytes.count >= 12
-            && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70
-            && bytes[8] == 0x61 && bytes[9] == 0x76 && bytes[10] == 0x69 && bytes[11] == 0x66
-    }
-
-    /// Truncates the {@code mdat} box at the {@code Exif\0\0} marker, removing the TIFF EXIF
-    /// block that the glasses encoder appends. Returns original data unchanged on any parse error.
-    private static func stripAvifExifTail(_ data: Data) -> Data {
-        let bytes = [UInt8](data)
-        let marker: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0, 0]
-
-        // Find last Exif marker
-        var lastExif = -1
-        for i in 0 ... (bytes.count - marker.count) {
-            if Array(bytes[i ..< i + marker.count]) == marker { lastExif = i }
-        }
-        guard lastExif >= 0 else { return data }
-
-        // Walk top-level boxes to find mdat
-        var off = 0
-        while off + 8 <= bytes.count {
-            let boxSize = Int(readU32BE(bytes, at: off))
-            guard boxSize >= 8, off + boxSize <= bytes.count else { break }
-            let boxType = String(bytes: Array(bytes[off + 4 ..< off + 8]), encoding: .ascii) ?? ""
-            if boxType == "mdat" {
-                let payloadStart = off + 8
-                let payloadEnd = off + boxSize
-                guard lastExif >= payloadStart, lastExif < payloadEnd else { break }
-                let newPayloadLen = lastExif - payloadStart
-                guard newPayloadLen > 0 else { break }
-
-                var result = Data()
-                // Everything up to mdat header
-                result.append(contentsOf: bytes[0 ..< off])
-                // New mdat box header with updated size
-                let newMdatSize = UInt32(8 + newPayloadLen)
-                result.append(UInt8((newMdatSize >> 24) & 0xFF))
-                result.append(UInt8((newMdatSize >> 16) & 0xFF))
-                result.append(UInt8((newMdatSize >> 8) & 0xFF))
-                result.append(UInt8(newMdatSize & 0xFF))
-                result.append(contentsOf: [0x6D, 0x64, 0x61, 0x74]) // "mdat"
-                result.append(contentsOf: bytes[payloadStart ..< payloadStart + newPayloadLen])
-                return result
-            }
-            off += boxSize
-        }
-        return data
-    }
-
-    private static func readU32BE(_ bytes: [UInt8], at off: Int) -> UInt32 {
-        UInt32(bytes[off]) << 24 | UInt32(bytes[off + 1]) << 16
-            | UInt32(bytes[off + 2]) << 8 | UInt32(bytes[off + 3])
-    }
-
-    private static func uploadToWebhook(
-        jpegData: Data,
-        requestId: String,
-        webhookUrl: String,
-        authToken: String?
-    ) async throws -> String {
-        guard let url = URL(string: webhookUrl) else {
-            Bridge.log("LIVE: Invalid webhook URL: \(webhookUrl)")
-            throw PhotoUploadError.uploadFailed("Invalid webhook URL")
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-
-        // Add auth header if provided
-        if let authToken, !authToken.isEmpty {
-            request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        }
-
-        // Create multipart form data
-        let boundary = UUID().uuidString
-        request.setValue(
-            "multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type"
-        )
-
-        var body = Data()
-
-        // Add requestId field
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append(
-            "Content-Disposition: form-data; name=\"requestId\"\r\n\r\n".data(using: .utf8)!
-        )
-        body.append("\(requestId)\r\n".data(using: .utf8)!)
-
-        // Add source field
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"source\"\r\n\r\n".data(using: .utf8)!)
-        body.append("ble_transfer\r\n".data(using: .utf8)!)
-
-        // Add photo field
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append(
-            "Content-Disposition: form-data; name=\"photo\"; filename=\"\(requestId).jpg\"\r\n"
-                .data(using: .utf8)!
-        )
-        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
-        body.append(jpegData)
-        body.append("\r\n".data(using: .utf8)!)
-
-        // Close multipart form
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-
-        request.httpBody = body
-
-        Bridge.log("LIVE: Uploading photo to webhook: \(webhookUrl)")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                throw PhotoUploadError.uploadFailed("Invalid response")
-            }
-
-            if httpResponse.statusCode < 200 || httpResponse.statusCode >= 300 {
-                let errorBody = String(data: data, encoding: .utf8) ?? "No response body"
-                throw PhotoUploadError.uploadFailed(
-                    "Upload failed with code \(httpResponse.statusCode): \(errorBody)"
-                )
-            }
-
-            Bridge.log("LIVE: Upload successful. Response code: \(httpResponse.statusCode)")
-            return String(data: data, encoding: .utf8) ?? ""
-
-        } catch {
-            if error is PhotoUploadError {
-                throw error
-            } else {
-                throw PhotoUploadError.uploadFailed(error.localizedDescription)
-            }
-        }
-    }
-}
-
-extension Data {
-    mutating func append(_ string: String) {
-        if let data = string.data(using: .utf8) {
-            append(data)
-        }
-    }
-}
-
-enum K900ProtocolUtils {
-    // Protocol constants
-    static let CMD_START_CODE: [UInt8] = [0x23, 0x23] // ##
-    static let CMD_END_CODE: [UInt8] = [0x24, 0x24] // $$
-    static let CMD_TYPE_STRING: UInt8 = 0x30 // String/JSON type
-    static let CMD_TYPE_BINARY_MSG: UInt8 = 0x40
-
-    // JSON Field constants
-    static let FIELD_C = "C" // Command/Content field
-    static let FIELD_V = "V" // Version field
-    static let FIELD_B = "B" // Body field
-
-    // Command types
-    static let CMD_TYPE_PHOTO: UInt8 = 0x31
-    static let CMD_TYPE_VIDEO: UInt8 = 0x32
-    static let CMD_TYPE_MUSIC: UInt8 = 0x33
-    static let CMD_TYPE_AUDIO: UInt8 = 0x34
-    static let CMD_TYPE_DATA: UInt8 = 0x35
-
-    // File transfer constants
-    // Negotiated file protocol ceiling. Legacy/GATT transfers remain smaller; 800-byte frames are
-    // accepted only after file_payload_v2 negotiation and an open CoC channel.
-    static let FILE_PACK_SIZE = 800
-    static let LENGTH_FILE_START = 2
-    static let LENGTH_FILE_TYPE = 1
-    static let LENGTH_FILE_PACKSIZE = 2
-    static let LENGTH_FILE_PACKINDEX = 2
-    static let LENGTH_FILE_SIZE = 4
-    static let LENGTH_FILE_NAME = 16
-    static let LENGTH_FILE_FLAG = 2
-    static let LENGTH_FILE_VERIFY = 1
-    static let LENGTH_FILE_END = 2
-
-    struct FilePacketInfo {
-        var fileType: UInt8 = 0
-        var packSize: UInt16 = 0
-        var packIndex: UInt16 = 0
-        var fileSize: UInt32 = 0
-        var fileName: String = ""
-        var flags: UInt16 = 0
-        var data: Data = .init()
-        var verifyCode: UInt8 = 0
-        var isValid: Bool = false
-    }
-
-    static func extractFilePacket(_ protocolData: Data) -> FilePacketInfo? {
-        guard protocolData.count >= 31 else {
-            return nil
-        }
-
-        var info = FilePacketInfo()
-        var pos = LENGTH_FILE_START // Skip start code
-
-        // File type
-        info.fileType = protocolData[pos]
-        pos += LENGTH_FILE_TYPE
-
-        // Pack size (big-endian)
-        info.packSize = (UInt16(protocolData[pos]) << 8) | UInt16(protocolData[pos + 1])
-        pos += LENGTH_FILE_PACKSIZE
-
-        // Pack index (big-endian)
-        info.packIndex = (UInt16(protocolData[pos]) << 8) | UInt16(protocolData[pos + 1])
-        pos += LENGTH_FILE_PACKINDEX
-
-        // File size (big-endian)
-        info.fileSize =
-            (UInt32(protocolData[pos]) << 24) | (UInt32(protocolData[pos + 1]) << 16)
-                | (UInt32(protocolData[pos + 2]) << 8) | UInt32(protocolData[pos + 3])
-        pos += LENGTH_FILE_SIZE
-
-        // File name
-        let nameBytes = protocolData.subdata(in: pos ..< (pos + LENGTH_FILE_NAME))
-
-        // Find null terminator
-        var nameLen = 0
-        for i in 0 ..< LENGTH_FILE_NAME {
-            if nameBytes[i] == 0 { break }
-            nameLen += 1
-        }
-
-        if let fileName = String(data: nameBytes.subdata(in: 0 ..< nameLen), encoding: .utf8) {
-            info.fileName = fileName
-        }
-        pos += LENGTH_FILE_NAME
-
-        // Flags (big-endian)
-        info.flags = (UInt16(protocolData[pos]) << 8) | UInt16(protocolData[pos + 1])
-        pos += LENGTH_FILE_FLAG
-
-        // Verify packet has enough data
-        let requiredLength = pos + Int(info.packSize) + LENGTH_FILE_VERIFY + LENGTH_FILE_END
-        if protocolData.count < requiredLength {
-            Bridge.log(
-                "K900ProtocolUtils: File packet too short for data. Need: \(requiredLength), Have: \(protocolData.count), packSize=\(info.packSize), pos=\(pos)"
-            )
-            return nil
-        }
-
-        // Data
-        info.data = protocolData.subdata(in: pos ..< (pos + Int(info.packSize)))
-        pos += Int(info.packSize)
-
-        // Verify code
-        info.verifyCode = protocolData[pos]
-        pos += LENGTH_FILE_VERIFY
-
-        // Check end code
-        if protocolData[pos] != CMD_END_CODE[0] || protocolData[pos + 1] != CMD_END_CODE[1] {
-            return nil
-        }
-
-        // Calculate and verify checksum
-        var checkSum = 0
-        for byte in info.data {
-            checkSum += Int(byte)
-        }
-        let calculatedVerify = UInt8(checkSum & 0xFF)
-
-        info.isValid = (calculatedVerify == info.verifyCode)
-
-        if !info.isValid {
-            Bridge.log(
-                "K900ProtocolUtils: File packet checksum failed. Expected: \(String(format: "%02X", info.verifyCode)), Calculated: \(String(format: "%02X", calculatedVerify))"
-            )
-        } else if shouldLogFilePacket(info) {
-            Bridge.log(
-                "K900ProtocolUtils: File packet extracted successfully: index=\(info.packIndex), size=\(info.packSize), fileName=\(info.fileName)"
-            )
-        }
-
-        return info
-    }
-
-    static func shouldLogFilePacket(_ info: FilePacketInfo) -> Bool {
-        let totalPackets =
-            (Int(info.fileSize) + FILE_PACK_SIZE - 1) / FILE_PACK_SIZE
-        return info.packIndex == 0
-            || info.packIndex % 32 == 0
-            || Int(info.packIndex) >= max(totalPackets - 1, 0)
-    }
-}
-
 struct BlePhotoTransfer {
     /// A deferred photo's preview, of this size.
     var preview = false
@@ -827,7 +142,7 @@ extension MentraLiveBase: CBCentralManagerDelegate {
     ) {
         // The first iOS advertisement often has the name only in the packet, not on
         // CBPeripheral. Dropping that packet hides glasses that are already in pairing mode.
-        guard let name = discoveredAdvertisementName(peripheral, advertisementData: advertisementData) else {
+        guard let name = MentraLiveAdvertisement.name(peripheralName: peripheral.name, advertisementData: advertisementData) else {
             if manualDiscoveryActive, loggedUnnamedDiscoveries.insert(peripheral.identifier).inserted {
                 pairFlow("discover", "unnamed id=\(peripheral.identifier.uuidString)")
             }
@@ -863,11 +178,11 @@ extension MentraLiveBase: CBCentralManagerDelegate {
                 ConnectedDeviceMatcher.sameSavedName(.mentraLive, saved: $0, advertised: name)
             } ?? false
             let discoveredAtMs = Self.monotonicNowMs()
-            if advertisesPairingFlag(advertisementData) {
+            if MentraLiveAdvertisement.advertisesPairingFlag(advertisementData) {
                 Self.secureTrailerMemory.recordSecureTrailer(peripheral.identifier, nowMs: discoveredAtMs)
             }
-            if !isReconnectTarget && advertisesPairingFlag(advertisementData)
-                && !isPairingDiscoverable(advertisementData)
+            if !isReconnectTarget && MentraLiveAdvertisement.advertisesPairingFlag(advertisementData)
+                && !MentraLiveAdvertisement.isPairingDiscoverable(advertisementData)
             {
                 // Only glasses that can pair now are listed; a closed window drops them.
                 unlistNotPairable(name)
@@ -877,7 +192,7 @@ extension MentraLiveBase: CBCentralManagerDelegate {
             guard let model = discovery.model else { return }
             discoveredModels[name] = model
             let glassType = name == "Xy_A" ? "Standard" : model
-            let trailer = parseSecurePairingTrailer(advertisementData)
+            let trailer = MentraLiveAdvertisement.secureTrailer(advertisementData)
             // A packet without the trailer from a peripheral that just showed it is a partial
             // advertisement, not legacy firmware. Do not publish it: the scan list would show a
             // secure unit that is not in pairing mode as pairable, with no caption.
@@ -1077,19 +392,19 @@ extension MentraLiveBase: CBCentralManagerDelegate {
             let waitingForOwnerCommit = self.awaitingSecurePairingConfirmation
             self.resetSecurePairingSession()
 
-            if self.stopAfterConnectFailure(error, droppedBeforeService: droppedBeforeService) {
-                return
-            }
-
-            // The system pairing sheet was dismissed, or the bond never finished.
-            // Reconnecting would leave the loading screen up with no failure.
-            if waitingForOwnerCommit && self.isExplicitPairingAttempt() {
+            let connectFailureStops = self.stopAfterConnectFailure(error, droppedBeforeService: droppedBeforeService)
+            switch MentraLiveConnectionAttemptPolicy.linkLostAction(
+                connectFailureStops: connectFailureStops,
+                waitingForOwnerCommit: waitingForOwnerCommit,
+                explicitPairing: self.isExplicitPairingAttempt(),
+                isKilled: self.isKilled
+            ) {
+            case .stayDisconnected:
+                break
+            case .failPairing:
                 Bridge.log("LIVE: secure pairing link dropped before owner commit")
                 Bridge.sendPairFailureEvent("errors:pairingCouldNotStart")
-                return
-            }
-
-            if !self.isKilled {
+            case .reconnect:
                 self.handleReconnection(peripheral)
             }
         }
@@ -1119,11 +434,13 @@ extension MentraLiveBase: CBCentralManagerDelegate {
             self.connectedPeripheral = nil
             self.updateConnectionState(ConnTypes.DISCONNECTED)
 
-            if self.stopAfterConnectFailure(error) {
-                return
-            }
-
-            if !self.isKilled {
+            let connectFailureStops = self.stopAfterConnectFailure(error)
+            if MentraLiveConnectionAttemptPolicy.linkLostAction(
+                connectFailureStops: connectFailureStops,
+                waitingForOwnerCommit: false,
+                explicitPairing: self.isExplicitPairingAttempt(),
+                isKilled: self.isKilled
+            ) == .reconnect {
                 self.handleReconnection(peripheral)
             }
         }
@@ -1405,7 +722,7 @@ extension MentraLiveBase: CBPeripheralDelegate {
                 Bridge.log("LIVE: Error updating notification state: \(errorDescription)")
                 // Insufficient authentication/encryption on the RX subscribe is the glasses
                 // refusing this phone's keys.
-                if uuid == self.RX_CHAR_UUID, Self.isPairingAuthFailure(notifyError),
+                if uuid == self.RX_CHAR_UUID, MentraLiveConnectFailure.isPairingAuthFailure(notifyError),
                    self.recordAuthRejection(reason: "ios_notify_auth_\((notifyError as NSError?)?.code ?? 0)")
                 {
                     return
@@ -1504,53 +821,9 @@ final class MentraLiveNotificationIngress: @unchecked Sendable {
 
 @MainActor
 class MentraLiveBase: NSObject, SGCManager {
-    // Feature Flags
-    // BLOCK_AUDIO_DUPLEX: When true, suspends LC3 mic while phone is playing audio via A2DP
-    // to avoid overloading the MCU. Set to false to allow simultaneous A2DP + LC3 mic.
-    private let BLOCK_AUDIO_DUPLEX = false
     static let voiceActivityDetectionSwitchType = 8
     static let loudnessGateSwitchType = 10
     static let autoPowerOffSwitchType = 11
-    private func pairingAdvertisement(
-        _ advertisementData: [String: Any]
-    ) -> MentraLivePairingAdvertisement? {
-        MentraLivePairingAdvertisement.parse(
-            coreBluetoothManufacturerData:
-            advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
-        )
-    }
-
-    private func isPairingDiscoverable(_ advertisementData: [String: Any]) -> Bool {
-        pairingAdvertisement(advertisementData)?.pairingMode == true
-    }
-
-    private struct SecurePairingTrailer {
-        let pairingMode: Bool
-        let pairingCode: String?
-        let secureCapable: Bool
-        let pairingGeneration: Int?
-        let ownerChanged: Bool
-    }
-
-    private func parseSecurePairingTrailer(_ advertisementData: [String: Any]) -> SecurePairingTrailer {
-        guard let advertisement = pairingAdvertisement(advertisementData) else {
-            return SecurePairingTrailer(
-                pairingMode: false, pairingCode: nil, secureCapable: false, pairingGeneration: nil,
-                ownerChanged: false
-            )
-        }
-        return SecurePairingTrailer(
-            pairingMode: advertisement.pairingMode,
-            pairingCode: advertisement.pairingCode,
-            secureCapable: true,
-            pairingGeneration: advertisement.pairingGeneration,
-            ownerChanged: advertisement.ownerChanged
-        )
-    }
-
-    private func advertisesPairingFlag(_ advertisementData: [String: Any]) -> Bool {
-        pairingAdvertisement(advertisementData) != nil
-    }
 
     nonisolated let notificationIngress = MentraLiveNotificationIngress()
     private var receivingNotification: MentraLiveNotificationIngress.Token?
@@ -1697,27 +970,13 @@ class MentraLiveBase: NSObject, SGCManager {
         // Update shouldUseGlassesMic based on enabled state
         shouldUseGlassesMic = enabled
 
-        // Update the intent state for the suspend/resume state machine
+        // Restored when the glasses reconnect.
         micIntentEnabled = enabled
 
         if enabled {
-            // User wants mic ON
-            // Check if we should suspend due to phone audio (only if BLOCK_AUDIO_DUPLEX is enabled)
-            if BLOCK_AUDIO_DUPLEX, let monitor = phoneAudioMonitor, monitor.isPlaying() {
-                // Phone is currently playing audio - don't start mic yet, mark as suspended
-                micSuspendedForAudio = true
-                Bridge.log(
-                    "LIVE: 🎤 Mic requested but phone audio is playing - suspending until audio stops"
-                )
-            } else {
-                // Safe to start mic
-                micSuspendedForAudio = false
-                Bridge.log("LIVE: 🎤 Microphone enabled, starting audio input handling")
-                startMicBeat()
-            }
+            Bridge.log("LIVE: 🎤 Microphone enabled, starting audio input handling")
+            startMicBeat()
         } else {
-            // User wants mic OFF - clear suspended state and stop
-            micSuspendedForAudio = false
             Bridge.log("LIVE: 🎤 Microphone disabled, stopping audio input handling")
             stopMicBeat()
         }
@@ -1777,9 +1036,6 @@ class MentraLiveBase: NSObject, SGCManager {
     private var resumingBesFiles = Set<String>()
     /// Durable store for held BES logs whose Cloud upload has not yet been confirmed.
     private let besHeldDirName = "MentraLive_HeldBes"
-    // Longer than the glasses' bounded relay of one report (BES logs, two file transfers, the
-    // phone POST), so an unreleased name cannot be reused while its report is in flight.
-    static let incidentRelayOwnershipSeconds: TimeInterval = 600
     var incidentRelayClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var l2capFileChannel: MentraLiveL2capChannel?
     var l2capFileChannelId: UUID?
@@ -1798,16 +1054,7 @@ class MentraLiveBase: NSObject, SGCManager {
     private var micBeatCount = 0
     private var shouldUseGlassesMic = false
 
-    // LC3 Mic suspend/resume state machine for A2DP conflict avoidance
-    // When phone plays audio via A2DP while LC3 mic is active, it overloads the MCU
-    // So we temporarily suspend the LC3 mic during phone audio playback
     private var micIntentEnabled = false // User/system WANTS mic enabled
-    private var micSuspendedForAudio = false // Mic temporarily suspended due to phone audio
-    var isMicSuspendedForAudio: Bool {
-        micSuspendedForAudio
-    }
-
-    private var phoneAudioMonitor: PhoneAudioMonitor?
 
     // Timing Constants
     /// The one wait in reconnecting, after the glasses refused this phone: the owner-rejection
@@ -1969,7 +1216,7 @@ class MentraLiveBase: NSObject, SGCManager {
     // Negotiated K900 STRING length endianness for the phone<->glasses BLE link. Defaults to legacy
     // big-endian; upgraded to little-endian only when the glasses advertise wire_caps.k900_le (or a
     // v2 binary handshake succeeds, which implies wire-v2 LE).
-    private var peerK900Le = false
+    private(set) var peerK900Le = false
     private var ancsAppIdentifiers: [UInt32: String] = [:]
     var ancsRelayEnableRequested = false
     private var peerWireCapsBinary = false
@@ -2110,19 +1357,6 @@ class MentraLiveBase: NSObject, SGCManager {
         // Files to the ASG client go over Wi-Fi; the BES firmware over the BES update channel.
         transport.setFileLinks(Nodes.asg, [TransportWifiLink.shared])
         transport.setFileLinks(Nodes.bes, [BesUpdateFileLink(glasses: self)])
-
-        // Initialize phone audio monitor for LC3 mic suspend/resume (if enabled)
-        // This detects when phone is playing audio and temporarily suspends LC3 mic
-        // to avoid overloading the MCU when both A2DP output and LC3 mic input are active
-        if BLOCK_AUDIO_DUPLEX {
-            phoneAudioMonitor = PhoneAudioMonitor.getInstance()
-            phoneAudioMonitor?.startMonitoring(listener: self)
-            Bridge.log(
-                "LIVE: 🎵 Phone audio monitor started for LC3 mic suspend/resume (BLOCK_AUDIO_DUPLEX=true)"
-            )
-        } else {
-            Bridge.log("LIVE: 🎵 Phone audio monitor disabled (BLOCK_AUDIO_DUPLEX=false)")
-        }
 
         UserDefaults.standard.removeObject(forKey: Self.retiredSecurePairingNamesKey)
         restorePairingState()
@@ -2313,24 +1547,8 @@ class MentraLiveBase: NSObject, SGCManager {
     /// Mentra Live or Mentra Live 2 for each name this scan saw, from the advertisement's model ID.
     private var discoveredModels = [String: String]()
 
-    /// Bonded-device and reconnect recovery, when no advertisement is available. Nil is not Mentra Live.
-    nonisolated static func modelForName(_ name: String?) -> String? {
-        MentraDiscovery.knownNameModel(name)
-    }
-
-    /// Model ID wins over the name. A nil ID is the no-advertisement recovery in `modelForName`,
-    /// not a scan-response packet: scan classification is `MentraDiscovery`.
-    nonisolated static func modelForAdvertisement(modelId: Int?, name: String?) -> String? {
-        guard let modelId else { return modelForName(name) }
-        switch modelId {
-        case MentraLivePairingAdvertisement.modelIdLive: return DeviceTypes.LIVE
-        case MentraLivePairingAdvertisement.modelIdLive2: return DeviceTypes.LIVE_2
-        default: return nil
-        }
-    }
-
     private func discoveredModelName(_ name: String) -> String? {
-        discoveredModels[name] ?? Self.modelForName(name)
+        discoveredModels[name] ?? MentraDiscovery.knownNameModel(name)
     }
 
     private struct CachedAdvPairing: Equatable {
@@ -2499,7 +1717,7 @@ class MentraLiveBase: NSObject, SGCManager {
         pairFlow("scan", "start trigger=pairing_watch reason=\(reason) state=\(pairingStore.describe())")
     }
 
-    private func observeSavedGlassesAdvertisement(_ trailer: SecurePairingTrailer) {
+    private func observeSavedGlassesAdvertisement(_ trailer: MentraLiveAdvertisement.SecurePairingTrailer) {
         let wasArmed = pairingStore.verificationArmed
         let transition = pairingStore.update("advert") {
             $0.onAdvertisement(
@@ -2521,20 +1739,20 @@ class MentraLiveBase: NSObject, SGCManager {
     /// callers run on a live link: the RX subscribe and a received `pairing_info`.
     private func sendPairingSessionMessages(reason: String) {
         let secureTarget = isSecurePairingTarget()
-        // A trailer this scan just saw is a hint to speak the protocol at all; pair_select below
-        // follows only the selected target.
-        let recentSecureTrailer = connectedPeripheral.map {
-            Self.secureTrailerMemory.hasRecentSecureTrailer($0.identifier, nowMs: Self.monotonicNowMs())
-        } ?? false
-        guard secureTarget || isSavedGlassesSecureFirmware() || pairingInfoSeenThisSession || recentSecureTrailer
-        else { return }
-        sendPhoneHello(reason: reason)
-        if !pairSelectSentThisSession,
-           MentraLiveConnectionAttemptPolicy.shouldSendPairSelect(
-               explicitPairing: isExplicitPairingAttempt(),
-               securePairingTarget: secureTarget
-           )
-        {
+        let messages = MentraLiveConnectionAttemptPolicy.pairingSessionMessages(
+            securePairingTarget: secureTarget,
+            savedGlassesSecureFirmware: isSavedGlassesSecureFirmware(),
+            pairingInfoSeenThisSession: pairingInfoSeenThisSession,
+            recentSecureTrailer: connectedPeripheral.map {
+                Self.secureTrailerMemory.hasRecentSecureTrailer($0.identifier, nowMs: Self.monotonicNowMs())
+            } ?? false,
+            explicitPairing: isExplicitPairingAttempt(),
+            pairSelectSent: pairSelectSentThisSession
+        )
+        if messages.contains(.hello) {
+            sendPhoneHello(reason: reason)
+        }
+        if messages.contains(.pairSelect) {
             pairSelectSentThisSession = true
             pairFlow("pair_select", "trigger=\(reason)")
             sendPairSelect()
@@ -2559,36 +1777,6 @@ class MentraLiveBase: NSObject, SGCManager {
         isKilled
     }
 
-    /// Pairing/auth failures: CBError 14 or insufficient authentication/encryption.
-    /// Connection timeouts and the glasses' 0x14 refusal are not.
-    nonisolated static func isPairingAuthFailure(_ error: Error?) -> Bool {
-        guard let error = error as NSError? else { return false }
-        if error.domain == CBATTErrorDomain {
-            return error.code == CBATTError.insufficientAuthentication.rawValue
-                || error.code == CBATTError.insufficientEncryption.rawValue
-        }
-        if error.domain == CBErrorDomain {
-            return Self.isPeerRemovedPairingInformation(error)
-        }
-        return false
-    }
-
-    /// The glasses ended a connected link with an error before this session found their Mentra
-    /// service. A connect that never completed (`didFailToConnect`) is not this.
-    /// Glasses refuse a former owner with HCI 0x05 right after encryption (Android counts that
-    /// status), but CoreBluetooth reports no HCI reason: a refused link that reached the app is
-    /// a disconnect a few milliseconds after `didConnect`, and the others never reach it. An owner's
-    /// link finds the service first. A supervision timeout is the radio, not the glasses.
-    nonisolated static func isRefusedBeforeService(_ error: Error?, droppedBeforeService: Bool) -> Bool {
-        guard droppedBeforeService, let error = error as NSError?, error.domain == CBErrorDomain else { return false }
-        return error.code != CBError.connectionTimeout.rawValue
-    }
-
-    nonisolated static func isPeerRemovedPairingInformation(_ error: Error?) -> Bool {
-        guard let error = error as NSError?, error.domain == CBErrorDomain else { return false }
-        return error.code == CBError.peerRemovedPairingInformation.rawValue
-    }
-
     static let staleIosBondPromptedAtKey = "mentra_live_stale_ios_bond_prompted_at"
 
     /// A new pairing attempt should be allowed to show the prompt again if it still fails.
@@ -2608,24 +1796,22 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     private func classifyConnectFailure(_ error: Error?, droppedBeforeService: Bool) -> ConnectFailureOutcome {
-        // iOS keeps keys the glasses no longer have. On an explicit attempt only the user can
-        // fix that, in Settings > Bluetooth.
-        if Self.isPeerRemovedPairingInformation(error), isExplicitPairingAttempt() {
+        switch MentraLiveConnectFailure.classify(
+            error,
+            droppedBeforeService: droppedBeforeService,
+            explicitPairingAttempt: isExplicitPairingAttempt()
+        ) {
+        case .staleIosBond:
             promptToForgetStaleIosBond()
             return .stop
-        }
-        if Self.isPairingAuthFailure(error) {
-            let code = (error as NSError?)?.code ?? 0
+        case let .authFailure(code):
             return recordAuthRejection(reason: "ios_auth_\(code)") ? .stop : .backoff
-        }
-        // Not a failure a direct reconnect repeats at once: CoreBluetooth retries the refused
-        // links it hides, so the next one comes when the glasses next let this phone in.
-        if Self.isRefusedBeforeService(error, droppedBeforeService: droppedBeforeService) {
-            let code = (error as NSError?)?.code ?? 0
+        case let .refusedBeforeService(code):
             return recordAuthRejection(reason: "ios_refused_before_service_\(code)") ? .stop : .retry
+        case .other:
+            pairingStore.update("connect_failed") { $0.onConnectAttemptFailed() }
+            return .retry
         }
-        pairingStore.update("connect_failed") { $0.onConnectAttemptFailed() }
-        return .retry
     }
 
     /// Internal so native tests can feed CoreBluetooth errors.
@@ -3636,29 +2822,31 @@ class MentraLiveBase: NSObject, SGCManager {
     private func handleReconnection(_ peripheral: CBPeripheral? = nil) {
         reconnectionWorkItem?.cancel()
         reconnectionWorkItem = nil
-        if isKilled {
-            Bridge.log("LIVE: Reconnection aborted - device has been killed")
-            return
-        }
-
-        if automaticConnectBlocked() {
-            Bridge.log("LIVE: Reconnection aborted - pairing state \(pairingStore.describe())")
-            if pairingStore.isPaused {
-                startPairingWatchScan(reason: "reconnect_while_paused")
-            }
-            return
-        }
-
         // Without a peripheral (a refusal retry, a timeout, a pairing pause's end), something newer
         // may already be connecting or connected: leave it. Disconnect and failure callbacks pass
         // the peripheral they cleared.
-        if !MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
+        switch MentraLiveConnectionAttemptPolicy.reconnectPlan(
+            isKilled: isKilled,
+            automaticConnectBlocked: automaticConnectBlocked(),
+            pairingPaused: pairingStore.isPaused,
             forDroppedPeripheral: peripheral != nil,
             isConnecting: isConnecting,
             hasLinkedPeripheral: connectedPeripheral != nil
         ) {
+        case .killed:
+            Bridge.log("LIVE: Reconnection aborted - device has been killed")
+            return
+        case let .blocked(watchScan):
+            Bridge.log("LIVE: Reconnection aborted - pairing state \(pairingStore.describe())")
+            if watchScan {
+                startPairingWatchScan(reason: "reconnect_while_paused")
+            }
+            return
+        case .joinPending:
             Bridge.log("LIVE: Reconnection - an attempt is already pending or connected")
             return
+        case .attempt:
+            break
         }
 
         if let target = peripheral ?? savedGlassesPeripheral(), reconnectDirectly(to: target) {
@@ -3788,17 +2976,17 @@ class MentraLiveBase: NSObject, SGCManager {
         let commandType = bytes[2]
 
         // Check if this is a file transfer packet
-        if commandType == K900ProtocolUtils.CMD_TYPE_PHOTO
-            || commandType == K900ProtocolUtils.CMD_TYPE_VIDEO
-            || commandType == K900ProtocolUtils.CMD_TYPE_AUDIO
-            || commandType == K900ProtocolUtils.CMD_TYPE_DATA
+        if commandType == K900Codec.CMD_TYPE_PHOTO
+            || commandType == K900Codec.CMD_TYPE_VIDEO
+            || commandType == K900Codec.CMD_TYPE_AUDIO
+            || commandType == K900Codec.CMD_TYPE_DATA
         {
             // Debug: Log the raw data
             // let hexDump = data.prefix(64).map { String(format: "%02X ", $0) }.joined()
             // Bridge.log("📦 Raw file packet data length=\(data.count), first 64 bytes: \(hexDump)")
 
             // The data IS the file packet - it starts with ## and contains the full file packet structure
-            if let packetInfo = K900ProtocolUtils.extractFilePacket(data) {
+            if let packetInfo = K900Codec.extractFilePacket(data) {
                 processFilePacket(packetInfo)
             } else {
                 Bridge.log("Failed to extract or validate file packet")
@@ -3808,14 +2996,14 @@ class MentraLiveBase: NSObject, SGCManager {
             return // Exit after processing file packet
         }
 
-        if commandType == K900ProtocolUtils.CMD_TYPE_BINARY_MSG {
+        if commandType == K900Codec.CMD_TYPE_BINARY_MSG {
             processBinaryWireFrame(data)
             return
         }
 
         // Auto-detect the length endianness so we parse both legacy big-endian and wire-v2
         // little-endian frames, and learn the glasses' endianness for future outbound frames.
-        let detected = k900DetectStringLength(bytes)
+        let detected = K900Codec.detectStringLength(bytes)
         let payloadLength = detected?.length ?? (Int(bytes[3]) | (Int(bytes[4]) << 8))
         if let detected {
             peerK900Le = detected.isLe
@@ -3889,18 +3077,25 @@ class MentraLiveBase: NSObject, SGCManager {
         case "glasses_ready":
             // A queued glasses_ready from the connection just left for a pairing window
             // must not count as a session. Only accept readiness on a live GATT.
-            if pairingStore.isPaused && connectedPeripheral == nil {
+            let sid = (json["sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            switch MentraLiveReadiness.glassesReadyAdmission(
+                pairingPaused: pairingStore.isPaused,
+                hasConnectedPeripheral: connectedPeripheral != nil,
+                readyId: (json["readyId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                sid: sid,
+                pendingReadyId: pendingReadyId,
+                readyGlassesSessionId: readyGlassesSessionId
+            ) {
+            case .stalePairingPause:
                 Bridge.log("LIVE: Ignoring stale glasses_ready during pairing pause")
                 return
-            }
-            let sid = (json["sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let readyId = (json["readyId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            if let readyId, isRepeatedGlassesReady(readyId: readyId, sid: sid) {
+            case let .repeated(readyId):
                 Bridge.log("LIVE: Ignoring repeated glasses_ready for readiness exchange \(readyId) - the glasses did not reset for it")
                 return
-            }
-            if readyId != nil, readyId == pendingReadyId {
-                pendingReadyId = nil
+            case let .accept(answersPendingExchange):
+                if answersPendingExchange {
+                    pendingReadyId = nil
+                }
             }
             readyGlassesSessionId = sid
             // glasses_ready is a REMOTE wire-session reset: the glasses ran
@@ -4055,19 +3250,15 @@ class MentraLiveBase: NSObject, SGCManager {
         // Now handled by flexible parsing in the default case below
 
         case "touch_event":
-            let gestureName = json["gesture_name"] as? String ?? "unknown"
-            let timestamp = parseTimestamp(json["timestamp"])
-            let deviceModel = json["device_model"] as? String ?? deviceModel
-        // Bridge.sendTouchEvent(
-        //     deviceModel: deviceModel, gestureName: gestureName, timestamp: timestamp
-        // )
+            // sr_tpevt carries the touchpad gestures; this copy is ignored on purpose.
+            break
 
         case "sr_tpevt":
             // K900 touchpad event - convert to touch_event for frontend
             if let bodyObj = json["B"] as? [String: Any],
                let gestureType = bodyObj["type"] as? Int
             {
-                if let gestureName = mapK900GestureType(gestureType) {
+                if let gestureName = K900Codec.gestureName(gestureType) {
                     Bridge.log(
                         "LIVE: 👆 K900 touchpad event - Type: \(gestureType) -> \(gestureName)"
                     )
@@ -4522,20 +3713,6 @@ class MentraLiveBase: NSObject, SGCManager {
         return min(100, base + besProgress * weight / 100)
     }
 
-    private func mapK900GestureType(_ type: Int) -> String? {
-        switch type {
-        case 0: return "single_tap"
-        case 1: return "double_tap"
-        case 2: return "triple_tap"
-        case 3: return "long_press"
-        case 4: return "forward_swipe"
-        case 5: return "backward_swipe"
-        case 6: return "up_swipe"
-        case 7: return "down_swipe"
-        default: return nil
-        }
-    }
-
     private func processK900JsonMessage(_ json: [String: Any]) {
         guard let command = json["C"] as? String else { return }
 
@@ -4551,8 +3728,8 @@ class MentraLiveBase: NSObject, SGCManager {
         }
 
         handleK900Command(
-            command, json: json, body: k900ParseBody(json["B"]), object: json["B"] as? [String: Any],
-            raw: json["B"], status: k900JsonInt(json, "S")
+            command, json: json, body: K900Codec.parseBody(json["B"]), object: json["B"] as? [String: Any],
+            raw: json["B"], status: K900Codec.jsonInt(json, "S")
         )
     }
 
@@ -4591,8 +3768,8 @@ class MentraLiveBase: NSObject, SGCManager {
 
         case MessageType.battery.rawValue:
             if let body = object,
-               let voltage = k900JsonInt(body, "voltage_mv"),
-               let percentage = k900JsonInt(body, "battery_percent")
+               let voltage = K900Codec.jsonInt(body, "voltage_mv"),
+               let percentage = K900Codec.jsonInt(body, "battery_percent")
             {
                 let isCharging = (body["charging"] as? NSNumber)?.boolValue ?? charging
                 Bridge.log("🔋 BES battery: \(Double(voltage) / 1000.0)V, \(percentage)%, charging \(isCharging)")
@@ -4617,21 +3794,21 @@ class MentraLiveBase: NSObject, SGCManager {
             }
 
         case MessageType.volume.rawValue:
-            handleSrGetvol(volume: parsedBody.flatMap { k900JsonInt($0, "volume") } ?? -1, status: status ?? -1)
+            handleSrGetvol(volume: parsedBody.flatMap { K900Codec.jsonInt($0, "volume") } ?? -1, status: status ?? -1)
 
         case "sr_getvol":
             var status = status ?? -1
-            if status < 0, let b = parsedBody, let s = k900JsonInt(b, "S") {
+            if status < 0, let b = parsedBody, let s = K900Codec.jsonInt(b, "S") {
                 status = s
             }
-            handleSrGetvol(volume: parsedBody.flatMap { k900JsonInt($0, "vol") } ?? -1, status: status)
+            handleSrGetvol(volume: parsedBody.flatMap { K900Codec.jsonInt($0, "vol") } ?? -1, status: status)
 
         case "sr_vol", MessageType.setVolume.rawValue:
             handleSrVol(status: status)
 
         case "sr_vad", MessageType.voiceActivity.rawValue:
             if let bodyObj = parsedBody,
-               let on = k900JsonInt(bodyObj, "on"),
+               let on = K900Codec.jsonInt(bodyObj, "on"),
                on == 0 || on == 1
             {
                 handleSpeakingStatus(speaking: on == 1)
@@ -4648,8 +3825,8 @@ class MentraLiveBase: NSObject, SGCManager {
 
         case "sr_swit":
             if let body = parsedBody {
-                let switchType = k900JsonInt(body, "type") ?? -1
-                let switchValue = k900JsonInt(body, "switch") ?? -1
+                let switchType = K900Codec.jsonInt(body, "type") ?? -1
+                let switchValue = K900Codec.jsonInt(body, "switch") ?? -1
                 // K900 replies carry result in "S"; 0 is RC_SUCCESS.
                 let resultCode = status ?? -1
                 handleSwitchStatus(
@@ -4673,42 +3850,42 @@ class MentraLiveBase: NSObject, SGCManager {
         case MessageType.setWearTuning.rawValue, MessageType.wearTuning.rawValue:
             if let body = parsedBody {
                 handleWearTuningState(
-                    body, intervalMs: k900JsonInt(body, "interval_ms"), generation: k900JsonInt(body, "generation"), status: status
+                    body, intervalMs: K900Codec.jsonInt(body, "interval_ms"), generation: K900Codec.jsonInt(body, "generation"), status: status
                 )
             }
 
         case "sr_weartun":
             if let body = parsedBody {
                 handleWearTuningState(
-                    body, intervalMs: k900JsonInt(body, "interval"), generation: k900JsonInt(body, "gen"), status: status
+                    body, intervalMs: K900Codec.jsonInt(body, "interval"), generation: K900Codec.jsonInt(body, "gen"), status: status
                 )
             }
 
         case "sr_wrst", MessageType.worn.rawValue:
             if let body = parsedBody {
                 Bridge.sendWearState(
-                    worn: (k900JsonInt(body, "on") ?? 0) != 0,
-                    elapsedMs: k900JsonInt(body, "elapsed_ms"),
-                    timeoutMs: k900JsonInt(body, "timeout_ms"),
-                    enabled: body["enabled"] == nil ? nil : (k900JsonInt(body, "enabled") ?? 0) != 0,
-                    armed: body["armed"] == nil ? nil : (k900JsonInt(body, "armed") ?? 0) != 0,
-                    inhibited: body["inhibited"] == nil ? nil : (k900JsonInt(body, "inhibited") ?? 0) != 0
+                    worn: (K900Codec.jsonInt(body, "on") ?? 0) != 0,
+                    elapsedMs: K900Codec.jsonInt(body, "elapsed_ms"),
+                    timeoutMs: K900Codec.jsonInt(body, "timeout_ms"),
+                    enabled: body["enabled"] == nil ? nil : (K900Codec.jsonInt(body, "enabled") ?? 0) != 0,
+                    armed: body["armed"] == nil ? nil : (K900Codec.jsonInt(body, "armed") ?? 0) != 0,
+                    inhibited: body["inhibited"] == nil ? nil : (K900Codec.jsonInt(body, "inhibited") ?? 0) != 0
                 )
             }
 
         case MessageType.micLevel.rawValue:
             if let body = parsedBody {
                 handleMicLevel(
-                    rms: k900JsonInt(body, "rms") ?? 0, gateOpen: k900JsonInt(body, "gate_open") ?? 0,
-                    speakerElevated: k900JsonInt(body, "speaker_elevated") ?? 0, generation: k900JsonInt(body, "generation") ?? 0
+                    rms: K900Codec.jsonInt(body, "rms") ?? 0, gateOpen: K900Codec.jsonInt(body, "gate_open") ?? 0,
+                    speakerElevated: K900Codec.jsonInt(body, "speaker_elevated") ?? 0, generation: K900Codec.jsonInt(body, "generation") ?? 0
                 )
             }
 
         case "sr_micrms":
             if let body = parsedBody {
                 handleMicLevel(
-                    rms: k900JsonInt(body, "rms") ?? 0, gateOpen: k900JsonInt(body, "gate") ?? 0,
-                    speakerElevated: k900JsonInt(body, "sp") ?? 0, generation: k900JsonInt(body, "gen") ?? 0
+                    rms: K900Codec.jsonInt(body, "rms") ?? 0, gateOpen: K900Codec.jsonInt(body, "gate") ?? 0,
+                    speakerElevated: K900Codec.jsonInt(body, "sp") ?? 0, generation: K900Codec.jsonInt(body, "gen") ?? 0
                 )
             }
 
@@ -4788,7 +3965,7 @@ class MentraLiveBase: NSObject, SGCManager {
             }
 
         case MessageType.touch.rawValue:
-            if let gesture = object.flatMap({ k900JsonInt($0, "gesture") }) {
+            if let gesture = object.flatMap({ K900Codec.jsonInt($0, "gesture") }) {
                 handleTouchGesture(gesture)
             }
 
@@ -4988,17 +4165,13 @@ class MentraLiveBase: NSObject, SGCManager {
             throw BluetoothSdkError(code: "core_token_unavailable", message: "Cannot request incident logs without the current Core access token.")
         }
         // Logs only ever go to the signed-in Core: there is no default to fall back to.
-        var base = (apiBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty else {
+        guard let base = MentraLiveIncidentPolicy.normalizedCoreBase(apiBaseUrl) else {
             throw BluetoothSdkError(code: "core_url_unavailable", message: "Cannot request incident logs without the signed-in Core's URL.")
         }
-        while base.hasSuffix("/") {
-            base = String(base.dropLast())
-        }
-        let bKey = MentraLiveBase.incidentBleFileBase(incidentId: incidentId, prefix: "B")
-        let lKey = MentraLiveBase.incidentBleFileBase(incidentId: incidentId, prefix: "L")
+        let bKey = MentraLiveIncidentPolicy.bleFileBase(incidentId: incidentId, prefix: "B")
+        let lKey = MentraLiveIncidentPolicy.bleFileBase(incidentId: incidentId, prefix: "L")
         let now = incidentRelayClock()
-        let tokenOwner = MentraLiveBase.coreTokenOwner(coreToken)
+        let tokenOwner = MentraLiveIncidentPolicy.coreTokenOwner(coreToken)
         let bRelay = BleIncidentLogRelayEntry(
             fileBaseKey: bKey, incidentId: incidentId, apiBaseUrl: base, kind: .firmware, reservedAt: now,
             tokenOwner: tokenOwner
@@ -5032,7 +4205,7 @@ class MentraLiveBase: NSObject, SGCManager {
         for relay in relays {
             if let owner = bleIncidentLogRelays[relay.fileBaseKey],
                owner.incidentId != relay.incidentId,
-               now - owner.reservedAt < MentraLiveBase.incidentRelayOwnershipSeconds
+               now - owner.reservedAt < MentraLiveIncidentPolicy.relayOwnershipSeconds
             {
                 throw BluetoothSdkError(
                     code: "incident_relay_busy",
@@ -5061,19 +4234,6 @@ class MentraLiveBase: NSObject, SGCManager {
             throw BluetoothSdkError(code: "bes_crash_dispatch_failed", message: "Could not queue bes_crash_reported to the glasses.")
         }
         Bridge.log("LIVE: Queued bes_crash_reported incidentKey=\(incidentKey) reportId=\(reportId)")
-    }
-
-    static func isIncidentRelayFileName(_ fileName: String) -> Bool {
-        guard fileName.count == 16, let first = fileName.first, first == "B" || first == "L" else { return false }
-        return fileName.dropFirst().allSatisfy { ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || $0 == "_" }
-    }
-
-    private static func incidentBleFileBase(incidentId: String, prefix: Character) -> String {
-        var compact = incidentId.replacingOccurrences(of: "-", with: "").lowercased()
-        if compact.count < 15 {
-            compact += String(repeating: "0", count: 15 - compact.count)
-        }
-        return String(prefix) + String(compact.prefix(15))
     }
 
     func forgetWifiNetwork(_ ssid: String) {
@@ -5198,15 +4358,6 @@ class MentraLiveBase: NSObject, SGCManager {
 
     // MARK: - Message Handlers
 
-    /// A glasses_ready that echoes a readyId answers a phone_ready exchange. The answer to the
-    /// exchange the phone is waiting on, and any answer from a glasses process other than the
-    /// one this link last handled (an asg restart resets for every exchange it first sees),
-    /// followed a transport reset. Any other answer repeats an exchange that process already
-    /// reset for, or one superseded by the pending exchange, whose answer is still to come.
-    private func isRepeatedGlassesReady(readyId: String, sid: String?) -> Bool {
-        readyId != pendingReadyId && sid == readyGlassesSessionId
-    }
-
     private func resetReadinessExchange() {
         pendingReadyId = nil
         readyGlassesSessionId = nil
@@ -5269,16 +4420,8 @@ class MentraLiveBase: NSObject, SGCManager {
 
         // Restore mic state if it was enabled before reconnect
         if micIntentEnabled {
-            if BLOCK_AUDIO_DUPLEX, let monitor = phoneAudioMonitor, monitor.isPlaying() {
-                micSuspendedForAudio = true
-                Bridge.log(
-                    "LIVE: 🎤 Restoring mic intent after reconnect, but phone audio is playing - suspending"
-                )
-            } else {
-                micSuspendedForAudio = false
-                Bridge.log("LIVE: 🎤 Restoring mic state after reconnect")
-                startMicBeat()
-            }
+            Bridge.log("LIVE: 🎤 Restoring mic state after reconnect")
+            startMicBeat()
         }
 
         // handleDeviceReady promotes the pairing target to the default device. Secure glasses
@@ -5438,56 +4581,6 @@ class MentraLiveBase: NSObject, SGCManager {
         Bridge.sendButtonPress(buttonId: buttonId, pressType: pressType)
     }
 
-    private func handleVersionInfo(_ json: [String: Any]) {
-        let appVersion = json["app_version"] as? String ?? ""
-        let buildNumber = json["build_number"] as? String ?? ""
-        let deviceModel = json["device_model"] as? String ?? ""
-        let androidVersion = json["android_version"] as? String ?? ""
-        let otaVersionUrl = json["ota_version_url"] as? String ?? ""
-        let firmwareVersion = json["firmware_version"] as? String ?? ""
-        let bluetoothMacAddress = nonEmptyStringValue(json, "bt_mac_address")
-        let serialNumber = nonEmptyStringValue(json, "serial_number")
-
-        DeviceStore.shared.apply("glasses", "appVersion", appVersion)
-        DeviceStore.shared.apply("glasses", "buildNumber", buildNumber)
-        DeviceStore.shared.apply("glasses", "otaVersionUrl", otaVersionUrl)
-        DeviceStore.shared.apply("glasses", "firmwareVersion", firmwareVersion)
-        if let bluetoothMacAddress {
-            recordWifiAdbPeerIdentity(bluetoothMacAddress)
-            DeviceStore.shared.apply("glasses", "bluetoothMacAddress", bluetoothMacAddress)
-        }
-        if let serialNumber {
-            DeviceStore.shared.apply("glasses", "serialNumber", serialNumber)
-        }
-        isNewVersion = (Int(buildNumber) ?? 0) >= 5
-        maybeSendWireHandshake()
-        DeviceStore.shared.apply("glasses", "deviceModel", deviceModel)
-        DeviceStore.shared.apply("glasses", "androidVersion", androidVersion)
-
-        // Detect LC3 audio support: K901+ devices have microphone, K900 does not
-        // supportsLC3Audio = deviceModel != "K900"
-        // hasMic = supportsLC3Audio
-
-        Bridge.log(
-            "Glasses Version - App: \(appVersion), Build: \(buildNumber), Device: \(deviceModel), Android: \(androidVersion), Firmware: \(firmwareVersion), BT MAC available: \(bluetoothMacAddress != nil), OTA URL: \(otaVersionUrl)"
-        )
-        Bridge.log("LIVE: LC3 Audio Support: \(supportsLC3Audio), Has Mic: \(hasMic)")
-        emitVersionInfo(
-            appVersion: appVersion, buildNumber: buildNumber, deviceModel: deviceModel,
-            androidVersion: androidVersion, otaVersionUrl: otaVersionUrl,
-            firmwareVersion: firmwareVersion,
-            bluetoothMacAddress: bluetoothMacAddress ?? ""
-        )
-    }
-
-    private func handleAck(_: [String: Any]) {
-        Bridge.log("LIVE: Received ack")
-        //    let messageId = json["mId"] as? Int ?? 0
-        //    if let pendingMessage = pending, pendingMessage.id == messageId {
-        //      pending = nil
-        //    }
-    }
-
     // MARK: - LC3 Audio Processing
 
     /// Process LC3 audio packet received from glasses microphone
@@ -5605,7 +4698,7 @@ class MentraLiveBase: NSObject, SGCManager {
         session.isAnnounced = true
         activeFileTransfers[fileName] = session
 
-        let bleImgId = fileName.split(separator: ".").first.map(String.init) ?? ""
+        let bleImgId = MentraLiveFileRouting.idBeforeFirstDot(fileName)
         if var bleTransfer = blePhotoTransfers[bleImgId] {
             var bleSession =
                 bleTransfer.session
@@ -5629,7 +4722,7 @@ class MentraLiveBase: NSObject, SGCManager {
 
         activeFileTransfers.removeValue(forKey: fileName)
 
-        let bleImgId = fileName.split(separator: ".").first.map(String.init) ?? ""
+        let bleImgId = MentraLiveFileRouting.idBeforeFirstDot(fileName)
         if let transfer = blePhotoTransfers.removeValue(forKey: bleImgId) {
             Bridge.log("LIVE: 🧹 Cleaned up timed out BLE photo transfer for: \(bleImgId)")
             Bridge.sendPhotoError(
@@ -5657,7 +4750,7 @@ class MentraLiveBase: NSObject, SGCManager {
         }
 
         Bridge.log("LIVE: ❌ Transfer failed for: \(fileName) (reason: \(reason))")
-        let bleImgId = fileName.split(separator: ".").first.map(String.init) ?? ""
+        let bleImgId = MentraLiveFileRouting.idBeforeFirstDot(fileName)
         let transfer = blePhotoTransfers[bleImgId]
         let effectiveRequestId = requestId.isEmpty ? transfer?.requestId ?? "" : requestId
         Bridge.sendPhotoError(
@@ -5686,17 +4779,14 @@ class MentraLiveBase: NSObject, SGCManager {
 
     // MARK: - File Transfer Processing
 
-    private func processFilePacket(_ packetInfo: K900ProtocolUtils.FilePacketInfo) {
-        //    Bridge.log("📦 Processing file packet: \(packetInfo.fileName) [\(packetInfo.packIndex)/\(((packetInfo.fileSize + K900ProtocolUtils.FILE_PACK_SIZE - 1) / K900ProtocolUtils.FILE_PACK_SIZE - 1))] (\(packetInfo.packSize) bytes)")
+    private func processFilePacket(_ packetInfo: K900Codec.FilePacketInfo) {
+        //    Bridge.log("📦 Processing file packet: \(packetInfo.fileName) [\(packetInfo.packIndex)/\(((packetInfo.fileSize + K900Codec.FILE_PACK_SIZE - 1) / K900Codec.FILE_PACK_SIZE - 1))] (\(packetInfo.packSize) bytes)")
 
         // Check if this is a BLE photo transfer we're tracking
-        var bleImgId = packetInfo.fileName
-        if let dotIndex = bleImgId.lastIndex(of: ".") {
-            bleImgId = String(bleImgId[..<dotIndex])
-        }
+        let bleImgId = MentraLiveFileRouting.idBeforeLastDot(packetInfo.fileName)
 
         if let incidentRelay = bleIncidentLogRelays[bleImgId] {
-            if K900ProtocolUtils.shouldLogFilePacket(packetInfo) {
+            if K900Codec.shouldLogFilePacket(packetInfo) {
                 Bridge.log("LIVE: 📦 BLE incident log relay packet for: \(bleImgId)")
             }
 
@@ -5717,38 +4807,34 @@ class MentraLiveBase: NSObject, SGCManager {
             let added = session.addPacket(Int(packetInfo.packIndex), data: packetInfo.data)
             incidentRelay.session = session
 
-            if added {
-                if session.isComplete {
-                    if let payload = session.assembleFile() {
-                        uploadBleIncidentLogRelay(
-                            relay: incidentRelay, fileName: packetInfo.fileName, data: payload
-                        )
-                    } else {
-                        sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
-                        // Keep relay entry for glasses retry after transfer_complete:false.
-                        incidentRelay.session = nil
-                    }
-                } else if session.isFinalPacket(Int(packetInfo.packIndex)) {
-                    let missing = session.missingPacketIndices()
-                    if !missing.isEmpty {
-                        Bridge.log(
-                            "LIVE: ❌ BLE incident log transfer incomplete. Missing \(missing.count) packets"
-                        )
-                        sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
-                        // Keep relay entry for glasses retry after transfer_complete:false.
-                        incidentRelay.session = nil
-                    }
+            switch MentraLiveFileRouting.packetOutcome(session, added: added, packIndex: Int(packetInfo.packIndex)) {
+            case .complete:
+                if let payload = session.assembleFile() {
+                    uploadBleIncidentLogRelay(
+                        relay: incidentRelay, fileName: packetInfo.fileName, data: payload
+                    )
+                } else {
+                    sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
+                    // Keep relay entry for glasses retry after transfer_complete:false.
+                    incidentRelay.session = nil
                 }
+            case let .incomplete(missing):
+                Bridge.log(
+                    "LIVE: ❌ BLE incident log transfer incomplete. Missing \(missing.count) packets"
+                )
+                sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
+                // Keep relay entry for glasses retry after transfer_complete:false.
+                incidentRelay.session = nil
+            case .notAdded, .inProgress:
+                break
             }
 
             return
         }
 
-        if bleImgId.hasPrefix("B") || bleImgId.hasPrefix("L") {}
-
         if var photoTransfer = blePhotoTransfers[bleImgId] {
             // This is a BLE photo transfer
-            if K900ProtocolUtils.shouldLogFilePacket(packetInfo) {
+            if K900Codec.shouldLogFilePacket(packetInfo) {
                 Bridge.log("📦 BLE photo transfer packet for requestId: \(photoTransfer.requestId)")
             }
 
@@ -5772,55 +4858,53 @@ class MentraLiveBase: NSObject, SGCManager {
                 photoTransfer.session = session
                 blePhotoTransfers[bleImgId] = photoTransfer
 
-                if added {
-                    if session.isComplete {
-                        let transferEndTime = Date()
-                        let totalDuration =
-                            transferEndTime.timeIntervalSince(photoTransfer.phoneStartTime) * 1000
-                        let bleTransferDuration =
-                            photoTransfer.bleTransferStartTime != nil
-                                ? transferEndTime.timeIntervalSince(photoTransfer.bleTransferStartTime!)
-                                * 1000 : 0
+                switch MentraLiveFileRouting.packetOutcome(session, added: added, packIndex: Int(packetInfo.packIndex)) {
+                case .complete:
+                    let transferEndTime = Date()
+                    let totalDuration =
+                        transferEndTime.timeIntervalSince(photoTransfer.phoneStartTime) * 1000
+                    let bleTransferDuration =
+                        photoTransfer.bleTransferStartTime != nil
+                            ? transferEndTime.timeIntervalSince(photoTransfer.bleTransferStartTime!)
+                            * 1000 : 0
 
-                        Bridge.log("✅ BLE photo transfer complete: \(packetInfo.fileName)")
+                    Bridge.log("✅ BLE photo transfer complete: \(packetInfo.fileName)")
+                    Bridge.log(
+                        "⏱️ Total duration (request to complete): \(Int(totalDuration))ms"
+                    )
+                    Bridge.log(
+                        "⏱️ Glasses compression: \(photoTransfer.glassesCompressionDurationMs)ms"
+                    )
+                    if bleTransferDuration > 0 {
+                        Bridge.log("⏱️ BLE transfer duration: \(Int(bleTransferDuration))ms")
                         Bridge.log(
-                            "⏱️ Total duration (request to complete): \(Int(totalDuration))ms"
+                            "📊 Transfer rate: \(Int(packetInfo.fileSize) * 1000 / Int(bleTransferDuration)) bytes/sec"
                         )
-                        Bridge.log(
-                            "⏱️ Glasses compression: \(photoTransfer.glassesCompressionDurationMs)ms"
-                        )
-                        if bleTransferDuration > 0 {
-                            Bridge.log("⏱️ BLE transfer duration: \(Int(bleTransferDuration))ms")
-                            Bridge.log(
-                                "📊 Transfer rate: \(Int(packetInfo.fileSize) * 1000 / Int(bleTransferDuration)) bytes/sec"
-                            )
-                        }
-
-                        if let imageData = session.assembleFile() {
-                            processAndUploadBlePhoto(photoTransfer, imageData: imageData)
-                        }
-
-                        sendTransferCompleteConfirmation(
-                            fileName: packetInfo.fileName, success: true
-                        )
-                        blePhotoTransfers.removeValue(forKey: bleImgId)
-                    } else if session.isFinalPacket(Int(packetInfo.packIndex)) {
-                        let missingPackets = session.missingPacketIndices()
-                        if !missingPackets.isEmpty {
-                            Bridge.log(
-                                "❌ BLE photo transfer incomplete after final packet. Missing \(missingPackets.count) packets: \(missingPackets)"
-                            )
-                            Bridge.log("❌ Telling glasses to retry entire transfer")
-
-                            // Tell glasses transfer failed, they will retry. Keep the photo
-                            // transfer entry so the retry maps back to the original requestId.
-                            sendTransferCompleteConfirmation(
-                                fileName: packetInfo.fileName, success: false
-                            )
-                            photoTransfer.session = nil
-                            blePhotoTransfers[bleImgId] = photoTransfer
-                        }
                     }
+
+                    if let imageData = session.assembleFile() {
+                        processAndUploadBlePhoto(photoTransfer, imageData: imageData)
+                    }
+
+                    sendTransferCompleteConfirmation(
+                        fileName: packetInfo.fileName, success: true
+                    )
+                    blePhotoTransfers.removeValue(forKey: bleImgId)
+                case let .incomplete(missingPackets):
+                    Bridge.log(
+                        "❌ BLE photo transfer incomplete after final packet. Missing \(missingPackets.count) packets: \(missingPackets)"
+                    )
+                    Bridge.log("❌ Telling glasses to retry entire transfer")
+
+                    // Tell glasses transfer failed, they will retry. Keep the photo
+                    // transfer entry so the retry maps back to the original requestId.
+                    sendTransferCompleteConfirmation(
+                        fileName: packetInfo.fileName, success: false
+                    )
+                    photoTransfer.session = nil
+                    blePhotoTransfers[bleImgId] = photoTransfer
+                case .notAdded, .inProgress:
+                    break
                 }
             }
 
@@ -5847,51 +4931,49 @@ class MentraLiveBase: NSObject, SGCManager {
             let added = sess.addPacket(Int(packetInfo.packIndex), data: packetInfo.data)
             activeFileTransfers[packetInfo.fileName] = sess
 
-            if added {
-                if K900ProtocolUtils.shouldLogFilePacket(packetInfo) {
-                    Bridge.log(
-                        "LIVE: 📦 Packet \(packetInfo.packIndex) received successfully (BES will auto-ACK)"
+            let outcome = MentraLiveFileRouting.packetOutcome(sess, added: added, packIndex: Int(packetInfo.packIndex))
+            if added, K900Codec.shouldLogFilePacket(packetInfo) {
+                Bridge.log(
+                    "LIVE: 📦 Packet \(packetInfo.packIndex) received successfully (BES will auto-ACK)"
+                )
+            }
+            switch outcome {
+            case .complete:
+                Bridge.log("LIVE: 📦 File transfer complete: \(packetInfo.fileName)")
+
+                if MentraLiveIncidentPolicy.isRelayFileName(packetInfo.fileName) {
+                    // No relay registered (e.g. the app restarted mid-relay): nothing reached
+                    // Cloud, so success would make the glasses mark the incident uploaded.
+                    Bridge.log("LIVE: Incident log relay without a registered report: \(packetInfo.fileName)")
+                    sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
+                    activeFileTransfers.removeValue(forKey: packetInfo.fileName)
+                    return
+                }
+
+                if let fileData = sess.assembleFile() {
+                    saveReceivedFile(
+                        fileName: packetInfo.fileName, fileData: fileData,
+                        fileType: packetInfo.fileType
                     )
                 }
 
-                if sess.isComplete {
-                    Bridge.log("LIVE: 📦 File transfer complete: \(packetInfo.fileName)")
+                sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: true)
+                activeFileTransfers.removeValue(forKey: packetInfo.fileName)
+            case let .incomplete(missingPackets):
+                Bridge.log(
+                    "LIVE: ❌ File transfer incomplete after final packet. Missing \(missingPackets.count) packets: \(missingPackets)"
+                )
+                Bridge.log("LIVE: ❌ Telling glasses to retry entire transfer")
 
-                    if Self.isIncidentRelayFileName(packetInfo.fileName) {
-                        // No relay registered (e.g. the app restarted mid-relay): nothing reached
-                        // Cloud, so success would make the glasses mark the incident uploaded.
-                        Bridge.log("LIVE: Incident log relay without a registered report: \(packetInfo.fileName)")
-                        sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
-                        activeFileTransfers.removeValue(forKey: packetInfo.fileName)
-                        return
-                    }
-
-                    if let fileData = sess.assembleFile() {
-                        saveReceivedFile(
-                            fileName: packetInfo.fileName, fileData: fileData,
-                            fileType: packetInfo.fileType
-                        )
-                    }
-
-                    sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: true)
-                    activeFileTransfers.removeValue(forKey: packetInfo.fileName)
-                } else if sess.isFinalPacket(Int(packetInfo.packIndex)) {
-                    let missingPackets = sess.missingPacketIndices()
-                    if !missingPackets.isEmpty {
-                        Bridge.log(
-                            "LIVE: ❌ File transfer incomplete after final packet. Missing \(missingPackets.count) packets: \(missingPackets)"
-                        )
-                        Bridge.log("LIVE: ❌ Telling glasses to retry entire transfer")
-
-                        // Tell glasses transfer failed, they will retry
-                        sendTransferCompleteConfirmation(
-                            fileName: packetInfo.fileName, success: false
-                        )
-                        activeFileTransfers.removeValue(forKey: packetInfo.fileName)
-                    }
-                }
-            } else {
+                // Tell glasses transfer failed, they will retry
+                sendTransferCompleteConfirmation(
+                    fileName: packetInfo.fileName, success: false
+                )
+                activeFileTransfers.removeValue(forKey: packetInfo.fileName)
+            case .notAdded:
                 Bridge.log("LIVE: 📦 Duplicate or invalid packet: \(packetInfo.packIndex)")
+            case .inProgress:
+                break
             }
         }
     }
@@ -5918,16 +5000,16 @@ class MentraLiveBase: NSObject, SGCManager {
             // Determine file extension based on type
             var fileExtension = ""
             switch fileType {
-            case K900ProtocolUtils.CMD_TYPE_PHOTO:
+            case K900Codec.CMD_TYPE_PHOTO:
                 // For photos, try to preserve the original extension
                 if let dotIndex = fileName.lastIndex(of: ".") {
                     fileExtension = String(fileName[dotIndex...])
                 } else {
                     fileExtension = ".jpg" // Default to JPEG if no extension
                 }
-            case K900ProtocolUtils.CMD_TYPE_VIDEO:
+            case K900Codec.CMD_TYPE_VIDEO:
                 fileExtension = ".mp4"
-            case K900ProtocolUtils.CMD_TYPE_AUDIO:
+            case K900Codec.CMD_TYPE_AUDIO:
                 fileExtension = ".wav"
             default:
                 // Try to get extension from original filename
@@ -5948,23 +5030,9 @@ class MentraLiveBase: NSObject, SGCManager {
             try fileData.write(to: fileURL)
 
             Bridge.log("LIVE: 💾 Saved file: \(fileURL.path)")
-
-            // Notify about the received file
-            notifyFileReceived(filePath: fileURL.path, fileType: fileType)
-
         } catch {
             Bridge.log("LIVE: Error saving received file: \(fileName), error: \(error)")
         }
-    }
-
-    private func notifyFileReceived(filePath: String, fileType: UInt8) {
-        // Create event based on file type
-        let event: [String: Any] = [
-            "type": "file_received",
-            "filePath": filePath,
-            "fileType": String(format: "0x%02X", fileType),
-            "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
-        ]
     }
 
     func uploadBleIncidentLogRelay(
@@ -6064,7 +5132,7 @@ class MentraLiveBase: NSObject, SGCManager {
         postIncidentLog(
             relay: held.relay, fileName: held.fileName, data: held.data, attemptsLeft: 1
         ) { success, status in
-            let rejected = MentraLiveBase.isPermanentIncidentRejection(status)
+            let rejected = MentraLiveIncidentPolicy.isPermanentRejection(status)
             if rejected {
                 Bridge.log("LIVE: Cloud refused the BES log for \(incidentId): HTTP \(status ?? 0)")
             }
@@ -6105,8 +5173,7 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     private func besHeldFileURL(_ incidentId: String) -> URL? {
-        let safe = incidentId.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return besHeldDir()?.appendingPathComponent(String(safe) + ".json")
+        besHeldDir()?.appendingPathComponent(MentraLiveIncidentPolicy.heldBesFileName(incidentId))
     }
 
     /// Durably store a held BES log so its Cloud POST can survive process death or destroy().
@@ -6176,7 +5243,7 @@ class MentraLiveBase: NSObject, SGCManager {
         )
         postIncidentLog(relay: relay, fileName: fileName, data: bytes, attemptsLeft: 1) { [weak self] success, status in
             guard let self else { return }
-            if success || MentraLiveBase.isPermanentIncidentRejection(status) {
+            if success || MentraLiveIncidentPolicy.isPermanentRejection(status) {
                 Bridge.log("LIVE: Resumed BES log upload finished for \(incidentId): HTTP \(status ?? 0)")
                 try? FileManager.default.removeItem(at: file)
                 self.resumingBesFiles.remove(file.lastPathComponent)
@@ -6189,24 +5256,6 @@ class MentraLiveBase: NSObject, SGCManager {
         }
     }
 
-    /// Who a Core access token speaks for, or nil if it isn't a readable token.
-    static func coreTokenOwner(_ token: String) -> String? {
-        let parts = token.split(separator: ".")
-        guard parts.count >= 2 else { return nil }
-        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let data = Data(base64Encoded: payload),
-              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return nil }
-        return "\(claims["iss"] as? String ?? "")|\(claims["sub"] as? String ?? "")"
-    }
-
-    /// Cloud will refuse these bytes every time: missing report, invalid, conflicting or oversized body.
-    static func isPermanentIncidentRejection(_ status: Int?) -> Bool {
-        guard let status else { return false }
-        return [400, 404, 409, 410, 413, 422].contains(status)
-    }
-
     private func postIncidentLog(
         relay: BleIncidentLogRelayEntry,
         fileName: String,
@@ -6217,17 +5266,9 @@ class MentraLiveBase: NSObject, SGCManager {
         let token = DeviceStore.shared.get("bluetooth", "core_token") as? String ?? ""
         // After a sign-out or Core switch, the current token must not reach the report's Core.
         guard !token.isEmpty,
-              MentraLiveBase.coreTokenOwner(token) == relay.tokenOwner,
-              var components = URLComponents(string: relay.apiBaseUrl)
+              MentraLiveIncidentPolicy.coreTokenOwner(token) == relay.tokenOwner,
+              let url = MentraLiveIncidentPolicy.artifactURL(apiBaseUrl: relay.apiBaseUrl, incidentId: relay.incidentId)
         else {
-            DispatchQueue.main.async { completion(false, nil) }
-            return
-        }
-        let basePath = components.path.hasSuffix("/")
-            ? String(components.path.dropLast())
-            : components.path
-        components.path = basePath + "/api/client/reports/\(relay.incidentId)/artifacts"
-        guard let url = components.url else {
             DispatchQueue.main.async { completion(false, nil) }
             return
         }
@@ -6261,7 +5302,7 @@ class MentraLiveBase: NSObject, SGCManager {
                 if ok {
                     Bridge.log("LIVE: ✅ Incident log BLE relay uploaded (\(relay.kind))")
                     completion(true, statusCode)
-                } else if attemptsLeft > 0, !MentraLiveBase.isPermanentIncidentRejection(statusCode) {
+                } else if attemptsLeft > 0, !MentraLiveIncidentPolicy.isPermanentRejection(statusCode) {
                     self.postIncidentLog(
                         relay: relay, fileName: fileName, data: data, attemptsLeft: attemptsLeft - 1,
                         completion: completion
@@ -7414,17 +6455,6 @@ class MentraLiveBase: NSObject, SGCManager {
         )
     }
 
-    private func discoveredAdvertisementName(
-        _ peripheral: CBPeripheral,
-        advertisementData: [String: Any]
-    ) -> String? {
-        if let name = peripheral.name, !name.isEmpty { return name }
-        if let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String, !name.isEmpty {
-            return name
-        }
-        return nil
-    }
-
     /// Returns true when this advertisement changed the row the scan screen is showing.
     @discardableResult
     private func cacheAdvPairing(
@@ -7538,34 +6568,6 @@ class MentraLiveBase: NSObject, SGCManager {
         Bridge.sendPhotoResponse(json)
     }
 
-    private func emitButtonPress(buttonId: String, pressType: String, timestamp: Int64) {
-        let eventBody: [String: Any] = [
-            "device_model": "Mentra Live",
-            "button_id": buttonId,
-            "press_type": pressType,
-            "timestamp": timestamp,
-        ]
-
-        // emitEvent("onCoreEvent", body: eventBody)
-    }
-
-    private func emitVersionInfo(
-        appVersion: String, buildNumber: String, deviceModel: String, androidVersion: String,
-        otaVersionUrl: String, firmwareVersion: String, bluetoothMacAddress: String
-    ) {
-        let eventBody: [String: Any] = [
-            "app_version": appVersion,
-            "build_number": buildNumber,
-            "device_model": deviceModel,
-            "android_version": androidVersion,
-            "ota_version_url": otaVersionUrl,
-            "firmware_version": firmwareVersion,
-            "bt_mac_address": bluetoothMacAddress,
-        ]
-
-        Bridge.sendVersionInfo(eventBody)
-    }
-
     // MARK: - Cleanup
 
     private func destroy() {
@@ -7592,10 +6594,6 @@ class MentraLiveBase: NSObject, SGCManager {
             stopScan()
             emitStopScanEvent()
         }
-
-        // Stop phone audio monitor
-        phoneAudioMonitor?.stopMonitoring()
-        Bridge.log("LIVE: 🎵 Phone audio monitor stopped")
 
         // Stop all timers
         stopAllTimers()
@@ -7718,67 +6716,9 @@ extension MentraLiveBase {
     }
 }
 
-// MARK: - K900 Protocol Utilities
+// MARK: - Wire negotiation
 
 extension MentraLiveBase {
-    /**
-     * Pack raw byte data with K900 BES2700 protocol format
-     * Format: ## + command_type + length(2bytes) + data + $$
-     */
-    private func packDataCommand(_ data: Data?, cmdType: UInt8) -> Data? {
-        guard let data else { return nil }
-
-        let dataLength = data.count
-
-        // Command structure: ## + type + length(2 bytes) + data + $$
-        var result = Data(capacity: dataLength + 7) // 2(start) + 1(type) + 2(length) + data + 2(end)
-
-        // Start code ##
-        result.append(contentsOf: K900ProtocolUtils.CMD_START_CODE)
-
-        // Command type
-        result.append(cmdType)
-
-        // Length (2 bytes, big-endian)
-        result.append(UInt8((dataLength >> 8) & 0xFF)) // MSB first
-        result.append(UInt8(dataLength & 0xFF)) // LSB second
-
-        // Copy the data
-        result.append(data)
-
-        // End code $$
-        result.append(contentsOf: K900ProtocolUtils.CMD_END_CODE)
-
-        return result
-    }
-
-    /**
-     * Heuristically detect the K900 STRING length field's endianness for a received frame. Mirrors
-     * the firmware and Android codec: a length is plausible when it is non-zero, within the 512-byte
-     * cap, and the full framed command fits inside the buffer; when both fit, prefer the one landing
-     * on the trailing `$$`, then the smaller. Returns (length, isLittleEndian) or nil.
-     */
-    private func k900DetectStringLength(_ bytes: [UInt8]) -> (length: Int, isLe: Bool)? {
-        guard bytes.count >= 7 else { return nil }
-        let leLen = Int(bytes[3]) | (Int(bytes[4]) << 8)
-        let beLen = (Int(bytes[3]) << 8) | Int(bytes[4])
-
-        let leOk = leLen > 0 && leLen <= 512 && leLen + 7 <= bytes.count
-        let beOk = beLen > 0 && beLen <= 512 && beLen + 7 <= bytes.count
-
-        func endsWithEndCode(_ end: Int) -> Bool {
-            end + 1 < bytes.count && bytes[end] == 0x24 && bytes[end + 1] == 0x24
-        }
-
-        if leOk, beOk {
-            if endsWithEndCode(5 + leLen) { return (leLen, true) }
-            if endsWithEndCode(5 + beLen) { return (beLen, false) }
-            return leLen <= beLen ? (leLen, true) : (beLen, false)
-        }
-        if leOk { return (leLen, true) }
-        if beOk { return (beLen, false) }
-        return nil
-    }
 
     /**
      * Parse a `wire_caps` object from a version_info/glasses_ready message and update the negotiated
@@ -7845,14 +6785,22 @@ extension MentraLiveBase {
     /// the full existing remote-wire-reset flow. Keep the physical connection intact,
     /// but mark readiness pending until that new wire epoch has been established.
     private func handleGlassesSessionId(_ json: [String: Any]) {
-        guard let sid = json["sid"] as? String, !sid.isEmpty else { return }
-        let previous = glassesSessionId
-        if sid == previous { return }
-        glassesSessionId = sid
-        if previous == nil, !readinessCompletedThisBleSession {
-            // First sid of a fresh BLE session before readiness completes: the normal
-            // pairing/readiness flow is already running - just record it.
+        let previous: String?
+        let sid: String
+        switch MentraLiveReadiness.sessionIdChange(
+            sid: json["sid"] as? String,
+            previous: glassesSessionId,
+            readinessCompletedThisBleSession: readinessCompletedThisBleSession
+        ) {
+        case .none:
             return
+        case let .record(newSid):
+            glassesSessionId = newSid
+            return
+        case let .restarted(oldSid, newSid):
+            glassesSessionId = newSid
+            previous = oldSid
+            sid = newSid
         }
         Bridge.log(
             "LIVE: 🔁 Glasses session changed (\(previous ?? "<pre-sid build>") -> \(sid)) - " +
@@ -7912,129 +6860,7 @@ extension MentraLiveBase {
         }
     }
 
-    /**
-     * Pack raw byte data with K900 BES2700 protocol format for phone-to-device communication
-     * Format: ## + command_type + length(2bytes) + data + $$
-     * Uses little-endian byte order for length field
-     */
-    private func packDataToK900(_ data: Data?, cmdType: UInt8, littleEndian: Bool = false) -> Data? {
-        guard let data else { return nil }
-
-        let dataLength = data.count
-
-        // Command structure: ## + type + length(2 bytes) + data + $$
-        var result = Data(capacity: dataLength + 7) // 2(start) + 1(type) + 2(length) + data + 2(end)
-
-        // Start code ##
-        result.append(contentsOf: K900ProtocolUtils.CMD_START_CODE)
-
-        // Command type
-        result.append(cmdType)
-
-        // Length (2 bytes, negotiated endianness)
-        if littleEndian {
-            result.append(UInt8(dataLength & 0xFF)) // LSB first
-            result.append(UInt8((dataLength >> 8) & 0xFF)) // MSB second
-        } else {
-            result.append(UInt8((dataLength >> 8) & 0xFF)) // MSB first
-            result.append(UInt8(dataLength & 0xFF)) // LSB second
-        }
-
-        // Copy the data
-        result.append(data)
-
-        // End code $$
-        result.append(contentsOf: K900ProtocolUtils.CMD_END_CODE)
-
-        return result
-    }
-
-    /**
-     * Pack a JSON string for phone-to-K900 device communication
-     * 1. Wrap with C-field: {"C": jsonData}
-     * 2. Then pack with BES2700 protocol using little-endian: ## + type + length + {"C": jsonData} + $$
-     */
-    func packJson(
-        _ jsonData: String?,
-        wakeUp: Bool = false,
-        bridgeLogging: Bool = true
-    ) -> Data? {
-        guard let jsonData else { return nil }
-
-        do {
-            // First wrap with C-field
-            var wrapper: [String: Any] = [K900ProtocolUtils.FIELD_C: jsonData]
-            if wakeUp {
-                wrapper["W"] = 1 // Add W field as seen in MentraLiveSGC (optional)
-            }
-
-            // Convert to string
-            let jsonData = try JSONSerialization.data(withJSONObject: wrapper)
-            guard let wrappedJson = String(data: jsonData, encoding: .utf8) else { return nil }
-
-            // Then pack with BES2700 protocol format using the negotiated endianness
-            let jsonBytes = wrappedJson.data(using: .utf8)!
-            return packDataToK900(
-                jsonBytes,
-                cmdType: K900ProtocolUtils.CMD_TYPE_STRING,
-                littleEndian: peerK900Le
-            )
-
-        } catch {
-            transportLog(
-                "Error creating JSON wrapper for K900: \(error)",
-                bridgeLogging: bridgeLogging
-            )
-            return nil
-        }
-    }
-
-    /**
-     * Create a C-wrapped JSON object ready for protocol formatting
-     * Format: {"C": content}
-     */
-    private func createCWrappedJson(_ content: String) -> String? {
-        do {
-            let wrapper: [String: Any] = [K900ProtocolUtils.FIELD_C: content]
-            let jsonData = try JSONSerialization.data(withJSONObject: wrapper)
-            return String(data: jsonData, encoding: .utf8)
-        } catch {
-            Bridge.log("Error creating C-wrapped JSON: \(error)")
-            return nil
-        }
-    }
-
-    /**
-     * Check if data follows the K900 BES2700 protocol format
-     * Verifies if data starts with ## markers
-     */
-    private func isK900ProtocolFormat(_ data: Data?) -> Bool {
-        guard let data, data.count >= 7 else { return false }
-
-        let bytes = [UInt8](data)
-        return bytes[0] == K900ProtocolUtils.CMD_START_CODE[0]
-            && bytes[1] == K900ProtocolUtils.CMD_START_CODE[1]
-    }
-
     // MARK: - Glasses media volume (K900)
-
-    private func k900JsonInt(_ json: [String: Any], _ key: String) -> Int? {
-        if let v = json[key] as? Int { return v }
-        if let n = json[key] as? NSNumber { return n.intValue }
-        return nil
-    }
-
-    /// Parse K900 `B` field as dictionary or JSON string.
-    private func k900ParseBody(_ body: Any?) -> [String: Any]? {
-        if let d = body as? [String: Any] { return d }
-        if let s = body as? String,
-           let data = s.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        {
-            return obj
-        }
-        return nil
-    }
 
     private func cancelGlassesMediaVolumeTimeout() {
         glassesMediaVolumeTimeoutWorkItem?.cancel()
@@ -8103,39 +6929,38 @@ extension MentraLiveBase {
     private func handleHeartbeat(ready readyResponse: Int, percentage: Int, charging chargingBit: Bool?) {
         // Without a charging bit, keep the last known state instead of defaulting to not-charging.
         let charging = chargingBit ?? self.charging
-
-        // SOC is still booting
-        if readyResponse == 0 {
+        let markSocBooting = {
             Bridge.log("LIVE: K900 SOC not ready (ready=0)")
-            fullyBooted = false
+            self.fullyBooted = false
             Bridge.sendTypedMessage("glasses_not_ready", body: [:])
-
-            // Check for low battery during pairing
-            if percentage > 0, percentage <= 20 {
-                Bridge.sendPairFailureEvent("errors:pairingBatteryTooLow")
-                return
+        }
+        let updateBattery = { (level: Int?) in
+            if let level {
+                self.updateBatteryStatus(level: level, isCharging: charging)
             }
         }
 
-        // Update battery status if we have valid data
-        if percentage > 0 {
-            updateBatteryStatus(level: percentage, isCharging: charging)
-        }
-
-        if readyResponse == 1 {
+        switch MentraLiveReadiness.heartbeatAction(ready: readyResponse, percentage: percentage, fullyBooted: fullyBooted) {
+        case .batteryTooLowToPair:
+            markSocBooting()
+            Bridge.sendPairFailureEvent("errors:pairingBatteryTooLow")
+        case let .socBooting(level):
+            markSocBooting()
+            updateBattery(level)
+        case let .socReady(level, sendPhoneReady):
+            updateBattery(level)
             Bridge.log("K900 SOC ready")
-            // Only send phone_ready if we haven't already established connection
-            // This prevents re-initialization on every heartbeat after initial connection
-            // The ready flag is reset on disconnect/reconnect, so this won't prevent proper reconnection
-            if !fullyBooted {
-                sendPhoneReady(reason: "SOC ready")
+            if sendPhoneReady {
+                self.sendPhoneReady(reason: "SOC ready")
             }
+        case let .batteryOnly(level):
+            updateBattery(level)
         }
     }
 
     /// A BES touchpad gesture, as a touch_event for the frontend.
     private func handleTouchGesture(_ gestureType: Int) {
-        guard let gestureName = mapK900GestureType(gestureType) else {
+        guard let gestureName = K900Codec.gestureName(gestureType) else {
             Bridge.log("Unknown K900 gesture type: \(gestureType)")
             return
         }
@@ -8306,16 +7131,11 @@ extension MentraLiveBase {
                 payload["W"] = 1
             }
             let commandData = try JSONSerialization.data(withJSONObject: payload)
-            guard
-                let packet = packDataToK900(
-                    commandData,
-                    cmdType: K900ProtocolUtils.CMD_TYPE_STRING,
-                    littleEndian: peerK900Le
-                )
-            else {
-                Bridge.log("LIVE: Failed to pack raw K900 command")
-                return false
-            }
+            let packet = K900Codec.pack(
+                commandData,
+                cmdType: K900Codec.CMD_TYPE_STRING,
+                littleEndian: peerK900Le
+            )
             queueSend(packet, id: "-1", trace: nil, onDequeued: onDequeued)
             return true
         } catch {
@@ -8443,59 +7263,6 @@ extension MentraLiveBase {
             body["timestamp"] = Int64(Date().timeIntervalSince1970 * 1000)
         }
         Bridge.sendVideoRecordingStatus(body)
-    }
-
-    /**
-     * Check if a JSON string is already properly formatted for K900 protocol
-     */
-    private func isCWrappedJson(_ jsonStr: String) -> Bool {
-        do {
-            guard let data = jsonStr.data(using: .utf8) else { return false }
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-
-            // Check for simple C-wrapping {"C": "content"} - only one field
-            if let json, json.keys.contains(K900ProtocolUtils.FIELD_C), json.count == 1 {
-                return true
-            }
-
-            // Check for full K900 format {"C": "command", "V": val, "B": body}
-            if let json,
-               json.keys.contains(K900ProtocolUtils.FIELD_C),
-               json.keys.contains(K900ProtocolUtils.FIELD_V),
-               json.keys.contains(K900ProtocolUtils.FIELD_B)
-            {
-                return true
-            }
-
-            return false
-        } catch {
-            return false
-        }
-    }
-
-    /**
-     * Extract payload from K900 protocol formatted data received from device
-     * Uses little-endian byte order for length field
-     */
-    private func extractPayloadFromK900(_ protocolData: Data?) -> Data? {
-        guard let protocolData,
-              isK900ProtocolFormat(protocolData),
-              protocolData.count >= 7
-        else {
-            return nil
-        }
-
-        let bytes = [UInt8](protocolData)
-
-        // Extract length (little-endian for device-to-phone)
-        let length = Int(bytes[3]) | (Int(bytes[4]) << 8)
-
-        if length + 7 > protocolData.count {
-            return nil // Invalid length
-        }
-
-        // Extract payload
-        return protocolData.subdata(in: 5 ..< (5 + length))
     }
 
     private func sendUserSettings() {
@@ -8665,10 +7432,10 @@ extension MentraLiveBase {
     /// show that the request did not take.
     private func handleWearTuningState(_ body: [String: Any], intervalMs: Int?, generation: Int?, status: Int?) {
         let state: [String: Any] = [
-            "enabled": (k900JsonInt(body, "enabled") ?? 0) != 0,
+            "enabled": (K900Codec.jsonInt(body, "enabled") ?? 0) != 0,
             "interval": intervalMs ?? 0,
-            "count": k900JsonInt(body, "count") ?? 0,
-            "majority": k900JsonInt(body, "majority") ?? 0,
+            "count": K900Codec.jsonInt(body, "count") ?? 0,
+            "majority": K900Codec.jsonInt(body, "majority") ?? 0,
             "generation": generation ?? 0,
             "accepted": (status ?? 0) == 0,
         ]
@@ -9097,36 +7864,6 @@ extension MentraLiveBase {
             json["authToken"] = authToken
         }
         sendJson(json, wakeUp: true)
-    }
-}
-
-// MARK: - PhoneAudioMonitorListener
-
-extension MentraLiveBase: PhoneAudioMonitorListener {
-    /// Handle phone audio playback state changes
-    /// Called by PhoneAudioMonitor when phone starts/stops playing audio
-    ///
-    /// State machine logic:
-    /// - When phone starts playing audio: suspend LC3 mic if it was running
-    /// - When phone stops playing audio: resume LC3 mic if it was suspended
-    func onPhoneAudioStateChanged(isPlaying: Bool) {
-        Bridge.log("LIVE: 🎵 Phone audio state changed: \(isPlaying ? "PLAYING" : "STOPPED")")
-
-        if isPlaying {
-            // Phone started playing audio - suspend mic if it was running
-            if micIntentEnabled && !micSuspendedForAudio {
-                Bridge.log("LIVE: 🎤 Phone audio started - suspending LC3 mic to avoid MCU overload")
-                stopMicBeat()
-                micSuspendedForAudio = true
-            }
-        } else {
-            // Phone stopped playing audio - resume mic if it was suspended
-            if micIntentEnabled && micSuspendedForAudio {
-                Bridge.log("LIVE: 🎤 Phone audio stopped - resuming LC3 mic")
-                micSuspendedForAudio = false
-                startMicBeat()
-            }
-        }
     }
 }
 

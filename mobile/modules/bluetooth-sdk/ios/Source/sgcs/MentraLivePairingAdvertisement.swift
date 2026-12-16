@@ -210,6 +210,18 @@ enum MentraLiveConnectionAttemptPolicy {
     /// connect itself stays armed.
     static let pendingReconnectSettleMs = 181_000
 
+    enum ReconnectPlan: Equatable {
+        /// The manager is dead.
+        case killed
+        /// The saved glasses are in a pairing window or no longer accept this phone.
+        /// `watchScan`: watch their advertisement while pairing is paused.
+        case blocked(watchScan: Bool)
+        /// A newer attempt is already connecting or linked.
+        case joinPending
+        /// Connect to the saved glasses: directly, else by scanning for their name.
+        case attempt
+    }
+
     /// Whether an unexpected link loss should re-arm a pending connection to the same
     /// peripheral. iOS completes a pending `connect` whenever the glasses advertise again,
     /// even while the app is suspended (phone locked), and wakes the app to handle it. A scan
@@ -218,12 +230,39 @@ enum MentraLiveConnectionAttemptPolicy {
     /// Whether `handleReconnection` starts an attempt. A disconnect or connect failure passes the
     /// peripheral it just cleared and always does. Without one (a refusal retry, a timeout, a
     /// pairing pause's end), a pending connect or a link may be newer than the caller: join it.
-    static func shouldStartReconnect(
+    static func reconnectPlan(
+        isKilled: Bool,
+        automaticConnectBlocked: Bool,
+        pairingPaused: Bool,
         forDroppedPeripheral: Bool,
         isConnecting: Bool,
         hasLinkedPeripheral: Bool
-    ) -> Bool {
-        forDroppedPeripheral || (!isConnecting && !hasLinkedPeripheral)
+    ) -> ReconnectPlan {
+        if isKilled { return .killed }
+        if automaticConnectBlocked { return .blocked(watchScan: pairingPaused) }
+        if !forDroppedPeripheral, isConnecting || hasLinkedPeripheral { return .joinPending }
+        return .attempt
+    }
+
+    enum LinkLostAction: Equatable {
+        /// Nothing more: the connect failure stopped reconnecting, or the manager is dead.
+        case stayDisconnected
+        /// The secure pairing link dropped before the owner commit: the system pairing sheet was
+        /// dismissed, or the bond never finished. Reconnecting would leave the loading screen up.
+        case failPairing
+        case reconnect
+    }
+
+    /// After a link loss or a failed connect, once the failure itself was handled.
+    static func linkLostAction(
+        connectFailureStops: Bool,
+        waitingForOwnerCommit: Bool,
+        explicitPairing: Bool,
+        isKilled: Bool
+    ) -> LinkLostAction {
+        if connectFailureStops { return .stayDisconnected }
+        if waitingForOwnerCommit, explicitPairing { return .failPairing }
+        return isKilled ? .stayDisconnected : .reconnect
     }
 
     static func shouldReconnectDirectly(
@@ -332,11 +371,36 @@ enum MentraLiveConnectionAttemptPolicy {
         return selectedCapability == nil ? .awaitPairingInfo : .ready
     }
 
-    /// `pair_select` tells the glasses this link is the user's explicit choice (pairing spec V4).
-    /// Once per BLE session, only on an explicit attempt to secure glasses, never on an
-    /// automatic reconnect. Mirrors Android `MentraLiveOwnerLossPolicy.shouldSendPairSelect`.
-    static func shouldSendPairSelect(explicitPairing: Bool, securePairingTarget: Bool) -> Bool {
-        explicitPairing && securePairingTarget
+    /// The pairing messages a link sends now.
+    struct PairingSessionMessages: OptionSet, Equatable {
+        let rawValue: Int
+        /// `phone_hello`, which each model sends its own way (Mentra Live 2 sends none).
+        static let hello = PairingSessionMessages(rawValue: 1 << 0)
+        /// `pair_select` (Mentra Live) or `bes.pair` (Mentra Live 2).
+        static let pairSelect = PairingSessionMessages(rawValue: 1 << 1)
+    }
+
+    /// Glasses speak the pairing protocol when they are the secure target, ran secure firmware last
+    /// time, sent a secure `pairing_info` on this link, or just showed a secure trailer; the trailer
+    /// is only a hint to speak it at all. `pair_select` tells the glasses this link is the user's
+    /// explicit choice (pairing spec V4): once per BLE session, only on an explicit attempt to
+    /// secure glasses, never on an automatic reconnect. Mirrors Android
+    /// `MentraLiveOwnerLossPolicy.shouldSendPairSelect`.
+    static func pairingSessionMessages(
+        securePairingTarget: Bool,
+        savedGlassesSecureFirmware: Bool,
+        pairingInfoSeenThisSession: Bool,
+        recentSecureTrailer: Bool,
+        explicitPairing: Bool,
+        pairSelectSent: Bool
+    ) -> PairingSessionMessages {
+        guard securePairingTarget || savedGlassesSecureFirmware || pairingInfoSeenThisSession || recentSecureTrailer
+        else { return [] }
+        var messages: PairingSessionMessages = [.hello]
+        if !pairSelectSent, explicitPairing, securePairingTarget {
+            messages.insert(.pairSelect)
+        }
+        return messages
     }
 
     /// `pair_failure.code` when an explicit iOS attempt hits a Bluetooth key the glasses deleted.

@@ -153,13 +153,13 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
     }
 
     func testAdvertisementModelIdIsAuthoritative() {
-        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: 1, name: "MentraLive2_03BE"), "Mentra Live")
-        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: 2, name: "Mentra_Live_03BE"), "Mentra Live 2")
-        XCTAssertNil(MentraLive.modelForAdvertisement(modelId: 3, name: "Mentra_Live_03BE"))
-        XCTAssertNil(MentraLive.modelForAdvertisement(modelId: 3, name: "MentraLive2_03BE"))
-        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: nil, name: "Mentra_Live_03BE"), "Mentra Live")
-        XCTAssertEqual(MentraLive.modelForAdvertisement(modelId: nil, name: "MentraLive2_03BE"), "Mentra Live 2")
-        XCTAssertNil(MentraLive.modelForAdvertisement(modelId: nil, name: "FutureGlasses"))
+        XCTAssertEqual(MentraLiveAdvertisement.modelForAdvertisement(modelId: 1, name: "MentraLive2_03BE"), "Mentra Live")
+        XCTAssertEqual(MentraLiveAdvertisement.modelForAdvertisement(modelId: 2, name: "Mentra_Live_03BE"), "Mentra Live 2")
+        XCTAssertNil(MentraLiveAdvertisement.modelForAdvertisement(modelId: 3, name: "Mentra_Live_03BE"))
+        XCTAssertNil(MentraLiveAdvertisement.modelForAdvertisement(modelId: 3, name: "MentraLive2_03BE"))
+        XCTAssertEqual(MentraLiveAdvertisement.modelForAdvertisement(modelId: nil, name: "Mentra_Live_03BE"), "Mentra Live")
+        XCTAssertEqual(MentraLiveAdvertisement.modelForAdvertisement(modelId: nil, name: "MentraLive2_03BE"), "Mentra Live 2")
+        XCTAssertNil(MentraLiveAdvertisement.modelForAdvertisement(modelId: nil, name: "FutureGlasses"))
     }
 
     func testManufacturerDataClassifiesBeforeTheName() {
@@ -188,11 +188,11 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
     }
 
     func testBluetoothNameSaysWhichMentraLive() {
-        XCTAssertEqual(MentraLive.modelForName("MentraLive2_03BE"), "Mentra Live 2")
-        XCTAssertEqual(MentraLive.modelForName("Mentra_Live_03BE"), "Mentra Live")
-        XCTAssertEqual(MentraLive.modelForName("MENTRA_LIVE_BLE_E511"), "Mentra Live")
-        XCTAssertNil(MentraLive.modelForName(nil))
-        XCTAssertNil(MentraLive.modelForName("FutureGlasses"))
+        XCTAssertEqual(MentraDiscovery.knownNameModel("MentraLive2_03BE"), "Mentra Live 2")
+        XCTAssertEqual(MentraDiscovery.knownNameModel("Mentra_Live_03BE"), "Mentra Live")
+        XCTAssertEqual(MentraDiscovery.knownNameModel("MENTRA_LIVE_BLE_E511"), "Mentra Live")
+        XCTAssertNil(MentraDiscovery.knownNameModel(nil))
+        XCTAssertNil(MentraDiscovery.knownNameModel("FutureGlasses"))
         // The rule older app versions apply: any name starting with mentra_live, any case.
         XCTAssertFalse("MentraLive2_03BE".lowercased().hasPrefix("mentra_live"))
     }
@@ -369,14 +369,6 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
         XCTAssertEqual(Policy.persistedYieldRemainingMs(untilWallMs: now + 10, nowWallMs: now, pauseMs: 0), 0)
     }
 
-    func testPairSelectGoesOnlyWithAnExplicitAttemptToSecureGlasses() {
-        typealias Policy = MentraLiveConnectionAttemptPolicy
-        XCTAssertTrue(Policy.shouldSendPairSelect(explicitPairing: true, securePairingTarget: true))
-        XCTAssertFalse(Policy.shouldSendPairSelect(explicitPairing: false, securePairingTarget: true))
-        XCTAssertFalse(Policy.shouldSendPairSelect(explicitPairing: true, securePairingTarget: false))
-        XCTAssertFalse(Policy.shouldSendPairSelect(explicitPairing: false, securePairingTarget: false))
-    }
-
     func testParkedSecureReadinessAlwaysHasABondWaitDeadline() {
         typealias Policy = MentraLiveConnectionAttemptPolicy
         // glasses_ready parks exactly when the attempt is explicit and the target secure; the
@@ -388,37 +380,6 @@ final class MentraLivePairingAdvertisementTests: XCTestCase {
 
     func testTheStaleBondCodeMatchesTheAppContract() {
         XCTAssertEqual(MentraLiveConnectionAttemptPolicy.iosForgetPairingCode, "ios_forget_pairing")
-    }
-
-    func testAuthFailureClassifierCoversError14AndInsufficientSecurityOnly() {
-        XCTAssertTrue(MentraLive.isPairingAuthFailure(
-            NSError(domain: CBErrorDomain, code: CBError.peerRemovedPairingInformation.rawValue)
-        ))
-        XCTAssertTrue(MentraLive.isPairingAuthFailure(
-            NSError(domain: CBATTErrorDomain, code: CBATTError.insufficientAuthentication.rawValue)
-        ))
-        XCTAssertTrue(MentraLive.isPairingAuthFailure(
-            NSError(domain: CBATTErrorDomain, code: CBATTError.insufficientEncryption.rawValue)
-        ))
-        // A plain remote disconnect (the glasses' 0x14 refusal) and timeouts are not.
-        XCTAssertFalse(MentraLive.isPairingAuthFailure(
-            NSError(domain: CBErrorDomain, code: CBError.peripheralDisconnected.rawValue)
-        ))
-        XCTAssertFalse(MentraLive.isPairingAuthFailure(
-            NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue)
-        ))
-        XCTAssertFalse(MentraLive.isPairingAuthFailure(nil))
-    }
-
-    func testALinkTheGlassesEndBeforeItsServiceIsTheirRefusal() {
-        let disconnected = NSError(domain: CBErrorDomain, code: CBError.peripheralDisconnected.rawValue)
-        XCTAssertTrue(MentraLive.isRefusedBeforeService(disconnected, droppedBeforeService: true))
-        // An owner's session finds the service first; a timeout is the radio; nil is our own cancel.
-        XCTAssertFalse(MentraLive.isRefusedBeforeService(disconnected, droppedBeforeService: false))
-        XCTAssertFalse(MentraLive.isRefusedBeforeService(
-            NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue), droppedBeforeService: true
-        ))
-        XCTAssertFalse(MentraLive.isRefusedBeforeService(nil, droppedBeforeService: true))
     }
 
     func testReadsTheOwnerChangedFlagAndWindowIdFromTheV4Trailer() {
