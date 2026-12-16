@@ -921,12 +921,12 @@ export class ElevenLabsController {
     this.captureDrainChain = this.captureDrainChain.then(() => this.drainCaptureOnce()).catch(() => {})
   }
 
-  private async drainCaptureOnce(): Promise<void> {
-    if (!this.captureWriter || this.captureWriteErrored) return
+  private async drainCaptureOnce(writer = this.captureWriter): Promise<void> {
+    if (!writer || this.captureWriteErrored) return
     while (this.captureChunks.length > 0) {
       const buf = this.takeCaptureBuffer()
       try {
-        await this.captureWriter.write(buf)
+        await writer.write(buf)
         this.capturePcmBytes += buf.length
       } catch (error) {
         this.captureWriteErrored = true
@@ -971,7 +971,7 @@ export class ElevenLabsController {
     this.captureWriter = null
     try {
       await this.captureDrainChain
-      await this.drainCaptureOnce()
+      await this.drainCaptureOnce(writer)
       if (this.capturePcmBytes < 2 || this.captureWriteErrored) {
         await writer.abort().catch(() => {})
         this.recording = this.captureWriteErrored

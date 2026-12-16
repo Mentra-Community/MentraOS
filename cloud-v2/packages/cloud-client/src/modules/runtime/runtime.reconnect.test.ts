@@ -114,6 +114,7 @@ class FakeSocket implements WebSocketLike {
 }
 
 const ACK: ConnectionAck = { sessionId: "sess-1", negotiatedVersion: "2.0.0" };
+const TRANSCRIPTION: AudioSubscription = { kind: "transcription", language: { mode: "auto" } };
 const ACK_WITH_AUDIO: ConnectionAck = {
   sessionId: "sess-udp",
   negotiatedVersion: "2.0.0",
@@ -203,6 +204,7 @@ describe("Runtime transcript delivery survives a multi-attempt reconnect", () =>
   test("initial and reconnected sessions use WS until their own UDP probe is acknowledged", async () => {
     const socket = new FakeSocket();
     const udpSent: Uint8Array[] = [];
+    const activeIntervals = new Set<object>();
     let created = 0;
     const ws = (_url: string): WebSocketLike => {
       created += 1;
@@ -234,6 +236,17 @@ describe("Runtime transcript delivery survives a multi-attempt reconnect", () =>
       maps: new Maps({ http: fakeHttp() }),
       tts: fakeTts(),
       audio: new UdpAudio({ udp: () => recordingUdp(udpSent) }),
+      timers: {
+        ...systemTimers,
+        setInterval() {
+          const handle = {};
+          activeIntervals.add(handle);
+          return handle;
+        },
+        clearInterval(handle) {
+          activeIntervals.delete(handle as object);
+        },
+      },
       logger: noopLogger,
       forceRefreshToken: async () => "tok",
     });
@@ -252,6 +265,11 @@ describe("Runtime transcript delivery survives a multi-attempt reconnect", () =>
     socket.handshake(ACK_WITH_AUDIO);
     await connectedPromise;
     expect(runtime.getStatus()).toEqual({ status: "connected", audioTransport: "ws" });
+    expect(udpSent).toHaveLength(0);
+    expect(activeIntervals.size).toBe(0);
+    await runtime.setSubscriptions([TRANSCRIPTION]);
+    expect(udpSent).toHaveLength(1);
+    expect(activeIntervals.size).toBe(1);
     const firstProbeId = readProbeId(udpSent.at(-1)!);
     acknowledgeUdpProbe(socket, firstProbeId);
     expect(runtime.getStatus().audioTransport).toBe("udp");
@@ -270,6 +288,9 @@ describe("Runtime transcript delivery survives a multi-attempt reconnect", () =>
     acknowledgeUdpProbe(socket, readProbeId(udpSent.at(-1)!));
     expect(runtime.getStatus().audioTransport).toBe("udp");
 
+    await runtime.setSubscriptions([]);
+    expect(activeIntervals.size).toBe(0);
+    expect(runtime.getStatus().audioTransport).toBe("ws");
     runtime.close();
     expect(runtime.getStatus()).toEqual({ status: "disconnected", audioTransport: "none" });
     expect(statuses).toContainEqual({ status: "connected", audioTransport: "ws" });
@@ -297,6 +318,7 @@ describe("Runtime transcript delivery survives a multi-attempt reconnect", () =>
 
     const emitter = new RuntimeEmitter();
     const subscriptions = new Subscriptions({ http: fakeHttp() });
+    await subscriptions.set([TRANSCRIPTION], ACK_WITH_AUDIO.sessionId);
     const connection = new Connection({
       ws,
       url: "wss://example.test/ws",

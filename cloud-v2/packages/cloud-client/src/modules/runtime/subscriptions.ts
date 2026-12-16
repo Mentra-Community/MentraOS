@@ -107,7 +107,9 @@ export class Subscriptions {
    */
   private async send(sessionId: string): Promise<void> {
     const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 45_000];
-    for (let attempt = 0; ; attempt++) {
+    let versionCorrected = false;
+    let sessionRetries = 0;
+    while (true) {
       // The full-replace PUT is idempotent: replaying it lands the same state,
       // so the HTTP helper may retry it on transient network failure too.
       const res = await this.http.put<{
@@ -126,14 +128,23 @@ export class Subscriptions {
       if (res?.applied !== false) return;
 
       if (res.reason === "stale-version") {
+        if (versionCorrected) {
+          throw new Error("The cloud rejected the corrected audio subscription version");
+        }
+        const nextVersion = Math.max(this.version, res.version) + 1;
+        if (!Number.isSafeInteger(res.version) || res.version < 0 || !Number.isSafeInteger(nextVersion)) {
+          throw new Error("The cloud returned an invalid audio subscription version");
+        }
         // The cloud holds a newer version for this session (e.g. a replayed
         // older write). Adopt its counter and go strictly above it.
-        this.version = Math.max(this.version, res.version) + 1;
+        this.version = nextVersion;
+        versionCorrected = true;
         continue;
       }
 
-      const delay = RETRY_DELAYS_MS[attempt];
+      const delay = RETRY_DELAYS_MS[sessionRetries];
       if (res.reason !== "stale-session" || delay === undefined) return;
+      sessionRetries += 1;
       await new Promise<void>((resolve) => this.timers.setTimeout(resolve, delay));
     }
   }

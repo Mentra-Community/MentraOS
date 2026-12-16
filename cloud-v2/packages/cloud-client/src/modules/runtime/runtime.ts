@@ -416,16 +416,16 @@ export class Runtime implements RuntimeModule {
    * path idle.
    */
   private configureAudio(ack: ConnectionAck): void {
+    this.stopUdpLiveness();
     if (ack.audio) {
       this.audio.configure(ack.audio);
       // Configured credentials do not prove DNS/connect or UDP delivery works.
       // Use the already-open WS while probes establish the new UDP route.
       this.updateStatus({ audioTransport: this.connection.isOpen ? "ws" : "none" });
-      this.startUdpLiveness();
+      this.reconcileUdpLiveness();
       return;
     }
     this.audio.close();
-    this.stopUdpLiveness();
     this.updateStatus({ audioTransport: "none" });
   }
 
@@ -461,7 +461,9 @@ export class Runtime implements RuntimeModule {
     if (!ack) {
       throw new Error("Cannot set subscriptions before the session is connected");
     }
-    await this.subscriptions.set(subs, ack.sessionId);
+    const update = this.subscriptions.set(subs, ack.sessionId);
+    this.reconcileUdpLiveness();
+    await update;
   }
 
   /** Encrypt and send one audio frame over the UDP path (see RuntimeModule). */
@@ -566,8 +568,15 @@ export class Runtime implements RuntimeModule {
     this.emitter.emit("status", { ...snapshot });
   }
 
-  private startUdpLiveness(): void {
-    this.stopUdpLiveness();
+  private reconcileUdpLiveness(): void {
+    if (!this.connection.isOpen || this.audio.sessionTag === null) return;
+    if (this.subscriptions.currentSet().length === 0) {
+      this.stopUdpLiveness();
+      this.updateStatus({ audioTransport: "ws" });
+      return;
+    }
+    if (this.udpProbeTimer !== null) return;
+
     this.udpProbeStartedAt = Date.now();
     this.lastUdpAckAt = 0;
     this.sendUdpProbe();
