@@ -281,26 +281,43 @@ final class K900FileFrameAssembler {
 
 /// When Mentra Live 2's message channel opens again: a channel that closes or fails to open while
 /// GATT is still up is opened again after a delay, from `firstDelayMs` doubling to `maxDelayMs`.
+/// A reopen belongs to the link it was planned on: once that link goes down (`reset`), it is no
+/// longer due, so it can't open the channel on a link that is still connecting, nor on the next one.
 /// The Kotlin port's `MessageChannelReopen`.
 struct MessageChannelReopen {
     static let firstDelayMs = 1000
     static let maxDelayMs = 30000
 
+    /// A planned reopen: open the channel again after `delayMs`, if it is still due then.
+    struct Planned {
+        let delayMs: Int
+        fileprivate let link: Int
+    }
+
     private var delayMs = MessageChannelReopen.firstDelayMs
+    /// Counts the links gone down, so a reopen planned on one is never due on another.
+    private var link = 0
 
     /// The channel opened: the next close waits the shortest.
     mutating func opened() {
         delayMs = Self.firstDelayMs
     }
 
-    /// The channel closed, or didn't open, with GATT up: how long until it opens again.
-    mutating func closed() -> Int {
+    /// The channel closed, or didn't open, with GATT up: when to open it again.
+    mutating func closed() -> Planned {
         defer { delayMs = min(delayMs * 2, Self.maxDelayMs) }
-        return delayMs
+        return Planned(delayMs: delayMs, link: link)
     }
 
-    /// The link went down: the next connection starts from the shortest delay.
+    /// Whether `planned` is still for this link.
+    func isDue(_ planned: Planned) -> Bool {
+        planned.link == link
+    }
+
+    /// The link went down: reopens planned on it are no longer due, and the next connection starts
+    /// from the shortest delay.
     mutating func reset() {
         delayMs = Self.firstDelayMs
+        link += 1
     }
 }

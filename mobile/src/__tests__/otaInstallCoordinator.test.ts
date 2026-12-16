@@ -3323,7 +3323,11 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     startLive2Bes()
     await flushNativeStartPromise()
     useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
-    useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+    // The new session clears the versions it cached, then the glasses report theirs.
+    useGlassesStore
+      .getState()
+      .setGlassesInfo({connection: {state: "connected", fullyBooted: true}, besFirmwareVersion: ""})
+    useGlassesStore.getState().setGlassesInfo({besFirmwareVersion: "3.5.0.3036"})
     // Burned, but not Done until the glasses report the new version.
     expect(otaInstallCoordinator.snapshot().parts).toEqual([
       {kind: "bes", state: "active", phase: "install", percent: null},
@@ -3336,6 +3340,22 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     expect(snapshot.parts).toEqual([{kind: "bes", state: "failed", phase: null, percent: null}])
   })
 
+  it("says the BES wasn't confirmed, not the cached version, when the glasses never report after the restart", async () => {
+    mockPhoneBesInstall.mockImplementation(async (_result: unknown, onStatus: PublishStatus) => {
+      onStatus(besStatus({stepPercent: 100, status: "step_complete"}))
+      return {filePath: "/docs/ota_artifacts/bes", applyConfirmed: true}
+    })
+    startLive2Bes()
+    await flushNativeStartPromise()
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+    await jest.advanceTimersByTimeAsync(25_000)
+    const snapshot = otaInstallCoordinator.snapshot()
+    expect(snapshot.displayState).toBe("failed")
+    expect(snapshot.errorMsg).toContain("not confirmed")
+    expect(snapshot.errorMsg).not.toContain("3.5.0.3036")
+  })
+
   it("stays unfinished through the auto-chain's 750 ms finish while the glasses report the old BES, then fails", async () => {
     mockPhoneBesInstall.mockImplementation(async (_result: unknown, onStatus: PublishStatus) => {
       onStatus(besStatus({stepPercent: 100, status: "step_complete"}))
@@ -3345,7 +3365,11 @@ describe("OtaInstallCoordinator Live 2 BES over phone BLE", () => {
     startLive2Bes()
     await flushNativeStartPromise()
     useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
-    useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+    // The new session clears the versions it cached, then the glasses report theirs.
+    useGlassesStore
+      .getState()
+      .setGlassesInfo({connection: {state: "connected", fullyBooted: true}, besFirmwareVersion: ""})
+    useGlassesStore.getState().setGlassesInfo({besFirmwareVersion: "3.5.0.3036"})
     await jest.advanceTimersByTimeAsync(5_000)
     expect(otaInstallCoordinator.snapshot().displayState).toBe("restarting")
     expect(consumer.finishes()).toBe(0)

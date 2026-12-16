@@ -109,13 +109,16 @@ class MentraLive2: MentraLiveBase {
         }
     }
 
-    /// The message channel closed, or didn't open, with GATT up: open it again later.
+    /// The message channel closed, or didn't open, with GATT up: open it again later, on this link
+    /// only. The BES closes the channel just before the link drops when it restarts, and the
+    /// reconnect sets `connectedPeripheral` while it is still connecting: an open then never
+    /// completes and holds the open queue, so the next link's `gattReady` couldn't open it.
     private func reopenMessageChannelLater() {
         guard connectedPeripheral != nil, messageChannel == nil else { return }
-        let delayMs = messageChannelReopen.closed()
-        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in \(delayMs) ms")
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
-            guard let self, self.connectedPeripheral != nil else { return }
+        let planned = messageChannelReopen.closed()
+        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in \(planned.delayMs) ms")
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(planned.delayMs)) { [weak self] in
+            guard let self, self.messageChannelReopen.isDue(planned) else { return }
             self.openMessageChannel()
         }
     }

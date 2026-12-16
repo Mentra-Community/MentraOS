@@ -257,11 +257,12 @@ open class MentraLive2 : MentraLiveBase() {
     /** On the GATT lifecycle thread: the message channel closed with GATT up; open it again later. */
     private fun reopenMessageChannelLater() {
         if (connectedDevice == null || messageChannel != null) return
-        val delayMs = messageChannelReopen.closed()
-        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in $delayMs ms")
+        // On this link only: the BES closes the channel just before its restart drops the link.
+        val planned = messageChannelReopen.closed()
+        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in ${planned.delayMs} ms")
         gattLifecycleHandler.postDelayed({
-            if (connectedDevice != null && messageChannel == null) openMessageChannel()
-        }, delayMs)
+            if (messageChannelReopen.isDue(planned) && messageChannel == null) openMessageChannel()
+        }, planned.delayMs)
     }
 
     /** Whether messages go over Mentra Live 2's message channel now. */

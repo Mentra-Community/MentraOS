@@ -48,18 +48,32 @@ final class MentraLiveMessageChannelTests: XCTestCase {
 
     func testAClosedChannelOpensAgainAfterADoublingDelay() {
         var reopen = MessageChannelReopen()
-        XCTAssertEqual(reopen.closed(), MessageChannelReopen.firstDelayMs)
+        XCTAssertEqual(reopen.closed().delayMs, MessageChannelReopen.firstDelayMs)
         // Failing again waits longer, up to the most; opening resets it.
-        XCTAssertEqual(reopen.closed(), 2000)
+        XCTAssertEqual(reopen.closed().delayMs, 2000)
         for _ in 0 ..< 10 {
             _ = reopen.closed()
         }
-        XCTAssertEqual(reopen.closed(), MessageChannelReopen.maxDelayMs)
+        XCTAssertEqual(reopen.closed().delayMs, MessageChannelReopen.maxDelayMs)
         reopen.opened()
-        XCTAssertEqual(reopen.closed(), MessageChannelReopen.firstDelayMs)
+        XCTAssertEqual(reopen.closed().delayMs, MessageChannelReopen.firstDelayMs)
         // The link going down starts over too.
         _ = reopen.closed()
         reopen.reset()
-        XCTAssertEqual(reopen.closed(), MessageChannelReopen.firstDelayMs)
+        XCTAssertEqual(reopen.closed().delayMs, MessageChannelReopen.firstDelayMs)
+    }
+
+    /// The BES closes the channel just before its restart drops the link: the reopen planned then
+    /// must not run once the link is down, nor on the next link, whose GATT readiness opens it.
+    func testAReopenPlannedOnALinkIsNotDueAfterItGoesDown() {
+        var reopen = MessageChannelReopen()
+        let planned = reopen.closed()
+        XCTAssertTrue(reopen.isDue(planned))
+        reopen.reset()
+        XCTAssertFalse(reopen.isDue(planned))
+        // A reopen planned on the next link is due on it.
+        let next = reopen.closed()
+        XCTAssertTrue(reopen.isDue(next))
+        XCTAssertFalse(reopen.isDue(planned))
     }
 }

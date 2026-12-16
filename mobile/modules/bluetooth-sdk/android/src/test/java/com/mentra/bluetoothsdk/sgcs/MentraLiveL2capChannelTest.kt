@@ -166,16 +166,29 @@ class MentraLiveL2capChannelTest {
     @Test
     fun aClosedChannelOpensAgainAfterAGrowingWait() {
         val reopen = MessageChannelReopen()
-        assertEquals(MessageChannelReopen.FIRST_DELAY_MS, reopen.closed())
+        assertEquals(MessageChannelReopen.FIRST_DELAY_MS, reopen.closed().delayMs)
         // Failing again waits longer, up to the most; opening resets it.
-        assertEquals(2_000L, reopen.closed())
+        assertEquals(2_000L, reopen.closed().delayMs)
         repeat(10) { reopen.closed() }
-        assertEquals(MessageChannelReopen.MAX_DELAY_MS, reopen.closed())
+        assertEquals(MessageChannelReopen.MAX_DELAY_MS, reopen.closed().delayMs)
         reopen.opened()
-        assertEquals(MessageChannelReopen.FIRST_DELAY_MS, reopen.closed())
+        assertEquals(MessageChannelReopen.FIRST_DELAY_MS, reopen.closed().delayMs)
         reopen.closed()
         reopen.reset()
-        assertEquals(MessageChannelReopen.FIRST_DELAY_MS, reopen.closed())
+        assertEquals(MessageChannelReopen.FIRST_DELAY_MS, reopen.closed().delayMs)
+    }
+
+    /** The BES closes the channel just before its restart drops the link: that reopen is not due on the next link. */
+    @Test
+    fun aReopenPlannedOnALinkIsNotDueAfterItGoesDown() {
+        val reopen = MessageChannelReopen()
+        val planned = reopen.closed()
+        assertTrue(reopen.isDue(planned))
+        reopen.reset()
+        assertFalse(reopen.isDue(planned))
+        val next = reopen.closed()
+        assertTrue(reopen.isDue(next))
+        assertFalse(reopen.isDue(planned))
     }
 
     @Test

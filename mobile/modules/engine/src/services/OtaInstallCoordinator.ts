@@ -44,6 +44,7 @@ import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpd
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {hotspotOtaVersionFor, isPhoneOtaProfile} from "./otaModelProfile"
 import {installBesOverPhoneBle, PHONE_BES_SESSION_ID, routesBesOverPhoneBle} from "./phoneBesBleOta"
+import {besNotVerifiedMessage, watchBesVersionAfterRestart, type BesVersionAfterRestart} from "./besVersionAfterRestart"
 import {glassesTransport} from "@mentra/bluetooth-sdk/transport"
 import {PHONE_ASG_SESSION_ID, planLive2AsgStep, runLive2AsgStep} from "./live2AsgUpdate"
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
@@ -128,6 +129,8 @@ type Live2VersionCheck = {
   step: "bes"
   target: string
   timer: ReturnType<typeof setTimeout> | null
+  /** What the glasses reported since the BES restarted, as opposed to the version cached before it. */
+  reports: BesVersionAfterRestart
 }
 
 function isTerminalForWatchdog(d: DisplayState): boolean {
@@ -1515,9 +1518,14 @@ class OtaInstallCoordinator {
    * With `deadlineMs`, the deadline starts now; otherwise {@link armLive2VersionDeadline} starts it
    * (the phone BES step, once the glasses are back from the BES reboot).
    */
-  private expectLive2Version(step: Live2VersionCheck["step"], target: string, deadlineMs: number | null): void {
+  private expectLive2Version(
+    step: Live2VersionCheck["step"],
+    target: string,
+    reports: BesVersionAfterRestart,
+    deadlineMs: number | null,
+  ): void {
     this.clearLive2VersionCheck()
-    this.live2VersionCheck = {step, target, timer: null}
+    this.live2VersionCheck = {step, target, timer: null, reports}
     if (deadlineMs !== null) this.armLive2VersionDeadline(deadlineMs)
     if (!this.settleLive2VersionCheck()) this.emitInternalChange()
   }
@@ -1528,15 +1536,10 @@ class OtaInstallCoordinator {
     check.timer = setTimeout(() => {
       check.timer = null
       if (this.live2VersionCheck !== check || this.settleLive2VersionCheck()) return
-      this.live2VersionCheck = null
-      const reported = this.reportedLive2Version(check.step) || "an unknown version"
-      console.warn(
-        `[OTA_PROGRESS] Live 2 ${check.step} not verified: glasses report ${reported}, expected ${check.target}`,
-      )
-      this.setErrorMsg(
-        `BES update did not take: the glasses report ${reported}, expected ${check.target}`,
-        "device_failed",
-      )
+      this.clearLive2VersionCheck()
+      const message = besNotVerifiedMessage(check.reports.reported(), check.target)
+      console.warn(`[OTA_PROGRESS] Live 2 ${check.step} not verified: ${message}`)
+      this.setErrorMsg(message, "device_failed")
     }, deadlineMs)
   }
 
@@ -1573,6 +1576,7 @@ class OtaInstallCoordinator {
 
   private clearLive2VersionCheck(): void {
     if (this.live2VersionCheck?.timer) clearTimeout(this.live2VersionCheck.timer)
+    this.live2VersionCheck?.reports.stop()
     this.live2VersionCheck = null
   }
 
@@ -1926,12 +1930,15 @@ class OtaInstallCoordinator {
       this.emitInternalChange()
       this.react()
     }
+    // From before the Apply, so the restart's link loss is seen.
+    const reports = watchBesVersionAfterRestart()
     try {
       // Success is the glasses reporting this exact version, so there is no update without one.
       if (!target) throw new Error("The update has no BES version to install")
       console.log(`[OTA_PROGRESS] Live 2 BES ${target} over phone BLE; no ota_start to the glasses`)
       await installBesOverPhoneBle(checked, publish)
     } catch (err) {
+      reports.stop()
       console.warn("[OTA_PROGRESS] phone BLE BES step failed", err)
       if (!isCurrentAttempt()) return
       ownership.outcome = "rejected"
@@ -1951,7 +1958,10 @@ class OtaInstallCoordinator {
       if (this.attached) this.setErrorMsg(message, "device_failed")
       return
     }
-    if (!isCurrentAttempt()) return
+    if (!isCurrentAttempt()) {
+      reports.stop()
+      return
+    }
     ownership.outcome = "acknowledged"
     this.clearRetryTimeout()
     // The BES can drop the link before its Apply reply lands: the step_complete then arrived
@@ -1964,7 +1974,7 @@ class OtaInstallCoordinator {
     }
     // After the reboot, the glasses must report the BES version this session installed. The
     // deadline starts at the reconnect; a reboot that never reconnects is the restart watchdog's.
-    this.expectLive2Version("bes", target, null)
+    this.expectLive2Version("bes", target, reports, null)
     if (this.besRestartRecovery === "complete") this.armLive2VersionDeadline(LIVE2_BES_VERIFY_MS)
     this.react()
   }
@@ -2000,6 +2010,8 @@ class OtaInstallCoordinator {
   private async runBesLeg(legs: PhoneLegs, ownership: OtaStartOwnership, isCurrentAttempt: () => boolean) {
     const checked = this.preparedCheckResult
     const target = checked?.besVersion
+    // From before the Apply, so the restart's link loss is seen.
+    const reports = watchBesVersionAfterRestart()
     try {
       if (!checked || !target) throw new Error("The update has no BES version to install")
       console.log(`[OTA_PROGRESS] Live 2 BES ${target} over phone BLE, beside the glasses' update`)
@@ -2008,7 +2020,7 @@ class OtaInstallCoordinator {
         this.publishPhoneLegs(legs, isCurrentAttempt)
       })
       if (!isCurrentAttempt() || legs.failed) return
-      await this.waitForBesVersion(target, isCurrentAttempt)
+      await this.waitForBesVersion(target, reports, isCurrentAttempt)
       if (!isCurrentAttempt() || legs.failed) return
       console.log(`[OTA_PROGRESS] Live 2 BES update verified: glasses report ${target}`)
       legs.besDone = true
@@ -2016,11 +2028,17 @@ class OtaInstallCoordinator {
     } catch (err) {
       console.warn("[OTA_PROGRESS] Live 2 BES leg failed", err)
       this.failPhoneLegs(legs, ownership, isCurrentAttempt, err, "bes")
+    } finally {
+      reports.stop()
     }
   }
 
   /** Resolves once the glasses report BES `target`; rejects when they don't in time. */
-  private waitForBesVersion(target: string, isCurrentAttempt: () => boolean): Promise<void> {
+  private waitForBesVersion(
+    target: string,
+    reports: BesVersionAfterRestart,
+    isCurrentAttempt: () => boolean,
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       const settle = (done: () => void) => {
         clearTimeout(timer)
@@ -2032,8 +2050,7 @@ class OtaInstallCoordinator {
         else if (useGlassesStore.getState().besFirmwareVersion === target) settle(resolve)
       }
       const timer = setTimeout(() => {
-        const reported = useGlassesStore.getState().besFirmwareVersion || "an unknown version"
-        settle(() => reject(new Error(`BES update did not take: the glasses report ${reported}, expected ${target}`)))
+        settle(() => reject(new Error(besNotVerifiedMessage(reports.reported(), target))))
       }, LIVE2_BES_LEG_VERIFY_MS)
       const unsubscribe = useGlassesStore.subscribe(check)
       check()
