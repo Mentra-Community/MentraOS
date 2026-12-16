@@ -37,7 +37,7 @@ class MentraLive: MentraLiveBase {
                     forwardToBridge: bridgeLogging
                 )
 
-                if useBinaryWireProtocol, isNewVersion {
+                if wire.binaryActive, isNewVersion {
                     return sendJsonBinary(
                         jsonString: jsonString,
                         messageId: messageId,
@@ -83,7 +83,7 @@ class MentraLive: MentraLiveBase {
                                 K900Codec.packJson(
                                     chunkStr,
                                     wakeUp: wakeUp && index == 0,
-                                    littleEndian: peerK900Le
+                                    littleEndian: wire.k900Le
                                 ) ?? Data() // Only wakeup on first chunk
 
                             // Queue the chunk for sending
@@ -132,7 +132,7 @@ class MentraLive: MentraLiveBase {
                         K900Codec.packJson(
                             jsonString,
                             wakeUp: wakeUp,
-                            littleEndian: peerK900Le
+                            littleEndian: wire.k900Le
                         ) ?? Data()
                     let trace = createBleWriteTrace(
                         commandInfo: commandInfo,
@@ -208,7 +208,7 @@ class MentraLive: MentraLiveBase {
         else {
             throw BluetoothSdkError(code: "device_identity_changed", message: "The selected glasses identity or connection changed.")
         }
-        let admission = WifiAdbAdmission(identity: identity, wireEpoch: wireSessionGeneration)
+        let admission = WifiAdbAdmission(identity: identity, wireEpoch: wire.generation)
         wifiAdbAdmission = admission
         defer { wifiAdbAdmission = nil }
         guard enqueueWifiAdbState(enabled), !admission.refused, admission.queued > 0,
@@ -313,53 +313,28 @@ class MentraLive: MentraLiveBase {
 
     override func startHeartbeat() {
         Bridge.log("LIVE: 💓 Starting heartbeat mechanism")
-        heartbeatCounter = 0
-
-        // Ensure timer is created on main thread (required for RunLoop)
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.heartbeatTimer?.invalidate()
-            self.heartbeatTimer = Timer.scheduledTimer(
-                withTimeInterval: self.HEARTBEAT_INTERVAL_MS, repeats: true
-            ) { [weak self] _ in
-                self?.sendHeartbeat()
-            }
+        heartbeat.start { [weak self] in
+            self?.sendHeartbeat()
         }
     }
 
     override func startReadinessChecks() {
         Bridge.log("LIVE: 🔄 Starting glasses SOC readiness check loop")
 
-        readinessCheckDispatchTimer = DispatchSource.makeTimerSource(queue: bluetoothQueue)
-        readinessCheckDispatchTimer!.schedule(
-            deadline: .now(), repeating: READINESS_CHECK_INTERVAL_MS
-        )
-
-        readinessCheckDispatchTimer!.setEventHandler { [weak self] in
+        readinessExchange.startPolling { [weak self] check in
             guard let self else { return }
-
-            self.readinessCheckCounter += 1
             let gattReady = self.txCharacteristic != nil
-            if self.readinessCheckCounter == 1 || self.readinessCheckCounter % 4 == 0 {
+            if check == 1 || check % 4 == 0 {
                 self.pairFlow(
                     "readiness",
-                    "n=\(self.readinessCheckCounter) gatt=\(gattReady) id=\(self.connectedPeripheral?.identifier.uuidString ?? "-")"
+                    "n=\(check) gatt=\(gattReady) id=\(self.connectedPeripheral?.identifier.uuidString ?? "-")"
                 )
             }
             Bridge.log(
-                "LIVE: 🔄 Readiness check #\(self.readinessCheckCounter): waiting for glasses SOC to boot gatt=\(gattReady)"
+                "LIVE: 🔄 Readiness check #\(check): waiting for glasses SOC to boot gatt=\(gattReady)"
             )
-
-            // The timer fires on bluetoothQueue; the pending readiness exchange is main-actor state.
-            // A tick queued just before glasses_ready stopped the loop must not start a new exchange.
-            let check = self.readinessCheckCounter
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.readinessCheckDispatchTimer != nil else { return }
-                self.sendPhoneReady(reason: "readiness check #\(check)")
-            }
+            self.sendPhoneReady(reason: "readiness check #\(check)")
         }
-
-        readinessCheckDispatchTimer!.resume()
     }
 
     override func advertiseFilePayloadCapabilityToBes() {
@@ -539,16 +514,15 @@ class MentraLive: MentraLiveBase {
             if let mId = json["mId"] as? Int {
                 Bridge.log("LIVE: Received msg_ack for mId: \(mId)")
                 finishDelivery(String(mId), delivered: true)
-                if String(mId) == pending?.id {
+                switch sendQueue.acknowledge(String(mId)) {
+                case .expected:
                     Bridge.log("LIVE: Received expected ACK! clearing pending")
-                    pending = nil
-                    // Cancel the retry timer
-                    pendingMessageTimer?.invalidate()
-                    pendingMessageTimer = nil
-                } else if pending?.id != nil {
+                case let .unexpected(awaitedId):
                     Bridge.log(
-                        "LIVE: Received unexpected ACK! expected: \(pending!.id), received: \(mId)"
+                        "LIVE: Received unexpected ACK! expected: \(awaitedId), received: \(mId)"
                     )
+                case .nothingAwaited:
+                    break
                 }
             }
             return true // Don't send ACK for ACKs!

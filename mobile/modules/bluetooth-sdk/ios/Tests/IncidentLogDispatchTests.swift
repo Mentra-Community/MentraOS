@@ -146,7 +146,7 @@ final class IncidentLogDispatchTests: XCTestCase {
     }
 
     func testCommandQueueInsertionAndSessionClearAreSynchronous() {
-        let queue = MentraLive.CommandQueue()
+        let queue = MentraLiveSendQueue()
         let first = MentraLive.PendingMessage(data: Data([1]), id: "auth", retries: 0)
         let second = MentraLive.PendingMessage(data: Data([2]), id: "upload", retries: 0)
         XCTAssertEqual(queue.enqueue(first), 1)

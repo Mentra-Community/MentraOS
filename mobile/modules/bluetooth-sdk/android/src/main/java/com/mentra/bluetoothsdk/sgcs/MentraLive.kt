@@ -208,12 +208,7 @@ open class MentraLive : MentraLiveBase() {
     }
 
     /** Start the heartbeat mechanism */
-    override fun startHeartbeat() {
-        // Bridge.log("LIVE: 💓 Starting heartbeat mechanism");
-        heartbeatCounter = 0
-        heartbeatHandler.removeCallbacks(heartbeatRunnable!!) // Remove any existing callbacks
-        heartbeatHandler.postDelayed(heartbeatRunnable!!, HEARTBEAT_INTERVAL_MS.toLong())
-    }
+    override fun startHeartbeat() = heartbeat.start()
 
     override fun sendUnpair() {
         sendJsonWithoutAck(JSONObject().put("type", "unpair"), true)
@@ -290,7 +285,7 @@ open class MentraLive : MentraLiveBase() {
     }
 
     override fun advertiseFilePayloadCapabilityToBes() {
-        if (!peerFilePayloadV2) return
+        if (!wire.filePayloadV2) return
         try {
             val packed =
                     K900Codec.command(
@@ -401,7 +396,7 @@ open class MentraLive : MentraLiveBase() {
     }
 
     override val hasMicTuning: Boolean
-        get() = peerMicTuning
+        get() = wire.micTuning
 
     override fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean {
         val type =

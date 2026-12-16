@@ -120,9 +120,10 @@ class MentraLiveGlassesReadyBurstTest {
     }
 
     private fun pendingReadyId(live: MentraLiveBase): String {
-        val readyId = MentraLiveBase::class.java.getDeclaredField("pendingReadyId")
+        val readiness = MentraLiveBase::class.java.getDeclaredField("readiness")
             .apply { isAccessible = true }
-            .get(live) as String?
+            .get(live) as MentraLiveReadinessSession
+        val readyId = readiness.pendingReadyId
         assertNotNull("SOC ready should start a readiness exchange", readyId)
         return readyId!!
     }

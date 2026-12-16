@@ -299,8 +299,7 @@ extension MentraLiveBase: CBCentralManagerDelegate {
 
             self.stopConnectionTimeout()
             // A refusal retry from before this link must not re-arm over it.
-            self.reconnectionWorkItem?.cancel()
-            self.reconnectionWorkItem = nil
+            self.reconnect.cancelRetry()
             self.clearPendingReconnectTracking()
             self.isConnecting = false
             self.connectingPeripheral = nil
@@ -694,7 +693,7 @@ extension MentraLiveBase: CBPeripheralDelegate {
             }
             if let errorDescription {
                 Bridge.log("LIVE: Error writing characteristic: \(errorDescription)")
-                self?.logBleWriteTrace("write_callback", self?.pending?.trace, extra: [
+                self?.logBleWriteTrace("write_callback", self?.sendQueue.awaitingAck?.trace, extra: [
                     "success": false,
                     "errorMessage": errorDescription,
                 ])
@@ -875,12 +874,12 @@ class MentraLiveBase: NSObject, SGCManager {
         if state == ConnTypes.DISCONNECTED {
             resetPendingAckState(reason: "BLE session ended")
             resetWireNegotiationState()
-            resetReadinessExchange()
+            readinessExchange.reset()
             resetAncsRelayState()
             // Queued writes are session-bound: transmitting them into the NEXT session
             // (e.g. a stale handshake whose reply activates v2 before the new session
             // negotiated) is the bug class this clear removes.
-            commandQueue.removeAll()
+            sendQueue.removeAll()
             failQueuedDeliveries()
             stopSignalStrengthPolling()
             DeviceStore.shared.apply("glasses", "signalStrength", -1)
@@ -1049,26 +1048,14 @@ class MentraLiveBase: NSObject, SGCManager {
     private var lc3WriteCharacteristic: CBCharacteristic?
     private var supportsLC3Audio = true
     private let LC3_FRAME_SIZE = 40 // bytes per LC3 frame
-    private let MICBEAT_INTERVAL_MS: TimeInterval = 30 * 60 // 30 minutes in seconds
-    private var micBeatTimer: Timer?
-    private var micBeatCount = 0
+    private let micBeat = MentraLiveMicBeat()
     private var shouldUseGlassesMic = false
 
     private var micIntentEnabled = false // User/system WANTS mic enabled
 
     // Timing Constants
-    /// The one wait in reconnecting, after the glasses refused this phone: the owner-rejection
-    /// streak counts refusals at most once per 2 s and needs them over 45 s, so refusals retried
-    /// at once would loop without ever standing down. Mirrors Android `RECONNECT_RETRY_MS`.
-    private let REFUSED_RETRY_SECONDS: TimeInterval = 5
-    private let KEEP_ALIVE_INTERVAL_MS: UInt64 = 5_000_000_000 // 5 seconds
     private let CONNECTION_TIMEOUT_MS: UInt64 = 100_000_000_000 // 100 seconds
-    let HEARTBEAT_INTERVAL_MS: TimeInterval = 30.0 // 30 seconds
-    private let BES_OTA_HEARTBEAT_LEASE_SEC: TimeInterval = 120.0
-    private let BATTERY_REQUEST_EVERY_N_HEARTBEATS = 10
     private let SIGNAL_STRENGTH_READ_INTERVAL_MS: TimeInterval = 10.0
-    private let MIN_SEND_DELAY_MS: UInt64 = 160_000_000 // 160ms in nanoseconds
-    let READINESS_CHECK_INTERVAL_MS: TimeInterval = 2.5 // 2.5 seconds
     private let SIGNIFICANT_BLE_TRACE_DELAY_MS: TimeInterval = 250
     private let SIGNIFICANT_BLE_TRACE_QUEUE_SIZE = 5
 
@@ -1198,28 +1185,9 @@ class MentraLiveBase: NSObject, SGCManager {
     private var unpairFlushPending = false
     private var unpairFlushWorkItem: DispatchWorkItem?
     var isNewVersion = false
-    private var peerWireProtocolVersion = 0
-    var useBinaryWireProtocol = false
-    private var wireHandshakeQueued = false
-    private var wireHandshakeAttempts = 0
-    /// Session generation in which the LAST outgoing v2 handshake was sent; a reply only
-    /// activates v2 when it answers a handshake from the CURRENT epoch (see PendingMessage
-    /// .wireEpoch for the queue-side guard).
-    private var wireHandshakeSentGeneration = -1
-    /// Bumped on every BLE session reset; scheduled handshake-retry callbacks capture it
-    /// and no-op if the session changed, so a timer from a dead session can't poke a new one.
-    var wireSessionGeneration = 0
-    // Grace period before an unanswered BLE wire v2 handshake is re-armed for retry,
-    // and the per-session cap on automatic retries (see sendWireHandshake).
-    private static let wireHandshakeRetryGraceSeconds: TimeInterval = 5
-    private static let wireHandshakeMaxAttempts = 3
-    // Negotiated K900 STRING length endianness for the phone<->glasses BLE link. Defaults to legacy
-    // big-endian; upgraded to little-endian only when the glasses advertise wire_caps.k900_le (or a
-    // v2 binary handshake succeeds, which implies wire-v2 LE).
-    private(set) var peerK900Le = false
+    let wire = MentraLiveWireNegotiation()
     private var ancsAppIdentifiers: [UInt32: String] = [:]
     var ancsRelayEnableRequested = false
-    private var peerWireCapsBinary = false
     var peerFilePayloadV2 = false
     /// Firmware understands cs_mictun / cs_micst / cs_micrms. Nothing mic-tuning
     /// related goes on the wire until this is seen.
@@ -1249,13 +1217,7 @@ class MentraLiveBase: NSObject, SGCManager {
     /// the physical connection — so a first-seen sid after an upgrade OTA cannot be
     /// mistaken for a fresh pairing just because a not-ready heartbeat slipped in first.
     var readinessCompletedThisBleSession = false
-    /// Readiness exchange the phone is waiting on. Every phone_ready carries it until the
-    /// matching glasses_ready arrives, so retries and the copies the BES buffers while the
-    /// glasses boot are one exchange: the glasses reset their transport once for it and answer
-    /// later copies without resetting. Both exchange fields are scoped to the BLE session.
-    private var pendingReadyId: String?
-    /// `sid` of the glasses process whose glasses_ready this BLE session last handled.
-    private var readyGlassesSessionId: String?
+    let readinessExchange = MentraLiveReadinessExchange()
     var globalMessageId = 0
     private var lastReceivedMessageId = 0
     private var bleWriteTraceSequence = 0
@@ -1300,22 +1262,18 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     // Queue Management
-    private let commandQueue = CommandQueue()
+    let sendQueue = MentraLiveSendQueue()
     let bluetoothQueue = DispatchQueue(label: "MentraLiveBluetooth", qos: .userInitiated)
     private let incomingChunkReassembler = MessageChunkReassembler()
     private var lastSendTimeMs: TimeInterval = 0
 
     // Timers
-    var heartbeatTimer: Timer?
-    var heartbeatCounter = 0
+    let heartbeat = MentraLiveHeartbeat()
     private var signalStrengthTimer: DispatchSourceTimer?
     private var signalStrengthReadInFlight = false
-    private var readinessCheckTimer: Timer?
-    var readinessCheckCounter = 0
 
     /// BES OTA progress tracking - only send to UI on 5% increments
     private var lastBesOtaProgress = -1
-    private var besOtaHeartbeatSuppressedUntil: TimeInterval = 0
 
     // Cached OTA session context from last ota_status — used to fill in session fields for sr_adota
     private var cachedOtaSessionId: String?
@@ -1334,9 +1292,7 @@ class MentraLiveBase: NSObject, SGCManager {
     private var connectionTimeoutTimer: Timer?
     /// Peripheral of an armed pending reconnect (see `reconnectDirectly`).
     private var pendingReconnectPeripheral: CBPeripheral?
-    private var pendingReconnect = MentraLivePendingReconnect()
-    private var pendingReconnectSettleWorkItem: DispatchWorkItem?
-    private var reconnectionWorkItem: DispatchWorkItem?
+    private let reconnect = MentraLiveReconnect()
     private var requiresAncs = true
     /// Experimental iOS transport bridging (Classic profiles after BLE connect). Off by default.
     /// Static so it can be set from `ConnectOptions` without threading a parameter
@@ -1448,7 +1404,6 @@ class MentraLiveBase: NSObject, SGCManager {
         )
         stopReadinessCheckLoop()
 
-        readinessCheckCounter = 0
         clearPhysicalReadiness()
         sessionConnected = false
         glassesSessionId = nil
@@ -1788,7 +1743,7 @@ class MentraLiveBase: NSObject, SGCManager {
     private enum ConnectFailureOutcome {
         /// Not a pairing failure: retry as usual.
         case retry
-        /// An auth failure that did not settle anything yet: retry after `REFUSED_RETRY_SECONDS`,
+        /// An auth failure that did not settle anything yet: retry after `refusedRetryDelay`,
         /// because a pending direct connect would repeat the failure without delay.
         case backoff
         /// Stop: the user must act, or the glasses rejected this phone.
@@ -1933,8 +1888,7 @@ class MentraLiveBase: NSObject, SGCManager {
         }
         pairFlow("connect_by_id", "name=\(deviceName)")
         cancelPendingReconnect(reason: "connect_by_id")
-        reconnectionWorkItem?.cancel()
-        reconnectionWorkItem = nil
+        reconnect.cancelRetry()
         // Save the device name for future reconnection
         UserDefaults.standard.set(deviceName, forKey: PREFS_DEVICE_NAME)
 
@@ -2066,22 +2020,6 @@ class MentraLiveBase: NSObject, SGCManager {
             "name=\(connectedPeripheral?.name ?? "-") id=\(connectedPeripheral?.identifier.uuidString ?? "-") scanning=\(isScanning) connecting=\(isConnecting)"
         )
 
-        // if rgbLedAuthorityClaimed {
-        //     sendRgbLedControlAuthority(false)
-        // }
-
-        // // Clear any pending messages
-        // pending = nil
-        // pendingMessageTimer?.invalidate()
-        // pendingMessageTimer = nil
-
-        // if let peripheral = connectedPeripheral {
-        //     centralManager?.cancelPeripheralConnection(peripheral)
-        // }
-
-        // stopAllTimers()
-        // connectionState = ConnTypes.DISCONNECTED
-        // rgbLedAuthorityClaimed = false
         destroy()
     }
 
@@ -2092,33 +2030,25 @@ class MentraLiveBase: NSObject, SGCManager {
         // A resumed custom-audio stream starts a new sequence domain.
         DeviceManager.shared.resetMicSequenceBaseline()
         Bridge.log("LIVE: 🎤 Starting micbeat mechanism")
-        micBeatCount = 0
 
         // Send initial command to enable custom audio TX
         sendEnableCustomAudioTxMessage(shouldUseGlassesMic)
 
-        // Stop any existing timer
-        micBeatTimer?.invalidate()
-
-        // Schedule periodic micbeat (every 30 minutes)
-        micBeatTimer = Timer.scheduledTimer(withTimeInterval: MICBEAT_INTERVAL_MS, repeats: true) {
-            [weak self] _ in
+        // Schedule periodic micbeat (every 30 minutes), replacing any running one
+        micBeat.start { [weak self] in
             guard let self = self else { return }
             Bridge.log("LIVE: 🎤 Sending micbeat - enabling custom audio TX")
             self.sendEnableCustomAudioTxMessage(self.shouldUseGlassesMic)
-            self.micBeatCount += 1
         }
 
-        Bridge.log("LIVE: Micbeat scheduled every \(MICBEAT_INTERVAL_MS / 60) minutes")
+        Bridge.log("LIVE: Micbeat scheduled every \(MentraLiveMicBeat.interval / 60) minutes")
     }
 
     /// Stop the micbeat mechanism
     private func stopMicBeat() {
         Bridge.log("LIVE: 🎤 Stopping micbeat mechanism")
         sendEnableCustomAudioTxMessage(false)
-        micBeatTimer?.invalidate()
-        micBeatTimer = nil
-        micBeatCount = 0
+        micBeat.stop()
     }
 
     func uploadPhoto(_ request: PhotoRequest) {
@@ -2393,9 +2323,6 @@ class MentraLiveBase: NSObject, SGCManager {
         let queuedAtMs: TimeInterval
     }
 
-    var pending: PendingMessage?
-    var pendingMessageTimer: Timer?
-
     // Callers waiting until a message was delivered (its msg_ack) or given up on, by mId, with
     // the outcome of the last message sent for an ACK.
     private var deliveryWaiters: [String: [(Bool) -> Void]] = [:]
@@ -2429,73 +2356,24 @@ class MentraLiveBase: NSObject, SGCManager {
     /// is outstanding, keeping `pending` set permanently blocks the command queue because the
     /// timeout timer is stopped during disconnect. Release both together before reconnecting.
     private func resetPendingAckState(reason: String) {
-        pendingMessageTimer?.invalidate()
-        pendingMessageTimer = nil
-
-        guard let pendingMessage = pending else { return }
-        pending = nil
+        guard let pendingMessage = sendQueue.dropAwaitedAck() else { return }
         finishDelivery(pendingMessage.id, delivered: false)
         Bridge.log("LIVE: Cleared pending ACK mId \(pendingMessage.id) because \(reason)")
     }
 
-    @MainActor final class CommandQueue {
-        private var commands: [PendingMessage] = []
-
-        func enqueue(_ command: PendingMessage) -> Int {
-            commands.append(command)
-            return commands.count
-        }
-
-        func pushToFront(_ command: PendingMessage) -> Int {
-            commands.insert(command, at: 0)
-            return commands.count
-        }
-
-        func dequeue() -> PendingMessage? {
-            guard !commands.isEmpty else { return nil }
-            return commands.removeFirst()
-        }
-
-        var count: Int {
-            commands.count
-        }
-
-        /// Runs `callback` once every write queued so far has left the queue, or now if it is
-        /// empty. The queue is first in, first out, so that is when the last of them leaves.
-        func afterQueuedWritesLeave(_ callback: @escaping () -> Void) {
-            if let last = commands.last { last.whenDequeued(callback) } else { callback() }
-        }
-
-        /// Discards every write bound to an earlier wire epoch in one pass and dequeues the
-        /// first remaining one, so stale writes never cost a drain tick each.
-        func dequeue(currentEpoch: Int) -> (command: PendingMessage?, staleIds: [String]) {
-            let isStale = { (command: PendingMessage) in command.wireEpoch.map { $0 != currentEpoch } ?? false }
-            let stale = commands.filter(isStale)
-            commands.removeAll(where: isStale)
-            stale.forEach { $0.leftQueue() }
-            return (commands.isEmpty ? nil : commands.removeFirst(), stale.map(\.id))
-        }
-
-        func removeAll() {
-            let dropped = commands
-            commands.removeAll()
-            dropped.forEach { $0.leftQueue() }
-        }
-    }
-
     var pendingBleCommandCount: Int {
-        commandQueue.count
+        sendQueue.count
     }
 
     func afterQueuedWritesSent(_ callback: @escaping () -> Void) {
-        commandQueue.afterQueuedWritesLeave(callback)
+        sendQueue.afterQueuedWritesLeave(callback)
     }
 
     private func setupCommandQueue() {
         Task.detached { [weak self] in
             guard let self else { return }
             while true {
-                let pendingIsNil = await MainActor.run { self.pending == nil }
+                let pendingIsNil = await MainActor.run { self.sendQueue.awaitingAck == nil }
                 if pendingIsNil, let command = await self.dequeueCurrentGenerationWrite() {
                     await self.processSendQueue(command)
                 }
@@ -2505,7 +2383,7 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     private func dequeueCurrentGenerationWrite() -> PendingMessage? {
-        let next = commandQueue.dequeue(currentEpoch: wireSessionGeneration)
+        let next = sendQueue.dequeue(currentEpoch: wire.generation)
         if !next.staleIds.isEmpty {
             Bridge.log(
                 "LIVE: Dropping \(next.staleIds.count) queued handshake write(s) from a previous wire epoch " +
@@ -2558,58 +2436,34 @@ class MentraLiveBase: NSObject, SGCManager {
         // Only set as pending and track ACK if ID is not "-1"
         // ID of "-1" means no ACK tracking (e.g., for heartbeats)
         if message.id != "-1" {
-            // Set the pending message
-            pending = message
-
-            // Start retry timer for 1s
-            DispatchQueue.main.async { [weak self] in
-                self?.pendingMessageTimer?.invalidate()
-                self?.pendingMessageTimer = Timer.scheduledTimer(
-                    withTimeInterval: 1, repeats: false
-                ) { _ in
-                    self?.handlePendingMessageTimeout()
-                }
+            sendQueue.awaitAck(message) { [weak self] in
+                self?.handleAckTimeout($0)
             }
         }
         // If ID is "-1", don't track for ACK - just send and forget
     }
 
-    private func handlePendingMessageTimeout() {
-        guard let pendingMessage = pending else { return }
-
-        Bridge.log(
-            "⚠️ Message timeout - no response for mId: \(pendingMessage.id), retry attempt: \(pendingMessage.retries + 1)/3"
-        )
-
-        // Clear the pending message
-        pending = nil
-
-        // Check if we should retry
-        if pendingMessage.retries < 3 {
-            // Create a new message with incremented retry count
-            let retryMessage = PendingMessage(
-                data: pendingMessage.data,
-                id: pendingMessage.id,
-                retries: pendingMessage.retries + 1,
-                trace: pendingMessage.trace,
-                wireEpoch: pendingMessage.wireEpoch
+    private func handleAckTimeout(_ timeout: MentraLiveSendQueue.AckTimeout) {
+        switch timeout {
+        case let .retry(timedOut, retryMessage, queueSize):
+            Bridge.log(
+                "⚠️ Message timeout - no response for mId: \(timedOut.id), retry attempt: \(timedOut.retries + 1)/\(MentraLiveSendQueue.maxRetries)"
             )
-
-            // Push to front of queue for immediate retry
-            let queueSize = commandQueue.pushToFront(retryMessage)
             logBleWriteTrace("retry_queued", retryMessage.trace, extra: [
                 "retryDelayMs": 0,
                 "queueSizeAfterAdd": queueSize,
             ])
-
             Bridge.log(
-                "🔄 Retrying message mId: \(pendingMessage.id) (attempt \(retryMessage.retries)/3)"
+                "🔄 Retrying message mId: \(timedOut.id) (attempt \(retryMessage.retries)/\(MentraLiveSendQueue.maxRetries))"
             )
-        } else {
-            finishDelivery(pendingMessage.id, delivered: false)
+        case let .gaveUp(timedOut):
+            Bridge.log(
+                "⚠️ Message timeout - no response for mId: \(timedOut.id), retry attempt: \(timedOut.retries + 1)/\(MentraLiveSendQueue.maxRetries)"
+            )
+            finishDelivery(timedOut.id, delivered: false)
             reportDeliveryFailed(
-                commandType: pendingMessage.trace?.commandType ?? "unknown",
-                messageId: Int64(pendingMessage.id),
+                commandType: timedOut.trace?.commandType ?? "unknown",
+                messageId: Int64(timedOut.id),
                 reason: "no_ack"
             )
         }
@@ -2736,7 +2590,7 @@ class MentraLiveBase: NSObject, SGCManager {
         connectedPeripheral = peripheral
         pendingReconnectPeripheral = peripheral
         issueConnect(peripheral)
-        schedulePendingReconnectSettle(attempt: pendingReconnect.arm())
+        schedulePendingReconnectSettle()
         return true
     }
 
@@ -2765,32 +2619,21 @@ class MentraLiveBase: NSObject, SGCManager {
     /// dead, left behind). After `pendingReconnectSettleMs`, report DISCONNECTED, but keep the
     /// request armed: iOS still completes it whenever the glasses advertise, and `didConnect`
     /// accepts it through `connectingPeripheral`.
-    private func schedulePendingReconnectSettle(attempt: Int) {
-        pendingReconnectSettleWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            // Only the attempt that armed this timer may settle state; a failure, fallback
-            // connect or re-arm clears or replaces it.
-            guard let self, self.pendingReconnect.owns(attempt),
-                  self.connectionState != ConnTypes.CONNECTED
-            else { return }
+    private func schedulePendingReconnectSettle() {
+        // Only the attempt that armed this timer may settle state; a failure, fallback
+        // connect or re-arm clears or replaces it.
+        reconnect.armPending { [weak self] in
+            guard let self, self.connectionState != ConnTypes.CONNECTED else { return }
             Bridge.log("LIVE: Glasses still unreachable; reporting disconnected, pending reconnect stays armed")
-            self.pendingReconnectSettleWorkItem = nil
             self.isConnecting = false
             self.connectedPeripheral = nil
             self.updateConnectionState(ConnTypes.DISCONNECTED)
         }
-        pendingReconnectSettleWorkItem = work
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + .milliseconds(MentraLiveConnectionAttemptPolicy.pendingReconnectSettleMs),
-            execute: work
-        )
     }
 
     /// Stops tracking a pending reconnect after it connected; no CoreBluetooth call needed.
     private func clearPendingReconnectTracking() {
-        pendingReconnectSettleWorkItem?.cancel()
-        pendingReconnectSettleWorkItem = nil
-        pendingReconnect.clear()
+        reconnect.clearPending()
         pendingReconnectPeripheral = nil
     }
 
@@ -2820,8 +2663,7 @@ class MentraLiveBase: NSObject, SGCManager {
     /// it finds them. No timer and no attempt count: whenever the glasses come back, something
     /// is listening.
     private func handleReconnection(_ peripheral: CBPeripheral? = nil) {
-        reconnectionWorkItem?.cancel()
-        reconnectionWorkItem = nil
+        reconnect.cancelRetry()
         // Without a peripheral (a refusal retry, a timeout, a pairing pause's end), something newer
         // may already be connecting or connected: leave it. Disconnect and failure callbacks pass
         // the peripheral they cleared.
@@ -2874,15 +2716,13 @@ class MentraLiveBase: NSObject, SGCManager {
         return centralManager?.retrievePeripherals(withIdentifiers: [id]).first
     }
 
-    /// The glasses refused this phone: try again after `REFUSED_RETRY_SECONDS`.
+    /// The glasses refused this phone: try again after `refusedRetryDelay`.
     private func retryAfterRefusal() {
-        Bridge.log("LIVE: Glasses refused this phone - reconnecting again in \(Int(REFUSED_RETRY_SECONDS))s")
+        Bridge.log("LIVE: Glasses refused this phone - reconnecting again in \(Int(MentraLiveReconnect.refusedRetryDelay))s")
         updateConnectionState(ConnTypes.CONNECTING)
-        let workItem = DispatchWorkItem { [weak self] in
+        reconnect.retryAfterRefusal { [weak self] in
             self?.handleReconnection()
         }
-        reconnectionWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + REFUSED_RETRY_SECONDS, execute: workItem)
     }
 
     // MARK: - L2CAP file channel
@@ -3006,7 +2846,7 @@ class MentraLiveBase: NSObject, SGCManager {
         let detected = K900Codec.detectStringLength(bytes)
         let payloadLength = detected?.length ?? (Int(bytes[3]) | (Int(bytes[4]) << 8))
         if let detected {
-            peerK900Le = detected.isLe
+            wire.detectedK900Endianness(isLe: detected.isLe)
         }
 
         // Bridge.log(
@@ -3078,13 +2918,11 @@ class MentraLiveBase: NSObject, SGCManager {
             // A queued glasses_ready from the connection just left for a pairing window
             // must not count as a session. Only accept readiness on a live GATT.
             let sid = (json["sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            switch MentraLiveReadiness.glassesReadyAdmission(
+            switch readinessExchange.admitGlassesReady(
                 pairingPaused: pairingStore.isPaused,
                 hasConnectedPeripheral: connectedPeripheral != nil,
                 readyId: (json["readyId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                sid: sid,
-                pendingReadyId: pendingReadyId,
-                readyGlassesSessionId: readyGlassesSessionId
+                sid: sid
             ) {
             case .stalePairingPause:
                 Bridge.log("LIVE: Ignoring stale glasses_ready during pairing pause")
@@ -3092,12 +2930,9 @@ class MentraLiveBase: NSObject, SGCManager {
             case let .repeated(readyId):
                 Bridge.log("LIVE: Ignoring repeated glasses_ready for readiness exchange \(readyId) - the glasses did not reset for it")
                 return
-            case let .accept(answersPendingExchange):
-                if answersPendingExchange {
-                    pendingReadyId = nil
-                }
+            case .accept:
+                break
             }
-            readyGlassesSessionId = sid
             // glasses_ready is a REMOTE wire-session reset: the glasses ran
             // onTransportReset() before sending it, so their side is back on legacy
             // framing regardless of what this side negotiated earlier. Start a fresh
@@ -3687,10 +3522,9 @@ class MentraLiveBase: NSObject, SGCManager {
         guard stepType.lowercased() == "bes", phase.lowercased() == "install" else { return }
         switch status.lowercased() {
         case "failed", "complete", "step_complete", "finished", "success":
-            besOtaHeartbeatSuppressedUntil = 0
+            heartbeat.besOtaEnded()
         default:
-            besOtaHeartbeatSuppressedUntil =
-                ProcessInfo.processInfo.systemUptime + BES_OTA_HEARTBEAT_LEASE_SEC
+            heartbeat.besOtaActive()
         }
     }
 
@@ -3918,12 +3752,11 @@ class MentraLiveBase: NSObject, SGCManager {
                 let failed = type == "error" || type == "fail"
                 let succeeded = type == "success"
                 if isTerminalStatus {
-                    besOtaHeartbeatSuppressedUntil = 0
+                    heartbeat.besOtaEnded()
                 } else {
                     // Refresh before progress de-duplication: raw progress proves the BES
                     // transfer is active even when the rounded UI value is unchanged.
-                    besOtaHeartbeatSuppressedUntil =
-                        ProcessInfo.processInfo.systemUptime + BES_OTA_HEARTBEAT_LEASE_SEC
+                    heartbeat.besOtaActive()
                 }
                 if !besReportIsUpdateStatus { break }
                 if succeeded {
@@ -4083,7 +3916,7 @@ class MentraLiveBase: NSObject, SGCManager {
         wifiAdbPeerIdentity = nil
         incomingChunkReassembler.clear()
         resetWireNegotiationState()
-        commandQueue.removeAll()
+        sendQueue.removeAll()
         failQueuedDeliveries()
         return notificationIngress.begin(source)
     }
@@ -4092,7 +3925,7 @@ class MentraLiveBase: NSObject, SGCManager {
         wifiAdbPeerIdentity = nil
         incomingChunkReassembler.clear()
         resetWireNegotiationState()
-        commandQueue.removeAll()
+        sendQueue.removeAll()
         failQueuedDeliveries()
         _ = notificationIngress.begin(nil)
     }
@@ -4111,7 +3944,7 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     func currentWifiAdbAdmission(_ admission: WifiAdbAdmission) -> Bool {
-        notificationIngress.current(admission.identity.token) && wireSessionGeneration == admission.wireEpoch &&
+        notificationIngress.current(admission.identity.token) && wire.generation == admission.wireEpoch &&
             wifiAdbPeerIdentity?.mac == admission.identity.mac && wifiAdbLinkReady
     }
 
@@ -4357,11 +4190,6 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     // MARK: - Message Handlers
-
-    private func resetReadinessExchange() {
-        pendingReadyId = nil
-        readyGlassesSessionId = nil
-    }
 
     func handleGlassesReady() {
         pairFlow(
@@ -5468,7 +5296,7 @@ class MentraLiveBase: NSObject, SGCManager {
         }
         let significantQueueSize = SIGNIFICANT_BLE_TRACE_QUEUE_SIZE
         // Insert synchronously on MainActor so fragments and dependent commands retain call order.
-        let queueSize = commandQueue.enqueue(PendingMessage(
+        let queueSize = sendQueue.enqueue(PendingMessage(
             data: data, id: id, retries: 0, trace: trace, wireEpoch: wireEpoch, onDequeued: onDequeued
         ))
         if trace != nil, queueSize >= significantQueueSize {
@@ -5672,16 +5500,11 @@ class MentraLiveBase: NSObject, SGCManager {
     private func maybeSendWireHandshake() {
         // Only attempt the v2 binary handshake once the glasses have advertised binary support via
         // wire_caps. Older builds that report new version but lack wire_caps stay on the legacy path.
-        guard isNewVersion,
-              peerWireCapsBinary,
-              !wireHandshakeQueued,
-              peerWireProtocolVersion < BleWireProtocol.protocolV2
-        else { return }
+        guard wire.shouldSendHandshake(isNewVersion: isNewVersion) else { return }
         sendWireHandshake()
     }
 
     private func sendWireHandshake() {
-        guard isNewVersion else { return }
         var flags = BleWireProtocol.flagHandshake
         flags |= BleWireProtocol.flagFirstFrag
         flags |= BleWireProtocol.flagLastFrag
@@ -5696,45 +5519,29 @@ class MentraLiveBase: NSObject, SGCManager {
             return
         }
         Bridge.log("LIVE: Sending BLE wire v2 handshake")
-        wireHandshakeQueued = true
-        wireHandshakeSentGeneration = wireSessionGeneration
-        enqueueWrite(packed, id: "-1", trace: nil, wireEpoch: wireSessionGeneration)
-        // The handshake and its reply are fire-and-forget binary frames with no ACK
-        // tracking; if either is lost, wireHandshakeQueued would block every future
-        // attempt and the session would silently stay on the legacy string wire.
-        // Re-arm after a grace period so negotiation can retry, bounded per session
-        // so a peer that advertises binary but never answers doesn't get pinged
-        // forever (later caps/version triggers may still retry explicitly).
-        wireHandshakeAttempts += 1
-        let scheduledGeneration = wireSessionGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.wireHandshakeRetryGraceSeconds) { [weak self] in
-            guard let self else { return }
-            guard scheduledGeneration == self.wireSessionGeneration else { return }
-            if self.wireHandshakeQueued, self.peerWireProtocolVersion < BleWireProtocol.protocolV2 {
-                Bridge.log(
-                    "LIVE: BLE wire v2 handshake unanswered after \(Self.wireHandshakeRetryGraceSeconds)s " +
-                        "(attempt \(self.wireHandshakeAttempts)/\(Self.wireHandshakeMaxAttempts)) - re-arming"
-                )
-                self.wireHandshakeQueued = false
-                if self.wireHandshakeAttempts < Self.wireHandshakeMaxAttempts {
-                    self.maybeSendWireHandshake()
-                }
+        // Re-armed after a grace period if unanswered, bounded per session so a peer that
+        // advertises binary but never answers doesn't get pinged forever (later caps/version
+        // triggers may still retry explicitly).
+        wire.handshakeSent { [weak self] attempt, mayRetry in
+            Bridge.log(
+                "LIVE: BLE wire v2 handshake unanswered after \(MentraLiveWireNegotiation.retryGrace)s " +
+                    "(attempt \(attempt)/\(MentraLiveWireNegotiation.maxAttempts)) - re-arming"
+            )
+            if mayRetry {
+                self?.maybeSendWireHandshake()
             }
         }
+        enqueueWrite(packed, id: "-1", trace: nil, wireEpoch: wire.generation)
     }
 
     private func activateBinaryWireV2Session(logMessage: String) {
-        peerWireProtocolVersion = BleWireProtocol.protocolV2
-        useBinaryWireProtocol = true
-        wireHandshakeQueued = false
-        wireHandshakeAttempts = 0
-        peerK900Le = true
+        wire.activate()
         BleJsonCompact.markSessionConnected(epochMs: Int64(Date().timeIntervalSince1970 * 1000))
         Bridge.log(logMessage)
     }
 
     private func handlePeerWireHandshake() {
-        if wireHandshakeSentGeneration != wireSessionGeneration {
+        guard wire.answersCurrentHandshake() else {
             Bridge.log("LIVE: Ignoring wire v2 handshake reply from a previous session epoch")
             return
         }
@@ -5752,7 +5559,7 @@ class MentraLiveBase: NSObject, SGCManager {
             return
         }
 
-        if !useBinaryWireProtocol, isNewVersion {
+        if !wire.binaryActive, isNewVersion {
             activateBinaryWireV2Session(logMessage: "LIVE: Auto-enabled BLE wire v2 from incoming binary frame")
         }
 
@@ -5782,12 +5589,12 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     func compactWireJson(_ json: [String: Any]) -> [String: Any] {
-        guard useBinaryWireProtocol, isNewVersion else { return json }
+        guard wire.binaryActive, isNewVersion else { return json }
         return BleJsonCompact.encode(json)
     }
 
     private func expandCompactWireJson(_ json: [String: Any]) -> [String: Any]? {
-        guard useBinaryWireProtocol, isNewVersion else { return json }
+        guard wire.binaryActive, isNewVersion else { return json }
         return BleJsonCompact.decodeIfSupported(json)
     }
 
@@ -6280,14 +6087,7 @@ class MentraLiveBase: NSObject, SGCManager {
 
     private func stopHeartbeat() {
         Bridge.log("LIVE: 💓 Stopping heartbeat mechanism")
-
-        // Ensure timer is stopped on main thread (same thread it was created on)
-        DispatchQueue.main.async { [weak self] in
-            self?.heartbeatTimer?.invalidate()
-            self?.heartbeatTimer = nil
-        }
-
-        heartbeatCounter = 0
+        heartbeat.stop()
     }
 
     private func startSignalStrengthPolling() {
@@ -6334,47 +6134,39 @@ class MentraLiveBase: NSObject, SGCManager {
     }
 
     func sendHeartbeat() {
-        guard fullyBooted, connectionState == ConnTypes.CONNECTED else {
+        switch heartbeat.beat(linkReady: fullyBooted && connectionState == ConnTypes.CONNECTED) {
+        case .linkNotReady:
             Bridge.log("LIVE: Skipping heartbeat - glasses not fully booted or not connected")
-            return
-        }
-        if ProcessInfo.processInfo.systemUptime < besOtaHeartbeatSuppressedUntil {
+        case .besOtaOwnsUart:
             Bridge.log("LIVE: Skipping heartbeat while BES OTA owns the UART")
-            return
-        }
+        case let .send(counter, requestBattery):
+            // Send ping message to glasses hardware (no ACK needed for heartbeats)
+            let pingJson: [String: Any] = ["type": "ping"]
+            sendJson(pingJson, requireAck: false)
 
-        // Send ping message to glasses hardware (no ACK needed for heartbeats)
-        let pingJson: [String: Any] = ["type": "ping"]
-        sendJson(pingJson, requireAck: false)
+            // Send heartbeat to AsgClientService for connection monitoring
+            let serviceHeartbeat: [String: Any] = [
+                "type": "service_heartbeat",
+                "timestamp": Int64(Date().timeIntervalSince1970 * 1000), // milliseconds
+                "heartbeat_counter": counter,
+            ]
+            sendJson(serviceHeartbeat, requireAck: false)
 
-        // Send heartbeat to AsgClientService for connection monitoring
-        let serviceHeartbeat: [String: Any] = [
-            "type": "service_heartbeat",
-            "timestamp": Int64(Date().timeIntervalSince1970 * 1000), // milliseconds
-            "heartbeat_counter": heartbeatCounter,
-        ]
-        sendJson(serviceHeartbeat, requireAck: false)
+            Bridge.log("LIVE: 💓 Heartbeat #\(counter + 1) sent (BLE ping + service heartbeat)")
 
-        heartbeatCounter += 1
-        Bridge.log("LIVE: 💓 Heartbeat #\(heartbeatCounter) sent (BLE ping + service heartbeat)")
-
-        // Request battery status periodically
-        if heartbeatCounter % BATTERY_REQUEST_EVERY_N_HEARTBEATS == 0 {
-            Bridge.log("LIVE: 🔋 Requesting battery status (heartbeat #\(heartbeatCounter))")
-            requestBatteryStatus()
+            // Request battery status periodically
+            if requestBattery {
+                Bridge.log("LIVE: 🔋 Requesting battery status (heartbeat #\(counter + 1))")
+                requestBatteryStatus()
+            }
         }
     }
 
-    var readinessCheckDispatchTimer: DispatchSourceTimer?
-
     func stopReadinessCheckLoop() {
-        let wasRunning = readinessCheckDispatchTimer != nil
-        readinessCheckDispatchTimer?.cancel()
-        readinessCheckDispatchTimer = nil
-        if wasRunning {
+        if readinessExchange.stopPolling() {
             pairFlow(
                 "readiness",
-                "stop n=\(readinessCheckCounter) gatt=\(txCharacteristic != nil) id=\(connectedPeripheral?.identifier.uuidString ?? "-")"
+                "stop n=\(readinessExchange.checkCount) gatt=\(txCharacteristic != nil) id=\(connectedPeripheral?.identifier.uuidString ?? "-")"
             )
         }
         Bridge.log("LIVE: 🔄 Stopped glasses SOC readiness check loop")
@@ -6419,8 +6211,7 @@ class MentraLiveBase: NSObject, SGCManager {
         stopConnectionTimeout()
         stopMicBeat() // Stop LC3 audio micbeat
         resetPendingAckState(reason: "transport timers stopped")
-        reconnectionWorkItem?.cancel()
-        reconnectionWorkItem = nil
+        reconnect.cancelRetry()
     }
 
     // MARK: - Event Emission
@@ -6598,8 +6389,8 @@ class MentraLiveBase: NSObject, SGCManager {
         // Stop all timers
         stopAllTimers()
         resetWireNegotiationState()
-        resetReadinessExchange()
-        commandQueue.removeAll() // stale writes die with the session
+        readinessExchange.reset()
+        sendQueue.removeAll() // stale writes die with the session
         failQueuedDeliveries()
         closeL2capChannels()
 
@@ -6733,19 +6524,12 @@ extension MentraLiveBase {
     /// the per-session handshake attempt cap) instead of trusting stale v2-active state.
     private func resetWireNegotiationState() {
         incomingChunkReassembler.clear()
-        peerWireProtocolVersion = 0
-        useBinaryWireProtocol = false
-        wireHandshakeQueued = false
-        wireHandshakeAttempts = 0
-        wireSessionGeneration += 1
-        peerK900Le = false
-        peerWireCapsBinary = false
+        wire.reset()
         peerFilePayloadV2 = false
         peerWearTuning = false
         peerMicTuning = false
         micTuningGeneration = 0
         BleJsonCompact.resetSession()
-        wireHandshakeSentGeneration = -1
     }
 
     /// ANCS notification IDs live for the BLE link, not the wire epoch. A
@@ -6758,8 +6542,7 @@ extension MentraLiveBase {
 
     /// Sends phone_ready to (re)start the glasses-driven readiness flow.
     func sendPhoneReady(reason: String) {
-        let readyId = pendingReadyId ?? UUID().uuidString
-        pendingReadyId = readyId
+        let readyId = readinessExchange.readyId()
         pairFlow("phone_ready", "reason=\(reason) gatt=\(txCharacteristic != nil) id=\(connectedPeripheral?.identifier.uuidString ?? "-")")
         Bridge.log(
             "LIVE: 📱 Sending phone_ready to glasses (\(reason), exchange \(readyId)) - waiting for glasses_ready response"
@@ -6820,13 +6603,12 @@ extension MentraLiveBase {
     private func parsePeerWireCaps(_ json: [String: Any]) {
         guard let caps = json["wire_caps"] as? [String: Any] else { return }
         if (caps["k900_le"] as? Bool) == true {
-            if !peerK900Le {
-                peerK900Le = true
+            if wire.peerAdvertisedK900Le() {
                 Bridge.log("LIVE: wire_caps negotiated k900 endian=LE")
             }
         }
         if caps.keys.contains("binary") {
-            peerWireCapsBinary = (caps["binary"] as? Bool) == true
+            wire.peerAdvertisedBinary((caps["binary"] as? Bool) == true)
         }
         if caps.keys.contains("file_payload_v2") {
             peerFilePayloadV2 = (caps["file_payload_v2"] as? Bool) == true
@@ -7134,7 +6916,7 @@ extension MentraLiveBase {
             let packet = K900Codec.pack(
                 commandData,
                 cmdType: K900Codec.CMD_TYPE_STRING,
-                littleEndian: peerK900Le
+                littleEndian: wire.k900Le
             )
             queueSend(packet, id: "-1", trace: nil, onDequeued: onDequeued)
             return true
