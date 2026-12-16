@@ -33,9 +33,14 @@ export type CustomOtaPresentation = {
   versionLabel?: string;
 };
 
+/** Only glasses on a hard-coded manifest (Mentra Live client before 39) chain several updates. */
+const UPDATE_SEQUENCE =
+  'Your glasses may install more than one update and restart several times. Keep them nearby until finished.';
+
 function updateVersionLabel(transition: MentraLiveOtaState['releaseTransition']): string | undefined {
   if (!transition) return undefined;
-  return `${transition.fromVersion ?? 'Current version unknown'} → ${transition.toVersion}`;
+  // The target release only: the glasses don't know which release they run.
+  return `Version ${transition.toVersion}`;
 }
 
 function completedVersionLabel(transition: MentraLiveOtaState['releaseTransition']): string | undefined {
@@ -106,10 +111,10 @@ export function otaPresentation(
       };
     case 'update_available':
       return {
-        detail: 'Your glasses may install more than one update and restart several times. Keep them nearby until finished.',
+        detail: state.chainsUpdates ? UPDATE_SEQUENCE : undefined,
         message: state.versionChange
           ? 'This app requires an earlier glasses software version. Your photos and videos will be preserved, but glasses settings will be reset and restored automatically after the change.'
-          : 'A new update is available for your glasses. We recommend updating now for the best experience.',
+          : undefined,
         primary: {
           action: 'install',
           disabled: !state.wifiStatusKnown,
@@ -141,7 +146,7 @@ export function otaPresentation(
       };
     case 'wifi_required':
       return {
-        detail: 'Your glasses may install more than one update and restart several times. Keep them nearby until finished.',
+        detail: state.chainsUpdates ? UPDATE_SEQUENCE : undefined,
         message: `Connect your ${deviceName} to WiFi to install the update.`,
         primary: {
           action: 'openWifiSetup',

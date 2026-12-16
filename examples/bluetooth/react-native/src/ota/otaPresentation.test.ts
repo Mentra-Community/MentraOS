@@ -85,31 +85,26 @@ describe('custom OTA presentation', () => {
     });
     expect(presentation.secondary).toEqual({action: 'finish', label: 'Later'});
     expect(presentation.title).toBe('Mentra Live Update Available');
-    expect(presentation.message).toBe(
-      'A new update is available for your glasses. We recommend updating now for the best experience.',
-    );
+    expect(presentation.message).toBeUndefined();
+    expect(presentation.detail).toBeUndefined();
+  });
+
+  test('warns of several updates only for glasses that chain them', () => {
+    const presentation = otaPresentation(otaState({canInstall: true, chainsUpdates: true, screen: 'update_available'}));
+
     expect(presentation.detail).toBe(
       'Your glasses may install more than one update and restart several times. Keep them nearby until finished.',
     );
   });
 
-  test('shows the current and target coordinated releases before installation', () => {
+  test('shows the target coordinated release before installation', () => {
     const presentation = otaPresentation(otaState({
       canInstall: true,
       releaseTransition: {fromVersion: '40', toVersion: '3.1.0-beta.37'},
       screen: 'update_available',
     }));
 
-    expect(presentation.versionLabel).toBe('40 → 3.1.0-beta.37');
-  });
-
-  test('does not invent an unknown current coordinated release', () => {
-    const presentation = otaPresentation(otaState({
-      releaseTransition: {fromVersion: null, toVersion: '3.1.0-beta.37'},
-      screen: 'wifi_required',
-    }));
-
-    expect(presentation.versionLabel).toBe('Current version unknown → 3.1.0-beta.37');
+    expect(presentation.versionLabel).toBe('Version 3.1.0-beta.37');
   });
 
   test('does not offer Later for a required update', () => {

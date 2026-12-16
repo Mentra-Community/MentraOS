@@ -511,11 +511,9 @@ const en = {
     updateReadyToInstall: "Version {{version}} for {{deviceName}} is ready to install.",
     updateConnectWifi: "Connect your {{deviceName}} to Wi-Fi to install the update.",
     wifiRequiredTitle: "Wi-Fi Needed for Update",
-    updateDescription: "A new update is available for your glasses. We recommend updating now for the best experience.",
     updateSequenceMessage:
       "Your glasses may install more than one update and restart several times. Keep them nearby until finished.",
-    releaseTransition: "{{fromVersion}} → {{toVersion}}",
-    releaseTransitionUnknown: "Current version unknown → {{toVersion}}",
+    offeredVersion: "Version {{version}}",
     updatedToVersion: "Updated to {{version}}",
     downgradeAvailable: "{{deviceName}} Version Change Required",
     downgradeDescriptionShort:
@@ -1050,7 +1048,8 @@ const en = {
     loadUrlLabel: "Load Miniapp from URL",
     loadUrlSubtitle: "Enter a dev server URL to load a miniapp",
     systemDevTitle: "System miniapp development",
-    systemDevSubtitle: "Let the dev builds of these packages use the system miniapp APIs on this phone. Enter package names, separated by commas, or tap a dev miniapp to add it.",
+    systemDevSubtitle:
+      "Let the dev builds of these packages use the system miniapp APIs on this phone. Enter package names, separated by commas, or tap a dev miniapp to add it.",
     systemDevOff: "Turn off",
     wakeWordTitle: "Wake word",
     wakeWordHandlerSubtitle:

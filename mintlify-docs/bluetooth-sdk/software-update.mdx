@@ -207,7 +207,7 @@ export function CustomMentraLiveUpdate({onDone, onSetupWifi}: CustomMentraLiveUp
       <View>
         {state.releaseTransition && (
           <Text>
-            {state.releaseTransition.fromVersion ?? "Current version unknown"} → {state.releaseTransition.toVersion}
+            Version {state.releaseTransition.toVersion}
           </Text>
         )}
         <Button title="Update now" onPress={ota.install} />
@@ -241,12 +241,16 @@ export function CustomMentraLiveUpdate({onDone, onSetupWifi}: CustomMentraLiveUp
 
 `state.releaseTransition` is present when the checked OTA manifest belongs to a
 coordinated Mentra release. `toVersion` is that exact release identity. The
-current `fromVersion` is the ASG client version reported by the glasses and may
-be `null` on older installations, so custom pages should keep an honest unknown
-fallback. When glasses report their coordinated release identity directly,
-Engine can replace this one source-version lookup without changing customer UI
-code. Engine captures the pair before installation and retains it through
-restarts and final verification.
+glasses don't know which release they run (Mentra Live 2 reports each part's
+build, Mentra Live its client's family version), so show `toVersion` alone.
+`fromVersion` is that client version, or `null`; Engine uses it only to pick
+release notes. Engine captures the pair before installation and retains it
+through restarts and final verification.
+
+`state.chainsUpdates` is true only for Mentra Live glasses whose client predates
+the pinned manifest (before 39): one approval can install several updates in
+turn, with restarts between them, so tell the person to keep the glasses
+nearby. Every other update installs once.
 
 The `finishing` screen means the approved session is checking for additional
 required passes. Do not render terminal success or release notes until the

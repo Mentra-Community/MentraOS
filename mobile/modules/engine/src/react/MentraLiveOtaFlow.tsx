@@ -107,12 +107,9 @@ const ENGLISH_COPY: Record<string, string> = {
   "ota:batteryRequiredLiveUpdate": "This screen will update automatically as the battery charges.",
   "ota:updateConnectWifi": "Connect your {{deviceName}} to Wi-Fi to install the update.",
   "ota:wifiRequiredTitle": "Wi-Fi Needed for Update",
-  "ota:updateDescription":
-    "A new update is available for your glasses. We recommend updating now for the best experience.",
   "ota:updateSequenceMessage":
     "Your glasses may install more than one update and restart several times. Keep them nearby until finished.",
-  "ota:releaseTransition": "{{fromVersion}} → {{toVersion}}",
-  "ota:releaseTransitionUnknown": "Current version unknown → {{toVersion}}",
+  "ota:offeredVersion": "Version {{version}}",
   "ota:updatedToVersion": "Updated to {{version}}",
   "ota:downgradeAvailable": "{{deviceName}} Version Change Required",
   "ota:downgradeDescription":
@@ -366,21 +363,18 @@ function OtaFlowContent({
           </>
         }>
         {state.releaseTransition ? (
+          // The target release only: the glasses don't know which release they run (Mentra Live 2
+          // reports per-part builds, Mentra Live its client's family version), so there is no "from".
           <BodyText colors={colors}>
-            {state.releaseTransition.fromVersion
-              ? translate("ota:releaseTransition", {
-                  fromVersion: state.releaseTransition.fromVersion,
-                  toVersion: state.releaseTransition.toVersion,
-                })
-              : translate("ota:releaseTransitionUnknown", {toVersion: state.releaseTransition.toVersion})}
+            {translate("ota:offeredVersion", {version: state.releaseTransition.toVersion})}
           </BodyText>
         ) : null}
-        <BodyText colors={colors}>
-          {state.screen === "wifi_required"
-            ? translate("ota:updateConnectWifi", {deviceName})
-            : translate(state.versionChange ? "ota:downgradeDescription" : "ota:updateDescription")}
-        </BodyText>
-        <BodyText colors={colors}>{translate("ota:updateSequenceMessage")}</BodyText>
+        {state.screen === "wifi_required" ? (
+          <BodyText colors={colors}>{translate("ota:updateConnectWifi", {deviceName})}</BodyText>
+        ) : state.versionChange ? (
+          <BodyText colors={colors}>{translate("ota:downgradeDescription")}</BodyText>
+        ) : null}
+        {state.chainsUpdates ? <BodyText colors={colors}>{translate("ota:updateSequenceMessage")}</BodyText> : null}
       </FlowPage>
     )
   }

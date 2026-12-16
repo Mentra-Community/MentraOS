@@ -68,7 +68,7 @@ describe("MentraLiveOtaFlow", () => {
       await jest.advanceTimersByTimeAsync(1_100)
     })
     expect(getByText("Mentra Live Update Available")).toBeDefined()
-    expect(getByText("3.1.0-dev.7 → 3.1.0-dev.8")).toBeDefined()
+    expect(getByText("Version 3.1.0-dev.8")).toBeDefined()
     expect(
       getByText(
         "Your glasses may install more than one update and restart several times. Keep them nearby until finished.",
@@ -79,6 +79,44 @@ describe("MentraLiveOtaFlow", () => {
 
     expect(prepare).toHaveBeenCalledWith(result)
     expect(getByText("Starting update…")).toBeDefined()
+  })
+
+  it("offers a pinned-manifest update with its target version alone and no chain warning", async () => {
+    jest.useFakeTimers()
+    // Mentra Live 2 reports build numbers, no release: there is no current version to show.
+    useGlassesStore.getState().setGlassesInfo({
+      connection: {state: "connected", fullyBooted: true},
+      buildNumber: "306000439",
+      appVersion: "",
+      hotspotOtaVersion: 1,
+      wifi: {state: "disconnected"},
+    })
+    jest.spyOn(ota, "checkForUpdates").mockResolvedValue({
+      hasCheckCompleted: true,
+      updateAvailable: true,
+      latestVersionInfo: null,
+      updates: ["mtk"],
+      mtkPatch: null,
+      besVersion: null,
+      isApkDowngrade: false,
+      manifestBody: "{}",
+      releaseVersion: "3.6.0-dev.2008",
+      updateInfo: {isDowngrade: false, updates: [{type: "mtk"}], versionName: "306000441"},
+      isRequired: true,
+      manifestUrl: "https://example.com/version.json",
+      buildNumber: "306000439",
+    } as never)
+    const {getByText, queryByText} = render(
+      <MentraLiveOtaFlow initializeRuntime={false} onFinished={jest.fn()} onOpenWifiSetup={jest.fn()} />,
+    )
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1_100)
+    })
+    expect(getByText("Version 3.6.0-dev.2008")).toBeDefined()
+    expect(queryByText(/Current version unknown/)).toBeNull()
+    expect(queryByText(/restart several times/)).toBeNull()
+    expect(queryByText(/We recommend/)).toBeNull()
   })
 
   it("keeps the approved flow finishing when an installed MTK patch is awaiting reboot", async () => {
@@ -128,7 +166,7 @@ describe("MentraLiveOtaFlow", () => {
                   apps: {"com.mentra.asg_client": {versionCode: 301010001, versionName: "3.1.1"}},
                   bes_firmware: {version: "26.9.4.1", url: "https://ota.example/bes.bin"},
                 },
-        } as Response),
+        }) as Response,
     )
     beginOtaAutoChain("legacy-mtk", false, {fromVersion: "37.0", toVersion: "37.0", releaseVersion: null})
     const onFinished = jest.fn()

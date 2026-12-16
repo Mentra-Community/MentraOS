@@ -60,7 +60,7 @@ function page(label: string, state: Partial<MentraLiveOtaState>) {
 export const OTA_PREVIEW_PAGES = [
   page("Update available", {releaseTransition: release}),
   page("Required update", {releaseTransition: release, updateRequired: true, canDismiss: false}),
-  page("Current version unknown", {releaseTransition: {...release, fromVersion: null}}),
+  page("Old Mentra Live client (chains updates)", {releaseTransition: release, chainsUpdates: true}),
   page("Initializing", {screen: "initializing"}),
   page("Checking for updates", {screen: "checking"}),
   page("Charge to update", {screen: "battery_required", batteryLevel: 18}),

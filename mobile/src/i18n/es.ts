@@ -535,12 +535,9 @@ const es: LocaleTranslations = {
     updateReadyToInstall: "La versión {{version}} para {{deviceName}} está lista para instalar.",
     updateConnectWifi: "Conecta tu {{deviceName}} a Wi-Fi para instalar la actualización.",
     wifiRequiredTitle: "Se necesita Wi-Fi para actualizar",
-    updateDescription:
-      "Hay una nueva actualización disponible para tus gafas. Recomendamos actualizar ahora para disfrutar de la mejor experiencia.",
     updateSequenceMessage:
       "Tus gafas pueden instalar más de una actualización y reiniciarse varias veces. Mantenlas cerca hasta que terminen.",
-    releaseTransition: "{{fromVersion}} → {{toVersion}}",
-    releaseTransitionUnknown: "Versión actual desconocida → {{toVersion}}",
+    offeredVersion: "Versión {{version}}",
     updatedToVersion: "Actualizado a {{version}}",
     downgradeAvailable: "Se requiere un cambio de versión para {{deviceName}}",
     downgradeDescriptionShort:

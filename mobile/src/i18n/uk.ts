@@ -523,11 +523,9 @@ const uk: LocaleTranslations = {
     updateReadyToInstall: "Версія {{version}} для {{deviceName}} готова до встановлення.",
     updateConnectWifi: "Підключіть {{deviceName}} до Wi-Fi, щоб установити оновлення.",
     wifiRequiredTitle: "Для оновлення потрібен Wi-Fi",
-    updateDescription: "Для ваших окулярів доступне нове оновлення. Радимо оновитися зараз для найкращої роботи.",
     updateSequenceMessage:
       "Окуляри можуть установити кілька оновлень і кілька разів перезапуститися. Тримайте їх поруч до завершення.",
-    releaseTransition: "{{fromVersion}} → {{toVersion}}",
-    releaseTransitionUnknown: "Поточна версія невідома → {{toVersion}}",
+    offeredVersion: "Версія {{version}}",
     updatedToVersion: "Оновлено до {{version}}",
     downgradeAvailable: "Потрібна зміна версії {{deviceName}}",
     downgradeDescriptionShort:

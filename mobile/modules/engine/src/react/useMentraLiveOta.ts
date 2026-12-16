@@ -23,6 +23,7 @@ import {
 } from "../services/OtaErrorMapping"
 import type {OtaInstallSnapshot} from "../services/OtaInstallCoordinator"
 import {installPartsPercent, type OtaInstallPart} from "../services/otaInstallParts"
+import {isLegacyAsgOtaStartBuild} from "../services/otaManifestPolicy"
 import type {OtaCheckCurrentGlassesResult} from "../services/OtaUpdateCheckService"
 import {otaDeviceSessionRevision, subscribeOtaDeviceSession} from "../services/OtaDeviceSession"
 import type {ReleaseChangelog} from "../facades/ota"
@@ -135,6 +136,12 @@ export type MentraLiveOtaState = {
   changelogs: ReleaseChangelog[]
   /** Sideloaded glasses client package, set only on the `unofficial_client` screen. */
   glassesPackageName: string | null
+  /**
+   * The glasses update the old way, from a manifest their client has hard-coded (a Mentra Live
+   * client before 39): one approval can install several updates in turn, restarting between them.
+   * Glasses on a pinned manifest install one update.
+   */
+  chainsUpdates?: boolean
 }
 
 export type UseMentraLiveOtaOptions = {
@@ -873,6 +880,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
               : null,
         changelogs: screen === "up_to_date" ? completedChangelogs : [],
         glassesPackageName: screen === "unofficial_client" ? unofficialClientPackage : null,
+        chainsUpdates: isLegacyAsgOtaStartBuild(otaSnapshot.buildNumber),
       }
     }
 
