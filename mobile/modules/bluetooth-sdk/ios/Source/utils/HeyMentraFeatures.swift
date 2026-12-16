@@ -189,6 +189,18 @@ final class WakeWordVerifier {
         return best
     }
 
+    /// The longest run of consecutive scores at least `threshold` ending within `from...to`.
+    func longestRun(from: Int64, to: Int64, threshold: Float) -> Int {
+        var longest = 0, run = 0
+        for k in max(0, count - Self.history) ..< count {
+            let slot = k % Self.history
+            guard ends[slot] >= from, ends[slot] <= to else { continue }
+            run = scores[slot] >= threshold ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        return longest
+    }
+
     /// The position of a completed strong run and its lowest score, once; nil when there is none.
     func takeStrong() -> (position: Int64, min: Float)? {
         guard strongAt >= 0 else { return nil }
@@ -196,14 +208,17 @@ final class WakeWordVerifier {
         return (strongAt, strongMin)
     }
 
-    /// Confirm each pending proposal as soon as a score in its window passes its threshold; reject it once the window
-    /// is over. `threshold` picks the threshold for a proposal (by its input level).
-    func resolve(threshold: (Proposal) -> Float) -> [Decision] {
+    /// Confirm each pending proposal as soon as `run` consecutive scores in its window pass its threshold; reject it
+    /// once the window is over. `threshold` picks the threshold for a proposal (by its input level); `run` is 1 but over
+    /// the app's own speech (`WakeWordDefaults.ownSpeechRun`).
+    func resolve(run: Int = 1, threshold: (Proposal) -> Float) -> [Decision] {
         var decisions = [Decision]()
         while let proposal = pending.first {
+            let windowStart = proposal.position - Self.verifyBeforeSamples
             let windowEnd = proposal.position + Self.verifyAfterSamples
-            let score = best(from: proposal.position - Self.verifyBeforeSamples, to: windowEnd)
-            if let score, score >= threshold(proposal) {
+            let score = best(from: windowStart, to: windowEnd)
+            let limit = threshold(proposal)
+            if let score, score >= limit, longestRun(from: windowStart, to: windowEnd, threshold: limit) >= run {
                 pending.removeFirst()
                 if proposal.position - lastDetectedAt < Self.sameUtteranceSamples {
                     decisions.append(.sameUtterance(proposal, score: score))

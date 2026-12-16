@@ -74,7 +74,15 @@ describe("on-device wake-word demand", () => {
     const service = new WakeWordService()
     service.setSubscribed(true, () => {})
     await settle()
-    const detected: WakeWordEvent = {kind: "detected", phrase: "Hey Mentra", timestamp: 2}
+    // What accepted it reaches the miniapp as it came: Mentra AI trusts a sure wake over its own cancelled speech.
+    const detected: WakeWordEvent = {
+      kind: "detected",
+      phrase: "Hey Mentra",
+      timestamp: 2,
+      path: "verifier-alone",
+      score: 0.995,
+      duringOwnSpeech: true,
+    }
     expect(service.onNativeEvent(detected)).toEqual(detected)
     expect(service.currentStatus().kind).not.toBe("detected")
     expect(Object.keys(service.onNativeEvent(ready) ?? {})).not.toContain("transcriptionReady")
@@ -221,7 +229,15 @@ describe("preloaded at start-up", () => {
     await settle()
     expect(configure).toHaveBeenCalledTimes(1)
     expect(emit).not.toHaveBeenCalled()
-    const detected: WakeWordEvent = {kind: "detected", phrase: "Hey Mentra", timestamp: 2}
+    // What accepted it reaches the miniapp as it came: Mentra AI trusts a sure wake over its own cancelled speech.
+    const detected: WakeWordEvent = {
+      kind: "detected",
+      phrase: "Hey Mentra",
+      timestamp: 2,
+      path: "verifier-alone",
+      score: 0.995,
+      duringOwnSpeech: true,
+    }
     expect(service.onNativeEvent(detected)).toEqual(detected)
 
     service.setSubscribed(false, emit)

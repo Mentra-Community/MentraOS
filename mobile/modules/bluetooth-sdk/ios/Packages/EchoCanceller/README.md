@@ -45,6 +45,18 @@ normal audio mode and gives AEC3 the reference itself.
   (`removing_echo` in the stats), the players stop marking it, so the user can
   say "Hey Mentra" over it. Before that, and on any other output, the wake
   word still ignores it.
+- **What the wake word hears:** AEC3's linear filter's output, before its
+  suppressor (`linear` in `mentra_aec_process_capture`), lined up with the
+  output. Where the echo is about as loud as the voice, the suppressor takes
+  the voice's quiet parts out with the echo: on a Galaxy S23, "Hey Mentra" said
+  over a story came out with its "Men" 10 dB down, and the wake-word verifier
+  scored it 0.6 where it needs 0.99, so nothing woke. The linear output keeps
+  more of the echo but all of the voice; transcription and miniapps still get
+  the suppressed output. The test `keepsAllOfTheUsersVoiceBeforeTheSuppressor`
+  holds it. What of the echo it keeps scored one frame of 0.9986 in a 93 s
+  story, so over the app's own speech a spotter proposal needs three
+  consecutive verifier scores at its threshold (`OWN_SPEECH_RUN`); "Hey
+  Mentra" said over the story scored ten.
 - **Double-talk:** two AEC3 settings differ from WebRTC's defaults, for a
   voice over the phone's own speaker. Before AEC3 has learned the echo path it
   takes the echo to be a tenth as loud as the reference (`ep_strength.default_gain`

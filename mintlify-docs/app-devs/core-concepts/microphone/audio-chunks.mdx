@@ -82,12 +82,22 @@ session.mic.onWakeWord((event) => {
 
 Each `WakeWordEvent` has:
 
-| Field       | Type                                             | Notes                                        |
-| ----------- | ------------------------------------------------ | -------------------------------------------- |
-| `kind`      | `"loading" \| "ready" \| "detected" \| "error"` | The detector's state, or a detection.        |
-| `phrase`    | `string`                                         | Currently always `"Hey Mentra"`.             |
-| `timestamp` | `number`                                         | Unix epoch milliseconds.                     |
-| `message`   | `string?`                                        | Why it is loading or failed, when known.     |
+| Field             | Type                                             | Notes                                                                                                   |
+| ----------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `kind`            | `"loading" \| "ready" \| "detected" \| "error"` | The detector's state, or a detection.                                                                   |
+| `phrase`          | `string`                                         | Currently always `"Hey Mentra"`.                                                                        |
+| `timestamp`       | `number`                                         | Unix epoch milliseconds.                                                                                |
+| `message`         | `string?`                                        | Why it is loading or failed, or what accepted a detection, for a person to read.                        |
+| `path`            | `string?`                                        | A detection's stage: `"spotter+verifier"`, `"verifier-alone"` or `"spotter"`.                           |
+| `score`           | `number?`                                        | A detection's Hey Mentra model score, 0 to 1; absent when the model didn't score it.                    |
+| `duringOwnSpeech` | `boolean?`                                       | A detection heard over the app's own speech on the phone speaker, whose echo the phone mic's canceller removed. |
+
+The phone ignores "Hey Mentra" while your miniapp's own speech plays where the
+microphone hears it, so a miniapp never wakes itself. Speech whose echo the
+phone mic's echo canceller removes is the exception: the user can say "Hey
+Mentra" over it, and that detection has `duringOwnSpeech: true`. The on-device
+transcript around it is the user's voice over what is left of the echo, so it
+may not spell the wake phrase.
 
 You get the detector's current state right away, then every change. While any
 miniapp subscribes, the phone loads the wake-word model (downloading it first

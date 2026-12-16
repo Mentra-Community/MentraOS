@@ -127,8 +127,13 @@ final class PhoneEchoCancellerTests: XCTestCase {
         }
         var pcm = (0 ..< 320).map { Int16($0 * 37) }
         let original = pcm
-        pcm.withUnsafeMutableBufferPointer { canceller.processCapture($0, captureTimeUs: 0) }
+        var linear = [Int16](repeating: 0, count: pcm.count)
+        pcm.withUnsafeMutableBufferPointer { samples in
+            linear.withUnsafeMutableBufferPointer { canceller.processCapture(samples, linear: $0, captureTimeUs: 0) }
+        }
         XCTAssertEqual(pcm, original)
+        // The wake-word detector hears the same audio.
+        XCTAssertEqual(linear, original)
         XCTAssertFalse(canceller.isEnabled)
     }
 

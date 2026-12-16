@@ -45,11 +45,34 @@ export interface WakeWordEvent {
   /** Unix epoch milliseconds. */
   timestamp: number
   /**
-   * Why, for `loading` and `error`. For `detected` on Android: what accepted it,
-   * e.g. `path=spotter+verifier score=0.998 sensitivity=normal` (path is
-   * spotter+verifier, verifier-alone or spotter).
+   * Why, for `loading` and `error`. For `detected`: what accepted it, for a
+   * person to read, e.g. `path=spotter+verifier score=0.998 sensitivity=normal`.
    */
   message?: string
+  /**
+   * For `detected`: which stage accepted it: `"spotter+verifier"` (the keyword
+   * spotter proposed it and the Hey Mentra model confirmed it),
+   * `"verifier-alone"` (the Hey Mentra model was certain on its own) or
+   * `"spotter"` (the spotter alone, a developer setting). Absent on hosts that
+   * predate it.
+   */
+  path?: string
+  /**
+   * For `detected`: the Hey Mentra model's score, 0 to 1 (for `verifier-alone`,
+   * the lowest of the frames that woke it). Absent when the model didn't score
+   * it, and on hosts that predate it.
+   */
+  score?: number
+  /**
+   * For `detected`: the phrase was heard while the app's own speech played on
+   * the phone's speaker, whose echo the phone mic's echo canceller was
+   * removing. The phone drops detections over speech its microphone hears, so
+   * this is how one arrives while a miniapp is speaking: the user talking over
+   * it. The on-device transcript around it is the user's voice over the
+   * canceller's residual echo, and can be garbled. Absent on hosts that predate
+   * it.
+   */
+  duringOwnSpeech?: boolean
 }
 
 /** How easily the on-device wake word wakes; see `mic.setWakeWordSensitivity`. */

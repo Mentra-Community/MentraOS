@@ -14,6 +14,10 @@ enum WakeWordDefaults {
     /// The verifier wakes without a proposal after `strongFrames` consecutive scores (80 ms each) this high.
     static let strongScore: Float = 0.995
     static let strongFrames = 4
+    /// Over the app's own speech, whose echo the canceller removes, a proposal needs this many consecutive scores at
+    /// its threshold, not one: the echo the wake word still hears scored one frame of 0.9986 in a 93 s story on a
+    /// Galaxy S23, and "Hey Mentra" said over it ten.
+    static let ownSpeechRun = 3
 }
 
 /// How easily "Hey Mentra" wakes: the `bluetooth.wake_word_sensitivity` store key (a preset) and three optional raw

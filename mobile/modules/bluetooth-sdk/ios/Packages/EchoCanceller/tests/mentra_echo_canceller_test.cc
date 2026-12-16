@@ -126,6 +126,7 @@ struct Result {
   std::vector<float> near;      // the user's voice as the mic hears it
   std::vector<float> capture;   // what the mic records
   std::vector<float> out;       // after the canceller, realigned to the capture
+  std::vector<float> linear;    // its linear output, before the suppressor, realigned
   MentraAecStats stats{};
   std::vector<MentraAecStats> stats_every_20ms;  // after each capture chunk
 
@@ -207,12 +208,13 @@ Result Run(const Scenario& s, double seconds) {
   };
 
   std::vector<int16_t> pcm = ToPcm(r.capture);
+  std::vector<int16_t> linear(pcm.size());
   const size_t chunk = kRate / 50;
   for (size_t at = 0; at < n; at += chunk) {
     const int64_t t_us = start_us + int64_t(at) * 1'000'000 / kRate;
     render_until(t_us);
     const size_t len = std::min(chunk, n - at);
-    mentra_aec_process_capture(aec, pcm.data() + at, int32_t(len), t_us);
+    mentra_aec_process_capture(aec, pcm.data() + at, linear.data() + at, int32_t(len), t_us);
     r.stats_every_20ms.emplace_back();
     mentra_aec_get_stats(aec, &r.stats_every_20ms.back());
   }
@@ -221,7 +223,11 @@ Result Run(const Scenario& s, double seconds) {
 
   // Realign the output with the capture.
   r.out.assign(n, 0.f);
-  for (size_t i = 0; i + kDelay < n; ++i) r.out[i] = pcm[i + kDelay];
+  r.linear.assign(n, 0.f);
+  for (size_t i = 0; i + kDelay < n; ++i) {
+    r.out[i] = pcm[i + kDelay];
+    r.linear[i] = linear[i + kDelay];
+  }
   return r;
 }
 
@@ -231,15 +237,16 @@ Result Run(const Scenario& s, double seconds) {
 struct Fit {
   double voice_kept_db, echo_left_db, voice_over_echo_before_db, voice_over_echo_after_db;
 };
-Fit FitOutput(const Result& r, double from_s, double to_s) {
+Fit FitOutput(const Result& r, double from_s, double to_s, const std::vector<float>* output = nullptr) {
+  const std::vector<float>& out = output ? *output : r.out;
   const size_t from = size_t(from_s * kRate), to = size_t(to_s * kRate);
   double vv = 0, ee = 0, ve = 0, ov = 0, oe = 0;
   for (size_t i = from; i < to; ++i) {
     vv += double(r.near[i]) * r.near[i];
     ee += double(r.echo[i]) * r.echo[i];
     ve += double(r.near[i]) * r.echo[i];
-    ov += double(r.out[i]) * r.near[i];
-    oe += double(r.out[i]) * r.echo[i];
+    ov += double(out[i]) * r.near[i];
+    oe += double(out[i]) * r.echo[i];
   }
   const double det = vv * ee - ve * ve;
   const double a = (ov * ee - oe * ve) / det;
@@ -311,7 +318,7 @@ SessionResult RunSession(const std::vector<Answer>& answers, bool restart_mic) {
         if (rendered[k] == len) mentra_aec_render_end(aec, int32_t(100 + k));
       }
     }
-    mentra_aec_process_capture(aec, pcm.data() + at, int32_t(std::min(chunk, n - at)), now_us);
+    mentra_aec_process_capture(aec, pcm.data() + at, nullptr, int32_t(std::min(chunk, n - at)), now_us);
     stats.emplace_back();
     mentra_aec_get_stats(aec, &stats.back());
   }
@@ -436,6 +443,33 @@ int main(int argc, char** argv) {
     CHECK(alone >= 30.0, "echo alone reduced by %.1f dB, want at least 30", alone);
   });
 
+  Test("keepsAllOfTheUsersVoiceBeforeTheSuppressor", [] {
+    // The same: "Hey Mentra" over a story at full volume. The suppressor takes
+    // the voice's quiet parts out with the echo (on a Galaxy S23 the wake-word
+    // verifier scored the result 0.6 where it needs 0.99); the linear output,
+    // for the wake-word detector, keeps them, lined up with the output, and
+    // still takes out some of the echo.
+    Result r = Run({.near_start_ms = 4000, .loud_phone_speaker = true}, 8.5);
+    const size_t from = size_t(4.0 * kRate), to = size_t(7.5 * kRate);
+    // How much of the voice an output keeps: its projection on the voice.
+    auto kept = [&](const std::vector<float>& out) {
+      double vv = 0, ov = 0;
+      for (size_t i = from; i < to; ++i) {
+        vv += double(r.near[i]) * r.near[i];
+        ov += double(out[i]) * r.near[i];
+      }
+      return ov / vv;
+    };
+    const double linear = kept(r.linear), suppressed = kept(r.out);
+    const double alone = Db(Energy(r.echo, size_t(2.5 * kRate), size_t(3.9 * kRate)) /
+                            Energy(r.linear, size_t(2.5 * kRate), size_t(3.9 * kRate)));
+    std::printf("  voice kept at %.1f dB before the suppressor and %.1f dB after; echo alone reduced %.1f dB before it\n",
+                Db(linear * linear), Db(suppressed * suppressed), alone);
+    CHECK(linear >= 0.8, "the linear output kept %.2f of the voice, want at least 0.8", linear);
+    CHECK(linear > suppressed + 0.2, "the linear output kept %.2f of the voice, the output %.2f", linear, suppressed);
+    CHECK(alone >= 6.0, "the linear output reduced the echo alone by %.1f dB, want at least 6", alone);
+  });
+
   Test("keepsTheUsersVoiceOverTheFirstSound", [] {
     // A fresh canceller: the user says "Hey Mentra, what is ..." from 0.2 s,
     // and the app's start sound plays over it from 0.5 s, for 0.7 s.
@@ -461,6 +495,7 @@ int main(int argc, char** argv) {
       diff = std::fmax(diff, std::fabs(r.out[i] - std::lround(r.capture[i])));
     }
     CHECK(diff == 0.0, "output differs from the capture by up to %.0f", diff);
+    CHECK(r.linear == r.out, "the linear output differs from the output with nothing to cancel");
     CHECK(r.stats.blocks_cancelled == 0, "%lld blocks cancelled", (long long)r.stats.blocks_cancelled);
     CHECK(!r.RemovingAt(4000), "removing with nothing played");
   });
@@ -522,8 +557,10 @@ int main(int argc, char** argv) {
     original = pcm;
     std::vector<int16_t> loud(480, 20000);
     mentra_aec_render(aec, 1, loud.data(), 480, 48000, 1, 0);
-    mentra_aec_process_capture(aec, pcm.data(), int32_t(pcm.size()), 0);
+    std::vector<int16_t> linear(pcm.size());
+    mentra_aec_process_capture(aec, pcm.data(), linear.data(), int32_t(pcm.size()), 0);
     CHECK(pcm == original, "the disabled canceller changed the audio");
+    CHECK(linear == original, "the disabled canceller's linear output isn't the audio");
     mentra_aec_destroy(aec);
   });
 

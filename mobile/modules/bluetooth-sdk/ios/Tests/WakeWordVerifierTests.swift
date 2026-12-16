@@ -98,6 +98,30 @@ final class OwnSpeechPlaybackTests: XCTestCase {
     }
 }
 
+final class WakeWordDetectionEventTests: XCTestCase {
+    func testADetectionSaysItsPathScoreAndWhetherItWasHeardOverTheAppsSpeech() {
+        let body = WakeWordEvents.body(
+            kind: "detected", phrase: "Hey Mentra", timestamp: 2, message: "path=verifier-alone score=0.995x4",
+            path: "verifier-alone", score: 0.995, duringOwnSpeech: true
+        )
+        XCTAssertEqual(body["path"] as? String, "verifier-alone")
+        // Not 0.99500000476: the miniapp compares it with its own thresholds.
+        XCTAssertEqual(body["score"] as? Double, 0.995)
+        XCTAssertEqual(body["duringOwnSpeech"] as? Bool, true)
+    }
+
+    func testTheSpotterAloneHasNoScore() {
+        let body = WakeWordEvents.body(kind: "detected", phrase: "Hey Mentra", timestamp: 2, path: "spotter", duringOwnSpeech: false)
+        XCTAssertNil(body["score"])
+        XCTAssertEqual(body["duringOwnSpeech"] as? Bool, false)
+    }
+
+    func testStateEventsCarryOnlyTheirKindAndMessage() {
+        let body = WakeWordEvents.body(kind: "error", phrase: "Hey Mentra", timestamp: 2, message: "no model")
+        XCTAssertEqual(Set(body.keys), ["kind", "phrase", "timestamp", "message"])
+    }
+}
+
 /// Models that record what they were given and score the newest embedding's first value.
 private final class FakeModels: HeyMentraModels {
     var melCalls = 0
@@ -191,6 +215,24 @@ final class WakeWordVerifierTests: XCTestCase {
         v.advance(to: 48000 + WakeWordVerifier.verifyAfterSamples)
         guard case let .rejected(_, score)? = v.resolve(threshold: { _ in 0.99 }).first else { return XCTFail() }
         XCTAssertEqual(score, 0.9)
+    }
+
+    func testOverOwnSpeechAProposalNeedsARunOfScores() {
+        // The echo of the app's own speech: one high score in the window is not enough.
+        let v = verifier()
+        v.pending.append(proposal(at: 48000))
+        v.record(0.999, at: 47000)
+        v.record(0.5, at: 48280)
+        v.record(0.999, at: 49560)
+        v.advance(to: 48000 + WakeWordVerifier.verifyAfterSamples)
+        let run = WakeWordDefaults.ownSpeechRun
+        guard case .rejected? = v.resolve(run: run, threshold: { _ in 0.99 }).first else { return XCTFail() }
+        // "Hey Mentra" said over it: a run of high scores.
+        v.pending.append(proposal(at: 96000))
+        for k in 0 ..< run { v.record(0.995, at: 95000 + Int64(k) * 1280) }
+        v.advance(to: 95000 + Int64(run) * 1280)
+        guard case let .accepted(_, score)? = v.resolve(run: run, threshold: { _ in 0.99 }).first else { return XCTFail() }
+        XCTAssertEqual(score, 0.995)
     }
 
     func testTheVerifierWakesAloneOnAStrongRun() {

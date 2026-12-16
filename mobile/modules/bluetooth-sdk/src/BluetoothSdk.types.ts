@@ -118,6 +118,15 @@ export type WakeWordEvent = {
   /** Unix epoch milliseconds. */
   timestamp: number
   message?: string
+  /** `detected`: which stage accepted it: "spotter+verifier", "verifier-alone" or "spotter". */
+  path?: string
+  /** `detected`: the Hey Mentra verifier's score, 0 to 1; absent when it didn't score it (the spotter alone). */
+  score?: number
+  /**
+   * `detected`: heard over the app's own speech, whose echo the phone mic's canceller was removing. Detections
+   * over speech the microphone hears are dropped, so this is the only kind heard while the app speaks.
+   */
+  duringOwnSpeech?: boolean
 }
 
 /**

@@ -86,10 +86,18 @@ object PhoneEchoCanceller {
     /**
      * Cancel echo in [pcm]'s first [frames] samples, in place: 16 kHz mono captured from
      * [captureTimeUs] on. Call from the recording thread only.
+     *
+     * [linear], if given, gets the same audio before AEC3's suppressor, lined up with [pcm]: it
+     * keeps more of the echo, but all of a voice talking over it, which the suppressor partly takes
+     * out with the echo. It is what the wake-word detector hears, so that "Hey Mentra" said over
+     * the app's own speech stays "Hey Mentra"; [pcm] is what everything else hears.
      */
-    fun processCapture(pcm: ShortArray, frames: Int, captureTimeUs: Long) {
-        if (!isEnabled) return
-        EchoCancellerNative.processCapture(handle, pcm, frames, captureTimeUs)
+    fun processCapture(pcm: ShortArray, frames: Int, captureTimeUs: Long, linear: ShortArray? = null) {
+        if (!isEnabled) {
+            linear?.let { pcm.copyInto(it, 0, 0, frames) }
+            return
+        }
+        EchoCancellerNative.processCapture(handle, pcm, linear, frames, captureTimeUs)
     }
 
     data class Stats(
@@ -315,7 +323,8 @@ internal object EchoCancellerNative {
 
     @JvmStatic external fun renderEnd(handle: Long, streamId: Int)
 
-    @JvmStatic external fun processCapture(handle: Long, pcm: ShortArray, frames: Int, captureTimeUs: Long)
+    @JvmStatic
+    external fun processCapture(handle: Long, pcm: ShortArray, linear: ShortArray?, frames: Int, captureTimeUs: Long)
 
     @JvmStatic external fun getStats(handle: Long, out: LongArray)
 }

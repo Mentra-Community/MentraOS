@@ -17,7 +17,9 @@ import Foundation
 /// and optional raw overrides), re-read with `WakeWordTuning`'s file. Each wake logs one `WAKE_ACCEPT` line naming the
 /// path that took it, its score and the setting, and the `detected` event's message carries `path=... score=...`.
 /// Detections are ignored while the app's own speech plays (`OwnSpeechPlayback`): the assistant saying "Mentra" must
-/// not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can interrupt it.
+/// not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can interrupt it; a detection
+/// heard over it says so (`duringOwnSpeech`), since what the speech model transcribes around it is the user's voice
+/// over the canceller's residual echo.
 ///
 /// The models are loaded while detection is enabled and released when it is disabled.
 final class WakeWordDetector {
@@ -280,15 +282,17 @@ final class WakeWordDetector {
             if let verifier = engine.verifier {
                 verifier.pending.append(.init(position: verifier.samples, detail: detail, generation: generation, peakDb: peakDb))
             } else {
-                detected(generation, detail: "engine=classic \(detail)", path: "spotter", score: "none")
+                detected(generation, detail: "engine=classic \(detail)", path: "spotter", score: "none", value: nil)
             }
         }
         guard let verifier = engine.verifier else { return }
-        for decision in verifier.resolve(threshold: { $0.peakDb < self.tuning.quietDb ? self.tuning.verifyQuiet : self.tuning.verify }) {
+        // Over the app's own speech the wake word hears what of its echo the canceller's linear filter leaves.
+        let run = PhoneEchoCanceller.shared.removesEcho ? WakeWordDefaults.ownSpeechRun : 1
+        for decision in verifier.resolve(run: run, threshold: { $0.peakDb < self.tuning.quietDb ? self.tuning.verifyQuiet : self.tuning.verify }) {
             switch decision {
             case let .accepted(proposal, score):
                 detected(proposal.generation, detail: "engine=verified score=\(String(format: "%.3f", score)) \(proposal.detail)",
-                         path: "spotter+verifier", score: String(format: "%.3f", score))
+                         path: "spotter+verifier", score: String(format: "%.3f", score), value: score)
             case let .sameUtterance(proposal, score):
                 Bridge.log("WAKE_WORD: same utterance (already detected) score=\(String(format: "%.3f", score)) \(proposal.detail)")
             case let .rejected(proposal, score):
@@ -300,7 +304,7 @@ final class WakeWordDetector {
             let min = String(format: "%.3f", strong.min)
             detected(generation,
                      detail: "engine=strong score>=\(min) x\(verifier.strongFrames) peak=\(String(format: "%.1f", gain.recentPeakDb()))dBFS pos=\(strong.position)",
-                     path: "verifier-alone", score: "\(min)x\(verifier.strongFrames)")
+                     path: "verifier-alone", score: "\(min)x\(verifier.strongFrames)", value: strong.min)
         }
     }
 
@@ -405,8 +409,9 @@ final class WakeWordDetector {
         dump = nil
     }
 
-    /// `path`: which stage accepted it (spotter+verifier, verifier-alone, spotter); `score`: the verifier's.
-    private func detected(_ generation: UInt64, detail: String, path: String, score: String) {
+    /// `path`: which stage accepted it (spotter+verifier, verifier-alone, spotter); `score`: the verifier's, as shown and
+    /// as a number (`value`, nil when the verifier didn't score it).
+    private func detected(_ generation: UInt64, detail: String, path: String, score: String, value: Float?) {
         let now = OwnSpeechPlayback.nowMs()
         guard worker.isCurrent(generation) else { return }
         if OwnSpeechPlayback.audible(tailMs: Self.ownSpeechTailMs, now: now) {
@@ -415,9 +420,16 @@ final class WakeWordDetector {
             Bridge.log("WAKE_WORD: suppressed (cooldown) \(detail) ts=\(now)")
         } else {
             lastDetection = now
+            // Heard over the app's own speech, whose echo the canceller removes (otherwise it'd be suppressed above).
+            let duringOwnSpeech = PhoneEchoCanceller.shared.removesEcho
             Bridge.log("WAKE_WORD: detected \(detail) ts=\(now)")
-            Bridge.log("WAKE_ACCEPT layer=host path=\(path) score=\(score) sensitivity=\(sensitivity) ts=\(now)")
-            Self.emit("detected", message: "path=\(path) score=\(score) sensitivity=\(sensitivity.replacingOccurrences(of: " ", with: ","))")
+            Bridge.log("WAKE_ACCEPT layer=host path=\(path) score=\(score) sensitivity=\(sensitivity) "
+                + "ownSpeech=\(duringOwnSpeech ? "removed" : "none") ts=\(now)")
+            Bridge.sendTypedMessage("wake_word", body: WakeWordEvents.body(
+                kind: "detected", phrase: Self.phrase, timestamp: Date().timeIntervalSince1970 * 1000,
+                message: "path=\(path) score=\(score) sensitivity=\(sensitivity.replacingOccurrences(of: " ", with: ","))",
+                path: path, score: value, duringOwnSpeech: duringOwnSpeech
+            ))
         }
     }
 
@@ -426,12 +438,8 @@ final class WakeWordDetector {
     }
 
     private static func emit(_ kind: String, message: String? = nil) {
-        var body: [String: Any] = [
-            "kind": kind,
-            "phrase": phrase,
-            "timestamp": Date().timeIntervalSince1970 * 1000,
-        ]
-        if let message { body["message"] = message }
-        Bridge.sendTypedMessage("wake_word", body: body)
+        Bridge.sendTypedMessage("wake_word", body: WakeWordEvents.body(
+            kind: kind, phrase: phrase, timestamp: Date().timeIntervalSince1970 * 1000, message: message
+        ))
     }
 }

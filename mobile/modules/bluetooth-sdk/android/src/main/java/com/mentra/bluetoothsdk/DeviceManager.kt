@@ -951,12 +951,17 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
     // #endregion
 
-    fun handlePcm(pcmData: ByteArray) {
+    /**
+     * [wakePcm] is the same audio as the wake-word detector should hear it: from the phone's own
+     * mic, the echo canceller's output before its suppressor ([PhoneEchoCanceller.processCapture]).
+     */
+    @JvmOverloads
+    fun handlePcm(pcmData: ByteArray, wakePcm: ByteArray = pcmData) {
         // Audio always flows; nothing here gates it. The on-device consumers below only
         // copy and queue on this (glasses or phone mic) audio thread: model loading and
         // inference run on their own workers. The glasses' hardware voice detection
         // (Mentra Live sr_vad -> speaking_status) is separate and unaffected.
-        WakeWordDetector.accept(pcmData)
+        WakeWordDetector.accept(wakePcm)
         SpeechActivityDetector.accept(pcmData)
         handleSendingPcm(pcmData)
         // Non-null only while on-device transcription is in demand (the model stays loaded between).

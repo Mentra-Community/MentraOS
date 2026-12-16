@@ -43,13 +43,20 @@ JNIEXPORT void JNICALL Java_com_mentra_bluetoothsdk_utils_audio_EchoCancellerNat
 
 JNIEXPORT void JNICALL
 Java_com_mentra_bluetoothsdk_utils_audio_EchoCancellerNative_processCapture(
-    JNIEnv* env, jclass, jlong handle, jshortArray pcm, jint frames, jlong capture_time_us) {
+    JNIEnv* env, jclass, jlong handle, jshortArray pcm, jshortArray linear, jint frames,
+    jlong capture_time_us) {
   if (frames <= 0 || frames > env->GetArrayLength(pcm)) return;
+  if (linear && frames > env->GetArrayLength(linear)) return;
   std::vector<int16_t> samples(static_cast<size_t>(frames));
+  std::vector<int16_t> linear_samples(linear ? static_cast<size_t>(frames) : 0);
   env->GetShortArrayRegion(pcm, 0, frames, reinterpret_cast<jshort*>(samples.data()));
   if (env->ExceptionCheck()) return;
-  mentra_aec_process_capture(Aec(handle), samples.data(), frames, capture_time_us);
+  mentra_aec_process_capture(Aec(handle), samples.data(), linear ? linear_samples.data() : nullptr,
+                             frames, capture_time_us);
   env->SetShortArrayRegion(pcm, 0, frames, reinterpret_cast<const jshort*>(samples.data()));
+  if (linear) {
+    env->SetShortArrayRegion(linear, 0, frames, reinterpret_cast<const jshort*>(linear_samples.data()));
+  }
 }
 
 // out: [cancelling, aec delay ms, reference lead ms, ERLE in hundredths of a dB,

@@ -619,6 +619,7 @@ class PhoneMic {
                 return
             }
 
+            var wakePcm: Data?
             if cancelEcho, let samples = convertedBuffer.int16ChannelData?[0] {
                 // The tap's time is when the buffer reached the input; it was captured an input
                 // latency earlier.
@@ -626,17 +627,23 @@ class PhoneMic {
                     ? PhoneEchoCanceller.microseconds(hostTime: time.hostTime)
                     - Int64(AVAudioSession.sharedInstance().inputLatency * 1_000_000)
                     : PhoneEchoCanceller.nowUs()
-                echoCanceller.processCapture(
-                    UnsafeMutableBufferPointer(start: samples, count: Int(convertedBuffer.frameLength)),
-                    captureTimeUs: captureTimeUs
-                )
+                // What the wake-word detector hears: the canceller's output before its suppressor.
+                var linear = [Int16](repeating: 0, count: Int(convertedBuffer.frameLength))
+                linear.withUnsafeMutableBufferPointer { linearBuffer in
+                    echoCanceller.processCapture(
+                        UnsafeMutableBufferPointer(start: samples, count: Int(convertedBuffer.frameLength)),
+                        linear: linearBuffer,
+                        captureTimeUs: captureTimeUs
+                    )
+                }
+                wakePcm = linear.withUnsafeBufferPointer { Data(buffer: $0) }
                 if echoStatsLog.due() {
                     Bridge.log("MIC: echo canceller \(echoCanceller.stats())")
                 }
             }
 
             let pcmData = self.extractInt16Data(from: convertedBuffer)
-            DeviceManager.shared.handlePcm(pcmData)
+            DeviceManager.shared.handlePcm(pcmData, wakePcm: wakePcm)
         }
 
         // Start the audio engine

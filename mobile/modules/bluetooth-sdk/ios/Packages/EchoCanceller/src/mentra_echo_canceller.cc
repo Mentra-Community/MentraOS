@@ -46,6 +46,8 @@ constexpr int64_t kBlockUs = 10000;
 // overlap (measured: the tests check the whole output delay).
 constexpr int kAec3Delay = MENTRA_AEC_OUTPUT_DELAY_FRAMES - kBlock;
 static_assert(kAec3Delay == 128, "AEC3 at 16 kHz adds two 64-sample blocks");
+// AEC3's linear output comes one of those blocks before its output.
+constexpr int kLinearLead = 64;
 
 // How far the reference leads the capture it is matched with. A capture time
 // estimated late or a playout time estimated early by up to this much still
@@ -166,8 +168,13 @@ struct MentraAec {
   std::unique_ptr<webrtc::HighPassFilter> hpf;
   std::unique_ptr<webrtc::AudioBuffer> render_buffer;
   std::unique_ptr<webrtc::AudioBuffer> capture_buffer;
+  std::unique_ptr<webrtc::AudioBuffer> linear_buffer;
   std::vector<int16_t> in_fifo;
   std::vector<int16_t> out_fifo;
+  // The same output before AEC3's suppressor: see mentra_aec_process_capture.
+  std::vector<int16_t> linear_fifo;
+  // The last kLinearLead samples of it, held back to line up with the output.
+  std::vector<int16_t> linear_delay;
   // The last kAec3Delay input samples, so audio passed through unchanged is
   // delayed as much as AEC3's output.
   std::vector<int16_t> pass_delay;
@@ -209,10 +216,12 @@ void CreateAec3(MentraAec* aec) {
   config.suppressor.dominant_nearend_detection.enr_threshold = 1.f;
   config.suppressor.dominant_nearend_detection.trigger_threshold = 4;
   config.suppressor.dominant_nearend_detection.use_during_initial_phase = false;
+  config.filter.export_linear_aec_output = true;
   aec->aec3 = std::make_unique<webrtc::EchoCanceller3>(config, std::nullopt, kRate, 1, 1);
   aec->hpf = std::make_unique<webrtc::HighPassFilter>(kRate, 1);
   aec->render_buffer = std::make_unique<webrtc::AudioBuffer>(kRate, 1, kRate, 1, kRate, 1);
   aec->capture_buffer = std::make_unique<webrtc::AudioBuffer>(kRate, 1, kRate, 1, kRate, 1);
+  aec->linear_buffer = std::make_unique<webrtc::AudioBuffer>(kRate, 1, kRate, 1, kRate, 1);
 }
 
 // A new recording: its audio starts over, and AEC3 goes on with what it learned.
@@ -222,6 +231,8 @@ void ResetCapture(MentraAec* aec, uint64_t generation) {
   aec->in_fifo.clear();
   // One block of the constant output delay; AEC3 (or pass_delay) adds the rest.
   aec->out_fifo.assign(kBlock, 0);
+  aec->linear_fifo.assign(kBlock, 0);
+  aec->linear_delay.assign(kLinearLead, 0);
   aec->pass_delay.assign(kAec3Delay, 0);
   aec->capture_started = false;
   aec->playback_blocks = 0;
@@ -257,7 +268,8 @@ void FlushBlock(MentraAec* aec, RenderStream& stream) {
   stream.pending_start_us += kBlockUs;
 }
 
-void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int64_t time_us) {
+void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int16_t* linear,
+                  int64_t time_us) {
   int16_t reference[kBlock];
   int64_t last_audible_end;
   {
@@ -285,8 +297,14 @@ void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int64_t time_
     aec->erle_db = 0;
   }
 
+  // The input as the next block's linear output will continue it.
+  auto hold_input = [&] {
+    std::memcpy(aec->linear_delay.data(), in + (kBlock - kAec3Delay), sizeof(int16_t) * kLinearLead);
+  };
   if (!run) {
     std::memcpy(out, delayed, sizeof(int16_t) * kBlock);
+    std::memcpy(linear, delayed, sizeof(int16_t) * kBlock);
+    hold_input();
     aec->cancelling = 0;
     aec->blocks_passed_through++;
     return;
@@ -302,13 +320,20 @@ void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int64_t time_
   capture.CopyFrom(in, MonoConfig());
   aec->aec3->AnalyzeCapture(&capture);
   aec->hpf->Process(&capture, /*use_split_band_data=*/true);
-  aec->aec3->ProcessCapture(&capture, /*level_change=*/false);
+  aec->aec3->ProcessCapture(&capture, aec->linear_buffer.get(), /*level_change=*/false);
 
   if (cancel) {
     capture.CopyTo(MonoConfig(), out);
+    int16_t early[kBlock];
+    aec->linear_buffer->CopyTo(MonoConfig(), early);
+    std::memcpy(linear, aec->linear_delay.data(), sizeof(int16_t) * kLinearLead);
+    std::memcpy(linear + kLinearLead, early, sizeof(int16_t) * (kBlock - kLinearLead));
+    std::memcpy(aec->linear_delay.data(), early + (kBlock - kLinearLead), sizeof(int16_t) * kLinearLead);
     aec->blocks_cancelled++;
   } else {
     std::memcpy(out, delayed, sizeof(int16_t) * kBlock);
+    std::memcpy(linear, delayed, sizeof(int16_t) * kBlock);
+    hold_input();
     aec->blocks_passed_through++;
   }
   aec->cancelling = cancel ? 1 : 0;
@@ -391,13 +416,16 @@ void mentra_aec_render_end(MentraAec* aec, int32_t stream_id) {
   aec->streams.erase(stream_id);
 }
 
-void mentra_aec_process_capture(MentraAec* aec, int16_t* pcm, int32_t frames,
+void mentra_aec_process_capture(MentraAec* aec, int16_t* pcm, int16_t* linear, int32_t frames,
                                 int64_t capture_time_us) {
   if (!aec || !pcm || frames <= 0) return;
   uint64_t generation;
   {
     std::lock_guard<std::mutex> guard(aec->lock);
-    if (!aec->enabled) return;
+    if (!aec->enabled) {
+      if (linear) std::memcpy(linear, pcm, sizeof(int16_t) * frames);
+      return;
+    }
     generation = aec->generation;
     aec->latest_capture_us = capture_time_us;
   }
@@ -415,9 +443,11 @@ void mentra_aec_process_capture(MentraAec* aec, int16_t* pcm, int32_t frames,
   aec->in_fifo.insert(aec->in_fifo.end(), pcm, pcm + frames);
   size_t offset = 0;
   int16_t block_out[kBlock];
+  int16_t block_linear[kBlock];
   while (aec->in_fifo.size() - offset >= static_cast<size_t>(kBlock)) {
-    ProcessBlock(aec, aec->in_fifo.data() + offset, block_out, aec->in_fifo_head_us);
+    ProcessBlock(aec, aec->in_fifo.data() + offset, block_out, block_linear, aec->in_fifo_head_us);
     aec->out_fifo.insert(aec->out_fifo.end(), block_out, block_out + kBlock);
+    aec->linear_fifo.insert(aec->linear_fifo.end(), block_linear, block_linear + kBlock);
     offset += kBlock;
     aec->in_fifo_head_us += kBlockUs;
   }
@@ -427,6 +457,8 @@ void mentra_aec_process_capture(MentraAec* aec, int16_t* pcm, int32_t frames,
   // has `frames` samples.
   std::memcpy(pcm, aec->out_fifo.data(), sizeof(int16_t) * frames);
   aec->out_fifo.erase(aec->out_fifo.begin(), aec->out_fifo.begin() + frames);
+  if (linear) std::memcpy(linear, aec->linear_fifo.data(), sizeof(int16_t) * frames);
+  aec->linear_fifo.erase(aec->linear_fifo.begin(), aec->linear_fifo.begin() + frames);
 }
 
 void mentra_aec_get_stats(MentraAec* aec, MentraAecStats* stats) {

@@ -83,8 +83,11 @@ class EchoCancellerTimingTest {
         PhoneEchoCanceller.setEnabled(true)
         assertFalse(PhoneEchoCanceller.isEnabled)
         val pcm = shortArrayOf(1, -2, 3, -4)
-        PhoneEchoCanceller.processCapture(pcm, pcm.size, 0)
+        val linear = ShortArray(pcm.size)
+        PhoneEchoCanceller.processCapture(pcm, pcm.size, 0, linear)
         assertArrayEquals(shortArrayOf(1, -2, 3, -4), pcm)
+        // The wake-word detector hears the same audio.
+        assertArrayEquals(pcm, linear)
         PhoneEchoCanceller.render(PhoneEchoCanceller.newStreamId(), ByteArray(4), 0, 4, 16_000, 1, 0)
         PhoneEchoCanceller.renderEnd(1)
         assertEquals(null, PhoneEchoCanceller.stats())

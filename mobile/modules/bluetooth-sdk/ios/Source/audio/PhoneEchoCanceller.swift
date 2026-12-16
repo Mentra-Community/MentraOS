@@ -115,9 +115,20 @@ final class PhoneEchoCanceller: @unchecked Sendable {
     }
 
     /// Cancel echo in place: 16 kHz mono captured from `captureTimeUs` on. One thread at a time.
-    func processCapture(_ samples: UnsafeMutableBufferPointer<Int16>, captureTimeUs: Int64) {
+    ///
+    /// `linear`, if given (as long as `samples`), gets the same audio before AEC3's suppressor,
+    /// lined up with `samples`: it keeps more of the echo, but all of a voice talking over it, which
+    /// the suppressor partly takes out with the echo. It is what the wake-word detector hears, so
+    /// that "Hey Mentra" said over the app's own speech stays "Hey Mentra"; `samples` is what
+    /// everything else hears.
+    func processCapture(
+        _ samples: UnsafeMutableBufferPointer<Int16>,
+        linear: UnsafeMutableBufferPointer<Int16>? = nil,
+        captureTimeUs: Int64
+    ) {
         guard let base = samples.baseAddress, !samples.isEmpty else { return }
-        mentra_aec_process_capture(aec, base, Int32(samples.count), captureTimeUs)
+        let linearBase = linear.flatMap { $0.count >= samples.count ? $0.baseAddress : nil }
+        mentra_aec_process_capture(aec, base, linearBase, Int32(samples.count), captureTimeUs)
     }
 
     func stats() -> Stats {

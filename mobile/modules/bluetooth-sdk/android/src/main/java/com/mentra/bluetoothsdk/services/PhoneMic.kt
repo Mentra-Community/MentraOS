@@ -632,6 +632,8 @@ class PhoneMic private constructor(private val context: Context) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
 
                     val audioBuffer = ShortArray(bufferSize / 2)
+                    // What the wake-word detector hears: the canceller's output before its suppressor.
+                    val wakeBuffer = if (cancelEcho) ShortArray(audioBuffer.size) else null
                     // Frames read so far, the position of the next read's first frame.
                     var framesRead = 0L
                     val captureTimestamp = AudioTimestamp()
@@ -665,7 +667,7 @@ class PhoneMic private constructor(private val context: Context) {
                                                 framesRead + readResult,
                                                 captureTimestamp,
                                         )
-                                PhoneEchoCanceller.processCapture(audioBuffer, readResult, captureTimeUs)
+                                PhoneEchoCanceller.processCapture(audioBuffer, readResult, captureTimeUs, wakeBuffer)
                                 val now = System.currentTimeMillis()
                                 if (now - lastEchoStatsLog >= ECHO_STATS_LOG_INTERVAL_MS) {
                                     lastEchoStatsLog = now
@@ -674,16 +676,9 @@ class PhoneMic private constructor(private val context: Context) {
                             }
                             framesRead += readResult
 
-                            // Convert short array to byte array (16-bit PCM)
-                            val pcmData = ByteArray(readResult * 2)
-                            val byteBuffer = ByteBuffer.wrap(pcmData).order(ByteOrder.LITTLE_ENDIAN)
-
-                            for (i in 0 until readResult) {
-                                byteBuffer.putShort(audioBuffer[i])
-                            }
-
-                            // Send PCM data to DeviceManager
-                            DeviceManager.getInstance().handlePcm(pcmData)
+                            val pcmData = littleEndianPcm(audioBuffer, readResult)
+                            val wakePcm = wakeBuffer?.let { littleEndianPcm(it, readResult) } ?: pcmData
+                            DeviceManager.getInstance().handlePcm(pcmData, wakePcm)
                         } else if (readResult < 0) {
                             // AudioRecord error (ERROR, ERROR_INVALID_OPERATION, ERROR_BAD_VALUE, ERROR_DEAD_OBJECT)
                             Bridge.log("MIC: AudioRecord.read() returned error: $readResult")
@@ -702,6 +697,14 @@ class PhoneMic private constructor(private val context: Context) {
                             name = "AudioRecordingThread"
                             start()
                         }
+    }
+
+    /** The first [frames] samples as 16-bit little-endian PCM. */
+    private fun littleEndianPcm(samples: ShortArray, frames: Int): ByteArray {
+        val pcm = ByteArray(frames * 2)
+        val buffer = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) buffer.putShort(samples[i])
+        return pcm
     }
 
     private fun handleUnexpectedRecordingStop(reason: String) {

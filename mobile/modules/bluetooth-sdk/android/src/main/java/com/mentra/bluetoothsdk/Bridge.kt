@@ -10,6 +10,7 @@ package com.mentra.bluetoothsdk
 import android.util.Base64
 import android.util.Log
 import com.mentra.bluetoothsdk.debug.BleTraceLogger
+import com.mentra.bluetoothsdk.stt.WakeWordEvents
 import java.util.HashMap
 import java.util.UUID
 import kotlin.jvm.JvmStatic
@@ -269,18 +270,20 @@ public class Bridge private constructor() {
             sendTypedMessage("speech_activity", body as Map<String, Any>)
         }
 
-        /**
-         * Send on-device keyword spotter state or a detection. [kind] is "loading", "ready",
-         * "detected" or "error"; it describes only the wake-word model.
-         */
+        /** Send on-device keyword spotter state or a detection ([WakeWordEvents.body] says what each field is). */
         @JvmStatic
-        fun sendWakeWord(kind: String, phrase: String, message: String? = null) {
-            val body = HashMap<String, Any>()
-            body["kind"] = kind
-            body["phrase"] = phrase
-            body["timestamp"] = System.currentTimeMillis()
-            if (message != null) body["message"] = message
-            sendTypedMessage("wake_word", body as Map<String, Any>)
+        fun sendWakeWord(
+            kind: String,
+            phrase: String,
+            message: String? = null,
+            path: String? = null,
+            score: Float? = null,
+            duringOwnSpeech: Boolean? = null,
+        ) {
+            sendTypedMessage(
+                "wake_word",
+                WakeWordEvents.body(kind, phrase, System.currentTimeMillis(), message, path, score, duringOwnSpeech),
+            )
         }
 
         /** Send battery status */

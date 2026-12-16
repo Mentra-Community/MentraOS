@@ -558,10 +558,13 @@ struct ViewState {
         Bridge.sendMicHealth(micHealth(), reason: "decode_failure")
     }
 
-    func handlePcm(_ pcmData: Data) {
-        // The wake word, phone-side speech activity, and local STT all hear the same 16 kHz mono PCM.
+    /// `wakePcm` is the same audio as the wake-word detector should hear it: from the phone's own
+    /// mic, the echo canceller's output before its suppressor (`PhoneEchoCanceller.processCapture`).
+    func handlePcm(_ pcmData: Data, wakePcm: Data? = nil) {
+        // The wake word, phone-side speech activity, and local STT all hear the same 16 kHz mono PCM,
+        // the wake word before the echo canceller's suppressor.
         #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)
-            WakeWordDetector.shared.accept(pcmData)
+            WakeWordDetector.shared.accept(wakePcm ?? pcmData)
             SpeechActivityMonitor.shared.accept(pcmData)
         #endif
         handleSendingPcm(pcmData)

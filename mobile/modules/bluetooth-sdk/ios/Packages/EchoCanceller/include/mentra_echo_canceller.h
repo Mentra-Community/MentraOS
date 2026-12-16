@@ -91,8 +91,16 @@ void mentra_aec_render_end(MentraAec* aec, int32_t stream_id);
  * sample was captured. While enabled the output is
  * MENTRA_AEC_OUTPUT_DELAY_FRAMES behind the input; while disabled the audio is
  * left as it is.
+ *
+ * `linear`, if not NULL, gets `frames` samples of the same output before AEC3's
+ * suppressor: its linear filter's output, aligned with `pcm`. It keeps more of
+ * the echo, but all of a voice talking over it: where the echo is as loud as
+ * the voice, the suppressor also takes out the voice's quiet parts, enough to
+ * turn "Hey Mentra" into a phrase the wake-word verifier doesn't recognize. It
+ * is for a detector listening for the user over the app's own speech; `pcm`
+ * stays what anything transcribing hears.
  */
-void mentra_aec_process_capture(MentraAec* aec, int16_t* pcm, int32_t frames,
+void mentra_aec_process_capture(MentraAec* aec, int16_t* pcm, int16_t* linear, int32_t frames,
                                 int64_t capture_time_us);
 
 void mentra_aec_get_stats(MentraAec* aec, MentraAecStats* stats);

@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.utils.audio.OwnSpeechPlayback
+import com.mentra.bluetoothsdk.utils.audio.PhoneEchoCanceller
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -39,7 +40,8 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Either way detections are ignored while the app's own speech plays ([OwnSpeechPlayback]): the assistant saying
  * "Mentra" must not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can
- * interrupt it.
+ * interrupt it; a detection heard over it says so (`duringOwnSpeech`), since what the speech model transcribes
+ * around it is the user's voice over the canceller's residual echo.
  *
  * One worker thread owns the engine: it loads, runs and releases it. Control tasks are never dropped; when the worker
  * falls behind only audio frames are dropped, so a caller waiting on [configure] always gets an answer.
@@ -69,6 +71,13 @@ internal object WakeWordDetector {
     /** The verifier wakes without a proposal after [STRONG_FRAMES] consecutive scores (80 ms each) this high. */
     const val STRONG_SCORE = 0.995f
     const val STRONG_FRAMES = 4
+
+    /**
+     * Over the app's own speech, whose echo the canceller removes, a proposal needs this many consecutive scores at its
+     * threshold, not one: the echo the wake word still hears scored one frame of 0.9986 in a 93 s story on a Galaxy
+     * S23, and "Hey Mentra" said over it ten.
+     */
+    const val OWN_SPEECH_RUN = 3
 
     /** Detections this close (1.5 s) to the previous one are the same utterance heard by the other path. */
     private const val SAME_UTTERANCE_SAMPLES = 24000L
@@ -184,6 +193,12 @@ internal object WakeWordDetector {
                 }
             }
             samples = base + pcm.size
+        }
+
+        /** The longest run of consecutive scores at least [threshold] ending within [from, to]. */
+        fun longestRun(from: Long, to: Long, threshold: Float): Int {
+            val window = (maxOf(0, count - HISTORY) until count).map { it % HISTORY }.filter { ends[it] in from..to }
+            return longestRunAtLeast(window.map { scores[it] }, threshold)
         }
 
         /** The best score ending within [from, to], or null when there is none. */
@@ -375,7 +390,7 @@ internal object WakeWordDetector {
                             "pos=${loaded.verifier?.samples ?: 0}"
                     val verifier = loaded.verifier
                     if (verifier == null) {
-                        detected(task.generation, "engine=classic $detail", "spotter", "none")
+                        detected(task.generation, "engine=classic $detail", "spotter", "none", null)
                     } else {
                         verifier.pending.addLast(Proposal(verifier.samples, detail, task.generation, peakDb))
                     }
@@ -393,16 +408,22 @@ internal object WakeWordDetector {
         }
     }
 
-    /** Confirm each pending proposal as soon as a score in its window passes; reject it once the window is over. */
+    /**
+     * Confirm each pending proposal as soon as a score in its window passes (over the app's own speech, a run of
+     * [OWN_SPEECH_RUN]); reject it once the window is over.
+     */
     private fun resolve(verifier: Verifier) {
+        // Over the app's own speech the wake word hears what of its echo the canceller's linear filter leaves.
+        val run = if (PhoneEchoCanceller.removesEcho()) OWN_SPEECH_RUN else 1
         while (verifier.pending.isNotEmpty()) {
             val proposal = verifier.pending.first()
+            val windowStart = proposal.position - VERIFY_BEFORE_SAMPLES
             val windowEnd = proposal.position + VERIFY_AFTER_SAMPLES
-            val best = verifier.best(proposal.position - VERIFY_BEFORE_SAMPLES, windowEnd)
+            val best = verifier.best(windowStart, windowEnd)
             val score = "score=${best?.let { String.format("%.3f", it) } ?: "none"}"
             val threshold = if (proposal.peakDb < tuning.quietDb) tuning.verifyQuiet else tuning.verify
             when {
-                best != null && best >= threshold -> {
+                best != null && best >= threshold && verifier.longestRun(windowStart, windowEnd, threshold) >= run -> {
                     verifier.pending.removeFirst()
                     if (proposal.position - verifier.lastDetectedAt < SAME_UTTERANCE_SAMPLES) {
                         Bridge.log("WAKE_WORD: same utterance (already detected) $score ${proposal.detail}")
@@ -413,6 +434,7 @@ internal object WakeWordDetector {
                             "engine=verified $score ${proposal.detail}",
                             "spotter+verifier",
                             String.format("%.3f", best),
+                            best,
                         )
                     }
                 }
@@ -438,6 +460,7 @@ internal object WakeWordDetector {
                 "peak=${String.format("%.1f", gain.recentPeakDb())}dBFS pos=$position",
             "verifier-alone",
             "${String.format("%.3f", min)}x${verifier.strongFrames}",
+            min,
         )
     }
 
@@ -545,8 +568,11 @@ internal object WakeWordDetector {
         }
     }
 
-    /** [path]: which stage accepted it (spotter+verifier, verifier-alone, spotter); [score]: the verifier's. */
-    private fun detected(token: Long, detail: String, path: String, score: String) {
+    /**
+     * [path]: which stage accepted it (spotter+verifier, verifier-alone, spotter); [score]: the verifier's, as shown
+     * and as a number ([value], null when the verifier didn't score it).
+     */
+    private fun detected(token: Long, detail: String, path: String, score: String, value: Float?) {
         val now = System.currentTimeMillis()
         when {
             !active || token != generation.get() -> return
@@ -555,9 +581,21 @@ internal object WakeWordDetector {
             now - lastDetection < tuning.cooldownMs -> Bridge.log("WAKE_WORD: suppressed (cooldown) $detail ts=$now")
             else -> {
                 lastDetection = now
+                // Heard over the app's own speech, whose echo the canceller removes (otherwise it'd be suppressed above).
+                val duringOwnSpeech = PhoneEchoCanceller.removesEcho()
                 Bridge.log("WAKE_WORD: detected $detail ts=$now")
-                Bridge.log("WAKE_ACCEPT layer=host path=$path score=$score sensitivity=$sensitivity ts=$now")
-                emit("detected", token, "path=$path score=$score sensitivity=${sensitivity.replace(' ', ',')}")
+                Bridge.log(
+                    "WAKE_ACCEPT layer=host path=$path score=$score sensitivity=$sensitivity " +
+                        "ownSpeech=${if (duringOwnSpeech) "removed" else "none"} ts=$now",
+                )
+                Bridge.sendWakeWord(
+                    "detected",
+                    PHRASE,
+                    "path=$path score=$score sensitivity=${sensitivity.replace(' ', ',')}",
+                    path = path,
+                    score = value,
+                    duringOwnSpeech = duringOwnSpeech,
+                )
             }
         }
     }
