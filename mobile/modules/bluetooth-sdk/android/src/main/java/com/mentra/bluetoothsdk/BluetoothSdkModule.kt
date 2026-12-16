@@ -1060,6 +1060,10 @@ class BluetoothSdkModule : Module() {
             sdk?.setOwnAppAudioPlaying(playing)
         }
 
+        // iOS's shared audio session category (AudioSessionOwner.swift). Android has none: the mic
+        // records in MODE_NORMAL whatever plays, so there is nothing to set or hold back.
+        AsyncFunction("configureAudioSessionForPlayback") { -> false }
+
         // MARK: - Live PCM output stream (miniapp speaker.createStream)
         //
         // MentraOS-internal. 16-bit LE PCM chunks into a streaming AudioTrack

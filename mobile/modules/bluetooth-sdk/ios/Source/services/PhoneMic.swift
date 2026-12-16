@@ -11,6 +11,24 @@ import Combine
 import Foundation
 import UIKit
 
+/// Says when `interval` seconds have passed since it last said so. One thread at a time.
+/// (Not main-actor isolated: the mic tap calls it on the audio thread.)
+private final class PeriodicLog: @unchecked Sendable {
+    private let interval: TimeInterval
+    private var last = Date()
+
+    init(interval: TimeInterval) {
+        self.interval = interval
+    }
+
+    func due() -> Bool {
+        let now = Date()
+        guard now.timeIntervalSince(last) >= interval else { return false }
+        last = now
+        return true
+    }
+}
+
 @MainActor
 class PhoneMic {
     static let shared = PhoneMic()
@@ -189,12 +207,9 @@ class PhoneMic {
         do {
             let session = AVAudioSession.sharedInstance()
 
-            // Configure for built-in mic only
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [ /* .allowBluetooth, */ .defaultToSpeaker, .mixWithOthers, .allowBluetoothA2DP]
-            )
+            // Configure for built-in mic only. The owner keeps this category while the mic records,
+            // whatever plays meanwhile.
+            try AudioSessionOwner.shared.startRecording(.phoneInternal)
 
             // Override the output to use Bluetooth (AirPods) for speaker
             try session.overrideOutputAudioPort(.none)
@@ -212,14 +227,19 @@ class PhoneMic {
 
             try session.setActive(true, options: .notifyOthersOnDeactivation)
 
-            let success = startRecordingInternal()
+            // The app's own speech from the phone speaker is cancelled in the app (see
+            // PhoneEchoCanceller), the same canceller as on Android: no voice processing mode.
+            let success = startRecordingInternal(cancelEcho: true)
             if success {
                 currentMicMode = MicTypes.PHONE_INTERNAL
+            } else {
+                AudioSessionOwner.shared.stopRecording()
             }
             return success
 
         } catch {
             Bridge.log("MIC: Phone internal recording failed: \(error)")
+            AudioSessionOwner.shared.stopRecording()
             return false
         }
     }
@@ -229,11 +249,7 @@ class PhoneMic {
             let session = AVAudioSession.sharedInstance()
 
             // Configure for Bluetooth SCO
-            try session.setCategory(
-                .playAndRecord,
-                mode: .voiceChat,
-                options: [.allowBluetooth, .mixWithOthers]
-            )
+            try AudioSessionOwner.shared.startRecording(.bluetoothClassic)
 
             // Try to set Bluetooth HFP as preferred input
             if let availableInputs = session.availableInputs {
@@ -251,11 +267,14 @@ class PhoneMic {
             let success = startRecordingInternal()
             if success {
                 currentMicMode = MicTypes.BLUETOOTH_CLASSIC
+            } else {
+                AudioSessionOwner.shared.stopRecording()
             }
             return success
 
         } catch {
             Bridge.log("MIC: BT Classic recording failed: \(error)")
+            AudioSessionOwner.shared.stopRecording()
             return false
         }
     }
@@ -265,11 +284,7 @@ class PhoneMic {
             let session = AVAudioSession.sharedInstance()
 
             // Configure for high-quality Bluetooth audio (A2DP-like)
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
-            )
+            try AudioSessionOwner.shared.startRecording(.bluetoothHighQuality)
 
             // Try to set Bluetooth A2DP as preferred input
             if let availableInputs = session.availableInputs {
@@ -287,11 +302,14 @@ class PhoneMic {
             let success = startRecordingInternal()
             if success {
                 currentMicMode = MicTypes.BLUETOOTH
+            } else {
+                AudioSessionOwner.shared.stopRecording()
             }
             return success
 
         } catch {
             Bridge.log("MIC: BT high-quality recording failed: \(error)")
+            AudioSessionOwner.shared.stopRecording()
             return false
         }
     }
@@ -334,6 +352,8 @@ class PhoneMic {
             if _isRecording {
                 _isRecording = false
                 currentMicMode = ""
+                // Not recording now; a restart claims the category again.
+                AudioSessionOwner.shared.stopRecording()
                 DeviceManager.shared.onInterruption(began: true)
             }
         case .ended:
@@ -459,11 +479,7 @@ class PhoneMic {
         // Set up audio session BEFORE creating the engine
         audioSession = AVAudioSession.sharedInstance()
         do {
-            try audioSession?.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
-            )
+            try AudioSessionOwner.shared.startRecording(.preferBluetooth)
 
             // Set preferred input if available
             if let availableInputs = audioSession?.availableInputs, !availableInputs.isEmpty {
@@ -479,14 +495,21 @@ class PhoneMic {
             try audioSession?.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             Bridge.log("MIC: Failed to set up audio session: \(error)")
+            AudioSessionOwner.shared.stopRecording()
             return false
         }
 
-        return startRecordingInternal()
+        let success = startRecordingInternal()
+        if !success {
+            AudioSessionOwner.shared.stopRecording()
+        }
+        return success
     }
 
-    /// Internal recording logic shared by all recording modes
-    private func startRecordingInternal() -> Bool {
+    /// Internal recording logic shared by all recording modes. `cancelEcho`: pass the audio
+    /// through `PhoneEchoCanceller`, for the phone's own mic only; the glasses' and Bluetooth
+    /// headsets' mics don't hear the phone speaker.
+    private func startRecordingInternal(cancelEcho: Bool = false) -> Bool {
         // check if we're in the background:
         let appState = UIApplication.shared.applicationState
         if appState == .background {
@@ -560,11 +583,18 @@ class PhoneMic {
         // See: MENTRA-OS-YM, MENTRA-OS-137
         inputNode.removeTap(onBus: 0)
 
+        let echoCanceller = PhoneEchoCanceller.shared
+        echoCanceller.setEnabled(cancelEcho)
+        if cancelEcho {
+            Bridge.log("MIC: echo canceller on; outputs: \(PhoneEchoCanceller.currentOutputs())")
+        }
+        let echoStatsLog = PeriodicLog(interval: 10)
+
         // Buffer size of 1024 at 48kHz = ~21ms of audio
         // After downsampling to 16kHz = ~341 samples = ~2 LC3 frames (160 samples each)
         // Larger buffers reduce callback frequency and timing jitter which can cause audio blips
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) {
-            [weak self] buffer, _ in
+            [weak self] buffer, time in
             guard let self = self else { return }
 
             let frameCount = Int(buffer.frameLength)
@@ -596,6 +626,22 @@ class PhoneMic {
                     "MIC: Error converting audio buffer: \(error?.localizedDescription ?? "unknown")"
                 )
                 return
+            }
+
+            if cancelEcho, let samples = convertedBuffer.int16ChannelData?[0] {
+                // The tap's time is when the buffer reached the input; it was captured an input
+                // latency earlier.
+                let captureTimeUs = time.isHostTimeValid
+                    ? PhoneEchoCanceller.microseconds(hostTime: time.hostTime)
+                    - Int64(AVAudioSession.sharedInstance().inputLatency * 1_000_000)
+                    : PhoneEchoCanceller.nowUs()
+                echoCanceller.processCapture(
+                    UnsafeMutableBufferPointer(start: samples, count: Int(convertedBuffer.frameLength)),
+                    captureTimeUs: captureTimeUs
+                )
+                if echoStatsLog.due() {
+                    Bridge.log("MIC: echo canceller \(echoCanceller.stats())")
+                }
             }
 
             let pcmData = self.extractInt16Data(from: convertedBuffer)
@@ -645,10 +691,15 @@ class PhoneMic {
             }
             engine.stop()
         }
+        if PhoneEchoCanceller.shared.isEnabled {
+            PhoneEchoCanceller.shared.setEnabled(false)
+        }
 
         // Clean up
         try? audioSession?.setActive(false)
         audioSession = nil
+        // The recording category goes; the app's playback gets its own back.
+        AudioSessionOwner.shared.stopRecording()
 
         Bridge.log("MIC: Stopped recording")
     }

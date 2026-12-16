@@ -24,6 +24,7 @@ export const pcmStreamPlayUrl = mock(
 )
 export const setGlassesMediaVolume = mock(async () => ({level: 10, statusCode: 0}))
 export const setOwnAppAudioPlaying = mock(async () => {})
+export const configureAudioSessionForPlayback = mock(async (): Promise<boolean> => false)
 export const sendAudioFrame = mock(() => {})
 export const setCameraFovOverride = mock(async (request: Record<string, unknown>) => ({
   requestId: "ack-1",
@@ -41,6 +42,7 @@ export function emitLc3Frame(lc3: number[]): void {
 function installAudioBluetoothSdk(): void {
   Object.assign(bluetoothSdk, {
     addListener: addAudioListener,
+    configureAudioSessionForPlayback,
     getGlassesMediaVolume,
     pcmStreamAbort,
     pcmStreamClose,
@@ -80,6 +82,8 @@ export function resetAudioTestMocks(): void {
   pcmStreamWrite.mockClear()
   setGlassesMediaVolume.mockClear()
   setOwnAppAudioPlaying.mockClear()
+  configureAudioSessionForPlayback.mockClear()
+  configureAudioSessionForPlayback.mockImplementation(async () => false)
   sendAudioFrame.mockClear()
   setCameraFovOverride.mockClear()
   releaseCameraFovOverride.mockClear()

@@ -5,7 +5,9 @@ import Foundation
 ///
 /// The microphone hears what the phone or the glasses play: an assistant saying "I'm Mentra" or "Mentra Notes is
 /// open" must not wake the assistant again. The wake-word detector ignores detections while this audio plays and for
-/// a short tail after it (the room's reverb and the Bluetooth output latency).
+/// a short tail after it (the room's reverb and the Bluetooth output latency). Speech whose echo the phone mic's
+/// canceller removes (`PhoneEchoCanceller.removesEcho`) isn't noted: the mic doesn't hear it, and the user can
+/// interrupt it by voice.
 enum OwnSpeechPlayback {
     /// Below this level (about -50 dBFS) a chunk is silence: keep-awake writes and lead-in pad.
     static let audibleMeanAbs = 100

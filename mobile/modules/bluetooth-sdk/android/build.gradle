@@ -261,10 +261,31 @@ android {
   buildFeatures {
     buildConfig true
   }
+  // Reuse the host's NDK instead of downloading AGP's default alongside it.
+  if (rootProject.ext.has('ndkVersion')) {
+    ndkVersion rootProject.ext.ndkVersion
+  }
   defaultConfig {
     versionCode 1
     versionName project.version
     buildConfigField "String", "SDK_VERSION", "\"${project.version}\""
+    ndk {
+      // Honor reactNativeArchitectures so CI's ABI filters apply, as lc3Lib does.
+      def abiList = (findProperty("reactNativeArchitectures") ?: "armeabi-v7a,arm64-v8a,x86,x86_64")
+        .toString()
+        .split(",")
+        .collect { it.trim() }
+        .findAll { !it.isEmpty() }
+      abiFilters(*abiList)
+    }
+    externalNativeBuild {
+      cmake {
+        // The phone mic's echo canceller (src/main/cpp). 16 KB-aligned ELF segments for
+        // Google Play, as in lc3Lib.
+        arguments '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
+        targets 'mentra_echo_canceller_jni'
+      }
+    }
     // The hardware tests (androidTest, from the lab's routines below), which a lab run's phone runs against its glasses.
     testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -272,6 +293,12 @@ android {
     singleVariant("release") {
       withSourcesJar()
       withJavadocJar()
+    }
+  }
+  externalNativeBuild {
+    cmake {
+      path file('src/main/cpp/CMakeLists.txt')
+      version '3.22.1'
     }
   }
   lintOptions {

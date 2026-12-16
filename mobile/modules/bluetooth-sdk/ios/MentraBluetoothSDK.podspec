@@ -38,6 +38,17 @@ Pod::Spec.new do |s|
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
     'CLANG_CXX_LIBRARY' => 'libc++',
     'SWIFT_INCLUDE_PATHS' => '$(PODS_TARGET_SRCROOT)/Packages/libbz2',
+    # The phone mic's echo canceller (Packages/EchoCanceller): WebRTC's AEC3, also built for
+    # Android. Its headers are found here rather than through source_files, which would flatten
+    # them. NEON on arm64; x86 (simulators) runs the generic code.
+    'HEADER_SEARCH_PATHS' => '$(inherited) "$(PODS_TARGET_SRCROOT)/Packages/EchoCanceller/include" ' \
+      '"$(PODS_TARGET_SRCROOT)/Packages/EchoCanceller/third_party/webrtc" ' \
+      '"$(PODS_TARGET_SRCROOT)/Packages/EchoCanceller/third_party/abseil-cpp"',
+    'MENTRA_AEC_DEFINES' => 'WEBRTC_POSIX=1 WEBRTC_MAC=1 WEBRTC_APM_DEBUG_DUMP=0 RTC_DISABLE_LOGGING=1 MENTRA_AEC_GENERIC_X86=1',
+    'MENTRA_AEC_DEFINES[sdk=iphone*]' => 'WEBRTC_POSIX=1 WEBRTC_MAC=1 WEBRTC_IOS=1 WEBRTC_APM_DEBUG_DUMP=0 RTC_DISABLE_LOGGING=1 MENTRA_AEC_GENERIC_X86=1',
+    'MENTRA_AEC_NEON' => '',
+    'MENTRA_AEC_NEON[arch=arm64]' => 'WEBRTC_HAS_NEON=1 WEBRTC_ARCH_ARM64=1',
+    'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) $(MENTRA_AEC_DEFINES) $(MENTRA_AEC_NEON)',
     # Report every concurrency violation, such as main-actor state reached from a
     # Bluetooth queue. In Swift 5 mode these are warnings, so they don't stop the build.
     'SWIFT_STRICT_CONCURRENCY' => 'complete'
@@ -68,6 +79,15 @@ Pod::Spec.new do |s|
     'MentraWakeWord' => ['Resources/WakeWord/*.onnx']
   }
 
+  echo_canceller_files = [
+    "Packages/EchoCanceller/include/mentra_echo_canceller.h",
+    "Packages/EchoCanceller/src/*.cc",
+    "Packages/EchoCanceller/third_party/webrtc/**/*.{cc,c}",
+    "Packages/EchoCanceller/third_party/abseil-cpp/**/*.cc"
+  ]
+  # The canceller's own headers, found through HEADER_SEARCH_PATHS.
+  s.preserve_paths = "Packages/EchoCanceller/third_party/**/*.{h,inc}"
+
   native_source_files = [
     "Source/**/*.{h,m,mm,swift,hpp,cpp,c}",
     "Packages/CoreObjC/**/*.{h,m,mm,hpp,cpp,c}",
@@ -88,12 +108,13 @@ Pod::Spec.new do |s|
     "MentraBesBleOtaModule.swift",
     "MentraLocalNetworkModule.swift"
   ]
+  native_source_files.concat(echo_canceller_files)
   native_source_files.concat(adapter_source_files) if include_expo_adapter
   s.ios.source_files = native_source_files
   s.osx.source_files = [
     'Source/**/*.{h,m,mm,swift,hpp,cpp,c}',
     'Packages/CoreObjC/**/*.{h,m,mm,hpp,cpp,c}'
-  ] + (include_expo_adapter ? adapter_source_files : [])
+  ] + echo_canceller_files + (include_expo_adapter ? adapter_source_files : [])
   s.osx.exclude_files = [
     'Source/Bridging-Header.h',
     'Source/sgcs/Mach1.swift',

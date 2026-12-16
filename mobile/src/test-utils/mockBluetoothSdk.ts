@@ -263,6 +263,7 @@ export const bluetoothSdkMock = {
   setMicState: jest.fn(() => Promise.resolve()),
   restartTranscriber: jest.fn(() => Promise.resolve()),
   setOwnAppAudioPlaying: jest.fn(() => Promise.resolve()),
+  configureAudioSessionForPlayback: jest.fn(() => Promise.resolve(false)),
   getGlassesMediaVolume: jest.fn(() => Promise.resolve({level: 5, statusCode: 0})),
   setGlassesMediaVolume: jest.fn(() => Promise.resolve({statusCode: 0})),
   rgbLedControl: jest.fn(() => Promise.resolve()),

@@ -181,31 +181,33 @@ class AudioPlaybackService {
   private constructor() {}
 
   /**
-   * Configure audio mode for playback, re-asserting it on EVERY play.
+   * Configure audio for playback, before EVERY play.
    *
-   * This must run before each play — not just once — because other parts of the
-   * app put the shared iOS AVAudioSession into a record-oriented category and
-   * never restore it. In particular the phone mic (PhoneMic.swift) switches the
-   * session to `.playAndRecord` (sometimes `.voiceChat`/earpiece routing) while
-   * capturing and only deactivates it on stop, leaving the category sticky. A
-   * miniapp like the Recorder records and then immediately plays back through
-   * this service; if we kept the old "configure once" guard, playback would land
-   * in the leftover `.playAndRecord` session and be inaudible on the phone
-   * speaker (the symptom: the progress bar runs but no sound comes out). Calling
-   * setAudioModeAsync with no `allowsRecording` maps to category `.playback`,
-   * reclaiming the speaker route. `audioModeConfigured` is kept only to gate the
-   * one-time log.
+   * On iOS the shared AVAudioSession's category has one owner, the Bluetooth
+   * SDK's AudioSessionOwner, which sets it here: `.playback`, or the phone mic's
+   * `.playAndRecord` (which plays from the speaker) while the mic records. Once
+   * the mic stops, the owner puts `.playback` back itself, so a miniapp that
+   * records and then plays (the Recorder) is audible on the speaker. Android has
+   * no session category; the SDK call does nothing there.
+   *
+   * expo-audio needs its own mode too (background playback, ducking), and it
+   * keeps it, so setAudioModeAsync runs once. It also always sets the category,
+   * which while the phone mic records would take the mic's input away (no PCM
+   * reaches the wake word or local STT), so it waits for a play when the mic
+   * doesn't record. Until then a sound playing as the app goes to the background
+   * pauses (expo-audio's default) and resumes when the app comes back.
    */
   private async ensureAudioModeConfigured(): Promise<void> {
     const release = this.holdSession()
     if (release) await release
     try {
-      await setAudioModeAsync({
-        shouldPlayInBackground: true,
-        playsInSilentMode: true,
-        interruptionMode: "duckOthers",
-      })
-      if (!this.audioModeConfigured) {
+      const micRecording = await BluetoothSdk.configureAudioSessionForPlayback()
+      if (!this.audioModeConfigured && !micRecording) {
+        await setAudioModeAsync({
+          shouldPlayInBackground: true,
+          playsInSilentMode: true,
+          interruptionMode: "duckOthers",
+        })
         this.audioModeConfigured = true
         console.log("AUDIO: Audio mode configured for playback")
       }

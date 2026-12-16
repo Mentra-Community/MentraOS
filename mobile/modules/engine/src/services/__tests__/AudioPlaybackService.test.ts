@@ -3,6 +3,7 @@
 import {afterEach, beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
 
 import {
+  configureAudioSessionForPlayback,
   emitLc3Frame,
   pcmStreamAbort,
   pcmStreamClose,
@@ -124,6 +125,40 @@ describe("AudioPlaybackService live PCM streams", () => {
     expect(audioPlaybackService.isPlaying()).toBe(true)
     expect(setOwnAppAudioPlaying).toHaveBeenCalledWith(true)
     await audioPlaybackService.abortStream("prepared-pcm")
+  })
+
+  test("a stream prewarmed while the phone mic records leaves the audio session's category to the SDK", async () => {
+    // Mentra AI prewarms its speech right after the phone mic starts. expo-audio's
+    // setAudioModeAsync always sets the category, and `.playback` took the mic's input away on
+    // iOS; the SDK's owner of the session sets it instead, and expo-audio's mode waits.
+    // As at launch: expo-audio's mode isn't set yet.
+    Reflect.set(audioPlaybackService, "audioModeConfigured", false)
+    configureAudioSessionForPlayback.mockImplementation(async () => true)
+    const openPrewarmed = (streamId: string) =>
+      audioPlaybackService.openStream({
+        streamId,
+        appId: "ai-app",
+        sampleRate: 24000,
+        channels: 1,
+        volume: 1,
+        prewarm: true,
+        stopOtherAudio: false,
+        onEnded: mock(() => {}),
+      })
+    await openPrewarmed("speech-while-recording")
+    expect(configureAudioSessionForPlayback).toHaveBeenCalledTimes(1)
+    expect(setAudioModeAsync).not.toHaveBeenCalled()
+    await audioPlaybackService.abortStream("speech-while-recording")
+
+    // The mic stopped: expo-audio gets its mode, once, and keeps it.
+    configureAudioSessionForPlayback.mockImplementation(async () => false)
+    await openPrewarmed("speech-after-recording")
+    await audioPlaybackService.abortStream("speech-after-recording")
+    await openPrewarmed("more-speech")
+    await audioPlaybackService.abortStream("more-speech")
+    expect(configureAudioSessionForPlayback).toHaveBeenCalledTimes(3)
+    expect(setAudioModeAsync).toHaveBeenCalledTimes(1)
+    expect(setAudioModeAsync).toHaveBeenCalledWith(expect.objectContaining({shouldPlayInBackground: true}))
   })
 
   test("stalled cloud playback unloads its source before reporting one startup error", async () => {
@@ -657,10 +692,10 @@ describe("AudioPlaybackService live PCM streams", () => {
 
   test("prevents a cancelled pending URL request from starting", async () => {
     let finishAudioSetup: (() => void) | undefined
-    setAudioModeAsync.mockImplementationOnce(
+    configureAudioSessionForPlayback.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          finishAudioSetup = resolve
+        new Promise<boolean>((resolve) => {
+          finishAudioSetup = () => resolve(false)
         }),
     )
     const onComplete = mock(() => {})
@@ -681,10 +716,10 @@ describe("AudioPlaybackService live PCM streams", () => {
 
   test("stopForApp prevents that app's still-starting URL from playing", async () => {
     let finishAudioSetup: (() => void) | undefined
-    setAudioModeAsync.mockImplementationOnce(
+    configureAudioSessionForPlayback.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          finishAudioSetup = resolve
+        new Promise<boolean>((resolve) => {
+          finishAudioSetup = () => resolve(false)
         }),
     )
     const onComplete = mock(() => {})
@@ -704,10 +739,10 @@ describe("AudioPlaybackService live PCM streams", () => {
 
   test("stopForApp leaves another app's still-starting URL alone", async () => {
     let finishAudioSetup: (() => void) | undefined
-    setAudioModeAsync.mockImplementationOnce(
+    configureAudioSessionForPlayback.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          finishAudioSetup = resolve
+        new Promise<boolean>((resolve) => {
+          finishAudioSetup = () => resolve(false)
         }),
     )
     const playPromise = audioPlaybackService.play(

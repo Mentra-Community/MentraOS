@@ -118,6 +118,11 @@ constructor(
 
     private val audioTrack: AudioTrack
     private val feeder: Thread
+
+    /** This stream's audio to [PhoneEchoCanceller], on the feeder thread. */
+    private val echoStreamId = PhoneEchoCanceller.newStreamId()
+    private val echoTimestamp = android.media.AudioTimestamp()
+    private val echoSliceBytes = EchoCancellerTiming.renderSliceBytes(sampleRate, bytesPerFrame)
     @Volatile private var playbackStarted = false
 
     init {
@@ -363,13 +368,11 @@ constructor(
                     writeLeadIn()
                 }
                 // Blocking write OUTSIDE the lock so write()/abort() stay responsive.
-                var off = 0
-                while (off < chunk.size) {
-                    val n = audioTrack.write(chunk, off, chunk.size - off)
-                    if (n < 0) throw IllegalStateException("AudioTrack.write error $n")
-                    off += n
+                // The wake word ignores what the app says itself, unless the phone mic's echo
+                // canceller removes it: then the mic doesn't hear it, and the user can interrupt it.
+                if (!writeChunk(chunk)) {
+                    OwnSpeechPlayback.noteWritten(chunk, sampleRate, bytesPerFrame / 2, jitterBufferMs)
                 }
-                OwnSpeechPlayback.noteWritten(chunk, sampleRate, bytesPerFrame / 2, jitterBufferMs)
                 lock.withLock {
                     queuedBytes -= chunk.size
                     framesWritten += chunk.size / bytesPerFrame
@@ -391,6 +394,40 @@ constructor(
         } finally {
             lock.withLock { queueChanged.signalAll() }
         }
+    }
+
+    /**
+     * Hand [chunk] to the track. While the phone mic records and this track plays from the phone
+     * speaker, each slice also goes to [PhoneEchoCanceller] just before it is written, with the time
+     * it will be heard. Returns whether the canceller removes this audio's echo from the phone mic.
+     * Feeder thread only.
+     */
+    private fun writeChunk(chunk: ByteArray): Boolean {
+        val firstFrame = lock.withLock { framesWritten }
+        val cancelEcho = PhoneEchoCanceller.isEnabled && PhoneEchoCanceller.playsFromBuiltInSpeaker(audioTrack)
+        val slice = if (cancelEcho) echoSliceBytes else chunk.size
+        var off = 0
+        while (off < chunk.size) {
+            val end = minOf(chunk.size, off + slice)
+            if (cancelEcho) {
+                val frame = firstFrame + off / bytesPerFrame
+                PhoneEchoCanceller.render(
+                        echoStreamId,
+                        chunk,
+                        off,
+                        end - off,
+                        sampleRate,
+                        bytesPerFrame / 2,
+                        PhoneEchoCanceller.playoutTimeUs(audioTrack, frame, sampleRate, echoTimestamp),
+                )
+            }
+            while (off < end) {
+                val n = audioTrack.write(chunk, off, end - off)
+                if (n < 0) throw IllegalStateException("AudioTrack.write error $n")
+                off += n
+            }
+        }
+        return cancelEcho && PhoneEchoCanceller.removesEcho()
     }
 
     /** Write [TRACK_LEAD_IN_MS] of silence ahead of the first chunk. Feeder thread only. */
@@ -426,6 +463,7 @@ constructor(
                     }
                 }
         if (!shouldRelease) return
+        PhoneEchoCanceller.renderEnd(echoStreamId)
         try {
             audioTrack.release()
         } catch (e: Exception) {

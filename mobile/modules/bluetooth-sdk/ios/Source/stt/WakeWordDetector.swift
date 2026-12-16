@@ -17,7 +17,7 @@ import Foundation
 /// and optional raw overrides), re-read with `WakeWordTuning`'s file. Each wake logs one `WAKE_ACCEPT` line naming the
 /// path that took it, its score and the setting, and the `detected` event's message carries `path=... score=...`.
 /// Detections are ignored while the app's own speech plays (`OwnSpeechPlayback`): the assistant saying "Mentra" must
-/// not wake it.
+/// not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can interrupt it.
 ///
 /// The models are loaded while detection is enabled and released when it is disabled.
 final class WakeWordDetector {

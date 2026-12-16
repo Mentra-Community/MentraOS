@@ -38,7 +38,8 @@ import java.util.concurrent.atomic.AtomicLong
  * path that took it, its score and the setting, and the `detected` event's message carries `path=... score=...`.
  *
  * Either way detections are ignored while the app's own speech plays ([OwnSpeechPlayback]): the assistant saying
- * "Mentra" must not wake it.
+ * "Mentra" must not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can
+ * interrupt it.
  *
  * One worker thread owns the engine: it loads, runs and releases it. Control tasks are never dropped; when the worker
  * falls behind only audio frames are dropped, so a caller waiting on [configure] always gets an answer.

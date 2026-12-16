@@ -328,6 +328,12 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   // Used to suspend LC3 mic during audio playback to avoid MCU overload
   setOwnAppAudioPlaying(playing: boolean): Promise<void>
 
+  // Before the app plays: iOS sets the shared audio session's category from its one owner
+  // (AudioSessionOwner.swift), which keeps `.playAndRecord` while the phone mic records. Resolves
+  // true while the phone mic records: nothing else may set the category then, so a player
+  // library's own write (expo-audio's setAudioModeAsync) waits. Always false on Android.
+  configureAudioSessionForPlayback(): Promise<boolean>
+
   // Live PCM output stream (miniapp speaker.createStream). MentraOS-internal
   // ? 16-bit LE PCM chunks into a streaming AudioTrack (USAGE_MEDIA, so it
   // follows the phone's media route, e.g. A2DP to glasses). Implemented with

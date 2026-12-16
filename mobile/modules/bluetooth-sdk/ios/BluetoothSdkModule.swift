@@ -865,6 +865,17 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
+        // The app is about to play: the shared audio session's category, from its one owner. While
+        // the phone mic records that keeps `.playAndRecord`, which plays and keeps the mic's input.
+        // Resolves whether the phone mic records, when nothing else may set the category.
+        AsyncFunction("configureAudioSessionForPlayback") { () throws -> Bool in
+            #if !os(macOS)
+            return try AudioSessionOwner.shared.configureForPlayback()
+            #else
+            return false
+            #endif
+        }
+
         // MARK: - Live PCM output stream (miniapp speaker.createStream)
 
         // jitterMs (default 500, 80-500 as on Android): playback starts once that much audio is

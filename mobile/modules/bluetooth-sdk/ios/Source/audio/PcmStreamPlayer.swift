@@ -122,6 +122,11 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
     private var closeWaiters: [CheckedContinuation<Int64, Error>] = []
     private var observers: [NSObjectProtocol] = []
 
+    /// This stream's audio to `PhoneEchoCanceller`. State queue only.
+    private let echoStreamId = PhoneEchoCanceller.shared.newStreamId()
+    /// Where the next scheduled buffer starts on the player's timeline, in samples.
+    private var nextScheduledSample: Int64 = 0
+
     init(streamId: String, sampleRate: Int, channels: Int, volume: Float, jitterMs: Int? = nil) throws {
         guard !streamId.isEmpty else {
             throw PcmStreamError.invalidArgument("streamId is required")
@@ -201,9 +206,12 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
                         logger.info("PCM_PLAYBACK first_write frames=\(frameCount) sampleRate=\(self.sampleRate) jitterMs=\(self.gate.jitterMs)")
                     }
                     // The wake word ignores what the app says itself: this chunk is heard once the queue ahead of it
-                    // has played.
-                    OwnSpeechPlayback.noteWritten(data, sampleRate: sampleRate,
-                                                  latencyMs: bufferedMs(frames: queuedFrames))
+                    // has played. Not when the phone mic's echo canceller removes it: the mic doesn't hear it, and the
+                    // user can interrupt it by voice.
+                    if !Self.echoRemoved() {
+                        OwnSpeechPlayback.noteWritten(data, sampleRate: sampleRate,
+                                                      latencyMs: bufferedMs(frames: queuedFrames))
+                    }
                     writtenFrames += Int64(frameCount)
                     queuedFrames += Int64(frameCount)
                     if playbackStarted {
@@ -267,6 +275,7 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
         finished = true
         player.stop()
         engine.stop()
+        PhoneEchoCanceller.shared.renderEnd(streamId: echoStreamId)
         heldBuffers.removeAll()
         queuedFrames = 0
         let error: PcmStreamError = abandoned ? .notOpen(streamId) : .closed
@@ -316,7 +325,33 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
         return buffer
     }
 
+    /// Whether the phone mic's echo canceller removes what this player plays now.
+    private static func echoRemoved() -> Bool {
+        #if os(iOS)
+        return PhoneEchoCanceller.playsFromBuiltInSpeaker() && PhoneEchoCanceller.shared.removesEcho
+        #else
+        return false
+        #endif
+    }
+
     private func schedule(_ buffer: AVAudioPCMBuffer, frames frameCount: Int) {
+        // Buffers play back to back, or from now when the player ran dry.
+        let start = max(nextScheduledSample, currentPlayerSample() ?? nextScheduledSample)
+        nextScheduledSample = start + Int64(frameCount)
+        #if os(iOS)
+        let echoCanceller = PhoneEchoCanceller.shared
+        if echoCanceller.isEnabled, PhoneEchoCanceller.playsFromBuiltInSpeaker(),
+           let samples = buffer.floatChannelData?[0]
+        {
+            echoCanceller.render(
+                streamId: echoStreamId,
+                floats: samples,
+                frames: frameCount,
+                sampleRate: sampleRate,
+                playoutTimeUs: playoutTimeUs(playerSample: start)
+            )
+        }
+        #endif
         player.scheduleBuffer(
             buffer,
             completionCallbackType: .dataPlayedBack
@@ -326,6 +361,36 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
             }
         }
     }
+
+    /// The player's position now, in samples, once it renders.
+    private func currentPlayerSample() -> Int64? {
+        guard let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
+              let playerTime = player.playerTime(forNodeTime: nodeTime), playerTime.isSampleTimeValid
+        else { return nil }
+        return playerTime.sampleTime
+    }
+
+    #if os(iOS)
+    /// When player sample `sample` is heard: from the engine's last render, plus the output
+    /// latency. Before the first render, the player starts about now.
+    private func playoutTimeUs(playerSample sample: Int64) -> Int64 {
+        let latencyUs = PhoneEchoCanceller.outputLatencyUs()
+        if let nodeTime = player.lastRenderTime, nodeTime.isHostTimeValid,
+           let playerTime = player.playerTime(forNodeTime: nodeTime), playerTime.isSampleTimeValid
+        {
+            return PhoneEchoCanceller.frameTimeUs(
+                anchorSample: playerTime.sampleTime,
+                anchorUs: PhoneEchoCanceller.microseconds(hostTime: nodeTime.hostTime),
+                sample: sample,
+                sampleRate: sampleRate
+            ) + latencyUs
+        }
+        let ioBufferUs = Int64(AVAudioSession.sharedInstance().ioBufferDuration * 1_000_000)
+        return PhoneEchoCanceller.frameTimeUs(
+            anchorSample: 0, anchorUs: PhoneEchoCanceller.nowUs(), sample: sample, sampleRate: sampleRate
+        ) + latencyUs + ioBufferUs
+    }
+    #endif
 
     /// Start once the jitter cushion is queued, or on close with whatever is queued.
     private func startPlaybackIfReady() {
@@ -377,6 +442,7 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
         finished = true
         player.stop()
         engine.stop()
+        PhoneEchoCanceller.shared.renderEnd(streamId: echoStreamId)
         removeAudioSessionObservers()
         let result = durationMs
         writeWaiters.forEach { $0.resume(throwing: PcmStreamError.closed) }
@@ -408,6 +474,7 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
         finished = true
         player.stop()
         engine.stop()
+        PhoneEchoCanceller.shared.renderEnd(streamId: echoStreamId)
         heldBuffers.removeAll()
         queuedFrames = 0
         writeWaiters.forEach { $0.resume(throwing: error) }
