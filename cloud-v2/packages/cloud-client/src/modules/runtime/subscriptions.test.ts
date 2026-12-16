@@ -5,6 +5,43 @@ import { systemTimers, type CloudClientTimers } from "../../timers";
 import { Subscriptions } from "./subscriptions";
 
 describe("Subscriptions", () => {
+  test("stops when the cloud keeps rejecting the corrected subscription version", async () => {
+    const versions: number[] = [];
+    const http = {
+      async put(_path: string, body: { version: number }) {
+        versions.push(body.version);
+        return versions.length < 3
+          ? { applied: false, version: 41, reason: "stale-version" }
+          : { applied: true, version: body.version, reason: null };
+      },
+    } as unknown as HttpClient;
+    const subscriptions = new Subscriptions({ http });
+
+    await expect(subscriptions.set([], "session-1")).rejects.toThrow("rejected the corrected");
+    expect(versions).toEqual([1, 42]);
+
+    await subscriptions.set([], "session-1");
+    expect(versions).toEqual([1, 42, 43]);
+  });
+
+  test("ignores malformed counters and can still send the next update", async () => {
+    const versions: number[] = [];
+    const http = {
+      async put(_path: string, body: { version: number }) {
+        versions.push(body.version);
+        return versions.length === 1
+          ? { applied: false, version: undefined, reason: "stale-version" }
+          : { applied: true, version: body.version, reason: null };
+      },
+    } as unknown as HttpClient;
+    const subscriptions = new Subscriptions({ http });
+
+    await expect(subscriptions.set([], "session-1")).rejects.toThrow("an invalid");
+    await subscriptions.set([], "session-1");
+
+    expect(versions).toEqual([1, 2]);
+  });
+
   test("uses the injected scheduler for stale-session retries", async () => {
     const scheduledDelays: number[] = [];
     const timers: CloudClientTimers = {

@@ -38,6 +38,7 @@ const STREAM_PATH = "/api/camera/stream";
 
 /** How long to wait for the completion push before failing a photo request. */
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_EARLY_PHOTO_COMPLETIONS = 64;
 
 /** What `requestPhoto` resolves to once the cloud confirms the photo is ready. */
 export interface PhotoResult {
@@ -53,15 +54,16 @@ export interface CameraDeps {
 /**
  * A request that has been sent over REST and is waiting for its WebSocket push.
  *
- * The resolve/reject pair drives the promise the caller is awaiting; the timer is
- * tracked so it can be cleared the moment the push lands (and so a settled
- * request never fires a late timeout).
+ * Each caller waiting for the same photo shares the request's timeout.
  */
 interface Pending<T> {
-  resolve: (value: T) => void;
-  reject: (err: Error) => void;
+  waiters: Array<{ resolve: (value: T) => void; reject: (err: Error) => void }>;
   timer: unknown;
 }
+
+type PhotoCompletion =
+  | { result: PhotoResult }
+  | { error: Error };
 
 export class Camera {
   private readonly http: HttpClient;
@@ -69,6 +71,11 @@ export class Camera {
 
   /** In-flight photo requests, keyed by the `requestId` the cloud assigned. */
   private readonly pendingPhotos = new Map<string, Pending<PhotoResult>>();
+  /** A capture can finish before the REST response reaches the caller. */
+  private readonly earlyPhotoCompletions = new Map<
+    string,
+    { completion: PhotoCompletion; expiresAt: number }
+  >();
 
   constructor(deps: CameraDeps) {
     this.http = deps.http;
@@ -80,11 +87,9 @@ export class Camera {
    *
    * The POST returns immediately with the `requestId` and the presigned
    * `readUrl`; the actual capture happens out of band on the glasses, so we
-   * record a pending promise and wait for the `photo.ready` push (or reject on
-   * `photo.error` / timeout). We register the pending entry keyed by the returned
-   * `requestId` so a push that races ahead of our bookkeeping cannot be missed:
-   * the POST has already resolved by the time we await it, so the key exists
-   * before any push can be processed for it.
+   * wait for the `photo.ready` push (or reject on `photo.error` / timeout).
+   * A push that reached this client before the REST response is consumed by
+   * `awaitPhotoReady` using the returned request ID.
    */
   async requestPhoto(): Promise<PhotoResult> {
     const { requestId } = await this.startPhoto();
@@ -112,14 +117,29 @@ export class Camera {
 
   /** Step 2: resolve when the cloud pushes `photo.ready` for the request. */
   awaitPhotoReady(requestId: string): Promise<PhotoResult> {
+    const early = this.earlyPhotoCompletions.get(requestId);
+    this.earlyPhotoCompletions.delete(requestId);
+    if (early && early.expiresAt > Date.now()) {
+      const completion = early.completion;
+      return "result" in completion
+        ? Promise.resolve(completion.result)
+        : Promise.reject(completion.error);
+    }
+
     return new Promise<PhotoResult>((resolve, reject) => {
+      const pending = this.pendingPhotos.get(requestId);
+      if (pending) {
+        pending.waiters.push({ resolve, reject });
+        return;
+      }
+
       const timer = this.timers.setTimeout(() => {
-        // Drop the entry first so the rejection cannot race a late push.
-        this.pendingPhotos.delete(requestId);
-        reject(new Error(`Managed photo ${requestId} timed out`));
+        const timedOut = this.takePending(requestId);
+        const error = new Error(`Managed photo ${requestId} timed out`);
+        for (const waiter of timedOut?.waiters ?? []) waiter.reject(error);
       }, REQUEST_TIMEOUT_MS);
 
-      this.pendingPhotos.set(requestId, { resolve, reject, timer });
+      this.pendingPhotos.set(requestId, { waiters: [{ resolve, reject }], timer });
     });
   }
 
@@ -157,8 +177,8 @@ export class Camera {
    *
    * Called for every cloud-to-client message; it only acts on photo pushes and
    * ignores everything else, so the runtime can hand it the whole message stream
-   * without pre-filtering. A push whose `requestId` has no pending entry (a late
-   * duplicate after a timeout, say) is dropped harmlessly.
+   * without pre-filtering. Recent completions without a waiter are held briefly
+   * so the caller can still receive them after the REST response.
    */
   handlePush(msg: CloudToClientMessage): void {
     // photo.ready / photo.error are in the validated message union, so the
@@ -166,15 +186,36 @@ export class Camera {
     // cast. Any other message type is ignored here.
     if (msg.type === "photo.ready") {
       const { requestId, readUrl } = msg.payload;
-      const pending = this.takePending(requestId);
-      pending?.resolve({ requestId, readUrl });
+      this.completePhoto(requestId, { result: { requestId, readUrl } });
       return;
     }
 
     if (msg.type === "photo.error") {
       const { requestId, reason } = msg.payload;
-      const pending = this.takePending(requestId);
-      pending?.reject(new Error(`Managed photo ${requestId} failed: ${reason}`));
+      this.completePhoto(requestId, {
+        error: new Error(`Managed photo ${requestId} failed: ${reason}`),
+      });
+    }
+  }
+
+  private completePhoto(requestId: string, completion: PhotoCompletion): void {
+    const pending = this.takePending(requestId);
+    if (pending) {
+      for (const waiter of pending.waiters) {
+        if ("result" in completion) waiter.resolve(completion.result);
+        else waiter.reject(completion.error);
+      }
+      return;
+    }
+
+    const now = Date.now();
+    const known = this.earlyPhotoCompletions.get(requestId);
+    if (known && known.expiresAt > now) return;
+    this.earlyPhotoCompletions.delete(requestId);
+    this.earlyPhotoCompletions.set(requestId, { completion, expiresAt: now + REQUEST_TIMEOUT_MS });
+    if (this.earlyPhotoCompletions.size > MAX_EARLY_PHOTO_COMPLETIONS) {
+      const oldest = this.earlyPhotoCompletions.keys().next();
+      if (!oldest.done) this.earlyPhotoCompletions.delete(oldest.value);
     }
   }
 
