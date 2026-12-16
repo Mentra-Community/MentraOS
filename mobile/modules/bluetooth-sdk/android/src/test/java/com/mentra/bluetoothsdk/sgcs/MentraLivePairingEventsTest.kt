@@ -23,7 +23,7 @@ import org.robolectric.annotation.LooperMode
 class MentraLivePairingEventsTest {
     @Test fun `the BES's pairing_mode_ended reaches the app`() {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
-        val live = MentraLive()
+        val live = MentraLive2()
         val told = mutableListOf<String>()
         val sink = Bridge.addEventSink { type, _ -> told.add(type) }
         try {
@@ -33,7 +33,7 @@ class MentraLivePairingEventsTest {
                 JSONObject().put("reason", "timeout").put("window_id", 3),
                 "ble",
             )
-            MentraLive::class.java.getDeclaredMethod("processLiveTwoEvent", MessageNode.Event::class.java)
+            MentraLive2::class.java.getDeclaredMethod("processLiveTwoEvent", MessageNode.Event::class.java)
                 .apply { isAccessible = true }
                 .invoke(live, event)
             shadowOf(Looper.getMainLooper()).idle()

@@ -158,15 +158,15 @@ class MentraLivePairingAdvertisementParserTest {
 
     @Test
     fun advertisementModelIdIsAuthoritative() {
-        assertEquals("Mentra Live", MentraLive.modelForAdvertisement(1, "MentraLive2_03BE"))
-        assertEquals("Mentra Live 2", MentraLive.modelForAdvertisement(2, "Mentra_Live_03BE"))
+        assertEquals("Mentra Live", MentraLiveBase.modelForAdvertisement(1, "MentraLive2_03BE"))
+        assertEquals("Mentra Live 2", MentraLiveBase.modelForAdvertisement(2, "Mentra_Live_03BE"))
         // A future product keeps its name from deciding the model.
-        assertNull(MentraLive.modelForAdvertisement(3, "Mentra_Live_03BE"))
-        assertNull(MentraLive.modelForAdvertisement(3, "MentraLive2_03BE"))
+        assertNull(MentraLiveBase.modelForAdvertisement(3, "Mentra_Live_03BE"))
+        assertNull(MentraLiveBase.modelForAdvertisement(3, "MentraLive2_03BE"))
         // No advertisement: a stored name can still be recovered. A scan packet is classified separately.
-        assertEquals("Mentra Live", MentraLive.modelForAdvertisement(null, "Mentra_Live_03BE"))
-        assertEquals("Mentra Live 2", MentraLive.modelForAdvertisement(null, "MentraLive2_03BE"))
-        assertNull(MentraLive.modelForAdvertisement(null, "FutureGlasses"))
+        assertEquals("Mentra Live", MentraLiveBase.modelForAdvertisement(null, "Mentra_Live_03BE"))
+        assertEquals("Mentra Live 2", MentraLiveBase.modelForAdvertisement(null, "MentraLive2_03BE"))
+        assertNull(MentraLiveBase.modelForAdvertisement(null, "FutureGlasses"))
     }
 
     @Test
@@ -224,17 +224,17 @@ class MentraLivePairingAdvertisementParserTest {
 
     @Test
     fun bluetoothNameSaysWhichMentraLive() {
-        assertEquals("Mentra Live 2", MentraLive.modelForName("MentraLive2_03BE"))
-        assertEquals("Mentra Live", MentraLive.modelForName("Mentra_Live_03BE"))
-        assertEquals("Mentra Live", MentraLive.modelForName("MENTRA_LIVE_BLE_E511"))
-        assertNull(MentraLive.modelForName(null))
-        assertNull(MentraLive.modelForName("FutureGlasses"))
+        assertEquals("Mentra Live 2", MentraLiveBase.modelForName("MentraLive2_03BE"))
+        assertEquals("Mentra Live", MentraLiveBase.modelForName("Mentra_Live_03BE"))
+        assertEquals("Mentra Live", MentraLiveBase.modelForName("MENTRA_LIVE_BLE_E511"))
+        assertNull(MentraLiveBase.modelForName(null))
+        assertNull(MentraLiveBase.modelForName("FutureGlasses"))
     }
 
     @Test
     fun mentraLive2NameIsListedHereButNotByOlderApps() {
-        assertTrue(MentraLive.isMentraLiveBluetoothName("MentraLive2_03BE"))
-        assertTrue(MentraLive.isMentraLiveBluetoothName("Mentra_Live_03BE"))
+        assertTrue(MentraLiveBase.isMentraLiveBluetoothName("MentraLive2_03BE"))
+        assertTrue(MentraLiveBase.isMentraLiveBluetoothName("Mentra_Live_03BE"))
         // The rule older app versions apply: any name starting with mentra_live, any case.
         assertFalse("MentraLive2_03BE".lowercase().startsWith("mentra_live"))
     }

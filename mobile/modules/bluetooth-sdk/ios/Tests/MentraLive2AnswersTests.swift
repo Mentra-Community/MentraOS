@@ -28,8 +28,8 @@ final class MentraLive2AnswersTests: XCTestCase {
 
     func testTheLedAndCrashReportAnswersReachTheirWaiters() {
         let told = told { _ in
-            MentraLive.emitRgbLedAnswer(request: ["requestId": "led-1"], self.failed)
-            MentraLive.emitBesCrashReportedAck(request: ["incidentKey": "k1", "reportId": "rep_1"],
+            MentraLive2.emitRgbLedAnswer(request: ["requestId": "led-1"], self.failed)
+            MentraLive2.emitBesCrashReportedAck(request: ["incidentKey": "k1", "reportId": "rep_1"],
                                                MessageNode.Answer(body: nil, code: "unknown_incident", message: "unknown"))
         }
         let led = told.first { $0.0 == "rgb_led_control_response" }?.1
@@ -43,14 +43,14 @@ final class MentraLive2AnswersTests: XCTestCase {
 
     /// The stream status and Wi-Fi payloads name the ASG client's transport session this way.
     func testASessionIsEightHexDigits() {
-        XCTAssertEqual(MentraLive.live2Sid(0xBEEF), "0000beef")
+        XCTAssertEqual(MentraLive2.live2Sid(0xBEEF), "0000beef")
     }
 
-    private func told(_ work: (MentraLive) -> Void) -> [(String, [String: Any])] {
+    private func told(_ work: (MentraLive2) -> Void) -> [(String, [String: Any])] {
         var told: [(String, [String: Any])] = []
         let sink = Bridge.addEventSink { type, body in told.append((type, body)) }
         defer { Bridge.removeEventSink(sink) }
-        let live = MentraLive()
+        let live = MentraLive2()
         defer { live.cleanup() }
         work(live)
         return told

@@ -6,8 +6,6 @@ private final class VersionInfoCommandTransport: MentraLive {
     var requestId: String?
     var requestIds: [String] = []
     var reply = true
-    /// Mentra Live 2 glasses that refuse the request instead of answering it.
-    var refuse = false
     var includeResponseId = true
     var metadataOverrides: [String: Any] = [:]
     /// How many of the two response chunks the glasses get out for each request, in order;
@@ -28,11 +26,6 @@ private final class VersionInfoCommandTransport: MentraLive {
             let id = try XCTUnwrap(command["request_id"] as? String)
             requestId = id
             requestIds.append(id)
-            if refuse {
-                return handleLive2VersionAnswer(
-                    MessageNode.Answer(body: nil, code: "failed", message: "service not running"), requestId: id
-                )
-            }
             guard reply else { return }
             let sent = requestIds.count <= chunksSentPerRequest.count ? chunksSentPerRequest[requestIds.count - 1] : 2
             try sendVersionInfo(requestId: includeResponseId ? id : nil, chunks: sent)
@@ -60,6 +53,16 @@ private final class VersionInfoCommandTransport: MentraLive {
                 .merging(metadataOverrides) { _, value in value }
             try processReceivedData(JSONSerialization.data(withJSONObject: response))
         }
+    }
+}
+
+/// Mentra Live 2 glasses that refuse the request instead of answering it.
+@MainActor
+private final class RefusingVersionTransport: MentraLive2 {
+    override func requestVersionInfo(requestId: String?) {
+        handleLive2VersionAnswer(
+            MessageNode.Answer(body: nil, code: "failed", message: "service not running"), requestId: requestId
+        )
     }
 }
 
@@ -190,8 +193,7 @@ final class VersionInfoCommandTests: XCTestCase {
 
     func testARefusedRequestFailsAtOnceRatherThanAtItsTimeout() async throws {
         let previous = DeviceManager.shared.sgc
-        let transport = VersionInfoCommandTransport()
-        transport.refuse = true
+        let transport = RefusingVersionTransport()
         DeviceManager.shared.sgc = transport
         let sdk = MentraBluetoothSDK()
         defer {

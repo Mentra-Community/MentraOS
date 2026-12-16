@@ -92,10 +92,10 @@ class MentraLiveGlassesReadyBurstTest {
      * Runs `body` on a fresh MentraLive with a live link, counting SOC inits (one version
      * request each). glasses_ready is only accepted on a live link.
      */
-    private fun withLive(body: (MentraLive, () -> Int) -> Unit) {
+    private fun withLive(body: (MentraLiveBase, () -> Int) -> Unit) {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
         val live = MentraLive()
-        MentraLive::class.java.getDeclaredField("isConnected").apply { isAccessible = true }.set(live, true)
+        MentraLiveBase::class.java.getDeclaredField("isConnected").apply { isAccessible = true }.set(live, true)
         var inits = 0
         val sink = Bridge.addEventSink { type, event ->
             if (type == "log" && event["message"].toString().contains("Requesting version info from ASG client")) {
@@ -119,22 +119,21 @@ class MentraLiveGlassesReadyBurstTest {
         if (readyId != null) put("readyId", readyId)
     }
 
-    private fun pendingReadyId(live: MentraLive): String {
-        val readyId = MentraLive::class.java.getDeclaredField("pendingReadyId")
+    private fun pendingReadyId(live: MentraLiveBase): String {
+        val readyId = MentraLiveBase::class.java.getDeclaredField("pendingReadyId")
             .apply { isAccessible = true }
             .get(live) as String?
         assertNotNull("SOC ready should start a readiness exchange", readyId)
         return readyId!!
     }
 
-    private fun receive(live: MentraLive, json: JSONObject) {
-        MentraLive::class.java.getDeclaredMethod("processJsonMessage", JSONObject::class.java)
-            .apply { isAccessible = true }
-            .invoke(live, json)
+    private fun receive(live: MentraLiveBase, json: JSONObject) {
+        live.processJsonMessage(json)
     }
 
-    private fun invoke(live: MentraLive, name: String, argument: String) {
-        MentraLive::class.java.getDeclaredMethod(name, String::class.java)
+    private fun invoke(live: MentraLiveBase, name: String, argument: String) {
+        MentraLiveBase::class.java.declaredMethods
+            .first { (it.name == name || it.name.startsWith("$name$")) && it.parameterTypes.contentEquals(arrayOf(String::class.java)) }
             .apply { isAccessible = true }
             .invoke(live, argument)
     }

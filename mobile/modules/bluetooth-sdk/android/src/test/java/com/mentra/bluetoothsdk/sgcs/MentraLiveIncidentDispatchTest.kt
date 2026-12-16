@@ -296,7 +296,7 @@ class MentraLiveIncidentDispatchTest {
             // Part of the MTK file arrived, then the link dropped: nothing will ever finish it.
             val mtkRelay = (get(live, "bleIncidentLogRelays") as Map<*, *>)[mtkName]!!
             mtkRelay.javaClass.getDeclaredField("session").apply { isAccessible = true }
-                .set(mtkRelay, MentraLive.FileTransferSession(mtkName, 100_000))
+                .set(mtkRelay, MentraLiveBase.FileTransferSession(mtkName, 100_000))
 
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(31_000))
             assertNull(cloud.requests.poll(300, TimeUnit.MILLISECONDS))
@@ -422,7 +422,7 @@ class MentraLiveIncidentDispatchTest {
             expectCode("incident_relay_busy") { live.sendIncidentId(collidingIncident, cloud.base) }
             live.sendIncidentId(incident, cloud.base)
 
-            ShadowSystemClock.advanceBy(Duration.ofMillis(MentraLive.INCIDENT_RELAY_OWNERSHIP_MS))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(MentraLiveBase.INCIDENT_RELAY_OWNERSHIP_MS))
             live.sendIncidentId(collidingIncident, cloud.base)
             assertEquals(collidingIncident, relayOwner(live, name))
         }
@@ -485,7 +485,7 @@ class MentraLiveIncidentDispatchTest {
         try { body(cloud) } finally { server.close(); acceptor.join(2_000) }
     }
 
-    private fun receiveRelayFile(live: MentraLive, name: String, payload: String) {
+    private fun receiveRelayFile(live: MentraLiveBase, name: String, payload: String) {
         uploadWith(live, (get(live, "bleIncidentLogRelays") as Map<*, *>)[name]!!, name, payload)
         // The relay posts its save-or-upload onto the paused main looper.
         shadowOf(Looper.getMainLooper()).idle()
@@ -502,13 +502,11 @@ class MentraLiveIncidentDispatchTest {
         return request!!
     }
 
-    private fun uploadWith(live: MentraLive, relay: Any, name: String, payload: String) {
-        MentraLive::class.java.declaredMethods.first { it.name == "uploadBleIncidentLogPayload" }
-            .apply { isAccessible = true }
-            .invoke(live, relay, name, payload.toByteArray(StandardCharsets.UTF_8))
+    private fun uploadWith(live: MentraLiveBase, relay: Any, name: String, payload: String) {
+        live.uploadBleIncidentLogPayload(relay as MentraLiveBase.BleIncidentLogRelay, name, payload.toByteArray(StandardCharsets.UTF_8))
     }
 
-    private fun relayOwner(live: MentraLive, name: String): String? {
+    private fun relayOwner(live: MentraLiveBase, name: String): String? {
         val relay = (get(live, "bleIncidentLogRelays") as Map<*, *>)[name] ?: return null
         return relay.javaClass.getDeclaredField("incidentId").apply { isAccessible = true }.get(relay) as String
     }
@@ -523,10 +521,10 @@ class MentraLiveIncidentDispatchTest {
     }
 
     // sendJson wraps each message as {"C":"<escaped json>"}; unescape so assertions read the message.
-    private fun wire(live: MentraLive): String =
+    private fun wire(live: MentraLiveBase): String =
         queuedWrites(live).joinToString("") { String(it, StandardCharsets.UTF_8) }.replace("\\\"", "\"")
 
-    private fun ready(live: MentraLive) {
+    private fun ready(live: MentraLiveBase) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val gatt = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:FF")
             .connectGatt(context, false, object : BluetoothGattCallback() {})
@@ -559,13 +557,13 @@ class MentraLiveIncidentDispatchTest {
     private fun besHeldFile(incidentId: String): File = File(besHeldDir(), "$incidentId.json")
 
     // The process died: the in-memory hold and its timers are gone, and the saved file remains.
-    private fun endProcess(live: MentraLive) {
-        MentraLive::class.java.getDeclaredMethod("clearHeldBesLogs")
+    private fun endProcess(live: MentraLiveBase) {
+        MentraLiveBase::class.java.getDeclaredMethod("clearHeldBesLogs")
             .apply { isAccessible = true }.invoke(live)
     }
 
-    private fun invokeResume(live: MentraLive) {
-        MentraLive::class.java.getDeclaredMethod("resumePersistedBesUploads")
+    private fun invokeResume(live: MentraLiveBase) {
+        MentraLiveBase::class.java.getDeclaredMethod("resumePersistedBesUploads")
             .apply { isAccessible = true }.invoke(live)
     }
 
@@ -573,14 +571,14 @@ class MentraLiveIncidentDispatchTest {
         try { body(); fail("Expected $code") } catch (error: BluetoothSdkException) { assertEquals(code, error.code) }
     }
 
-    private fun get(live: MentraLive, name: String): Any? =
-        MentraLive::class.java.getDeclaredField(name).apply { isAccessible = true }.get(live)
+    private fun get(live: MentraLiveBase, name: String): Any? =
+        MentraLiveBase::class.java.getDeclaredField(name).apply { isAccessible = true }.get(live)
 
-    private fun set(live: MentraLive, name: String, value: Any?) {
-        MentraLive::class.java.getDeclaredField(name).apply { isAccessible = true }.set(live, value)
+    private fun set(live: MentraLiveBase, name: String, value: Any?) {
+        MentraLiveBase::class.java.getDeclaredField(name).apply { isAccessible = true }.set(live, value)
     }
 
-    private fun queuedWrites(live: MentraLive): List<ByteArray> = (get(live, "sendQueue") as BleSendQueue<*>).snapshot().map { it.payload }.map { write ->
+    private fun queuedWrites(live: MentraLiveBase): List<ByteArray> = (get(live, "sendQueue") as BleSendQueue<*>).snapshot().map { it.payload }.map { write ->
         write!!.javaClass.getDeclaredField("data").apply { isAccessible = true }.get(write) as ByteArray
     }
 }

@@ -1,0 +1,646 @@
+import CoreBluetooth
+import Foundation
+
+/// Mentra Live 2's SGC: its messages go as envelopes through the glasses transport, on the L2CAP
+/// message channel the phone opens once GATT is ready, to the BES or through it to the ASG client.
+/// What it shares with Mentra Live is in MentraLiveBase.
+@MainActor
+class MentraLive2: MentraLiveBase {
+    override init() {
+        super.init()
+        type = DeviceTypes.LIVE_2
+        // Mentra Live 2's ASG client speaks the glasses messages; its Bluetooth link is the
+        // message channel.
+        let transport = GlassesTransport.shared
+        transport.setLinks(Nodes.asg, [transportBluetoothLink, TransportWifiLink.shared])
+        transport.setLinks(Nodes.bes, [transportBluetoothLink])
+        // The glasses' events, each read by its type (`handleLive2Event`).
+        transport.messages.addEventListener { [weak self] event in
+            DispatchQueue.main.async { self?.handleLive2Event(event) }
+        }
+        // A new ASG client session is a restart: Mentra Live 2 runs its readiness again.
+        transport.messages.addSessionListener { [weak self] node in
+            guard node == Nodes.asg else { return }
+            DispatchQueue.main.async { self?.handleLive2Ready() }
+        }
+    }
+
+    /// Mentra Live 2's message channel, which the phone opens as soon as GATT is ready: each
+    /// message is [length u16 LE][envelope] in the channel's byte stream (`MessageFraming`), to the
+    /// BES or through it to the ASG client. It is the only way Mentra Live 2's messages go; Mentra
+    /// Live keeps GATT, unchanged.
+    private let L2CAP_MESSAGE_PSM: CBL2CAPPSM = 0x00CB
+
+    /// Mentra Live 2's message channel, while the BES offers it; nil on Mentra Live.
+    private var messageChannel: MentraLiveL2capChannel? {
+        didSet { transportBluetoothLink.use(messageChannel, max: Envelope.maxBytes) }
+    }
+
+    private var messageChannelId: UUID?
+    /// When the message channel opens again after the glasses close it.
+    private var messageChannelReopen = MessageChannelReopen()
+
+    /// Numbers the delivery ids of Mentra Live 2 messages.
+    private var channelMessageCounter = 0
+
+    /// Mentra Live 2's file channel: raw file bytes, each file announced by a `file` request
+    /// (`BluetoothFileLink`). Never the old frame, never its acks.
+    private func attachLive2FileChannel(_ channel: CBL2CAPChannel, channelId: UUID) {
+        let link = bluetoothFileLink
+        let reader = MentraLiveL2capChannel(
+            name: "file",
+            channel: channel,
+            onBytes: link.receiver.add,
+            onClose: { [weak self] in
+                link.receiver.channelClosed()
+                DispatchQueue.main.async {
+                    guard let self, self.l2capFileChannelId == channelId else { return }
+                    self.closeL2capFileChannel()
+                    Bridge.log("LIVE: L2CAP file: channel closed")
+                }
+            }
+        )
+        l2capFileChannel = reader
+        bluetoothFileChannel.use(reader)
+        // Files from the glasses arrive here; the ASG client takes none over Bluetooth yet, so the
+        // phone sends it files over Wi-Fi only.
+        GlassesTransport.shared.setFileLinks(Nodes.asg, [TransportWifiLink.shared])
+        reader.start()
+        GlassesTransport.shared.linkChanged()
+        Bridge.log("LIVE: L2CAP file: channel open (PSM 0xC9)")
+    }
+
+    /// Mentra Live 2's file channel, as `bluetoothFileLink` reads it from any thread.
+    private let bluetoothFileChannel = BluetoothFileChannelHolder()
+
+    private final class BluetoothFileChannelHolder: BluetoothFileChannel {
+        private let lock = NSLock()
+        private var channel: MentraLiveL2capChannel?
+
+        func use(_ channel: MentraLiveL2capChannel?) {
+            lock.withLock { self.channel = channel }
+        }
+
+        func isUp() -> Bool {
+            lock.withLock { channel != nil }
+        }
+
+        func send(_ bytes: Data) -> Bool {
+            lock.withLock { channel }?.send(bytes) ?? false
+        }
+    }
+
+    /// Mentra Live 2's files over Bluetooth, both ways; a received one goes where the old frame's did.
+    private lazy var bluetoothFileLink = BluetoothFileLink(
+        node: GlassesTransport.shared.messages, clock: GlassesTransport.shared.clock, channel: bluetoothFileChannel
+    ) { [weak self] _, name, data in
+        DispatchQueue.main.async { self?.handleBluetoothFile(name, data) }
+    }
+
+    /// A whole, checked file from Mentra Live 2: to its photo, incident relay or the received files.
+    private func handleBluetoothFile(_ fileName: String, _ data: Data) {
+        let id = (fileName as NSString).deletingPathExtension
+        if let relay = bleIncidentLogRelays[id] {
+            uploadBleIncidentLogRelay(relay: relay, fileName: fileName, data: data)
+        } else if let photo = blePhotoTransfers.removeValue(forKey: id) {
+            processAndUploadBlePhoto(photo, imageData: data)
+        } else {
+            saveReceivedFile(fileName: fileName, fileData: data, fileType: 0)
+        }
+    }
+
+    /// The message channel closed, or didn't open, with GATT up: open it again later.
+    private func reopenMessageChannelLater() {
+        guard connectedPeripheral != nil, messageChannel == nil else { return }
+        let delayMs = messageChannelReopen.closed()
+        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in \(delayMs) ms")
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
+            guard let self, self.connectedPeripheral != nil else { return }
+            self.openMessageChannel()
+        }
+    }
+
+    /// Opens Mentra Live 2's message channel, on PSM 0xCB with `Envelope.maxBytes` messages: GATT
+    /// is ready. Until it is open, messages wait in the glasses transport.
+    private func openMessageChannel() {
+        guard messageChannel == nil else { return }
+        openL2capChannel(L2CAP_MESSAGE_PSM)
+    }
+
+    private func attachMessageChannel(_ channel: CBL2CAPChannel) {
+        let old = messageChannel
+        messageChannel = nil
+        old?.close()
+
+        let channelId = UUID()
+        messageChannelId = channelId
+        let reader = MessageReader(maxMessage: Envelope.maxBytes) { [weak self] payload in
+            DispatchQueue.main.async {
+                guard let self, self.messageChannelId == channelId else { return }
+                self.processChannelMessage(payload)
+            }
+        }
+        var opened: MentraLiveL2capChannel?
+        opened = MentraLiveL2capChannel(
+            name: "message",
+            channel: channel,
+            onBytes: { bytes in
+                if !reader.add(bytes) { opened?.close() }
+            },
+            onClose: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.messageChannelId == channelId else { return }
+                    self.messageChannel = nil
+                    self.messageChannelId = nil
+                    opened = nil
+                    GlassesTransport.shared.linkChanged()
+                    Bridge.log("LIVE: L2CAP message: channel closed")
+                    // GATT may still be up: then it opens again by itself (an offer meanwhile
+                    // found this one still here).
+                    self.reopenMessageChannelLater()
+                }
+            }
+        )
+        messageChannel = opened
+        messageChannelReopen.opened()
+        opened?.start()
+        Bridge.log("LIVE: L2CAP message: channel open (largest message \(Envelope.maxBytes) B)")
+        if let id = connectedPeripheral?.identifier.uuidString { GlassesTransport.shared.peer(id) }
+        GlassesTransport.shared.linkChanged()
+        handleLive2Ready()
+        // Files follow their `file` request on the file channel.
+        openL2capFileChannel()
+    }
+
+    /// Mentra Live 2 is ready: its message channel came up, or the ASG client restarted (a new
+    /// `ses`) under it. What glasses_ready does on Mentra Live.
+    private func handleLive2Ready() {
+        guard messageChannel != nil else { return }
+        readinessCompletedThisBleSession = true
+        handleGlassesReady()
+    }
+
+    /// An envelope from Mentra Live 2's message channel, for the glasses transport, which
+    /// acknowledges it and hands it on once.
+    private func processChannelMessage(_ payload: Data) {
+        guard let envelope = Envelope.decode(String(decoding: payload, as: UTF8.self)) else {
+            Bridge.log("LIVE: L2CAP message: dropped \(payload.count) B that isn't an envelope")
+            return
+        }
+        GlassesTransport.shared.receive(envelope, on: transportBluetoothLink)
+    }
+
+    // MARK: - Mentra Live 2 messages
+
+    /// Starts tracking one Mentra Live 2 message, whose delivery `afterQueuedMessagesDelivered` reports.
+    private func trackLive2Message() -> String {
+        channelMessageCounter += 1
+        let id = "transport-\(channelMessageCounter)"
+        lastTrackedMessageId = id
+        lastTrackedDelivered = nil
+        return id
+    }
+
+    /// `object` (an ASG client message) with its type as `type`.
+    private func renamed(_ object: [String: Any], _ type: MessageType) -> [String: Any] {
+        var body = object
+        body["type"] = type.rawValue
+        return body
+    }
+
+    /// Mentra Live 2 has no message for Mentra Live's `command`: logged, not sent.
+    private func refuse(_ command: String) {
+        Bridge.log("LIVE: \(command) isn't a Mentra Live 2 message, not sent")
+    }
+
+    /// Event `type` to `to` through the glasses transport.
+    func sendLive2(_ to: String, _ type: MessageType, _ body: [String: Any]) -> Bool {
+        let id = trackLive2Message()
+        GlassesTransport.shared.send(to, type.rawValue, body) { [weak self] result in
+            DispatchQueue.main.async {
+                if !result.acked {
+                    Bridge.log("LIVE: transport: \(type.rawValue) not delivered: \(result.reason ?? "?")")
+                }
+                self?.finishDelivery(id, delivered: result.acked)
+            }
+        }
+        return true
+    }
+
+    /// Request `type` of `to`: `onAnswer` hears its answer on the main thread.
+    private func requestLive2(
+        _ to: String,
+        _ type: MessageType,
+        _ body: [String: Any],
+        timeoutMs: Int64 = MessageNode.requestTimeoutMs,
+        onAnswer: @escaping (MessageNode.Answer) -> Void
+    ) -> Bool {
+        let id = trackLive2Message()
+        GlassesTransport.shared.messages.request(to, type.rawValue, body, timeoutMs: timeoutMs) { [weak self] answer in
+            DispatchQueue.main.async {
+                if !answer.ok {
+                    Bridge.log("LIVE: transport: \(type.rawValue) failed: \(answer.code ?? "?") \(answer.message ?? "")")
+                }
+                if to == Nodes.asg, answer.ok { self?.noteLive2AsgSession() }
+                onAnswer(answer)
+                self?.finishDelivery(id, delivered: answer.code != Codes.unreachable)
+            }
+        }
+        return true
+    }
+
+    /// Mentra Live 2: the settings the ASG client answers as requests, by type, each with the
+    /// setting its settings_ack names.
+    static let live2Settings: [MessageType: String] = [
+        .setGalleryServerEnabled: "gallery_server",
+        .saveInGalleryMode: "gallery_mode",
+        .cameraFovSetting: "camera_fov",
+        .cameraFovOverride: "camera_fov_override",
+        .cameraFovOverrideRelease: "camera_fov_override",
+        .cameraTuningConfig: "camera_tuning",
+        .buttonPhotoSetting: "button_photo",
+        .buttonVideoRecordingSetting: "button_video_recording",
+        .buttonMaxRecordingTime: "button_max_recording_time",
+    ]
+    /// Longer than any SDK wait on a setting (an FOV change's is 45 s): the SDK's own wait ends it.
+    static let live2SettingsTimeoutMs: Int64 = 60000
+    /// Mentra Live 2: the IMU commands, which the ASG client answers as requests.
+    static let live2ImuCommands: Set<MessageType> = [
+        .imuSingle, .imuStreamStart, .imuStreamStop, .imuSubscribeGesture, .imuUnsubscribeGesture,
+    ]
+
+    /// A message to the ASG client from the generic path: its type must be a message type. The
+    /// commands whose answer someone reads go as requests, each answer to its reader.
+    private func sendLive2Json(_ json: [String: Any]) -> Bool {
+        let name = json["type"] as? String ?? ""
+        guard let type = MessageType(rawValue: name) else {
+            Bridge.log("LIVE: transport: \(name.isEmpty ? "a message with no type" : name) isn't a Mentra Live 2 message, not sent")
+            return false
+        }
+        if let setting = Self.live2Settings[type] {
+            return requestLive2(Nodes.asg, type, json, timeoutMs: Self.live2SettingsTimeoutMs) { [weak self] answer in
+                self?.emitSettingsAnswer(setting, request: json, answer)
+            }
+        }
+        switch type {
+        case .rgbLedControlOn, .rgbLedControlOff:
+            return requestLive2(Nodes.asg, type, json) { answer in
+                Self.emitRgbLedAnswer(request: json, answer)
+            }
+        case .besCrashReported:
+            return requestLive2(Nodes.asg, type, json) { answer in
+                Self.emitBesCrashReportedAck(request: json, answer)
+            }
+        case _ where Self.live2ImuCommands.contains(type):
+            return requestLive2(Nodes.asg, type, json) { answer in
+                if answer.ok {
+                    Bridge.log("LIVE: IMU \(type.rawValue) acknowledged: \(answer.body ?? [:])")
+                } else {
+                    Bridge.log("LIVE: IMU error: \(answer.message ?? answer.code ?? "?")")
+                }
+            }
+        default:
+            return sendLive2(Nodes.asg, type, json)
+        }
+    }
+
+    /// Mentra Live 2: the answer to a settings request, as `setting`'s settings_ack for the
+    /// request's request_id. An ok with no body answers a setting sent with no request_id, which no
+    /// one waits for.
+    func emitSettingsAnswer(_ setting: String, request: [String: Any], _ answer: MessageNode.Answer) {
+        var ack: [String: Any] = answer.ok
+            ? answer.body ?? [:]
+            : ["status": "error", "error_code": answer.code ?? Codes.failed,
+               "error_message": answer.message ?? answer.code ?? Codes.failed]
+        let requestId = request["request_id"] as? String ?? ""
+        if answer.ok, ack.isEmpty, requestId.isEmpty { return }
+        if ack["setting"] == nil { ack["setting"] = setting }
+        if !requestId.isEmpty { ack["request_id"] = requestId }
+        emitSettingsAck(ack)
+    }
+
+    /// Mentra Live 2: an RGB LED command's answer, as the rgb_led_control_response for its requestId.
+    static func emitRgbLedAnswer(request: [String: Any], _ answer: MessageNode.Answer) {
+        Bridge.sendRgbLedControlResponse(
+            requestId: request["requestId"] as? String ?? "", success: answer.ok, error: answer.code
+        )
+    }
+
+    /// Mentra Live 2: bes_crash_reported's answer, as the bes_crash_reported_ack the SDK waits for.
+    static func emitBesCrashReportedAck(request: [String: Any], _ answer: MessageNode.Answer) {
+        var ack: [String: Any] = [
+            "incidentKey": request["incidentKey"] as? String ?? "",
+            "reportId": request["reportId"] as? String ?? "",
+            "ok": answer.ok,
+        ]
+        if !answer.ok { ack["error"] = answer.code ?? Codes.failed }
+        Bridge.log("LIVE: bes_crash_reported_ack incidentKey=\(ack["incidentKey"] ?? "") ok=\(answer.ok) \(answer.code ?? "")")
+        Bridge.sendTypedMessage("bes_crash_reported_ack", body: ack)
+    }
+
+    /// Mentra Live 2: the ASG client's session, which payloads naming a session (`sid`) carry, as
+    /// Mentra Live's glasses_ready tells it: stream control and the Wi-Fi protocol start under it.
+    private func noteLive2AsgSession() {
+        guard let ses = GlassesTransport.shared.messages.session(Nodes.asg) else { return }
+        let sid = Self.live2Sid(ses)
+        guard sid != glassesSessionId else { return }
+        glassesSessionId = sid
+        streamControlVersion = 1
+        Bridge.sendTypedMessage("wifi_protocol_session_ready", body: ["sid": sid])
+        Bridge.sendTypedMessage("stream_control_ready", body: ["sid": sid, "streamControlVersion": 1])
+    }
+
+    /// A session as payloads name it (sid): eight hex digits, as the ASG client writes its own.
+    static func live2Sid(_ ses: Int64) -> String {
+        String(format: "%08llx", ses)
+    }
+
+    /// Request `type` of the BES: its ok goes to the BES reader.
+    @discardableResult
+    private func requestLive2Bes(_ type: MessageType, _ body: [String: Any]) -> Bool {
+        requestLive2(Nodes.bes, type, body) { [weak self] answer in
+            if answer.ok { self?.handleLive2BesMessage(type.rawValue, answer.body ?? [:]) }
+        }
+    }
+
+    /// Sets one BES switch by name (bodies.set_switch); the ok carries every switch.
+    private func setLive2Switch(_ name: String, _ on: Bool) {
+        requestLive2Bes(.setSwitch, [name: on])
+    }
+
+    /// One event from Mentra Live 2, read by its type: the BES's by the K900 reader, the ASG
+    /// client's (and the BES's bare pairing messages) by the JSON reader.
+    func handleLive2Event(_ event: MessageNode.Event) {
+        guard let type = MessageType(rawValue: event.type) else {
+            Bridge.log(MessageNode.unhandledLine(event.type, event.from, 0))
+            return
+        }
+        if event.from == Nodes.bes, !Self.besPairingTypes.contains(type) {
+            handleLive2BesMessage(type.rawValue, event.body)
+            return
+        }
+        if event.from == Nodes.asg { noteLive2AsgSession() }
+        processJsonObject(renamed(event.body, type))
+    }
+
+    /// The BES's pairing messages, read with the ASG client's by the JSON reader.
+    static let besPairingTypes: Set<MessageType> = [.pairing, .pairingModeStarted, .pairingModeEnded, .classicLink]
+
+    /// A BES message or reply of `type` with its body, to the K900 reader.
+    private func handleLive2BesMessage(_ type: String, _ body: [String: Any]) {
+        handleK900Command(type, json: body, body: body, object: body, raw: body, status: 0)
+    }
+
+    /// The message channel, as the glasses transport's Bluetooth link to the BES and through it to
+    /// the ASG client: one envelope per channel message.
+    private let transportBluetoothLink = TransportBluetoothLink()
+
+    /// The transport calls it from any thread while it holds its own lock, so it never waits for
+    /// the main thread: it keeps its own copy of the channel, which MentraLive updates, and the
+    /// channel's `send` only queues the bytes for the channel's thread.
+    private final class TransportBluetoothLink: MessageLink {
+        let name = GlassesTransport.bluetooth
+        private let lock = NSLock()
+        private var channel: MentraLiveL2capChannel?
+        private var maxMessage = 0
+
+        func use(_ channel: MentraLiveL2capChannel?, max: Int) {
+            lock.withLock {
+                self.channel = channel
+                maxMessage = max
+            }
+        }
+
+        func isUp() -> Bool {
+            lock.withLock { channel != nil }
+        }
+
+        func send(_ frame: String) -> Bool {
+            let (channel, max) = lock.withLock { (self.channel, maxMessage) }
+            guard let channel, let bytes = MessageFraming.encode(Data(frame.utf8), maxMessage: max) else { return false }
+            return channel.send(bytes)
+        }
+    }
+
+    /// Mentra Live 2's answer to `version` for `requestId`: its versions, or a refusal.
+    func handleLive2VersionAnswer(_ answer: MessageNode.Answer, requestId: String?) {
+        if answer.ok { return handleLive2Version(answer.body ?? [:], requestId: requestId) }
+        // A refused version request fails its waiter now, rather than at its timeout.
+        guard let requestId else { return }
+        Bridge.sendTypedMessage(
+            "version_info_failed",
+            body: ["request_id": requestId, "code": answer.code ?? "", "message": answer.message ?? ""]
+        )
+    }
+
+    /// Mentra Live 2's versions: `asg` (the ASG client's build), `bes` and `system`. Every Mentra
+    /// Live 2 ASG client takes the Wi-Fi forget and saved-networks protocol (version 1), under its
+    /// session, and has deferred photos (2), Wi-Fi Direct (1) and hotspot OTA (1): Live 2 starts at
+    /// PVT, with no older clients.
+    func handleLive2Version(_ body: [String: Any], requestId: String?) {
+        versionInfoRequestSession = nil
+        let version: (String) -> String? = { (body[$0] as? String) ?? (body[$0] as? NSNumber)?.stringValue }
+        var fields: [String: Any] = [
+            "version_info_type": "version_info",
+            "wifi_forget_result_version": 1,
+            "saved_wifi_networks_version": 1,
+            "deferred_photos": 2,
+            "wifi_direct_version": 1,
+            "hotspot_ota_version": 1,
+        ]
+        if let requestId { fields["request_id"] = requestId }
+        if let ses = GlassesTransport.shared.messages.session(Nodes.asg) { fields["sid"] = Self.live2Sid(ses) }
+        if let asg = version("asg") {
+            fields["build_number"] = asg
+            DeviceStore.shared.apply("glasses", "buildNumber", asg)
+        }
+        // The BES version the glasses proved, or "" until they have: never an earlier one.
+        let bes = version("bes") ?? ""
+        fields["bes_fw_version"] = bes
+        DeviceStore.shared.apply("glasses", "besFirmwareVersion", bes)
+        // The SoC's system version: the field every K900 update check reads (OtaUpdateCheckService).
+        if let system = version("system") {
+            fields["mtk_fw_version"] = system
+            DeviceStore.shared.apply("glasses", "mtkFirmwareVersion", system)
+            // Device info's "Firmware version" row.
+            DeviceStore.shared.apply("glasses", "firmwareVersion", system)
+        }
+        applyAppCapabilities(fields)
+        // One complete answer, as the local version-info accumulator expects it.
+        Bridge.sendVersionInfo(fields)
+    }
+
+    override func enqueueJson(
+        _ jsonOriginal: [String: Any],
+        wakeUp wakeRequested: Bool,
+        requireAck: Bool,
+        bridgeLogging: Bool
+    ) -> Bool {
+        // An envelope through the glasses transport, with no mId and no wake flag.
+        sendLive2Json(jsonOriginal)
+    }
+
+    override func sendCustomAudioTx(_ enabled: Bool) {
+        _ = sendLive2(Nodes.bes, .customAudioTx, ["enable": enabled])
+    }
+
+    /// Mentra Live 2 has no ANCS relay.
+    override func enableAncsRelayIfAuthorized() {}
+
+    override func sendWifiAdbState(_ enabled: Bool, expectedBluetoothMac: String) throws {
+        refuse("set_wifi_adb_state")
+        throw BluetoothSdkError(code: "command_send_failed", message: "Mentra Live 2 has no Wi-Fi debugging message.")
+    }
+
+    override func sendWifiAdbState(_ enabled: Bool) {
+        refuse("set_wifi_adb_state")
+    }
+
+    override func sendTouchGestureDefaultCommand(requestId: String, gesture: TouchGesture, enabled: Bool) throws {
+        let body: [String: Any] = ["request_id": requestId, "gesture": gesture.rawValue, "enabled": enabled]
+        _ = requestLive2(Nodes.bes, .touchGestureDefault, body) { [weak self] answer in
+            self?.emitSettingsAnswer(MessageType.touchGestureDefault.rawValue, request: body, answer)
+        }
+    }
+
+    override func sendOtaStart(otaVersionUrl: String?) {
+        refuse("ota_start")
+    }
+
+    override func sendOtaQueryStatus() {
+        refuse("ota_query_status")
+    }
+
+    /// No Mentra Live 2 node reads set_ble_mtu.
+    override func sendBleMtuConfig() {}
+
+    override func requestBatteryStatus() {
+        requestLive2Bes(.battery, [:])
+    }
+
+    override func requestVersionInfo(requestId: String?) {
+        _ = requestLive2(Nodes.asg, MessageType.version, [:]) { [weak self] answer in
+            self?.handleLive2VersionAnswer(answer, requestId: requestId)
+        }
+    }
+
+    /// Reboot is the update wire's request; the client replies, then reboots.
+    override func sendRebootMessage() {
+        _ = requestLive2(Nodes.asg, .reboot, [:]) { _ in }
+    }
+
+    /// Mentra Live 2 is ready when its message channel is up.
+    override func startReadinessChecks() {}
+
+    /// Mentra Live 2 has no heartbeat: the BES pushes its battery.
+    override func startHeartbeat() {}
+
+    /// Mentra Live 2's files go on its file channel, raw.
+    override func advertiseFilePayloadCapabilityToBes() {}
+
+    override func sendGlassesMediaVolumeGetCommand() -> Bool {
+        defer { startGlassesMediaVolumeTimeoutOnceSent() }
+        return requestLive2Bes(.volume, [:])
+    }
+
+    override func sendGlassesMediaVolumeSetCommand(level: Int) -> Bool {
+        let clamped = max(0, min(15, level))
+        defer { startGlassesMediaVolumeTimeoutOnceSent() }
+        return requestLive2Bes(.setVolume, ["volume": clamped])
+    }
+
+    /// Mentra Live 2's ASG client drives the LED itself.
+    override func sendRgbLedControlAuthority(_: Bool) {}
+
+    /// Mentra Live 2 has no swipe volume control.
+    override func setSwipeVolumeControl(_: Bool) {}
+
+    override func sendMicTuningCommand(_ name: String, _ type: MessageType, body: [String: Any]) {
+        requestLive2Bes(type, body)
+    }
+
+    override func sendUnpair() {
+        _ = sendLive2(Nodes.bes, .unpair, [:])
+    }
+
+    override var ownLinkCarriesAsgMessages: Bool { false }
+
+    /// Mentra Live 2's phone sends no hello.
+    override func sendPhoneHello(reason _: String) {}
+
+    /// `pair` to the BES, on the message channel.
+    override func sendPairSelect() {
+        _ = sendLive2(Nodes.bes, .pair, [:])
+    }
+
+    /// The message channel opens as soon as GATT is ready.
+    override func gattReady() {
+        openMessageChannel()
+    }
+
+    override func attachOtherL2capChannel(_ channel: CBL2CAPChannel) {
+        attachMessageChannel(channel)
+    }
+
+    override func otherL2capChannelUnavailable() {
+        reopenMessageChannelLater()
+    }
+
+    override func attachFileChannel(
+        _ channel: CBL2CAPChannel, channelId: UUID, token _: MentraLiveNotificationIngress.Token
+    ) {
+        attachLive2FileChannel(channel, channelId: channelId)
+    }
+
+    override func fileChannelClosed() {
+        bluetoothFileChannel.use(nil)
+    }
+
+    override func closeOtherL2capChannels() {
+        messageChannelId = nil
+        let channel = messageChannel
+        messageChannel = nil
+        channel?.close()
+        messageChannelReopen.reset()
+    }
+
+    /// The glasses transport acknowledges Mentra Live 2's messages itself.
+    override func handleMessageAck(_: [String: Any], type _: String) -> Bool { false }
+
+    /// The phone burns the BES over GATT and that leg ends on the burn's own result, so the BES's
+    /// report is not an update status.
+    override var besReportIsUpdateStatus: Bool { false }
+
+    /// Mentra Live 2's messages go as envelopes (`sendLive2`): no K900 string frame goes on GATT.
+    override func gattAccepts(_ data: Data) -> Bool {
+        guard data.count >= 7, data[data.startIndex + 2] == K900ProtocolUtils.CMD_TYPE_STRING else { return true }
+        Bridge.log("LIVE: transport: a K900 frame on Mentra Live 2, dropped")
+        return false
+    }
+
+    override func micTuningKey(_ field: MicTuningField) -> String { field.live2 }
+
+    /// Every Mentra Live 2 BES has it.
+    override var hasMicTuning: Bool { true }
+
+    override var wearIntervalKey: String { "interval_ms" }
+
+    /// Mentra Live 2's name for each switch (bodies.set_switch).
+    private static func switchName(_ glassesSwitch: GlassesSwitch) -> String {
+        switch glassesSwitch {
+        case .voiceActivity: "voice_activity"
+        case .loudnessGate: "loudness_gate"
+        case .autoPowerOff: "auto_power_off"
+        case .touchReports: "touch_reports"
+        }
+    }
+
+    override func setSwitch(_ glassesSwitch: GlassesSwitch, _ on: Bool) -> Bool {
+        setLive2Switch(Self.switchName(glassesSwitch), on)
+        return true
+    }
+
+    override func sendAsgMessage(_ json: [String: Any], as type: MessageType) {
+        _ = sendLive2(Nodes.asg, type, renamed(json, type))
+    }
+}

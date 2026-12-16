@@ -1,0 +1,585 @@
+package com.mentra.bluetoothsdk.sgcs
+
+import com.mentra.bluetoothsdk.status.GlassesAppCapabilities
+import com.mentra.bluetoothsdk.besbleota.BesUpdateFileLink
+import com.mentra.glasses.messages.Codes
+import com.mentra.glasses.messages.Envelope
+import com.mentra.glasses.messages.MessageNode
+import com.mentra.glasses.messages.MessageType
+import com.mentra.glasses.messages.MessageLink
+import com.mentra.glasses.messages.Nodes
+import com.mentra.bluetoothsdk.transport.BluetoothFileLink
+import com.mentra.bluetoothsdk.transport.GlassesTransport
+import com.mentra.bluetoothsdk.transport.TransportWifiLink
+import com.mentra.bluetoothsdk.PhotoCompression
+import com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect
+import android.Manifest
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import com.mentra.bluetoothsdk.utils.NativeLog as Log
+import androidx.core.app.ActivityCompat
+import com.mentra.bluetoothsdk.BluetoothSdkDefaults
+import com.mentra.bluetoothsdk.BluetoothSdkException
+import com.mentra.bluetoothsdk.Bridge
+import com.mentra.bluetoothsdk.GlassesHeat
+import com.mentra.bluetoothsdk.DeviceManager
+import com.mentra.bluetoothsdk.PhotoPreview
+import com.mentra.bluetoothsdk.PhotoRequest
+import com.mentra.bluetoothsdk.PhotoSize
+import com.mentra.bluetoothsdk.PhotoMode
+import com.mentra.bluetoothsdk.TouchGesture
+import com.mentra.bluetoothsdk.ConnectedDeviceMatcher
+import com.mentra.bluetoothsdk.DeviceModel
+import com.mentra.bluetoothsdk.DeviceStore
+import com.mentra.bluetoothsdk.ObservableStore
+import com.mentra.bluetoothsdk.incomingGlassesMessageAckId
+import com.mentra.bluetoothsdk.wifiResponseEnvelopeIsValid
+import com.mentra.bluetoothsdk.debug.BleTraceLogger
+import com.mentra.bluetoothsdk.utils.BlePhotoUploadService
+import com.mentra.bluetoothsdk.utils.ConnTypes
+import com.mentra.bluetoothsdk.utils.DeviceTypes
+import com.mentra.bluetoothsdk.utils.IncidentLogBleRelayNaming
+import com.mentra.bluetoothsdk.utils.IncidentLogBleUploadService
+import com.mentra.bluetoothsdk.utils.BleJsonCompact
+import com.mentra.bluetoothsdk.utils.BleWireProtocol
+import com.mentra.bluetoothsdk.utils.K900LengthCodec
+import com.mentra.bluetoothsdk.utils.K900ProtocolUtils
+import com.mentra.bluetoothsdk.utils.MessageChunkReassembler
+import com.mentra.bluetoothsdk.utils.MessageChunker
+import com.mentra.bluetoothsdk.utils.PhoneAudioMonitor
+import com.mentra.bluetoothsdk.utils.audio.Lc3Player
+import com.mentra.lc3Lib.Lc3Cpp
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.ArrayList
+import java.util.Arrays
+import java.util.Date
+import java.util.HashMap
+import java.util.HashSet
+import java.util.Locale
+import java.util.Random
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.atomic.AtomicLong
+import java.util.function.Consumer
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+/** Mentra Live 2: glasses messages on the message channel. */
+open class MentraLive2 : MentraLiveBase() {
+    /** Mentra Live 2's phone sends no hello: the BES greets the phone. */
+    override fun sendPhoneHello(reason: String) {}
+
+    /** `pair` to the BES, on the message channel: the BES reads no `pair_select` on GATT. */
+    override fun sendPairSelect() {
+        sendMessage(Nodes.BES, MessageType.PAIR, JSONObject().put("type", MessageType.PAIR))
+    }
+
+    override fun startReadinessChecks() {}
+
+    /**
+     * A message to Mentra Live 2 from the generic send path (bare JSON). Its type (or a BES
+     * command's C) must be a Mentra Live 2 message type: the senders of renamed messages send
+     * their new types themselves.
+     */
+    override fun sendAsMessage(
+            json: String,
+            sessionGeneration: Long,
+            bridgeLogging: Boolean,
+            onSent: (() -> Unit)?,
+    ): Boolean? {
+        if (sessionGeneration != bleSessionGeneration.get()) return false
+        val message =
+                try {
+                    JSONObject(json)
+                } catch (_: JSONException) {
+                    Log.w(TAG, "Glasses messages: dropped a message that isn't JSON")
+                    return false
+                }
+        if (message.has("C")) {
+            Bridge.log("LIVE: K900 command ${message.optString("C")} isn't a Mentra Live 2 message, dropped")
+            return false
+        }
+        val type = message.optString("type", "")
+        if (type !in MessageType.ALL) {
+            Log.w(TAG, "Glasses messages: $type isn't a Mentra Live 2 message, not sent")
+            return false
+        }
+        if (MessageType.TAKE_PHOTO == type) {
+            transportLog("LIVE: PHOTO PIPELINE [4/4] glasses messages — " + summarizeOutgoingMessage(json), bridgeLogging)
+        }
+        // The commands whose answer someone reads go as requests, each answer to its reader.
+        val setting = MENTRA_LIVE_2_SETTINGS[type]
+        return when {
+            setting != null ->
+                    requestMessage(Nodes.ASG, type, message, MENTRA_LIVE_2_SETTINGS_TIMEOUT_MS, onSent) {
+                        emitSettingsAnswer(setting, message, it)
+                    }
+            type == MessageType.RGB_LED_CONTROL_ON || type == MessageType.RGB_LED_CONTROL_OFF ->
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { emitRgbLedAnswer(message, it) }
+            type == MessageType.BES_CRASH_REPORTED ->
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { emitBesCrashReportedAck(message, it) }
+            type in MENTRA_LIVE_2_IMU_COMMANDS ->
+                    requestMessage(Nodes.ASG, type, message, onSent = onSent) { logImuAnswer(type, it) }
+            else -> sendMessage(Nodes.ASG, type, message, onSent)
+        }
+    }
+
+    /**
+     * Mentra Live 2: raw file bytes, each file announced by a `file` request (BluetoothFileLink).
+     * Never the old frame, never its acks.
+     */
+    override fun newFileChannel(): MentraLiveL2capChannel {
+        lateinit var fileChannel: MentraLiveL2capChannel
+        fileChannel =
+                MentraLiveL2capChannel(
+                        "file",
+                        onBytes = bluetoothFileLink.receiver::add,
+                        onOpen = { GlassesTransport.shared.linkChanged() },
+                        onClosed = {
+                            bluetoothFileLink.receiver.channelClosed()
+                            gattLifecycleHandler.post { if (l2capFileChannel === fileChannel) l2capFileChannel = null }
+                            GlassesTransport.shared.linkChanged()
+                        },
+                )
+        // Files from the glasses arrive here; the ASG client takes none over Bluetooth yet, so
+        // the phone sends it files over Wi-Fi only.
+        GlassesTransport.shared.setFileLinks(Nodes.ASG, listOf(TransportWifiLink.shared))
+        return fileChannel
+    }
+
+    /** Mentra Live 2's file channel, under [bluetoothFileLink]. */
+    private val bluetoothFileChannel =
+            object : BluetoothFileLink.Channel {
+                override fun isUp() = l2capFileChannel?.isOpen == true
+
+                override fun send(bytes: ByteArray) = l2capFileChannel?.send(bytes) == true
+            }
+
+    /** Mentra Live 2's files over Bluetooth, both ways; a received one goes where the old frame's did. */
+    private val bluetoothFileLink =
+            BluetoothFileLink(GlassesTransport.shared.messages, GlassesTransport.shared.clock, bluetoothFileChannel) { _, name, data ->
+                handler.post { handleBluetoothFile(name, data) }
+            }
+
+    /** A whole, checked file from Mentra Live 2: to its photo, incident relay or the received files. */
+    private fun handleBluetoothFile(fileName: String, data: ByteArray) {
+        val id = fileName.substringBeforeLast('.')
+        val relay = bleIncidentLogRelays[id]
+        val photo = blePhotoTransfers.remove(id)
+        when {
+            relay != null -> uploadBleIncidentLogPayload(relay, fileName, data)
+            photo != null -> processAndUploadBlePhoto(photo, data)
+            else -> saveReceivedFile(fileName, data, 0)
+        }
+    }
+
+    /** The message channel, while the BES offers it. */
+    @Volatile private var messageChannel: MentraLiveL2capChannel? = null
+
+    /** The ASG client session readiness last ran for; null until it speaks on this link. */
+    @Volatile private var readyAsgSession: Long? = null
+
+    /** When the message channel opens again after the glasses close it. On the GATT lifecycle thread. */
+    private val messageChannelReopen = MessageChannelReopen()
+
+    /**
+     * Opens Mentra Live 2's message channel on [L2CAP_MESSAGE_PSM]: GATT is ready, bonded or not.
+     * Its messages wait until then; once open, the ASG client's first answer makes it ready.
+     */
+    override fun openMessageChannel() {
+        if (messageChannel != null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // Mentra Live 2's messages go only over the message channel: nothing goes on GATT.
+            Bridge.log("LIVE: Mentra Live 2 needs Android 10 or later for its message channel; no messages can reach it")
+            return
+        }
+        val device = connectedDevice ?: return
+        lateinit var channel: MentraLiveL2capChannel
+        val reader = MessageReader(Envelope.MAX_BYTES, ::processChannelMessage)
+        channel =
+                MentraLiveL2capChannel(
+                        "message",
+                        onBytes = { bytes -> if (!reader.add(bytes)) channel.fail() },
+                        onOpen = {
+                            GlassesTransport.shared.peer(device.address)
+                            GlassesTransport.shared.linkChanged()
+                            gattLifecycleHandler.post {
+                                if (messageChannel === channel) messageChannelReopen.opened()
+                                // Files follow their `file` request on the file channel.
+                                openL2capFileChannel()
+                            }
+                            requestVersionInfoUntilAnswered(bleSessionGeneration.get(), 0)
+                        },
+                        // The glasses closed it, or it didn't open: GATT may still be up, and then
+                        // it opens again by itself.
+                        onClosed = {
+                            if (messageChannel === channel) messageChannel = null
+                            GlassesTransport.shared.linkChanged()
+                            gattLifecycleHandler.post { reopenMessageChannelLater() }
+                        },
+                )
+        messageChannel = channel
+        channel.open { MentraLiveL2capChannel.AndroidSduSocket(device.createInsecureL2capChannel(L2CAP_MESSAGE_PSM)) }
+    }
+
+    /** On the GATT lifecycle thread: the message channel closed with GATT up; open it again later. */
+    private fun reopenMessageChannelLater() {
+        if (connectedDevice == null || messageChannel != null) return
+        val delayMs = messageChannelReopen.closed()
+        Bridge.log("LIVE: L2CAP message: channel closed; opening it again in $delayMs ms")
+        gattLifecycleHandler.postDelayed({
+            if (connectedDevice != null && messageChannel == null) openMessageChannel()
+        }, delayMs)
+    }
+
+    /** Whether messages go over Mentra Live 2's message channel now. */
+    private fun messageChannelUp(): Boolean = messageChannel?.isOpen == true
+
+    /** One envelope on Mentra Live 2's message channel; false when it is closed or can't take it. */
+    private fun sendChannelMessage(payload: ByteArray): Boolean {
+        val channel = messageChannel ?: return false
+        val bytes = MessageFraming.encode(payload, Envelope.MAX_BYTES) ?: return false
+        return channel.send(bytes)
+    }
+
+    /** A message from Mentra Live 2's message channel: an envelope, to the glasses messages. */
+    private fun processChannelMessage(payload: ByteArray) {
+        val envelope =
+                try {
+                    Envelope.parse(String(payload, StandardCharsets.UTF_8))
+                } catch (e: Envelope.Invalid) {
+                    Log.w(TAG, "L2CAP message: dropped a message that isn't an envelope (${e.message})")
+                    return
+                }
+        GlassesTransport.shared.receive(envelope, transportBluetoothLink)
+    }
+
+    /**
+     * Mentra Live 2: the answer to a settings request, as [setting]'s settings_ack for the
+     * request's request_id. An ok with no body answers a setting sent with no request_id, which no
+     * one waits for.
+     */
+    private fun emitSettingsAnswer(setting: String, request: JSONObject, answer: MessageNode.Answer) {
+        val ack =
+                if (answer.ok) JSONObject((answer.body ?: JSONObject()).toString())
+                else JSONObject().put("status", "error").put("error_code", answer.code)
+                        .put("error_message", answer.message ?: answer.code)
+        val requestId = request.optString("request_id")
+        if (answer.ok && ack.length() == 0 && requestId.isEmpty()) return
+        if (!ack.has("setting")) ack.put("setting", setting)
+        if (requestId.isNotEmpty()) ack.put("request_id", requestId)
+        emitSettingsAck(ack)
+    }
+
+    /** Mentra Live 2: an RGB LED command's answer, as the rgb_led_control_response for its requestId. */
+    private fun emitRgbLedAnswer(request: JSONObject, answer: MessageNode.Answer) {
+        Bridge.sendRgbLedControlResponse(request.optString("requestId"), answer.ok, answer.code)
+    }
+
+    /** Mentra Live 2: bes_crash_reported's answer, as the bes_crash_reported_ack the SDK waits for. */
+    private fun emitBesCrashReportedAck(request: JSONObject, answer: MessageNode.Answer) {
+        val ack = mutableMapOf<String, Any>(
+                "incidentKey" to request.optString("incidentKey"),
+                "reportId" to request.optString("reportId"),
+                "ok" to answer.ok,
+        )
+        if (!answer.ok) ack["error"] = answer.code ?: Codes.FAILED
+        Bridge.log("LIVE: bes_crash_reported_ack incidentKey=${ack["incidentKey"]} ok=${answer.ok} ${answer.code ?: ""}")
+        Bridge.sendTypedMessage("bes_crash_reported_ack", ack)
+    }
+
+    /** Mentra Live 2: an IMU command's answer; the readings come as their own events. */
+    private fun logImuAnswer(type: String, answer: MessageNode.Answer) {
+        if (answer.ok) Bridge.log("LIVE: IMU $type acknowledged: ${answer.body ?: ""}")
+        else Log.e(TAG, "IMU error: ${answer.message ?: answer.code}")
+    }
+
+    /** An event to a node of Mentra Live 2. Delivery follows the acknowledgement. */
+    private fun sendMessage(to: String, type: String, body: JSONObject, onSent: (() -> Unit)? = null): Boolean {
+        val delivery = TransportDelivery()
+        deliveryCapture.get()?.transported = delivery
+        GlassesTransport.shared.send(to, type, body) { result ->
+            if (!result.acked) Bridge.log("LIVE: glasses messages: $type to $to not delivered: ${result.reason}")
+            delivery.finish(result.acked)
+        }
+        onSent?.invoke()
+        return true
+    }
+
+    /**
+     * A request to a node of Mentra Live 2; [onAnswer] gets its answer on the GATT lifecycle
+     * thread. Delivery follows the answer.
+     */
+    private fun requestMessage(
+            to: String,
+            type: String,
+            body: JSONObject,
+            timeoutMs: Long = MessageNode.REQUEST_TIMEOUT_MS,
+            onSent: (() -> Unit)? = null,
+            onAnswer: (MessageNode.Answer) -> Unit,
+    ): Boolean {
+        val delivery = TransportDelivery()
+        deliveryCapture.get()?.transported = delivery
+        GlassesTransport.shared.messages.request(to, type, body, timeoutMs = timeoutMs) { answer ->
+            delivery.finish(answer.code != Codes.UNREACHABLE)
+            if (!answer.ok) Bridge.log("LIVE: glasses messages: $type to $to failed: ${answer.code} ${answer.message ?: ""}")
+            gattLifecycleHandler.post {
+                if (to == Nodes.ASG && answer.ok) noteAsgSession()
+                onAnswer(answer)
+            }
+        }
+        onSent?.invoke()
+        return true
+    }
+
+    /** A request to Mentra Live 2's BES; its ok goes to the BES reader under [type]. */
+    private fun besRequest(type: String, body: JSONObject = JSONObject(), onSent: (() -> Unit)? = null): Boolean =
+            requestMessage(Nodes.BES, type, body, onSent = onSent) { answer ->
+                if (answer.ok) processBesCommand(type, answer.body ?: JSONObject())
+            }
+
+    /** Sets one Mentra Live 2 BES switch by name (bodies.set_switch); the ok carries every switch. */
+    private fun setLive2Switch(name: String, on: Boolean) {
+        besRequest(MessageType.SET_SWITCH, JSONObject().put(name, on))
+    }
+
+    /**
+     * Mentra Live 2: a message came from the ASG client. Its first session on this link, or a new
+     * one (it restarted), runs readiness: Mentra Live 2 is ready once the message channel is up
+     * and the ASG client speaks.
+     */
+    private fun noteAsgSession() {
+        val ses = GlassesTransport.shared.messages.session(Nodes.ASG) ?: return
+        val previous = readyAsgSession
+        if (ses == previous || !isConnected) return
+        readyAsgSession = ses
+        val sid = live2Sid(ses)
+        if (previous != null) {
+            Bridge.log("LIVE: 🔁 ASG client restarted (${live2Sid(previous)} -> $sid), re-running readiness")
+            Bridge.sendTypedMessage("glasses_session_changed", mapOf("previous_sid" to live2Sid(previous), "sid" to sid))
+        }
+        Bridge.log("LIVE: 🎉 Mentra Live 2 ASG client session $sid - ready")
+        markPairingTiming("glasses_ready", "audioConnected=$audioConnected queueSize=${sendQueue.size}")
+        runGlassesReady(sid, 1)
+    }
+
+    /** An event from a node of Mentra Live 2, to the reader of its type. */
+    private fun processLiveTwoEvent(event: MessageNode.Event) {
+        if (event.from != Nodes.BES) {
+            if (event.from == Nodes.ASG) noteAsgSession()
+            processJsonMessage(JSONObject(event.body.toString()).put("type", event.type))
+            return
+        }
+        when (event.type) {
+            // The BES's pairing messages, read with the ASG client's by the JSON reader.
+            MessageType.PAIRING,
+            MessageType.PAIRING_MODE_STARTED,
+            MessageType.PAIRING_MODE_ENDED,
+            MessageType.CLASSIC_LINK ->
+                    processJsonMessage(JSONObject(event.body.toString()).put("type", event.type))
+            else -> {
+                BleTraceLogger.logJson("glasses_to_phone", "sdk_ble_event", event.body, null)
+                GlassesLinkDiagnostics.recordInbound()
+                lastInboundAt = SystemClock.elapsedRealtime()
+                processBesCommand(event.type, event.body)
+            }
+        }
+    }
+
+    /**
+     * The message channel, as the glasses transport's Bluetooth link to the ASG client: one frame
+     * per channel message, typed as the ASG client's.
+     */
+    private val transportBluetoothLink =
+            object : MessageLink {
+                override val name = GlassesTransport.BLUETOOTH
+
+                override fun isUp() = messageChannelUp()
+
+                override fun send(frame: String) = sendChannelMessage(frame.toByteArray(StandardCharsets.UTF_8))
+            }
+
+    override fun messagesLinkUp(): Boolean = messageChannelUp()
+
+    override fun closeMessageChannel() {
+        messageChannel?.close()
+        messageChannel = null
+        readyAsgSession = null
+        GlassesTransport.shared.linkChanged()
+        gattLifecycleHandler.post { messageChannelReopen.reset() }
+    }
+
+    override val ownLinkCarriesAsgMessages: Boolean
+        get() = false
+
+    init {
+        type = DeviceTypes.LIVE_2
+        // Mentra Live 2's ASG client speaks the glasses messages; its Bluetooth link is the
+        // message channel.
+        GlassesTransport.shared.setLinks(Nodes.ASG, listOf(transportBluetoothLink, TransportWifiLink.shared))
+        GlassesTransport.shared.setLinks(Nodes.BES, listOf(transportBluetoothLink))
+        // The glasses' events, each to the reader of its type; a type Mentra Live 2 doesn't
+        // have is dropped.
+        GlassesTransport.shared.messages.addEventListener { event ->
+            if (event.type !in MessageType.ALL) {
+                Log.w(TAG, MessageNode.unhandledLine(event.type, event.from, 0))
+                return@addEventListener
+            }
+            gattLifecycleHandler.post { processLiveTwoEvent(event) }
+        }
+    }
+
+    /** Mentra Live 2's glasses messages correlate and acknowledge on their own: no mId there. */
+    override fun handleMessageAck(json: JSONObject, type: String): Boolean = false
+
+    /** Mentra Live 2's BES message carries its fields at the top level. */
+    override fun besBody(json: JSONObject): JSONObject? = json
+
+    override fun optK900Body(json: JSONObject?): JSONObject? = json
+
+    override val besReportIsUpdateStatus: Boolean
+        get() = false
+
+    override fun sendAsgMessage(json: JSONObject, type: String) {
+        sendMessage(Nodes.ASG, type, json.put("type", type))
+    }
+
+    override fun requestVersionInfo(requestId: String?) {
+        requestMessage(Nodes.ASG, MessageType.VERSION, JSONObject()) { answer ->
+            emitMentraLive2VersionAnswer(answer, requestId)
+        }
+    }
+
+    override fun sendTouchGestureDefault(body: JSONObject, sessionGeneration: Long) {
+        requestMessage(Nodes.BES, MessageType.TOUCH_GESTURE_DEFAULT, body) { answer ->
+            emitSettingsAnswer(MessageType.TOUCH_GESTURE_DEFAULT, body, answer)
+        }
+    }
+
+    /** Mentra Live 2 has no heartbeat: the BES pushes its battery. */
+    override fun startHeartbeat() {}
+
+    override fun sendUnpair() {
+        sendMessage(Nodes.BES, MessageType.UNPAIR, JSONObject().put("type", MessageType.UNPAIR))
+    }
+
+    /** Mentra Live 2 has no ping: its own traffic answers. */
+    override fun sendPing() {}
+
+    override fun sendEnableCustomAudioTxMessage(enable: Boolean) {
+        sendMessage(Nodes.BES, MessageType.CUSTOM_AUDIO_TX, JSONObject().put("enable", enable))
+    }
+
+    override fun requestBatteryK900() {
+        besRequest(MessageType.BATTERY)
+    }
+
+    override fun sendGlassesMediaVolumeGetCommand(): Boolean {
+        return besRequest(MessageType.VOLUME, onSent = ::startGlassesMediaVolumeTimeoutOnceSent)
+    }
+
+    override fun sendGlassesMediaVolumeSetCommand(level: Int): Boolean {
+        val clamped = Math.max(0, Math.min(15, level))
+        return besRequest(MessageType.SET_VOLUME, JSONObject().put("volume", clamped), ::startGlassesMediaVolumeTimeoutOnceSent)
+    }
+
+    /** Mentra Live 2: reboot is the update wire's request; the client replies, then reboots. */
+    override fun sendRebootMessage() {
+        requestMessage(Nodes.ASG, MessageType.REBOOT, JSONObject()) {}
+    }
+
+    /** Mentra Live 2's files don't go through the BES's K900 frames. */
+    override fun advertiseFilePayloadCapabilityToBes() {}
+
+    /** Mentra Live 2's ASG client drives the LED itself. */
+    override fun sendRgbLedControlAuthority(claimControl: Boolean) {}
+
+    /** No Mentra Live 2 node reads set_ble_mtu. */
+    override fun sendBleMtuConfig(mtu: Int) {}
+
+    override val micTuningFields: List<Pair<String, String>>
+        get() = MENTRA_LIVE_2_MIC_TUNING_FIELDS
+
+    override fun sendMicTuning(body: JSONObject, serialized: String) {
+        besRequest(MessageType.SET_MIC_TUNING, body)
+        lastSentMicTuningBody = serialized
+    }
+
+    override val wearIntervalKey: String
+        get() = "interval_ms"
+
+    /** [command] with [body] on Mentra Live, request [type] on Mentra Live 2. */
+    override fun sendWearCommand(command: String, type: String, body: JSONObject) {
+        Bridge.log("LIVE: 👓 $type $body")
+        besRequest(type, body)
+    }
+
+    /** [command] with [body] on Mentra Live, request [type] on Mentra Live 2. */
+    override fun sendMicTuningCommand(command: String, type: String, body: JSONObject) {
+        besRequest(type, body)
+    }
+
+    /** Every Mentra Live 2 BES has it. */
+    override val hasMicTuning: Boolean
+        get() = true
+
+    override fun setSwitch(glassesSwitch: GlassesSwitch, on: Boolean): Boolean {
+        setLive2Switch(glassesSwitch.live2Name, on)
+        return true
+    }
+
+    override fun sendOtaStart(otaVersionUrl: String?) {
+        refuse("ota_start")
+    }
+
+    override fun sendOtaQueryStatus() {
+        refuse("ota_query_status")
+    }
+
+    override fun sendWifiAdbStateToPeer(enabled: Boolean, expectedBluetoothMac: String) {
+        refuse("set_wifi_adb_state")
+        throw BluetoothSdkException("command_send_failed", "Mentra Live 2 has no Wi-Fi debugging message.")
+    }
+
+    override fun sendWifiAdbState(enabled: Boolean) {
+        refuse("set_wifi_adb_state")
+    }
+
+    /** Mentra Live 2 has no message for Mentra Live's [command]: logged, not sent. */
+    private fun refuse(command: String) {
+        Bridge.log("LIVE: $command isn't a Mentra Live 2 message, not sent")
+    }
+}

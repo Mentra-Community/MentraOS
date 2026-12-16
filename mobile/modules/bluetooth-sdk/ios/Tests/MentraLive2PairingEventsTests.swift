@@ -8,7 +8,7 @@ final class MentraLive2PairingEventsTests: XCTestCase {
         var told: [String] = []
         let sink = Bridge.addEventSink { type, _ in told.append(type) }
         defer { Bridge.removeEventSink(sink) }
-        let live = MentraLive()
+        let live = MentraLive2()
         defer { live.cleanup() }
 
         live.handleLive2Event(MessageNode.Event(
@@ -20,6 +20,6 @@ final class MentraLive2PairingEventsTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
         XCTAssertTrue(told.contains("pairing_mode_ended"))
-        XCTAssertTrue(MentraLive.besPairingTypes.contains(.classicLink))
+        XCTAssertTrue(MentraLive2.besPairingTypes.contains(.classicLink))
     }
 }

@@ -75,19 +75,17 @@ class MentraLiveReachabilityTest {
 
     private fun stopsSent(wifiUp: Boolean): List<String> {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
-        val live = MentraLive()
+        val live = MentraLive2()
         val wifi = FakeLink().apply { up = wifiUp }
         val transport = GlassesTransport.shared
         try {
             // Mentra Live 2, with Bluetooth down and only Wi-Fi to reach them.
-            DeviceStore.apply("glasses", "deviceModel", DeviceTypes.LIVE_2)
             transport.setLinks(Nodes.ASG, listOf(wifi))
             live.stopVideoRecording("stop-1", null, null)
             shadowOf(Looper.getMainLooper()).idle()
             return wifi.sent.map { Regex("\"type\":\"([a-z_]+)\"").findAll(it).last().groupValues[1] }
         } finally {
             live.destroy()
-            DeviceStore.remove("glasses", "deviceModel")
             transport.setLinks(Nodes.ASG, emptyList())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         }

@@ -16,7 +16,7 @@ final class MentraLive2VersionTests: XCTestCase {
             delivered.fulfill()
         }
         defer { Bridge.removeEventSink(sink) }
-        let live = MentraLive()
+        let live = MentraLive2()
         defer { live.cleanup() }
 
         live.handleLive2Version(["asg": "52", "bes": "3.5.0.12", "system": "20261214"], requestId: "request-1")
@@ -39,7 +39,7 @@ final class MentraLive2VersionTests: XCTestCase {
 
     /// A version answer whose BES the glasses have not proven yet leaves no earlier version behind.
     func testAnAnswerWithoutAProvenBesClearsTheBesVersion() {
-        let live = MentraLive()
+        let live = MentraLive2()
         defer { live.cleanup() }
         DeviceStore.shared.apply("glasses", "besFirmwareVersion", "3.5.0.12")
 

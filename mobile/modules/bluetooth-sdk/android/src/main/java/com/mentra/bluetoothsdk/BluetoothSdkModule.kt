@@ -594,7 +594,7 @@ class BluetoothSdkModule : Module() {
         }
 
         SdkAsyncFunction("getBondedGlasses") { ->
-            com.mentra.bluetoothsdk.sgcs.MentraLive.soleBondedMentraLive(Bridge.getContext())?.let {
+            com.mentra.bluetoothsdk.sgcs.MentraLiveBase.soleBondedMentraLive(Bridge.getContext())?.let {
                 mapOf("name" to (it.name ?: ""), "address" to it.address)
             }
         }

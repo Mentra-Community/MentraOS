@@ -23,6 +23,8 @@ import com.mentra.bluetoothsdk.sgcs.SceneElement
 import com.mentra.bluetoothsdk.sgcs.SceneFrame
 import com.mentra.bluetoothsdk.sgcs.Mach1
 import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.MentraLive2
+import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
 import com.mentra.bluetoothsdk.sgcs.MentraLiveOwnerLossPolicy
 import com.mentra.bluetoothsdk.sgcs.MentraLivePairingStateStore
 import com.mentra.bluetoothsdk.sgcs.MentraNex
@@ -1366,10 +1368,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             Bridge.log("MAN: unsupported Mentra product has no manager")
             return
         }
-        // Live and Live 2 share MentraLive. Replacing the manager would drop a scan that
-        // already found the glasses. The stored model stays the product, not the shared type.
-        val sameLiveFamily = sgc != null && DeviceTypes.isMentraLive(sgc?.type) && DeviceTypes.isMentraLive(wearable)
-        if (sgc != null && sgc?.type != wearable && !sameLiveFamily) {
+        if (sgc != null && sgc?.type != wearable) {
             Bridge.log("MAN: Manager already initialized, cleaning up previous sgc")
             Bridge.log("MAN: Cleaning up previous sgc type: ${sgc?.type}")
             sgc?.cleanup()
@@ -1379,9 +1378,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
 
         if (sgc != null) {
-            if (DeviceTypes.isMentraLive(wearable)) {
-                DeviceStore.apply("glasses", "deviceModel", wearable)
-            }
             Bridge.log("MAN: SGC already initialized")
             return
         }
@@ -1392,6 +1388,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             sgc = G1()
         } else if (wearable.contains(DeviceTypes.G2)) {
             sgc = G2()
+        } else if (wearable == DeviceTypes.LIVE_2) {
+            sgc = MentraLive2()
         } else if (wearable.contains(DeviceTypes.LIVE)) {
             sgc = MentraLive()
         } else if (wearable.contains(DeviceTypes.NEX)) {
@@ -1407,9 +1405,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         } else if (wearable.contains(DeviceTypes.FRAME)) {
             // sgc = FrameManager()
         }
-        // MentraLive.type is "Mentra Live" for both products. Keep Live 2 when that is what was asked for.
-        val product = if (wearable == DeviceTypes.LIVE_2) DeviceTypes.LIVE_2 else (sgc?.type ?: "")
-        DeviceStore.apply("glasses", "deviceModel", product)
+        DeviceStore.apply("glasses", "deviceModel", sgc?.type ?: "")
     }
 
     private fun createOptionalMach1Sgc(deviceType: String): SGCManager? {
@@ -1518,10 +1514,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
         // A new identity must never inherit the previous glasses' address when
         // pairing supplied only a name. Same-device reconnects retain their cache.
-        val readyName = pendingDeviceName.ifEmpty { deviceName }
-        val readyProduct = mentraProductForReady(sgc?.type, pendingWearable, readyName)
         val identityChanged = pendingDeviceName.isNotEmpty() &&
-            (pendingDeviceName != deviceName || !sameMentraFamily(sgc?.type, defaultWearable))
+            (pendingDeviceName != deviceName || sgc?.type != defaultWearable)
         if (identityChanged || pendingDeviceAddress.isNotEmpty()) {
             deviceAddress = pendingDeviceAddress
         }
@@ -1541,10 +1535,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
         Bridge.log("MAN: handleDeviceReady() ${sgc?.type}")
         resetMicHealth()
-        defaultWearable = readyProduct
-        if (DeviceTypes.isMentraLive(readyProduct)) {
-            DeviceStore.apply("glasses", "deviceModel", readyProduct)
-        }
+        defaultWearable = sgc?.type ?: ""
         synchronized(recoveryLock) {
             recoverG2Connection = defaultWearable == DeviceTypes.G2
             connectionRecovery.save(DeviceStore.store.getCategory("bluetooth"))
@@ -2037,7 +2028,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun setWifiAdbState(enabled: Boolean, expectedBluetoothMac: String? = null) {
         if (expectedBluetoothMac != null) {
-            val current = sgc as? MentraLive ?: throw BluetoothSdkException(
+            val current = sgc as? MentraLiveBase ?: throw BluetoothSdkException(
                 "glasses_not_connected", "Mentra Live glasses are not connected.")
             current.sendWifiAdbStateToPeer(enabled, expectedBluetoothMac)
             return
@@ -2062,12 +2053,12 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
      */
     fun sendOtaStart(otaVersionUrl: String? = null) {
         Bridge.log("MAN: 📱 Sending OTA start command to glasses")
-        (sgc as? MentraLive)?.sendOtaStart(otaVersionUrl)
+        (sgc as? MentraLiveBase)?.sendOtaStart(otaVersionUrl)
     }
 
     fun sendOtaQueryStatus() {
         Bridge.log("MAN: 📱 Sending OTA query status command to glasses")
-        (sgc as? MentraLive)?.sendOtaQueryStatus()
+        (sgc as? MentraLiveBase)?.sendOtaQueryStatus()
     }
 
     fun startAr99OtaFromFile(path: String): Boolean {
@@ -2085,17 +2076,17 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun sendGalleryServerEnabled(requestId: String, enabled: Boolean) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendGalleryServerEnabled(requestId, enabled)
     }
 
     fun sendTouchGestureDefaultBehaviorEnabled(requestId: String, gesture: TouchGesture, enabled: Boolean) {
-        val live = sgc as? MentraLive ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
+        val live = sgc as? MentraLiveBase ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
         live.sendTouchGestureDefaultBehaviorEnabled(requestId, gesture, enabled)
     }
 
     fun sendGalleryMode(requestId: String, enabled: Boolean) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendGalleryMode(requestId, enabled)
     }
 
@@ -2104,7 +2095,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun sendButtonPhotoSettings(requestId: String, settings: PhotoCaptureDefaults) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendButtonPhotoSettings(
             requestId,
             settings.size?.value,
@@ -2123,17 +2114,17 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun sendButtonVideoRecordingSettings(requestId: String, width: Int, height: Int, fps: Int) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendButtonVideoRecordingSettings(requestId, width, height, fps)
     }
 
     fun sendButtonMaxRecordingTime(requestId: String, minutes: Int) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendButtonMaxRecordingTime(requestId, minutes)
     }
 
     fun sendCameraFovSetting(requestId: String, fov: Int, roiPosition: Int) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendCameraFovSetting(requestId, fov, roiPosition)
     }
 
@@ -2144,17 +2135,17 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         roiPosition: Int,
         ttlMs: Int,
     ) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendCameraFovOverride(requestId, leaseId, fov, roiPosition, ttlMs)
     }
 
     fun releaseCameraFovOverride(requestId: String, leaseId: String) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.releaseCameraFovOverride(requestId, leaseId)
     }
 
     fun sendCameraTuningConfig(requestId: String, anrOn: Boolean, gainOn: Boolean) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.sendCameraTuningConfig(requestId, anrOn, gainOn)
     }
 
@@ -2170,7 +2161,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         // Fail fast like other camera commands so the SDK promise rejects immediately instead of
         // hanging until the request timeout with no camera_status.
         val live =
-            sgc as? MentraLive
+            sgc as? MentraLiveBase
                 ?: throw BluetoothSdkException(
                     "unsupported_device",
                     "This command requires Mentra Live glasses.",
@@ -2179,7 +2170,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun stopCameraWarmUp(requestId: String) {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         live.stopCameraWarmUp(requestId)
     }
 
@@ -2187,8 +2178,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun releaseCameraLight(requestId: String) = liveForPhotos().releaseCameraLight(requestId)
 
-    private fun liveForPhotos(): MentraLive =
-        sgc as? MentraLive
+    private fun liveForPhotos(): MentraLiveBase =
+        sgc as? MentraLiveBase
             ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
 
     fun capturePhoto(request: PhotoRequest, deferred: Boolean) = liveForPhotos().capturePhoto(routedForCapture(request), deferred)
@@ -2202,7 +2193,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
      * error, or timeout (used from JS AsyncFunction on a worker thread).
      */
     fun getGlassesMediaVolumeBlocking(): Map<String, Any> {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         val latch = CountDownLatch(1)
         var result: Map<String, Any>? = null
         var error: String? = null
@@ -2228,7 +2219,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     /** Set glasses media step volume (0—5) via K900 on Mentra Live only. */
     fun setGlassesMediaVolumeBlocking(level: Int): Map<String, Any> {
-        val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
+        val live = sgc as? MentraLiveBase ?: throw IllegalStateException("unsupported_device")
         val latch = CountDownLatch(1)
         var result: Map<String, Any>? = null
         var error: String? = null
@@ -2260,7 +2251,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     fun requestVersionInfo(requestId: String? = null) {
         Bridge.log("MAN: 📱 Requesting version info from glasses")
         val controller = sgc
-        if (controller is MentraLive) {
+        if (controller is MentraLiveBase) {
             controller.requestVersionInfo(requestId)
         } else {
             controller?.requestVersionInfo()
@@ -2382,7 +2373,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
      * `pairing_rejected`; an automatic session only ends a pause and resets the streak.
      */
     internal fun notePairingSessionReady() {
-        if (sgc !is MentraLive) return
+        if (sgc !is MentraLiveBase) return
         val explicitAttempt = pendingDeviceName.isNotEmpty() || pendingDeviceAddress.isNotEmpty()
         MentraLivePairingStateStore.update("device_ready") { it.onSessionReady(explicitAttempt) }
     }
@@ -2435,7 +2426,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             return
         }
         initSGC(defaultWearable)
-        val live = sgc as? MentraLive
+        val live = sgc as? MentraLiveBase
         if (live != null && MentraLivePairingStateStore.isRejected) {
             Bridge.log("MAN: connectDefault skipped — Mentra Live pairing_rejected (Pair Again or forget)")
             return
@@ -2583,28 +2574,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
     }
 
-    /** Live and Live 2 share one manager. A reconnect must not look like a different product. */
-    private fun sameMentraFamily(left: String?, right: String?): Boolean {
-        if (left == right) return true
-        return DeviceTypes.isMentraLive(left) && DeviceTypes.isMentraLive(right)
-    }
-
-    /**
-     * MentraLive.type is always "Mentra Live". The saved product stays Live 2 when the scan,
-     * the glasses store, or the stored Bluetooth name already said so.
-     */
-    private fun mentraProductForReady(implementation: String?, pending: String, name: String): String {
-        if (!DeviceTypes.isMentraLive(implementation)) return implementation ?: ""
-        val reported = DeviceStore.store.get("glasses", "deviceModel") as? String
-        if (pending == DeviceTypes.LIVE_2 ||
-                        reported == DeviceTypes.LIVE_2 ||
-                        name.lowercase().startsWith("mentralive2_")
-        ) {
-            return DeviceTypes.LIVE_2
-        }
-        return DeviceTypes.LIVE
-    }
-
     private fun clearPendingConnection() {
         pendingDeviceName = ""
         pendingDeviceAddress = ""
@@ -2669,7 +2638,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         // which keeps rows it finds already listed, though they are not in pairing mode.
         searchResults = emptyList()
 
-        val live = sgc as? MentraLive
+        val live = sgc as? MentraLiveBase
         if (live != null) {
             live.keepBondsOnForget = keepLiveBonds
             // MentraLive.forget() disconnects GATT then removeBond. Do not refuse
@@ -2720,7 +2689,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                                     pendingDeviceAddress.takeIf { it.isNotEmpty() }
                             else -> null
                         }
-                MentraLive.unbondBondedMentraLiveDevices(
+                MentraLiveBase.unbondBondedMentraLiveDevices(
                         Bridge.getContext(),
                         extraAddress,
                         !keepLiveBonds,

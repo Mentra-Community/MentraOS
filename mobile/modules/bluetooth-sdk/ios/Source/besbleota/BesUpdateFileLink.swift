@@ -12,10 +12,10 @@ import Foundation
 /// foreground: iOS gives a backgrounded app only a short grace period.
 final class BesUpdateFileLink: TransportFileLink, @unchecked Sendable {
     let name = GlassesTransport.besUpdate
-    private weak var glasses: MentraLive?
+    private weak var glasses: MentraLiveBase?
     private let worker = DispatchQueue(label: "com.mentra.besbleota.worker")
 
-    init(glasses: MentraLive) {
+    init(glasses: MentraLiveBase) {
         self.glasses = glasses
     }
 

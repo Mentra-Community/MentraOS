@@ -796,10 +796,7 @@ struct ViewState {
             Bridge.log("MAN: unsupported Mentra product has no manager")
             return
         }
-        // Live and Live 2 share MentraLive. Replacing the manager would drop a scan that
-        // already found the glasses. The stored model stays the product, not the shared type.
-        let sameLiveFamily = sgc != nil && DeviceTypes.isMentraLive(sgc?.type) && DeviceTypes.isMentraLive(wearable)
-        if sgc != nil && sgc?.type != wearable && !sameLiveFamily {
+        if sgc != nil && sgc?.type != wearable {
             Bridge.log("MAN: Manager already initialized, cleaning up previous sgc")
             sgc?.cleanup()
             sgc = nil
@@ -808,9 +805,6 @@ struct ViewState {
         }
 
         if sgc != nil {
-            if DeviceTypes.isMentraLive(wearable) {
-                DeviceStore.shared.apply("glasses", "deviceModel", wearable)
-            }
             Bridge.log("MAN: SGC already initialized")
             return
         }
@@ -820,6 +814,8 @@ struct ViewState {
             sgc = G1()
         } else if wearable.contains(DeviceTypes.G2) {
             sgc = G2()
+        } else if wearable == DeviceTypes.LIVE_2 {
+            sgc = MentraLive2()
         } else if wearable.contains(DeviceTypes.LIVE) {
             sgc = MentraLive()
         } else if wearable.contains(DeviceTypes.NIMO) {
@@ -844,9 +840,7 @@ struct ViewState {
             }
         }
 #endif
-        // MentraLive.type is "Mentra Live" for both products. Keep Live 2 when that is what was asked for.
-        let product = wearable == DeviceTypes.LIVE_2 ? DeviceTypes.LIVE_2 : (sgc?.type ?? "")
-        DeviceStore.shared.apply("glasses", "deviceModel", product)
+        DeviceStore.shared.apply("glasses", "deviceModel", sgc?.type ?? "")
     }
 
     func initController(_ controllerModel: String) {
@@ -1105,10 +1099,8 @@ struct ViewState {
 
         // A new identity must never inherit the previous glasses' address when
         // pairing supplied only a name. Same-device reconnects retain their cache.
-        let readyName = pendingDeviceName.isEmpty ? deviceName : pendingDeviceName
-        let readyProduct = mentraProductForReady(sgc.type, pending: pendingWearable, name: readyName)
         let identityChanged = !pendingDeviceName.isEmpty &&
-            (pendingDeviceName != deviceName || !sameMentraFamily(sgc.type, defaultWearable))
+            (pendingDeviceName != deviceName || sgc.type != defaultWearable)
         if identityChanged || !pendingDeviceAddress.isEmpty {
             deviceAddress = pendingDeviceAddress
         }
@@ -1116,10 +1108,7 @@ struct ViewState {
             deviceName = pendingDeviceName
         }
         clearPendingConnection()
-        defaultWearable = readyProduct
-        if DeviceTypes.isMentraLive(readyProduct) {
-            DeviceStore.shared.apply("glasses", "deviceModel", readyProduct)
-        }
+        defaultWearable = sgc.type
         searching = false
 
         let connectionKey = "\(sgc.type):\(deviceName)"
@@ -1671,7 +1660,7 @@ struct ViewState {
 
     func setWifiAdbState(_ enabled: Bool, expectedBluetoothMac: String?) throws {
         guard let expectedBluetoothMac else { setWifiAdbState(enabled); return }
-        guard let live = sgc as? MentraLive else {
+        guard let live = sgc as? MentraLiveBase else {
             throw BluetoothSdkError(code: "glasses_not_connected", message: "Mentra Live glasses are not connected.")
         }
         // Capture one driver; its own session identity guards the actual queue insertion.
@@ -1703,7 +1692,7 @@ struct ViewState {
 
     func sendOtaQueryStatus() {
         Bridge.log("MAN: 📱 Sending OTA query status command to glasses")
-        (sgc as? MentraLive)?.sendOtaQueryStatus()
+        (sgc as? MentraLiveBase)?.sendOtaQueryStatus()
     }
 
     func startAr99OtaFromFile(_ path: String) throws -> Bool {
@@ -1724,8 +1713,8 @@ struct ViewState {
         ar99.sendFactoryReset()
     }
 
-    private func liveSgc() throws -> MentraLive {
-        guard let live = sgc as? MentraLive else {
+    private func liveSgc() throws -> MentraLiveBase {
+        guard let live = sgc as? MentraLiveBase else {
             throw BluetoothSdkError(code: "unsupported_device", message: "This command requires Mentra Live glasses.")
         }
         return live
@@ -1799,7 +1788,7 @@ struct ViewState {
         zsl: Bool? = nil,
         mfnr: Bool? = nil
     ) throws {
-        guard let live = sgc as? MentraLive else {
+        guard let live = sgc as? MentraLiveBase else {
             // Fail fast like other camera commands so the SDK promise rejects immediately instead
             // of hanging until the request timeout with no camera_status.
             throw BluetoothSdkError(
@@ -1844,7 +1833,7 @@ struct ViewState {
     /// Glasses will respond with version_info message containing build number, firmware version, etc.
     func requestVersionInfo(requestId: String? = nil) {
         Bridge.log("MAN: 📱 Requesting version info from glasses")
-        if let live = sgc as? MentraLive {
+        if let live = sgc as? MentraLiveBase {
             live.requestVersionInfo(requestId: requestId)
         } else {
             sgc?.requestVersionInfo()
@@ -1922,7 +1911,7 @@ struct ViewState {
 
     /// Mentra Live only: K900 `cs_getvol` / `sr_getvol` (step volume 0-5).
     func getGlassesMediaVolume() async throws -> [String: Any] {
-        guard let live = sgc as? MentraLive else {
+        guard let live = sgc as? MentraLiveBase else {
             throw NSError(
                 domain: "DeviceManager",
                 code: 100,
@@ -1939,7 +1928,7 @@ struct ViewState {
 
     /// Mentra Live only: K900 `cs_vol` / `sr_vol`.
     func setGlassesMediaVolume(level: Int) async throws -> [String: Any] {
-        guard let live = sgc as? MentraLive else {
+        guard let live = sgc as? MentraLiveBase else {
             throw NSError(
                 domain: "DeviceManager",
                 code: 100,
@@ -1984,8 +1973,8 @@ struct ViewState {
             return
         }
         initSGC(defaultWearable)
-        (sgc as? MentraLive)?.setRequiresAncs(requiresAncs)
-        if let live = sgc as? MentraLive {
+        (sgc as? MentraLiveBase)?.setRequiresAncs(requiresAncs)
+        if let live = sgc as? MentraLiveBase {
             let pairingState = MentraLivePairingStateStore.shared
             if pairingState.isRejected {
                 Bridge.log("MAN: connectDefault skipped — Mentra Live pairing_rejected (Pair Again or forget)")
@@ -2047,9 +2036,9 @@ struct ViewState {
             return
         }
 
-        // Only an existing Mentra Live manager is reused. Calling initSGC first would swap out a
-        // manager of another model here, before the queued handoff below disposes of it.
-        if pendingWearable.contains(DeviceTypes.LIVE), let live = sgc as? MentraLive, !live.isManagerKilled {
+        // Only an existing manager of the selected model is reused. Calling initSGC first would swap
+        // out a manager of another model here, before the queued handoff below disposes of it.
+        if let live = sgc as? MentraLiveBase, live.type == pendingWearable, !live.isManagerKilled {
             // The pairing scan already found this peripheral. Destroying the
             // manager here drops it, and the glasses are no longer discoverable
             // after the BLE bond, so the replacement scan never sees them.
@@ -2069,7 +2058,7 @@ struct ViewState {
             self.pendingDeviceName = name
 
             initSGC(self.pendingWearable)
-            (sgc as? MentraLive)?.setRequiresAncs(requiresAncs)
+            (sgc as? MentraLiveBase)?.setRequiresAncs(requiresAncs)
             sgc?.connectById(name)
         }
     }
@@ -2147,23 +2136,6 @@ struct ViewState {
         }
     }
 
-    /// Live and Live 2 share one manager. A reconnect must not look like a different product.
-    private func sameMentraFamily(_ left: String?, _ right: String?) -> Bool {
-        if left == right { return true }
-        return DeviceTypes.isMentraLive(left) && DeviceTypes.isMentraLive(right)
-    }
-
-    /// MentraLive.type is always "Mentra Live". The saved product stays Live 2 when the scan,
-    /// the glasses store, or the stored Bluetooth name already said so.
-    private func mentraProductForReady(_ implementation: String, pending: String, name: String) -> String {
-        guard DeviceTypes.isMentraLive(implementation) else { return implementation }
-        let reported = DeviceStore.shared.get("glasses", "deviceModel") as? String
-        if pending == DeviceTypes.LIVE_2 || reported == DeviceTypes.LIVE_2 || name.lowercased().hasPrefix("mentralive2_") {
-            return DeviceTypes.LIVE_2
-        }
-        return DeviceTypes.LIVE
-    }
-
     private func clearPendingConnection() {
         pendingDeviceName = ""
         pendingDeviceAddress = ""
@@ -2212,7 +2184,7 @@ struct ViewState {
         // With no connection object, MentraLive.forget() can't run. Only clear Live's saved
         // identity when Live is the target: forgetting G1/G2 must not touch a Live unit's.
         if sgc == nil, defaultWearable.contains(DeviceTypes.LIVE) || pendingWearable.contains(DeviceTypes.LIVE) {
-            MentraLive.clearSavedPeripheral()
+            MentraLiveBase.clearSavedPeripheral()
         }
         // Call forget first to stop timers/handlers/reconnect logic
         sgc?.forget()

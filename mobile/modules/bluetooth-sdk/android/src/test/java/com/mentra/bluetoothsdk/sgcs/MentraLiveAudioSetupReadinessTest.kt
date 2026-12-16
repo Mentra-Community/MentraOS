@@ -149,7 +149,7 @@ class MentraLiveAudioSetupReadinessTest {
 
     private fun withLive(
             selectedCapability: Any,
-            body: (MentraLive, MutableList<Pair<String, Map<String, Any>>>) -> Unit,
+            body: (MentraLiveBase, MutableList<Pair<String, Map<String, Any>>>) -> Unit,
     ) {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
         val saved = listOf("bluetooth", "glasses").associateWith { DeviceStore.store.getCategory(it) }
@@ -187,7 +187,7 @@ class MentraLiveAudioSetupReadinessTest {
     private fun device(): BluetoothDevice = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(targetAddress)
 
     /** A live GATT link to the pairing target; CTKD is marked started so no Classic work runs. */
-    private fun link(live: MentraLive) {
+    private fun link(live: MentraLiveBase) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val gatt = device().connectGatt(context, false, object : BluetoothGattCallback() {})
         set(live, "isConnected", true)
@@ -197,10 +197,8 @@ class MentraLiveAudioSetupReadinessTest {
         set(live, "ctkdInitiatedThisGattSession", true)
     }
 
-    private fun message(live: MentraLive, json: String) {
-        MentraLive::class.java.getDeclaredMethod("processJsonMessage", JSONObject::class.java)
-                .apply { isAccessible = true }
-                .invoke(live, JSONObject(json))
+    private fun message(live: MentraLiveBase, json: String) {
+        live.processJsonMessage(JSONObject(json))
     }
 
     private fun pairingInfo(secure: Boolean, ownerCommitted: Boolean): String =
@@ -218,14 +216,14 @@ class MentraLiveAudioSetupReadinessTest {
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
     private fun trailerMemory(): MentraLiveSecureTrailerScanMemory =
-            MentraLive::class.java.getDeclaredField("secureTrailerScanMemory")
+            MentraLiveBase::class.java.getDeclaredField("secureTrailerScanMemory")
                     .apply { isAccessible = true }
                     .get(null) as MentraLiveSecureTrailerScanMemory
 
-    private fun get(live: MentraLive, name: String): Any? =
-            MentraLive::class.java.getDeclaredField(name).apply { isAccessible = true }.get(live)
+    private fun get(live: MentraLiveBase, name: String): Any? =
+            MentraLiveBase::class.java.getDeclaredField(name).apply { isAccessible = true }.get(live)
 
-    private fun set(live: MentraLive, name: String, value: Any?) {
-        MentraLive::class.java.getDeclaredField(name).apply { isAccessible = true }.set(live, value)
+    private fun set(live: MentraLiveBase, name: String, value: Any?) {
+        MentraLiveBase::class.java.getDeclaredField(name).apply { isAccessible = true }.set(live, value)
     }
 }

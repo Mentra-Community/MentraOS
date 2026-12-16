@@ -66,9 +66,7 @@ class MentraLive2AnswersTest {
         var wifiDirect: Int? = null
         var hotspotOta: Any? = null
         val told = told { live ->
-            MentraLive::class.java.getDeclaredMethod("processMentraLive2Version", JSONObject::class.java, String::class.java)
-                .apply { isAccessible = true }
-                .invoke(live, JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"), "request-1")
+            call(live, "processMentraLive2Version", JSONObject().put("asg", "52").put("bes", "3.5.0.12").put("system", "1"), "request-1")
             // Read before the glasses disconnect, which clears them.
             wifiDirect = com.mentra.bluetoothsdk.hotspot.GlassesWifiDirect.version
             hotspotOta = DeviceStore.get("glasses", "hotspotOtaVersion")
@@ -107,21 +105,23 @@ class MentraLive2AnswersTest {
     @Test fun `the BES hello leaves the BES version to the version answer`() {
         told { live ->
             DeviceStore.apply("glasses", "besFirmwareVersion", "")
-            MentraLive::class.java.getDeclaredMethod("processBesCommand", String::class.java, JSONObject::class.java)
-                .apply { isAccessible = true }
-                .invoke(live, MessageType.HELLO, JSONObject().put("protocol_version", 1).put("firmware_version", "3.5.0.12"))
+            live.processBesCommand(MessageType.HELLO, JSONObject().put("protocol_version", 1).put("firmware_version", "3.5.0.12"))
         }
         assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
     }
 
-    private fun call(live: MentraLive, name: String, vararg args: Any) {
-        val types = args.map { if (it is String) String::class.java else it.javaClass }.toTypedArray()
-        MentraLive::class.java.getDeclaredMethod(name, *types).apply { isAccessible = true }.invoke(live, *args)
+    /** [name], private or internal (whose JVM name is mangled), in Mentra Live 2's manager or its base. */
+    private fun call(live: MentraLiveBase, name: String, vararg args: Any) {
+        generateSequence<Class<*>>(live.javaClass) { it.superclass }
+            .flatMap { it.declaredMethods.asSequence() }
+            .first { (it.name == name || it.name.startsWith("$name$")) && it.parameterCount == args.size }
+            .apply { isAccessible = true }
+            .invoke(live, *args)
     }
 
-    private fun told(work: (MentraLive) -> Unit): List<Pair<String, Map<String, Any?>>> {
+    private fun told(work: (MentraLive2) -> Unit): List<Pair<String, Map<String, Any?>>> {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
-        val live = MentraLive()
+        val live = MentraLive2()
         val told = mutableListOf<Pair<String, Map<String, Any?>>>()
         val sink = Bridge.addEventSink { type, body -> told.add(type to body.toMap()) }
         try {

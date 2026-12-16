@@ -10,7 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.mentra.bluetoothsdk.glasseswifi.GlassesWifi
-import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
 import com.mentra.bluetoothsdk.streaming.StreamSessionState
 import com.mentra.bluetoothsdk.transport.GlassesWifiFiles
 import com.mentra.bluetoothsdk.transport.GlassesWifiSockets

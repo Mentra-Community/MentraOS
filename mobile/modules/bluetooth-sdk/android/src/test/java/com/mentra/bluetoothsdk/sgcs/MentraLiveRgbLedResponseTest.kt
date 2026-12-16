@@ -62,9 +62,7 @@ class MentraLiveRgbLedResponseTest {
             if (type == "rgb_led_control_response") replies.add(body.toMap())
         }
         try {
-            MentraLive::class.java.getDeclaredMethod("processJsonMessage", JSONObject::class.java)
-                .apply { isAccessible = true }
-                .invoke(live, reply)
+            live.processJsonMessage(reply)
             shadowOf(Looper.getMainLooper()).idle()
         } finally {
             Bridge.removeEventSink(sink)

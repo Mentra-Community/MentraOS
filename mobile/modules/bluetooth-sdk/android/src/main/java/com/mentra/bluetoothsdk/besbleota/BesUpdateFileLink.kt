@@ -2,7 +2,7 @@ package com.mentra.bluetoothsdk.besbleota
 
 import android.content.Context
 import android.os.PowerManager
-import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
 import com.mentra.bluetoothsdk.transport.GlassesTransport
 import com.mentra.bluetoothsdk.utils.NativeLog as Log
 import java.io.File
@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  * restart before its reply arrived. It installs whatever image it is given.
  */
 internal class BesUpdateFileLink(
-    private val glasses: MentraLive,
+    private val glasses: MentraLiveBase,
     private val context: () -> Context?,
 ) : GlassesTransport.FileLink {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "BesUpdate").apply { isDaemon = true } }

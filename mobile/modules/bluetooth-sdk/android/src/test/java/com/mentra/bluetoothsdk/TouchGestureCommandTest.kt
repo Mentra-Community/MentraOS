@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk
 import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.sgcs.G1PairingTest
 import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.MentraLiveBase
 import com.mentra.bluetoothsdk.sgcs.BleSendQueue
 import com.mentra.bluetoothsdk.utils.K900ProtocolUtils
 import com.mentra.bluetoothsdk.utils.K900LengthCodec
@@ -41,14 +42,14 @@ class TouchGestureCommandTest {
     fun `disconnect during encoding cannot promote touch setting into next session`() {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
         val live = MentraLive()
-        val connection = MentraLive::class.java.getDeclaredField("isConnected").apply { isAccessible = true }
+        val connection = MentraLiveBase::class.java.getDeclaredField("isConnected").apply { isAccessible = true }
         connection.setBoolean(live, true)
-        val queue = MentraLive::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }
+        val queue = MentraLiveBase::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }
             .get(live) as BleSendQueue<*>
-        val generation = MentraLive::class.java.getDeclaredField("bleSessionGeneration").apply { isAccessible = true }
+        val generation = MentraLiveBase::class.java.getDeclaredField("bleSessionGeneration").apply { isAccessible = true }
             .get(live) as AtomicLong
         val admittedGeneration = generation.get()
-        val reset = MentraLive::class.java.getDeclaredMethod("resetPendingAckState").apply { isAccessible = true }
+        val reset = MentraLiveBase::class.java.getDeclaredMethod("resetPendingAckState").apply { isAccessible = true }
         ShadowK900Encoder.beforeEncode = {
             connection.setBoolean(live, false)
             reset.invoke(live)
@@ -67,11 +68,11 @@ class TouchGestureCommandTest {
     fun `each gesture serializes independently and acknowledgements retain typed event values`() {
         Bridge.initialize(ApplicationProvider.getApplicationContext())
         val live = MentraLive()
-        val connection = MentraLive::class.java.getDeclaredField("isConnected").apply { isAccessible = true }
+        val connection = MentraLiveBase::class.java.getDeclaredField("isConnected").apply { isAccessible = true }
         connection.setBoolean(live, true)
-        val queue = MentraLive::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }
+        val queue = MentraLiveBase::class.java.getDeclaredField("sendQueue").apply { isAccessible = true }
             .get(live) as BleSendQueue<*>
-        val receive = MentraLive::class.java.getDeclaredMethod("processK900JsonMessage", JSONObject::class.java)
+        val receive = MentraLiveBase::class.java.getDeclaredMethod("processK900JsonMessage", JSONObject::class.java)
             .apply { isAccessible = true }
         val events = mutableListOf<Map<String, Any>>()
         val sink = Bridge.addEventSink { name, values -> if (name == "settings_ack") events.add(values) }

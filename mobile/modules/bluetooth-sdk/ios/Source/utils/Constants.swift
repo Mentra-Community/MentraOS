@@ -8,10 +8,6 @@ struct DeviceTypes {
     /// Not pairable, and not in `ALL`.
     static let UNSUPPORTED = "Unsupported Mentra"
 
-    /// Mentra Live and Mentra Live 2 share MentraLive: one Bluetooth implementation for both.
-    static func isMentraLive(_ type: String?) -> Bool {
-        type == LIVE || type == LIVE_2
-    }
     static let MACH1 = "Mentra Mach1"
     static let Z100 = "Vuzix Z100"
     static let NEX = "Mentra Display"
