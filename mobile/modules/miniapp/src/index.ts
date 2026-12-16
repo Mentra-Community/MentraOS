@@ -34,7 +34,15 @@ export type {
   FormCondition,
   FormVariant,
 } from "./modules/configuration"
-export {CONFIGURATION_ICONS, CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
+export {
+  CONFIGURATION_ICONS,
+  CONTROLLER_TYPES,
+  controllersOf,
+  fieldAsItStands,
+  freshFormId,
+  matchKey,
+  parsePlace,
+} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
@@ -122,6 +130,7 @@ export type {
   CameraFovResult,
   CameraRoiPosition,
   CameraSession,
+  CameraTransportData,
   CameraWarmUp,
   CameraLightHold,
   CloudPhotoTaken,
@@ -184,6 +193,7 @@ export type {
   InstallMiniappResult,
   InstallMiniappFailureReason,
   MiniappHardwareRequirement,
+  HostScreen,
 } from "./modules/miniapps"
 export type {ActionContext, ActionHandler, InvokeOptions} from "./modules/actions"
 
@@ -283,4 +293,4 @@ export {
 // Permission types
 export type {PermissionType, PermissionRecord} from "./session"
 
-export type {WakeWordEvent} from "./modules/mic"
+export type {WakeWordEvent, WakeWordOverrides, WakeWordSensitivity} from "./modules/mic"

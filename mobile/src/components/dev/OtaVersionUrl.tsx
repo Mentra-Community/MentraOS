@@ -6,6 +6,7 @@ import GlassView from "@/components/ui/GlassView"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate, type TxKeyPath} from "@/i18n"
 import {
+  getOtaManifestUrlBuildDefault,
   OTA_MANIFEST_OVERRIDE_SETTING,
   otaManifestOverrideModels,
   SETTINGS,
@@ -56,6 +57,9 @@ export default function OtaVersionUrl() {
     },
   }
   const [savedUrls, setSavedUrls] = useSetting(SETTINGS.saved_ota_version_urls.key)
+  // What a model without an override gets: Mentra Dev's build-time default (an index for both models), or the pin.
+  const buildDefault = getOtaManifestUrlBuildDefault()
+  const fallback = buildDefault ? `${buildDefault} (this build's default)` : "this build's pinned manifest"
 
   // Ensure savedUrls is always an array
   const bookmarks: SavedUrl[] = Array.isArray(savedUrls) ? savedUrls : []
@@ -200,9 +204,7 @@ export default function OtaVersionUrl() {
         </Text>
         {(Object.keys(MODEL_NAMES) as OtaManifestModel[]).map((model) => (
           <View key={model} style={themed($modelRow)}>
-            <Text style={themed($modelText)}>
-              {`${MODEL_NAMES[model]}: ${overrides[model].url ?? "this build's pinned manifest"}`}
-            </Text>
+            <Text style={themed($modelText)}>{`${MODEL_NAMES[model]}: ${overrides[model].url ?? fallback}`}</Text>
             {overrides[model].url && (
               <Button
                 text="Reset"

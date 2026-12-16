@@ -246,3 +246,15 @@ test("new listeners get the current status immediately", async () => {
   expect(latest).toEqual({code: "fr", language: "fr-FR", state: "ready"})
   off()
 })
+
+test("preload at start-up loads the picked model without demand, and never downloads", async () => {
+  await coordinator.preload()
+  expect(events).toEqual(["restart fr"])
+  expect(coordinator.getModelStatus().state).toBe("idle")
+  expect(coordinator.isActive()).toBe(false)
+
+  events.length = 0
+  downloaded.delete("fr")
+  await coordinator.preload()
+  expect(events).toEqual([])
+})

@@ -14,7 +14,9 @@ const mockIncidentRequest = jest.fn()
 const mockLoadAuthoringMiniapp = jest.fn()
 const mockPublishPermissionStatus = jest.fn()
 const mockRequestAttendedPermissions = jest.fn()
-jest.mock("@/services/attendedPermissionRequest", () => ({requestAttendedPermissions: (...args: unknown[]) => mockRequestAttendedPermissions(...args)}))
+jest.mock("@/services/attendedPermissionRequest", () => ({
+  requestAttendedPermissions: (...args: unknown[]) => mockRequestAttendedPermissions(...args),
+}))
 jest.mock("@/services/permissionStatusRequest", () => ({
   publishPermissionStatusRequest: (...args: unknown[]) => mockPublishPermissionStatus(...args),
 }))
@@ -183,9 +185,15 @@ const incidentUrl =
   "com.mentra://test/submit-incident-report?alert_id=run-1&failure_code=ota_failed&failure_message=failed%20%26%20stopped"
 
 it("handles passive permission status without auth, modal, or navigation", async () => {
-  render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
   const url = "com.mentra://test/permissions?request_id=read-1"
-  await act(async () => { await processUrl(url) })
+  await act(async () => {
+    await processUrl(url)
+  })
   expect(mockPublishPermissionStatus).toHaveBeenCalledWith(url)
   expect(mockGetSession).not.toHaveBeenCalled()
   expect(mockIncidentRequest).not.toHaveBeenCalled()
@@ -504,20 +512,34 @@ it("does not install a miniapp without a signed-in session", async () => {
 })
 
 it("consumes an auth-deferred authoring link immediately after sign-in exactly once", async () => {
-  render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-  const url = "com.mentra://test/load-miniapp?package=com.mentra.notes&version=1.0.27&url=http%3A%2F%2Flocal%2Fbundle.zip"
-  await act(async () => {await processUrl(url)})
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
+  const url =
+    "com.mentra://test/load-miniapp?package=com.mentra.notes&version=1.0.27&url=http%3A%2F%2Flocal%2Fbundle.zip"
+  await act(async () => {
+    await processUrl(url)
+  })
   expect(mockLoadAuthoringMiniapp).not.toHaveBeenCalled()
   mockGetSession.mockResolvedValue({is_error: () => false, value: {token: "test-session"}})
   mockRequestAttendedPermissions.mockResolvedValue({requestId: "batch-1"})
   mockPendingRoute = null
-  await act(async () => {await processUrl(url, false, true); await processUrl(url)})
+  await act(async () => {
+    await processUrl(url, false, true)
+    await processUrl(url)
+  })
   expect(mockLoadAuthoringMiniapp).toHaveBeenCalledTimes(1)
 })
 
 it("consumes a cold-start authoring link during the startup delay exactly once", async () => {
   mockGetSession.mockResolvedValue({is_error: () => false, value: {token: "test-session"}})
-  render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
   let startup: Promise<void>
   await act(async () => {
     startup = processUrl(authoringUrl, true)
@@ -537,7 +559,11 @@ it("consumes a cold-start authoring link during the startup delay exactly once",
 
 it("ignores a duplicate native event while the cold-start pending route remains set", async () => {
   mockGetSession.mockResolvedValue({is_error: () => false, value: {token: "test-session"}})
-  render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
   let startup: Promise<void>
   await act(async () => {
     startup = processUrl(authoringUrl, true)
@@ -554,10 +580,20 @@ it("ignores a duplicate native event while the cold-start pending route remains 
 })
 
 it("claims a pending replay before concurrent authentication completes", async () => {
-  render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-  await act(async () => {await processUrl(authoringUrl)})
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
+  await act(async () => {
+    await processUrl(authoringUrl)
+  })
   let authenticated!: (value: unknown) => void
-  mockGetSession.mockReturnValue(new Promise(resolve => {authenticated = resolve}))
+  mockGetSession.mockReturnValue(
+    new Promise((resolve) => {
+      authenticated = resolve
+    }),
+  )
   let first: Promise<void>
   await act(async () => {
     first = processUrl(authoringUrl, false, true)
@@ -584,9 +620,16 @@ it("opens Super Settings for an authenticated user", async () => {
 })
 
 it("explicit attended route requests without auth, an extra page, or splash and leaves passive status separate", async () => {
-  render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-  const url = "com.mentra://test/request-permissions?request_id=batch-1&readback_id=read-1&features=camera&timeout_ms=1000"
-  await act(async () => { await processUrl(url) })
+  render(
+    <DeeplinkProvider>
+      <Probe />
+    </DeeplinkProvider>,
+  )
+  const url =
+    "com.mentra://test/request-permissions?request_id=batch-1&readback_id=read-1&features=camera&timeout_ms=1000"
+  await act(async () => {
+    await processUrl(url)
+  })
   expect(mockRequestAttendedPermissions).toHaveBeenCalledWith(url)
   expect(mockPublishPermissionStatus).not.toHaveBeenCalled()
   expect(mockGetSession).not.toHaveBeenCalled()
@@ -604,27 +647,44 @@ describe("the Settings link", () => {
     mockMiniappsList.mockReturnValue([settings])
   })
 
-  it.each(["com.mentra://settings", "com.mentra:///settings", "/settings"])("starts Settings from %s before opening its existing overlay", async (url) => {
-    let completeStart!: (started: boolean) => void
-    mockMiniappsStart.mockReturnValueOnce(new Promise<boolean>((resolve) => {completeStart = resolve}))
-    render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-    await act(async () => {
-      const opening = processUrl(url)
-      await Promise.resolve()
-      expect(mockSetForeground).not.toHaveBeenCalled()
-      completeStart(true)
-      await opening
-    })
-    expect(mockMiniappsStart).toHaveBeenCalledWith(settings, {trigger: "user", skipNavigation: true})
-    expect(mockSetForeground).toHaveBeenCalledWith(settings.packageName)
-    expect(mockPush).not.toHaveBeenCalled()
-    expect(mockReplaceAll).not.toHaveBeenCalled()
-  })
+  it.each(["com.mentra://settings", "com.mentra:///settings", "/settings"])(
+    "starts Settings from %s before opening its existing overlay",
+    async (url) => {
+      let completeStart!: (started: boolean) => void
+      mockMiniappsStart.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          completeStart = resolve
+        }),
+      )
+      render(
+        <DeeplinkProvider>
+          <Probe />
+        </DeeplinkProvider>,
+      )
+      await act(async () => {
+        const opening = processUrl(url)
+        await Promise.resolve()
+        expect(mockSetForeground).not.toHaveBeenCalled()
+        completeStart(true)
+        await opening
+      })
+      expect(mockMiniappsStart).toHaveBeenCalledWith(settings, {trigger: "user", skipNavigation: true})
+      expect(mockSetForeground).toHaveBeenCalledWith(settings.packageName)
+      expect(mockPush).not.toHaveBeenCalled()
+      expect(mockReplaceAll).not.toHaveBeenCalled()
+    },
+  )
 
   it("preserves the current page when the normal miniapp start is refused", async () => {
     mockMiniappsStart.mockResolvedValueOnce(false)
-    render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-    await act(async () => {await processUrl("com.mentra://settings")})
+    render(
+      <DeeplinkProvider>
+        <Probe />
+      </DeeplinkProvider>,
+    )
+    await act(async () => {
+      await processUrl("com.mentra://settings")
+    })
     expect(mockMiniappsStart).toHaveBeenCalledTimes(1)
     expect(mockSetForeground).not.toHaveBeenCalled()
     expect(mockPush).not.toHaveBeenCalled()
@@ -632,8 +692,14 @@ describe("the Settings link", () => {
 
   it("preserves the current page when Settings is not registered", async () => {
     mockMiniappsList.mockReturnValueOnce([])
-    render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-    await act(async () => {await processUrl("com.mentra://settings")})
+    render(
+      <DeeplinkProvider>
+        <Probe />
+      </DeeplinkProvider>,
+    )
+    await act(async () => {
+      await processUrl("com.mentra://settings")
+    })
     expect(mockMiniappsStart).not.toHaveBeenCalled()
     expect(mockSetForeground).not.toHaveBeenCalled()
     expect(mockPush).not.toHaveBeenCalled()
@@ -641,8 +707,14 @@ describe("the Settings link", () => {
 
   it("keeps authentication required instead of opening Settings while signed out", async () => {
     mockGetSession.mockResolvedValueOnce({is_error: () => false, value: {token: undefined}})
-    render(<DeeplinkProvider><Probe /></DeeplinkProvider>)
-    await act(async () => {await processUrl("com.mentra://settings")})
+    render(
+      <DeeplinkProvider>
+        <Probe />
+      </DeeplinkProvider>,
+    )
+    await act(async () => {
+      await processUrl("com.mentra://settings")
+    })
     expect(mockMiniappsStart).not.toHaveBeenCalled()
     expect(mockSetForeground).not.toHaveBeenCalled()
     expect(mockPush).not.toHaveBeenCalled()
@@ -726,7 +798,8 @@ describe("miniapp install links", () => {
     await act(async () => {
       await processUrl(url)
     })
-    expect(mockStartMiniappInstallFromLink).toHaveBeenCalledWith(url, "link")
+    // A dev link opens at once, never asking.
+    expect(mockStartMiniappInstallFromLink).toHaveBeenCalledWith(url, "link", {direct: url.includes("/dev/")})
     expect(mockSetSplashEnabled).not.toHaveBeenCalled()
     expect(mockPush).not.toHaveBeenCalled()
     expect(mockReplaceAll).not.toHaveBeenCalled()
@@ -745,6 +818,7 @@ describe("miniapp install links", () => {
     expect(mockStartMiniappInstallFromLink).toHaveBeenCalledWith(
       "https://apps.mentra.glass/open?url=https%3A%2F%2Fnotes.example.com%2F",
       "link",
+      {direct: false},
     )
   })
 

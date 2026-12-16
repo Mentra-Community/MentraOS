@@ -449,3 +449,32 @@ describe("useStart", () => {
     expect(launches.map((launch) => launch.outcome)).toEqual(["failed"])
   })
 })
+
+describe("a start for a system miniapp", () => {
+  const caller: ClientApp = {
+    ...target,
+    packageName: "com.test.assistant",
+    name: "Assistant",
+    type: "standard",
+    running: true,
+  }
+  const other: ClientApp = {...target, packageName: "com.test.other", name: "Other", type: "standard", running: true}
+  const gallery: ClientApp = {
+    ...target,
+    packageName: "com.test.gallery",
+    name: "Gallery",
+    type: "standard",
+    local: false,
+    offline: true,
+  }
+
+  test("leaves the system miniapp that asked running, and stops the other standard miniapps", async () => {
+    apps.setState({apps: [gallery, caller, other]})
+    expect(await apps.getState().start(gallery, {skipNavigation: true, spare: caller.packageName})).toBe(true)
+    expect(apps.getState().apps.map((app) => [app.packageName, app.running])).toEqual([
+      [gallery.packageName, true],
+      [caller.packageName, true],
+      [other.packageName, false],
+    ])
+  })
+})

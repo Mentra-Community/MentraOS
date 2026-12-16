@@ -535,11 +535,32 @@ object NavigationManager {
       )
       replaySession = session
       replayer = nav.mapboxReplayer
-      nav.startReplayTripSession()
+      nav.startReplayTripSession(withForegroundService = canStartLocationForegroundService())
       session.onAttached(nav)
     } else {
-      nav.startTripSession()
+      nav.startTripSession(withForegroundService = canStartLocationForegroundService())
     }
+  }
+
+  /**
+   * Whether Mapbox may start its own NavigationNotificationService, a
+   * foreground service of type location. Android 14+ refuses to start one
+   * unless the app is in the foreground: from the background (screen off, a
+   * miniapp invoking start_navigation) the service's startForeground throws a
+   * SecurityException on the main thread and kills the whole process. So
+   * Mapbox's service is only started while an activity of ours is visible.
+   * In the background the trip runs without it: location keeps flowing
+   * through the Mentra App's own foreground service, which already holds the
+   * location type it took while the app was in the foreground.
+   */
+  private fun canStartLocationForegroundService(): Boolean {
+    val info = android.app.ActivityManager.RunningAppProcessInfo()
+    android.app.ActivityManager.getMyMemoryState(info)
+    val foreground = info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    if (!foreground) {
+      Log.w(TAG, "app not in the foreground (importance=${info.importance}): starting the trip session without Mapbox's foreground service")
+    }
+    return foreground
   }
 
   /**
@@ -565,7 +586,7 @@ object NavigationManager {
       // provider again, so the next onLocation fix is the user's true spot.
       nav.setNavigationRoutes(emptyList())
       nav.stopTripSession()
-      nav.startTripSession()
+      nav.startTripSession(withForegroundService = canStartLocationForegroundService())
       Log.d(TAG, "sim arrival — handed location source back to real GPS")
     } catch (e: Throwable) {
       Log.w(TAG, "returnToRealLocationAfterSimArrival failed: ${e.message}")

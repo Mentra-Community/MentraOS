@@ -17,8 +17,8 @@ export default function MiniappDeveloperUrlScreen() {
   const [url, setUrl] = useState("")
   const [loading, setLoading] = useState(false)
 
-  // Every miniapp URL installs as any link does, through the install sheet: a local address (the URL `mentra dev`
-  // prints) installs as a development build, and opens.
+  // A pasted URL opens as a dev link does: the miniapp's screen comes up at once, with nothing to press, and its dev
+  // copy installs or updates under it. A local address (the URL `mentra dev` prints) installs as a development build.
   const handleLoadUrl = async () => {
     const trimmed = url.trim()
     if (!trimmed) {
@@ -29,7 +29,7 @@ export default function MiniappDeveloperUrlScreen() {
     }
     setLoading(true)
     try {
-      await startMiniappInstallFromLink(trimmed, "paste")
+      await startMiniappInstallFromLink(trimmed, "link", {direct: true})
     } finally {
       setLoading(false)
     }

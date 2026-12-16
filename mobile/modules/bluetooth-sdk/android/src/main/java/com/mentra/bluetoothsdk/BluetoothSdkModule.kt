@@ -1011,9 +1011,9 @@ class BluetoothSdkModule : Module() {
         // never on the shared Expo AsyncFunctionQueue, which every other native call
         // (and every miniapp) waits behind.
 
-        AsyncFunction("setWakeWordDetection") Coroutine { enabled: Boolean, modelDir: String? ->
+        AsyncFunction("setWakeWordDetection") Coroutine { enabled: Boolean, modelDir: String?, engine: String? ->
             withContext(Dispatchers.IO) {
-                com.mentra.bluetoothsdk.stt.WakeWordDetector.configure(enabled, modelDir)
+                com.mentra.bluetoothsdk.stt.WakeWordDetector.configure(enabled, modelDir, engine)
             }
         }
 

@@ -407,6 +407,8 @@ public final class JSCRuntime: NSObject {
             contexts[packageName] = nil
             return r
         }
+        // Its sockets outlive the context otherwise: nothing in the dead context can close them.
+        JSCPolyfillBridge.closeSockets(packageName: packageName)
         guard let record else { return }
         record.queue.sync {
             // 1) Cancel every scheduled timer (setTimeout/setInterval

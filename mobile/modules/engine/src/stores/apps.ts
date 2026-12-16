@@ -33,6 +33,7 @@ import {nativeMiniappExecution} from "../services/NativeMiniappExecution"
 import {noteMiniappOpened} from "../services/runningUpdatePrompt"
 import {isMiniappAvailable} from "../runtime/bootstrap"
 import {resolveHiddenStatus} from "./appVisibility"
+import {appsToStop} from "../services/hostScreens"
 import {SETTINGS, useSettingsStore} from "./settings"
 import BluetoothSdk from "@mentra/bluetooth-sdk"
 
@@ -56,6 +57,12 @@ export interface StartOptions {
    * Every other start of a miniapp that isn't running waits (`MiniappLauncher.waitForUpdate`).
    */
   checkForUpdate?: boolean
+  /**
+   * A running miniapp that this start leaves running even when the one starting is a standard app: the system
+   * miniapp that asked for it (`session.miniapps`), which goes on running beside what it opened, as it does when it
+   * opens a local miniapp.
+   */
+  spare?: string
 }
 
 /** Host seams for a start. The refusal explanations are only for a person's own start. */
@@ -83,6 +90,21 @@ export interface AppStoreHooks {
    * animation always plays.
    */
   onOpenRequested?: (app: ClientApp, opts?: StartOptions) => void
+  /**
+   * A system miniapp asked to bring one of the host's own built-in screens (an `offline` app such as Settings or
+   * Gallery) to the front, after it started. The host shows it the way a tap on Home does. Without this hook the
+   * engine foregrounds it in the overlay.
+   */
+  showBuiltInScreen?: (app: ClientApp) => void | Promise<void>
+  /** A system miniapp asked to show the host's Home screen. Without this hook the engine clears the foreground. */
+  showHome?: () => void | Promise<void>
+  /**
+   * A system miniapp asked for one page of the Mentra App's Settings by route (`miniapp_settings_page_open`). The host answers how: `"hosted"`, a page of the Settings screen, which the
+   * host queued to show once Settings comes to the front (the engine then opens Settings as usual); `"shown"`, a page
+   * outside it (a miniapp's own settings page, the glasses' Wi-Fi) that the host has already shown; or `false`, a route
+   * that is no settings page. Without this hook the request answers NOT_IMPLEMENTED.
+   */
+  openSettingsPage?: (route: string) => "hosted" | "shown" | false | Promise<"hosted" | "shown" | false>
 }
 
 let hostHooks: AppStoreHooks = {}
@@ -101,6 +123,11 @@ const uninstallingPackages = new Set<string>()
 
 export function installAppStoreHooks(hooks: AppStoreHooks): void {
   hostHooks = {...hostHooks, ...hooks}
+}
+
+/** The hooks the host installed: the runtime reads them to show a host screen a system miniapp asked for. */
+export function appStoreHooks(): Readonly<AppStoreHooks> {
+  return hostHooks
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +159,8 @@ interface AppStatusState {
   stop: (packageName: string) => Promise<void>
   setForeground: (packageName: string) => Promise<void>
   clearForeground: () => void
-  stopAll: () => AsyncResult<void, Error>
+  /** Stop every running app and open Mentra App screen (Settings, Gallery), except the packages in `except`. */
+  stopAll: (opts?: {except?: string[]}) => AsyncResult<void, Error>
   install: (url: string, opts?: {versionOverride?: string}) => AsyncResult<void, Error>
   uninstall: (packageName: string, version?: string, options?: UninstallOptions) => AsyncResult<void, Error>
   saveScreenshot: (packageName: string, screenshot: string) => Promise<void>
@@ -589,7 +617,7 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
     await oneStartAtATime(async () => {
       if (app.type === "standard") {
         const runningForeground = get().apps.filter(
-          (a) => a.running && a.type === "standard" && a.packageName !== packageName,
+          (a) => a.running && a.type === "standard" && a.packageName !== packageName && a.packageName !== opts?.spare,
         )
         for (const r of runningForeground) {
           await get().stop(r.packageName)
@@ -717,11 +745,13 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
     }))
   },
 
-  stopAll: () => {
+  stopAll: (opts) => {
     return Res.try_async(async () => {
-      const running = get().apps.filter((a) => a.running)
-      for (const a of running) {
-        await get().stop(a.packageName)
+      const state = get()
+      for (const packageName of appsToStop(state.apps, state.foregroundedPackage, opts?.except)) {
+        // A screen in front closes as the capsule's X closes it, so it isn't left on top stopped.
+        if (get().foregroundedPackage === packageName) get().clearForeground()
+        await get().stop(packageName)
       }
     })
   },
@@ -747,7 +777,9 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
           operation: "remove",
           source: options?.fleetSource ?? "url",
           ...(removed ? {fromVersion: removed} : {}),
-          ...(res.is_error() ? {outcome: "failed" as const, reason: "unknown" as const} : {outcome: "succeeded" as const}),
+          ...(res.is_error()
+            ? {outcome: "failed" as const, reason: "unknown" as const}
+            : {outcome: "succeeded" as const}),
         })
         if (res.is_error()) throw res.error
         // A copy installed again later shows on Home, whatever was chosen for the copy just removed.

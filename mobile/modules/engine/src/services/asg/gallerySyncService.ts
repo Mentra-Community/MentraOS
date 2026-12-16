@@ -39,6 +39,7 @@ import {validateCaptureMetadataForDownload} from "./galleryMediaValidation"
 import {emitGalleryNotice} from "./galleryNotices"
 import {galleryTransferLedger} from "./galleryTransferLedger"
 import {cameraRollExportCoordinator} from "./cameraRollExportCoordinator"
+import {orderCapturesForTransfer, orderFilesForTransfer, runCaptureTransfers} from "./gallerySyncTransferOrder"
 
 // Timing constants
 const TIMING = {
@@ -974,21 +975,17 @@ class GallerySyncService {
 
       if (useCaptures) {
         // New capture-aware sync path
-        const captures: CaptureGroup[] = syncData.captures!
+        // Smallest first; the gallery still lists them by capture time. The saved queue uses
+        // this same order so its resume index matches the transfer loop.
+        const captures: CaptureGroup[] = orderCapturesForTransfer(syncData.captures!)
         console.log(
           `[GallerySyncService]   📊 Found ${captures.length} captures to download (api_version=${syncData.api_version})`,
         )
-
-        captures.slice(0, 5).forEach((c: CaptureGroup, idx: number) => {
-          console.log(
-            `[GallerySyncService]      ${idx + 1}. ${c.capture_id} (${c.type}, ${c.files.length} files, ${(
-              c.total_size / 1024
-            ).toFixed(1)} KB)`,
-          )
-        })
-        if (captures.length > 5) {
-          console.log(`[GallerySyncService]      ... and ${captures.length - 5} more captures`)
-        }
+        console.log(
+          `[GallerySyncService]   ↕️ Transfer order (smallest first): ${captures
+            .map((c) => `${c.capture_id}=${c.total_size}B@${c.timestamp}`)
+            .join(", ")}`,
+        )
 
         // Build a PhotoInfo[] for the store (one per capture, using primary file info)
         const capturePhotoInfos: PhotoInfo[] = captures.map((c) => {
@@ -1022,7 +1019,7 @@ class GallerySyncService {
         await this.executeCaptureDownload(captures, syncData.server_time, signal)
       } else {
         // Legacy flat file sync path
-        const filesToSync = syncData.changed_files
+        const filesToSync = orderFilesForTransfer(syncData.changed_files)
         // Count only user-visible media files (exclude HDR brackets and IMU sidecars)
         const userVisibleCount = filesToSync.filter(
           (f: any) => !f.name?.match(/_ev-?\d+\.(jpg|jpeg)$/i) && !f.name?.match(/\.imu\.json$/i),
@@ -1393,35 +1390,29 @@ class GallerySyncService {
     const shouldProcessImages = useSettingsStore.getState().getSetting(SETTINGS.media_post_processing.key)
 
     try {
-      for (let i = 0; i < captures.length; i++) {
-        const capture = captures[i]
-
-        // Check cancellation
-        if (signal?.aborted) {
-          throw new Error("Sync cancelled")
-        }
-
-        // Update store progress
-        const currentStore = useGallerySyncStore.getState()
-        if (i > 0) {
-          // Mark previous capture as complete
-          currentStore.onFileComplete(captures[i - 1].capture_id)
-          await localStorageService.updateSyncQueueIndex(i)
-        }
-        if (signal?.aborted) return
-        currentStore.setCurrentFile(capture.capture_id, 0)
-
-        try {
+      const outcome = await runCaptureTransfers(captures, {
+        isAborted: () => !!signal?.aborted,
+        before: async (capture, i) => {
+          const currentStore = useGallerySyncStore.getState()
+          if (i > 0) {
+            // Mark previous capture as complete
+            currentStore.onFileComplete(captures[i - 1].capture_id)
+            await localStorageService.updateSyncQueueIndex(i)
+          }
+          if (signal?.aborted) return false
+          currentStore.setCurrentFile(capture.capture_id, 0)
           console.log(
             `[GallerySyncService]   📦 Downloading capture ${i + 1}/${captures.length}: ${capture.capture_id} (${
               capture.files.length
-            } files)`,
+            } files, ${capture.total_size} bytes)`,
           )
-
+          return true
+        },
+        download: async (capture, i) => {
           validateCaptureMetadataForDownload(capture)
-
-          // Download all files in this capture
-          const result = await asgCameraApi.downloadCapture(
+          // Every file of the capture is written to a staging path, verified, then renamed
+          // to its final path before this resolves.
+          return asgCameraApi.downloadCapture(
             capture,
             (bytesDownloaded, totalBytes) => {
               // Don't throw in progress callbacks — abort signal stops the download
@@ -1433,11 +1424,13 @@ class GallerySyncService {
             },
             signal,
           )
-
-          if (signal?.aborted) return
+        },
+        persist: async (capture, result) => {
+          await this.indexCaptureOnArrival(capture, result, defaultWearable)
+        },
+        after: (capture, result) => {
           // Mark 100% progress
-          const cs2 = useGallerySyncStore.getState()
-          cs2.onFileProgress(capture.capture_id, 100)
+          useGallerySyncStore.getState().onFileProgress(capture.capture_id, 100)
 
           totalSizeDownloaded += capture.total_size
           downloadedCount++
@@ -1465,9 +1458,8 @@ class GallerySyncService {
             deleteFromGlasses: [capture.capture_id],
             protocolVersion: capture.files.some((file) => !!file.etag) ? 3 : 2,
           })
-        } catch (captureError: any) {
-          if (signal?.aborted) return
-          if (captureError?.message === "Sync cancelled") throw captureError
+        },
+        onFailure: (capture, captureError: any) => {
           const errMsg = captureError?.message || captureError?.toString?.() || JSON.stringify(captureError)
           console.error(`[GallerySyncService]   ❌ Failed to download capture ${capture.capture_id}: ${errMsg}`)
           failedCount++
@@ -1475,10 +1467,10 @@ class GallerySyncService {
           if (capture.timestamp < oldestFailedTimestamp) {
             oldestFailedTimestamp = capture.timestamp
           }
-          const cs = useGallerySyncStore.getState()
-          cs.onFileFailed(capture.capture_id)
-        }
-      }
+          useGallerySyncStore.getState().onFileFailed(capture.capture_id)
+        },
+      })
+      if (outcome === "aborted") return
 
       if (signal?.aborted) return
       // Mark last capture as complete
@@ -1584,6 +1576,69 @@ class GallerySyncService {
   /**
    * Handle sync completion
    */
+  /**
+   * List a capture in the gallery as soon as its files are on disk, before post-processing,
+   * export or acknowledgement. Post-processing later rewrites the same row (keyed by capture id)
+   * with its output; if the sync stops first, the item stays listed. The transfer ledger is
+   * left at VERIFIED, so the next sync still processes and acknowledges it, reusing the file
+   * already on disk instead of downloading it again.
+   */
+  private async indexCaptureOnArrival(
+    capture: CaptureGroup,
+    result: {captureDir: string; primaryPath: string; thumbnailPath?: string},
+    glassesModel?: string,
+  ): Promise<void> {
+    let thumbnailPath = result.thumbnailPath
+    if (!thumbnailPath && capture.thumbnail_data && result.captureDir) {
+      try {
+        const path = `${result.captureDir}/.thumb.jpg`
+        const data = capture.thumbnail_data.startsWith("data:")
+          ? capture.thumbnail_data.split(",")[1]
+          : capture.thumbnail_data
+        await RNFS.writeFile(path, data, "base64")
+        thumbnailPath = path
+      } catch (error) {
+        console.warn(`[GallerySyncService] Could not save thumbnail for ${capture.capture_id}:`, error)
+      }
+    }
+    // Post-processing rewrites this row with the size of its final output.
+    const primary = capture.files.find((file) => file.role === "primary") || capture.files[0]
+    const downloadedFile = localStorageService.convertToDownloadedFile(
+      {
+        name: capture.capture_id,
+        url: "",
+        download: "",
+        size: primary?.size || capture.total_size,
+        modified: capture.timestamp,
+        is_video: capture.type === "video",
+        duration: capture.duration,
+      },
+      result.primaryPath,
+      thumbnailPath,
+      glassesModel,
+    )
+    downloadedFile.capture_id = capture.capture_id
+    await localStorageService.saveDownloadedFile(downloadedFile)
+
+    const fileUrl = (path: string) => (path.startsWith("file://") ? path : `file://${path}`)
+    const store = useGallerySyncStore.getState()
+    const queued = store.queue.find((item) => item.name === capture.capture_id)
+    if (queued) {
+      store.updateFileInQueue(capture.capture_id, {
+        ...queued,
+        url: fileUrl(result.primaryPath),
+        download: fileUrl(result.primaryPath),
+        filePath: result.primaryPath,
+        thumbnailPath: thumbnailPath ? fileUrl(thumbnailPath) : queued.thumbnailPath,
+      })
+    }
+    console.log(
+      `[GallerySyncService]   💾 Saved on arrival: ${capture.capture_id} (${capture.total_size} bytes, captured ${
+        capture.timestamp
+      }) -> ${result.primaryPath}`,
+    )
+  }
+
   private async onSyncComplete(downloadedCount: number, failedCount: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
     console.log("[GallerySyncService] ========================================")

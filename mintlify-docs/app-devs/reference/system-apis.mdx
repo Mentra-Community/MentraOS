@@ -19,6 +19,12 @@ System miniapps can discover other miniapps, control their lifecycle, invoke
 the actions those miniapps expose, and use a small set of privileged device
 controls.
 
+To develop a system miniapp from a dev server, open **Settings → Miniapp
+Developer → System miniapp development** in the Mentra Dev app (or a local
+debug build) and enter its package name. That package's dev build (`@dev` or
+`@local`) is then a system caller on that phone; no other app is, and release
+builds of the Mentra App ignore the setting.
+
 ## Discover and control miniapps
 
 `session.miniapps` lists installed miniapps and starts or stops them.
@@ -38,10 +44,13 @@ await session.miniapps.stop("com.mentra.todo");
 
 | Method | Returns | Notes |
 |---|---|---|
-| `list(options?)` | `Promise<MiniappInfo[]>` | `options.includeIncompatible` defaults to `false`. Each entry carries its declared `actions`. |
+| `list(options?)` | `Promise<MiniappInfo[]>` | `options.includeIncompatible` defaults to `false`. Each entry carries its declared `actions`, and its `kind`: `"miniapp"`, or `"host-screen"` for one of the Mentra App's own screens (Settings, Gallery), which counts as `running` while it is open and is stopped by its package name like any app. |
 | `start(packageName)` | `Promise<void>` | Background-spawn; no foreground change. |
 | `open(packageName)` | `Promise<void>` | Start and foreground the miniapp's phone UI. |
 | `stop(packageName)` | `Promise<void>` | Stop a running miniapp. |
+| `openHostScreen(screen)` | `Promise<void>` | Show one of the Mentra App's own screens: `"home"`, `"settings"` or `"gallery"`. Miniapps keep running. Gallery with no glasses paired rejects with `APP_NOT_COMPATIBLE` ("Gallery needs paired glasses"); an older Mentra App rejects with `NeedsNewerMentraAppError`. |
+| `openSettingsPage(route)` | `Promise<void>` | Show one page of the Mentra App's Settings by its route, such as `"/miniapps/settings/privacy"` or `"/miniapps/settings/debug"`, over Settings' first page; `"/applet/settings?packageName=<package>"` shows a miniapp's settings page. A route that is no settings page rejects with `INVALID_ARGUMENT`; an older Mentra App rejects with `NeedsNewerMentraAppError`. |
+| `checkPermissions(packageName)` | `Promise<{required, missing}>` | The OS permissions the miniapp requires (`microphone`, `location`, ...) and which this phone hasn't granted. `open()` skips the prompt a tap on its icon shows, so a caller that opens apps for the person checks first. An older Mentra App rejects with `NOT_IMPLEMENTED`. |
 
 Each `MiniappInfo` also reports `system` (the Mentra App build ships this
 miniapp). Actions declared with `"audience": "host"` are not listed.
@@ -140,3 +149,19 @@ await session.glasses.setWifiAdbState(false); // disable
 | Method | Returns | Notes |
 |---|---|---|
 | `setWifiAdbState(enabled)` | `Promise<void>` | Mentra Live only; other models no-op. SYSTEM-only. |
+
+### Wake word sensitivity
+
+`session.mic.setWakeWordSensitivity` chooses how easily the phone's "Hey
+Mentra" wakes: `"low"` (fewer false wakes, more misses), `"normal"` (the
+default) or `"high"` (fewer misses, more false wakes). It is one setting for the
+whole phone, which no miniapp owns, so only system miniapps can change it;
+other callers get `NOT_PERMITTED`. The caller also declares `MICROPHONE`.
+
+```ts
+await session.mic.setWakeWordSensitivity("low");
+```
+
+| Method | Returns | Notes |
+|---|---|---|
+| `setWakeWordSensitivity(level, overrides?)` | `Promise<void>` | `overrides` (`strongScore`, `strongFrames`, `cooldownMs`) replace single values of the preset; leave them out to clear them. SYSTEM-only. |

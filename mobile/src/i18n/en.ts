@@ -1049,6 +1049,19 @@ const en = {
     scanSubtitle: "Scan the QR code your dev server prints",
     loadUrlLabel: "Load Miniapp from URL",
     loadUrlSubtitle: "Enter a dev server URL to load a miniapp",
+    systemDevTitle: "System miniapp development",
+    systemDevSubtitle: "Let the dev builds of these packages use the system miniapp APIs on this phone. Enter package names, separated by commas, or tap a dev miniapp to add it.",
+    systemDevOff: "Turn off",
+    wakeWordTitle: "Wake word",
+    wakeWordHandlerSubtitle:
+      "Send “Hey Mentra” detections to one package only. Every miniapp still sees the detector's status. Enter its package name or pick a dev miniapp.",
+    wakeWordClassicLabel: "Keyword spotter only",
+    wakeWordClassicSubtitle:
+      "Wake on the keyword spotter alone, without the Hey Mentra model confirming each detection.",
+    wakeWordKeywordsSubtitle:
+      "Keywords for the wake-word spotter, one per line: pronunciation, :boost, #threshold, @label. Empty uses the built-in list.",
+    wakeWordKeywordsSave: "Save keywords",
+    wakeWordKeywordsDefault: "Use built-in keywords",
   },
   transcription: {
     downloadModelToEnableLocalTranscription: "Download a model to enable local transcription",
@@ -1348,6 +1361,9 @@ const en = {
     stillOffIos: "Wi-Fi is still off. Tap Open Settings again, go to Wi-Fi, turn it on, then return to Mentra.",
     onTitle: "Wi-Fi is on",
     onMessage: "Continuing the call.",
+    photosTitle: "Turn on Wi-Fi",
+    photosReason: "Photos from your glasses are faster over Wi-Fi.",
+    notNow: "Not now",
   },
   common: {
     miniappUiUnavailable: "This miniapp has no page to display. You can minimize or close it.",

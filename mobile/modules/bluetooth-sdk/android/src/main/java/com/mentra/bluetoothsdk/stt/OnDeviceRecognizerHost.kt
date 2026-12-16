@@ -4,8 +4,10 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
 /**
- * Owns the one on-device speech recognizer and loads it only while on-device transcription is
- * in demand.
+ * Owns the one on-device speech recognizer. It is loaded while on-device transcription is in
+ * demand, and also while it is [resident]: the host keeps it loaded from start-up so that no
+ * session waits for a model load. A resident recognizer gets audio only while it is in demand
+ * ([listening]); when demand ends it is [pause]d (its utterance dropped), not released.
  *
  * - Models load on [loader], never on the audio thread and never while [lock] is held.
  * - A finished load is swapped in under [lock]; the replaced recognizer is released after the
@@ -14,7 +16,8 @@ import java.util.concurrent.Executor
  *   worker after the audio already queued to it).
  * - [current] and [isLoaded] are lock-free volatile reads, safe on the audio thread and on
  *   Expo's shared module queue.
- * - Demand ending releases the recognizer and discards any load still in flight.
+ * - Demand ending releases the recognizer and discards any load still in flight, unless it is
+ *   resident.
  */
 internal class OnDeviceRecognizerHost<R : Any>(
     private val selection: () -> Selection?,
@@ -22,6 +25,7 @@ internal class OnDeviceRecognizerHost<R : Any>(
     private val pathMatches: (R, String) -> Boolean,
     private val release: (R) -> Unit,
     private val loader: Executor,
+    private val pause: (R) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     /** The model to load: its stored path and language. */
@@ -38,9 +42,17 @@ internal class OnDeviceRecognizerHost<R : Any>(
     var current: R? = null
         private set
 
+    /** On-device transcription is in demand. Written under lock, read without it. */
+    @Volatile
+    private var demand = false
+
+    /** The recognizer to feed audio: the loaded one while transcription is in demand, else null. */
+    val listening: R?
+        get() = if (demand) current else null
+
     // Guarded by lock.
     private var currentSelection: Selection? = null
-    private var demand = false
+    private var resident = false
     private var generation = 0L
     private var pending: Pending? = null
 
@@ -51,18 +63,39 @@ internal class OnDeviceRecognizerHost<R : Any>(
     }
 
     /**
-     * On-device transcription demand changed. Gaining demand starts loading the selected model;
-     * losing it releases the recognizer and invalidates an in-flight load.
+     * On-device transcription demand changed. Gaining demand starts loading the selected model
+     * (if it isn't loaded already); losing it releases the recognizer and invalidates an in-flight
+     * load, unless the recognizer is resident.
      */
     fun setDemand(active: Boolean) {
-        val selected = if (active) selection() else null
+        val idle = update { if (demand == active) false else { demand = active; true } }
+        if (idle != null) pause(idle)
+    }
+
+    /**
+     * Keep the recognizer loaded without demand (true), so a session never waits on a model
+     * load, or load it only on demand again (false).
+     */
+    fun setResident(active: Boolean) {
+        update { if (resident == active) false else { resident = active; true } }
+    }
+
+    /**
+     * Apply [change] under the lock, then load or release to match it. Returns the recognizer to
+     * pause when demand ended while it stays loaded.
+     */
+    private fun update(change: () -> Boolean): R? {
+        val selected = selection()
         var toRelease: R? = null
         var settle: Pending? = null
+        var idle: R? = null
         synchronized(lock) {
-            if (demand == active) return
-            demand = active
-            if (active) {
-                if (selected != null && !(current != null && currentSelection == selected)) {
+            if (!change()) return null
+            if (demand || resident) {
+                if (!demand) idle = current
+                if (selected != null && !(current != null && currentSelection == selected) &&
+                    pending?.selection != selected
+                ) {
                     startLoadLocked(selected)
                 }
             } else {
@@ -80,17 +113,19 @@ internal class OnDeviceRecognizerHost<R : Any>(
             log("STT: on-device transcription demand ended; releasing the speech model")
             release(it)
         }
+        return idle
     }
 
     /**
-     * Load the selected model if on-device transcription is in demand. The future completes
-     * once that model is loaded (immediately when it already is, or when there is no demand)
+     * Load the selected model if on-device transcription is in demand or the recognizer is
+     * resident. The future completes once that model is loaded (immediately when it already is,
+     * or when it is neither)
      * and fails if loading fails.
      */
     fun restart(): CompletableFuture<Unit> {
         val selected = selection()
         synchronized(lock) {
-            if (!demand) return CompletableFuture.completedFuture(Unit)
+            if (!demand && !resident) return CompletableFuture.completedFuture(Unit)
             if (selected == null) {
                 return CompletableFuture<Unit>().apply {
                     completeExceptionally(IllegalStateException("No on-device speech model is selected"))

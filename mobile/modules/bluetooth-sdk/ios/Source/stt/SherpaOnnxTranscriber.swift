@@ -4,8 +4,10 @@ import Foundation
  * SherpaOnnxTranscriber handles real-time audio transcription using Sherpa-ONNX.
  *
  * It works fully offline and processes PCM audio in real-time to provide partial and final ASR results.
- * The recognizer exists only while on-device transcription is in demand: the demand-driven worker
- * loads the model Speech settings selected when demand starts and releases it when demand ends.
+ * The demand-driven worker loads the model Speech settings selected while on-device transcription is
+ * in demand, and also while the recognizer is resident: the SDK keeps it loaded from start-up so that
+ * no session waits for a model load, as on Android. A resident recognizer gets audio only while it is
+ * in demand; when demand ends its unfinished utterance is dropped and the model stays loaded.
  */
 class SherpaOnnxTranscriber {
     private static let TAG = "SherpaOnnxTranscriber"
@@ -41,13 +43,59 @@ class SherpaOnnxTranscriber {
         }
     )
 
-    /// Construct the worker on the manager's actor before audio can arrive.
-    init() {
+    // Guarded by stateLock.
+    private let stateLock = NSLock()
+    private var demand = false
+    private var resident = false
+
+    /// Construct the worker on the manager's actor before audio can arrive. A `resident`
+    /// recognizer starts loading the selected model now and keeps it loaded.
+    init(resident: Bool = false) {
         _ = worker
+        if resident { setResident(true) }
     }
 
+    /// On-device transcription demand changed. A resident recognizer stays loaded either way.
     func setActive(_ active: Bool) {
-        worker.setActive(active)
+        stateLock.lock()
+        let changed = demand != active
+        demand = active
+        let wasResident = resident
+        worker.setActive(demand || resident)
+        stateLock.unlock()
+        guard changed, wasResident else { return }
+        if active {
+            // The model was loaded without demand: load it again only if that load failed or
+            // Speech settings picked another model since, as a non-resident start would.
+            Task { _ = await self.loadSelected() }
+        } else {
+            dropUtterance()
+        }
+    }
+
+    /// Keep the recognizer loaded without demand (true), or load it only on demand again (false).
+    func setResident(_ value: Bool) {
+        stateLock.lock()
+        resident = value
+        worker.setActive(demand || resident)
+        stateLock.unlock()
+    }
+
+    private var listening: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return demand
+    }
+
+    /// Demand ended on a resident recognizer: forget what it heard so far, keep the model.
+    private func dropUtterance() {
+        Task {
+            _ = await self.worker.withCurrentProcessor { session, _ -> Bool in
+                session.recognizer.reset()
+                session.lastPartialResult = ""
+                return true
+            }
+        }
     }
 
     /// The application container changes between development builds, so a stored absolute path
@@ -208,11 +256,25 @@ class SherpaOnnxTranscriber {
         return loadedModelPath == Self.resolveModelPath(path)
     }
 
-    /// Reload the selected model when on-device transcription is in demand. Returns false only
-    /// when the reload failed; true once it loaded or when there is no demand.
+    /// Load the selected model when on-device transcription is in demand or the recognizer is
+    /// resident. Returns false only when that load failed; true once it is loaded (at once when
+    /// it already is, as on Android) or when there is neither demand nor residency.
     func restart() async -> Bool {
-        let state = await worker.restartAndAwaitLoad()
-        return state != .failed
+        await loadSelected()
+    }
+
+    /// Wait for the load in flight; load again only when it failed or loaded another model.
+    private func loadSelected() async -> Bool {
+        let state = await worker.awaitLoad()
+        if state == .noDemand { return true }
+        if state == .loaded, let selected = Self.selectedModelPath, loadedPath() == selected { return true }
+        return await worker.restartAndAwaitLoad() != .failed
+    }
+
+    private func loadedPath() -> String? {
+        loadedLock.lock()
+        defer { loadedLock.unlock() }
+        return loadedModelPath
     }
 
     /**
@@ -275,11 +337,14 @@ class SherpaOnnxTranscriber {
     }
 
     func acceptAudio(pcm16le: Data) {
+        // A resident recognizer without demand is loaded but not listening.
+        guard listening else { return }
         worker.accept(pcm16le)
     }
 
     private func process(_ session: Session, data: Data, generation: UInt64) {
-        guard worker.isCurrent(generation) else { return }
+        // Audio queued before demand ended is not transcribed.
+        guard listening, worker.isCurrent(generation) else { return }
         let recognizer = session.recognizer
         recognizer.acceptWaveform(samples: toFloatArray(from: data), sampleRate: Self.SAMPLE_RATE)
         while recognizer.isReady() {
@@ -318,6 +383,10 @@ class SherpaOnnxTranscriber {
     }
 
     func shutdown() {
+        stateLock.lock()
+        demand = false
+        resident = false
         worker.setActive(false)
+        stateLock.unlock()
     }
 }

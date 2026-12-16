@@ -53,6 +53,12 @@ export interface MiniappInfo {
   name: string
   description?: string
   version: string
+  /**
+   * `"host-screen"`: one of the Mentra App's own screens (Settings, Gallery), stopped by its package name like any
+   * app; `"miniapp"`: a miniapp.
+   */
+  kind: "miniapp" | "host-screen"
+  /** Running, or for a host screen, open (in front or behind another app). */
   running: boolean
   compatibility: MiniappCompatibility
   /** True when this package identity is backed by a ZIP in the Mentra App build. */
@@ -121,14 +127,29 @@ export type InstallMiniappFailureReason =
   | "integrity"
   | "signature_invalid"
 
+/**
+ * The OS permissions a miniapp requires (feature keys: `microphone`, `camera` for the phone's camera, `calendar`,
+ * `location`, `background_location`, `post_notifications`, `read_notifications`), and which of them this phone hasn't
+ * granted. A miniapp with missing permissions asks for them when the person opens it from its icon.
+ */
+export interface MiniappPermissionStatus {
+  required: string[]
+  missing: string[]
+}
+
 export interface InstallMiniappCompatibilityRequest {
   minHostVersion?: string | null
   hardwareRequirements?: MiniappHardwareRequirement[]
 }
 
 export type InstallMiniappCompatibility =
-  | {compatible: true}
-  | {compatible: false; blocker: "host" | "sdk" | "hardware"; reason: string}
+  {compatible: true} | {compatible: false; blocker: "host" | "sdk" | "hardware"; reason: string}
+
+/**
+ * One of the Mentra App's own screens, for {@link MiniappsModule.openHostScreen}: its Home screen, Settings, or the
+ * glasses' Gallery.
+ */
+export type HostScreen = "home" | "settings" | "gallery"
 
 export class MiniappsModule {
   constructor(private readonly session: MiniappSession) {}
@@ -140,7 +161,7 @@ export class MiniappsModule {
    */
   async list(opts?: ListMiniappsOptions): Promise<MiniappInfo[]> {
     const result = await this.session.sendRequest<MiniappInfo[]>({
-      type: MiniappRequestType.MINIAPPS_LIST,
+      type: MiniappRequestType.MINIAPPS_LIST_V2,
       includeIncompatible: opts?.includeIncompatible ?? false,
     })
     return result ?? []
@@ -166,6 +187,43 @@ export class MiniappsModule {
       type: MiniappRequestType.MINIAPPS_START,
       packageName,
       foreground: true,
+    })
+  }
+
+  /**
+   * Show one of the Mentra App's own screens on the phone: `"home"` (the Home screen; running miniapps keep running),
+   * `"settings"` or `"gallery"`. SYSTEM-only. Rejects with APP_NOT_COMPATIBLE and a message that can be read to the
+   * person when the screen can't open on this phone (Gallery with no glasses paired), and with
+   * `NeedsNewerMentraAppError` on a Mentra App that predates this request.
+   */
+  async openHostScreen(screen: HostScreen): Promise<void> {
+    await this.session.sendRequest<void>({
+      type: MiniappRequestType.HOST_SCREEN_OPEN,
+      screen,
+    })
+  }
+
+  /**
+   * Show one page of the Mentra App's Settings by its route: `"/miniapps/settings/privacy"`, or a miniapp's own
+   * settings page `"/applet/settings?packageName=<package>"`. SYSTEM-only. Rejects with INVALID_ARGUMENT for a route
+   * that is no settings page, and with `NeedsNewerMentraAppError` on a Mentra App that predates this request.
+   */
+  async openSettingsPage(route: string): Promise<void> {
+    await this.session.sendRequest<{route: string}>({
+      type: MiniappRequestType.SETTINGS_PAGE_OPEN,
+      route,
+    })
+  }
+
+  /**
+   * Which OS permissions another miniapp requires and which this phone hasn't granted. Opening it with
+   * {@link MiniappsModule.open} skips the permission prompt a tap on its icon shows, so check first. SYSTEM-only.
+   * Rejects with APP_NOT_FOUND for a package that isn't installed, and NOT_IMPLEMENTED on an older Mentra App.
+   */
+  async checkPermissions(packageName: string): Promise<MiniappPermissionStatus> {
+    return this.session.sendRequest<MiniappPermissionStatus>({
+      type: MiniappRequestType.MINIAPPS_PERMISSIONS,
+      packageName,
     })
   }
 

@@ -231,6 +231,8 @@ export {
   packageNameOfApp,
   type MiniappAppOrigin,
 } from "./services/miniappAppId"
+export {systemMiniappDevelopmentAvailable} from "./services/systemMiniappDevelopment"
+export {getOtaManifestUrlBuildDefault} from "./services/otaManifestUrl"
 export {BgTimer, throttle, debounce} from "./utils/timers"
 export {default as glassesMicProbe, parseMicProbeParams} from "./services/GlassesMicProbe"
 export type {MicProbeA2dpMode, MicProbeOptions, MicProbeSample} from "./services/GlassesMicProbe"

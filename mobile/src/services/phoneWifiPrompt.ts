@@ -3,6 +3,8 @@ export interface PhoneWifiPrompt {
   title: string
   message: string
   actionLabel: string
+  /** The dismiss button's label; Cancel when absent. */
+  cancelLabel?: string
   /** `still-off` is the same dialog after returning without enabling Wi-Fi. */
   tone?: "ask" | "still-off"
 }

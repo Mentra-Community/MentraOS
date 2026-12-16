@@ -24,7 +24,15 @@ export {
 } from "./service"
 export {createLink, linkState, onLinkChange, type GlassesLink, type LinkState} from "./link"
 export {whenGlassesReady} from "./connection"
-export {openCameraSession, type CameraSession, type HoldWarm} from "./camera-session"
+export {
+  isPhoneWifiOff,
+  openCameraSession,
+  WIFI_ANSWER_WAIT_MS,
+  WIFI_LINK_WAIT_MS,
+  type CameraSession,
+  type HoldWarm,
+  type PhoneWifiOffHandler,
+} from "./camera-session"
 export type {HotspotStatus} from "../BluetoothSdk.types"
 
 /** Requests to the glasses over the glasses Wi-Fi link the service holds. */

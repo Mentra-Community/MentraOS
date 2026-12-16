@@ -37,12 +37,15 @@ describe("MiniappRequestType wire values", () => {
   test("MIC_SET_VAD_ENABLED", () => expect(MiniappRequestType.MIC_SET_VAD_ENABLED).toBe("miniapp_mic_set_vad_enabled"))
   test("MIC_SET_LOUDNESS_GATE_ENABLED", () =>
     expect(MiniappRequestType.MIC_SET_LOUDNESS_GATE_ENABLED).toBe("miniapp_mic_set_loudness_gate_enabled"))
+  test("MIC_SET_WAKE_WORD_SENSITIVITY", () =>
+    expect(MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY).toBe("miniapp_mic_set_wake_word_sensitivity"))
   test("SET_WIFI_ADB_STATE", () => expect(MiniappRequestType.SET_WIFI_ADB_STATE).toBe("miniapp_set_wifi_adb_state"))
   test("PING", () => expect(MiniappRequestType.PING).toBe("miniapp_ping"))
   test("MINIAPPS_INSTALL", () => expect(MiniappRequestType.MINIAPPS_INSTALL).toBe("miniapp_apps_install"))
   test("MINIAPPS_INSTALL_CHECK", () =>
     expect(MiniappRequestType.MINIAPPS_INSTALL_CHECK).toBe("miniapp_apps_install_check"))
   test("MINIAPPS_UNINSTALL", () => expect(MiniappRequestType.MINIAPPS_UNINSTALL).toBe("miniapp_apps_uninstall"))
+  test("HOST_SCREEN_OPEN", () => expect(MiniappRequestType.HOST_SCREEN_OPEN).toBe("miniapp_host_screen_open"))
   test("DASHBOARD_CONTENT_UPDATE", () =>
     expect(MiniappRequestType.DASHBOARD_CONTENT_UPDATE).toBe("miniapp_dashboard_content_update"))
   test("PHOTO", () => expect(MiniappRequestType.PHOTO).toBe("miniapp_photo"))

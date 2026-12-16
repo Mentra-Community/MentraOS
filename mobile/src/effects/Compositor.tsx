@@ -53,6 +53,7 @@ import {appSwitcherProgress, OPEN_SPRING, SWIPE_DISTANCE_THRESHOLD, SWIPE_PERCEN
 import {useNavigationStore} from "@/stores/navigation"
 import {
   consumeMiniappOpening,
+  openInPlaceUnlessChosen,
   peekMiniappOpening,
   useMiniappPresentationStore,
   type SwitcherCard,
@@ -93,6 +94,23 @@ const FADE_OUT_SCALE_TO = 0.4
 // A switcher card's screenshot growing to the screen: a smooth decelerate.
 const CARD_ZOOM_DURATION_MS = 280
 const CARD_ZOOM_EASING = Easing.bezier(0.2, 0, 0, 1)
+// A miniapp opened from another one: the longest the opener's screen stays over it, should its page never say it drew.
+const OUTGOING_MAX_MS = 5000
+// How long the opener's screen stays once the new page says it has drawn: the page's first frame reaches the screen a
+// few frames after its load ends and it calls mentra.ready(), and the cut should land on it, not on a blank page.
+const OUTGOING_SETTLE_MS = 120
+
+const noop = () => {}
+
+type RenderedApp = NonNullable<ReturnType<typeof useForegroundApp>>
+
+/** The miniapp a screen shows, kept in front until another one has drawn over it (see `outgoing`). */
+interface Outgoing {
+  app: RenderedApp
+  key: string
+  /** The page under it has said it drew: it goes after OUTGOING_SETTLE_MS. */
+  released?: boolean
+}
 
 export default function Compositor() {
   const foregroundApp = useForegroundApp()
@@ -128,6 +146,21 @@ export default function Compositor() {
   // null the instant clearForeground runs, but we hold `renderedApp` until the
   // fade-out completes so the overlay can animate off-screen before unmount.
   const [renderedApp, setRenderedApp] = useState(foregroundApp)
+  const renderedAppRef = useRef(renderedApp)
+  renderedAppRef.current = renderedApp
+  const surfaceKey = (packageName: string) => `${packageName}:${replacementGenerations[packageName] ?? 0}:${openings}`
+  const renderedKeyRef = useRef<string | null>(null)
+  renderedKeyRef.current = renderedApp ? surfaceKey(renderedApp.packageName) : null
+  // Opened from another miniapp, like a link: that one's screen stays, untouched, over the new one until the new page
+  // has drawn, then goes with a hard cut. No Home, no zoom, no blank page in between.
+  const [outgoing, setOutgoing] = useState<Outgoing | null>(null)
+  const outgoingRef = useRef(outgoing)
+  outgoingRef.current = outgoing
+  useEffect(() => {
+    if (!outgoing) return
+    const timer = setTimeout(() => setOutgoing(null), outgoing.released ? OUTGOING_SETTLE_MS : OUTGOING_MAX_MS)
+    return () => clearTimeout(timer)
+  }, [outgoing])
   // The capsule (house/X button) is hidden during the open animation and only
   // revealed once the fade-in/zoom-in completes, so it doesn't pop in while the
   // overlay is still growing into place.
@@ -168,7 +201,27 @@ export default function Compositor() {
       renderedGeneration.current = replacementGeneration
       // A new screen opening with the zoom is hidden from the frame it mounts, before the zoom starts.
       const opening = replaced || currentPackage !== previousPackage
+      // Taking the front straight from another miniapp: in place, like following a link.
+      const fromMiniapp = !reopened && previousPackage !== null && currentPackage !== previousPackage
+      if (fromMiniapp) openInPlaceUnlessChosen(foregroundApp.packageName)
       const next = opening ? peekMiniappOpening(foregroundApp.packageName) : null
+      const leaving = renderedAppRef.current
+      const leavingKey = renderedKeyRef.current
+      if (outgoingRef.current?.app.packageName === currentPackage) {
+        // Back to the screen still showing before the one it opened had drawn: that screen simply stays.
+        setOutgoing(null)
+      } else if (
+        fromMiniapp &&
+        next?.animation === "none" &&
+        leaving &&
+        leavingKey &&
+        leaving.packageName !== currentPackage &&
+        !isOfflineHosted(leaving.packageName) &&
+        !closingRequestRef.current
+      ) {
+        // The screen on top stays there: the opener's, or the one before it if that one still covers it.
+        setOutgoing((current) => current ?? {app: leaving, key: leavingKey})
+      }
       if (next?.animation === "zoom") prepareMiniappZoom("compositor")
       if (next?.card) {
         // From a switcher card: the screen is hidden, and the card's screenshot is over it, from the frame it mounts.
@@ -180,6 +233,7 @@ export default function Compositor() {
       setRenderedApp((prev) => (prev?.packageName === foregroundApp.packageName && !replaced ? prev : foregroundApp))
     } else {
       leftForeground.current = true
+      setOutgoing(null)
     }
     if (Platform.OS === "ios" && iosAppSwitcherBottomSwipe) {
       if (foregroundApp) {
@@ -266,6 +320,7 @@ export default function Compositor() {
     const packageName = renderedApp?.packageName
     if (!packageName || closingRequestRef.current) return
     closingRequestRef.current = {packageName, stop: true}
+    setOutgoing(null)
     dropCardZoom()
     // Remove both tray representations before the exit animation reveals Home.
     // Keep the runtime alive until the surface has finished shrinking away.
@@ -278,6 +333,7 @@ export default function Compositor() {
     if (!packageName || closingRequestRef.current) return
     // Left before its page drew over the switcher card's screenshot: the card keeps that screenshot.
     closingRequestRef.current = {packageName, stop: false, keepScreenshot: cardZoom !== null}
+    setOutgoing(null)
     dropCardZoom()
     setIsClosing(true)
   }, [renderedApp?.packageName, dropCardZoom, cardZoom])
@@ -476,6 +532,7 @@ export default function Compositor() {
   // The page has drawn (or says why it hasn't): it replaces the switcher card's screenshot, with a hard cut, once that
   // fills the screen.
   const handlePageShown = useCallback(() => {
+    setOutgoing((current) => (current && !current.released ? {...current, released: true} : current))
     cardState.current.shown = true
     if (cardState.current.zoomed) setCardZoom(null)
   }, [])
@@ -627,6 +684,11 @@ export default function Compositor() {
       // Closing, the page shrinks and fades as one GPU texture: drawn through a layer instead, a WebView costs the
       // close whole frames.
       renderToHardwareTextureAndroid={isClosing || !isForeground}
+      // Opening, a host screen (Settings, Gallery) is drawn all but invisibly under the zoom. Without an offscreen
+      // layer Android gives that opacity to each view on its own, and the shadow a view casts (`elevation`: Gallery's
+      // Sync card, a switch's thumb) is drawn at full strength: its outline showed on the zoom before the page did.
+      // Through the layer the page, shadows and all, is one picture faded as one. At opacity 1 no layer is made.
+      needsOffscreenAlphaCompositing={isOfflineHosted(renderedApp.packageName)}
       style={[{position: "absolute", top: 0, bottom: 0, left: 0, right: 0, zIndex: 10}, zoomStyle]}>
       <Animated.View pointerEvents="box-none" style={[{flex: 1}, animatedStyle]}>
         {/* <View ref={viewShotRef} className="h-30 w-30 absolute inset-0"> */}
@@ -643,48 +705,71 @@ export default function Compositor() {
             KeyboardAvoidingViewProps={{enabled: false}}
             className="px-0"
             ref={viewShotRef}>
-            {isOfflineHosted(renderedApp.packageName) ? (
-              <OfflineAppHost
-                // Key by package for the same reason as LocalMiniappView below:
-                // switching between two offline-hosted apps must mount a fresh host
-                // (the internal stack only seeds from def.initialRoute on mount, so
-                // a reused instance would keep the previous app's stack).
-                key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
-                packageName={renderedApp.packageName}
-                appName={renderedApp.name}
-                iconUrl={renderedApp.logoUrl}
-                onExit={handleBack}
-                onClose={handleClose}
-                onMinimize={handleMinimize}
-                onShouldCapture={handleShouldCapture}
-                // In its final place from the frame the screen shows over the zoom, as on a web miniapp's screen. iOS
-                // waits a frame more: its glass capsule misdraws when configured under a hidden or moving ancestor.
-                showCapsule={Platform.OS === "android" || capsuleVisible}
-              />
-            ) : (
-              <LocalMiniappView
-                // Key by package so switching from app A to app B mounts a FRESH
-                // WebView instead of navigating the existing one to B's URL. Reusing
-                // the instance left A's page in WKWebView's back-history, so
-                // `webViewCanGoBack` became true under B — which disabled the
-                // Compositor's minimize-swipe and made the back-swipe pop to A's
-                // page instead of returning home.
-                key={`${renderedApp.packageName}:${replacementGenerations[renderedApp.packageName] ?? 0}:${openings}`}
-                openingComplete={capsuleVisible}
-                onPageShown={handlePageShown}
-                packageName={renderedApp.packageName}
-                appName={renderedApp.name}
-                version={renderedApp.version}
-                devBuild={renderedApp.isMiniappDev === true}
-                iconUrl={renderedApp.logoUrl}
-                onExit={handleBack}
-                onClose={handleClose}
-                onMinimize={handleMinimize}
-                onShouldCapture={handleShouldCapture}
-                // The capsule is on the screen from the frame it shows over the zoom. iOS waits a frame more for it: its
-                // glass capsule misdraws when configured under a hidden or moving ancestor.
-                showCapsule={Platform.OS === "android" || capsuleVisible}
-              />
+            {/* Each screen in its own keyed layer, so the opener's screen keeps its WebView while it stays over the one it
+              opened (`outgoing`), drawn after it and so on top, until that one has drawn. The layer is a real view from
+              its first frame (collapsable={false}): becoming the outgoing layer (pointerEvents="none") would otherwise
+              create one then and move the WebView into it, and on Android a moved WebView drops its picture for a
+              frame. It also keeps each screen's capsule above its own screen only, not above the opener's. */}
+            <View key={surfaceKey(renderedApp.packageName)} collapsable={false} className="absolute inset-0">
+              {isOfflineHosted(renderedApp.packageName) ? (
+                <OfflineAppHost
+                  // Keyed (by the layer around it) by package for the same reason as LocalMiniappView below:
+                  // switching between two offline-hosted apps must mount a fresh host
+                  // (the internal stack only seeds from def.initialRoute on mount, so
+                  // a reused instance would keep the previous app's stack).
+                  packageName={renderedApp.packageName}
+                  appName={renderedApp.name}
+                  iconUrl={renderedApp.logoUrl}
+                  onExit={handleBack}
+                  onClose={handleClose}
+                  onMinimize={handleMinimize}
+                  onShouldCapture={handleShouldCapture}
+                  // In its final place from the frame the screen shows over the zoom, as on a web miniapp's screen. iOS
+                  // waits a frame more: its glass capsule misdraws when configured under a hidden or moving ancestor.
+                  showCapsule={Platform.OS === "android" || capsuleVisible}
+                />
+              ) : (
+                <LocalMiniappView
+                  // Keyed (by the layer around it) by package so switching from app A to app B mounts a FRESH
+                  // WebView instead of navigating the existing one to B's URL. Reusing
+                  // the instance left A's page in WKWebView's back-history, so
+                  // `webViewCanGoBack` became true under B — which disabled the
+                  // Compositor's minimize-swipe and made the back-swipe pop to A's
+                  // page instead of returning home.
+                  openingComplete={capsuleVisible}
+                  onPageShown={handlePageShown}
+                  packageName={renderedApp.packageName}
+                  appName={renderedApp.name}
+                  version={renderedApp.version}
+                  devBuild={renderedApp.isMiniappDev === true}
+                  iconUrl={renderedApp.logoUrl}
+                  onExit={handleBack}
+                  onClose={handleClose}
+                  onMinimize={handleMinimize}
+                  onShouldCapture={handleShouldCapture}
+                  // The capsule is on the screen from the frame it shows over the zoom. iOS waits a frame more for it: its
+                  // glass capsule misdraws when configured under a hidden or moving ancestor.
+                  showCapsule={Platform.OS === "android" || capsuleVisible}
+                />
+              )}
+            </View>
+            {outgoing && outgoing.app.packageName !== renderedApp.packageName && (
+              // The opener's screen as it was, untouchable, until the screen under it has drawn.
+              <View key={outgoing.key} collapsable={false} className="absolute inset-0" pointerEvents="none">
+                <LocalMiniappView
+                  openingComplete
+                  packageName={outgoing.app.packageName}
+                  appName={outgoing.app.name}
+                  version={outgoing.app.version}
+                  devBuild={outgoing.app.isMiniappDev === true}
+                  iconUrl={outgoing.app.logoUrl}
+                  onExit={noop}
+                  onClose={noop}
+                  onMinimize={noop}
+                  onShouldCapture={noop}
+                  showCapsule
+                />
+              </View>
             )}
           </Screen>
         </OverAppContext.Provider>

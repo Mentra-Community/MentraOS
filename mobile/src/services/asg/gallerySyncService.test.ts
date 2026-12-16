@@ -1040,6 +1040,54 @@ describe("GallerySyncService", () => {
     )
   })
 
+  it("lists each capture in the gallery as it lands, so an interrupted sync keeps what arrived", async () => {
+    const make = (id: string, timestamp: number, size: number): CaptureGroup => ({
+      capture_id: id,
+      type: "photo",
+      timestamp,
+      total_size: size,
+      files: [{name: `${id}/base.jpg`, size, role: "primary"}],
+    })
+    // Already in transfer order (smallest first); capture times are unrelated.
+    const captures = [
+      make("IMG_c", 3_000, 100),
+      make("IMG_a", 1_000, 200),
+      make("IMG_e", 5_000, 300),
+      make("IMG_b", 2_000, 400),
+      make("IMG_d", 4_000, 500),
+    ]
+    const controller = new ReactNativeAbortController()
+    const events: string[] = []
+    ;(localStorageService.saveDownloadedFile as jest.Mock).mockClear()
+    ;(localStorageService.saveDownloadedFile as jest.Mock).mockImplementation(async (file: any) => {
+      events.push(`listed ${file.name}`)
+    })
+    ;(asgCameraApi.downloadCapture as jest.Mock).mockImplementation(async (capture: CaptureGroup) => {
+      events.push(`download ${capture.capture_id}`)
+      if (capture.capture_id === "IMG_e") {
+        controller.abort() // the link drops during the third transfer
+        throw new Error("Sync cancelled")
+      }
+      return {
+        primaryPath: `/tmp/${capture.capture_id}/base.jpg`,
+        bracketPaths: [],
+        captureDir: `/tmp/${capture.capture_id}`,
+      }
+    })
+
+    await (gallerySyncService as any).executeCaptureDownload(captures, 9_000, controller.signal)
+
+    expect(events).toEqual(["download IMG_c", "listed IMG_c", "download IMG_a", "listed IMG_a", "download IMG_e"])
+    const saved = (localStorageService.saveDownloadedFile as jest.Mock).mock.calls.map(([file]) => file)
+    expect(saved.map((file: any) => [file.name, file.capture_id, file.modified])).toEqual([
+      ["IMG_c", "IMG_c", 3_000],
+      ["IMG_a", "IMG_a", 1_000],
+    ])
+    const converted = (localStorageService.convertToDownloadedFile as jest.Mock).mock.calls.slice(-2)
+    expect(converted.map(([, path]) => path)).toEqual(["/tmp/IMG_c/base.jpg", "/tmp/IMG_a/base.jpg"])
+    ;(localStorageService.saveDownloadedFile as jest.Mock).mockImplementation(() => Promise.resolve())
+  })
+
   it("holds back the legacy watermark when processing fails after download", async () => {
     const serverTime = 1_700_000_000_000
     const failedTimestamp = serverTime - 20_000

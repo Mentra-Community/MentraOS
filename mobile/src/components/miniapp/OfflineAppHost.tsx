@@ -47,6 +47,7 @@ import {offlineAppRegistry} from "@/components/miniapp/offlineAppRegistry"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {HostedCapsuleContext, useCapsuleStore, type HostedChrome} from "@/stores/capsule"
 import {useNavigationStore, type NavInterceptor} from "@/stores/navigation"
+import {SETTINGS_PAGE_REQUEST_TTL_MS, useSettingsPageRequest} from "@/stores/settingsPageRequest"
 
 interface OfflineAppHostProps {
   packageName: string
@@ -81,7 +82,10 @@ export default function OfflineAppHost({
   // The first screen opens with the params its opener gave (`setOfflineLaunchParams`), and only this opening does.
   const [launch] = useState(() => offlineLaunchParams(packageName))
   useEffect(() => clearOfflineLaunchParams(packageName, launch), [packageName, launch])
-  const [stack, setStack] = useState<StackEntry[]>(() => (def ? [{path: def.initialRoute, params: launch}] : []))
+  // Opened for one of its pages (a system miniapp's settings-page request): that page over the first one.
+  const [stack, setStack] = useState<StackEntry[]>(() =>
+    def ? requestedStack(packageName, {path: def.initialRoute, params: launch}) : [],
+  )
   const stackRef = useRef(stack)
   stackRef.current = stack
   const depth = stack.length
@@ -173,6 +177,17 @@ export default function OfflineAppHost({
       }
     }
   }, [def, popOrExit, isHostForegrounded])
+
+  // A page asked for while this screen is already open: shown the same way, over the first page.
+  useEffect(() => {
+    if (!def) return
+    return useSettingsPageRequest.subscribe((state) => {
+      const request = state.request
+      if (!request || request.packageName !== packageName || !activeRef.current) return
+      // The first page stays as it was opened, its params included.
+      setStack(requestedStack(packageName, stackRef.current[0] ?? {path: def.initialRoute}))
+    })
+  }, [def, packageName])
 
   // Android hardware back / iOS removal. The depth dependency gives the
   // callback a fresh identity after every internal navigation, which re-runs
@@ -288,6 +303,15 @@ export default function OfflineAppHost({
       {showCapsule && <CapsuleMenu forceShow={true} />}
     </View>
   )
+}
+
+/** The stack to show: the first page, with the page a system miniapp asked for (taking the request) over it. */
+function requestedStack(packageName: string, first: StackEntry): StackEntry[] {
+  const {request, take} = useSettingsPageRequest.getState()
+  if (!request || request.packageName !== packageName) return [first]
+  take(request.seq)
+  if (Date.now() - request.at > SETTINGS_PAGE_REQUEST_TTL_MS) return [first]
+  return request.path === first.path ? [first] : [first, {path: request.path}]
 }
 
 /** One of the host's screens: whether it is in front, so that only that one gives the capsule its chrome. */

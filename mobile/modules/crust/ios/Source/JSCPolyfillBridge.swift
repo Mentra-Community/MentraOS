@@ -214,6 +214,8 @@ public enum JSCPolyfillBridge {
         let packageName: String
         let task: URLSessionWebSocketTask
         var closedSent = false
+        /// Closed because its miniapp was stopped (`closeSockets`): nothing more is delivered.
+        var stopped = false
 
         init(sid: String, packageName: String, request: URLRequest, session: URLSession) {
             self.sid = sid
@@ -241,7 +243,7 @@ public enum JSCPolyfillBridge {
 
         private func readNext() {
             task.receive { [weak self] result in
-                guard let self else { return }
+                guard let self, !self.stopped else { return }
                 switch result {
                 case .success(let msg):
                     switch msg {
@@ -410,6 +412,25 @@ public enum JSCPolyfillBridge {
             "payload": payload,
         ]
         JSCRuntime.shared.dispatchToJs(packageName: packageName, envelope: envelope)
+    }
+
+    /// Closes every WebSocket `packageName` opened (`JSCRuntime.kill`): its context is gone, so nothing would ever
+    /// close them, and the server would keep the connection (an ElevenLabs conversation, minutes billed) open. Their
+    /// later events are dropped, not delivered to the package's next context.
+    @discardableResult
+    static func closeSockets(packageName: String) -> Int {
+        socketsLock.lock()
+        let closing = sockets.values.filter { $0.packageName == packageName }
+        for wrapper in closing {
+            sockets[wrapper.sid] = nil
+        }
+        socketsLock.unlock()
+        for wrapper in closing {
+            wrapper.stopped = true
+            wrapper.closedSent = true
+            wrapper.close(code: .goingAway, reason: "miniapp stopped")
+        }
+        return closing.count
     }
 
     fileprivate static func dropSocket(sid: String) {

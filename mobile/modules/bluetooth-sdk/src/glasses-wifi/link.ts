@@ -19,9 +19,10 @@ export interface GlassesLink {
    * The SDK picks the radio (Wi-Fi Direct on Android with glasses that support it while the
    * phone's own hotspot is off, the glasses' hotspot otherwise), shares the one link with its other users and brings it back after the
    * glasses restart. Resolves once it is up; rejects if it can't come up. Opening a link already
-   * held waits for the same one.
+   * held waits for the same one. `wifiDirectOnly` never asks for the glasses' hotspot: glasses
+   * without Wi-Fi Direct reject with `WIFI_DIRECT_UNAVAILABLE`.
    */
-  openFast(): Promise<void>
+  openFast(options?: {wifiDirectOnly?: boolean}): Promise<void>
   /** Give the fast link back; it goes down 5 s after nobody else holds it, unless someone holds it again. Idempotent. */
   closeFast(): Promise<void>
 }
@@ -67,11 +68,15 @@ export function createLink(consumer: string): GlassesLink {
       return linkState()
     },
     onChange: onLinkChange,
-    async openFast() {
+    async openFast(options) {
       let entry = current
       if (!entry) {
         const abort = new AbortController()
-        const opened = {abort, hold: holdGlassesWifi({consumer, signal: abort.signal})}
+        const opened = {abort, hold: holdGlassesWifi({
+            consumer,
+            signal: abort.signal,
+            wifiDirectOnly: options?.wifiDirectOnly,
+          })}
         current = entry = opened
         // A link the glasses did not bring back is given back, so the next open asks again.
         void opened.hold

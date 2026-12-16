@@ -145,6 +145,11 @@ export interface MiniappViewProps {
    * the way a browser does, and lets it fill in as it renders. Once per document; not for a held source.
    */
   onPainted?: () => void
+  /**
+   * How far the page's document has loaded, 0 to 1, as the WebView reports it: what a browser's progress line shows.
+   * Not for a held source.
+   */
+  onLoadProgress?: (progress: number) => void
   /** What the WebView shows before its page has drawn anything, such as the colour the page drew last time. */
   backgroundColor?: string
   /**
@@ -173,6 +178,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onWebView,
     onLoadError,
     onPainted,
+    onLoadProgress,
     backgroundColor,
     holdWebView = false,
   },
@@ -189,6 +195,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onWebView,
     onLoadError,
     onPainted,
+    onLoadProgress,
   })
   callbacks.current = {
     onStatus,
@@ -200,6 +207,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
     onWebView,
     onLoadError,
     onPainted,
+    onLoadProgress,
   }
   const drawsChrome = !!onChromeChange
   // What the page declared last. Its actions are the capsule's first buttons, which the page's header keeps clear of.
@@ -552,6 +560,11 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   // `ready` — NOT on every onLoadEnd. A single page load can fire onLoadEnd
   // several times (redirects, SPA history changes, sub-frame loads); each of
   // those just re-arms the timer.
+  const handleLoadProgress = useCallback<NonNullable<WebViewProps["onLoadProgress"]>>((event) => {
+    if (holdSourceRef.current) return
+    callbacks.current.onLoadProgress?.(event.nativeEvent.progress)
+  }, [])
+
   const handleLoadEnd = useCallback(() => {
     // The placeholder document shown while the source is held is not the miniapp.
     if (holdSourceRef.current) return
@@ -721,6 +734,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       onMessage={handleMessage}
       onLoadStart={handleLoadStart}
       onLoadEnd={handleLoadEnd}
+      onLoadProgress={handleLoadProgress}
       onContentProcessDidTerminate={handleTerminate}
       onError={handleError}
       onNavigationStateChange={handleNavStateChange}

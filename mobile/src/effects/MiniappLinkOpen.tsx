@@ -1,20 +1,23 @@
 /**
  * MiniappLinkOpen — the screen of a miniapp a person opens from a link, like a browser opening a page. It comes with
  * the same zoom as a miniapp opened from Home (stores/miniappZoom.ts), out of the link's row in search, and is only the
- * page's plain background: no icon, no name, no spinner, just the capsule; a page slow to draw gets a thin progress
- * line at the top after a second. It stays while the miniapp installs and its page starts drawing underneath, then
- * goes at once. Android back stops the link.
+ * page's plain background: no icon, no name, no spinner, just the capsule and a browser's progress line along the top,
+ * which follows the page's load underneath. It stays while the miniapp installs and its page starts drawing
+ * underneath, then goes at once. A dev link that can't open says why in one line here instead. Android back stops the
+ * link.
  */
 import {useEffect, useState} from "react"
-import {BackHandler} from "react-native"
+import {BackHandler, View} from "react-native"
 import Animated from "react-native-reanimated"
 
-import SlowLoadBar from "@/components/miniapp/SlowLoadBar"
+import {Text} from "@/components/ignite"
+import PageLoadBar from "@/components/miniapp/PageLoadBar"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {CapsuleOnly} from "@/effects/CapsuleMenu"
 import {useMiniappZoomContentStyle} from "@/effects/MiniappZoom"
 import {useOpensHeldStore} from "@/stores/miniappLaunch"
 import {cancelMiniappLinkOpens, useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
+import {resetMiniappLoadProgress, useMiniappLoadProgressStore} from "@/stores/miniappLoadProgress"
 import {
   dismissMiniappZoom,
   LINK_ZOOM_KEY,
@@ -40,8 +43,13 @@ function OpeningScreen() {
   const {theme} = useAppTheme()
   // One plain light grey, the same for every miniapp, like a browser's blank tab; fixed as it appears.
   const [color] = useState(() => theme.colors.primary_foreground)
-  // Hidden from its first frame, before its zoom starts.
-  useState(() => prepareMiniappZoom("link"))
+  // Hidden from its first frame, before its zoom starts. The page it opens starts loading from nothing.
+  useState(() => {
+    resetMiniappLoadProgress()
+    prepareMiniappZoom("link")
+  })
+  const progress = useMiniappLoadProgressStore((state) => state.progress)
+  const error = useMiniappLinkOpenStore((state) => state.view?.error)
   // Where it grows from: the link's row in search.
   const [origin] = useState(() => takeMiniappZoomOrigin(LINK_ZOOM_KEY))
   const zoomStyle = useMiniappZoomContentStyle("link")
@@ -87,7 +95,13 @@ function OpeningScreen() {
       // A screen reader stays here: what is behind it isn't there for the person.
       accessibilityViewIsModal={true}
       testID="miniapp-link-open">
-      <SlowLoadBar />
+      {error ? (
+        <View className="flex-1 items-center justify-center px-8" pointerEvents="none">
+          <Text className="text-sm text-textDim text-center" text={error} testID="miniapp-link-open-error" />
+        </View>
+      ) : (
+        <PageLoadBar progress={progress} ready={false} />
+      )}
       {/* The capsule shows with this screen, as the zoom ends; the miniapp's own takes its place when it opens. */}
       <CapsuleOnly onClose={cancelMiniappLinkOpens} onMinimize={cancelMiniappLinkOpens} />
     </Animated.View>

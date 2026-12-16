@@ -27,9 +27,8 @@ mock.module("../localBuildInstall", () => ({
   installLocalBuild: async () => {},
 }))
 
-const {createMiniappInstaller, InstallMiniappError, readMiniappListing, withFleetReport} = await import(
-  "../installMiniapp"
-)
+const {createMiniappInstaller, InstallMiniappError, installsAsDevApp, readMiniappListing, withFleetReport} =
+  await import("../installMiniapp")
 const {fleetEvents} = await import("../fleet/fleetEvents")
 const {fetchMiniappBundle, fetchMiniappJson} = await import("../miniappFetch")
 type InstallMiniappDependencies = import("../installMiniapp").InstallMiniappDependencies
@@ -1402,5 +1401,108 @@ describe("mentra dev through Mentra's dev relay", () => {
     expect(await failure(install(devUrl, {source: "assignment", assignment: {} as never}))).toBe("not_a_miniapp")
     expect(await failure(install(devUrl, {source: "system"}))).toBe("not_a_miniapp")
     expect(localInstalls).toEqual([])
+  })
+})
+
+describe("the Mentra Dev build installs a hosted build from any HTTPS URL", () => {
+  // A static host whose domain owns no Mentra name, serving no console.
+  const hostedUrl = "https://realtime.example.workers.dev/"
+  const claimed = "com.mentra.notes"
+
+  function serveHosted(): void {
+    route(`${hostedUrl}miniapp.json`, {
+      status: 200,
+      body: JSON.stringify(
+        manifest({packageName: claimed, name: "Notes", bundle: {url: "bundle.zip", sha256: zipSha}, development: {}}),
+      ),
+    })
+    route(`${hostedUrl}bundle.zip`, {status: 200, body: zipBytes})
+  }
+
+  test("installs as the package's dev app, never registered", async () => {
+    serveHosted()
+    const result = await install(hostedUrl, {source: "paste"}, {anyHttpsDevelopment: () => true})
+    expect(result).toEqual({status: "installed", packageName: `${claimed}@dev`, version: "1.2.0"})
+    expect(registrations).toEqual([])
+    expect(installs).toEqual([])
+    expect(localInstalls[0]!.bundleUrl).toBe(`${hostedUrl}bundle.zip`)
+    expect(localInstalls[0]!.install).toMatchObject({app: "dev", sourceUrl: hostedUrl})
+  })
+
+  test("every other build still refuses it by the domain rule", async () => {
+    serveHosted()
+    expect(await failure(install(hostedUrl, {source: "paste"}))).toBe("domain_mismatch")
+    expect(localInstalls).toEqual([])
+  })
+
+  test("a URL whose domain owns the name is still a release", async () => {
+    const result = await install(url, {source: "link"}, {anyHttpsDevelopment: () => true})
+    expect(result).toMatchObject({status: "installed", packageName: pkg})
+    expect(localInstalls).toEqual([])
+  })
+
+  test("with the release of the package installed, installs, opens or replaces the dev copy, never the release", async () => {
+    // The release of the package, installed from the domain that owns it.
+    installed = {version: "1.5.43", identity: {source: "url", sourceUrl: url, bundleSha256: "a".repeat(64)}}
+    development = null
+    const serve = () => {
+      route(`${hostedUrl}miniapp.json`, {
+        status: 200,
+        body: JSON.stringify(manifest({packageName: pkg, bundle: {url: "bundle.zip", sha256: zipSha}, development: {}})),
+      })
+      route(`${hostedUrl}bundle.zip`, {status: 200, body: zipBytes})
+    }
+    serve()
+    const previews: MiniappInstallPreview[] = []
+    const confirm = async (preview: MiniappInstallPreview) => {
+      previews.push(preview)
+      return true
+    }
+    const first = await install(hostedUrl, {source: "paste", confirm}, {anyHttpsDevelopment: () => true})
+    expect(first).toMatchObject({status: "installed", packageName: `${pkg}@dev`})
+    expect(previews.at(-1)).toMatchObject({development: true, alreadyInstalled: false})
+    expect(installs).toEqual([])
+
+    // The dev copy has what the URL serves: pasting it again opens the dev copy.
+    development = {version: "1.2.0", identity: {source: "local", sourceUrl: hostedUrl, bundleSha256: zipSha}}
+    serve()
+    const again = await install(hostedUrl, {source: "paste", confirm}, {anyHttpsDevelopment: () => true})
+    expect(again).toEqual({status: "opened", packageName: `${pkg}@dev`, version: "1.2.0"})
+
+    // Another build: the sheet says it replaces the dev copy, and the dev copy is replaced.
+    development = {version: "1.2.0", identity: {source: "local", sourceUrl: hostedUrl, bundleSha256: "e".repeat(64)}}
+    serve()
+    const replaced = await install(hostedUrl, {source: "paste", confirm}, {anyHttpsDevelopment: () => true})
+    expect(replaced).toMatchObject({status: "installed", packageName: `${pkg}@dev`})
+    expect(previews.at(-1)).toMatchObject({development: true, alreadyInstalled: true})
+    expect(localInstalls.map((entry) => entry.install.app)).toEqual(["dev", "dev"])
+    expect(installs).toEqual([])
+  })
+
+  test("is never installed for Fleet or by a system miniapp", async () => {
+    serveHosted()
+    expect(await failure(install(hostedUrl, {source: "system"}, {anyHttpsDevelopment: () => true}))).toBe(
+      "domain_mismatch",
+    )
+    expect(localInstalls).toEqual([])
+  })
+})
+
+describe("the app a pasted link installs as", () => {
+  const worker = "https://ai-dev.someone.workers.dev/"
+  const mentraHost = "https://miniapps.mentraglass.com/com.mentra.captions/"
+
+  test("on the Mentra Dev build, a URL whose domain doesn't own the package installs its dev app", () => {
+    expect(installsAsDevApp("com.mentra.captions", worker, `${worker}miniapp.json`, () => true)).toBe(true)
+    // Served from elsewhere after a redirect counts too.
+    expect(installsAsDevApp("com.mentra.captions", mentraHost, `${worker}miniapp.json`, () => true)).toBe(true)
+  })
+
+  test("a URL whose domain owns the package installs its release", () => {
+    expect(installsAsDevApp("com.mentra.captions", mentraHost, `${mentraHost}miniapp.json`, () => true)).toBe(false)
+  })
+
+  test("every other build never installs a dev app from a URL", () => {
+    expect(installsAsDevApp("com.mentra.captions", worker, `${worker}miniapp.json`, () => false)).toBe(false)
   })
 })

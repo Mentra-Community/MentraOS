@@ -46,6 +46,13 @@ describe("MiniappsModule installs", () => {
     ])
   })
 
+  test("asks which of another miniapp's permissions aren't granted", async () => {
+    const status = {required: ["microphone", "location"], missing: ["location"]}
+    const {session, requests} = mockSession(status)
+    await expect(new MiniappsModule(session).checkPermissions("com.example.weather")).resolves.toEqual(status)
+    expect(requests).toEqual([{type: MiniappRequestType.MINIAPPS_PERMISSIONS, packageName: "com.example.weather"}])
+  })
+
   test("sends an uninstall request", async () => {
     const {session, requests} = mockSession()
     await new MiniappsModule(session).uninstall("com.example.weather")
@@ -68,5 +75,23 @@ describe("MiniappsModule installs", () => {
         hardwareRequirements: [{type: "CAMERA", level: "REQUIRED"}],
       },
     ])
+  })
+})
+
+describe("MiniappsModule host screens", () => {
+  for (const screen of ["home", "settings", "gallery"] as const) {
+    test(`asks the host to show ${screen}`, async () => {
+      const {session, requests} = mockSession()
+      await new MiniappsModule(session).openHostScreen(screen)
+      expect(requests).toEqual([{type: MiniappRequestType.HOST_SCREEN_OPEN, screen}])
+    })
+  }
+
+  test("passes the host's refusal on", async () => {
+    const session = {
+      sendRequest: () =>
+        Promise.reject(Object.assign(new Error("Gallery needs paired glasses"), {code: "APP_NOT_COMPATIBLE"})),
+    } as unknown as MiniappSession
+    await expect(new MiniappsModule(session).openHostScreen("gallery")).rejects.toThrow("Gallery needs paired glasses")
   })
 })

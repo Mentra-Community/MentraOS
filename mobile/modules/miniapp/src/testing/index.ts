@@ -405,6 +405,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
         roiPosition: ("roiPosition" in request && request.roiPosition) || "center",
         timestamp: Date.now(),
       }),
+      onTransport: listener,
       takePhoto: async (options = {}) => photo(options),
       capture: ((options = {}) => capture(options)) as Surface<MiniappSession>["camera"]["capture"],
       open: ((opened = {}) => {
@@ -471,6 +472,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       onAudioChunk: listener,
       setVoiceActivityDetectionEnabled: ok,
       setLoudnessGateEnabled: ok,
+      setWakeWordSensitivity: ok,
       acquire: async () => ({sessionId: 1, release: ok}),
       stop: () => {},
       get hasPermission() {
@@ -668,6 +670,9 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       start: ok,
       open: ok,
       stop: ok,
+      openHostScreen: ok,
+      openSettingsPage: ok,
+      checkPermissions: async () => ({required: [], missing: []}),
       install: unscripted("miniapps.install"),
       checkInstallCompatibility: unscripted("miniapps.checkInstallCompatibility"),
       uninstall: ok,

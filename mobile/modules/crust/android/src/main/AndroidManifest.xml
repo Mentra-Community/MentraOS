@@ -3,6 +3,8 @@
     android:name="${applicationId}.permission.CRUST_NOTIFICATION_BRIDGE"
     android:protectionLevel="signature" />
   <uses-permission android:name="${applicationId}.permission.CRUST_NOTIFICATION_BRIDGE" />
+  <!-- Brings Mentra back in front of the Wi-Fi panel once Wi-Fi reads on. -->
+  <uses-permission android:name="android.permission.REORDER_TASKS" />
 
   <application>
 

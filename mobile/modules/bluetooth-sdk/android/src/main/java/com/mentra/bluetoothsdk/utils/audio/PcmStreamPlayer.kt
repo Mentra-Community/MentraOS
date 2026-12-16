@@ -369,6 +369,7 @@ constructor(
                     if (n < 0) throw IllegalStateException("AudioTrack.write error $n")
                     off += n
                 }
+                OwnSpeechPlayback.noteWritten(chunk, sampleRate, bytesPerFrame / 2, jitterBufferMs)
                 lock.withLock {
                     queuedBytes -= chunk.size
                     framesWritten += chunk.size / bytesPerFrame

@@ -154,6 +154,14 @@ export enum MiniappRequestType {
   /** Explicitly enable/disable the center-mic loudness gate ("Barrier"). */
   MIC_SET_LOUDNESS_GATE_ENABLED = "miniapp_mic_set_loudness_gate_enabled",
   /**
+   * How easily the on-device "Hey Mentra" wakes (mic.setWakeWordSensitivity):
+   * `level` `low` (fewer false wakes, more misses), `normal` (the default) or
+   * `high` (fewer misses), and `strongScore`, `strongFrames`, `cooldownMs`
+   * (numbers, or null for the preset's). One setting for the phone, applied
+   * within two seconds. SYSTEM-only — host rejects with NOT_PERMITTED for non-system callers.
+   */
+  MIC_SET_WAKE_WORD_SENSITIVITY = "miniapp_mic_set_wake_word_sensitivity",
+  /**
    * Take a semantic microphone session. The host decides what the use case
    * requires of the hardware; the caller never names a gain or a threshold.
    * Host-gated per use case — see `MicModule.acquire`.
@@ -308,8 +316,13 @@ export enum MiniappRequestType {
   PHONE_REQUEST_WIFI_ENABLE = "miniapp_phone_request_wifi_enable",
 
   // ----- Inter-miniapp interop (SYSTEM apps only) -----
-  /** List installed miniapps (compatibility-filtered, with declared actions). */
+  /** List installed miniapps (compatibility-filtered, with declared actions). The SDK sends MINIAPPS_LIST_V2. */
   MINIAPPS_LIST = "miniapp_apps_list",
+  /**
+   * `miniapps.list`: MINIAPPS_LIST's answer with each entry's `kind` (`"miniapp"`, or `"host-screen"` for one of the
+   * Mentra App's own screens such as Settings and Gallery), and a host screen counts as `running` while it is open.
+   */
+  MINIAPPS_LIST_V2 = "miniapp_apps_list_v2",
   /** Start another miniapp (user-tap semantics). */
   MINIAPPS_START = "miniapp_apps_start",
   /** Stop another miniapp. */
@@ -320,6 +333,21 @@ export enum MiniappRequestType {
   MINIAPPS_INSTALL_CHECK = "miniapp_apps_install_check",
   /** Uninstall a miniapp installed from a miniapp URL. System-list miniapps only. */
   MINIAPPS_UNINSTALL = "miniapp_apps_uninstall",
+  /**
+   * Show one of the Mentra App's own screens (`{screen: "home" | "settings" | "gallery"}`) on the phone. SYSTEM
+   * apps only.
+   */
+  HOST_SCREEN_OPEN = "miniapp_host_screen_open",
+  /**
+   * Show one page of the Mentra App's Settings by route (`{route: "/miniapps/settings/privacy"}`, or a miniapp's own
+   * settings page `/applet/settings?packageName=<package>`). Answers `{route}`. SYSTEM apps only.
+   */
+  SETTINGS_PAGE_OPEN = "miniapp_settings_page_open",
+  /**
+   * Which OS permissions another miniapp requires and which this phone hasn't granted yet (`{packageName}` answers
+   * `{required, missing}`, as feature keys such as `microphone`). SYSTEM apps only.
+   */
+  MINIAPPS_PERMISSIONS = "miniapp_apps_permissions",
   /** Invoke a declared action on another miniapp; headless-wakes it if stopped. */
   ACTION_INVOKE = "miniapp_action_invoke",
   /** Target → host: the result of a delivered ACTION_CALL, correlated by callId. */
@@ -527,6 +555,11 @@ export enum MiniappStreamType {
   PHONE_NOTIFICATION_DISMISSED = "phone_notification_dismissed",
   // Photos, streaming
   PHOTO_TAKEN = "photo_taken",
+  /**
+   * How full photos reach the phone (`session.camera.onTransport`): `{transport: "wifi" | "bluetooth",
+   * wifiEnabled, wifiDeclined, timestamp}`. Sent on subscribe and on every change.
+   */
+  CAMERA_TRANSPORT = "camera_transport",
   STREAM_STATUS = "stream_status",
 }
 

@@ -1,7 +1,7 @@
 import {BgTimer, engine} from "@mentra/engine"
 
 import {defaultMiniapps} from "./defaultMiniapps"
-import {subscribeAppForeground, subscribeCloudReconnect} from "./maintenanceTriggers"
+import {subscribeAppForeground, subscribeCloudReconnect, subscribeRunningMiniappOpened} from "./maintenanceTriggers"
 import {MiniappUpdateSchedulerCore} from "./MiniappUpdateSchedulerCore"
 
 const scheduler = new MiniappUpdateSchedulerCore({
@@ -13,6 +13,7 @@ const scheduler = new MiniappUpdateSchedulerCore({
   subscribeForeground: subscribeAppForeground,
   subscribeReconnect: subscribeCloudReconnect,
   subscribeDeferredUpdateReady: (handler) => engine.miniapps.onDeferredUpdateReady(() => handler()),
+  subscribeMiniappOpened: (handler) => subscribeRunningMiniappOpened(handler),
   setInterval: (handler, intervalMs) => BgTimer.setInterval(handler, intervalMs),
   clearInterval: (handle) => BgTimer.clearInterval(handle as number),
   warn: (message, error) => console.warn(message, error),

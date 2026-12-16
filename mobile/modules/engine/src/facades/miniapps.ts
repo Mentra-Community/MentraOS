@@ -37,6 +37,7 @@ import {
   type RunningUpdateFailure,
 } from "../services/runningUpdatePrompt"
 import {isSystemMiniappPackage} from "../services/SystemMiniappPolicy"
+import {systemMiniappDevelopmentAvailable} from "../services/systemMiniappDevelopment"
 import {firstPartyMiniappUrl} from "../services/systemMiniappTrust"
 import {launchesWithPairedGlasses, useAppStatusStore} from "../stores/apps"
 import type {ClientApp} from "../types"
@@ -59,6 +60,8 @@ const urlUpdater = new MiniappUrlUpdater({
   isSystemPackage: isSystemMiniappPackage,
   firstPartyUrl: (packageName) => firstPartyMiniappUrl(getConfigValues(), packageName),
   developmentAllowed: (packageName) => isDevMiniappAllowed(packageName),
+  // The Mentra Dev build: a dev app installed from any HTTPS URL updates from it.
+  anyHttpsDevelopment: systemMiniappDevelopmentAvailable,
   pinFor: miniappPins.pinFor,
   compatibilityPolicy: () => ({hostVersion: getConfigValues().hostVersion}),
   launchesWithPairedGlasses,
@@ -186,8 +189,8 @@ export const miniapps = {
       unsubscribeDue()
     }
   },
-  /** Stop all running miniapps. */
-  stopAll: () => useAppStatusStore.getState().stopAll(),
+  /** Stop all running miniapps and open Mentra App screens (Settings, Gallery), except the packages in `except`. */
+  stopAll: (opts?: {except?: string[]}) => useAppStatusStore.getState().stopAll(opts),
   /**
    * A running dev app (`<pkg>@dev`) whose development server stopped answering: it runs its last snapshot. False for
    * any other app, and while its server answers.

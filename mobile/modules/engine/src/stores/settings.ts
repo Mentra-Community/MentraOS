@@ -102,6 +102,45 @@ export const SETTINGS: Record<string, Setting> = {
     saveOnServer: true,
     persist: true,
   },
+  // System miniapp development: the one package whose dev-server build (`<pkg>@dev` or `@local`) this phone treats as
+  // a system miniapp. Honored only by the dev app and __DEV__ builds (isSystemDevelopmentApp). Empty: off.
+  system_miniapp_dev_package: {
+    key: "system_miniapp_dev_package",
+    defaultValue: () => "",
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
+  // Wake-word handler (developer setting): the one package whose miniapp alone receives "Hey Mentra" detections
+  // (`loading`/`ready`/`error` still reach every subscriber). Honored only by the dev app and __DEV__ builds
+  // (wakeWordDevelopment.ts). Empty: every subscriber gets every detection.
+  wake_word_handler_package: {
+    key: "wake_word_handler_package",
+    defaultValue: () => "",
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
+  // Wake-word keywords (developer setting): replaces the built-in keywords.txt for the "Hey Mentra" spotter, one
+  // sherpa-onnx keyword line per line (`<phones> :<boost> #<threshold> @<label>`). Honored only by the dev app and
+  // __DEV__ builds. Empty: the built-in list.
+  wake_word_keywords: {
+    key: "wake_word_keywords",
+    defaultValue: () => "",
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
+  // Wake-word engine (developer setting): true wakes on the sherpa-onnx keyword spotter alone, without the Hey Mentra
+  // model confirming each detection. Honored only by the dev app and __DEV__ builds, on Android (iOS has
+  // only the classic engine).
+  wake_word_classic: {
+    key: "wake_word_classic",
+    defaultValue: () => false,
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
   enable_squircles: {
     key: "enable_squircles",
     defaultValue: () => true,
@@ -960,6 +999,10 @@ export const PHONE_WIDE_SETTING_KEYS: ReadonlySet<string> = new Set([
   "debug_mode",
   "super_mode",
   "miniapp_dev_mode",
+  "system_miniapp_dev_package",
+  "wake_word_handler_package",
+  "wake_word_keywords",
+  "wake_word_classic",
   "app_boot_extra_info",
   "debug_console",
   "debug_navigation_history",

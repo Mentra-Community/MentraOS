@@ -63,7 +63,9 @@ Pod::Spec.new do |s|
   }
   # Phone-side Silero speech activity runs through the iOS-only sherpa-onnx framework.
   s.ios.resource_bundles = {
-    'MentraSileroVad' => ['Resources/SileroVad/silero_vad.onnx']
+    'MentraSileroVad' => ['Resources/SileroVad/silero_vad.onnx'],
+    # The Hey Mentra verifier's models (Source/stt/HeyMentraModel.swift); the same files as Android's assets/wakeword.
+    'MentraWakeWord' => ['Resources/WakeWord/*.onnx']
   }
 
   native_source_files = [

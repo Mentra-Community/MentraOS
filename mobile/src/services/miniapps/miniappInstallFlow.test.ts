@@ -13,7 +13,12 @@ import {
 } from "./miniappInstallFlow"
 
 type Confirm = (preview: Record<string, unknown>) => Promise<boolean>
-type InstallOptions = {source: string; confirm: Confirm; isCancelled?: () => boolean}
+type InstallOptions = {
+  source: string
+  confirm: Confirm
+  isCancelled?: () => boolean
+  onResolved?: (appId: string, previousVersion: string | null, version: string) => void
+}
 
 const mockInstall = jest.fn<Promise<{status: string; packageName: string; version: string}>, [string, InstallOptions]>()
 const mockList = jest.fn(
@@ -603,6 +608,82 @@ describe("a link opens the miniapp with nothing to press", () => {
   })
 })
 
+describe("a dev link opens the miniapp at once, never asking", () => {
+  const DEV_LINK = "https://apps.mentraglass.com/dev/open?url=https%3A%2F%2Fcall.example.dev%2F"
+  const devCall = {packageName: "com.example.call@dev", name: "Call"}
+  const devPreview = {
+    ...preview,
+    url: "https://call.example.dev/",
+    host: "call.example.dev",
+    development: true,
+    packageName: "com.example.call",
+    name: "Call",
+  }
+  const splash = () => useMiniappLinkOpenStore.getState().view
+
+  afterEach(() => {
+    cancelMiniappLinkOpens()
+    consumeMiniappOpeningAnimation("")
+  })
+
+  it.each([
+    ["a new dev copy", false],
+    ["the dev copy it updates in place", true],
+  ])("installs %s with no sheet and no toast, then opens it in place", async (_case, alreadyInstalled) => {
+    mockInstall.mockImplementation(async (_url, options) => {
+      expect(await options.confirm({...devPreview, alreadyInstalled})).toBe(true)
+      mockList.mockReturnValue([devCall])
+      return {status: "installed", packageName: "com.example.call@dev", version: "1.0.0"}
+    })
+    await expect(startMiniappInstallFromLink(DEV_LINK, "link", {direct: true})).resolves.toBe("installed")
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockShowAlert).not.toHaveBeenCalled()
+    expect(mockSetForeground).toHaveBeenCalledWith("com.example.call@dev")
+    expect(consumeMiniappOpeningAnimation("com.example.call@dev")).toBe("none")
+    expect(splash()).toBeNull()
+  })
+
+  it("re-opens the dev copy already installed from that URL, adding nothing", async () => {
+    installs("opened", {...devPreview, packageName: "com.example.call@dev"})
+    mockList.mockReturnValue([devCall])
+    await expect(startMiniappInstallFromLink(DEV_LINK, "link", {direct: true})).resolves.toBe("opened")
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockSetForeground).toHaveBeenCalledWith("com.example.call@dev")
+  })
+
+  it("says why it couldn't open in one line on its screen, with no alert, until the person closes it", async () => {
+    mockInstall.mockRejectedValue(installError("domain_mismatch"))
+    await expect(startMiniappInstallFromLink(DEV_LINK, "link", {direct: true})).resolves.toBe("failed")
+    expect(mockShowAlert).not.toHaveBeenCalled()
+    expect(mockStart).not.toHaveBeenCalled()
+    expect(splash()?.error).toBe("This miniapp's name doesn't match its website.")
+    cancelMiniappLinkOpens()
+    expect(splash()).toBeNull()
+  })
+
+  it("says a dev link that names no miniapp isn't one, on its screen", async () => {
+    await expect(
+      startMiniappInstallFromLink("https://apps.mentraglass.com/dev/open", "link", {direct: true}),
+    ).resolves.toBe("failed")
+    expect(mockShowAlert).not.toHaveBeenCalled()
+    expect(splash()?.error).toBe("This isn't a link to a miniapp.")
+  })
+
+  it("closes its screen for the age gate, which explains itself", async () => {
+    mockInstall.mockRejectedValue(installError("age_restricted"))
+    await expect(startMiniappInstallFromLink(DEV_LINK, "link", {direct: true})).resolves.toBe("failed")
+    expect(mockShowAlert).not.toHaveBeenCalled()
+    expect(splash()).toBeNull()
+  })
+
+  it("still asks for an ordinary link to a development build", async () => {
+    installs("installed", devPreview)
+    await startMiniappInstallFromLink("https://apps.mentraglass.com/open?url=https%3A%2F%2Fcall.example.dev%2F", "link")
+    expect(mockConfirm).toHaveBeenCalled()
+  })
+})
+
 describe("package links", () => {
   const listed = {
     url: "https://notes.example.com/",
@@ -693,5 +774,33 @@ describe("miniappInstallFailureCopy", () => {
 
   it("has a fallback for anything unexpected", () => {
     expect(miniappInstallFailureCopy("unknown", {})?.message).toBe("Something went wrong. Try again.")
+  })
+})
+
+describe("a dev app's link, on a phone with the release of its package", () => {
+  const devPreview = {
+    ...preview,
+    url: "https://ai-dev.someone.workers.dev/",
+    host: "ai-dev.someone.workers.dev",
+    development: true,
+    packageName: "com.mentra.ai",
+    name: "Mentra AI",
+    alreadyInstalled: true,
+  }
+
+  it("asks with the sheet naming the dev copy it replaces, then opens the dev copy, never the release", async () => {
+    mockList.mockReturnValue([
+      {packageName: "com.mentra.ai", name: "Mentra AI"},
+      {packageName: "com.mentra.ai@dev", name: "Mentra AI (dev)"},
+    ])
+    mockInstall.mockImplementation(async (_url, options) => {
+      // As installDevelopmentBuild: it resolves to the dev app, and asks before replacing its copy.
+      options.onResolved?.("com.mentra.ai@dev", "dev-1", "1.5.43")
+      if (!(await options.confirm(devPreview))) throw installError("cancelled")
+      return {status: "installed", packageName: "com.mentra.ai@dev", version: "1.5.43"}
+    })
+    await startMiniappInstallFromLink("https://ai-dev.someone.workers.dev/", "link")
+    expect(mockConfirm).toHaveBeenCalledWith(devPreview, "Mentra AI (dev)")
+    expect(mockStart.mock.calls.map((call) => (call[0] as {packageName: string}).packageName)).toEqual(["com.mentra.ai@dev"])
   })
 })

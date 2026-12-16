@@ -8,6 +8,7 @@ const mockAlert = jest.fn()
 const originalFetch = global.fetch
 const placeholder = "e.g., http://192.168.1.100:8000/live_version.json"
 
+jest.mock("expo-application", () => ({applicationId: "com.mentra.mentra.dev"}))
 jest.mock("@/utils/AlertUtils", () => ({__esModule: true, default: (...args: unknown[]) => mockAlert(...args)}))
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => ({theme: {colors: {textDim: "gray"}}, themed: () => ({})}),
@@ -119,4 +120,18 @@ it("resets one model, or both", async () => {
   await act(async () => fireEvent.press(screen.getByText("common:reset")))
   expect(engine.settings.get(SETTINGS.ota_manifest_override_mentra_live.key)).toBeNull()
   expect(screen.queryByLabelText("Reset Mentra Live OTA manifest")).toBeNull()
+})
+
+it("shows Mentra Dev's build-time default for a model with no override", async () => {
+  process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE = "https://ota.example.com/pr-build.json"
+  try {
+    await engine.settings.setManyLocal({
+      [SETTINGS.ota_manifest_override_mentra_live.key]: "https://cdn.example/live.json",
+    })
+    const screen = render(<OtaVersionUrl />)
+    expect(screen.getByText("Mentra Live: https://cdn.example/live.json")).toBeTruthy()
+    expect(screen.getByText("Mentra Live 2: https://ota.example.com/pr-build.json (this build's default)")).toBeTruthy()
+  } finally {
+    delete process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE
+  }
 })

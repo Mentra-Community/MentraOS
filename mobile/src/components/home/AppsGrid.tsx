@@ -30,6 +30,7 @@ import {
   useStart,
   useStop,
   getLastOpenTime,
+  isDevelopmentApp,
 } from "@mentra/engine"
 
 import {hasAssignmentReason} from "@mentra/engine-host-internal"
@@ -66,6 +67,15 @@ const HOME_ITEM_HEIGHT = 81
 export const HOME_ICON_SIZE = 49
 /** A miniapp's name as Home shows it: without Mentra's own name in front ("Mentra Call" is "Call"). */
 export const homeAppName = (name: string): string => name.replace(/^Mentra\s+(?=\S)/, "")
+
+/**
+ * Whether Home's menu offers Uninstall for an app: not for a first-party app the Mentra App keeps (`SYSTEM_APPS`), but
+ * always for a dev or local copy (`<pkg>@dev`, `<pkg>@local`), even one whose package is first-party: it is the
+ * developer's own build, installed beside the release.
+ */
+export function uninstallableFromHome(appId: string): boolean {
+  return isDevelopmentApp(appId) || !SYSTEM_APPS.includes(appId)
+}
 /** The soft glow under a tile's name. */
 const LABEL_SHADOW = {
   textShadowColor: "rgba(0,0,0,0.08)",
@@ -906,7 +916,7 @@ export function AppsGrid({
           },
         // A miniapp a workspace assigned is managed: its menu has no Uninstall (the board's managed menu).
         // Remove above only takes it off Home; the assignment keeps it installed.
-        !SYSTEM_APPS.includes(liveSelectedApp?.packageName || "") &&
+        uninstallableFromHome(liveSelectedApp?.packageName || "") &&
           !(liveSelectedApp && hasAssignmentReason(liveSelectedApp.packageName)) && {
             label: translate("appInfo:uninstall"),
             icon: "trash",

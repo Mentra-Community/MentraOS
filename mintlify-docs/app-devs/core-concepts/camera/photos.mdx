@@ -213,6 +213,31 @@ Mentra App holds the glasses Wi-Fi for it.
   camera open at a time: open it again only after `close()`. It requires CAMERA
   permission.
 
+### When the phone's Wi-Fi is off
+
+The glasses Wi-Fi needs the phone's own Wi-Fi turned on. When it is off, opening
+the camera asks the person once to turn it on ("Turn on Wi-Fi for fast photos
+from your glasses", which opens the phone's Wi-Fi panel, or "Not now"). Photos
+asked for meanwhile wait for the answer, then up to 10 seconds for the glasses
+Wi-Fi; after a "Not now" they go over Bluetooth, and your miniapp isn't asked
+again until it closes.
+
+To tell the person yourself, listen for how photos travel:
+
+```typescript
+let told = false;
+session.camera.onTransport(({ transport, wifiEnabled }) => {
+  // transport: "wifi" (under a second a photo) or "bluetooth" (about 18 seconds)
+  if (wifiEnabled === false && !told) {
+    told = true;
+    // e.g. say "Turn on Wi-Fi for faster pictures"
+  }
+});
+```
+
+Your handler is called right away, then on every change. `wifiDeclined` is true after
+the person chose "Not now". Older Mentra Apps never call it.
+
 ### Keep the camera warm
 
 Opening the camera takes about a second. A miniapp that takes photos on demand

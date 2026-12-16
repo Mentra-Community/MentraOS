@@ -107,6 +107,32 @@ class LocalSttFallbackCoordinator {
     }
   }
 
+  /**
+   * Load the picked model at engine start-up so no session waits for it. Native
+   * keeps the recognizer resident on Android and iOS (loaded, fed audio only on
+   * demand), so the later `start` finds it loaded. Only a model already on the
+   * phone is loaded: a missing one still downloads on first demand.
+   */
+  async preload(): Promise<void> {
+    try {
+      this.hydration ??= sttModelManager.getCurrentLanguageFromPreferences().finally(() => {
+        this.hydrated = true
+        this.reconcile()
+      })
+      await this.hydration
+      const code = sttModelManager.getCurrentLanguage()
+      if (!(await sttModelManager.isModelAvailable(code))) {
+        this.log(`no ${code} speech model on the phone yet; it loads when a miniapp first needs it`)
+        return
+      }
+      const startedAt = Date.now()
+      await BluetoothSdk.restartTranscriber()
+      this.log(`preloaded local stt model ${code} in ${Date.now() - startedAt}ms; it stays loaded`)
+    } catch (error) {
+      this.log(`preloading the speech model failed: ${errorMessage(error)}`)
+    }
+  }
+
   /** Whether a miniapp transcription listener needs on-device transcripts. */
   setDemand(demand: boolean): void {
     if (this.demand !== demand) this.log(`on-device demand -> ${demand}`)

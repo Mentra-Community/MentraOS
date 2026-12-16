@@ -12,6 +12,10 @@
  * (from the local network, or from `mentra dev` through Mentra's dev relay), and an install that would replace the copy the
  * person has.
  *
+ * **A dev link** (`/dev/open?url=…`, `/dev/package/…`, or the Miniapp Developer screen's URL field) never asks: the
+ * miniapp's screen comes up at once with a browser's progress line, the dev copy installs (or updates in place, never
+ * a second copy), and its page loads under that line. A link that can't open says why in one line on that screen.
+ *
  * - **Already installed** from that URL: it opens, as a tap on its tile would.
  * - **Errors** say why, in the standard alert sheet. A stop by the age gate (`age_restricted`) shows nothing more:
  *   the engine's age gate asks the person's age and tells them why itself, before anything installs.
@@ -69,6 +73,11 @@ export interface MiniappInstallFlowOptions {
    * would replace the copy the person has, still ask.
    */
   fromStore?: boolean
+  /**
+   * A dev link (`/dev/open`, the Miniapp Developer screen): with `opening`, it installs and opens with nothing to press,
+   * a development build and a replaced copy too, and a failure is said in one line on the link's screen.
+   */
+  direct?: boolean
 }
 
 /** Why an install failed, as the person is told: an engine code, or a failure before the engine ran. */
@@ -85,7 +94,7 @@ const inFlight = new Set<string>()
 export async function startMiniappInstallFromLink(
   text: string,
   source: InstallMiniappSource,
-  options: Pick<MiniappInstallFlowOptions, "onPresent"> & {
+  options: Pick<MiniappInstallFlowOptions, "onPresent" | "direct"> & {
     /** The miniapp the link serves, when the caller has read it already (search's link row): the splash shows it at once. */
     known?: {name: string; iconUrl: string | null; packageName?: string}
   } = {},
@@ -98,6 +107,7 @@ export async function startMiniappInstallFromLink(
   try {
     const link = parseMiniappInstallLink(text)
     if (!link) {
+      if (options.direct && opening) return failOnScreen(opening, "not_a_link", {}, options.onPresent)
       opening?.end()
       options.onPresent?.()
       await showFailure("not_a_link", {})
@@ -117,8 +127,15 @@ export async function startMiniappInstallFromLink(
 export async function startListedMiniappInstall(
   packageName: string,
   source: InstallMiniappSource,
-  options: Pick<MiniappInstallFlowOptions, "onPresent" | "opening"> = {},
+  options: Pick<MiniappInstallFlowOptions, "onPresent" | "opening" | "direct"> = {},
 ): Promise<MiniappInstallOutcome> {
+  const fail = async (kind: FailureKind): Promise<MiniappInstallOutcome> => {
+    if (options.direct && options.opening) return failOnScreen(options.opening, kind, {}, options.onPresent)
+    options.opening?.end()
+    options.onPresent?.()
+    await showFailure(kind, {})
+    return "failed"
+  }
   const directoryUrl = deploymentStore.getActive().manifest.artifacts.directoryUrl
   if (!directoryUrl) {
     options.opening?.end()
@@ -136,18 +153,10 @@ export async function startListedMiniappInstall(
   } catch (error) {
     console.warn(`MiniappInstall: the directory couldn't look up ${packageName}`, error)
     if (stoppedByPerson(options)) return "cancelled"
-    options.opening?.end()
-    options.onPresent?.()
-    await showFailure("directory_unreachable", {})
-    return "failed"
+    return fail("directory_unreachable")
   }
   if (stoppedByPerson(options)) return "cancelled"
-  if (!url) {
-    options.opening?.end()
-    options.onPresent?.()
-    await showFailure("unlisted", {})
-    return "failed"
-  }
+  if (!url) return fail("unlisted")
   return startMiniappInstall(url, source, {...options, expectedPackageName: packageName})
 }
 
@@ -168,8 +177,17 @@ export async function startMiniappInstall(
   }
   // The link's splash, until the install has to ask after all (the sheet shows over where the person was).
   let opening = options.opening
+  // A dev link says why it failed on its screen, which stays; any other way in closes it and says so in an alert.
+  const fail = async (kind: FailureKind, context: {name?: string; host?: string}): Promise<MiniappInstallOutcome> => {
+    if (options.direct && opening) return failOnScreen(opening, kind, context, present)
+    opening?.end()
+    present()
+    await showFailure(kind, context)
+    return "failed"
+  }
   const target = normalizeMiniappUrl(url)
   if (!target) {
+    if (options.direct && opening) return fail("not_a_link", {})
     opening?.end()
     present()
     await showFailure("not_a_link", {})
@@ -184,10 +202,15 @@ export async function startMiniappInstall(
   let name: string | undefined
   let otherPackage = false
   let development = false
+  // The app the install resolved to: the package, or its dev app (`<pkg>@dev`), whose copy the sheet names.
+  let appId: string | undefined
   try {
     const result = await engine.miniapps.install(target.url, {
       source,
       isCancelled: () => stoppedByPerson(options),
+      onResolved: (resolved) => {
+        appId = resolved
+      },
       confirm: async (preview: MiniappInstallPreview) => {
         name = preview.name
         development = preview.development
@@ -196,8 +219,8 @@ export async function startMiniappInstall(
           return false
         }
         // From a link the miniapp installs with nothing to press. A development build, and an install that replaces
-        // the copy the person has, still ask.
-        if (opening && !preview.development && !preview.alreadyInstalled) {
+        // the copy the person has, still ask, except from a dev link, which never asks: the dev copy updates in place.
+        if (opening && (options.direct || (!preview.development && !preview.alreadyInstalled))) {
           opening.show({name: preview.name, iconUrl: preview.iconUrl})
           return !opening.cancelled
         }
@@ -208,7 +231,7 @@ export async function startMiniappInstall(
         opening?.end()
         opening = undefined
         present()
-        const accepted = await confirmMiniappInstall(preview, installedMiniappName(preview.packageName))
+        const accepted = await confirmMiniappInstall(preview, installedMiniappName(appId ?? preview.packageName))
         // The download can take a moment: say it's under way.
         if (accepted) Toast.show({type: "info", text1: translate("miniappInstall:installing", {name: preview.name})})
         return accepted
@@ -218,9 +241,7 @@ export async function startMiniappInstall(
     // An install that needed no sheet (the package is installed from that URL already) never met the check above.
     if (options.expectedPackageName && result.packageName !== options.expectedPackageName) {
       console.warn(`MiniappInstall: ${target.url} serves ${result.packageName}, not ${options.expectedPackageName}`)
-      opening?.end()
-      await showFailure("unlisted", {})
-      return "failed"
+      return fail("unlisted", {})
     }
     // The person closed the splash: nothing opens. Whatever installed is on Home.
     if (stoppedByPerson(options)) return "cancelled"
@@ -230,6 +251,11 @@ export async function startMiniappInstall(
       const opened = await openInstalledMiniapp(result.packageName, "none", opening)
       // The splash stays until the miniapp's page shows under it, then fades away as a whole.
       if (opened) await pageShown(result.packageName)
+      // A dev link's miniapp that didn't open (its start refused) says so on its screen.
+      if (!opened && options.direct && !stoppedByPerson(options)) {
+        failOnScreen(opening, "unknown", {name, host})
+        return "failed"
+      }
       opening.end()
       if (result.status === "opened") return opened ? "opened" : "cancelled"
       return "installed"
@@ -254,19 +280,19 @@ export async function startMiniappInstall(
       present()
       return "cancelled"
     }
-    // The splash closes before anything says why: nothing was added to Home.
-    opening?.end()
-    present()
     const code = installErrorCode(error)
     if (otherPackage) {
       console.warn(`MiniappInstall: ${target.url} doesn't serve ${options.expectedPackageName}`)
-      await showFailure("unlisted", {})
-      return "failed"
+      return fail("unlisted", {})
     }
-    if (code === "cancelled") return "cancelled"
+    if (code === "cancelled") {
+      opening?.end()
+      present()
+      return "cancelled"
+    }
     console.warn(`MiniappInstall: ${target.url} did not install (${code ?? "unknown"})`, error)
-    await showFailure(code ?? "unknown", {name, host})
-    return "failed"
+    // The splash closes before anything says why (nothing was added to Home), or a dev link's says it itself.
+    return fail(code ?? "unknown", {name, host})
   } finally {
     inFlight.delete(target.url)
   }
@@ -318,6 +344,26 @@ export function miniappInstallFailureCopy(
     }
   })()
   return message === null ? null : {title, message}
+}
+
+/**
+ * A dev link's failure: its screen stays, saying why in one line, until the person closes it. A failure the person has
+ * been told about already (the age gate) or chose closes it.
+ */
+function failOnScreen(
+  opening: MiniappLinkOpen,
+  kind: FailureKind,
+  context: {name?: string; host?: string},
+  present?: () => void,
+): MiniappInstallOutcome {
+  const copy = miniappInstallFailureCopy(kind, context)
+  present?.()
+  if (!copy) {
+    opening.end()
+    return kind === "cancelled" ? "cancelled" : "failed"
+  }
+  opening.fail(copy.message)
+  return "failed"
 }
 
 /** Tell the person why the install failed. Resolves once they close the alert, so a scanner resumes after it. */

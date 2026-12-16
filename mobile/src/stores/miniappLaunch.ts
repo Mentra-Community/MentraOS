@@ -3,7 +3,7 @@ import {create} from "zustand"
 /**
  * `zoom`: the launcher zoom from the icon tapped (stores/miniappZoom.ts), every open's. `expand`: the app switcher's
  * card, its screenshot blown up to fill the screen (`SwitcherCard`). `none`: the miniapp appears in place, over a
- * screen already up (MiniappOpenWait's, or a link's).
+ * screen already up (MiniappOpenWait's, a link's, or the miniapp that opened it).
  */
 export type MiniappOpeningAnimation = "zoom" | "expand" | "none"
 
@@ -48,6 +48,14 @@ export function setMiniappOpeningAnimation(
   card?: SwitcherCard,
 ): void {
   pending = {packageName, animation, card}
+}
+
+/**
+ * A miniapp taking the front from another miniapp (`session.miniapps.open`, a deep link) opens like a link: in place,
+ * with no animation, unless whatever opened it chose one.
+ */
+export function openInPlaceUnlessChosen(packageName: string): void {
+  if (pending?.packageName !== packageName) pending = {packageName, animation: "none"}
 }
 
 /** The animation the next open of `packageName` will play, without taking it. */

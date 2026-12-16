@@ -5,12 +5,15 @@ import {useRef} from "react"
 import Compositor from "./Compositor"
 import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
 import {captureScreenshotForLater} from "@/effects/CapsuleMenu"
+import * as miniappZoom from "@/stores/miniappZoom"
 
 let mockForegroundApp: ClientApp | null = null
 /** The miniapps whose start still waits for its update check, as the engine reports it. */
 let mockStartWaits: Record<string, "check" | "update"> = {}
 const mockStop = jest.fn()
 const mockMount = jest.fn()
+/** The miniapps whose screen is mounted, in the order they mounted. */
+const mockSurfaces: string[] = []
 jest.mock("@mentra/engine", () => ({
   SETTINGS: {ios_app_switcher_bottom_swipe: {key: "bottomSwipe"}},
   useSetting: () => [false],
@@ -33,19 +36,30 @@ jest.mock("@/components/miniapp/LocalMiniappView", () => {
     onClose,
     onMinimize,
     onExit,
+    onPageShown,
+    packageName,
     version,
   }: {
     onClose: () => void
     onMinimize: () => void
     onExit: () => void
+    onPageShown?: () => void
+    packageName: string
     version?: string
   }) => {
-    useEffect(() => {mockMount(version)}, [])
+    useEffect(() => {
+      mockMount(version)
+      mockSurfaces.push(packageName)
+      return () => {
+        mockSurfaces.splice(mockSurfaces.indexOf(packageName), 1)
+      }
+    }, [])
     return (
       <>
         <Pressable testID="close-miniapp" onPress={onClose} />
         <Pressable testID="minimize-miniapp" onPress={onMinimize} />
         <Pressable testID="back-miniapp" onPress={() => onExit()} />
+        {onPageShown && <Pressable testID={`page-shown-${packageName}`} onPress={onPageShown} />}
       </>
     )
   }
@@ -73,8 +87,13 @@ reanimated.useSharedValue = (initial: unknown) => useRef({value: initial}).curre
 
 beforeEach(() => {
   jest.useFakeTimers()
-  useMiniappPresentationStore.setState({closingPackageName: null, revealedPackageName: null, replacementGenerations: {}})
+  useMiniappPresentationStore.setState({
+    closingPackageName: null,
+    revealedPackageName: null,
+    replacementGenerations: {},
+  })
   mockMount.mockClear()
+  mockSurfaces.length = 0
   mockForegroundApp = {packageName: "one", name: "One", foregrounded: true, running: true} as ClientApp
   mockStop.mockReset()
   mockStop.mockResolvedValue(undefined)
@@ -232,4 +251,75 @@ test("another miniapp taking the front cancels it too, and leaving one that has 
   mockForegroundApp = null
   view.rerender(<Compositor />)
   expect(mockStop).toHaveBeenCalledTimes(1)
+})
+
+test("a miniapp opened from another one replaces it in place, and the opener stays on screen until it has drawn", () => {
+  const zoomOpen = jest.spyOn(miniappZoom, "playMiniappZoomOpen")
+  const view = render(<Compositor />)
+  // From Home: the icon zoom.
+  expect(zoomOpen).toHaveBeenCalledTimes(1)
+  expect(mockSurfaces).toEqual(["one"])
+
+  // One opens Two (`session.miniapps.open`): no zoom, and One's screen, the same instance, stays over Two's.
+  mockForegroundApp = {packageName: "two", name: "Two", foregrounded: true, running: true} as ClientApp
+  view.rerender(<Compositor />)
+  expect(zoomOpen).toHaveBeenCalledTimes(1)
+  expect(mockSurfaces).toEqual(["one", "two"])
+  expect(mockMount).toHaveBeenCalledTimes(2)
+  // Only Two's screen answers for the page drawn.
+  expect(view.queryByTestId("page-shown-one")).toBeNull()
+
+  // Two has drawn: One's screen goes a moment later, once Two's first frame is on screen, with nothing in between.
+  fireEvent.press(view.getByTestId("page-shown-two"))
+  expect(mockSurfaces).toEqual(["one", "two"])
+  act(() => {
+    jest.advanceTimersByTime(120)
+  })
+  expect(mockSurfaces).toEqual(["two"])
+  expect(mockMount).toHaveBeenCalledTimes(2)
+})
+
+test("back to the opener before the one it opened has drawn keeps the opener's screen", () => {
+  const view = render(<Compositor />)
+  mockForegroundApp = {packageName: "two", name: "Two", foregrounded: true, running: true} as ClientApp
+  view.rerender(<Compositor />)
+  expect(mockSurfaces).toEqual(["one", "two"])
+
+  mockForegroundApp = {packageName: "one", name: "One", foregrounded: true, running: true} as ClientApp
+  view.rerender(<Compositor />)
+  expect(mockSurfaces).toEqual(["one"])
+  expect(mockMount).toHaveBeenCalledTimes(2)
+})
+
+test("the opener's screen goes after a while even if the page it opened never says it drew", () => {
+  const view = render(<Compositor />)
+  mockForegroundApp = {packageName: "two", name: "Two", foregrounded: true, running: true} as ClientApp
+  view.rerender(<Compositor />)
+  expect(mockSurfaces).toEqual(["one", "two"])
+  act(() => {
+    jest.advanceTimersByTime(5000)
+  })
+  expect(mockSurfaces).toEqual(["two"])
+})
+
+test("each screen's layer is a real view from its first frame, so becoming the opener's layer moves nothing", () => {
+  // A layer only for layout gets its native view once it turns into the opener's layer (pointerEvents="none"), and
+  // the opener's WebView moves into it: on Android, a moved WebView shows nothing for a frame.
+  const view = render(<Compositor />)
+  /** The keyed layer of each screen on show, in drawing order (the last one on top). */
+  const layers = () =>
+    view.getAllByTestId("close-miniapp").map((control) => {
+      let node = control.parent
+      while (node && !(typeof node.type === "string" && node.props.className === "absolute inset-0")) node = node.parent
+      return {collapsable: node?.props.collapsable, pointerEvents: node?.props.pointerEvents}
+    })
+  expect(layers()).toEqual([{collapsable: false, pointerEvents: undefined}])
+
+  // One opens Two: Two's layer, and One's, now held over it and untouchable, both stay real views.
+  mockForegroundApp = {packageName: "two", name: "Two", foregrounded: true, running: true} as ClientApp
+  view.rerender(<Compositor />)
+  expect(layers()).toEqual([
+    {collapsable: false, pointerEvents: undefined},
+    {collapsable: false, pointerEvents: "none"},
+  ])
 })

@@ -561,6 +561,8 @@ class JSCRuntime private constructor(private val appContext: Context) {
     }
 
     fun kill(packageName: String) {
+        // Its sockets outlive the context otherwise: nothing in the dead context can close them.
+        JSCPolyfillBridge.closeSockets(packageName)
         val record = contexts.remove(packageName) ?: return
         // Cancel timers first so no scheduled fire-callback grabs the
         // QuickJs after it's closed. Order matches the iOS teardown:

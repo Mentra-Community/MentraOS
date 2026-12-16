@@ -297,6 +297,12 @@ class GlassesWifiService(
             GlassesWifiPurpose.OUTGOING_CLIENT
         }
 
+    /** Whether this bring-up must not use the hotspot: every holder (and the first) asked for Wi-Fi Direct only. */
+    private fun wifiDirectOnly(first: Holder?): Boolean {
+        val all = if (first != null) holders + first else holders
+        return all.isNotEmpty() && all.all { it.options.wifiDirectOnly }
+    }
+
     private fun bringUp(first: Holder?): Deferred<GlassesWifiBinding> {
         val attempt =
             scope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -320,6 +326,14 @@ class GlassesWifiService(
                 }
                 val choice = platform.chooseLink()
                 Log.i(TAG, "Link kind ${choice.kind.wire}: ${choice.reason}")
+                if (choice.kind == GlassesWifiKind.HOTSPOT && wifiDirectOnly(first)) {
+                    Log.i(TAG, "glasses did not advertise P2P; staying on Bluetooth")
+                    throw GlassesWifiException(
+                        Stage.JOIN,
+                        "WIFI_DIRECT_UNAVAILABLE",
+                        "The glasses did not advertise Wi-Fi Direct; the hotspot was not asked for",
+                    )
+                }
                 linkType = choice.kind
                 val hadInternet = platform.phoneHasInternet()
                 val joined =

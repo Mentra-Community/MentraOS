@@ -7,6 +7,8 @@ export interface MiniappUpdateSchedulerDependencies {
   subscribeReconnect(handler: () => void): () => void
   /** A miniapp whose automatic update waited for it has stopped, or was opened again after Not now. */
   subscribeDeferredUpdateReady(handler: () => void): () => void
+  /** A running miniapp's screen came to the front (throttled by the subscription). */
+  subscribeMiniappOpened(handler: () => void): () => void
   setInterval(handler: () => void, intervalMs: number): unknown
   clearInterval(handle: unknown): void
   warn(message: string, error: unknown): void
@@ -18,7 +20,8 @@ const INSTALLED = "installed"
 
 /**
  * When the Mentra App checks its miniapps' URLs: engine start, foreground,
- * reconnect, a deferred update becoming possible, and every 15 minutes, with
+ * reconnect, a deferred update becoming possible, a running miniapp's screen
+ * opened, and every 15 minutes, with
  * simultaneous triggers coalescing into one more pass. A miniapp that is
  * about to start is checked by the engine itself, which holds the start for it.
  */
@@ -28,7 +31,12 @@ export class MiniappUpdateSchedulerCore {
   constructor(private readonly deps: MiniappUpdateSchedulerDependencies) {
     this.scheduler = new MaintenanceSchedulerCore({
       run: () => deps.checkAll(),
-      triggers: [deps.subscribeForeground, deps.subscribeReconnect, deps.subscribeDeferredUpdateReady],
+      triggers: [
+        deps.subscribeForeground,
+        deps.subscribeReconnect,
+        deps.subscribeDeferredUpdateReady,
+        deps.subscribeMiniappOpened,
+      ],
       intervalMs: MINIAPP_UPDATE_INTERVAL_MS,
       setInterval: deps.setInterval,
       clearInterval: deps.clearInterval,

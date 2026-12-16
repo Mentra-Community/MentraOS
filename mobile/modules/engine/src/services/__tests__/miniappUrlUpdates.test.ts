@@ -61,6 +61,8 @@ let installs: Install[]
 let installError: unknown
 let kept: Array<{packageName: string; versions: string[]}>
 let developmentAllowed: boolean
+/** The Mentra Dev build: a dev app installed from any HTTPS URL updates from it. */
+let anyHttpsDevelopment: boolean
 let localInstalls: Array<{bundleUrl: string; install: LocalBuildInstall}>
 let localInstallError: unknown
 let localFetches: Array<{url: string; local?: boolean}>
@@ -106,6 +108,7 @@ function updaterDeps(): ConstructorParameters<typeof MiniappUrlUpdater>[0] {
     isSystemPackage: (packageName) => packageName.startsWith("com.mentra."),
     firstPartyUrl: (packageName) => `${host}${packageName}/`,
     developmentAllowed: () => developmentAllowed,
+    anyHttpsDevelopment: () => anyHttpsDevelopment,
     pinFor: (packageName) => pins.get(packageName) ?? null,
     compatibilityPolicy: () => ({
       hostVersion,
@@ -199,6 +202,7 @@ beforeEach(() => {
   installError = undefined
   kept = []
   developmentAllowed = true
+  anyHttpsDevelopment = false
   localInstalls = []
   localInstallError = undefined
   localFetches = []
@@ -2006,5 +2010,112 @@ describe("a dev app from mentra dev through Mentra's dev relay", () => {
     ]
     await updater().checkNow(dev)
     expect(localInstalls).toEqual([])
+  })
+})
+
+describe("a dev app the Mentra Dev build installed from any HTTPS URL", () => {
+  // A first-party package's name, served from a host its domain rule doesn't allow: installed as its dev app.
+  const dev = `${pkg}@dev`
+  const address = "https://notes-dev.someone.workers.dev/"
+  const devSha = "c".repeat(64)
+  const nextSha = "d".repeat(64)
+
+  function devManifest(sha256: string, overrides: Record<string, unknown> = {}) {
+    return {
+      packageName: pkg,
+      version: "1.0.0",
+      name: "Captions",
+      bundle: {url: `bundle-${sha256.slice(0, 8)}.zip`, sha256},
+      ...overrides,
+    }
+  }
+
+  function servedFromAddress(
+    body: Record<string, unknown>,
+    extra: Partial<ManifestFetchResult> = {},
+  ): ManifestFetchResult {
+    return {status: 200, url: `${address}miniapp.json`, body: JSON.stringify(body), ...extra}
+  }
+
+  beforeEach(() => {
+    anyHttpsDevelopment = true
+    active = {[dev]: "1.0.0"}
+    identities = {[dev]: {source: "local", sourceUrl: address, bundleSha256: devSha}}
+  })
+
+  test("updates from its URL", () => {
+    expect(updater().updateUrlFor(dev, identities[dev])).toBe(address)
+  })
+
+  test("a start installs a build with another hash, under the same version, as its dev app, without asking", async () => {
+    responses = [servedFromAddress(devManifest(nextSha))]
+    let installing = false
+    await updater().checkBeforeStart(dev, {checkMs: 5000, installMs: 5000}, () => {
+      installing = true
+    })
+    expect(installing).toBe(true)
+    expect(localFetches).toEqual([{url: `${address}miniapp.json`, local: true}])
+    expect(statusCalls).toEqual([])
+    expect(installs).toEqual([])
+    expect(localInstalls).toHaveLength(1)
+    expect(localInstalls[0].bundleUrl).toBe(`${address}bundle-dddddddd.zip`)
+    expect(localInstalls[0].install).toMatchObject({packageName: pkg, app: "dev", sourceUrl: address, sha256: nextSha})
+    expect(identities[dev]).toMatchObject({source: "local", sourceUrl: address, bundleSha256: nextSha})
+  })
+
+  test("does nothing when its URL serves the build it has, whatever the version says", async () => {
+    responses = [servedFromAddress(devManifest(devSha, {version: "9.9.9"}))]
+    await updater().checkBeforeStart(dev, {checkMs: 5000, installMs: 5000})
+    expect(localFetches).toHaveLength(1)
+    expect(localInstalls).toEqual([])
+  })
+
+  test("a pass checks it, beside the other miniapps", async () => {
+    active[pkg] = "1.0.0"
+    identities[pkg] = {source: "bundled_asset"}
+    responses = [served(manifest("1.0.0")), servedFromAddress(devManifest(nextSha))]
+    await updater().checkAll()
+    expect(fetched.map((request) => request.url).sort()).toEqual(
+      [`${address}miniapp.json`, `${sourceUrl}miniapp.json`].sort(),
+    )
+    expect(localInstalls).toHaveLength(1)
+    expect(installs).toEqual([])
+  })
+
+  test("its files may come from any HTTPS URL, never from HTTP", async () => {
+    responses = [
+      {status: 302, url: `${address}miniapp.json`, location: "https://cdn.example/notes/miniapp.json"},
+      servedFromAddress(devManifest(nextSha, {bundle: {url: "https://files.example/b.zip", sha256: nextSha}}), {
+        url: "https://cdn.example/notes/miniapp.json",
+      }),
+    ]
+    await updater().checkNow(dev)
+    expect(localInstalls).toHaveLength(1)
+    expect(localInstalls[0].bundleUrl).toBe("https://files.example/b.zip")
+    expect(localInstalls[0].install.sourceUrl).toBe(address)
+
+    localInstalls = []
+    responses = [{status: 302, url: `${address}miniapp.json`, location: "http://cdn.example/miniapp.json"}]
+    await updater().checkNow(dev)
+    responses = [
+      servedFromAddress(devManifest(nextSha, {bundle: {url: "http://files.example/b.zip", sha256: nextSha}})),
+    ]
+    await updater().checkNow(dev)
+    expect(localInstalls).toEqual([])
+  })
+
+  test("never updates on a build that isn't the Mentra Dev build", async () => {
+    anyHttpsDevelopment = false
+    expect(updater().updateUrlFor(dev, identities[dev])).toBeUndefined()
+    await updater().checkBeforeStart(dev, {checkMs: 5000, installMs: 5000})
+    await updater().checkAll()
+    expect(localFetches).toEqual([])
+    expect(localInstalls).toEqual([])
+  })
+
+  test("a release of the package keeps updating from its own URL", async () => {
+    active = {[pkg]: "1.0.0", [dev]: "1.0.0"}
+    identities = {[pkg]: {source: "bundled_asset"}, [dev]: {source: "local", sourceUrl: address, bundleSha256: devSha}}
+    expect(updater().updateUrlFor(pkg, identities[pkg])).toBe(sourceUrl)
   })
 })

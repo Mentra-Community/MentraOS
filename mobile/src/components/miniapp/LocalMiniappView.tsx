@@ -10,7 +10,8 @@ import {useStressTestStore} from "@/stores/stressTest"
 import {useMiniappPresentationStore} from "@/stores/miniappLaunch"
 import {useMiniappLinkOpenStore} from "@/stores/miniappLinkOpen"
 import MiniappSplash from "@/components/miniapp/MiniappSplash"
-import SlowLoadBar from "@/components/miniapp/SlowLoadBar"
+import PageLoadBar, {type PageLoadBarEnd} from "@/components/miniapp/PageLoadBar"
+import {reportMiniappLoadProgress} from "@/stores/miniappLoadProgress"
 import {BgTimer, engine, SETTINGS, useSetting} from "@mentra/engine"
 import {
   MiniappView,
@@ -151,6 +152,22 @@ function LocalMiniappView({
     const timer = setTimeout(() => setPaintSettled(true), PAINT_SETTLE_MS)
     return () => clearTimeout(timer)
   }, [painted])
+  // The page's load, 0 to 1, as its WebView reports it: the browser-style line along the top follows it to 90%,
+  // and goes when the miniapp says ready.
+  const [loadProgress, setLoadProgress] = useState(0)
+  const [loadBarDone, setLoadBarDone] = useState(false)
+  const handleLoadProgress = useCallback((progress: number) => {
+    setLoadProgress(progress)
+    reportMiniappLoadProgress(progress)
+  }, [])
+  const handleLoadBarFinished = useCallback(
+    (end: PageLoadBarEnd) => {
+      if (end === "fallback") console.warn(`LocalMiniappView: ${packageName} never said ready; load line gone anyway`)
+      else console.log(`LocalMiniappView: ${packageName} ready; load line gone`)
+      setLoadBarDone(true)
+    },
+    [packageName],
+  )
   const linkSplashUp = useMiniappLinkOpenStore((state) => state.view !== null)
   const linkZooming = useMiniappLinkOpenStore((state) => state.zooming)
   // Until the page draws, the screen is one plain light grey, the same for every miniapp, like a browser's blank tab.
@@ -170,6 +187,8 @@ function LocalMiniappView({
         pageReadyRef.current = false
         setReady(false)
         setPainted(false)
+        setLoadProgress(0)
+        setLoadBarDone(false)
         setErrorMessage(undefined)
         setLoadAttempts(status.attempt)
         return
@@ -397,7 +416,20 @@ function LocalMiniappView({
   const handleWebView = useCallback(
     (instance: WebView | null) => {
       webViewRef.current = instance
-      if (!instance || !previewEligibleRef.current || previewBoundInstanceRef.current === instance) return
+      // The WebView went away (held while the screen animates, or remounted). The next one must
+      // also start without its source: binding a WebView whose document is already loading needs a
+      // reload, and installing the listener then reloading a WebView that is mid-load, right after
+      // the previous one was destroyed, crashes WebView natively (SIGSEGV in libwebviewchromium).
+      // A remount in one commit attaches the new ref right after this one: hold only if none came.
+      if (!instance) {
+        if (previewEligibleRef.current && Platform.OS === "android") {
+          queueMicrotask(() => {
+            if (webViewRef.current === null) setHoldSource(true)
+          })
+        }
+        return
+      }
+      if (!previewEligibleRef.current || previewBoundInstanceRef.current === instance) return
       previewBoundInstanceRef.current = instance
       // Next tick: React attaches refs child-first, so previewHostRef is still null right now.
       BgTimer.setTimeout(() => bindStreamPreview(instance), 0)
@@ -469,6 +501,7 @@ function LocalMiniappView({
             onWebView={handleWebView}
             onLoadError={handleLoadError}
             onPainted={handlePainted}
+            onLoadProgress={handleLoadProgress}
             backgroundColor={blankColor}
             // The WebView is created once the zoom has ended and nothing moves: creating it mid-zoom drops its frames.
             holdWebView={!openingComplete || linkZooming}
@@ -491,7 +524,16 @@ function LocalMiniappView({
         fadeOutMs={explained ? undefined : 0}
         onHidden={handleSplashHidden}
       />
-      {!painted && !ready && !explained && !linkSplashUp && <SlowLoadBar />}
+      {/* Over a link's screen, that screen's own line shows the same load; this one takes over where it was. */}
+      {!loadBarDone && !explained && !linkSplashUp && (
+        <PageLoadBar
+          key={loadAttempts}
+          progress={loadProgress}
+          pageLoaded={painted}
+          ready={ready}
+          onFinished={handleLoadBarFinished}
+        />
+      )}
       {/* The capsule is on the screen from its first frame, above everything, as the way out. */}
       {showCapsule && <CapsuleMenu forceShow={true} />}
     </View>

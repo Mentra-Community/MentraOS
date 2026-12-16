@@ -3,8 +3,9 @@
  */
 
 import {parsePhotoCompression, type PhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {MiniappRequestType} from "../protocol"
+import {MiniappRequestType, MiniappStreamType} from "../protocol"
 import {MiniappSession} from "../session"
+import type {UnsubscribeFn} from "./events"
 
 export type CameraRoiPosition = "center" | "bottom" | "top"
 export type CameraFovPreset = "narrow" | "standard" | "wide"
@@ -302,7 +303,8 @@ export class CameraLight {
     await this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_LIGHT_HOLD, holdId})
     let released: Promise<void> | undefined
     return {
-      release: () => (released ??= this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_LIGHT_RELEASE, holdId})),
+      release: () =>
+        (released ??= this.session.sendRequest<void>({type: MiniappRequestType.CAMERA_LIGHT_RELEASE, holdId})),
     }
   }
 }
@@ -356,6 +358,21 @@ function quiet<T>(promise: Promise<T>): Promise<T> {
   return promise
 }
 
+/**
+ * How full glasses photos reach the phone now ({@link CameraModule.onTransport}). Over `wifi` (the
+ * glasses fast link, held by an open camera) a photo takes under a second; over `bluetooth` the same
+ * photo takes about 18 s. With the phone's Wi-Fi off the fast link can't come up: an open camera then
+ * asks the person once to turn it on, and `wifiDeclined` says they chose "Not now".
+ */
+export interface CameraTransportData {
+  transport: "wifi" | "bluetooth"
+  /** The phone's Wi-Fi radio; null where the phone can't tell (iOS while not on a Wi-Fi network). */
+  wifiEnabled: boolean | null
+  /** This miniapp's camera asked to turn the phone's Wi-Fi on and the person chose "Not now". */
+  wifiDeclined: boolean
+  timestamp: number
+}
+
 /** How long `takePhoto` without a source waits: long enough for a person framing a phone photo. */
 const PHOTO_ANY_SOURCE_TIMEOUT_MS = 10 * 60_000
 
@@ -365,6 +382,14 @@ export class CameraModule {
 
   constructor(private readonly session: MiniappSession) {
     this.light = new CameraLight(session)
+  }
+
+  /**
+   * Hear how full photos reach the phone: now, then on every change. For instance, say once
+   * "Turn on Wi-Fi for faster pictures" while `wifiEnabled` is false. Older Mentra Apps never call it.
+   */
+  onTransport(handler: (data: CameraTransportData) => void): UnsubscribeFn {
+    return this.session._subscribe(MiniappStreamType.CAMERA_TRANSPORT, handler as (data: unknown) => void)
   }
 
   /** True iff `CAMERA` is declared in the miniapp's manifest. */

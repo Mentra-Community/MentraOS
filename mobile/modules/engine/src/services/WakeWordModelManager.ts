@@ -2,6 +2,7 @@ import BluetoothSdk from "@mentra/bluetooth-sdk"
 import * as RNFS from "@dr.pogodin/react-native-fs"
 
 import type {DownloadProgress, ExtractionProgress} from "./STTModelManager"
+import {wakeWordKeywordsOverride} from "./wakeWordDevelopment"
 
 /**
  * The on-device "Hey Mentra" keyword spotter, as a Speech-page model.
@@ -78,12 +79,14 @@ class WakeWordModelManager {
       for (const file of WAKE_WORD_MODEL_FILES) {
         if (!(await RNFS.exists(`${dir}/${file}`))) return false
       }
-      // Keyword tuning ships with the app, independently of the downloaded model.
-      // Refresh before native activation so existing installs receive new thresholds.
+      // Keyword tuning ships with the app (or comes from the wake_word_keywords developer setting),
+      // independently of the downloaded model. Refresh before native activation so existing installs
+      // receive new thresholds.
       const keywordPath = `${dir}/keywords.txt`
-      const keywords = `${WAKE_WORD_MODEL.keywords}\n`
+      const keywords = this.keywordsFile()
       if ((await RNFS.readFile(keywordPath, "utf8")) !== keywords) {
         await RNFS.writeFile(keywordPath, keywords, "utf8")
+        console.log(`WAKE_WORD_MODEL: wrote keywords.txt:\n${keywords.trimEnd()}`)
       }
       return true
     } catch (error) {
@@ -99,6 +102,17 @@ class WakeWordModelManager {
       size: WAKE_WORD_MODEL.size,
       downloaded: await this.isModelAvailable(),
     }
+  }
+
+  /** keywords.txt: the wake_word_keywords developer setting when set (dev builds only), else the built-in list. */
+  keywordsFile(): string {
+    const override = wakeWordKeywordsOverride()
+    return `${override ?? WAKE_WORD_MODEL.keywords}\n`
+  }
+
+  /** Write the built-in keywords.txt (the developer setting's text was rejected by native). */
+  async writeBuiltinKeywords(): Promise<void> {
+    await RNFS.writeFile(`${this.getModelPath()}/keywords.txt`, `${WAKE_WORD_MODEL.keywords}\n`, "utf8")
   }
 
   isDownloading(): boolean {
@@ -223,7 +237,7 @@ class WakeWordModelManager {
         if (!source) throw new Error(`Wake-word model archive is missing ${archiveName}`)
         await RNFS.moveFile(source, `${stagingPath}/${installedName}`)
       }
-      await RNFS.writeFile(`${stagingPath}/keywords.txt`, `${WAKE_WORD_MODEL.keywords}\n`, "utf8")
+      await RNFS.writeFile(`${stagingPath}/keywords.txt`, this.keywordsFile(), "utf8")
 
       if (await RNFS.exists(finalPath)) await RNFS.unlink(finalPath)
       await RNFS.moveFile(stagingPath, finalPath)

@@ -306,8 +306,8 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
    * `reason: "pinned-source-unavailable"` instead. Any source other than `"glasses"` rejects.
    */
   setMicSourcePin(source: string | null): Promise<void>
-  /** See the public `setWakeWordDetection`. `modelDir` is required when enabling. */
-  setWakeWordDetection(enabled: boolean, modelDir?: string | null): Promise<void>
+  /** See the public `setWakeWordDetection`. Native always takes all three arguments. */
+  setWakeWordDetection(enabled: boolean, modelDir: string | null, engine: string | null): Promise<void>
   /** Load the intent model (multilingual-e5-small ONNX) at `path`; a no-op when it is loaded. */
   loadTextEmbedder(path: string): Promise<void>
   /** Release the intent model. */

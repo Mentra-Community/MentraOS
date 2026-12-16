@@ -29,8 +29,15 @@ import {useForegroundApps} from "@/hooks/useAppsExtras"
 import {translate} from "@/i18n"
 import {typography} from "@/theme/typography"
 import {deploymentStore} from "@/services/deployment"
-import {miniappAddress, searchMiniappDirectory, type DirectoryMiniapp} from "@/services/miniapps/miniappDirectory"
+import {
+  knownListingIconUrl,
+  listingIconUrl,
+  miniappAddress,
+  searchMiniappDirectory,
+  type DirectoryMiniapp,
+} from "@/services/miniapps/miniappDirectory"
 import {startMiniappInstallFromLink} from "@/services/miniapps/miniappInstallFlow"
+import {installedAppForLink} from "@/components/home/linkedApp"
 import {holdOpensUntil} from "@/stores/miniappLaunch"
 import {LINK_ZOOM_KEY, miniappIconRect, registerMiniappIcon, setMiniappZoomOrigin} from "@/stores/miniappZoom"
 
@@ -92,6 +99,37 @@ type Row = {key: string; name: string; address: string | null} & (
   // A link the person pasted or typed: the miniapp it serves once its miniapp.json is read, else the link itself.
   | {kind: "link"; url: string; listing: MiniappListing | null}
 )
+
+/**
+ * A listed miniapp's icon: the directory's, or, when the directory names none, the one the miniapp's own manifest
+ * declares. A blank square until one is known.
+ */
+function ListedIcon({listing}: {listing: DirectoryMiniapp}) {
+  const [iconUrl, setIconUrl] = useState(() => knownListingIconUrl(listing))
+  useEffect(() => {
+    const known = knownListingIconUrl(listing)
+    setIconUrl(known)
+    if (known !== undefined) return
+    let current = true
+    listingIconUrl(listing).then((url) => {
+      if (current) setIconUrl(url)
+    })
+    return () => {
+      current = false
+    }
+  }, [listing])
+  return iconUrl ? (
+    <Image
+      source={{uri: iconUrl}}
+      style={{width: ROW_ICON_SIZE, height: ROW_ICON_SIZE, borderRadius: ROW_ICON_RADIUS}}
+    />
+  ) : (
+    <View
+      className="bg-primary-foreground"
+      style={{width: ROW_ICON_SIZE, height: ROW_ICON_SIZE, borderRadius: ROW_ICON_RADIUS}}
+    />
+  )
+}
 
 /** A miniapp on the phone that the connected glasses can't run: AppIcon shows its icon faded. */
 const greyed = (row: Row): boolean => row.kind === "installed" && !row.app.compatibility?.isCompatible
@@ -414,7 +452,7 @@ export function HomeSearch({
     if (link) {
       // A link shows the one thing it opens: the miniapp it serves (the phone's copy, if it has it), or the link.
       const listing = linked?.url === link ? linked.listing : null
-      const installed = listing ? apps.find((app) => app.packageName === listing.packageName) : undefined
+      const installed = listing ? installedAppForLink(apps, listing) : undefined
       const address = link.replace(/^https?:\/\//i, "").replace(/\/$/, "")
       // One key for the link's row whatever it turns out to be, so it changes in place instead of being replaced.
       if (installed) return [{kind: "installed", key: `link:${link}`, name: installed.name, address, app: installed}]
@@ -483,7 +521,11 @@ export function HomeSearch({
         return
       }
       const known = row.listing
-        ? {name: row.listing.name, iconUrl: row.listing.iconUrl, packageName: row.listing.packageName}
+        ? {
+            name: row.listing.name,
+            iconUrl: row.listing.iconUrl,
+            packageName: row.listing.appId ?? row.listing.packageName,
+          }
         : undefined
       leave(() => startMiniappInstallFromLink(row.url, "link", {known}))
     } else leave(() => startMiniappInstallFromLink(row.listing.url, "link"))
@@ -598,6 +640,8 @@ export function HomeSearch({
                   />
                 ) : item.kind === "link" && !item.listing ? (
                   <Globe size={24} strokeWidth={1.8} color={theme.colors.muted_foreground} />
+                ) : item.kind === "listed" ? (
+                  <ListedIcon listing={item.listing} />
                 ) : item.listing?.iconUrl ? (
                   <Image source={{uri: item.listing.iconUrl}} style={{width: 24, height: 24, borderRadius: 6}} />
                 ) : (

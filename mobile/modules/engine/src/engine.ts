@@ -12,6 +12,7 @@ import {installNativeLogConsole} from "@mentra/glasses-media"
 import {
   configure,
   getConfigValues,
+  isFeatureEnabled,
   start as bootstrapStart,
   stop as bootstrapStop,
   updateMiniappPolicy,
@@ -33,6 +34,8 @@ import {startAssignmentReconciler, stopAssignmentReconciler} from "./services/fl
 import {setFleetInventorySource} from "./services/fleet/fleetCollector"
 import {registryInventorySource} from "./services/fleet/registryInventorySource"
 import {startDeviceEventRouter, stopDeviceEventRouter} from "./services/DeviceEventRouter"
+import localSttFallbackCoordinator from "./services/LocalSttFallbackCoordinator"
+import {wakeWordService} from "./services/WakeWordService"
 import {startPhoneNotificationsSync, stopPhoneNotificationsSync} from "./services/PhoneNotificationsSync"
 import {
   startMentraJSCrashloopReportService,
@@ -161,6 +164,12 @@ export const engine = {
     ensureMiniappEngine()
     displayProcessor.attachToRuntime()
     gallerySyncService.initialize()
+    // Voice models load now, before the host restores any miniapp, and stay
+    // loaded: no session waits for "Hey Mentra" or on-device speech to load.
+    if (isFeatureEnabled("onDeviceSpeech")) {
+      wakeWordService.preload()
+      void localSttFallbackCoordinator.preload()
+    }
   },
   /** Stop the runtime: tear down the settings sync + cloud client + mark stopped.
    * Each step is guarded so one failing teardown can't skip the rest and leak

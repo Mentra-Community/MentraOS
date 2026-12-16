@@ -964,10 +964,11 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        // Loads the keyword spotter from the Speech-page model directory; disabling releases it.
-        AsyncFunction("setWakeWordDetection") { (enabled: Bool, modelDir: String?) async throws in
+        // Loads the keyword spotter from the Speech-page model directory and, for the "verified" engine (nil: the
+        // default), the bundled Hey Mentra model; disabling releases them. "classic" is the spotter alone.
+        AsyncFunction("setWakeWordDetection") { (enabled: Bool, modelDir: String?, engine: String?) async throws in
             #if !os(macOS)
-                try await WakeWordDetector.shared.configure(enabled: enabled, modelDir: modelDir)
+                try await WakeWordDetector.shared.configure(enabled: enabled, modelDir: modelDir, engine: engine)
             #else
                 if enabled {
                     throw NSError(domain: "WakeWordDetector", code: 1,

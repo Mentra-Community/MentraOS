@@ -1088,6 +1088,9 @@ export function GalleryScreen({viewShotRef}: {viewShotRef: RefObject<ComponentRe
 
   const renderStatusBar = () => {
     if (!shouldShowSyncButton) return null
+    // While the first load is still on its spinner, the card waits for the wall: shown at once, it was all of the
+    // screen there was for a moment, ahead of the photos it belongs under.
+    if (isInitialLoading && !showLoadingPlaceholders && displayItems.length === 0) return null
     // While photos are being selected the offer to sync steps aside, so it never covers a tile's selection mark. A
     // sync that is running stays in view.
     if (isSelectionMode && syncState === "idle") return null

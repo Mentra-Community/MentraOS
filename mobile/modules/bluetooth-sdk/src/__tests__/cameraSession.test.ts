@@ -1,11 +1,17 @@
 import {beforeEach, describe, expect, it, jest} from "@jest/globals"
 
+/** While set, an open waits for it before going on: a join that takes its time. */
+let mockJoining: Promise<void> | undefined
 // The fast link, faked: the test says when it comes up or goes down, and whether opening fails.
 const mockLink = {
   opens: 0,
   closes: 0,
   fail: false,
+  /** The code the failed open carries (`SOFTAP_WIFI_DISABLED`: the phone's Wi-Fi is off). */
+  failCode: "",
   held: false,
+  /** Whether each open asked for Wi-Fi Direct only, in order. */
+  wifiDirectOnly: [] as boolean[],
   state: {glasses: "connected" as "connected" | "disconnected", fast: "down" as "up" | "down"},
   listeners: new Set<(state: {glasses: string; fast: string}) => void>(),
 }
@@ -18,9 +24,11 @@ jest.mock("../glasses-wifi/link", () => ({
       mockLink.listeners.add(listener)
       return () => mockLink.listeners.delete(listener)
     },
-    openFast: async () => {
+    openFast: async (options?: {wifiDirectOnly?: boolean}) => {
       mockLink.opens++
-      if (mockLink.fail) throw new Error("no link")
+      mockLink.wifiDirectOnly.push(options?.wifiDirectOnly === true)
+      if (mockLink.fail) throw Object.assign(new Error("no link"), mockLink.failCode ? {code: mockLink.failCode} : {})
+      if (mockJoining) await mockJoining
       // Opening a link already held waits for that link to be back, as the service does.
       if (mockLink.held) {
         if (mockLink.state.fast === "up") return
@@ -49,9 +57,9 @@ const setFast = (fast: "up" | "down") => {
   mockLink.listeners.forEach((listener) => listener({...mockLink.state}))
 }
 
-const {openCameraSession, PENDING_GUARD, CAMERA_DEPTH, BLUETOOTH_PENDING} = jest.requireActual<typeof import("../glasses-wifi/camera-session")>(
-  "../glasses-wifi/camera-session",
-)
+const {openCameraSession, PENDING_GUARD, CAMERA_DEPTH, BLUETOOTH_PENDING, isPhoneWifiOff} = jest.requireActual<
+  typeof import("../glasses-wifi/camera-session")
+>("../glasses-wifi/camera-session")
 const settle = async () => {
   for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
@@ -85,9 +93,12 @@ describe("camera session", () => {
       opens: 0,
       closes: 0,
       fail: false,
+      failCode: "",
       held: false,
+      wifiDirectOnly: [],
       state: {glasses: "connected", fast: "down"},
     })
+    mockJoining = undefined
     mockLink.listeners.clear()
   })
 
@@ -326,5 +337,208 @@ describe("camera session", () => {
     expect(taken).toHaveLength(1)
     asked.release()
     await session.close()
+  })
+
+  describe("when the held link is lost mid-session", () => {
+    function prompt(answer = false) {
+      const calls: number[] = []
+      return {calls, handler: {phoneWifiOff: async () => (calls.push(1), answer)}}
+    }
+
+    it("asks about the phone's Wi-Fi once per loss, without holding photos", async () => {
+      const {taken, take} = camera()
+      const {calls, handler} = prompt()
+      const session = openCameraSession(take, {sound: false}, "test", undefined, handler)
+      await settle()
+      expect(calls).toHaveLength(0)
+      // The phone's Wi-Fi goes off: the service keeps trying to bring the held link back, and only says it is down.
+      setFast("down")
+      await settle()
+      expect(calls).toHaveLength(1)
+      ;(await session.capture()).release()
+      expect(taken).toHaveLength(1)
+      // Still down: no second question for the same loss.
+      setFast("down")
+      await settle()
+      expect(calls).toHaveLength(1)
+      // Back, then lost again: asked again.
+      setFast("up")
+      setFast("down")
+      await settle()
+      expect(calls).toHaveLength(2)
+      // The service restored the held link: the open waits for it rather than opening a new one.
+      expect(mockLink.closes).toBe(0)
+      void session.close()
+    })
+
+    it("asks nothing when the glasses themselves went away", async () => {
+      const {take} = camera()
+      const {calls, handler} = prompt()
+      const session = openCameraSession(take, {sound: false}, "test", undefined, handler)
+      await settle()
+      mockLink.state = {glasses: "disconnected", fast: "down"}
+      mockLink.listeners.forEach((listener) => listener({...mockLink.state}))
+      await settle()
+      expect(calls).toHaveLength(0)
+      void session.close()
+    })
+  })
+
+  describe("with the phone's Wi-Fi off", () => {
+    /** The person's answer to the Wi-Fi prompt, given when the test says. */
+    function prompt() {
+      const asked: Array<(on: boolean) => void> = []
+      const handler = {
+        linkWaitMs: 60,
+        phoneWifiOff: () => new Promise<boolean>((resolve) => asked.push(resolve)),
+      }
+      return {asked, handler}
+    }
+
+    beforeEach(() => {
+      mockLink.fail = true
+      mockLink.failCode = "SOFTAP_WIFI_DISABLED"
+    })
+
+    it("tells a Wi-Fi-off failure from any other", () => {
+      expect(isPhoneWifiOff(Object.assign(new Error("off"), {code: "SOFTAP_WIFI_DISABLED"}))).toBe(true)
+      expect(isPhoneWifiOff(Object.assign(new Error("gone"), {code: "SOFTAP_UNAVAILABLE"}))).toBe(false)
+      expect(isPhoneWifiOff(null)).toBe(false)
+    })
+
+    it("asks once, holds photos meanwhile, and takes them over Wi-Fi once it is on", async () => {
+      const {taken, take} = camera()
+      const {asked, handler} = prompt()
+      const linkAtTake: string[] = []
+      const session = openCameraSession(
+        (options: {sound?: boolean; size?: string}, released: () => void) => {
+          linkAtTake.push(mockLink.state.fast)
+          return take(options, released)
+        },
+        {sound: false},
+        "test",
+        undefined,
+        handler,
+      )
+      await settle()
+      expect(asked).toHaveLength(1)
+      const photo = session.capture()
+      await settle()
+      // The person is still looking at the prompt: the photo waits instead of going over Bluetooth.
+      expect(taken).toHaveLength(0)
+      mockLink.fail = false
+      asked[0](true)
+      ;(await photo).release()
+      expect(asked).toHaveLength(1)
+      expect(linkAtTake).toEqual(["up"])
+      await session.close()
+    })
+
+    it("after the prompt asks for Wi-Fi Direct only, and stays on Bluetooth when the glasses have none", async () => {
+      const {taken, take} = camera()
+      const {asked, handler} = prompt()
+      const session = openCameraSession(take, {sound: false}, "test", undefined, handler)
+      await settle()
+      const photo = session.capture()
+      await settle()
+      mockLink.failCode = "WIFI_DIRECT_UNAVAILABLE"
+      asked[0](true)
+      ;(await photo).release()
+      expect(taken).toHaveLength(1)
+      expect(mockLink.wifiDirectOnly).toEqual([false, true])
+      await settle()
+      // No hotspot fallback and no retries: the session stays on Bluetooth.
+      expect(mockLink.opens).toBe(2)
+      expect(mockLink.state.fast).toBe("down")
+      void session.close()
+    })
+
+    it("takes photos over Bluetooth at once when the person says not now", async () => {
+      const {taken, take} = camera()
+      const {asked, handler} = prompt()
+      const session = openCameraSession(take, {sound: false}, "test", undefined, handler)
+      await settle()
+      const photo = session.capture()
+      await settle()
+      expect(taken).toHaveLength(0)
+      asked[0](false)
+      ;(await photo).release()
+      expect(taken).toHaveLength(1)
+      expect(mockLink.state.fast).toBe("down")
+      // The link is asked for again later, but the person is not: later photos go over Bluetooth unhindered.
+      await settle()
+      expect(mockLink.opens).toBeGreaterThan(1)
+      expect(asked).toHaveLength(1)
+      ;(await session.capture()).release()
+      expect(taken).toHaveLength(2)
+      void session.close()
+    })
+
+    it("waits a bounded time for a link still joining after Wi-Fi came on, then goes over Bluetooth", async () => {
+      const {taken, take} = camera()
+      const {asked, handler} = prompt()
+      const session = openCameraSession(take, {sound: false}, "test", undefined, handler)
+      await settle()
+      const photo = session.capture()
+      let joined = () => {}
+      mockJoining = new Promise<void>((resolve) => (joined = resolve))
+      mockLink.fail = false
+      asked[0](true)
+      await settle()
+      expect(taken).toHaveLength(0)
+      // linkWaitMs (60 ms) passes with the join still under way: the photo goes over Bluetooth.
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      ;(await photo).release()
+      expect(taken).toHaveLength(1)
+      expect(mockLink.state.fast).toBe("down")
+      joined()
+      await settle()
+      expect(mockLink.state.fast).toBe("up")
+      await session.close()
+    })
+
+    it("goes over Bluetooth when the prompt is not answered in time, and over Wi-Fi once it comes on", async () => {
+      const {taken, take} = camera()
+      const {asked, handler} = prompt()
+      const linkAtTake: string[] = []
+      const session = openCameraSession(
+        (options: {sound?: boolean; size?: string}, released: () => void) => {
+          linkAtTake.push(mockLink.state.fast)
+          return take(options, released)
+        },
+        {sound: false},
+        "test",
+        undefined,
+        {...handler, answerWaitMs: 300},
+      )
+      await settle()
+      const photo = session.capture()
+      await settle()
+      expect(taken).toHaveLength(0)
+      // Nobody looks at the phone: after answerWaitMs the photo goes over Bluetooth, the prompt still up.
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      ;(await photo).release()
+      expect(linkAtTake).toEqual(["down"])
+      // The person turns Wi-Fi on later: the next photo comes over the fast link.
+      mockLink.fail = false
+      asked[0](true)
+      await settle()
+      expect(mockLink.state.fast).toBe("up")
+      ;(await session.capture()).release()
+      expect(linkAtTake).toEqual(["down", "up"])
+      expect(asked).toHaveLength(1)
+      await session.close()
+    })
+
+    it("asks nothing when the link failed for another reason", async () => {
+      mockLink.failCode = "SOFTAP_UNAVAILABLE"
+      const {take} = camera()
+      const {asked, handler} = prompt()
+      const session = openCameraSession(take, {sound: false}, "test", undefined, handler)
+      await settle()
+      ;(await session.capture()).release()
+      expect(asked).toHaveLength(0)
+      void session.close()
+    })
   })
 })

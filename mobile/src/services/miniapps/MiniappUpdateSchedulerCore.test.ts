@@ -1,6 +1,6 @@
 import {MINIAPP_UPDATE_INTERVAL_MS, MiniappUpdateSchedulerCore} from "./MiniappUpdateSchedulerCore"
 
-type TriggerName = "foreground" | "reconnect" | "deferred" | "interval"
+type TriggerName = "foreground" | "reconnect" | "deferred" | "opened" | "interval"
 
 function harness(checkAll: () => Promise<unknown> = async () => undefined) {
   const calls: string[] = []
@@ -9,6 +9,7 @@ function harness(checkAll: () => Promise<unknown> = async () => undefined) {
     foreground: null,
     reconnect: null,
     deferred: null,
+    opened: null,
     interval: null,
   }
   let intervalMs = 0
@@ -26,6 +27,7 @@ function harness(checkAll: () => Promise<unknown> = async () => undefined) {
     subscribeForeground: subscribe("foreground"),
     subscribeReconnect: subscribe("reconnect"),
     subscribeDeferredUpdateReady: subscribe("deferred"),
+    subscribeMiniappOpened: subscribe("opened"),
     setInterval: (handler, ms) => {
       triggers.interval = handler
       intervalMs = ms
@@ -48,17 +50,17 @@ function harness(checkAll: () => Promise<unknown> = async () => undefined) {
 }
 
 describe("MiniappUpdateSchedulerCore", () => {
-  it("checks at startup, foreground, reconnect, a deferred update and every 15 minutes", async () => {
+  it("checks at startup, foreground, reconnect, a deferred update, an opened miniapp screen and every 15 minutes", async () => {
     const h = harness()
     await h.scheduler.start()
     expect(h.calls).toEqual(["all"])
     expect(h.intervalMs()).toBe(MINIAPP_UPDATE_INTERVAL_MS)
     expect(MINIAPP_UPDATE_INTERVAL_MS).toBe(15 * 60_000)
-    for (const trigger of ["foreground", "reconnect", "deferred", "interval"] as const) {
+    for (const trigger of ["foreground", "reconnect", "deferred", "opened", "interval"] as const) {
       h.fire(trigger)
       await h.scheduler.waitForIdle()
     }
-    expect(h.calls).toEqual(["all", "all", "all", "all", "all"])
+    expect(h.calls).toEqual(["all", "all", "all", "all", "all", "all"])
   })
 
   it("coalesces triggers that arrive during a pass into one more pass", async () => {

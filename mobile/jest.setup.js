@@ -465,6 +465,8 @@ const mockIslandEntries = () => {
     PHONE_WIDE_SETTING_KEYS: realSettings.PHONE_WIDE_SETTING_KEYS,
     SIGN_OUT_ERASED_SETTING_KEYS: realSettings.SIGN_OUT_ERASED_SETTING_KEYS,
     useSetting: realSettings.useSetting,
+    // Mentra Dev's build-time OTA manifest default (Debug Settings): real.
+    getOtaManifestUrlBuildDefault: realOtaManifestUrl.getOtaManifestUrlBuildDefault,
     // Which miniapp keys signing out keeps, and the deletion of an account's miniapp data: real.
     ...jest.requireActual("./modules/engine/src/services/miniappAccountData"),
     // A miniapp's app id (`<pkg>@dev`) and its package: real.

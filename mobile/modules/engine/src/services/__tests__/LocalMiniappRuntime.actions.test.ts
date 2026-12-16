@@ -6,6 +6,7 @@ import {MentraJSRouter, type MentraJSCrustBinding} from "../MentraJSRouter"
 import {MentraJSCrashController} from "../MentraJSCrashController"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "../MiniappLiveness"
 import {isDevelopmentApp, packageNameOfApp} from "../miniappAppId"
+import {preferDevCopy} from "../devCopyRouting"
 import type localMiniappRuntime from "../LocalMiniappRuntime"
 import type {ClientApp} from "../../types"
 
@@ -18,6 +19,7 @@ const methods = [
   "invokeRoutedAction",
   "requestMiniappAuth",
   "invokeActionFromHost",
+  "resolveInteropTarget",
   "clearActionState",
   "finalizeActionCall",
   "doPingRound",
@@ -48,6 +50,7 @@ interface Host {
   actionCallSeq: number
   sendToMiniapp: (target: string, message: {callId: string; actionId: string}) => void
   invokeActionFromHost: (target: string, action: string) => Promise<unknown>
+  resolveInteropTarget: (target: string) => string
   invokeDeclaredAction: (
     caller: string,
     target: string,
@@ -108,6 +111,7 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     "cloudClientService",
     "isDevelopmentApp",
     "packageNameOfApp",
+    "preferDevCopy",
     `${compiled}; return Host`,
   )(
     {getInstalledMiniapps: installed, getActiveVersion: async () => activeVersion, getMiniappManifest: () => ({})},
@@ -125,6 +129,7 @@ function harness(action = maintenance, deploymentAllows = true, available = fals
     cloudClient,
     isDevelopmentApp,
     packageNameOfApp,
+    preferDevCopy,
   ) as new () => Host
   const host = new HostClass()
   host.actionPayloadTooLarge = () => false
@@ -168,6 +173,61 @@ describe("actions on listed miniapps", () => {
       h.host.invokeDeclaredAction("com.mentra.ai", packageName, maintenance.id, {}, 6000, false),
     ).rejects.toMatchObject({code: "WAKE_FAILED"})
     expect(h.delivered).not.toHaveBeenCalled()
+  })
+})
+
+describe("actions go to the dev copy when one is installed", () => {
+  const startCall: Action = {id: "start_call", description: "Start a call", audience: "system", lifecycle: "persistent"}
+
+  /** The release (`releaseHasAction` says whether it declares start_call) and, optionally, its dev copy, which does. */
+  function withCopies(devCopy: boolean, releaseHasAction = false) {
+    const h = harness(startCall, true, true)
+    const release = {packageName, local: true, actions: releaseHasAction ? [startCall] : []} as ClientApp
+    const dev = {packageName: `${packageName}@dev`, local: true, actions: [startCall]} as ClientApp
+    h.host.interopApps = () => (devCopy ? [release, dev] : [release])
+    const started: string[] = []
+    Object.assign(h.host, {
+      startInteropApp: async (target: string) => {
+        started.push(target)
+        h.host.connectedApps.set(target, {})
+        return true
+      },
+    })
+    return {...h, started}
+  }
+
+  test("a call by package name reaches the installed dev copy", async () => {
+    const h = withCopies(true)
+    expect(await h.host.invokeDeclaredAction("com.mentra.ai", packageName, startCall.id, {}, 6000, false)).toEqual({
+      updated: 1,
+    })
+    expect(h.started).toEqual([`${packageName}@dev`])
+    expect(h.delivered.mock.calls[0]?.[0]).toBe(`${packageName}@dev`)
+  })
+
+  test("the dev copy wins even when the release declares the action too", async () => {
+    const h = withCopies(true, true)
+    await h.host.invokeDeclaredAction("com.mentra.ai", packageName, startCall.id, {}, 6000, false)
+    expect(h.delivered.mock.calls[0]?.[0]).toBe(`${packageName}@dev`)
+  })
+
+  test("the host's own calls are routed the same way", async () => {
+    const h = withCopies(true)
+    await h.host.invokeActionFromHost(packageName, startCall.id)
+    expect(h.delivered.mock.calls[0]?.[0]).toBe(`${packageName}@dev`)
+  })
+
+  test("with no dev copy the release answers, as before", async () => {
+    const h = withCopies(false, true)
+    await h.host.invokeDeclaredAction("com.mentra.ai", packageName, startCall.id, {}, 6000, false)
+    expect(h.started).toEqual([packageName])
+    expect(h.delivered.mock.calls[0]?.[0]).toBe(packageName)
+  })
+
+  test("a call that names a copy reaches that copy", async () => {
+    const h = withCopies(true, true)
+    expect(h.host.resolveInteropTarget(`${packageName}@dev`)).toBe(`${packageName}@dev`)
+    expect(h.host.resolveInteropTarget(packageName)).toBe(`${packageName}@dev`)
   })
 })
 

@@ -1,4 +1,6 @@
 // The native glasses Wi-Fi service's bridge; this file is its one JavaScript caller.
+import {Platform} from "react-native"
+
 // eslint-disable-next-line no-restricted-imports
 import MentraLocalNetwork, {
   type NativeGlassesWifiBinding,
@@ -46,6 +48,12 @@ export type GlassesWifiHoldOptions = {
   onPermissionRequired?: (systemAnswer: string) => void
   /** Narration for a consumer that shows its steps. */
   report?: (line: string) => void
+  /**
+   * Wi-Fi Direct or nothing: never bring up or join the glasses' hotspot for this holder. Glasses
+   * that don't advertise Wi-Fi Direct fail the hold with `WIFI_DIRECT_UNAVAILABLE`, so the caller
+   * stays on Bluetooth. Honoured while every holder asks for it.
+   */
+  wifiDirectOnly?: boolean
 }
 
 export interface GlassesWifiHold {
@@ -238,6 +246,16 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
   // service refuses to bring the link up rather than fall back to the hotspot.
   if (!module.glassesWifiLink()) await native.ensureWifiPermission()
   if (options.signal?.aborted) throw cancelled()
+  // iOS only ever joins the glasses' hotspot: a Wi-Fi Direct only hold can't bring the link up there.
+  if (options.wifiDirectOnly && Platform.OS !== "android" && !module.glassesWifiLink()) {
+    console.log("[GlassesWifi] no Wi-Fi Direct on this phone; staying on Bluetooth")
+    throw new GlassesWifiError(
+      "join",
+      Object.assign(new Error("The glasses did not advertise Wi-Fi Direct; the hotspot was not asked for"), {
+        code: "WIFI_DIRECT_UNAVAILABLE",
+      }),
+    )
+  }
   const id = holdId()
   const hold: Live = {listeners: new Set(), options}
   live.set(id, hold)
@@ -255,7 +273,15 @@ export async function holdGlassesWifi(options: GlassesWifiHoldOptions): Promise<
   let result: NativeGlassesWifiHoldResult
   try {
     result = await Promise.race([
-      module.glassesWifiHold(id, options.consumer, options.purpose ?? "outgoing-client", !!options.beforeJoin),
+      Platform.OS === "android"
+        ? module.glassesWifiHold(
+            id,
+            options.consumer,
+            options.purpose ?? "outgoing-client",
+            !!options.beforeJoin,
+            options.wifiDirectOnly === true,
+          )
+        : module.glassesWifiHold(id, options.consumer, options.purpose ?? "outgoing-client", !!options.beforeJoin),
       aborted,
     ])
   } catch (error) {

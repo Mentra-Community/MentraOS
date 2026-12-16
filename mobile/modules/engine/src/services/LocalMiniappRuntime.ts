@@ -10,12 +10,14 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
-import {AppState, Platform} from "react-native"
+import {linkState, onLinkChange, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {AppState, PermissionsAndroid, Platform, type Permission} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
 import * as Location from "expo-location"
 import BluetoothSdk, {type RgbLedAction, type RgbLedColor} from "@mentra/bluetooth-sdk"
+import BluetoothSdkInternal from "@mentra/bluetooth-sdk/internal"
+import CrustModule from "@mentra/crust"
 
 import {
   MiniappErrorCode,
@@ -106,6 +108,7 @@ import {
 } from "../runtime/bootstrap"
 import {invokeScanCodeSeam} from "../runtime/scanCodeSeam"
 import {invokePhoneWifiSeam} from "../runtime/phoneWifiSeam"
+import {PhotoWifiPrompt} from "./PhotoWifiPrompt"
 import {
   normalizeStreamAudioConfig,
   normalizeStreamVideoConfig,
@@ -127,16 +130,19 @@ import sttModelManager from "./STTModelManager"
 import ttsModelManager from "./TTSModelManager"
 import {NavigationHandlers} from "./NavigationHandlers"
 import type {ClientApp} from "../types/applet"
-import {useAppStatusStore, visibleMiniappPackage} from "../stores/apps"
+import {HardwareType} from "../types/enums"
+import {appStoreHooks, useAppStatusStore, visibleMiniappPackage} from "../stores/apps"
 import appRegistry from "./AppRegistry"
 import {resolveForegroundLocationPermission} from "./ForegroundLocationPermission"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./MiniappLiveness"
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
 import {LocalMiniappStorage} from "./LocalMiniappStorage"
 import {isDevelopmentApp, packageNameOfApp} from "./miniappAppId"
+import {listDevCopiesAsPackages, preferDevCopy} from "./devCopyRouting"
 import {configureMiniappDataPartitions, miniappDataSessionOf, resolveMiniappDataPartition} from "./miniappDataPartition"
 import {sameCoreUrl} from "./fleet/coreUrl"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
+import {isSystemDevelopmentApp} from "./systemMiniappDevelopment"
 import {installMiniapp, InstallMiniappError, type InstallMiniappErrorCode} from "./installMiniapp"
 import {dismissRunningUpdatePrompts} from "./runningUpdatePrompt"
 import {
@@ -180,7 +186,9 @@ import textIntents from "./intent/TextIntents"
 import {awaitCleanupBarrier} from "./SoftapCleanupBarrier"
 import {beginSoftapTrace, resetSoftapTrace, softapTrace, softapTraceFailure} from "../utils/softapTrace"
 import {PermissionFeatures, permissions} from "../facades/permissions"
+import {miniappPermissionStatus, openPromptAndroidPermissions} from "./miniappPermissionStatus"
 import {getStreamPreviewHost} from "./streamPreviewPort"
+import {interopListFields} from "./hostScreens"
 
 // =============================================================================
 // Types
@@ -380,6 +388,12 @@ const SYSTEM_MINIAPP_PACKAGE_SET = new Set([
   "com.mentra.miniappdev",
 ])
 
+/** The Mentra App's own screens a system miniapp may show by name (HOST_SCREEN_OPEN), besides Home. */
+const HOST_SCREEN_PACKAGES: Record<string, string> = {
+  settings: "com.mentra.settings",
+  gallery: "com.mentra.camera",
+}
+
 /** The trusted host's identity as an action caller; never a miniapp package. */
 const HOST_ACTION_CALLER = "__mentra_host__"
 
@@ -532,6 +546,23 @@ function computeDeclaredPermissionRecord(manifest: InstalledMiniappManifest | un
   return record
 }
 
+/**
+ * Is one OS permission feature granted, as a tap on the miniapp's icon judges it: false only when that tap would
+ * prompt for it. On Android that is any one of `openPromptAndroidPermissions`, not `permissions.check`, which wants
+ * background location the icon tap never asks for.
+ */
+async function checkRequiredPermissionFeature(feature: string): Promise<boolean> {
+  if (Platform.OS !== "android") return feature === "read_notifications" || permissions.check(feature)
+  const androidPermissions = openPromptAndroidPermissions(feature, Number(Platform.Version))
+  // Android's notification-listener access.
+  if (androidPermissions === null) return CrustModule.hasNotificationListenerPermission()
+  if (androidPermissions.length === 0) return true
+  for (const p of androidPermissions) {
+    if (await PermissionsAndroid.check(p as Permission)) return true
+  }
+  return false
+}
+
 // =============================================================================
 // PERMISSION_NOT_DECLARED warnings — per-session dedup
 // =============================================================================
@@ -644,6 +675,16 @@ class LocalMiniappRuntime {
 
   /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID. */
   private cameraSessions = new Map<string, Map<string, MiniappCameraSession>>()
+  /**
+   * Asks for the phone's Wi-Fi when a camera session's fast link can't come up for want of it, before its
+   * photos fall back to Bluetooth (about 18 s a photo instead of under one); remembers a "Not now" per miniapp.
+   */
+  readonly photoWifi = new PhotoWifiPrompt(() => {
+    const ui = getUiSeams()
+    return {isWifiEnabled: ui.isPhoneWifiEnabled, requestWifiEnable: ui.requestPhoneWifiEnable}
+  })
+  /** The camera_transport stream's watchers, started with its first subscription. */
+  private cameraTransportWatch: (() => void) | null = null
 
   /**
    * The SoftAP call being started or running, if any.
@@ -1263,6 +1304,7 @@ class LocalMiniappRuntime {
     // remain active for another subscriber; a rejected FOV release then stops
     // renewing the departed owner's lease and ASG restores it once idle.
     this.closeCameraSessions(packageName)
+    this.photoWifi.forget(packageName)
     void meetingLinks
       .release(packageName)
       .catch((error) => console.warn(`${LOG_TAG}: prepared link release failed for ${packageName}`, error))
@@ -1526,6 +1568,9 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.MIC_SET_LOUDNESS_GATE_ENABLED:
         void this.handleMicSetLoudnessGateEnabled(packageName, payload, requestId)
+        break
+      case MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY:
+        void this.handleMicSetWakeWordSensitivity(packageName, payload, requestId)
         break
       case MiniappRequestType.MIC_ACQUIRE:
         this.handleMicAcquire(packageName, payload, requestId)
@@ -1793,7 +1838,10 @@ class LocalMiniappRuntime {
 
       // Inter-miniapp interop (SYSTEM apps only)
       case MiniappRequestType.MINIAPPS_LIST:
-        this.handleMiniappsList(packageName, payload, requestId)
+        this.handleMiniappsList(packageName, payload, requestId, false)
+        break
+      case MiniappRequestType.MINIAPPS_LIST_V2:
+        this.handleMiniappsList(packageName, payload, requestId, true)
         break
       case MiniappRequestType.MINIAPPS_START:
         void this.handleMiniappsStart(packageName, payload, requestId)
@@ -1809,6 +1857,15 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.MINIAPPS_UNINSTALL:
         void this.handleMiniappsUninstall(packageName, payload, requestId)
+        break
+      case MiniappRequestType.HOST_SCREEN_OPEN:
+        void this.handleHostScreenOpen(packageName, payload, requestId)
+        break
+      case MiniappRequestType.SETTINGS_PAGE_OPEN:
+        void this.handleSettingsPageOpen(packageName, payload, requestId)
+        break
+      case MiniappRequestType.MINIAPPS_PERMISSIONS:
+        void this.handleMiniappsPermissions(packageName, payload, requestId)
         break
       case MiniappRequestType.ACTION_INVOKE:
         void this.handleActionInvoke(packageName, payload, requestId)
@@ -1915,8 +1972,7 @@ class LocalMiniappRuntime {
 
     // Read current glasses capabilities from the settings store
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      | DeviceTypes
-      | undefined
+      DeviceTypes | undefined
     const capabilities = getModelCapabilities(defaultWearable || DeviceTypes.NONE)
 
     // Build the declared-permission record for the SDK's session.permissions
@@ -2276,8 +2332,7 @@ class LocalMiniappRuntime {
     if (!app) return
 
     const rawStreams = (payload.subscriptions ?? payload.streams) as
-      | (string | ({rate?: string} & TranscriptionStreamEntry))[]
-      | undefined
+      (string | ({rate?: string} & TranscriptionStreamEntry))[] | undefined
     // Normalize: objects like {stream: "location_stream", rate: "realtime"} → extract stream name
     // "location_stream" is the rate-bearing alias for "location_update".
     // The strictest rate wins when multiple `location_stream` entries appear
@@ -2474,6 +2529,9 @@ class LocalMiniappRuntime {
         }
       } else if (stream === "phone_battery") {
         void this.emitPhoneBatteryAs(packageName, "phone_battery")
+      } else if (stream === MiniappStreamType.CAMERA_TRANSPORT) {
+        this.watchCameraTransport()
+        void this.sendCameraTransport([packageName])
       } else if (stream === "glasses_connection") {
         this.sendToMiniapp(packageName, {
           type: MiniappResponseType.EVENT,
@@ -3891,6 +3949,81 @@ class LocalMiniappRuntime {
   }
 
   /**
+   * The wake-word sensitivity a miniapp chose (session.mic.setWakeWordSensitivity): a preset and three optional raw
+   * values, stored together; the Bluetooth SDK's detector reads them within two seconds and keeps each in its range.
+   * Requires MICROPHONE in the miniapp manifest.
+   */
+  private async handleMicSetWakeWordSensitivity(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    // The sensitivity is one phone-wide setting that no miniapp owns or resets, so only a system miniapp sets it.
+    if (!this.isSystemPackage(packageName) && !isSystemDevelopmentApp(packageName)) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.NOT_PERMITTED,
+        message: "mic.setWakeWordSensitivity is restricted to system miniapps",
+        operation: MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY,
+      })
+      return
+    }
+    const app = this.connectedApps.get(packageName)
+    const hasMicPermission = app?.installedManifest?.permissions?.some((p) => p.type === "MICROPHONE")
+    if (!hasMicPermission) {
+      logPermissionNotDeclared(packageName, "MICROPHONE", "to set wake word sensitivity", `{"type": "MICROPHONE"}`)
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
+        message: `MICROPHONE permission not declared in miniapp.json. Add {"type": "MICROPHONE"} to the "permissions" array.`,
+        permission: "MICROPHONE",
+        operation: MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY,
+      })
+      return
+    }
+    const level = payload.level
+    if (level !== "low" && level !== "normal" && level !== "high") {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: 'level must be "low", "normal" or "high"',
+      })
+      return
+    }
+    const override = (value: unknown): number | null | undefined =>
+      value === undefined || value === null
+        ? null
+        : typeof value === "number" && Number.isFinite(value)
+          ? value
+          : undefined
+    const strongScore = override(payload.strongScore)
+    const strongFrames = override(payload.strongFrames)
+    const cooldownMs = override(payload.cooldownMs)
+    if (strongScore === undefined || strongFrames === undefined || cooldownMs === undefined) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "strongScore, strongFrames and cooldownMs must be numbers or null",
+      })
+      return
+    }
+    try {
+      console.log(
+        `${LOG_TAG}: ${packageName} wake word sensitivity -> ${level} (score ${strongScore ?? "preset"}, frames ${strongFrames ?? "preset"}, cooldown ${cooldownMs ?? "preset"})`,
+      )
+      // The native store drops null, which would keep an earlier override; "" clears it to the preset.
+      await BluetoothSdkInternal.updateBluetoothSettings({
+        wake_word_sensitivity: level,
+        wake_word_strong_score: strongScore ?? "",
+        wake_word_strong_frames: strongFrames ?? "",
+        wake_word_cooldown_ms: cooldownMs ?? "",
+      })
+      this.sendResult(packageName, requestId, true)
+    } catch (error) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  /**
    * session.mic.acquire — take a semantic microphone session.
    *
    * The miniapp names a use case; MicSessionManager and micPolicy decide what that means for the
@@ -4281,8 +4414,7 @@ class LocalMiniappRuntime {
   private glassesCameraConnected(): boolean {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) return false
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      | DeviceTypes
-      | undefined
+      DeviceTypes | undefined
     return getModelCapabilities(defaultWearable || DeviceTypes.NONE).hasCamera
   }
 
@@ -4362,6 +4494,8 @@ class LocalMiniappRuntime {
             })
             return {release: () => phonePhotoCoordinator.releaseWarmUp(packageName, warmUpId)}
           },
+          // The phone's Wi-Fi off: ask for it (once per miniapp run) before photos fall back to Bluetooth.
+          {phoneWifiOff: () => this.photoWifi.ensureWifi(packageName)},
         )
         sessions.set(cameraId, {camera})
         this.cameraSessions.set(packageName, sessions)
@@ -4403,6 +4537,38 @@ class LocalMiniappRuntime {
       if (payload[key] !== undefined) (overrides as Record<string, unknown>)[key] = opts[key]
     }
     return overrides
+  }
+
+  /**
+   * `camera_transport`: how full photos reach the phone now, `wifi` (the glasses fast link is up) or
+   * `bluetooth`, with the phone's Wi-Fi radio and whether this miniapp said "Not now" to turning it on.
+   * Sent on subscribe and whenever the link changes or the person answers the Wi-Fi sheet.
+   */
+  private async sendCameraTransport(packageNames: Iterable<string>): Promise<void> {
+    const targets = [...packageNames]
+    if (targets.length === 0) return
+    const wifiEnabled = await (getUiSeams().isPhoneWifiEnabled?.() ?? Promise.resolve(null)).catch(() => null)
+    const transport = linkState().fast === "up" ? "wifi" : "bluetooth"
+    const subscribed = this.streamSubscribers.get(MiniappStreamType.CAMERA_TRANSPORT)
+    for (const packageName of targets) {
+      if (!subscribed?.has(packageName)) continue
+      this.sendToMiniapp(packageName, {
+        type: MiniappResponseType.EVENT,
+        streamType: MiniappStreamType.CAMERA_TRANSPORT,
+        data: {transport, wifiEnabled, wifiDeclined: this.photoWifi.hasDeclined(packageName), timestamp: Date.now()},
+      })
+    }
+  }
+
+  private watchCameraTransport(): void {
+    if (this.cameraTransportWatch) return
+    const everyone = () => this.streamSubscribers.get(MiniappStreamType.CAMERA_TRANSPORT) ?? []
+    const stopLink = onLinkChange(() => void this.sendCameraTransport(everyone()))
+    const stopAnswers = this.photoWifi.onAnswer((packageName) => void this.sendCameraTransport([packageName]))
+    this.cameraTransportWatch = () => {
+      stopLink()
+      stopAnswers()
+    }
   }
 
   /** A miniapp closed: its camera sessions stop taking photos and give the link back once their photos are released. */
@@ -6831,6 +6997,26 @@ class LocalMiniappRuntime {
     return (this.streamSubscribers.get(stream)?.size ?? 0) > 0
   }
 
+  /** The app ids subscribed to `streamType` (exact stream key, no wildcards). */
+  public streamSubscriberIds(streamType: string): string[] {
+    return [...(this.streamSubscribers.get(this.normalizeStreamType(streamType)) ?? [])]
+  }
+
+  /**
+   * Send a streamed event only to the subscribers of `streamType` that `accept` takes (exact stream key, no
+   * wildcards). Returns the app ids it went to.
+   */
+  public forwardEventTo(streamType: string, data: unknown, accept: (appId: string) => boolean): string[] {
+    const stream = this.normalizeStreamType(streamType)
+    const sent: string[] = []
+    for (const appId of this.streamSubscribers.get(stream) ?? []) {
+      if (!accept(appId)) continue
+      this.sendToMiniapp(appId, {type: MiniappResponseType.EVENT, streamType: stream, data})
+      sent.push(appId)
+    }
+    return sent
+  }
+
   /**
    * Forward a streamed event to all miniapps subscribed to the given stream.
    *
@@ -7141,6 +7327,16 @@ class LocalMiniappRuntime {
     return useAppStatusStore.getState().apps
   }
 
+  /**
+   * The app that answers a call to `target` by package name: its dev app (`<pkg>@dev`) when one is installed, else
+   * `target` (`devCopyRouting.ts`). Every interop path that takes a package name resolves it here.
+   */
+  public resolveInteropTarget(target: string): string {
+    const resolved = preferDevCopy(target, (appId) => this.interopApps().some((app) => app.packageName === appId))
+    if (resolved !== target) console.log(`${LOG_TAG}: ${target} -> ${resolved} (dev copy installed)`)
+    return resolved
+  }
+
   private isSystemPackage(packageName: string): boolean {
     // A dev or local app (`<pkg>@dev`) is never a system package, whatever name it claims.
     if (!SYSTEM_MINIAPP_PACKAGE_SET.has(packageName)) return false
@@ -7152,7 +7348,8 @@ class LocalMiniappRuntime {
     return identity?.source === "bundled_asset" || isHostTrustedSystemMiniapp(packageName, identity)
   }
 
-  private async startInteropApp(packageName: string): Promise<boolean> {
+  /** Start `packageName` for a system miniapp; `caller`, the one that asked, keeps running. */
+  private async startInteropApp(packageName: string, caller?: string): Promise<boolean> {
     const app = this.interopApps().find((a) => a.packageName === packageName)
     if (!app) return false
     // An update in progress refuses every launch path, not only Home taps.
@@ -7161,14 +7358,36 @@ class LocalMiniappRuntime {
       await miniappLauncher.ensureConnected(packageName)
       return true
     }
-    return useAppStatusStore.getState().start(app, {skipNavigation: true})
+    return useAppStatusStore.getState().start(app, {skipNavigation: true, spare: caller})
   }
 
+  /**
+   * Stop an app for a system miniapp (the assistant's "stop Notes"). An app whose screen is in front closes it first,
+   * as the capsule's X does, so its stopped screen isn't left on top looking frozen.
+   */
   private stopInteropApp(packageName: string): Promise<void> {
+    const store = useAppStatusStore.getState()
+    if (store.foregroundedPackage === packageName) store.clearForeground()
     return useAppStatusStore.getState().stop(packageName)
   }
 
   /** Emit an interop audit event (best-effort — never let telemetry break a call). */
+  /**
+   * A system miniapp showed one of the Mentra App's screens (`miniapps.open`, `openHostScreen`): when another app or
+   * the launcher is in front, the screen changed behind it, so bring the Mentra App itself forward. Android only; on
+   * iOS an app can't bring itself to the front. When Android refuses a start from the background, the native side
+   * posts a notification whose tap opens the app.
+   */
+  private bringHostToFront(what: string): void {
+    if (Platform.OS !== "android" || AppState.currentState === "active") return
+    const bring = CrustModule.bringAppToFront
+    if (typeof bring !== "function") return
+    bring
+      .call(CrustModule, `Tap to show ${what}`)
+      .then((result) => console.log(`${LOG_TAG}: bringAppToFront(${what}) -> ${result}`))
+      .catch((e) => console.warn(`${LOG_TAG}: bringAppToFront(${what}) failed: ${(e as Error)?.message ?? e}`))
+  }
+
   private auditInterop(event: InteropAuditEvent): void {
     try {
       getAnalytics()?.("miniapp_interop", {
@@ -7191,7 +7410,7 @@ class LocalMiniappRuntime {
     op: InteropAuditEvent["op"],
     target?: string,
   ): boolean {
-    if (this.isSystemPackage(packageName)) return true
+    if (this.isSystemPackage(packageName) || isSystemDevelopmentApp(packageName)) return true
     this.auditInterop({caller: packageName, op, target, ok: false, errorCode: MiniappErrorCode.NOT_PERMITTED})
     this.sendResult(packageName, requestId, false, undefined, {
       code: MiniappErrorCode.NOT_PERMITTED,
@@ -7201,7 +7420,13 @@ class LocalMiniappRuntime {
   }
 
   /** Project a host ClientApp into the SDK's MiniappInfo shape (JSON over the wire). */
-  private buildMiniappInfo(app: ClientApp): Record<string, unknown> {
+  /**
+   * One list entry. `withScreens` (MINIAPPS_LIST_V2): `kind` tells one of the Mentra App's own screens (Settings,
+   * Gallery) from a miniapp, and such a screen counts as running while it is open, stopped by its package name like
+   * any app. Without it (MINIAPPS_LIST, for callers built before) the entry keeps that request's shape: no `kind`, and
+   * `running` is the app's own flag.
+   */
+  private buildMiniappInfo(app: ClientApp, withScreens: boolean): Record<string, unknown> {
     const compatibility = app.compatibility ?? {
       isCompatible: true,
       missingRequired: [],
@@ -7212,36 +7437,99 @@ class LocalMiniappRuntime {
       packageName: app.packageName,
       name: app.name,
       version: app.version ?? "",
-      running: app.running,
+      ...(withScreens
+        ? interopListFields(app, useAppStatusStore.getState().foregroundedPackage)
+        : {running: app.running}),
       compatibility,
       system: isSystemMiniappPackage(app.packageName),
       actions: projectSystemActions(app.actions ?? []),
     }
   }
 
-  private handleMiniappsList(packageName: string, payload: Record<string, unknown>, requestId?: string): void {
+  private handleMiniappsList(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId: string | undefined,
+    withScreens: boolean,
+  ): void {
     if (!this.requireSystemCaller(packageName, requestId, "list")) return
     const includeIncompatible = payload.includeIncompatible === true
-    const infos = this.interopApps()
-      .filter(
-        (a) =>
-          a.packageName &&
-          a.packageName !== packageName &&
-          !a.packageName.includes("@empty") &&
-          (includeIncompatible || a.compatibility?.isCompatible !== false),
-      )
-      .map((a) => this.buildMiniappInfo(a))
+    const callerPackage = packageNameOfApp(packageName)
+    // One entry per package, its dev app's when one is installed: the copy a call by that name reaches.
+    const infos = listDevCopiesAsPackages(
+      this.interopApps()
+        .filter(
+          (a) =>
+            a.packageName &&
+            packageNameOfApp(a.packageName) !== callerPackage &&
+            !a.packageName.includes("@empty") &&
+            (includeIncompatible || a.compatibility?.isCompatible !== false),
+        )
+        .map((a) => this.buildMiniappInfo(a, withScreens) as Record<string, unknown> & {packageName: string}),
+    )
     this.sendResult(packageName, requestId, true, infos)
     this.auditInterop({caller: packageName, op: "list", ok: true})
+  }
+
+  /**
+   * Which OS permissions another miniapp needs before it opens, and which of them this phone hasn't granted yet: the
+   * same check a tap on its icon makes (`checkPermissionsUI`), which asks for the missing ones. A system caller that
+   * opens apps by voice asks this first, so it never opens one past that prompt. Answers `{required, missing}` as
+   * feature keys (`microphone`, `location`, ...). The glasses' camera (`CAMERA`) is never an OS permission.
+   */
+  private async handleMiniappsPermissions(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const requested = payload.packageName as string | undefined
+    if (!this.requireSystemCaller(packageName, requestId, "permissions", requested)) return
+    // By package name the dev copy answers (`resolveInteropTarget`), as it does for actions and open: an app installed
+    // only as a dev copy is found, and its own permissions are the ones judged.
+    const target = requested ? this.resolveInteropTarget(requested) : undefined
+    const app = target ? this.interopApps().find((a) => a.packageName === target) : undefined
+    if (!target || !app) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.APP_NOT_FOUND,
+        message: `Miniapp not found: ${target ?? "(missing packageName)"}`,
+      })
+      this.auditInterop({
+        caller: packageName,
+        op: "permissions",
+        target,
+        ok: false,
+        errorCode: MiniappErrorCode.APP_NOT_FOUND,
+      })
+      return
+    }
+    try {
+      const result = await miniappPermissionStatus(app.permissions ?? [], checkRequiredPermissionFeature)
+      this.sendResult(packageName, requestId, true, result)
+      this.auditInterop({caller: packageName, op: "permissions", target, ok: true})
+    } catch (e) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: (e as Error)?.message ?? "permission check failed",
+      })
+      this.auditInterop({
+        caller: packageName,
+        op: "permissions",
+        target,
+        ok: false,
+        errorCode: MiniappErrorCode.INTERNAL,
+      })
+    }
   }
 
   private async handleMiniappsStart(
     packageName: string,
     payload: Record<string, unknown>,
     requestId?: string,
+    resultData?: Record<string, unknown>,
   ): Promise<void> {
-    const target = payload.packageName as string | undefined
-    if (!this.requireSystemCaller(packageName, requestId, "start", target)) return
+    const requested = payload.packageName as string | undefined
+    if (!this.requireSystemCaller(packageName, requestId, "start", requested)) return
+    const target = requested ? this.resolveInteropTarget(requested) : undefined
     const app = target ? this.interopApps().find((a) => a.packageName === target) : undefined
     if (!target || !app) {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -7260,9 +7548,13 @@ class LocalMiniappRuntime {
     // Pre-flight the hardware gate so the caller gets a precise reason rather
     // than a generic rejection (start()'s own gate would refuse it silently).
     if (app.compatibility && app.compatibility.isCompatible === false) {
+      // A message the caller can read to the person: Gallery with no glasses paired "needs paired glasses".
+      const needsGlasses = app.compatibility.missingRequired?.some((r) => r.type === HardwareType.EXIST) === true
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.APP_NOT_COMPATIBLE,
-        message: `${target} is not compatible with the connected glasses`,
+        message: needsGlasses
+          ? `${app.name || target} needs paired glasses`
+          : `${target} is not compatible with the connected glasses`,
       })
       islandNotifications.emit({
         kind: "version_incompatible",
@@ -7283,11 +7575,14 @@ class LocalMiniappRuntime {
     try {
       // startInteropApp resolves to false when the app-store gate rejected the
       // launch or the background context failed to spawn — don't report success.
-      const started = await this.startInteropApp(target)
+      const started = await this.startInteropApp(target, packageName)
       if (started) {
         // `session.miniapps.open` also brings the phone UI forward.
-        if (payload.foreground === true && app.local) await useAppStatusStore.getState().setForeground(target)
-        this.sendResult(packageName, requestId, true)
+        if (payload.foreground === true) {
+          await this.showStartedApp(app)
+          if (app.local || app.offline) this.bringHostToFront(app.name || target)
+        }
+        this.sendResult(packageName, requestId, true, resultData)
         this.auditInterop({caller: packageName, op: "start", target, ok: true})
       } else {
         this.sendResult(packageName, requestId, false, undefined, {
@@ -7317,13 +7612,130 @@ class LocalMiniappRuntime {
     }
   }
 
+  /**
+   * Bring a started app to the front on the phone. A local miniapp shows in the overlay; one of the Mentra App's own
+   * screens listed beside the miniapps (an `offline` app: Settings, Gallery) is shown the way the host shows it on a
+   * tap on Home, which is the way its deep link opens it too. Without that host hook it is foregrounded in the overlay.
+   */
+  private async showStartedApp(app: ClientApp): Promise<void> {
+    if (app.local) {
+      await useAppStatusStore.getState().setForeground(app.packageName)
+      return
+    }
+    if (!app.offline) return
+    const show = appStoreHooks().showBuiltInScreen
+    if (show) await show(app)
+    else await useAppStatusStore.getState().setForeground(app.packageName)
+  }
+
+  /**
+   * `session.miniapps.openHostScreen`: show the Mentra App's Home screen, or one of its own screens by name. Home
+   * stops nothing; Settings and Gallery start and come to the front as `miniapps.open` does for them.
+   */
+  private async handleHostScreenOpen(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const screen = typeof payload.screen === "string" ? payload.screen : ""
+    if (!this.requireSystemCaller(packageName, requestId, "open_screen", screen)) return
+    if (screen === "home") {
+      try {
+        const showHome = appStoreHooks().showHome
+        if (showHome) await showHome()
+        else useAppStatusStore.getState().clearForeground()
+        this.bringHostToFront("Home")
+        this.sendResult(packageName, requestId, true)
+        this.auditInterop({caller: packageName, op: "open_screen", target: screen, ok: true})
+      } catch (e) {
+        this.sendResult(packageName, requestId, false, undefined, {
+          code: MiniappErrorCode.INTERNAL,
+          message: (e as Error)?.message ?? "Home failed to open",
+        })
+        this.auditInterop({
+          caller: packageName,
+          op: "open_screen",
+          target: screen,
+          ok: false,
+          errorCode: MiniappErrorCode.INTERNAL,
+        })
+      }
+      return
+    }
+    const target = Object.prototype.hasOwnProperty.call(HOST_SCREEN_PACKAGES, screen)
+      ? HOST_SCREEN_PACKAGES[screen]
+      : undefined
+    if (!target) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: `Unknown screen: ${screen || "(missing screen)"}. Use home, settings or gallery.`,
+      })
+      this.auditInterop({
+        caller: packageName,
+        op: "open_screen",
+        target: screen,
+        ok: false,
+        errorCode: MiniappErrorCode.INVALID_ARGUMENT,
+      })
+      return
+    }
+    await this.handleMiniappsStart(packageName, {packageName: target, foreground: true}, requestId)
+  }
+
+  /**
+   * `session.miniapps.openSettingsPage`: show one page of the Mentra App's Settings by route. A page of the Settings
+   * screen is queued by the host and Settings comes to the front as `openHostScreen("settings")` brings it; a page
+   * outside it (a miniapp's own settings page) the host shows itself. Answers `{route}`.
+   */
+  private async handleSettingsPageOpen(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const route = typeof payload.route === "string" ? payload.route.trim() : ""
+    if (!this.requireSystemCaller(packageName, requestId, "open_screen", route)) return
+    const fail = (code: MiniappErrorCode, message: string) => {
+      this.sendResult(packageName, requestId, false, undefined, {code, message})
+      this.auditInterop({caller: packageName, op: "open_screen", target: route, ok: false, errorCode: code})
+    }
+    const open = appStoreHooks().openSettingsPage
+    if (!open) {
+      fail(MiniappErrorCode.NOT_IMPLEMENTED, "This Mentra App can't open a settings page by route")
+      return
+    }
+    let how: "hosted" | "shown" | false
+    try {
+      how = route ? await open(route) : false
+    } catch (e) {
+      fail(MiniappErrorCode.INTERNAL, (e as Error)?.message ?? "The settings page failed to open")
+      return
+    }
+    if (!how) {
+      fail(MiniappErrorCode.INVALID_ARGUMENT, `Unknown settings page: ${route || "(missing route)"}`)
+      return
+    }
+    if (how === "shown") {
+      this.bringHostToFront("Settings")
+      this.sendResult(packageName, requestId, true, {route})
+      this.auditInterop({caller: packageName, op: "open_screen", target: route, ok: true})
+      return
+    }
+    await this.handleMiniappsStart(
+      packageName,
+      {packageName: HOST_SCREEN_PACKAGES.settings, foreground: true},
+      requestId,
+      {route},
+    )
+  }
+
   private async handleMiniappsStop(
     packageName: string,
     payload: Record<string, unknown>,
     requestId?: string,
   ): Promise<void> {
-    const target = payload.packageName as string | undefined
-    if (!this.requireSystemCaller(packageName, requestId, "stop", target)) return
+    const requested = payload.packageName as string | undefined
+    if (!this.requireSystemCaller(packageName, requestId, "stop", requested)) return
+    const target = requested ? this.resolveInteropTarget(requested) : undefined
     if (!target) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.APP_NOT_FOUND,
@@ -7359,9 +7771,10 @@ class LocalMiniappRuntime {
     target?: string,
   ): boolean {
     if (
-      SYSTEM_MINIAPP_PACKAGE_SET.has(packageName) &&
-      this.connectedApps.get(packageName)?.hostTrustedSystem === true &&
-      this.isSystemPackage(packageName)
+      (SYSTEM_MINIAPP_PACKAGE_SET.has(packageName) &&
+        this.connectedApps.get(packageName)?.hostTrustedSystem === true &&
+        this.isSystemPackage(packageName)) ||
+      isSystemDevelopmentApp(packageName)
     ) {
       return true
     }
@@ -7376,8 +7789,7 @@ class LocalMiniappRuntime {
   /** The host's compatibility policy for installs and updates. */
   public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy {
     const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      | DeviceTypes
-      | undefined
+      DeviceTypes | undefined
     return {
       hostVersion: getConfigValues().hostVersion,
       hardwareCapabilities: getModelCapabilities(defaultWearable || DeviceTypes.NONE),
@@ -7537,12 +7949,13 @@ class LocalMiniappRuntime {
    */
   private async invokeDeclaredAction(
     callerPackageName: string,
-    target: string,
+    requestedTarget: string,
     actionId: string,
     params: Record<string, unknown>,
     timeoutMs: number,
     allowHostAudience: boolean,
   ): Promise<unknown> {
+    const target = this.resolveInteropTarget(requestedTarget)
     if (this.actionPayloadTooLarge(params)) {
       throw this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action params exceeded the 256 KB cap")
     }

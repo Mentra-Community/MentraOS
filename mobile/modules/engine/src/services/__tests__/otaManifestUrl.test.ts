@@ -23,10 +23,16 @@ mock.module("../../runtime/bootstrap", () => ({getConfigValues: () => ({})}))
 mock.module("../../generated/releaseMetadata", () => ({
   ENGINE_RELEASE_METADATA: {otaManifestUrl: "https://ota.example.com/pin.json"},
 }))
+function setApplicationId(applicationId: string | null) {
+  mock.module("expo-application", () => ({applicationId}))
+}
+setApplicationId("com.mentra.mentra")
 let profile = "live1_mtk"
 mock.module("../currentOtaModelProfile", () => ({currentOtaModelProfile: () => profile}))
 
 const {
+  getEffectiveOtaManifestUrlOverride,
+  getOtaManifestUrlBuildDefault,
   hasConfiguredModernOtaManifestPin,
   isHeldByOtaOverride,
   isLegacyOtaManifestSelected,
@@ -37,6 +43,8 @@ const {
 } = await import("../otaManifestUrl")
 
 beforeEach(() => {
+  setApplicationId("com.mentra.mentra")
+  delete process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE
   profile = "live1_mtk"
   settings.super_mode = true
   settings.ota_manifest_override_mentra_live = "https://ota.example.com/older-set.json"
@@ -199,4 +207,48 @@ test("glasses that can't take a URL are up to date while an override is set, wha
 test("once the override is cleared, they follow production", () => {
   settings.ota_manifest_override_mentra_live = null
   expect(resolveOtaManifestUrl(null, "37")).toBe("https://ota.mentraglass.com/prod_live_version.json")
+})
+
+const BUILD_DEFAULT = "https://ota.example.com/pr-build.json"
+
+test("Mentra Dev's build-time default is the override when the person set none", async () => {
+  process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE = ` ${BUILD_DEFAULT} `
+  setApplicationId("com.mentra.mentra.dev")
+  settings.ota_manifest_override_mentra_live = null
+  settings.super_mode = false
+  expect(getOtaManifestUrlBuildDefault()).toBe(BUILD_DEFAULT)
+  expect(getEffectiveOtaManifestUrlOverride("mentra_live")).toEqual({url: BUILD_DEFAULT, source: "build"})
+  expect(getEffectiveOtaManifestUrlOverride("mentra_live_2")).toEqual({url: BUILD_DEFAULT, source: "build"})
+  expect(hasConfiguredModernOtaManifestPin()).toBe(true)
+  // It takes the place of the release pin, as a Super Mode URL does.
+  const files = {[BUILD_DEFAULT]: INDEX, [LIVE_URL]: LIVE_BODY, [PIN]: "{}"}
+  expect(await refreshOtaManifestUrl(null, "40", fakeFetch(files))).toBe(LIVE_URL)
+  expect(resolveOtaManifestUrl(null, "40")).toBe(LIVE_URL)
+})
+
+test("the person's URL wins over the build default while super mode is on", () => {
+  process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE = BUILD_DEFAULT
+  setApplicationId("com.mentra.mentra.dev")
+  expect(getEffectiveOtaManifestUrlOverride("mentra_live")).toEqual({
+    url: "https://ota.example.com/older-set.json",
+    source: "user",
+  })
+  // Each model's own: Mentra Live 2 has none set, so it takes the build default.
+  expect(getEffectiveOtaManifestUrlOverride("mentra_live_2")).toEqual({url: BUILD_DEFAULT, source: "build"})
+  // A saved URL is inert with super mode off: the build default applies.
+  settings.super_mode = false
+  expect(getEffectiveOtaManifestUrlOverride("mentra_live")).toEqual({url: BUILD_DEFAULT, source: "build"})
+})
+
+test("every build but Mentra Dev ignores the build default", () => {
+  process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE = BUILD_DEFAULT
+  settings.ota_manifest_override_mentra_live = null
+  for (const id of ["com.mentra.mentra", "com.mentra.mentra.beta", null]) {
+    setApplicationId(id)
+    expect(getOtaManifestUrlBuildDefault()).toBeNull()
+    expect(getEffectiveOtaManifestUrlOverride("mentra_live")).toBeNull()
+  }
+  setApplicationId("com.mentra.mentra.dev")
+  process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE = "not a url"
+  expect(getOtaManifestUrlBuildDefault()).toBeNull()
 })

@@ -29,6 +29,7 @@ import com.mentra.crust.utils.CanonicalFilePath
 class CrustModule : Module() {
   companion object {
     private const val TAG = "CrustModule"
+    private const val WIFI_PANEL_REQUEST_CODE = 0x57F1
 
     @Volatile private var eventEmitter: ((String, Map<String, Any>) -> Unit)? = null
 
@@ -73,6 +74,50 @@ class CrustModule : Module() {
         emitter.invoke(eventName, data)
       } catch (e: Exception) {
         Log.e(TAG, "Error emitting $eventName event", e)
+      }
+    }
+  }
+
+  private val wifiPanelHandler = android.os.Handler(android.os.Looper.getMainLooper())
+  private val wifiPanelWatch =
+          WifiPanelWatch(
+                  schedule = { r, ms -> wifiPanelHandler.postDelayed(r, ms) },
+                  cancel = { r -> wifiPanelHandler.removeCallbacks(r) },
+                  now = { android.os.SystemClock.uptimeMillis() },
+          )
+
+  private fun watchWifiPanel(activity: android.app.Activity) {
+    val wifi =
+            activity.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as
+                    android.net.wifi.WifiManager
+    wifiPanelHandler.post {
+      wifiPanelWatch.start({ wifi.isWifiEnabled }) {
+        Log.i(TAG, "Wi-Fi is on; closing the Wi-Fi panel")
+        closeWifiPanel(activity)
+      }
+    }
+  }
+
+  private fun closeWifiPanel(activity: android.app.Activity) {
+    wifiPanelWatch.stop()
+    try {
+      activity.finishActivity(WIFI_PANEL_REQUEST_CODE)
+    } catch (e: Exception) {
+      Log.w(TAG, "finishActivity for the Wi-Fi panel failed", e)
+    }
+    try {
+      val am =
+              activity.getSystemService(android.content.Context.ACTIVITY_SERVICE) as
+                      android.app.ActivityManager
+      am.moveTaskToFront(activity.taskId, 0)
+    } catch (e: Exception) {
+      Log.w(TAG, "moveTaskToFront failed; relaunching the task", e)
+      activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.let { intent ->
+        intent.addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        )
+        activity.startActivity(intent)
       }
     }
   }
@@ -164,7 +209,14 @@ class CrustModule : Module() {
       installRuntimeIfPossible("OnCreate")
     }
 
+    // The Wi-Fi panel returned, however it was closed: stop watching the radio, so Wi-Fi turned on later (from quick
+    // settings) doesn't pull Mentra to the front.
+    OnActivityResult { _, payload ->
+      if (payload.requestCode == WIFI_PANEL_REQUEST_CODE) wifiPanelHandler.post { wifiPanelWatch.stop() }
+    }
+
     OnDestroy {
+      wifiPanelHandler.post { wifiPanelWatch.stop() }
       val context = notificationBridgeContext
       val receiver = notificationEventReceiver
       if (context != null && receiver != null) {
@@ -401,6 +453,45 @@ class CrustModule : Module() {
       true
     }
 
+    // MARK: - Phone Wi-Fi
+
+    // Below Android 10 an app may switch Wi-Fi on with no UI. From Android 10 on this is refused,
+    // and false tells JS to open the Wi-Fi panel instead.
+    AsyncFunction("enablePhoneWifi") {
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        return@AsyncFunction false
+      }
+      val context =
+              appContext.reactContext
+                      ?: appContext.currentActivity
+                              ?: throw IllegalStateException("No context available")
+      val wifi =
+              context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as
+                      android.net.wifi.WifiManager
+      @Suppress("DEPRECATION")
+      wifi.isWifiEnabled || wifi.setWifiEnabled(true)
+    }
+
+    // Android 10+: the Wi-Fi panel, started for a result so it can be finished. JS timers stop while
+    // the panel is up, so the radio is watched here: every 500 ms, and the moment it reads on the
+    // panel is finished and Mentra's task is brought back to the front.
+    AsyncFunction("openWifiPanel") {
+      val activity = appContext.currentActivity ?: throw IllegalStateException("No activity available")
+      activity.startActivityForResult(
+              android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI),
+              WIFI_PANEL_REQUEST_CODE,
+      )
+      watchWifiPanel(activity)
+      true
+    }
+
+    // Wi-Fi reads on: finish the panel and bring Mentra's task back in front of it.
+    AsyncFunction("closeWifiPanel") {
+      val activity = appContext.currentActivity ?: return@AsyncFunction false
+      activity.runOnUiThread { closeWifiPanel(activity) }
+      true
+    }
+
     // MARK: - Location Services Commands
 
     // Check if location services are enabled (required for WiFi operations on Android)
@@ -449,6 +540,14 @@ class CrustModule : Module() {
       intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
       context.startActivity(intent)
       true
+    }
+
+    AsyncFunction("bringAppToFront") { message: String? ->
+      val context =
+              appContext.reactContext
+                      ?: appContext.currentActivity
+                              ?: throw IllegalStateException("No context available")
+      HostForeground.bring(context, message)
     }
 
     AsyncFunction("openAppSettings") {

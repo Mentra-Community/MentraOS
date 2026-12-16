@@ -25,13 +25,14 @@ function mockSession() {
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 describe("MiniappsModule (session.miniapps)", () => {
-  test("list sends MINIAPPS_LIST (compatible-only by default)", async () => {
+  test("list sends MINIAPPS_LIST_V2 (compatible-only by default)", async () => {
     const {session, requests} = mockSession()
     const result: MiniappInfo[] = [
       {
         packageName: "com.todo",
         name: "Todo",
         version: "1.0.0",
+        kind: "miniapp",
         running: false,
         compatibility: {isCompatible: true, missingRequired: [], missingOptional: [], warnings: []},
         system: false,
@@ -52,14 +53,14 @@ describe("MiniappsModule (session.miniapps)", () => {
     }
     const miniapps = new MiniappsModule(session)
     await expect(miniapps.list()).resolves.toEqual(result)
-    expect(requests[0]).toEqual({type: MiniappRequestType.MINIAPPS_LIST, includeIncompatible: false})
+    expect(requests[0]).toEqual({type: MiniappRequestType.MINIAPPS_LIST_V2, includeIncompatible: false})
   })
 
   test("list passes includeIncompatible through", async () => {
     const {session, requests} = mockSession()
     const miniapps = new MiniappsModule(session)
     await miniapps.list({includeIncompatible: true})
-    expect(requests[0]).toEqual({type: MiniappRequestType.MINIAPPS_LIST, includeIncompatible: true})
+    expect(requests[0]).toEqual({type: MiniappRequestType.MINIAPPS_LIST_V2, includeIncompatible: true})
   })
 
   test("start / open / stop send lifecycle requests with the packageName", async () => {

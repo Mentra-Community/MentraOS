@@ -108,6 +108,9 @@ export type GlassesMediaVolumeSetResult = {
   statusCode: number
 }
 
+/** On-device wake-word engines; see `setWakeWordDetection`. */
+export type WakeWordEngine = "verified" | "classic"
+
 /** On-device keyword spotter state and detections. Describes only the wake-word model. */
 export type WakeWordEvent = {
   kind: "loading" | "ready" | "detected" | "error"
@@ -1910,11 +1913,14 @@ export interface BluetoothSdkPublicModule {
   validateSttModel(path: string): Promise<boolean>
   extractTarBz2(sourcePath: string, destinationPath: string): Promise<boolean>
   /**
-   * Start or stop on-device keyword spotting on microphone PCM. `modelDir` must contain
-   * `encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx`, `tokens.txt` and `keywords.txt`;
-   * it is required when enabling. Disabling releases the model.
+   * Start or stop on-device "Hey Mentra" detection on microphone PCM. `modelDir` must contain the keyword spotter's
+   * `encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx`, `tokens.txt` and `keywords.txt`; it is required when
+   * enabling. Disabling releases the model.
+   *
+   * `engine`: `"verified"` (the spotter proposes, a "Hey Mentra" model shipped with the SDK confirms) or `"classic"`
+   * (the spotter alone). Null: `"verified"`.
    */
-  setWakeWordDetection(enabled: boolean, modelDir?: string | null): Promise<void>
+  setWakeWordDetection(enabled: boolean, modelDir?: string | null, engine?: WakeWordEngine | null): Promise<void>
   /**
    * Finalize the active on-device recognizer's current utterance now. Resolves after the final
    * `local_transcription` event for it has been emitted, with that final text (empty when nothing
@@ -2197,6 +2203,12 @@ export interface BluetoothStatus {
 }
 
 export type BluetoothSettingsUpdate = Partial<{
+  /** How easily the on-device wake word wakes: "low", "normal" (the default) or "high". */
+  wake_word_sensitivity: "low" | "normal" | "high"
+  /** Overrides of the preset's verifier-alone score (0.90-0.999), its frames (2-8) and the cooldown (ms); "": the preset's (null would be dropped and keep the old value). */
+  wake_word_strong_score: number | ""
+  wake_word_strong_frames: number | ""
+  wake_word_cooldown_ms: number | ""
   auth_email: string
   core_token: string
   sensing_enabled: boolean

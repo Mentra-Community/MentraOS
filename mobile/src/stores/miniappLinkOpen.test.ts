@@ -85,3 +85,17 @@ it("cancels every link being opened when the person closes the splash", () => {
   expect(view()).toBeNull()
   expect(beginMiniappLinkOpen().cancelled).toBe(false)
 })
+
+it("keeps a failed link's screen up, saying why, until the person closes it", () => {
+  const opening = beginMiniappLinkOpen()
+  opening.fail("This miniapp's name doesn't match its website.")
+  expect(view()).toEqual({
+    id: expect.any(Number),
+    installing: false,
+    error: "This miniapp's name doesn't match its website.",
+  })
+  opening.end()
+  expect(view()?.error).toBe("This miniapp's name doesn't match its website.")
+  cancelMiniappLinkOpens()
+  expect(view()).toBeNull()
+})

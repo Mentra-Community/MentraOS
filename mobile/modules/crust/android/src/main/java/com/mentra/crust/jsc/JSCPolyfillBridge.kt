@@ -152,14 +152,17 @@ object JSCPolyfillBridge {
             }
             val listener = object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                    if (!sockets.containsKey(sid)) return
                     val proto = response.header("Sec-WebSocket-Protocol")
                     val payload = if (proto.isNullOrEmpty()) emptyMap<String, Any?>() else mapOf("protocol" to proto)
                     deliverEvent(runtime, packageName, sid, "open", payload)
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (!sockets.containsKey(sid)) return
                     deliverEvent(runtime, packageName, sid, "message", mapOf("kind" to "text", "data" to text))
                 }
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (!sockets.containsKey(sid)) return
                     val b64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
                     deliverEvent(runtime, packageName, sid, "message", mapOf("kind" to "binary", "data" to b64))
                 }
@@ -174,8 +177,8 @@ object JSCPolyfillBridge {
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                    deliverEvent(runtime, packageName, sid, "error", mapOf("message" to (t.message ?: "ws error")))
                     val rec = sockets.remove(sid) ?: return
+                    deliverEvent(runtime, packageName, sid, "error", mapOf("message" to (t.message ?: "ws error")))
                     if (!rec.closedSent) {
                         rec.closedSent = true
                         deliverEvent(runtime, packageName, sid, "close", mapOf("code" to 1006, "reason" to (t.message ?: "")))
@@ -228,6 +231,26 @@ object JSCPolyfillBridge {
             JSCDispatchOutcome.Sync("null")
         }
     }
+
+    /**
+     * Closes every WebSocket [packageName] opened ([JSCRuntime.kill]): its context is gone, so nothing would ever
+     * close them, and the server would keep the connection (an ElevenLabs conversation, minutes billed) open. Their
+     * later events are dropped, not delivered to the package's next context.
+     */
+    fun closeSockets(packageName: String): Int {
+        var closed = 0
+        for ((sid, rec) in sockets) {
+            if (rec.packageName != packageName || !sockets.remove(sid, rec)) continue
+            rec.closedSent = true
+            if (!rec.socket.close(1001, "miniapp stopped")) rec.socket.cancel()
+            closed++
+        }
+        if (closed > 0) Log.i(TAG, "closed $closed WebSocket(s) of stopped $packageName")
+        return closed
+    }
+
+    /** WebSockets [packageName] has open (tests). */
+    internal fun openSocketCount(packageName: String): Int = sockets.values.count { it.packageName == packageName }
 
     private fun deliverEvent(
         runtime: JSCRuntime,

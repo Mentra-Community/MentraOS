@@ -194,15 +194,49 @@ export function resetOtaManifestUrl(): void {
   resolved = null
 }
 
-function getOtaManifestOverride(model: OtaManifestModel | null): string | null {
-  // Super mode only: a wrong OTA manifest can brick glasses, so a saved
-  // override is inert unless super mode is currently enabled.
-  if (!model || !useSettingsStore.getState().getSetting(SETTINGS.super_mode.key)) {
-    return null
+/** The dev app's application id (app.config.ts, `VARIANTS.dev`). */
+const DEV_APP_ID = "com.mentra.mentra.dev"
+
+function isMentraDevApp(): boolean {
+  try {
+    // Loaded here, not at the top: only a build with the default set asks.
+    const Application = require("expo-application") as typeof import("expo-application")
+    return Application.applicationId === DEV_APP_ID
+  } catch {
+    return false
   }
-  const value = useSettingsStore.getState().getSetting(OTA_MANIFEST_OVERRIDE_SETTING[model])
-  const trimmed = typeof value === "string" ? value.trim() : ""
-  return trimmed || null
+}
+
+/**
+ * Mentra Dev's build-time default for the custom OTA manifest URL (EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE), so a
+ * lab build offers the glasses a PR's OTA without anyone setting it in Super Mode. Every other build ignores it.
+ */
+export function getOtaManifestUrlBuildDefault(): string | null {
+  const value = process.env.EXPO_PUBLIC_OTA_MANIFEST_URL_OVERRIDE?.trim()
+  if (!value || !/^https?:\/\//.test(value)) return null
+  return isMentraDevApp() ? value : null
+}
+
+/**
+ * The custom OTA manifest URL in effect for `model`: the one the person set for it (honored only while super mode
+ * is on, since a wrong OTA manifest can brick glasses), else Mentra Dev's build-time default, an index for both
+ * models, else none.
+ */
+export function getEffectiveOtaManifestUrlOverride(
+  model: OtaManifestModel | null,
+): {url: string; source: "user" | "build"} | null {
+  const settings = useSettingsStore.getState()
+  if (model && settings.getSetting(SETTINGS.super_mode.key)) {
+    const value = settings.getSetting(OTA_MANIFEST_OVERRIDE_SETTING[model])
+    const trimmed = typeof value === "string" ? value.trim() : ""
+    if (trimmed) return {url: trimmed, source: "user"}
+  }
+  const buildDefault = getOtaManifestUrlBuildDefault()
+  return buildDefault ? {url: buildDefault, source: "build"} : null
+}
+
+function getOtaManifestOverride(model: OtaManifestModel | null): string | null {
+  return getEffectiveOtaManifestUrlOverride(model)?.url ?? null
 }
 
 function getHostReleasePin(): string | null {

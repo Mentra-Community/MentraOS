@@ -1,7 +1,7 @@
 import {fireEvent, render, screen} from "@testing-library/react-native"
 import type {ClientApp, OrderMap} from "@mentra/engine"
 
-import {AppsGrid} from "./AppsGrid"
+import {AppsGrid, uninstallableFromHome} from "./AppsGrid"
 
 let mockApps: ClientApp[] = []
 let mockPendingPackages = new Set<string>()
@@ -20,6 +20,7 @@ jest.mock("@mentra/engine", () => ({
   SETTINGS: {},
   useSetting: () => [false],
   getLastOpenTime: () => 0,
+  isDevelopmentApp: (appId: string) => appId.endsWith("@dev") || appId.endsWith("@local"),
   getAppsOrder: () =>
     mockOrder === null ? {is_ok: () => false, error: new Error("missing")} : {is_ok: () => true, value: {...mockOrder}},
   saveAppsOrder: (order: OrderMap) => {
@@ -57,7 +58,7 @@ jest.mock("@/utils/PermissionsUtils", () => ({
 }))
 jest.mock("@/contexts/ModalContext", () => ({showAlert: (...args: unknown[]) => mockAlert(...args)}))
 jest.mock("@/components/miniapp/offlineHostedPackages", () => ({isOfflineHosted: () => false}))
-jest.mock("@/constants/miniapps", () => ({SYSTEM_APPS: ["com.mentra.settings"]}))
+jest.mock("@/constants/miniapps", () => ({SYSTEM_APPS: ["com.mentra.settings", "com.mentra.ai"]}))
 jest.mock("@/utils/uninstallAppUI", () => ({uninstallAppUI: jest.fn()}))
 jest.mock("@/utils/storage", () => ({storage: {load: () => ({is_ok: () => false}), save: jest.fn()}}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
@@ -169,4 +170,32 @@ test("a running miniapp's menu offers Stop in place of Open", () => {
   render(<AppsGrid />)
   fireEvent(screen.getByTestId("home.miniapp.app.0"), "longPress")
   expect(menuLabels()).toEqual(["appInfo:stop", "appInfo:settings", "appInfo:uninstall"])
+})
+
+test("a first-party miniapp's dev copy offers Uninstall; its release doesn't", () => {
+  mockApps = [
+    {packageName: "com.mentra.ai", name: "Mentra AI"} as ClientApp,
+    {packageName: "com.mentra.ai@dev", name: "Mentra AI"} as ClientApp,
+  ]
+  render(<AppsGrid />)
+  fireEvent(screen.getByTestId("home.miniapp.com.mentra.ai@dev"), "longPress")
+  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings", "appInfo:uninstall"])
+  fireEvent.press(screen.getByText("appInfo:uninstall"))
+  expect(jest.requireMock("@/utils/uninstallAppUI").uninstallAppUI).toHaveBeenCalledWith(
+    expect.objectContaining({packageName: "com.mentra.ai@dev"}),
+  )
+})
+
+test("a first-party miniapp's release offers no Uninstall", () => {
+  mockApps = [{packageName: "com.mentra.ai", name: "Mentra AI"} as ClientApp]
+  render(<AppsGrid />)
+  fireEvent(screen.getByTestId("home.miniapp.com.mentra.ai"), "longPress")
+  expect(menuLabels()).toEqual(["appInfo:start"])
+})
+
+test("uninstallableFromHome keeps first-party releases and frees every dev or local copy", () => {
+  expect(uninstallableFromHome("com.mentra.ai")).toBe(false)
+  expect(uninstallableFromHome("com.mentra.ai@dev")).toBe(true)
+  expect(uninstallableFromHome("com.mentra.ai@local")).toBe(true)
+  expect(uninstallableFromHome("com.acme.notes")).toBe(true)
 })

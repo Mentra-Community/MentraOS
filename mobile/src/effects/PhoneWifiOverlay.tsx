@@ -53,7 +53,7 @@ export function PhoneWifiOverlay() {
           <View className="flex-row gap-3">
             <Button
               preset="alternate"
-              text={translate("common:cancel")}
+              text={request.cancelLabel ?? translate("common:cancel")}
               style={{flex: 1, minHeight: 48, paddingVertical: 12, paddingHorizontal: 8, borderRadius: 28}}
               textStyle={{fontSize: 14}}
               onPress={() => completePhoneWifiPrompt(false, request.id)}

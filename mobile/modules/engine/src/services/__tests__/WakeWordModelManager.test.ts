@@ -26,11 +26,14 @@ mock.module("@mentra/bluetooth-sdk", () => ({
   default: {extractTarBz2: extract, addListener: () => ({remove: () => {}})},
 }))
 mock.module("@dr.pogodin/react-native-fs", () => fakeRnfs)
+let keywordsOverride: string | null = null
+mock.module("../wakeWordDevelopment", () => ({wakeWordKeywordsOverride: () => keywordsOverride}))
 const manager = (await import("../WakeWordModelManager")).default
 
 beforeEach(() => {
   resetFakeRnfs()
   nested = false
+  keywordsOverride = null
   extract.mockClear()
 })
 
@@ -112,4 +115,15 @@ test("existing keyword tuning is refreshed without downloading the model", async
   expect(updated.match(/:3\.2 #0\.02/g)).toHaveLength(6)
   await manager.downloadModel()
   expect(extract).not.toHaveBeenCalled()
+})
+
+test("the wake_word_keywords developer setting replaces the built-in keywords, and clearing it restores them", async () => {
+  const dir = manager.getModelPath()
+  writeFiles(dir, ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt", "keywords.txt"])
+  keywordsOverride = "HH EY1 M EH1 N T R AH0 :2.5 #0.1 @HEY_MENTRA"
+  expect(await manager.isModelAvailable()).toBe(true)
+  expect(files.get(`${dir}/keywords.txt`)).toBe("HH EY1 M EH1 N T R AH0 :2.5 #0.1 @HEY_MENTRA\n")
+  keywordsOverride = null
+  expect(await manager.isModelAvailable()).toBe(true)
+  expect(files.get(`${dir}/keywords.txt`)!.match(/:3\.2 #0\.02/g)).toHaveLength(6)
 })

@@ -47,6 +47,41 @@ export const BLUETOOTH_PENDING = 1
 export const CAMERA_DEPTH = 8
 /** How long a session waits before asking again for a fast link that could not come up. */
 const LINK_RETRY_MS = 30_000
+/**
+ * How long photos wait for the fast link once the phone's Wi-Fi was just turned on for them, before
+ * they go over Bluetooth anyway: a Wi-Fi Direct or hotspot join usually takes a few seconds.
+ */
+export const WIFI_LINK_WAIT_MS = 10_000
+/**
+ * How long photos wait for the person to answer the Wi-Fi prompt before they go over Bluetooth
+ * anyway. The prompt stays up: a Wi-Fi turned on later still brings the fast link up for the
+ * photos after it. Someone looking through the glasses may never look at the phone.
+ */
+export const WIFI_ANSWER_WAIT_MS = 10_000
+
+/** What a session does when its fast link can't come up because the phone's own Wi-Fi is off. */
+export interface PhoneWifiOffHandler {
+  /**
+   * Ask the person to turn the phone's Wi-Fi on; resolves true once it is on, false when they
+   * declined or it stayed off. Photos asked for meanwhile wait for the answer; with Wi-Fi on they
+   * wait up to `linkWaitMs` more for the fast link, then go over Bluetooth.
+   */
+  phoneWifiOff(): Promise<boolean>
+  /** Default {@link WIFI_LINK_WAIT_MS}. */
+  linkWaitMs?: number
+  /** Default {@link WIFI_ANSWER_WAIT_MS}. */
+  answerWaitMs?: number
+}
+
+/** The glasses don't advertise Wi-Fi Direct and the hotspot was not asked for (`WIFI_DIRECT_UNAVAILABLE`). */
+export function isWifiDirectUnavailable(error: unknown): boolean {
+  return (error as {code?: unknown} | null)?.code === "WIFI_DIRECT_UNAVAILABLE"
+}
+
+/** The fast link failed only because the phone's Wi-Fi is off (`SOFTAP_WIFI_DISABLED`). */
+export function isPhoneWifiOff(error: unknown): boolean {
+  return (error as {code?: unknown} | null)?.code === "SOFTAP_WIFI_DISABLED"
+}
 
 export interface CameraSession<C> {
   /**
@@ -75,12 +110,19 @@ export type HoldWarm = () => Promise<{release(): Promise<void>}>
 /**
  * A session over `take`, which starts one capture with the given options and calls `released`
  * once that capture is released (the caller's `release()`, or the miniapp closing). `defaults` are
- * every photo's options; `warm`, when given, holds the camera warm while the session is open.
+ * every photo's options; `warm`, when given, holds the camera warm while the session is open;
+ * `wifiOff`, when given, is asked to get the phone's Wi-Fi on before photos fall back to Bluetooth.
  */
 export function openCameraSession<
   O extends {queue?: boolean},
   C extends {readonly captured: Promise<void>; release(): unknown},
->(take: (options: O, released: () => void) => C, defaults: O, consumer: string, warm?: HoldWarm): CameraSession<C> {
+>(
+  take: (options: O, released: () => void) => C,
+  defaults: O,
+  consumer: string,
+  warm?: HoldWarm,
+  wifiOff?: PhoneWifiOffHandler,
+): CameraSession<C> {
   const link = createLink(consumer)
   const asked: Array<{options: O; resolve: (capture: C) => void; reject: (error: Error) => void}> = []
   const readyWaiters: Array<{resolve: () => void; reject: (error: Error) => void}> = []
@@ -95,6 +137,18 @@ export function openCameraSession<
 
   /** Whether the fast link is up, as last heard. */
   let linkUp = false
+  /**
+   * Whether photos wait for the fast link before starting: while the person is asked to turn the
+   * phone's Wi-Fi on, and for a bounded time after they did.
+   */
+  let waitingForLink = false
+  /** Whether the person was already asked to turn the phone's Wi-Fi on since the fast link was last up. */
+  let askedForWifi = false
+  /**
+   * Whether this session ever asked the person to turn the phone's Wi-Fi on. From then on its fast
+   * link is Wi-Fi Direct only: the prompt promises Wi-Fi, not the glasses' hotspot.
+   */
+  let promptedForWifi = false
   /** Whether the glasses are connected over Bluetooth, as last heard: with neither link, no photo can be taken. */
   let glassesConnected = link.state.glasses === "connected"
   /**
@@ -120,19 +174,54 @@ export function openCameraSession<
   const hold = async () => {
     if (holding) return
     holding = true
+    let linkWait: ReturnType<typeof setTimeout> | undefined
+    const stopWaiting = () => {
+      clearTimeout(linkWait)
+      if (!waitingForLink) return
+      waitingForLink = false
+      changed()
+    }
     try {
       while (!closed) {
         try {
-          await link.openFast()
+          await link.openFast({wifiDirectOnly: promptedForWifi})
           setLink(link.state.fast === "up")
+          askedForWifi = false
           return
         } catch (error) {
-          console.warn(`[CameraSession] ${consumer}: the fast link did not come up; photos go over Bluetooth`, error)
           setLink(false)
+          // After the Wi-Fi prompt the link is Wi-Fi Direct only; glasses without it keep photos on Bluetooth.
+          if (isWifiDirectUnavailable(error)) {
+            stopWaiting()
+            return
+          }
+          // The phone's Wi-Fi is off: ask for it once before photos fall back to Bluetooth. A Wi-Fi
+          // just turned on is tried at once; photos keep waiting for it a little longer.
+          if (wifiOff && isPhoneWifiOff(error) && !askedForWifi) {
+            askedForWifi = true
+            promptedForWifi = true
+            waitingForLink = true
+            // Photos wait a bounded time for the answer, then go over Bluetooth while the prompt stays up.
+            linkWait = setTimeout(() => {
+              console.warn(`[CameraSession] ${consumer}: no answer to the Wi-Fi prompt yet; photos go over Bluetooth`)
+              stopWaiting()
+            }, wifiOff.answerWaitMs ?? WIFI_ANSWER_WAIT_MS)
+            const on = await wifiOff.phoneWifiOff().catch(() => false)
+            clearTimeout(linkWait)
+            if (on && !closed) {
+              console.log(`[CameraSession] ${consumer}: the phone's Wi-Fi is on; waiting for the fast link`)
+              waitingForLink = true
+              linkWait = setTimeout(stopWaiting, wifiOff.linkWaitMs ?? WIFI_LINK_WAIT_MS)
+              continue
+            }
+          }
+          stopWaiting()
+          console.warn(`[CameraSession] ${consumer}: the fast link did not come up; photos go over Bluetooth`, error)
           await delay(LINK_RETRY_MS)
         }
       }
     } finally {
+      stopWaiting()
       holding = false
     }
   }
@@ -152,8 +241,17 @@ export function openCameraSession<
 
   // Glasses that come back after the link ended get asked again; while it is held, opening waits on it.
   const stopWatching = link.onChange((links) => {
+    const wasUp = linkUp
     glassesConnected = links.glasses === "connected"
     setLink(links.fast === "up")
+    if (links.fast === "up") askedForWifi = false
+    // A held link lost mid-session: the native service brings it back by itself, so the open below only waits, and
+    // never hears that the phone's Wi-Fi is off. Ask here, once per loss: the prompt asks only when the radio is off,
+    // and a Wi-Fi turned on brings the held link back. Photos go over Bluetooth meanwhile, without waiting.
+    if (wasUp && links.fast === "down" && links.glasses === "connected" && wifiOff && !askedForWifi && !closed) {
+      askedForWifi = true
+      void wifiOff.phoneWifiOff().catch(() => false)
+    }
     if (links.glasses === "connected" && links.fast === "down") void hold()
     if (links.glasses === "connected") holdWarm()
   })
@@ -162,6 +260,11 @@ export function openCameraSession<
     while (!closed) {
       const next = asked[0]
       if (!next) {
+        await new Promise<void>((resolve) => (wake = resolve))
+        continue
+      }
+      // While the phone's Wi-Fi is being turned on for the fast link, photos wait for it.
+      if (waitingForLink && !linkUp) {
         await new Promise<void>((resolve) => (wake = resolve))
         continue
       }

@@ -174,6 +174,11 @@ export interface InstallMiniappDependencies {
   pinFor: MiniappPinReader
   /** The deployment allows development builds of the package, local-network builds included. */
   developmentAllowed(packageName: string): boolean
+  /**
+   * The Mentra Dev build (`__DEV__` or the dev app, as for system miniapp development): an HTTPS URL whose domain
+   * doesn't own the package it serves installs as the package's dev app instead of being refused.
+   */
+  anyHttpsDevelopment?(): boolean
   /** The URL an installed release updates from, or undefined. */
   updateUrl(packageName: string, identity: MiniappReleaseIdentity | null): string | undefined
   /** The deployment lets this release run once it is installed, for an install that came in this way. */
@@ -250,6 +255,19 @@ export function createMiniappInstaller(
         "not_a_miniapp",
         `${target.url} serves ${packageName} now, not ${options.expectedPackageName}`,
       )
+    }
+    // The Mentra Dev build installs what any other HTTPS URL serves as the package's dev app (`<pkg>@dev`) when the
+    // URL's domain doesn't own the name, so a build hosted anywhere can be tried. Every other build refuses it below.
+    if (
+      options.source !== "assignment" &&
+      options.source !== "system" &&
+      installsAsDevApp(packageName, target.url, served.url, () => deps.anyHttpsDevelopment?.() === true)
+    ) {
+      if (served.challenge && served.challenge.packageName !== packageName) {
+        throw new InstallMiniappError("not_a_miniapp", `${target.url} asked for sign-in as another package`)
+      }
+      console.log(`installMiniapp: dev build, installing ${packageName} from ${target.url} as ${packageName}@dev`)
+      return installDevelopmentBuild(deps, target, served, options, cancelled, assertCurrent, "dev")
     }
 
     // The build to install: `bundle`, or the version a pin holds the package to.
@@ -424,12 +442,14 @@ async function installDevelopmentBuild(
   options: InstallMiniappOptions,
   cancelled: () => boolean,
   assertCurrent: () => void,
+  /** The app it installs as, whatever its server names: the Mentra Dev build's install from any HTTPS URL. */
+  forcedOrigin?: "dev",
 ): Promise<InstallMiniappResult> {
   const {manifest} = served
   const packageName = manifest.packageName
   // A server that names its console (`mentra dev`) is the package's dev app; a bare ZIP its local-network app.
   const reloadUrl = developmentReloadUrl(servedReload(manifest), served.url)
-  const origin: Exclude<MiniappAppOrigin, "release"> = reloadUrl ? "dev" : "local"
+  const origin: Exclude<MiniappAppOrigin, "release"> = forcedOrigin ?? (reloadUrl ? "dev" : "local")
   const appId = miniappAppId(packageName, origin)
   const installed = deps.activeRelease(appId)
   options.onResolved?.(appId, installed?.version ?? null, manifest.version)
@@ -772,8 +792,15 @@ export async function prepareMiniappLink(url: string): Promise<MiniappListing> {
       })
       .catch(() => {})
   }
+  const devApp = installsAsDevApp(
+    manifest.packageName,
+    target.url,
+    served.url,
+    () => engineDependencies.anyHttpsDevelopment?.() === true,
+  )
   return {
     packageName: manifest.packageName,
+    appId: miniappAppId(manifest.packageName, devApp ? "dev" : "release"),
     name: manifest.name,
     iconUrl: served.iconUrl,
     version: manifest.version,
@@ -804,6 +831,9 @@ const engineDependencies: InstallMiniappDependencies = {
   },
   pinFor: miniappPins.pinFor,
   developmentAllowed: (packageName) => isDevMiniappAllowed(packageName),
+  // Loaded here, not at the top: it reads the settings store, which the installer's tests don't load.
+  anyHttpsDevelopment: () =>
+    (require("./systemMiniappDevelopment") as typeof import("./systemMiniappDevelopment")).systemMiniappDevelopmentAvailable(),
   updateUrl: (packageName, identity) =>
     miniappUpdateUrl(packageName, identity, {
       isSystemPackage: isSystemMiniappPackage,
@@ -856,9 +886,30 @@ export function installMiniapp(url: string, options: InstallMiniappOptions): Pro
   return engineInstaller(url, options)
 }
 
+/**
+ * Whether a person's install of what an HTTPS miniapp URL serves installs as the package's dev app (`<pkg>@dev`): on
+ * the Mentra Dev build, when the URL's domain (or the one `miniapp.json` was served from) doesn't own the name.
+ */
+export function installsAsDevApp(
+  packageName: string,
+  targetUrl: string,
+  servedUrl: string,
+  anyHttpsDevelopment: () => boolean,
+): boolean {
+  return (
+    (!isPackageNameAllowedForUrl(packageName, targetUrl) || !isPackageNameAllowedForUrl(packageName, servedUrl)) &&
+    anyHttpsDevelopment()
+  )
+}
+
 /** What a miniapp URL's `miniapp.json` says about the miniapp, for showing it before it is installed. */
 export interface MiniappListing {
   packageName: string
+  /**
+   * The app a person's install from the link installs as (`prepareMiniappLink`): the package name, or `<pkg>@dev`
+   * when it installs as the package's dev app ({@link installsAsDevApp}). Absent: the package name.
+   */
+  appId?: string
   name: string
   /** The icon `miniapp.json` names, as an absolute HTTPS URL. */
   iconUrl: string | null

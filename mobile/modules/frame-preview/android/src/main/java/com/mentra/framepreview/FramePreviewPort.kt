@@ -9,6 +9,8 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.util.Collections
+import java.util.WeakHashMap
 import org.json.JSONObject
 
 /**
@@ -50,7 +52,16 @@ class FramePreviewPort : PreviewFrameTransport {
 
   @Volatile private var token: String = ""
 
-  @Volatile private var listenerInstalled = false
+  /**
+   * The WebViews that carry the listener; UI thread only. Weak, so a destroyed WebView is let go.
+   *
+   * The listener is never removed: it lives and dies with its WebView. Removing it while a page in
+   * that WebView is still talking to the port (its `hello` in flight, as it is just after a page
+   * loads) leaves Chromium a queued message for a listener that is gone, and it crashes natively
+   * on the main thread (SIGSEGV at 0x18 in libwebviewchromium) when miniapps are switched quickly.
+   * A WebView that is no longer bound keeps it harmlessly: [listener] answers only [webView].
+   */
+  private val installedOn: MutableSet<WebView> = Collections.newSetFromMap(WeakHashMap())
 
   /**
    * Install the listener on [target] if it is not already there. Must be called on the UI thread.
@@ -64,19 +75,17 @@ class FramePreviewPort : PreviewFrameTransport {
       // the thing this experiment exists to avoid. Report it rather than silently degrade.
       return InstallResult(false, FEATURE_MISSING, "web_message_array_buffer_unsupported", false, false)
     }
-    if (webView === target && listenerInstalled) {
-      return InstallResult(true, null, null, true, false)
-    }
-    if (webView !== target) {
-      removeListener()
+    if (target in installedOn) {
       webView = target
+      return InstallResult(true, null, null, true, false)
     }
 
     return try {
       WebViewCompat.addWebMessageListener(target, PORT_NAME, setOf("*"), listener)
-      listenerInstalled = true
+      installedOn.add(target)
+      webView = target
       // A listener registered after the document loaded does not exist inside that document.
-      // One reload fixes it; the identity check above stops this from repeating.
+      // One reload fixes it; the set above stops this from repeating.
       InstallResult(true, null, null, true, needsInstallReload(target.url))
     } catch (error: Throwable) {
       Log.w(TAG, "addWebMessageListener failed", error)
@@ -125,25 +134,11 @@ class FramePreviewPort : PreviewFrameTransport {
     replyProxy = null
   }
 
+  /** Unbind: forget the WebView and its consumer. The listener stays on the WebView ([installedOn]). */
   override fun destroy() {
     replyProxy = null
     token = ""
-    removeListener()
     webView = null
-  }
-
-  private fun removeListener() {
-    val target = webView ?: return
-    if (!listenerInstalled) return
-    listenerInstalled = false
-    val remove = Runnable {
-      try {
-        WebViewCompat.removeWebMessageListener(target, PORT_NAME)
-      } catch (error: Throwable) {
-        Log.w(TAG, "removeWebMessageListener failed", error)
-      }
-    }
-    if (Looper.myLooper() == Looper.getMainLooper()) remove.run() else main.post(remove)
   }
 
   private val listener = WebViewCompat.WebMessageListener {

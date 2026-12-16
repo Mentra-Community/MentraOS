@@ -67,7 +67,8 @@ export interface DeepLinkRoute {
  * `/app/<packageName>`) open a miniapp, installing it first (distribution spec, "Installing"), as Universal Links
  * and App Links on apps.mentraglass.com and apps.mentra.glass, and on the app's own scheme. Mentra Dev claims the
  * same two under `/dev`. The flow shows the miniapp's splash while it reads the whole link, and says so when it names
- * no miniapp.
+ * no miniapp. A `/dev` link never asks: it opens the miniapp's screen at once and installs or updates the dev copy
+ * under it, as a browser opens a page.
  */
 const miniappInstallRoutes: DeepLinkRoute[] = [
   "/open",
@@ -85,7 +86,7 @@ const miniappInstallRoutes: DeepLinkRoute[] = [
   requiresAuth: true,
   presentation: "passive",
   handler: async (url: string) => {
-    await startMiniappInstallFromLink(url, "link")
+    await startMiniappInstallFromLink(url, "link", {direct: pattern.startsWith("/dev/")})
   },
 }))
 

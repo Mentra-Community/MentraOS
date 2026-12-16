@@ -22,6 +22,7 @@ jest.mock("@mentra/engine", () => ({
   useStart: () => mockStart,
   useStop: () => jest.fn(),
   useSetForeground: () => jest.fn(),
+  isDevelopmentApp: (appId: string) => appId.endsWith("@dev") || appId.endsWith("@local"),
   engine: {miniapps: {list: () => mockApps}},
 }))
 jest.mock("@/hooks/useAppsExtras", () => ({

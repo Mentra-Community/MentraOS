@@ -89,6 +89,12 @@ class GlassesWifiHoldOptions(
     val onPermissionRequired: ((systemAnswer: String) -> Unit)? = null,
     /** Narration for a consumer that shows its steps. */
     val report: ((line: String) -> Unit)? = null,
+    /**
+     * Wi-Fi Direct or nothing: never bring up or join the glasses' hotspot for this holder. Glasses
+     * that don't advertise Wi-Fi Direct fail the hold with `WIFI_DIRECT_UNAVAILABLE`, so the caller
+     * stays on Bluetooth. Honoured while every holder asks for it.
+     */
+    val wifiDirectOnly: Boolean = false,
 )
 
 /** A hold of the link. */

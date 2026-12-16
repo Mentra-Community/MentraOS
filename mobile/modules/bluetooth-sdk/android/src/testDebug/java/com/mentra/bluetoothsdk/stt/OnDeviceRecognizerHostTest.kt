@@ -59,6 +59,7 @@ class OnDeviceRecognizerHostTest {
                 events.add("release ${recognizer.path}")
             },
             loader = loader,
+            pause = { recognizer -> events.add("pause ${recognizer.path}") },
         )
 
     private fun host(): OnDeviceRecognizerHost<Recognizer> = host
@@ -212,5 +213,46 @@ class OnDeviceRecognizerHostTest {
         } catch (error: ExecutionException) {
             assertTrue(error.cause is IllegalStateException)
         }
+    }
+
+    @Test
+    fun aResidentRecognizerLoadsWithoutDemandAndGetsAudioOnlyWhileInDemand() {
+        host.setResident(true)
+        loader.runAll()
+        val loaded = host.current!!
+        assertNull("no audio without demand", host.listening)
+
+        host.setDemand(true)
+        assertTrue("already loaded: no second load", loader.jobs.isEmpty())
+        assertSame(loaded, host.listening)
+        assertEquals(listOf("/models/en-kroko"), loads)
+
+        host.setDemand(false)
+        assertSame("demand ending keeps a resident model", loaded, host.current)
+        assertFalse(loaded.released)
+        assertNull(host.listening)
+        assertEquals(listOf("pause /models/en-kroko"), events)
+    }
+
+    @Test
+    fun restartPreloadsAResidentRecognizer() {
+        selected = null
+        host.setResident(true)
+        assertTrue("nothing selected yet", loader.jobs.isEmpty())
+        selected = OnDeviceRecognizerHost.Selection("/models/en-kroko", "en-US")
+        val result = host.restart()
+        loader.runAll()
+        result.get(1, TimeUnit.SECONDS)
+        assertTrue(host.isLoaded("/models/en-kroko"))
+    }
+
+    @Test
+    fun endingResidencyWithoutDemandReleases() {
+        host.setResident(true)
+        loader.runAll()
+        val loaded = host.current!!
+        host.setResident(false)
+        assertNull(host.current)
+        assertTrue(loaded.released)
     }
 }

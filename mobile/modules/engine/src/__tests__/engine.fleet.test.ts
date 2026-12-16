@@ -25,6 +25,7 @@ mock.module("@mentra/glasses-media", () => ({installNativeLogConsole: () => {}})
 mock.module("../runtime/bootstrap", () => ({
   configure: step("configure"),
   getConfigValues: () => ({runtimeRealtimeSession: false}),
+  isFeatureEnabled: () => true,
   start: step("bootstrap.start", async () => {}),
   stop: step("bootstrap.stop"),
   updateMiniappPolicy: step("updateMiniappPolicy"),
@@ -68,6 +69,10 @@ mock.module("../services/SupportProfileSync", () => ({
 mock.module("../services/DeviceEventRouter", () => ({
   startDeviceEventRouter: step("deviceEvents.start"),
   stopDeviceEventRouter: step("deviceEvents.stop"),
+}))
+mock.module("../services/WakeWordService", () => ({wakeWordService: {preload: step("wakeWord.preload")}}))
+mock.module("../services/LocalSttFallbackCoordinator", () => ({
+  default: {preload: step("localStt.preload", async () => {})},
 }))
 mock.module("../services/PhoneNotificationsSync", () => ({
   startPhoneNotificationsSync: step("phoneNotifications.start"),

@@ -7,7 +7,11 @@ import {useMiniappZoomStore, zoomOwner, zoomPhase} from "@/stores/miniappZoom"
 
 import {MiniappLinkOpen} from "./MiniappLinkOpen"
 
-jest.mock("@/components/miniapp/SlowLoadBar", () => () => null)
+jest.mock("@/components/miniapp/PageLoadBar", () => () => null)
+jest.mock("@/components/ignite", () => {
+  const {Text} = require("react-native")
+  return {Text: ({text, testID}: {text: string; testID?: string}) => <Text testID={testID}>{text}</Text>}
+})
 jest.mock("@/effects/CapsuleMenu", () => {
   const {Pressable} = require("react-native")
   return {
@@ -140,4 +144,17 @@ test("stays up once its zoom is over, while the link is still being opened", () 
   // The surface went once this screen had taken its place.
   expect(zoomPhase.value).toBe("idle")
   expect(useMiniappLinkOpenStore.getState().zooming).toBe(false)
+})
+
+test("says in one line why a dev link couldn't open, in place of the page", () => {
+  render(<MiniappLinkOpen />)
+  let opening!: ReturnType<typeof beginMiniappLinkOpen>
+  act(() => {
+    opening = beginMiniappLinkOpen()
+  })
+  expect(screen.queryByTestId("miniapp-link-open-error")).toBeNull()
+  act(() => opening.fail("This miniapp's name doesn't match its website."))
+  expect(screen.getByTestId("miniapp-link-open-error").props.children).toBe(
+    "This miniapp's name doesn't match its website.",
+  )
 })

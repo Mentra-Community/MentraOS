@@ -1097,6 +1097,20 @@ const es: LocaleTranslations = {
     scanSubtitle: "Escanea el código QR que muestra tu servidor de desarrollo",
     loadUrlLabel: "Cargar miniapp desde URL",
     loadUrlSubtitle: "Ingresa la URL de un servidor de desarrollo para cargar una miniapp",
+    systemDevTitle: "Desarrollo de miniapps del sistema",
+    systemDevSubtitle:
+      "Permite que las versiones de desarrollo de estos paquetes usen las API de miniapps del sistema en este teléfono. Ingresa los nombres de los paquetes separados por comas o toca una miniapp de desarrollo para agregarla.",
+    systemDevOff: "Desactivar",
+    wakeWordTitle: "Palabra de activación",
+    wakeWordHandlerSubtitle:
+      "Envía las detecciones de “Hey Mentra” solo a un paquete. Todas las miniapps siguen viendo el estado del detector. Ingresa el nombre del paquete o elige una miniapp de desarrollo.",
+    wakeWordClassicLabel: "Solo detector de palabras clave",
+    wakeWordClassicSubtitle:
+      "Activación solo con el detector de palabras clave, sin que el modelo Hey Mentra confirme cada detección.",
+    wakeWordKeywordsSubtitle:
+      "Palabras clave para el detector de activación, una por línea: pronunciación, :boost, #threshold, @label. Si se deja vacío, se usa la lista integrada.",
+    wakeWordKeywordsSave: "Guardar palabras clave",
+    wakeWordKeywordsDefault: "Usar palabras clave integradas",
   },
   transcription: {
     downloadModelToEnableLocalTranscription: "Descarga un modelo para habilitar la transcripción local",
@@ -1392,6 +1406,9 @@ const es: LocaleTranslations = {
       "El Wi-Fi sigue desactivado. Toca Abrir Configuración de nuevo, ve a Wi-Fi, actívalo y vuelve a Mentra.",
     onTitle: "El Wi-Fi está activado",
     onMessage: "Continuando la llamada.",
+    photosTitle: "Activa el Wi-Fi",
+    photosReason: "Las fotos de tus gafas llegan más rápido por Wi-Fi.",
+    notNow: "Ahora no",
   },
   common: {
     miniappUiUnavailable: "Esta miniapp no tiene una página para mostrar. Puedes minimizarla o cerrarla.",

@@ -286,9 +286,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     private var micReinitRunnable: Runnable? = null
     private var systemMicAvailabilityRecheckRunnable: Runnable? = null
 
-    // STT: one recognizer, loaded only while on-device transcription is in demand. Models
-    // load on sttLoader (never on the audio thread or under a DeviceManager lock) and are
-    // swapped in afterwards; see OnDeviceRecognizerHost.
+    // STT: one recognizer, kept loaded (resident) from start-up so no session waits on a model
+    // load; it gets audio only while on-device transcription is in demand. Models load on
+    // sttLoader (never on the audio thread or under a DeviceManager lock) and are swapped in
+    // afterwards; see OnDeviceRecognizerHost.
     private val sttLoader: ExecutorService =
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "SttModelLoader").apply { isDaemon = true }
@@ -301,8 +302,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             // Returns at once; the model is released on its worker after queued audio.
             release = { transcriber -> transcriber.shutdown() },
             loader = sttLoader,
+            // Demand ended but the model stays loaded: drop the unfinished utterance.
+            pause = { transcriber -> transcriber.microphoneStateChanged(false) },
             log = { message -> Bridge.log(message) },
-        )
+        ).apply { setResident(true) }
 
     // View states
     private val viewStates = mutableListOf<ViewState>()
@@ -956,8 +959,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         WakeWordDetector.accept(pcmData)
         SpeechActivityDetector.accept(pcmData)
         handleSendingPcm(pcmData)
-        // Non-null only while on-device transcription is in demand.
-        transcription.current?.acceptAudio(pcmData)
+        // Non-null only while on-device transcription is in demand (the model stays loaded between).
+        transcription.listening?.acceptAudio(pcmData)
     }
 
     // turns a single mic on and turns off all other mics:
@@ -1453,9 +1456,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     fun isSttModelLoaded(path: String): Boolean = transcription.isLoaded(path)
 
     /**
-     * Load the selected speech model if on-device transcription is in demand, and wait until
-     * it is loaded. Returns at once when there is no demand or the model is already loaded;
-     * throws when loading fails. Call from a background thread.
+     * Load the selected speech model (it is resident, so this also preloads it at start-up), and
+     * wait until it is loaded. Returns at once when the model is already loaded; throws when
+     * loading fails. Call from a background thread.
      */
     fun restartTranscriber() {
         Bridge.log("MAN: Restarting transcriber via command")
@@ -2300,7 +2303,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         val willSendPcm = shouldSendPcm || shouldSendLc3
         val willSendTranscript = shouldSendTranscript || localSttFallbackActive
         val nextEnabled = willSendPcm || willSendTranscript
-        // Load the recognizer while on-device transcription is in demand; release it when not.
+        // Feed the recognizer while on-device transcription is in demand. It stays loaded between.
         transcription.setDemand(willSendTranscript)
         micEnabled = nextEnabled
         updateMicState()
@@ -2763,6 +2766,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         systemMicAvailabilityRecheckRunnable = null
 
         // Release on-device voice models (each on its own worker).
+        transcription.setResident(false)
         transcription.setDemand(false)
         WakeWordDetector.shutdown()
         SpeechActivityDetector.shutdown()

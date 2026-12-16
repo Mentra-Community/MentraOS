@@ -7,6 +7,7 @@ import {configure, getConfigValues, resetForTests} from "../../runtime/bootstrap
 import {DeviceTypes, getModelCapabilities} from "../../types"
 import type {ClientApp} from "../../types"
 import type {InstallMiniappErrorCode, InstallMiniappOptions, InstallMiniappResult} from "../installMiniapp"
+import {interopListFields} from "../hostScreens"
 import {projectSystemActions} from "../manifestActions"
 import {checkMiniappInstallCompatibility} from "../miniappInstallCompatibility"
 import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "../SystemMiniappPolicy"
@@ -64,7 +65,7 @@ interface Host {
   sendResult: (pkg: string, requestId: string | undefined, ok: boolean, data?: unknown, error?: unknown) => void
   auditInterop: (event: Record<string, unknown>) => void
   isSystemPackage: (pkg: string) => boolean
-  buildMiniappInfo: (app: ClientApp) => Record<string, unknown>
+  buildMiniappInfo: (app: ClientApp, withScreens: boolean) => Record<string, unknown>
   handleMiniappsInstall: (pkg: string, payload: Record<string, unknown>, requestId?: string) => Promise<void>
   handleMiniappsInstallCheck: (pkg: string, payload: Record<string, unknown>, requestId?: string) => void
   handleMiniappsUninstall: (pkg: string, payload: Record<string, unknown>, requestId?: string) => Promise<void>
@@ -79,6 +80,11 @@ let installImplementation: (url: string, options: InstallMiniappOptions) => Prom
 let uninstalled: string[]
 let uninstallImplementation: (pkg: string) => Promise<{is_error: () => boolean; error?: Error}>
 type UninstallResult = {is_error: () => boolean; error?: Error}
+
+let systemDevelopmentApp: string | null = null
+
+/** The app status store's foreground, as a list entry reads it. */
+const appStatus = {foregroundedPackage: null as string | null}
 
 const HostClass = new Function(
   "SYSTEM_MINIAPP_PACKAGE_SET",
@@ -95,7 +101,9 @@ const HostClass = new Function(
   "checkMiniappInstallCompatibility",
   "isSystemMiniappPackage",
   "isHostTrustedSystemMiniapp",
+  "isSystemDevelopmentApp",
   "projectSystemActions",
+  "interopListFields",
   `${compiled}; return Host`,
 )(
   SYSTEM_MINIAPP_PACKAGE_SET,
@@ -112,6 +120,7 @@ const HostClass = new Function(
   InstallMiniappError,
   {
     getState: () => ({
+      foregroundedPackage: appStatus.foregroundedPackage,
       // The real store runs beforeRemove inside AppRegistry's serialized uninstall, before anything is removed.
       uninstall: async (pkg: string, _version?: string, options?: {beforeRemove?: () => void}): Promise<UninstallResult> => {
         try {
@@ -132,7 +141,10 @@ const HostClass = new Function(
   checkMiniappInstallCompatibility,
   isSystemMiniappPackage,
   isHostTrustedSystemMiniapp,
+  // The System miniapp development setting, named by each test (systemDevelopmentApp below).
+  (appId: string) => appId === systemDevelopmentApp,
   projectSystemActions,
+  interopListFields,
 ) as new () => Host
 
 function app(packageName: string, overrides: Partial<ClientApp> = {}): ClientApp {
@@ -432,11 +444,43 @@ describe("what a system miniapp sees", () => {
   test("lists which miniapps the build bundles, never who updates them or host-only actions", () => {
     const {host} = harness()
     identities[weather] = {source: "url", sourceUrl: url}
-    const listed = host.buildMiniappInfo(app(notes))
+    const listed = host.buildMiniappInfo(app(notes), true)
     expect(listed).toMatchObject({system: true, actions: [{id: "open", description: "Open.", lifecycle: "persistent"}]})
     expect(listed).not.toHaveProperty("systemStoreOwnerPackageName")
-    expect(host.buildMiniappInfo(app(weather))).toMatchObject({system: false})
-    expect(host.buildMiniappInfo(app(weather))).not.toHaveProperty("storeOwnerPackageName")
+    expect(host.buildMiniappInfo(app(weather), true)).toMatchObject({system: false})
+    expect(host.buildMiniappInfo(app(weather), true)).not.toHaveProperty("storeOwnerPackageName")
+    expect(listed).toMatchObject({kind: "miniapp", running: false})
+    const settings = app("com.mentra.settings", {offline: true, local: false, running: true})
+    expect(host.buildMiniappInfo(settings, true)).toMatchObject({kind: "host-screen", running: true})
+  })
+
+  test("the first list request keeps its answer for callers built before host screens were listed", () => {
+    const {host} = harness()
+    const settings = app("com.mentra.settings", {offline: true, local: false, running: false})
+    expect(host.buildMiniappInfo(app(notes), false)).not.toHaveProperty("kind")
+    // Open in front but not flagged running: the new request counts it, the first one keeps the app's own flag.
+    appStatus.foregroundedPackage = "com.mentra.settings"
+    try {
+      expect(host.buildMiniappInfo(settings, true)).toMatchObject({kind: "host-screen", running: true})
+      const legacy = host.buildMiniappInfo(settings, false)
+      expect(legacy).toMatchObject({running: false})
+      expect(legacy).not.toHaveProperty("kind")
+    } finally {
+      appStatus.foregroundedPackage = null
+    }
+  })
+
+  test("the dev build the System miniapp development setting names may install", async () => {
+    const h = harness([app(`com.example.tester@dev`, {isMiniappDev: true})])
+    systemDevelopmentApp = "com.example.tester@dev"
+    try {
+      await h.host.handleMiniappsInstall("com.example.tester@dev", {url}, "r1")
+      expect(h.results[0].ok).toBe(true)
+      await h.host.handleMiniappsInstall("com.example.other@dev", {url}, "r2")
+      expect(h.results[1].error?.code).toBe(MiniappErrorCode.NOT_PERMITTED)
+    } finally {
+      systemDevelopmentApp = null
+    }
   })
 
   test("a dev or local app never gets system privileges, whatever package it builds", async () => {

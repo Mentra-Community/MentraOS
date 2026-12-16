@@ -1,3 +1,4 @@
+import Crust from "@mentra/crust"
 import NetInfo from "@react-native-community/netinfo"
 import {AppState, Linking, Platform, type AppStateStatus} from "react-native"
 import WifiManager from "react-native-wifi-reborn"
@@ -8,10 +9,14 @@ import {
   registerPhoneWifiPromptHost,
   requestPhoneWifiPrompt,
 } from "./phoneWifiPrompt"
-import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "./phoneWifi"
+import {isPhoneWifiEnabled, phoneWifiEnableStrategy, requestPhoneWifiEnable} from "./phoneWifi"
 
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
 jest.mock("react-native-wifi-reborn", () => ({__esModule: true, default: {isEnabled: jest.fn()}}))
+jest.mock("@mentra/crust", () => ({
+  __esModule: true,
+  default: {enablePhoneWifi: jest.fn(), openWifiPanel: jest.fn(), closeWifiPanel: jest.fn()},
+}))
 jest.mock("@react-native-community/netinfo", () => ({__esModule: true, default: {refresh: jest.fn()}}))
 
 const events = new Map<string, (state?: AppStateStatus) => void>()
@@ -33,6 +38,9 @@ beforeEach(() => {
   })
   jest.spyOn(Linking, "sendIntent").mockResolvedValue(undefined)
   jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined)
+  ;(Crust.enablePhoneWifi as jest.Mock).mockResolvedValue(false)
+  ;(Crust.openWifiPanel as jest.Mock).mockResolvedValue(true)
+  ;(Crust.closeWifiPanel as jest.Mock).mockResolvedValue(true)
   ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(false)
   ;(NetInfo.refresh as jest.Mock).mockResolvedValue({type: "cellular", isConnected: true})
 })
@@ -102,7 +110,7 @@ describe.each(["android", "ios"] as const)("%s prompt explanation", (platform) =
 test("panel focus sees Wi-Fi on and finishes without a confirmation popup", async () => {
   const pending = requestPhoneWifiEnable()
   await acceptPrompt()
-  expect(Linking.sendIntent).toHaveBeenCalledWith("android.settings.panel.action.WIFI")
+  expect(Crust.openWifiPanel).toHaveBeenCalled()
   events.get("blur")!()
   ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
   events.get("focus")!()
@@ -125,7 +133,7 @@ test("returning without turning Wi-Fi on asks again with the caller's reason", a
 })
 
 test("missing panel falls back to Wi-Fi settings; background/active also resumes", async () => {
-  ;(Linking.sendIntent as jest.Mock).mockRejectedValueOnce(new Error("No panel"))
+  ;(Crust.openWifiPanel as jest.Mock).mockRejectedValueOnce(new Error("No panel"))
   const pending = requestPhoneWifiEnable()
   await acceptPrompt()
   expect(Linking.sendIntent).toHaveBeenLastCalledWith("android.settings.WIFI_SETTINGS")
@@ -163,7 +171,9 @@ test("iOS explains app Settings navigation and preserves unknown on return", asy
 
 test("a fast panel return waits for Settings launch confirmation", async () => {
   let confirmLaunch!: () => void
-  ;(Linking.sendIntent as jest.Mock).mockReturnValueOnce(new Promise<void>((resolve) => (confirmLaunch = resolve)))
+  ;(Crust.openWifiPanel as jest.Mock).mockReturnValueOnce(
+    new Promise<boolean>((resolve) => (confirmLaunch = () => resolve(true))),
+  )
   const pending = requestPhoneWifiEnable()
   await acceptPrompt()
   events.get("blur")!()
@@ -212,6 +222,7 @@ test("a radio read from an interrupted return cannot settle the request", async 
 })
 
 test("settings failure rejects and releases the prompt lock", async () => {
+  ;(Crust.openWifiPanel as jest.Mock).mockRejectedValue(new Error("Panel unavailable"))
   ;(Linking.sendIntent as jest.Mock).mockRejectedValue(new Error("Settings unavailable"))
   const pending = requestPhoneWifiEnable()
   const assertion = expect(pending).rejects.toThrow("Settings unavailable")
@@ -264,4 +275,96 @@ test("host unmount during a Wi-Fi read cannot create an orphaned prompt", async 
   unmountHost = registerPhoneWifiPromptHost()
   ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
   await expect(requestPhoneWifiEnable()).resolves.toEqual({enabled: true, cancelled: false})
+})
+
+test("glasses photos: their own sheet with Turn on Wi-Fi and Not now, opening the Wi-Fi panel and re-checking", async () => {
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await jest.advanceTimersByTimeAsync(0)
+  expect(getPhoneWifiPrompt()).toMatchObject({
+    title: "phoneWifi:photosTitle",
+    message: "phoneWifi:photosReason",
+    actionLabel: "phoneWifi:turnOn",
+    cancelLabel: "phoneWifi:notNow",
+    tone: "ask",
+  })
+  completePhoneWifiPrompt(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(Crust.openWifiPanel).toHaveBeenCalled()
+  events.get("blur")!()
+  ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+  events.get("focus")!()
+  await jest.advanceTimersByTimeAsync(500)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+})
+
+test("Wi-Fi turned on from the quick settings closes the sheet by itself", async () => {
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await jest.advanceTimersByTimeAsync(0)
+  expect(getPhoneWifiPrompt()?.title).toBe("phoneWifi:photosTitle")
+  ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+  await jest.advanceTimersByTimeAsync(1000)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+  expect(getPhoneWifiPrompt()).toBeNull()
+  expect(Linking.sendIntent).not.toHaveBeenCalled()
+})
+
+test("Wi-Fi turned on in the panel goes on before the panel closes", async () => {
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await acceptPrompt()
+  expect(Crust.openWifiPanel).toHaveBeenCalled()
+  events.get("blur")?.()
+  ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+  await jest.advanceTimersByTimeAsync(1000)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+})
+
+test.each([
+  ["android", 28, "silent"],
+  ["android", 23, "silent"],
+  ["android", 29, "panel"],
+  ["android", 35, "panel"],
+  ["ios", 17, "settings"],
+] as const)("%s API %d turns Wi-Fi on via %s", (os, api, expected) => {
+  expect(phoneWifiEnableStrategy(os, api)).toBe(expected)
+})
+
+test("below Android 10 Turn on Wi-Fi switches the radio on with no panel or settings", async () => {
+  Object.defineProperty(Platform, "Version", {value: 28})
+  ;(Crust.enablePhoneWifi as jest.Mock).mockImplementation(async () => {
+    ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+    return true
+  })
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await jest.advanceTimersByTimeAsync(0)
+  expect(getPhoneWifiPrompt()?.message).toBe("phoneWifi:photosReason")
+  completePhoneWifiPrompt(true)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+  expect(Crust.enablePhoneWifi).toHaveBeenCalledTimes(1)
+  expect(Crust.openWifiPanel).not.toHaveBeenCalled()
+  expect(Linking.sendIntent).not.toHaveBeenCalled()
+})
+
+test("below Android 10 a refused silent enable falls back to Wi-Fi settings", async () => {
+  Object.defineProperty(Platform, "Version", {value: 28})
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await acceptPrompt()
+  expect(Crust.openWifiPanel).not.toHaveBeenCalled()
+  expect(Linking.sendIntent).toHaveBeenCalledWith("android.settings.WIFI_SETTINGS")
+  ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+  await jest.advanceTimersByTimeAsync(500)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+})
+
+test("Android 10+: the panel closes and Mentra comes back the moment Wi-Fi reads on", async () => {
+  const pending = requestPhoneWifiEnable(undefined, {purpose: "glasses-photos"})
+  await acceptPrompt()
+  expect(Crust.enablePhoneWifi).not.toHaveBeenCalled()
+  expect(Crust.openWifiPanel).toHaveBeenCalledTimes(1)
+  events.get("blur")?.()
+  await jest.advanceTimersByTimeAsync(500)
+  expect(Crust.closeWifiPanel).not.toHaveBeenCalled()
+  ;(WifiManager.isEnabled as jest.Mock).mockResolvedValue(true)
+  await jest.advanceTimersByTimeAsync(500)
+  await expect(pending).resolves.toEqual({enabled: true, cancelled: false})
+  expect(Crust.closeWifiPanel).toHaveBeenCalledTimes(1)
 })

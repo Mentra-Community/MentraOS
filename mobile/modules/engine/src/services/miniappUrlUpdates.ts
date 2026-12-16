@@ -37,6 +37,12 @@
  * checked by a pass, which would ask a developer's address on every network the phone joins: only when the miniapp
  * starts, and when `mentra dev`'s console connection opens or signals a new build (`checkNow`). Those checks skip neither for the minute rule nor for the
  * failure backoff, so a restarted `mentra dev` is seen at once.
+ *
+ * On the Mentra Dev build (`anyHttpsDevelopment`), a dev app installed from any other HTTPS URL (one whose domain doesn't
+ * own its package, so it installed as `<pkg>@dev`) updates from that URL by the same `runLocal`: its `miniapp.json`,
+ * by bundle hash, and another build installs and restarts the miniapp without asking, as pasting the URL again does.
+ * Its files may come from any HTTPS URL, as when it was installed. Unlike a developer's computer, it is a host on the
+ * internet, so passes check it too. Every other build never updates such an app.
  */
 import {
   MINIAPP_REGISTRY_STATUS_MAX_ENTRIES,
@@ -124,6 +130,11 @@ export interface MiniappUrlUpdaterDependencies {
   firstPartyUrl(packageName: string): string | undefined
   /** The deployment allows development builds of the package (`isDevMiniappAllowed`). */
   developmentAllowed(packageName: string): boolean
+  /**
+   * The Mentra Dev build (`systemMiniappDevelopmentAvailable`): a dev app installed from any HTTPS URL updates from it.
+   * Absent or false, only a developer's computer or Mentra's dev relay updates a local build.
+   */
+  anyHttpsDevelopment?(): boolean
   /** The pin that holds the package to one version, or null for latest (`miniappPins`). */
   pinFor: MiniappPinReader
   compatibilityPolicy(): MiniappVersionPolicy | null
@@ -243,25 +254,30 @@ export function developmentReloadUrl(reload: string | undefined, servedFrom: str
 export function miniappUpdateUrl(
   packageName: string,
   identity: MiniappReleaseIdentity | null,
-  deps: Pick<MiniappUrlUpdaterDependencies, "isSystemPackage" | "firstPartyUrl">,
+  deps: Pick<MiniappUrlUpdaterDependencies, "isSystemPackage" | "firstPartyUrl" | "anyHttpsDevelopment">,
 ): string | undefined {
   return updateSource(packageName, identity, deps)?.url
 }
 
 /**
  * Where a release updates from, whether that URL is the release's own (`sourceUrl`), which a move may change, and
- * whether it is a local build's address, which updates by `runLocal`.
+ * whether it is a local build's address, which updates by `runLocal`. `anywhere`: a dev app the Mentra Dev build
+ * installed from any HTTPS URL, whose files may come from any HTTPS URL and which passes check too.
  */
 function updateSource(
   packageName: string,
   identity: MiniappReleaseIdentity | null,
-  deps: Pick<MiniappUrlUpdaterDependencies, "isSystemPackage" | "firstPartyUrl">,
-): {url: string; recorded: boolean; local?: true} | undefined {
+  deps: Pick<MiniappUrlUpdaterDependencies, "isSystemPackage" | "firstPartyUrl" | "anyHttpsDevelopment">,
+): {url: string; recorded: boolean; local?: true; anywhere?: true} | undefined {
   if (!identity) return undefined
   // A local build updates from its own address only, whatever package it claims: even a system package's name.
   if (identity.source === "local") {
-    return identity.sourceUrl && isDevelopmentBuildUrl(identity.sourceUrl, identity.sourceUrl)
-      ? {url: identity.sourceUrl, recorded: false, local: true}
+    if (!identity.sourceUrl) return undefined
+    if (isDevelopmentBuildUrl(identity.sourceUrl, identity.sourceUrl)) {
+      return {url: identity.sourceUrl, recorded: false, local: true}
+    }
+    return deps.anyHttpsDevelopment?.() === true && isHttpsUrl(identity.sourceUrl)
+      ? {url: identity.sourceUrl, recorded: false, local: true, anywhere: true}
       : undefined
   }
   const firstParty =
@@ -343,7 +359,8 @@ export class MiniappUrlUpdater {
   }
 
   /**
-   * Check every installed miniapp, one at a time, except local builds: a pass never asks a developer's address. A
+   * Check every installed miniapp, one at a time, except local builds: a pass never asks a developer's address (a dev
+   * app the Mentra Dev build installed from any HTTPS URL is on the internet, so it is checked). A
    * pass ends with its engine session, and moves on from a check that waits for the person's answer. Miniapps whose
    * update waited for them come first: one of them stopping, or being opened again after Not now, is what asks for a
    * pass between the timed ones.
@@ -358,7 +375,8 @@ export class MiniappUrlUpdater {
     ]
     for (const packageName of packages) {
       if (this.deps.installSession() !== session) return
-      if (await this.updatesFromLocalAddress(packageName)) continue
+      const local = await this.localUpdateSource(packageName)
+      if (local && !local.anywhere) continue
       const entry = this.start(packageName, session)
       await Promise.race([entry.check, entry.asking])
     }
@@ -463,14 +481,23 @@ export class MiniappUrlUpdater {
     return again
   }
 
-  /** Whether the build the package runs updates from a local address (see the module comment). */
+  /**
+   * Whether the build the package runs updates from its own address by `runLocal` (see the module comment): a local
+   * address, Mentra's dev relay, or on the Mentra Dev build any HTTPS URL.
+   */
   private async updatesFromLocalAddress(packageName: string): Promise<boolean> {
+    return (await this.localUpdateSource(packageName)) !== undefined
+  }
+
+  /** Where the build the package runs updates from by `runLocal`, or undefined when it doesn't. */
+  private async localUpdateSource(packageName: string): Promise<{anywhere?: true} | undefined> {
     try {
       const version = await this.deps.activeVersion(packageName)
-      if (!version) return false
-      return updateSource(packageName, this.deps.releaseIdentity(packageName, version), this.deps)?.local === true
+      if (!version) return undefined
+      const source = updateSource(packageName, this.deps.releaseIdentity(packageName, version), this.deps)
+      return source?.local ? source : undefined
     } catch {
-      return false
+      return undefined
     }
   }
 
@@ -520,7 +547,17 @@ export class MiniappUrlUpdater {
     if (!version) return
     const installed = this.deps.releaseIdentity(packageName, version)
     const source = updateSource(packageName, installed, this.deps)
-    if (source?.local) return this.runLocal(packageName, version, installed, source.url, isCancelled, onInstalling)
+    if (source?.local) {
+      return this.runLocal(
+        packageName,
+        version,
+        installed,
+        source.url,
+        source.anywhere === true,
+        isCancelled,
+        onInstalling,
+      )
+    }
     if (!semver.valid(version)) return
     if (!source || !isPackageNameAllowedForUrl(packageName, source.url)) return
     let sourceUrl = source.url
@@ -720,10 +757,15 @@ export class MiniappUrlUpdater {
     version: string,
     installed: MiniappReleaseIdentity | null,
     sourceUrl: string,
+    /** Installed by the Mentra Dev build from any HTTPS URL: its files may come from any HTTPS URL. */
+    anywhere: boolean,
     isCancelled: () => boolean,
     onInstalling: () => void,
   ): Promise<void> {
     const app = miniappAppOrigin(packageName)
+    // Nothing checks a development build's name against a domain, so what it installs must come from its address; or,
+    // for one installed from any HTTPS URL, from HTTPS, as its install allowed.
+    const fromItsAddress = (url: string) => (anywhere ? isHttpsUrl(url) : isDevelopmentBuildUrl(url, sourceUrl))
     if (app === "release" || !this.deps.developmentAllowed(packageName)) return
     const manifestPackageName = packageNameOfApp(packageName)
     this.lastCheckedAt.set(packageName, this.deps.now())
@@ -742,8 +784,7 @@ export class MiniappUrlUpdater {
         this.fail(packageName, `${manifestUrl} redirected more than ${MAX_MANIFEST_REDIRECTS} times`)
         return
       }
-      // Nothing checks a development build's name against a domain, so what it installs must come from its address.
-      if (!isDevelopmentBuildUrl(result.location, sourceUrl)) {
+      if (!fromItsAddress(result.location)) {
         this.fail(packageName, `${requestUrl} redirected to ${result.location}, away from ${sourceUrl}`)
         return
       }
@@ -754,7 +795,7 @@ export class MiniappUrlUpdater {
       this.fail(packageName, `${requestUrl} answered ${result.status}`, undefined, result.retryAfterMs)
       return
     }
-    if (!isDevelopmentBuildUrl(result.url, sourceUrl)) {
+    if (!fromItsAddress(result.url)) {
       this.fail(packageName, `${requestUrl} was served from ${result.url}, away from ${sourceUrl}`)
       return
     }
@@ -780,7 +821,9 @@ export class MiniappUrlUpdater {
       this.backoff.delete(packageName)
       return
     }
-    const bundleUrl = developmentFileUrl(manifest.bundle.url, result.url, sourceUrl)
+    const bundleUrl = anywhere
+      ? httpsFileUrl(manifest.bundle.url, result.url)
+      : developmentFileUrl(manifest.bundle.url, result.url, sourceUrl)
     if (!bundleUrl) {
       this.fail(packageName, `${requestUrl} names a bundle away from ${sourceUrl}`)
       return
@@ -1015,6 +1058,25 @@ function developmentFileUrl(path: string, servedFrom: string, address: string): 
     const resolved = new URL(path, servedFrom)
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null
     return isDevelopmentBuildUrl(resolved.href, address) ? resolved.href : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether `url` is an HTTPS URL. */
+function isHttpsUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+/** A path relative to where `miniapp.json` was served from, or an absolute URL, when it is HTTPS; otherwise null. */
+function httpsFileUrl(path: string, servedFrom: string): string | null {
+  try {
+    const resolved = new URL(path.trim(), servedFrom)
+    return resolved.protocol === "https:" ? resolved.href : null
   } catch {
     return null
   }

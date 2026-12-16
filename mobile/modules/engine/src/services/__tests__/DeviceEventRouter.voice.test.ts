@@ -17,6 +17,11 @@ let wakeWordSubscribers = 0
 mock.module("../LocalMiniappRuntime", () => ({
   default: {
     forwardEvent: (stream: string, data: unknown) => forwarded.push([stream, data]),
+    forwardEventTo: (stream: string, data: unknown, accept: (appId: string) => boolean) => {
+      const sent = ["com.mentra.ai", "com.mentra.realtime@dev"].filter(accept)
+      for (const appId of sent) forwarded.push([`${stream}->${appId}`, data])
+      return sent
+    },
     hasStreamSubscribers: (stream: string) => stream === "wake_word" && wakeWordSubscribers > 0,
   },
 }))
@@ -25,7 +30,27 @@ const prepareForPlayback = mock(async () => {})
 mock.module("../AudioPlaybackService", () => ({default: {prepareForPlayback}}))
 let forwardWakeEvents = true
 mock.module("../WakeWordService", () => ({
-  wakeWordService: {onNativeEvent: (event: unknown) => (forwardWakeEvents ? event : null)},
+  wakeWordService: {onNativeEvent: (event: unknown) => (forwardWakeEvents ? event : null), reload},
+}))
+let wakeWordHandler: string | null = null
+const reload = mock((_reason: string) => {})
+let keywordsChanged: (() => void) | undefined
+let engineChanged: (() => void) | undefined
+mock.module("../wakeWordDevelopment", () => ({
+  wakeWordHandlerPackage: () => wakeWordHandler,
+  isWakeWordHandler: (appId: string, handler: string) => appId.split("@")[0] === handler,
+  onWakeWordKeywordsChange: (onChange: () => void) => {
+    keywordsChanged = onChange
+    return () => {
+      keywordsChanged = undefined
+    }
+  },
+  onWakeWordEngineChange: (onChange: () => void) => {
+    engineChanged = onChange
+    return () => {
+      engineChanged = undefined
+    }
+  },
 }))
 mock.module("../PhonePhotoCoordinator", () => ({phonePhotoCoordinator: {}}))
 mock.module("../PhoneStreamCoordinator", () => ({phoneStreamCoordinator: {}}))
@@ -48,6 +73,8 @@ beforeEach(() => {
   prepareForPlayback.mockClear()
   wakeWordSubscribers = 0
   forwardWakeEvents = true
+  wakeWordHandler = null
+  reload.mockClear()
   startDeviceEventRouter()
 })
 
@@ -79,4 +106,21 @@ test("wake-word events the service holds back are not forwarded", () => {
   forwardWakeEvents = false
   listeners.get("wake_word")?.({kind: "ready", phrase: "Hey Mentra", timestamp: 2})
   expect(forwarded).toEqual([])
+})
+
+test("with a wake-word handler set, detections go to that package alone and status to everyone", () => {
+  wakeWordHandler = "com.mentra.realtime"
+  wakeWordSubscribers = 2
+  listeners.get("wake_word")?.({kind: "detected", phrase: "Hey Mentra", timestamp: 1})
+  listeners.get("wake_word")?.({kind: "ready", phrase: "Hey Mentra", timestamp: 2})
+  expect(forwarded.map(([stream]) => stream)).toEqual(["wake_word->com.mentra.realtime@dev", "wake_word"])
+})
+
+test("a change to the wake-word keywords or engine setting reloads the detector until the router stops", () => {
+  keywordsChanged?.()
+  engineChanged?.()
+  expect(reload.mock.calls).toEqual([["keywords changed"], ["engine changed"]])
+  stopDeviceEventRouter()
+  expect(keywordsChanged).toBeUndefined()
+  expect(engineChanged).toBeUndefined()
 })

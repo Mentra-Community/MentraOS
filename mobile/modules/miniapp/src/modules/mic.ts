@@ -44,7 +44,28 @@ export interface WakeWordEvent {
   phrase: string
   /** Unix epoch milliseconds. */
   timestamp: number
+  /**
+   * Why, for `loading` and `error`. For `detected` on Android: what accepted it,
+   * e.g. `path=spotter+verifier score=0.998 sensitivity=normal` (path is
+   * spotter+verifier, verifier-alone or spotter).
+   */
   message?: string
+}
+
+/** How easily the on-device wake word wakes; see `mic.setWakeWordSensitivity`. */
+export type WakeWordSensitivity = "low" | "normal" | "high"
+
+/**
+ * Raw detector values that replace the preset's (`mic.setWakeWordSensitivity`). Leave one out, or null, for the
+ * preset's. The host keeps each in its range.
+ */
+export interface WakeWordOverrides {
+  /** The score the verifier alone must reach on consecutive frames to wake, 0.90 to 0.999. */
+  strongScore?: number | null
+  /** How many consecutive 80 ms frames, 2 to 8. */
+  strongFrames?: number | null
+  /** How long after a wake another is ignored, 0 to 5000 ms. */
+  cooldownMs?: number | null
 }
 
 export class MicModule {
@@ -72,6 +93,28 @@ export class MicModule {
    */
   onWakeWord(handler: (event: WakeWordEvent) => void): UnsubscribeFn {
     return this.track(this.session._subscribe(MiniappStreamType.WAKE_WORD, handler as (data: unknown) => void))
+  }
+
+  /**
+   * Choose how easily the on-device "Hey Mentra" wakes: `"low"` asks the
+   * detector to be surer (fewer false wakes, more misses), `"normal"` is the
+   * default and `"high"` accepts weaker matches (fewer misses, more false
+   * wakes). `overrides` replace single values of the preset. One setting for
+   * the phone; the last call wins, and a call without an override clears it.
+   * System miniapps only: the host rejects any other caller with
+   * `NOT_PERMITTED`. Requires MICROPHONE permission. Rejects with
+   * `NOT_IMPLEMENTED` on hosts that predate it.
+   */
+  async setWakeWordSensitivity(level: WakeWordSensitivity, overrides: WakeWordOverrides = {}): Promise<void> {
+    if (level !== "low" && level !== "normal" && level !== "high")
+      throw new RangeError('wake word sensitivity must be "low", "normal" or "high"')
+    await this.session.sendRequest<void>({
+      type: MiniappRequestType.MIC_SET_WAKE_WORD_SENSITIVITY,
+      level,
+      strongScore: overrides.strongScore ?? null,
+      strongFrames: overrides.strongFrames ?? null,
+      cooldownMs: overrides.cooldownMs ?? null,
+    })
   }
 
   /** Subscribe to raw audio chunks in the phone's PCM/LC3 microphone format. */

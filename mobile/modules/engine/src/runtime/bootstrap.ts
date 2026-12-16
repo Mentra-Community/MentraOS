@@ -144,8 +144,15 @@ export interface IslandUiSeams {
   requestWifiSetup?: (reason?: string, packageName?: string) => Promise<void> | void
   /** Phone Wi-Fi availability; null when the platform cannot read the radio state. */
   isPhoneWifiEnabled?: () => Promise<boolean | null>
-  /** Host prompt + system settings round trip. Keep the requesting miniapp mounted. */
-  requestPhoneWifiEnable?: (reason?: string) => Promise<{enabled: boolean | null; cancelled: boolean}>
+  /**
+   * Host prompt + system settings round trip. Keep the requesting miniapp mounted. `purpose:
+   * "glasses-photos"` is the engine's own ask before a camera session's photos fall back to
+   * Bluetooth: the host words its sheet for that ("Turn on Wi-Fi for fast photos from your glasses").
+   */
+  requestPhoneWifiEnable?: (
+    reason?: string,
+    options?: {purpose?: "glasses-photos"},
+  ) => Promise<{enabled: boolean | null; cancelled: boolean}>
   /**
    * `session.system.scanCode` — open the phone-camera code scanner over the miniapp. Must NOT
    * clear miniapp foreground: UI_CLOSE on a live call hangs it up. Absent ⇒

@@ -21,6 +21,12 @@ import {shallow} from "zustand/shallow"
 
 import audioPlaybackService from "./AudioPlaybackService"
 import {wakeWordService} from "./WakeWordService"
+import {
+  isWakeWordHandler,
+  onWakeWordEngineChange,
+  onWakeWordKeywordsChange,
+  wakeWordHandlerPackage,
+} from "./wakeWordDevelopment"
 import localMiniappRuntime from "./LocalMiniappRuntime"
 import localSttFallbackCoordinator from "./LocalSttFallbackCoordinator"
 import {phonePhotoCoordinator} from "./PhonePhotoCoordinator"
@@ -203,9 +209,24 @@ export function startDeviceEventRouter(): void {
         })
       }
       const forwarded = wakeWordService.onNativeEvent(event)
-      if (forwarded) localMiniappRuntime.forwardEvent("wake_word", forwarded)
+      if (!forwarded) return
+      // Developer setting (dev builds only): detections go to one package alone; status still reaches everyone.
+      const handler = forwarded.kind === "detected" ? wakeWordHandlerPackage() : null
+      if (handler) {
+        const sent = localMiniappRuntime.forwardEventTo("wake_word", forwarded, (appId) =>
+          isWakeWordHandler(appId, handler),
+        )
+        console.log(
+          `WAKE_WORD: routed detection to ${handler} only (${sent.length ? sent.join(", ") : "not subscribed"})`,
+        )
+        return
+      }
+      localMiniappRuntime.forwardEvent("wake_word", forwarded)
     }),
   )
+  // Developer settings: new keywords.txt text, or another engine, reloads a running detector.
+  subs.push({remove: onWakeWordKeywordsChange(() => wakeWordService.reload("keywords changed"))})
+  subs.push({remove: onWakeWordEngineChange(() => wakeWordService.reload("engine changed"))})
   // Phone-side voice activity (native Silero) → `vad`, one event per start or
   // stop. Native counts a gap in microphone audio as silence.
   subs.push(

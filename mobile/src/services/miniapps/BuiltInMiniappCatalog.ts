@@ -11,6 +11,7 @@ import {translate} from "@/i18n"
 import {showMiniappAccessRevokedAlert} from "@/utils/miniappAccessRevokedAlert"
 import {showMiniappUpdatingAlert} from "@/utils/miniappUpdatingAlert"
 import {useNavigationStore} from "@/stores/navigation"
+import {useSettingsPageRequest} from "@/stores/settingsPageRequest"
 import {getDefaultMenuApps, type GlassesMenuItem} from "@/utils/glassesMenu"
 
 import {
@@ -64,6 +65,16 @@ class BuiltInMiniappCatalog {
         if (!opts?.skipNavigation && nav.getCurrentRoute() === "/home") {
           this.navigateForApp(app)
         }
+      },
+      // A system miniapp (the voice assistant) asked for one of these screens: shown as a tap on Home shows it, from
+      // wherever the phone is.
+      showBuiltInScreen: (app) => this.navigateForApp(app),
+      // A system miniapp asked for one page of Settings by route.
+      openSettingsPage: (route) => this.openSettingsPage(route),
+      showHome: () => {
+        engine.miniapps.clearForeground()
+        const nav = useNavigationStore.getState()
+        if (nav.getCurrentRoute() !== "/home") nav.replaceAll("/home")
       },
     })
 
@@ -119,6 +130,36 @@ class BuiltInMiniappCatalog {
       buttons: [{text: translate("common:ok"), style: "cancel"}],
       message: translate("home:hardwareIncompatibleMessage", {app: app.name, missing: missingHardware}),
     })
+  }
+
+  /**
+   * One page of Settings, by route (`miniapp_settings_page_open`): a page of the hosted Settings screen is queued for
+   * <OfflineAppHost /> ("hosted"; the engine then brings Settings to the front), a miniapp's own settings page or the
+   * glasses' Wi-Fi is pushed on the app's own stack, over Home ("shown"). Anything else is no settings page (false).
+   */
+  private async openSettingsPage(route: string): Promise<"hosted" | "shown" | false> {
+    const [path, query = ""] = route.split("?")
+    // Loaded here, not at the top: the registry imports every hosted screen (see offlineHostedPackages).
+    const {offlineAppRegistry} = await import("@/components/miniapp/offlineAppRegistry")
+    if (offlineAppRegistry[settingsPackageName]?.routes[path]) {
+      useSettingsPageRequest.getState().ask(settingsPackageName, path)
+      return "hosted"
+    }
+    const nav = useNavigationStore.getState()
+    if (path === "/applet/settings") {
+      const target = new URLSearchParams(query).get("packageName") ?? ""
+      const app = engine.miniapps.list().find((candidate) => candidate.packageName === target)
+      if (!app) return false
+      engine.miniapps.clearForeground()
+      nav.push("/applet/settings", {packageName: app.packageName, appName: app.name, transition: "fade"})
+      return "shown"
+    }
+    if (path === "/wifi/scan") {
+      engine.miniapps.clearForeground()
+      nav.push("/wifi/scan", {backToMiniapp: settingsPackageName})
+      return "shown"
+    }
+    return false
   }
 
   private navigateForApp(app: ClientApp): void {

@@ -12,6 +12,7 @@ import type {
   PublicBluetoothStatus,
   PublicGlassesStatus,
   VideoRecordingDefaults,
+  WakeWordEngine,
 } from "./BluetoothSdk.types"
 import {holdCameraWarm} from "./camera-warm"
 import {holdCameraLight} from "./camera-light"
@@ -234,7 +235,9 @@ export const BluetoothSdk: BluetoothSdkPublicModule = Object.freeze({
   checkSttModelAvailable: bindPublicMethod("checkSttModelAvailable"),
   validateSttModel: bindPublicMethod("validateSttModel"),
   extractTarBz2: bindPublicMethod("extractTarBz2"),
-  setWakeWordDetection: bindPublicMethod("setWakeWordDetection"),
+  // Native takes all three arguments; older callers pass one or two.
+  setWakeWordDetection: (enabled: boolean, modelDir?: string | null, engine?: WakeWordEngine | null) =>
+    PrivateBluetoothSdkModule.setWakeWordDetection(enabled, modelDir ?? null, engine ?? null),
   finishTranscription: bindPublicMethod("finishTranscription"),
   restartTranscriber: bindPublicMethod("restartTranscriber"),
   setSpeechActivityDetection: bindPublicMethod("setSpeechActivityDetection"),
@@ -304,6 +307,7 @@ export type {
   HeadUpEvent,
   GlassesSessionChangedEvent,
   LocalTranscriptionEvent,
+  WakeWordEngine,
   WakeWordEvent,
   SpeechActivityEvent,
   LogEvent,

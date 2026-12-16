@@ -200,6 +200,10 @@ final class PcmStreamPlayer: PcmStreamSink, @unchecked Sendable {
                     if writtenFrames == 0 {
                         logger.info("PCM_PLAYBACK first_write frames=\(frameCount) sampleRate=\(self.sampleRate) jitterMs=\(self.gate.jitterMs)")
                     }
+                    // The wake word ignores what the app says itself: this chunk is heard once the queue ahead of it
+                    // has played.
+                    OwnSpeechPlayback.noteWritten(data, sampleRate: sampleRate,
+                                                  latencyMs: bufferedMs(frames: queuedFrames))
                     writtenFrames += Int64(frameCount)
                     queuedFrames += Int64(frameCount)
                     if playbackStarted {

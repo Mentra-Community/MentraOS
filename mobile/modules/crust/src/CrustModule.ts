@@ -61,7 +61,19 @@ declare class CrustModule extends NativeModule<CrustModuleEvents> {
   isLocationServicesEnabled(): Promise<boolean>
   openLocationSettings(): Promise<boolean>
   openAppSettings(): Promise<boolean>
+  /**
+   * Android: bring the Mentra App's task to the front from the background, as a launcher tap does. When Android keeps
+   * it in the background, a notification whose tap opens it shows `message`. "already", "started" or "failed".
+   * Not on iOS, where an app can't bring itself to the front.
+   */
+  bringAppToFront?(message?: string | null): Promise<"already" | "started" | "failed">
   openBluetoothSettings(): Promise<boolean>
+  /** Android below 10: switches Wi-Fi on with no UI. Android 10+ and iOS: false (not allowed). */
+  enablePhoneWifi(): Promise<boolean>
+  /** Android 10+: opens the system Wi-Fi panel, started for a result so closeWifiPanel can close it. */
+  openWifiPanel(): Promise<boolean>
+  /** Android: closes the Wi-Fi panel opened by openWifiPanel and brings Mentra back in front. */
+  closeWifiPanel(): Promise<boolean>
 
   // Image Processing Commands
   processGalleryImage(

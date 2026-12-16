@@ -15,6 +15,8 @@ export interface MiniappLinkOpenView {
   packageName?: string
   /** It is being installed; before that the link is still being read. */
   installing: boolean
+  /** Why the link can't open, said in one line on the screen (a dev link), which stays until the person closes it. */
+  error?: string
 }
 
 /** One link being opened: the flow that reads it holds this until it ends. */
@@ -25,6 +27,11 @@ export interface MiniappLinkOpen {
   show(miniapp: {name: string; iconUrl: string | null; packageName?: string}): void
   /** The miniapp opened, or nothing will: the splash closes once no other link is being opened. */
   end(): void
+  /**
+   * The link can't open: the screen says why in one line, in place of the page, and stays until the person closes it
+   * (`end` no longer closes it).
+   */
+  fail(message: string): void
 }
 
 /** `zooming`: the link's screen is still zooming in; the miniapp's WebView waits, so its creation can't stall that. */
@@ -37,6 +44,8 @@ interface Handle extends MiniappLinkOpen {
   cancelled: boolean
   /** The miniapp its link names, once known. */
   miniapp?: {name: string; iconUrl: string | null; packageName?: string}
+  /** Why it can't open, once it failed: it stays until the person closes it. */
+  error?: string
 }
 
 /** The links being opened now, oldest first. A second tap of a link joins the splash that is up. */
@@ -55,16 +64,20 @@ function render(): void {
   }
   const id = view?.id ?? nextId++
   const shown = [...active].find((handle) => handle.miniapp)?.miniapp
+  const error = [...active].find((handle) => handle.error)?.error
   useMiniappLinkOpenStore.setState({
-    view: shown
-      ? {
-          id,
-          name: shown.name,
-          ...(shown.iconUrl ? {iconUrl: shown.iconUrl} : {}),
-          ...(shown.packageName ? {packageName: shown.packageName} : {}),
-          installing: true,
-        }
-      : {id, installing: false},
+    view: {
+      ...(shown
+        ? {
+            id,
+            name: shown.name,
+            ...(shown.iconUrl ? {iconUrl: shown.iconUrl} : {}),
+            ...(shown.packageName ? {packageName: shown.packageName} : {}),
+            installing: true,
+          }
+        : {id, installing: false}),
+      ...(error ? {error} : {}),
+    },
   })
 }
 
@@ -80,7 +93,13 @@ export function beginMiniappLinkOpen(): MiniappLinkOpen {
       render()
     },
     end: () => {
+      if (handle.error) return
       if (active.delete(handle)) render()
+    },
+    fail: (message) => {
+      if (!active.has(handle)) return
+      handle.error = message
+      render()
     },
   }
   active.add(handle)
