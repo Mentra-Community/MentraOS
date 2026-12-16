@@ -13,7 +13,6 @@ public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bl
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLive.kt unpair
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt auth_token
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt auth_token
-public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt battery_status
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt bes_crash_reported
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt ble_photo_transfer_complete
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt button_max_recording_time
@@ -45,7 +44,6 @@ public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bl
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt ping
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt query_gallery_status
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt release_photos
-public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt request_missing_packets
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt request_saved_wifi_networks
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt request_wifi_scan
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt request_wifi_status
@@ -61,7 +59,6 @@ public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bl
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt stop_stream
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt stop_video_recording
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt take_photo
-public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt test_message
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt transfer_complete
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt upload_incident_logs
 public/mentraos/mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/sgcs/MentraLiveBase.kt user_email
@@ -89,7 +86,6 @@ public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swif
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift camera_warm_up
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift camera_warm_up_stop
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift fetch_photo
-public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift file_received
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift forget_wifi
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift gallery_status
 public/mentraos/mobile/modules/bluetooth-sdk/ios/Source/sgcs/MentraLiveBase.swift get_video_recording_status
