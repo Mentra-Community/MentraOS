@@ -60,11 +60,20 @@ constexpr int64_t kCancelTailUs = 800000;
 // little later starts with the echo path it already learned.
 constexpr int64_t kKeepRunningUs = 30000000;
 // The echo counts as removed once a playback has been cancelled for this many
-// 10 ms blocks (AEC3 has had time to find the delay and report on it) with at
-// least this much ERLE. In the lab (Galaxy S23, speaker at full volume) a
-// converged AEC3 reported 13-16 dB, and 0-1 dB in a playback's first second.
+// 10 ms blocks with the output at least this far below the capture over the
+// last of them (kReductionBlocks). Measured on this playback's own audio, not
+// taken from AEC3's ERLE estimate: AEC3 keeps that from the last playback until
+// this one has taught it otherwise, so after a long answer it said 17 dB while
+// a short answer played straight after a barge-in, whose echo came later than
+// the last one's, was barely cancelled (a Galaxy S23 in the lab: fast voice
+// heard its own "Four." and answered it). A cancelled echo comes out 25-45 dB
+// down; one AEC3 hasn't found, less than 10.
 constexpr int64_t kRemovingAfterBlocks = 50;
-constexpr double kRemovingErleDb = 10.0;
+constexpr double kRemovingReductionDb = 20.0;
+// The reduction is over about the last half second: each block's energy counts
+// for less by this much per block.
+constexpr int64_t kReductionBlocks = 50;
+constexpr double kReductionDecay = 1.0 - 1.0 / kReductionBlocks;
 // How loud AEC3 takes the echo to be, against what plays, until its filter has
 // learned the echo path. WebRTC's default, 1, takes it to be as loud as what
 // plays, and mutes a user talking over Mentra AI's start sound, which plays
@@ -182,11 +191,16 @@ struct MentraAec {
   bool capture_started = false;
   // 10 ms blocks cancelled since this playback started (cancelling went on).
   int64_t playback_blocks = 0;
+  // This playback's capture and output energy over its last kReductionBlocks.
+  double playback_capture_energy = 0;
+  double playback_output_energy = 0;
 
   // --- Stats, written on the capture thread.
   std::atomic<int32_t> cancelling{0};
   std::atomic<int32_t> removing_echo{0};
   std::atomic<int32_t> aec_delay_ms{0};
+  // How far the output is below the capture in this playback (see
+  // kRemovingReductionDb), in dB.
   std::atomic<double> erle_db{0};
   std::atomic<int64_t> blocks_cancelled{0};
   std::atomic<int64_t> blocks_passed_through{0};
@@ -268,6 +282,12 @@ void FlushBlock(MentraAec* aec, RenderStream& stream) {
   stream.pending_start_us += kBlockUs;
 }
 
+double Energy(const int16_t* block) {
+  double sum = 0;
+  for (int i = 0; i < kBlock; ++i) sum += static_cast<double>(block[i]) * block[i];
+  return sum;
+}
+
 void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int16_t* linear,
                   int64_t time_us) {
   int16_t reference[kBlock];
@@ -288,13 +308,15 @@ void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int16_t* line
   std::memcpy(delayed + kAec3Delay, in, sizeof(int16_t) * (kBlock - kAec3Delay));
   std::memcpy(aec->pass_delay.data(), in + (kBlock - kAec3Delay), sizeof(int16_t) * kAec3Delay);
 
-  // A new playback: what AEC3 reported for the last one (another track, maybe
+  // A new playback: how the last one was cancelled (another track, maybe
   // another output latency) says nothing about this one yet.
   if (!cancel) {
     aec->playback_blocks = 0;
     aec->removing_echo = 0;
   } else if (aec->playback_blocks == 0) {
     aec->erle_db = 0;
+    aec->playback_capture_energy = 0;
+    aec->playback_output_energy = 0;
   }
 
   // The input as the next block's linear output will continue it.
@@ -338,18 +360,21 @@ void ProcessBlock(MentraAec* aec, const int16_t* in, int16_t* out, int16_t* line
   }
   aec->cancelling = cancel ? 1 : 0;
 
-  if (cancel) aec->playback_blocks++;
-  // Every half second, and as soon as a playback has run long enough to tell.
-  if ((aec->blocks_cancelled + aec->blocks_passed_through) % 50 == 0 ||
-      aec->playback_blocks == kRemovingAfterBlocks) {
+  if (cancel) {
+    aec->playback_blocks++;
+    aec->playback_capture_energy = aec->playback_capture_energy * kReductionDecay + Energy(in);
+    aec->playback_output_energy = aec->playback_output_energy * kReductionDecay + Energy(out);
+    aec->erle_db = 10.0 * std::log10((aec->playback_capture_energy + 1.0) / (aec->playback_output_energy + 1.0));
+  }
+  // Every half second: where AEC3 found the echo.
+  if ((aec->blocks_cancelled + aec->blocks_passed_through) % 50 == 0) {
     const webrtc::EchoControl::Metrics metrics = aec->aec3->GetMetrics();
     if (aec->aec_delay_ms != 0 && metrics.delay_ms != aec->aec_delay_ms) aec->delay_changes++;
     aec->aec_delay_ms = metrics.delay_ms;
-    aec->erle_db = metrics.echo_return_loss_enhancement;
   }
   // Latched for the playback: AEC3's filter doesn't unlearn the echo path when
-  // the user talks over it, though its ERLE estimate may dip.
-  if (cancel && aec->playback_blocks >= kRemovingAfterBlocks && aec->erle_db >= kRemovingErleDb) {
+  // the user talks over it, though the output then holds their voice.
+  if (cancel && aec->playback_blocks >= kRemovingAfterBlocks && aec->erle_db >= kRemovingReductionDb) {
     aec->removing_echo = 1;
   }
 }

@@ -59,7 +59,7 @@ Java_com_mentra_bluetoothsdk_utils_audio_EchoCancellerNative_processCapture(
   }
 }
 
-// out: [cancelling, aec delay ms, reference lead ms, ERLE in hundredths of a dB,
+// out: [cancelling, aec delay ms, reference lead ms, echo reduction in hundredths of a dB,
 //       blocks cancelled, blocks passed through, removing echo, delay changes,
 //       reference resyncs]
 JNIEXPORT void JNICALL Java_com_mentra_bluetoothsdk_utils_audio_EchoCancellerNative_getStats(

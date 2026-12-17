@@ -266,6 +266,9 @@ double EchoReductionDb(const Result& r) {
 // recording (and so the canceller) a second before each answer after the first.
 struct Answer {
   double at_s, length_s, from_s;  // when it plays, how long, and where in the fixture it starts
+  // How much later than its reference this answer is really heard: an output
+  // that started cold, after the speaker had gone quiet, takes longer.
+  int heard_late_ms = 0;
 };
 struct SessionResult {
   // Per answer: echo reduction in its first half second and over the rest, and
@@ -280,7 +283,8 @@ SessionResult RunSession(const std::vector<Answer>& answers, bool restart_mic) {
   const size_t n = size_t(seconds * kRate);
   std::vector<float> heard(n, 0.f);
   for (const Answer& a : answers) {
-    const size_t at = size_t(a.at_s * kRate), from = size_t(a.from_s * kRate), len = size_t(a.length_s * kRate);
+    const size_t at = size_t((a.at_s + a.heard_late_ms / 1000.0) * kRate), from = size_t(a.from_s * kRate),
+                 len = size_t(a.length_s * kRate);
     for (size_t i = 0; i < len && from + i < far.size() && at + i < n; ++i) heard[at + i] = far[from + i];
   }
   for (float& v : heard) v = 4.f * 12000.f * std::tanh(v / 12000.f * 1.5f);
@@ -329,7 +333,8 @@ SessionResult RunSession(const std::vector<Answer>& answers, bool restart_mic) {
   std::vector<float> out(n, 0.f);
   for (size_t i = 0; i + kDelay < n; ++i) out[i] = pcm[i + kDelay];
   for (const Answer& a : answers) {
-    const size_t at = size_t(a.at_s * kRate), half = kRate / 2, end = size_t((a.at_s + a.length_s) * kRate);
+    const double heard_s = a.at_s + a.heard_late_ms / 1000.0;
+    const size_t at = size_t(heard_s * kRate), half = kRate / 2, end = size_t((heard_s + a.length_s) * kRate);
     r.first_half_second_db.push_back(Db(Energy(echo, at, at + half) / Energy(out, at, at + half)));
     r.rest_db.push_back(Db(Energy(echo, at + half, end) / Energy(out, at + half, end)));
     int removing = -1;
@@ -548,6 +553,21 @@ int main(int argc, char** argv) {
       CHECK(r.first_half_second_db[k] >= 20.0, "answer %zu: echo reduced by %.1f dB in its first 0.5 s, want at least 20",
             k + 1, r.first_half_second_db[k]);
     }
+  });
+
+  Test("neverSaysItRemovesALaterAnswersEchoBeforeItDoes", [] {
+    // A long answer AEC3 learned, interrupted, then a short one 2.5 s later
+    // whose echo comes 120 ms after its reference, as when the speaker's output
+    // stopped meanwhile and started cold. AEC3 says it removes 17 dB until this
+    // answer teaches it otherwise, and barely cancels it: on a Galaxy S23 fast
+    // voice heard its own "Four." as the user, and answered it.
+    const SessionResult r = RunSession({{1.0, 6.5, 0.5}, {10.0, 1.0, 3.0, 120}}, /*restart_mic=*/false);
+    PrintSession(r);
+    CHECK(r.removing_after_ms[0] >= 0, "never said it removed the first answer's echo");
+    CHECK(r.rest_db[1] < 10.0, "the second answer's echo reduced by %.1f dB: the test needs one it can't cancel",
+          r.rest_db[1]);
+    CHECK(r.removing_after_ms[1] < 0, "said it removed the second answer's echo after %d ms, reduced by %.1f dB",
+          r.removing_after_ms[1], r.rest_db[1]);
   });
 
   Test("disabledLeavesAudioUntouched", [] {

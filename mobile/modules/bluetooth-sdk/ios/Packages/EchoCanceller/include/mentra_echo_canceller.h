@@ -41,13 +41,18 @@ typedef struct MentraAecStats {
   int32_t reference_lead_ms;
   /**
    * 1 once AEC3 removes the echo of what plays now: it has cancelled this
-   * playback for kRemovingAfterBlocks and reports at least kRemovingErleDb of
-   * ERLE (see the .cc). It stays 1 until the playback and its tail end. Speech
+   * playback for kRemovingAfterBlocks, and over the last half second its output
+   * was at least kRemovingReductionDb below the capture (`erle_db`, see the
+   * .cc). It stays 1 until the playback and its tail end. Speech
    * whose echo is removed doesn't reach the wake-word detector, so it needn't
    * be held back there, and the user can interrupt it.
    */
   int32_t removing_echo;
-  /** Echo return loss enhancement AEC3 reports for this playback, in dB. */
+  /**
+   * How far the output is below the capture over this playback's last half
+   * second, in dB: what the canceller takes out of what the mic sends. Measured,
+   * not AEC3's ERLE estimate, which carries over from the last playback.
+   */
   double erle_db;
   /** 10 ms capture blocks processed by AEC3, and passed through unchanged. */
   int64_t blocks_cancelled;

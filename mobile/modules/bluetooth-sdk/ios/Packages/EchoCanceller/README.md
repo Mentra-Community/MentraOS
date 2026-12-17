@@ -41,10 +41,16 @@ normal audio mode and gives AEC3 the reference itself.
   it settled; the app logs them every 10 s as `MIC: echo canceller ...`.
 - **Barge-in:** the wake-word detector ignores the app's own speech
   (`OwnSpeechPlayback`), except what the canceller removes: once a playback
-  has been cancelled for half a second with at least 10 dB of ERLE
-  (`removing_echo` in the stats), the players stop marking it, so the user can
-  say "Hey Mentra" over it. Before that, and on any other output, the wake
-  word still ignores it.
+  has been cancelled for half a second and its output was at least 20 dB below
+  the capture over the last half second (`removing_echo` and `erle_db` in the
+  stats), the players stop marking it, so the user can say "Hey Mentra" over
+  it, and fast voice stops holding the mic back. Before that, and on any other
+  output, the wake word still ignores it. The canceller measures this on each
+  playback's own audio: AEC3's ERLE estimate carries over from the last
+  playback, so after a long answer it said 17 dB while the next answer, whose
+  echo came later (the output had stopped and started cold after a barge-in),
+  was barely cancelled, and fast voice answered its own "Four."
+  (`neverSaysItRemovesALaterAnswersEchoBeforeItDoes`).
 - **What the wake word hears:** AEC3's linear filter's output, before its
   suppressor (`linear` in `mentra_aec_process_capture`), lined up with the
   output. Where the echo is about as loud as the voice, the suppressor takes

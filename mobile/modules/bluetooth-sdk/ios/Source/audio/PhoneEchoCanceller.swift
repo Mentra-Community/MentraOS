@@ -148,8 +148,8 @@ final class PhoneEchoCanceller: @unchecked Sendable {
     }
 
     /// Whether the phone mic's audio is free of the echo of what plays now: AEC3 has cancelled
-    /// this playback long enough, with enough ERLE, to say so (`removing_echo` in the native
-    /// stats). Speech whose echo is removed needn't be held back from the wake-word detector
+    /// this playback long enough, and taken enough of its echo out, to say so (`removing_echo`
+    /// in the native stats). Speech whose echo is removed needn't be held back from the wake-word detector
     /// (`OwnSpeechPlayback`), so the user can interrupt it by voice.
     var removesEcho: Bool {
         isEnabled && stats().removingEcho
