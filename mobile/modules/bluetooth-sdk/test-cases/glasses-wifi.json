@@ -1,5 +1,5 @@
 {
-  "about": "The glasses Wi-Fi service, the same cases for its Kotlin (GlassesWifiCasesTest) and Swift (GlassesWifiCasesTests) ports. Each case starts at time 0 with the glasses ready on Bluetooth, the phone's Wi-Fi on, the Wi-Fi permission granted, the glasses offering their hotspot only (no Wi-Fi Direct), and the phone's own internet up before any join and back at once when awaited. The service's real times apply: the AP's broadcast wait (3000 ms), the join keep-alive (30000), the wait after the last release (5000), the restore deadline (180000), a failed restore's retry (5000). The fake glasses answer each hotspot command with the next scripted answer, else what was asked (enabled: ssid MentraLive_abc123, password pw, address 192.168.43.1); the fake phone joins a hotspot as 192.168.43.20 unless scripted, and the glasses' Wi-Fi Direct group DIRECT-ML-abcd as 192.168.43.50 behind 192.168.43.1; leaving stops a join still waiting with the error 'join stopped'. Steps: set (wifiDirect, permission, phoneWifi, internetBefore: the phone's internet before any join, internetAfter: whether it comes back), hotspotAnswers / joinAnswers / directJoinAnswers (appended to the scripts; \"enabled\", \"disabled\", a hotspot {state, ssid, password}, an address, {error, code}, or \"pending\" to wait for an answer step), answer (\"hotspot\" or \"join\", completing the oldest pending one with value), hold (a consumer; purpose; beforeJoin \"pending\" to wait for a finish step), finish (\"beforeJoin <consumer>\", optionally with error), cancel (a pending hold, given back), release, holdIfUp, ready (a holder waits for the link), glasses (ready, connected or disconnected), networkLost (a reason, or null), hotspotReport (the glasses' hotspot state), advance (ms; everything due by then runs), expect. Expect, each list since the last expect: calls (what the service asked: \"hotspot on\", \"hotspot off\", \"join <ssid>[ incoming]\", \"join direct\", \"leave\", \"await internet\", \"beforeJoin <consumer> <ssid>\"), events (per holder: \"lost <reason>\", \"restored <ssid> <phone address>\", \"ended <reason>\"), edges (the link up: \"up <ssid>\", down: \"down\"), failures (Wi-Fi Direct join failures: \"<code> for <consumers>\"); and as they are now: holds (per consumer: \"pending\", \"held <ssid> <phone address>\", \"failed <stage> <code or ->: <message>\", \"failed: <message>\", \"cancelled\", or for holdIfUp \"none\"), readies (\"waiting\", \"ready <ssid> <phone address>\", \"failed: <reason>\"), link (\"up <ssid>\" or \"down\").",
+  "about": "The glasses Wi-Fi service, the same cases for its Kotlin (GlassesWifiCasesTest) and Swift (GlassesWifiCasesTests) ports. Each case starts at time 0 with the glasses ready on Bluetooth, the phone's Wi-Fi on, the Wi-Fi permission granted, the glasses offering their hotspot only (no Wi-Fi Direct), and the phone's own internet up before any join and back at once when awaited. The service's real times apply: the AP's broadcast wait (3000 ms), the join keep-alive (30000), the wait after the last release (5000), the restore deadline (180000), a failed restore's retry (5000). The fake glasses answer each hotspot command with the next scripted answer, else what was asked (enabled: ssid MentraLive_abc123, password pw, address 192.168.43.1); the fake phone joins a hotspot as 192.168.43.20 unless scripted, and the glasses' Wi-Fi Direct group DIRECT-ML-abcd as 192.168.43.50 behind 192.168.43.1; leaving stops a join still waiting with the error 'join stopped'. Steps: set (wifiDirect, permission, phoneWifi, internetBefore: the phone's internet before any join, internetAfter: whether it comes back), hotspotAnswers / joinAnswers / directJoinAnswers (appended to the scripts; \"enabled\", \"disabled\", a hotspot {state, ssid, password}, an address, {error, code}, or \"pending\" to wait for an answer step), answer (\"hotspot\" or \"join\", completing the oldest pending one with value), hold (a consumer; purpose; beforeJoin \"pending\" to wait for a finish step), finish (\"beforeJoin <consumer>\", optionally with error), cancel (a pending hold, given back), release, holdIfUp, ready (a holder waits for the link), glasses (ready, connected or disconnected), networkLost (a reason, or null), phoneWifi (\"on\": the OS reports the phone's Wi-Fi on; it is on from then), hotspotReport (the glasses' hotspot state), advance (ms; everything due by then runs), expect. Expect, each list since the last expect: calls (what the service asked: \"hotspot on\", \"hotspot off\", \"join <ssid>[ incoming]\", \"join direct\", \"leave\", \"await internet\", \"beforeJoin <consumer> <ssid>\"), events (per holder: \"lost <reason>\", \"restored <ssid> <phone address>\", \"ended <reason>\"), edges (the link up: \"up <ssid>\", down: \"down\"), failures (Wi-Fi Direct join failures: \"<code> for <consumers>\"); and as they are now: holds (per consumer: \"pending\", \"held <ssid> <phone address>\", \"failed <stage> <code or ->: <message>\", \"failed: <message>\", \"cancelled\", or for holdIfUp \"none\"), readies (\"waiting\", \"ready <ssid> <phone address>\", \"failed: <reason>\"), link (\"up <ssid>\" or \"down\").",
   "cases": [
     {
       "name": "the first holder brings the link up, the second shares it, and the last release takes it down",
@@ -534,7 +534,7 @@
       ]
     },
     {
-      "name": "a link lost to the phone's Wi-Fi going off is not asked for through the glasses' hotspot, and comes back once it is on",
+      "name": "a link lost to the phone's Wi-Fi going off is not asked for through the glasses' hotspot, and comes back at the next retry when the OS never reports the Wi-Fi on",
       "steps": [
         {"set": {"wifiDirect": true}},
         {"hold": "miniapp com.mentra.docs"},
@@ -548,6 +548,23 @@
         {"expect": {"calls": [], "events": {"miniapp com.mentra.docs": []}}},
         {"advance": 1},
         {"expect": {"calls": ["join direct"], "events": {"miniapp com.mentra.docs": ["restored DIRECT-ML-abcd 192.168.43.50"]}}}
+      ]
+    },
+    {
+      "name": "a link lost to the phone's Wi-Fi going off comes back as soon as the OS reports the Wi-Fi on, not at the next retry",
+      "steps": [
+        {"set": {"wifiDirect": true}},
+        {"hold": "miniapp com.mentra.docs"},
+        {"expect": {"calls": ["join direct", "await internet"]}},
+        {"set": {"phoneWifi": false}},
+        {"networkLost": null},
+        {"advance": 7000},
+        {"expect": {"calls": ["leave"], "events": {"miniapp com.mentra.docs": ["lost the phone left the glasses network"]}, "link": "down"}},
+        {"phoneWifi": "on"},
+        {"expect": {"calls": ["join direct"], "events": {"miniapp com.mentra.docs": ["restored DIRECT-ML-abcd 192.168.43.50"]}, "link": "up DIRECT-ML-abcd"}},
+        {"phoneWifi": "on"},
+        {"advance": 10000},
+        {"expect": {"calls": [], "events": {"miniapp com.mentra.docs": []}, "link": "up DIRECT-ML-abcd"}}
       ]
     },
     {

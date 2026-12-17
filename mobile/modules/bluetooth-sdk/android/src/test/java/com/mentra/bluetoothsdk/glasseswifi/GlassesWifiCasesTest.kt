@@ -271,6 +271,11 @@ class GlassesWifiCasesTest {
                     }
                     step.has("networkLost") ->
                         service.onNetworkLost(if (step.isNull("networkLost")) null else step.getString("networkLost"))
+                    step.has("phoneWifi") -> {
+                        check(step.getString("phoneWifi") == "on") { "$where: unknown phoneWifi report" }
+                        fake.phoneWifi = true
+                        service.onPhoneWifiEnabled()
+                    }
                     step.has("hotspotReport") -> service.onHotspotReport(step.getString("hotspotReport"))
                     step.has("advance") -> testScheduler.advanceTimeBy(step.getLong("advance"))
                     step.has("expect") -> {

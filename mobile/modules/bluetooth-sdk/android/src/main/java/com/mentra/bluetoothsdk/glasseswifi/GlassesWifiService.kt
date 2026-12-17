@@ -39,8 +39,9 @@ import kotlinx.coroutines.CompletableDeferred
  * down, the glasses stop answering on it, or they turn their AP off. Bluetooth dropping alone is no
  * loss: the BES restarting after its update drops Bluetooth while the link and its traffic go on.
  * When the link goes down, holders hear [GlassesWifiEvent.Lost]; the service asks for the link
- * again once the glasses are back and ready, and holders hear [GlassesWifiEvent.Restored] with the
- * new binding. Glasses that do not come back within [RESTORE_DEADLINE_MS] end it: holders hear
+ * again when the OS or the glasses report what it waited for (the glasses back and ready, the
+ * phone's Wi-Fi on), with a retry every [RESTORE_RETRY_MS] as the fallback, and holders hear
+ * [GlassesWifiEvent.Restored] with the new binding. Glasses that do not come back within [RESTORE_DEADLINE_MS] end it: holders hear
  * [GlassesWifiEvent.Ended] and still release.
  *
  * Its state lives on one dispatcher, [dispatcher]; every entry point moves there. The same logic
@@ -165,6 +166,14 @@ class GlassesWifiService(
                 scheduleRestore()
             }
         }
+    }
+
+    /**
+     * The OS reported the phone's Wi-Fi on. A link lost while it was off is asked for again now; the
+     * restore's retry only covers a report that never comes.
+     */
+    fun onPhoneWifiEnabled() {
+        scope.launch { if (watching && lostAt != null) scheduleRestore() }
     }
 
     /** The phone left the glasses' network without being asked to, or the glasses stopped answering on it. */

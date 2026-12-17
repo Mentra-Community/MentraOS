@@ -310,6 +310,10 @@ final class GlassesWifiCasesTests: XCTestCase {
                 service.onGlassesLink(fake.link)
             } else if step.keys.contains("networkLost") {
                 service.onNetworkLost(step["networkLost"] as? String)
+            } else if let report = step["phoneWifi"] as? String {
+                XCTAssertEqual(report, "on", "\(place): unknown phoneWifi report")
+                fake.phoneWifi = true
+                service.onPhoneWifiEnabled()
             } else if let state = step["hotspotReport"] as? String {
                 service.onHotspotReport(state)
             } else if let ms = step["advance"] as? Int {

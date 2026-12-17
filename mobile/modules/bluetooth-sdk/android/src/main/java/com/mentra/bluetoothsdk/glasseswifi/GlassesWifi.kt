@@ -1,11 +1,15 @@
 package com.mentra.bluetoothsdk.glasseswifi
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.mentra.bluetoothsdk.MentraBluetoothSdk
@@ -58,10 +62,26 @@ class GlassesWifi internal constructor(context: Context, sdk: MentraBluetoothSdk
             }
         }
     private val sdkRef = sdk
+    private val appContext = context.applicationContext
+
+    /** The OS reporting the phone's Wi-Fi on: a link lost while it was off comes back then. */
+    private val wifiStateReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
+                if (state == WifiManager.WIFI_STATE_ENABLED) service.onPhoneWifiEnabled()
+            }
+        }
 
     init {
         service = GlassesWifiService(platform, dispatcher)
         sdk.addListener(sdkListener)
+        val filter = IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.registerReceiver(wifiStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            appContext.registerReceiver(wifiStateReceiver, filter)
+        }
     }
 
     /** The link as it is now, whoever holds it, or null when it is down. */
@@ -93,6 +113,7 @@ class GlassesWifi internal constructor(context: Context, sdk: MentraBluetoothSdk
 
     internal fun close() {
         sdkRef.removeListener(sdkListener)
+        runCatching { appContext.unregisterReceiver(wifiStateReceiver) }
         service.close()
         network.close()
         dispatcher.close()

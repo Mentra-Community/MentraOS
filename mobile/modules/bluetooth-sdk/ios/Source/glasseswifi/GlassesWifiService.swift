@@ -128,6 +128,15 @@ public final class GlassesWifiService {
         }
     }
 
+    /// The OS reported the phone's Wi-Fi on. A link lost while it was off is asked for again now; the
+    /// restore's retry only covers a report that never comes. iOS doesn't report the phone's Wi-Fi,
+    /// so only the shared cases call it here.
+    public func onPhoneWifiEnabled() {
+        scope.launch { [self] in
+            if watching, lostAt != nil { scheduleRestore() }
+        }
+    }
+
     /// The phone left the glasses' network without being asked to, or the glasses stopped answering on it.
     public func onNetworkLost(_ reason: String?) {
         scope.launch { [self] in
