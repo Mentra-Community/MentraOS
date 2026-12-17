@@ -50,4 +50,23 @@ final class MentraLive2VersionTests: XCTestCase {
         live.handleLive2Version(["asg": "52", "system": "20261214"], requestId: nil)
         XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "")
     }
+
+    /// The version answer carries the glasses' identity: the Mentra QC check and device info read it.
+    func testTheVersionAnswerGivesTheGlassesIdentity() {
+        let live = MentraLive2()
+        defer { live.cleanup() }
+
+        live.handleLive2Version([
+            "asg": "52", "bes": "3.6.0.441", "system": "306003860",
+            "serial": "PMT65KM14X0003", "bluetooth_mac": "F0:74:E4:92:A3:34", "wifi_mac": "F0:74:E4:92:A2:6C",
+        ], requestId: nil)
+
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "serialNumber") as? String, "PMT65KM14X0003")
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "bluetoothMacAddress") as? String, "F0:74:E4:92:A3:34")
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "wifiMacAddress") as? String, "F0:74:E4:92:A2:6C")
+
+        // A field the glasses don't know yet leaves the one they gave.
+        live.handleLive2Version(["asg": "52", "bes": "", "system": "306003860", "bluetooth_mac": ""], requestId: nil)
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "bluetoothMacAddress") as? String, "F0:74:E4:92:A3:34")
+    }
 }

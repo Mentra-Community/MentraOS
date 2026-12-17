@@ -126,6 +126,15 @@ describe("OtaUpdateChecker on reconnect", () => {
     alertSpy.mockRestore()
   })
 
+  it("offers a Mentra Live 2 system update whose manifest names no ASG client", async () => {
+    render(<OtaUpdateChecker />)
+    await settle()
+    // A PR that rebuilds the system publishes it with no ASG client entry: no latestVersionInfo.
+    await resolveCheck(0, {updateAvailable: true, latestVersionInfo: null, updates: ["mtk"], isApkDowngrade: false})
+    expect(showAlert).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(showAlert).mock.calls[0]![0]).toBe("ota:updateAvailable")
+  })
+
   it("never falls back to a system alert when the sheet isn't mounted", async () => {
     jest.mocked(hasAlertHost).mockReturnValue(false)
     const alertSpy = jest.spyOn(Alert, "alert").mockImplementation(() => {})

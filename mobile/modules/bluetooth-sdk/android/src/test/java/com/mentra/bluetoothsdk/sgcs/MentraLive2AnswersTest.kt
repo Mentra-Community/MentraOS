@@ -84,6 +84,21 @@ class MentraLive2AnswersTest {
         assertTrue((info["versionInfoType"] as String) == "version_info")
     }
 
+    @Test fun `the version answer gives the glasses' identity`() {
+        told { live ->
+            call(live, "processMentraLive2Version", JSONObject().put("asg", "52").put("bes", "3.6.0.441")
+                .put("system", "306003860").put("serial", "PMT65KM14X0003")
+                .put("bluetooth_mac", "F0:74:E4:92:A3:34").put("wifi_mac", "F0:74:E4:92:A2:6C"), "request-1")
+            assertEquals("PMT65KM14X0003", DeviceStore.get("glasses", "serialNumber"))
+            assertEquals("F0:74:E4:92:A3:34", DeviceStore.get("glasses", "bluetoothMacAddress"))
+            assertEquals("F0:74:E4:92:A2:6C", DeviceStore.get("glasses", "wifiMacAddress"))
+            // A field the glasses don't know yet leaves the one they gave.
+            call(live, "processMentraLive2Version", JSONObject().put("asg", "52").put("bes", "")
+                .put("system", "306003860").put("bluetooth_mac", ""), "request-2")
+            assertEquals("F0:74:E4:92:A3:34", DeviceStore.get("glasses", "bluetoothMacAddress"))
+        }
+    }
+
     @Test fun `a version answer without a proven BES clears the BES version, leaving no earlier one`() {
         val told = told { live ->
             DeviceStore.apply("glasses", "besFirmwareVersion", "3.5.0.12")

@@ -5336,7 +5336,7 @@ abstract class MentraLiveBase : SGCManager() {
 
     /**
      * Mentra Live 2's answer to `version`: `asg` (the ASG client's build), `bes` and `system`, as
-     * one version_info for [requestId]. Every Mentra Live 2 ASG client takes the Wi-Fi forget and
+     * one version_info for [requestId], and the glasses' `serial`, `bluetooth_mac` and `wifi_mac`. Every Mentra Live 2 ASG client takes the Wi-Fi forget and
      * saved-networks protocol (version 1), under its session.
      */
     // Every Mentra Live 2 ASG client has these capabilities: Live 2 starts at PVT, with no older clients.
@@ -5370,6 +5370,10 @@ abstract class MentraLiveBase : SGCManager() {
             DeviceStore.apply("glasses", "mtkFirmwareVersion", it)
             // Device info's "Firmware version" row.
             DeviceStore.apply("glasses", "firmwareVersion", it)
+        }
+        // The glasses' identity, fixed for their life: empty only while the glasses don't know it.
+        for ((key, store) in listOf("serial" to "serialNumber", "bluetooth_mac" to "bluetoothMacAddress", "wifi_mac" to "wifiMacAddress")) {
+            json.optString(key).takeIf { it.isNotEmpty() }?.let { DeviceStore.apply("glasses", store, it) }
         }
         applyAppCapabilities(fields)
         Bridge.log("LIVE: Mentra Live 2 versions: $json")

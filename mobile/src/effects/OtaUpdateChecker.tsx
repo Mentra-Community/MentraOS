@@ -18,7 +18,7 @@ export function componentList(updates: string[]): string {
   return updates.map((update) => (componentKey[update] ? translate(componentKey[update]) : update)).join(", ")
 }
 import {usePathname} from "expo-router"
-import {BgTimer, engine, type VersionInfo} from "@mentra/engine"
+import {BgTimer, engine} from "@mentra/engine"
 import {fetchVersionInfo} from "@mentra/engine-host-internal"
 
 export {
@@ -105,7 +105,6 @@ export function OtaUpdateChecker() {
   const hasPromptedOta = useRef(false)
   const hasPromptedOtaWifiSetup = useRef(false)
   const pendingUpdate = useRef<{
-    latestVersionInfo: VersionInfo
     updates: string[]
     isDowngrade: boolean
   } | null>(null)
@@ -407,7 +406,6 @@ export function OtaUpdateChecker() {
       .then(
         ({
           updateAvailable,
-          latestVersionInfo,
           updates,
           isApkDowngrade,
           skippedReason,
@@ -432,7 +430,9 @@ export function OtaUpdateChecker() {
             `OTA: check completed - updateAvailable: ${updateAvailable}, updates: ${updates?.join(", ") || "none"}`,
           )
 
-          if (updates.length === 0 || !latestVersionInfo) {
+          // The engine's verdict: a Mentra Live 2 system-only manifest (no ASG client entry, as a
+          // PR that rebuilds the system publishes) is an update too.
+          if (!updateAvailable) {
             console.log("OTA: check result: No updates available")
             // Only a check that compared versions shows there is nothing to install. One that couldn't
             // fetch the manifest proves nothing: its offer stays.
@@ -459,7 +459,7 @@ export function OtaUpdateChecker() {
           // Only show update alert on the homepage - user may have navigated away during async check
           if (pathnameRef.current !== "/home") {
             console.log(`OTA: update found but not on homepage (${pathnameRef.current}) - caching for later`)
-            pendingUpdate.current = {latestVersionInfo, updates, isDowngrade: isApkDowngrade}
+            pendingUpdate.current = {updates, isDowngrade: isApkDowngrade}
             return
           }
 
@@ -475,7 +475,7 @@ export function OtaUpdateChecker() {
                 ? "1 update available"
                 : `${updateCount} updates available`
 
-          pendingUpdate.current = {latestVersionInfo, updates, isDowngrade: isApkDowngrade}
+          pendingUpdate.current = {updates, isDowngrade: isApkDowngrade}
 
           const currentOtaSnapshot = engine.ota.snapshot()
           if (!currentOtaSnapshot.wifiStatusKnown && currentOtaSnapshot.hotspotOtaVersion !== 1) {
