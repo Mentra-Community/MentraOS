@@ -458,10 +458,8 @@ class MentraLive2: MentraLiveBase {
             fields["build_number"] = asg
             DeviceStore.shared.apply("glasses", "buildNumber", asg)
         }
-        // The BES version the glasses proved, or "" until they have: never an earlier one.
-        let bes = version("bes") ?? ""
-        fields["bes_fw_version"] = bes
-        DeviceStore.shared.apply("glasses", "besFirmwareVersion", bes)
+        // The BES version is the BES hello's, on this link: the glasses app's `bes` is not read.
+        fields["bes_fw_version"] = DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String ?? ""
         // The board parts that failed, from the same BES answer; absent until the BES answered.
         if let faults = body["faults"] as? [Any] { fields["board_faults"] = faults.map { "\($0)" } }
         // The SoC's system version: the field every K900 update check reads (OtaUpdateCheckService).

@@ -18,8 +18,9 @@ final class MentraLive2VersionTests: XCTestCase {
         defer { Bridge.removeEventSink(sink) }
         let live = MentraLive2()
         defer { live.cleanup() }
+        hello(live, "3.5.0.12")
 
-        live.handleLive2Version(["asg": "52", "bes": "3.5.0.12", "system": "20261214"], requestId: "request-1")
+        live.handleLive2Version(["asg": "52", "bes": "3.5.0.11", "system": "20261214"], requestId: "request-1")
 
         wait(for: [delivered], timeout: 2)
         guard case let .complete(result) = outcome else { return XCTFail("the request never completes") }
@@ -37,17 +38,30 @@ final class MentraLive2VersionTests: XCTestCase {
         XCTAssertEqual(answer["savedWifiNetworksVersion"] as? Int, 1)
     }
 
-    /// A version answer whose BES the glasses have not proven yet leaves no earlier version behind.
-    func testAnAnswerWithoutAProvenBesClearsTheBesVersion() {
+    /// The BES's hello after its restart reports its version, and a glasses app that answers
+    /// `version` with no BES version after it (ASG 439, in the PVT flashing package) leaves it.
+    func testTheBesHelloSetsTheBesVersionAndAnEmptyAnswerAfterItKeepsIt() {
         let live = MentraLive2()
         defer { live.cleanup() }
-        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "3.5.0.12")
+        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "")
 
-        live.handleLive2Version(["asg": "52", "bes": "", "system": "20261214"], requestId: nil)
+        hello(live, "3.6.0.441")
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "3.6.0.441")
 
-        XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "")
-        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "3.5.0.12")
-        live.handleLive2Version(["asg": "52", "system": "20261214"], requestId: nil)
+        live.handleLive2Version(["asg": "306000439", "bes": "", "system": "306000439"], requestId: nil)
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "3.6.0.441")
+        live.handleLive2Version(["asg": "306000439", "system": "306000439"], requestId: nil)
+        XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "3.6.0.441")
+    }
+
+    /// Before the BES's hello on a link, no version answer sets one.
+    func testAVersionAnswerSetsNoBesVersion() {
+        let live = MentraLive2()
+        defer { live.cleanup() }
+        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "")
+
+        live.handleLive2Version(["asg": "52", "bes": "3.5.0.12", "system": "20261214"], requestId: nil)
+
         XCTAssertEqual(DeviceStore.shared.get("glasses", "besFirmwareVersion") as? String, "")
     }
 
@@ -68,5 +82,12 @@ final class MentraLive2VersionTests: XCTestCase {
         // A field the glasses don't know yet leaves the one they gave.
         live.handleLive2Version(["asg": "52", "bes": "", "system": "306003860", "bluetooth_mac": ""], requestId: nil)
         XCTAssertEqual(DeviceStore.shared.get("glasses", "bluetoothMacAddress") as? String, "F0:74:E4:92:A3:34")
+    }
+
+    private func hello(_ live: MentraLive2, _ firmware: String) {
+        let body: [String: Any] = ["protocol_version": 1, "firmware_version": firmware]
+        live.handleK900Command(
+            MessageType.hello.rawValue, json: body, body: body, object: body, raw: body, status: 0
+        )
     }
 }

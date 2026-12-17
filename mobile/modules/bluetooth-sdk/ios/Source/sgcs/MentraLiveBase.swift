@@ -854,6 +854,9 @@ class MentraLiveBase: NSObject, SGCManager {
             DeviceStore.shared.apply("glasses", "serialNumber", "")
             DeviceStore.shared.apply("glasses", "bluetoothMacAddress", "")
             DeviceStore.shared.apply("glasses", "wifiMacAddress", "")
+            // The BES restarts only with the link down: the version is the link's, from the next
+            // link's report (Mentra Live 2's BES hello), never a ready on the same link.
+            DeviceStore.shared.apply("glasses", "besFirmwareVersion", "")
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if !GlassesTransport.shared.routes(Nodes.asg).contains(where: { $0 != GlassesTransport.bluetooth }) {
@@ -3576,9 +3579,11 @@ class MentraLiveBase: NSObject, SGCManager {
     ) {
         switch command {
         case MessageType.hello.rawValue:
-            Bridge.log(
-                "LIVE: BES hello: protocol \(json["protocol_version"] ?? "?"), firmware \(json["firmware_version"] ?? "?")"
-            )
+            // Mentra Live 2's BES greets the phone each time their link starts, with the version
+            // it runs: the BES version's one source.
+            let firmware = json["firmware_version"] as? String ?? ""
+            Bridge.log("LIVE: BES hello: protocol \(json["protocol_version"] ?? "?"), firmware \(firmware)")
+            if !firmware.isEmpty { DeviceStore.shared.apply("glasses", "besFirmwareVersion", firmware) }
 
         case "sr_ancs":
             if let body = parsedBody {
@@ -4215,7 +4220,6 @@ class MentraLiveBase: NSObject, SGCManager {
         // glasses. Both arrive together in version_info_1, so clearing them together keeps
         // "have a build ⇒ have this session's identity" true.
         DeviceStore.shared.apply("glasses", "packageName", "")
-        DeviceStore.shared.apply("glasses", "besFirmwareVersion", "")
         DeviceStore.shared.apply("glasses", "mtkFirmwareVersion", "")
         // Modern ASG builds omit ota_version_url entirely (the phone owns manifest selection),
         // and the chunked parser only writes present fields — clear it here so a URL reported

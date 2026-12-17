@@ -42,6 +42,8 @@ export const OTA_GLASSES_ERROR_COPY_KEYS: Readonly<Record<string, string>> = {
 export const OTA_ERROR_UNKNOWN_GLASSES_COPY_KEY = "ota:errorGlassesUnknown"
 export const OTA_ERROR_GENERIC_COPY_KEY = "ota:errorGeneric"
 export const OTA_ERROR_BES_RESTART_REQUIRED_COPY_KEY = "ota:errorBesRestartRequired"
+/** Mentra Live 2's BES stayed silent after its update's Apply: only a power cycle brings it back. */
+export const OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY = "ota:errorBesDidNotComeBack"
 /**
  * The glasses could not start the BES install: mh_ota was never sent, so the BES stayed in normal
  * mode and a retry is safe without restarting the glasses.
@@ -171,6 +173,8 @@ export const OTA_ERROR_ENGLISH_COPY: Readonly<Record<string, string>> = {
     "Your phone could not connect to your glasses for the update. Make sure your phone’s Wi-Fi is on, then try again.",
   "ota:errorPhoneShareUpdate": "Your phone could not send the update to your glasses. Please try again.",
   "ota:errorBesRestartRequired": "Restart your glasses to safely exit firmware update mode before trying again",
+  "ota:errorBesDidNotComeBack":
+    "Your glasses didn't come back after updating. Turn them off and on again, then tap Retry.",
   "ota:errorBesNotStarted": "Your glasses could not start the firmware update. Keep them nearby and try again.",
   "ota:errorCode": "Error code: {{code}}",
 }

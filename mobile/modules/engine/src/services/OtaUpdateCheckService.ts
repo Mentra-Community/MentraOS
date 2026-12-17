@@ -632,8 +632,8 @@ export async function checkCurrentGlassesForUpdate(
     return emptyCheckResult("disconnected")
   }
 
-  // Mentra Live 2's version answer carries the BES version the glasses proved, or none yet: no
-  // wait, and no guess (checkForOtaUpdate).
+  // Mentra Live 2's BES reports its version in its hello as the link starts, or none is known
+  // yet: no wait, and no guess (checkForOtaUpdate).
   let besFirmwareVersion = useGlassesStore.getState().besFirmwareVersion
   if (!live2 && !besFirmwareVersion && waitForBesVersionMs > 0) {
     console.log("OTA: BES version still unknown - waiting up to 5s for it to arrive...")

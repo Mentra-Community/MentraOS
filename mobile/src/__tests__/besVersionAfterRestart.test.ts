@@ -1,7 +1,4 @@
-import {
-  besNotVerifiedMessage,
-  watchBesVersionAfterRestart,
-} from "../../modules/engine/src/services/besVersionAfterRestart"
+import {besNotVerified, watchBesVersionAfterRestart} from "../../modules/engine/src/services/besVersionAfterRestart"
 import {useGlassesStore} from "../../modules/engine/src/stores/glasses"
 
 const connected = {state: "connected", fullyBooted: true} as const
@@ -17,9 +14,11 @@ describe("the BES version reported after a BES restart", () => {
     const reports = watchBesVersionAfterRestart()
     useGlassesStore.getState().setGlassesInfo({connection: disconnected})
     expect(reports.reported()).toBeNull()
-    expect(besNotVerifiedMessage(reports.reported(), "3.6.0.437")).toBe(
-      "BES update not confirmed: the glasses haven't reported their BES version since it restarted (expected 3.6.0.437)",
-    )
+    // A BES silent since its restart needs a power cycle.
+    expect(besNotVerified(reports, "3.6.0.437")).toMatchObject({
+      message: "Your glasses didn't come back after updating. Turn them off and on again, then tap Retry.",
+      copyKey: "ota:errorBesDidNotComeBack",
+    })
     reports.stop()
   })
 
@@ -28,18 +27,24 @@ describe("the BES version reported after a BES restart", () => {
     useGlassesStore.getState().setGlassesInfo({connection: disconnected})
     useGlassesStore.getState().setGlassesInfo({connection: connected})
     expect(reports.reported()).toBeNull()
+    expect(besNotVerified(reports, "3.6.0.437")).toMatchObject({
+      message: "BES update not confirmed: the BES hasn't reported its version since it restarted (expected 3.6.0.437)",
+      copyKey: null,
+    })
     reports.stop()
   })
 
-  it("is what the glasses report after the next session cleared the cache", () => {
+  it("is what the BES reports after the link loss cleared the cache", () => {
     const reports = watchBesVersionAfterRestart()
-    useGlassesStore.getState().setGlassesInfo({connection: disconnected})
-    useGlassesStore.getState().setGlassesInfo({connection: connected, besFirmwareVersion: ""})
+    useGlassesStore.getState().setGlassesInfo({connection: disconnected, besFirmwareVersion: ""})
+    useGlassesStore.getState().setGlassesInfo({connection: connected})
+    // The BES's hello, as the next link starts.
     useGlassesStore.getState().setGlassesInfo({besFirmwareVersion: "3.6.0.425"})
     expect(reports.reported()).toBe("3.6.0.425")
-    expect(besNotVerifiedMessage(reports.reported(), "3.6.0.437")).toBe(
-      "BES update did not take: the glasses report 3.6.0.425, expected 3.6.0.437",
-    )
+    expect(besNotVerified(reports, "3.6.0.437")).toMatchObject({
+      message: "BES update did not take: the glasses report 3.6.0.425, expected 3.6.0.437",
+      copyKey: null,
+    })
     reports.stop()
   })
 })

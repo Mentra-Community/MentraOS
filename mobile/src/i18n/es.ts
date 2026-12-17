@@ -634,6 +634,8 @@ const es: LocaleTranslations = {
     errorGeneric: "Algo salió mal. Vuelve a intentarlo.",
     errorBesRestartRequired:
       "Reinicia tus gafas para salir del modo de actualización de firmware de forma segura antes de volver a intentarlo",
+    errorBesDidNotComeBack:
+      "Tus gafas no se reconectaron después de la actualización. Apágalas y vuelve a encenderlas, luego toca Reintentar.",
     errorBesNotStarted:
       "Tus gafas no pudieron iniciar la actualización de firmware. Mantenlas cerca y vuelve a intentarlo.",
     errorPhoneInternet: "Tu teléfono no pudo conectarse a internet. Revisa su conexión y vuelve a intentarlo.",

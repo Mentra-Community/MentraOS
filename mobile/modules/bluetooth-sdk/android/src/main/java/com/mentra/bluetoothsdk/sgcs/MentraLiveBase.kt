@@ -1243,6 +1243,9 @@ abstract class MentraLiveBase : SGCManager() {
     internal fun updateConnectionState(state: String) {
         if (state == ConnTypes.DISCONNECTED) {
             wifiAdbPeerIdentity = null
+            // The BES restarts only with the link down: the version is the link's, from the next
+            // link's report (Mentra Live 2's BES hello), never a ready on the same link.
+            DeviceStore.apply("glasses", "besFirmwareVersion", "")
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if (GlassesTransport.shared.routes(Nodes.ASG).none { it != GlassesTransport.BLUETOOTH }) {
@@ -1310,7 +1313,6 @@ abstract class MentraLiveBase : SGCManager() {
             // stock) glasses. Both arrive together in version_info_1, so clearing them together
             // keeps "have a build ⇒ have this session's identity" true.
             DeviceStore.apply("glasses", "packageName", "")
-            DeviceStore.apply("glasses", "besFirmwareVersion", "")
             DeviceStore.apply("glasses", "mtkFirmwareVersion", "")
             // Modern ASG builds omit ota_version_url entirely (the phone owns manifest
             // selection), and the chunked parser only writes present fields — clear it here so
@@ -5356,10 +5358,8 @@ abstract class MentraLiveBase : SGCManager() {
             DeviceStore.apply("glasses", "buildNumber", it)
             buildNumberInt = it.toIntOrNull() ?: 0
         }
-        // The BES version the glasses proved, or "" until they have: never an earlier one.
-        val bes = json.optString("bes")
-        fields["bes_fw_version"] = bes
-        DeviceStore.apply("glasses", "besFirmwareVersion", bes)
+        // The BES version is the BES hello's, on this link: the glasses app's `bes` is not read.
+        fields["bes_fw_version"] = DeviceStore.get("glasses", "besFirmwareVersion") as? String ?: ""
         // The board parts that failed, from the same BES answer; absent until the BES answered.
         json.optJSONArray("faults")?.let { faults ->
             fields["board_faults"] = List(faults.length()) { faults.optString(it) }
@@ -6100,9 +6100,11 @@ abstract class MentraLiveBase : SGCManager() {
             }
             // Mentra Live 2's BES greets the phone on the message channel.
             MessageType.HELLO -> {
+                // It greets the phone each time their link starts, with the version it runs: the
+                // BES version's one source.
                 val firmware = json.optString("firmware_version")
-                // The glasses' version answer is the BES version's one source (processMentraLive2Version).
                 Bridge.log("LIVE: Mentra Live 2 BES hello: protocol ${json.optInt("protocol_version")}, firmware $firmware")
+                if (firmware.isNotEmpty()) DeviceStore.apply("glasses", "besFirmwareVersion", firmware)
             }
             "sr_hrt" -> {
                 try {

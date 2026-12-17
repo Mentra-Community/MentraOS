@@ -316,6 +316,39 @@ describe("useMentraLiveOta", () => {
     await act(async () => renderer.unmount())
   })
 
+  test("tells a person to power-cycle the glasses and offers Retry when the BES stays silent after its update", async () => {
+    const renderer = await renderProbe()
+    const message = "Your glasses didn't come back after updating. Turn them off and on again, then tap Retry."
+    installSnapshot = {
+      ...installSnapshot,
+      displayState: "failed",
+      errorMsg: message,
+      errorCopyKey: "ota:errorBesDidNotComeBack",
+      // How the Mentra Live 2 update's legs report the BES leg's failure.
+      otaStatus: {
+        sessionId: "phone-ble-asg",
+        totalSteps: 1,
+        currentStep: 1,
+        stepType: "mtk",
+        phase: "download",
+        stepPercent: 40,
+        overallPercent: 40,
+        status: "failed",
+        error: message,
+      },
+    }
+    await act(async () => {
+      installListeners.forEach((listener) => listener())
+    })
+
+    expect(latestController.state).toMatchObject({
+      screen: "failed",
+      canRetry: true,
+      error: {code: "install_failed", message, copyKey: "ota:errorBesDidNotComeBack"},
+    })
+    await act(async () => renderer.unmount())
+  })
+
   test("offers only Retry after a required update fails", async () => {
     onFinished.mockClear()
     const renderer = await renderProbe()

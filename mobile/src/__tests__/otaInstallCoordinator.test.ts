@@ -14,6 +14,7 @@ import type {OtaStatus} from "@mentra/bluetooth-sdk-internal"
 
 import {OtaArtifactError} from "../../modules/engine/src/services/OtaArtifactDownloader"
 import {otaArtifactFailure} from "../../modules/engine/src/services/OtaArtifactFailure"
+import {OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY} from "../../modules/engine/src/services/OtaErrorMapping"
 import {otaInstallCoordinator, sequentialInstallParts} from "../../modules/engine/src/services/OtaInstallCoordinator"
 import type {OtaCheckCurrentGlassesResult} from "../../modules/engine/src/services/OtaUpdateCheckService"
 import {
@@ -3735,6 +3736,55 @@ describe("OtaInstallCoordinator Live 2 over the update requests", () => {
       {kind: "bes", state: "failed", phase: null, percent: null},
     ])
     expect(glasses.requests.map((request) => request.type)).not.toContain("install")
+  })
+
+  it("tells a person to power-cycle the glasses, then Retry, when the BES stays silent after its Apply", async () => {
+    const glasses = live2Glasses()
+    mockPhoneBesInstall
+      .mockReset()
+      .mockImplementation(async (_result: unknown, onStatus: (status: OtaStatus) => void) => {
+        onStatus(inProgressStatus({sessionId: "phone-ble-bes", stepType: "bes", phase: "install", overallPercent: 10}))
+        await new Promise((resolve) => setTimeout(resolve, 30_000))
+        // The BES confirmed Apply and dropped the link, and never comes back.
+        glasses.up = false
+        useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}, besFirmwareVersion: ""})
+        return {filePath: "/docs/ota_artifacts/bes", applyConfirmed: true}
+      })
+    prepareLive2("apk", true)
+    await jest.advanceTimersByTimeAsync(240_000)
+
+    const snapshot = otaInstallCoordinator.snapshot()
+    expect(snapshot.displayState).toBe("failed")
+    expect(snapshot.errorCopyKey).toBe(OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY)
+    expect(snapshot.errorMsg).toBe(
+      "Your glasses didn't come back after updating. Turn them off and on again, then tap Retry.",
+    )
+    expect(snapshot.parts).toContainEqual({kind: "bes", state: "failed", phase: null, percent: null})
+  })
+
+  it("says the BES wasn't confirmed when the glasses come back but the BES never reports", async () => {
+    const glasses = live2Glasses()
+    mockPhoneBesInstall
+      .mockReset()
+      .mockImplementation(async (_result: unknown, onStatus: (status: OtaStatus) => void) => {
+        onStatus(inProgressStatus({sessionId: "phone-ble-bes", stepType: "bes", phase: "install", overallPercent: 10}))
+        await new Promise((resolve) => setTimeout(resolve, 30_000))
+        glasses.up = false
+        useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}, besFirmwareVersion: ""})
+        setTimeout(() => {
+          glasses.up = true
+          useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true}})
+        }, 15_000)
+        return {filePath: "/docs/ota_artifacts/bes", applyConfirmed: true}
+      })
+    prepareLive2("apk", true)
+    await jest.advanceTimersByTimeAsync(240_000)
+
+    const snapshot = otaInstallCoordinator.snapshot()
+    expect(snapshot.displayState).toBe("failed")
+    expect(snapshot.errorCopyKey ?? null).toBeNull()
+    expect(snapshot.errorMsg).toContain("not confirmed")
+    expect(snapshot.errorMsg).toContain(besTarget)
   })
 
   it("fails with the glasses' reason when they refuse the install", async () => {

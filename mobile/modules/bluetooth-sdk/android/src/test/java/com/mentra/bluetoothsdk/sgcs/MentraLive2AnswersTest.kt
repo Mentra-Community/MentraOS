@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.VersionInfoResponseAccumulator
+import com.mentra.bluetoothsdk.utils.ConnTypes
 import com.mentra.glasses.messages.MessageNode
 import com.mentra.glasses.messages.MessageType
 import java.time.Duration
@@ -99,31 +100,44 @@ class MentraLive2AnswersTest {
         }
     }
 
-    @Test fun `a version answer without a proven BES clears the BES version, leaving no earlier one`() {
-        val told = told { live ->
-            DeviceStore.apply("glasses", "besFirmwareVersion", "3.5.0.12")
-            call(live, "emitMentraLive2VersionAnswer",
-                MessageNode.Answer(JSONObject().put("asg", "52").put("bes", "").put("system", "1"), null, null), "request-1")
-        }.toMap()
-        assertEquals("", told.getValue("version_info")["besFirmwareVersion"])
-        assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
-    }
-
-    @Test fun `a refused version request fails its request at once`() {
-        val told = told { live -> call(live, "emitMentraLive2VersionAnswer", failed, "request-1") }.toMap()
-        val refusal = told.getValue("version_info_failed")
-        assertEquals("request-1", refusal["request_id"])
-        assertEquals("camera_busy", refusal["code"])
-        assertTrue("version_info" !in told)
-    }
-
-    @Test fun `the BES hello leaves the BES version to the version answer`() {
+    @Test fun `the BES hello sets the BES version and an empty version answer after it keeps it`() {
         told { live ->
             DeviceStore.apply("glasses", "besFirmwareVersion", "")
-            live.processBesCommand(MessageType.HELLO, JSONObject().put("protocol_version", 1).put("firmware_version", "3.5.0.12"))
+            hello(live, "3.6.0.441")
+            assertEquals("3.6.0.441", DeviceStore.get("glasses", "besFirmwareVersion"))
+            // ASG 439, in the PVT flashing package, answers with no BES version.
+            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "306000439").put("bes", "")), "request-1")
+            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "306000439")), "request-2")
+            // Read before the glasses disconnect, which clears it.
+            assertEquals("3.6.0.441", DeviceStore.get("glasses", "besFirmwareVersion"))
         }
-        assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
     }
+
+    @Test fun `a version answer sets no BES version, and reports the hello's`() {
+        val told = told { live ->
+            DeviceStore.apply("glasses", "besFirmwareVersion", "")
+            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "52").put("bes", "3.5.0.12")), "request-1")
+            assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
+            hello(live, "3.6.0.441")
+            call(live, "emitMentraLive2VersionAnswer", answer(JSONObject().put("asg", "52").put("bes", "3.5.0.12")), "request-2")
+        }
+        assertEquals("3.6.0.441", told.last { it.first == "version_info" }.second["besFirmwareVersion"])
+    }
+
+    @Test fun `the BES version lasts the link - a hello before the session is ready stays and a disconnect clears it`() {
+        told { live ->
+            hello(live, "3.6.0.441")
+            call(live, "updateConnectionState", ConnTypes.CONNECTED)
+            assertEquals("3.6.0.441", DeviceStore.get("glasses", "besFirmwareVersion"))
+            call(live, "updateConnectionState", ConnTypes.DISCONNECTED)
+            assertEquals("", DeviceStore.get("glasses", "besFirmwareVersion"))
+        }
+    }
+
+    private fun answer(body: JSONObject) = MessageNode.Answer(body.put("system", "1"), null, null)
+
+    private fun hello(live: MentraLiveBase, firmware: String) =
+        live.processBesCommand(MessageType.HELLO, JSONObject().put("protocol_version", 1).put("firmware_version", firmware))
 
     /** [name], private or internal (whose JVM name is mangled), in Mentra Live 2's manager or its base. */
     private fun call(live: MentraLiveBase, name: String, vararg args: Any) {

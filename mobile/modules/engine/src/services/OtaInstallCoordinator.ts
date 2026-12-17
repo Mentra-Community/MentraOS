@@ -44,7 +44,12 @@ import {checkCurrentGlassesForUpdate, isOtaCheckForCurrentDevice} from "./OtaUpd
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {hotspotOtaVersionFor, isPhoneOtaProfile} from "./otaModelProfile"
 import {installBesOverPhoneBle, PHONE_BES_SESSION_ID, routesBesOverPhoneBle} from "./phoneBesBleOta"
-import {besNotVerifiedMessage, watchBesVersionAfterRestart, type BesVersionAfterRestart} from "./besVersionAfterRestart"
+import {
+  BesNotVerifiedError,
+  besNotVerified,
+  watchBesVersionAfterRestart,
+  type BesVersionAfterRestart,
+} from "./besVersionAfterRestart"
 import {glassesTransport} from "@mentra/bluetooth-sdk/transport"
 import {PHONE_ASG_SESSION_ID, planLive2AsgStep, runLive2AsgStep} from "./live2AsgUpdate"
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
@@ -1541,9 +1546,9 @@ class OtaInstallCoordinator {
       check.timer = null
       if (this.live2VersionCheck !== check || this.settleLive2VersionCheck()) return
       this.clearLive2VersionCheck()
-      const message = besNotVerifiedMessage(check.reports.reported(), check.target)
-      console.warn(`[OTA_PROGRESS] Live 2 ${check.step} not verified: ${message}`)
-      this.setErrorMsg(message, "device_failed")
+      const failure = besNotVerified(check.reports, check.target)
+      console.warn(`[OTA_PROGRESS] Live 2 ${check.step} not verified: ${failure.message}`)
+      this.setErrorMsg(failure.message, "device_failed", failure.copyKey)
     }, deadlineMs)
   }
 
@@ -2054,7 +2059,7 @@ class OtaInstallCoordinator {
         else if (useGlassesStore.getState().besFirmwareVersion === target) settle(resolve)
       }
       const timer = setTimeout(() => {
-        settle(() => reject(new Error(besNotVerifiedMessage(reports.reported(), target))))
+        settle(() => reject(besNotVerified(reports, target)))
       }, LIVE2_BES_LEG_VERIFY_MS)
       const unsubscribe = useGlassesStore.subscribe(check)
       check()
@@ -2109,7 +2114,8 @@ class OtaInstallCoordinator {
       status: "failed",
       error: message,
     }
-    if (this.attached) this.setErrorMsg(message, "device_failed")
+    const copyKey = err instanceof BesNotVerifiedError ? err.copyKey : null
+    if (this.attached) this.setErrorMsg(message, "device_failed", copyKey)
     void this.teardownHotspotTransport().catch(() => {})
   }
 
