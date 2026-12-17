@@ -1068,6 +1068,38 @@ describe("SonioxProvider idle close", () => {
     }
   }
 
+  test("the \"No audio received\" Soniox sends while it idle-closes is not an error", async () => {
+    await withIdleClose(async () => {
+      const { client, sessions } = multiSessionClient();
+      const errors: Error[] = [];
+      const provider = await createSonioxProvider({
+        scope: "user_idle_noaudio",
+        language: "auto",
+        client: client as never,
+        onTranscript: () => {},
+        onError: (e) => errors.push(e),
+      });
+      const s = sessions[0]!;
+      s.finish = async () => {
+        s.emit("error", new Error("No audio received."));
+        s.emit("disconnected", "closed");
+      };
+      provider.writeAudio(new Int16Array([1]));
+
+      await wait(120);
+
+      expect(s.closeCount).toBe(1);
+      expect(errors).toEqual([]);
+      // Nothing reopened on the error, and the next frame still does.
+      expect(sessions.length).toBe(1);
+      provider.writeAudio(new Int16Array([2]));
+      await wait(10);
+      expect(sessions.length).toBe(2);
+
+      await provider.close();
+    });
+  });
+
   test("closes a session that gets no audio, committing its utterance first", async () => {
     await withIdleClose(async () => {
       const { client, sessions } = multiSessionClient();
