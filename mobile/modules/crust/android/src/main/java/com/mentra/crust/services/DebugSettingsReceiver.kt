@@ -10,15 +10,16 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * A test run provides the app's debug settings whole, over adb, without the Debug settings screens:
+ * A test run provides the app's debug settings whole, with Gallery's Save to Camera Roll (auto_save_to_camera_roll),
+ * over adb, without the screens:
  *
  *   adb shell am broadcast -n <package>/com.mentra.crust.services.DebugSettingsReceiver \
  *     -a com.mentra.DEBUG_SETTINGS --es json '{"debug_mode":true}'
  *
- * The app's JS (DebugSettings effect) makes its debug settings exactly that document, defaults for what it leaves out,
- * and the broadcast's result is 1 with the debug settings it now holds as JSON, or 2 with why it did not. The manifest
+ * The app's JS (DebugSettings effect) makes those settings exactly that document, defaults for what it leaves out,
+ * and the broadcast's result is 1 with the settings it now holds as JSON, or 2 with why it did not. The manifest
  * guards it with android.permission.DUMP, which only the shell and the system hold: an adb host the phone trusts, which
- * can already set the same values by tapping through Debug settings, in any build.
+ * can already set the same values by tapping through the app's screens, in any build.
  */
 class DebugSettingsReceiver : BroadcastReceiver() {
   companion object {
