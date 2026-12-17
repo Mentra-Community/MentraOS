@@ -5360,8 +5360,10 @@ abstract class MentraLiveBase : SGCManager() {
         val bes = json.optString("bes")
         fields["bes_fw_version"] = bes
         DeviceStore.apply("glasses", "besFirmwareVersion", bes)
-        // The speaker amplifiers that did not start, from the same BES answer.
-        fields["speaker_amplifier_fault"] = json.optString("pa_fault")
+        // The board parts that failed, from the same BES answer; absent until the BES answered.
+        json.optJSONArray("faults")?.let { faults ->
+            fields["board_faults"] = List(faults.length()) { faults.optString(it) }
+        }
         // The SoC's system version: the field every K900 update check reads (OtaUpdateCheckService).
         json.optString("system").takeIf { it.isNotEmpty() }?.let {
             fields["mtk_fw_version"] = it

@@ -270,10 +270,12 @@ export type VersionInfoResult = {
   firmwareVersion: string
   besFirmwareVersion: string
   /**
-   * Mentra Live 2: the speaker amplifiers that did not start, from the BES. `"unknown"` until they first start, and `""`
-   * when the glasses didn't report it: neither is a pass or a fault.
+   * Mentra Live 2: the board parts that failed, by the BES's names: `board_id`, `i2c_bus`, `charger`, `fuel_gauge`,
+   * `led_driver`, `battery_monitor`, `amplifier_left`, `amplifier_right`, `amplifiers_unchecked` (not started yet:
+   * neither a pass nor a fault), `bit_<n>` for a newer one. As of the glasses' last link-up, so a later
+   * change shows at the next one. Empty when every part answered; absent when not reported.
    */
-  speakerAmplifierFault: "" | "unknown" | "none" | "left" | "right" | "both"
+  boardFaults?: string[]
   mtkFirmwareVersion: string
   buildNumber: string
   systemTimeMs?: number

@@ -404,8 +404,8 @@ public struct VersionInfoResult: CustomStringConvertible {
     public let androidVersion: String
     public let firmwareVersion: String
     public let besFirmwareVersion: String
-    /// Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both; unknown until the amplifiers first start); "" when not reported.
-    public let speakerAmplifierFault: String
+    /// Mentra Live 2: the board parts that failed, by the BES's names (empty when every part answered); nil when not reported.
+    public let boardFaults: [String]?
     public let mtkFirmwareVersion: String
     public let buildNumber: String
     public let systemTimeMs: Int?
@@ -422,7 +422,7 @@ public struct VersionInfoResult: CustomStringConvertible {
         androidVersion = status.androidVersion
         firmwareVersion = status.firmwareVersion
         besFirmwareVersion = status.besFirmwareVersion
-        speakerAmplifierFault = ""
+        boardFaults = nil
         mtkFirmwareVersion = status.mtkFirmwareVersion
         buildNumber = status.buildNumber
         systemTimeMs = intValue(status.values["systemTimeMs"])
@@ -440,7 +440,7 @@ public struct VersionInfoResult: CustomStringConvertible {
         androidVersion = stringValue(values, "androidVersion", "android_version") ?? ""
         firmwareVersion = stringValue(values, "firmwareVersion", "firmware_version") ?? ""
         besFirmwareVersion = stringValue(values, "besFirmwareVersion", "bes_fw_version") ?? ""
-        speakerAmplifierFault = stringValue(values, "speakerAmplifierFault", "speaker_amplifier_fault") ?? ""
+        boardFaults = (values["boardFaults"] ?? values["board_faults"]) as? [String]
         mtkFirmwareVersion = stringValue(values, "mtkFirmwareVersion", "mtk_fw_version") ?? ""
         buildNumber = stringValue(values, "buildNumber", "build_number") ?? ""
         systemTimeMs = intValue(values["systemTimeMs"]) ?? intValue(values["system_time_ms"])
@@ -466,7 +466,6 @@ public struct VersionInfoResult: CustomStringConvertible {
             "androidVersion": androidVersion,
             "firmwareVersion": firmwareVersion,
             "besFirmwareVersion": besFirmwareVersion,
-            "speakerAmplifierFault": speakerAmplifierFault,
             "mtkFirmwareVersion": mtkFirmwareVersion,
             "buildNumber": buildNumber,
             "otaVersionUrl": otaVersionUrl,
@@ -475,6 +474,9 @@ public struct VersionInfoResult: CustomStringConvertible {
         ]
         if let systemTimeMs {
             values["systemTimeMs"] = systemTimeMs
+        }
+        if let boardFaults {
+            values["boardFaults"] = boardFaults
         }
         // Only when known: per-chunk events may omit package identity. Emitting an empty value
         // would overwrite a known identity, which the OTA guard uses to identify stock.

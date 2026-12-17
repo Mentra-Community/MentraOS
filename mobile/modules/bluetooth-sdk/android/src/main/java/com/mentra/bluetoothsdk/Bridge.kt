@@ -578,7 +578,7 @@ public class Bridge private constructor() {
             body["androidVersion"] = stringField("androidVersion", "android_version")
             body["firmwareVersion"] = stringField("firmwareVersion", "firmware_version")
             body["besFirmwareVersion"] = stringField("besFirmwareVersion", "bes_fw_version")
-            body["speakerAmplifierFault"] = stringField("speakerAmplifierFault", "speaker_amplifier_fault")
+            (values["boardFaults"] ?: values["board_faults"])?.let { body["boardFaults"] = it }
             body["mtkFirmwareVersion"] = stringField("mtkFirmwareVersion", "mtk_fw_version")
             body["buildNumber"] = stringField("buildNumber", "build_number")
             // Only when present: this event fires per version_info chunk and only chunk 1

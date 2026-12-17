@@ -239,15 +239,15 @@ data class VersionInfoResult(
     val savedWifiNetworksVersion: Int? = null,
     val versionInfoType: String? = null,
     val sid: String? = null,
-    /** Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both; unknown until the amplifiers first start); "" when not reported. */
-    val speakerAmplifierFault: String = "",
+    /** Mentra Live 2: the board parts that failed, by the BES's names (empty when every part answered); null when not reported. */
+    val boardFaults: List<String>? = null,
 ) {
     internal fun toMap(): Map<String, Any> =
         buildMap {
             put("androidVersion", androidVersion)
             put("firmwareVersion", firmwareVersion)
             put("besFirmwareVersion", besFirmwareVersion)
-            put("speakerAmplifierFault", speakerAmplifierFault)
+            boardFaults?.let { put("boardFaults", it) }
             put("mtkFirmwareVersion", mtkFirmwareVersion)
             put("buildNumber", buildNumber)
             systemTimeMs?.let { put("systemTimeMs", it) }
@@ -299,8 +299,8 @@ data class VersionInfoResult(
                     numberValue(values, "savedWifiNetworksVersion", "saved_wifi_networks_version"),
                 versionInfoType = stringValue(values, "versionInfoType", "version_info_type"),
                 sid = stringValue(values, "sid"),
-                speakerAmplifierFault =
-                    stringValue(values, "speakerAmplifierFault", "speaker_amplifier_fault") ?: "",
+                boardFaults =
+                    ((values["boardFaults"] ?: values["board_faults"]) as? List<*>)?.map { it.toString() },
             )
     }
 }

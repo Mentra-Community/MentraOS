@@ -433,7 +433,6 @@ class Bridge {
             "androidVersion": stringValue(values, "androidVersion", "android_version") ?? "",
             "firmwareVersion": stringValue(values, "firmwareVersion", "firmware_version") ?? "",
             "besFirmwareVersion": stringValue(values, "besFirmwareVersion", "bes_fw_version") ?? "",
-            "speakerAmplifierFault": stringValue(values, "speakerAmplifierFault", "speaker_amplifier_fault") ?? "",
             "mtkFirmwareVersion": stringValue(values, "mtkFirmwareVersion", "mtk_fw_version") ?? "",
             "buildNumber": stringValue(values, "buildNumber", "build_number") ?? "",
             "otaVersionUrl": stringValue(values, "otaVersionUrl", "ota_version_url") ?? "",
@@ -454,6 +453,9 @@ class Bridge {
         }
         if let systemTimeMs = intValue(values["systemTimeMs"]) ?? intValue(values["system_time_ms"]) {
             body["systemTimeMs"] = systemTimeMs
+        }
+        if let boardFaults = values["boardFaults"] ?? values["board_faults"] {
+            body["boardFaults"] = boardFaults
         }
         if let hotspotOtaVersion = intValue(values["hotspotOtaVersion"])
             ?? intValue(values["hotspot_ota_version"])
