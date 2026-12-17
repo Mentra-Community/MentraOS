@@ -44,8 +44,9 @@ const VARIANTS = {
     includeFirebase: true,
     googleServicesFile: "./google-services.json",
     googleServicesPlist: "./GoogleService-Info-dev.plist",
-    icon: "./assets/app-icons/ic_launcher.png",
-    adaptiveIcon: "./assets/app-icons/ic_launcher_foreground.png",
+    // The Mentra icon with a DEV badge, so the two apps tell apart on a home screen.
+    icon: "./assets/app-icons/ic_launcher_dev.png",
+    adaptiveIcon: "./assets/app-icons/ic_launcher_foreground_dev.png",
   },
   cn: {
     appName: "Mentra",

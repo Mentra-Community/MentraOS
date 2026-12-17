@@ -23,7 +23,8 @@ PR_APPS = {
 
 # The dev app (MENTRA_APP_TRACK=dev): the Mentra App under its own identity and
 # profile, signed with the dev distribution certificate (DEV in InstallerCore.swift).
-MENTRA_DEV = {"bundleId": "com.mentra.mentra.dev", "name": "Mentra Dev", "profile": "IOS_DEV_ADHOC_PROFILE_BASE64",
+MENTRA_DEV = {"bundleId": "com.mentra.mentra.dev", "name": "Mentra Dev", "icon": "mobile/assets/app-icons/ic_launcher_dev.png",
+              "profile": "IOS_DEV_ADHOC_PROFILE_BASE64",
               "profileName": "Mentra Dev Ad Hoc", "installerId": "com.mentra.mac-installer.dev",
               "scheme": "mentra-dev-install", "defines": ["-D", "MENTRA_DEV"]}
 

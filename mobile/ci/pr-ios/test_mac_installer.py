@@ -40,6 +40,8 @@ class MacInstallerPackagingTests(unittest.TestCase):
                          ("com.mentra.mentra.dev", "com.mentra.mac-installer.dev", "mentra-dev-install",
                           "Mentra Dev PR", "Install Mentra Dev.app"))
         self.assertEqual(installer.installer_defines({}, app), ["-D", "MENTRA_DEV"])
+        self.assertEqual(app["icon"], "mobile/assets/app-icons/ic_launcher_dev.png")
+        self.assertTrue((Path(installer.HERE).parents[2] / app["icon"]).exists())
         self.assertEqual(pr_app({"MENTRA_APP_TRACK": "dev", "MENTRA_PR_APP": "example"})["bundleId"],
                          "com.mentra.bluetoothsdkexample")
 
