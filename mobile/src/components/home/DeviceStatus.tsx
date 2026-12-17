@@ -496,7 +496,10 @@ export const GlassesStatus = ({
   const phoneLevel = useBatteryLevel()
   const level = card.simulated ? (phoneLevel >= 0 ? Math.round(phoneLevel * 100) : -1) : card.battery
   const showLevel = (card.ready || card.simulated) && level !== -1
-  // What the closed ring says after "Glasses". Always a text: Android only rewrites the spoken label when the value
+  // What the closed ring is called: in Phone Mode it shows the phone, not glasses, so it says so ("Phone mode, 80%"),
+  // and only real glasses read "Glasses, 80%".
+  const ringLabel = card.simulated ? translate("onboarding:phoneMode") : translate("home:glasses")
+  // What the closed ring says after its name. Always a text: Android only rewrites the spoken label when the value
   // has one, so a value that went away would leave "Glasses, 99%" read out after the glasses disconnect.
   const ringValue = showLevel
     ? `${level}%`
@@ -785,7 +788,7 @@ export const GlassesStatus = ({
             height: RING + RING_SLOP * 2,
           }}
           accessibilityRole="button"
-          accessibilityLabel={translate("home:glasses")}
+          accessibilityLabel={ringLabel}
           accessibilityValue={{text: ringValue}}
           testID="home.glasses.open"
           onPress={show}

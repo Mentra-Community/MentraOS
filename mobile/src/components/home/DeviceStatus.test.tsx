@@ -356,6 +356,14 @@ describe("Phone Mode card on Home", () => {
     expect(push).toHaveBeenLastCalledWith("/miniapps/settings/main", {transition: "simple_push"})
   })
 
+  // Routines read "Glasses, 80%" on the closed ring as glasses connected: in Phone Mode the ring is the phone's.
+  it("names the closed ring Phone mode, with the phone's battery", () => {
+    const screen = render(<GlassesStatus />)
+    const ring = screen.getByTestId("home.glasses.open")
+    expect(ring.props.accessibilityLabel).toBe("onboarding:phoneMode")
+    expect(ring.props.accessibilityValue).toMatchObject({text: "80%"})
+  })
+
   it("the closed card's phone opens the card, not settings", () => {
     const screen = render(<GlassesStatus />)
     fireEvent.press(screen.getByTestId("home.phone"))
@@ -427,6 +435,7 @@ describe("the closed ring's spoken value", () => {
     })
     ;(engine.glasses.status as jest.Mock).mockReturnValue(status({}))
     const screen = render(<GlassesStatus />)
+    expect(screen.getByTestId("home.glasses.open").props.accessibilityLabel).toBe("home:glasses")
     expect(screen.getByTestId("home.glasses.open").props.accessibilityValue).toMatchObject({text: "99%"})
     act(() => {
       ;(engine.glasses.status as jest.Mock).mockReturnValue(status({state: "disconnected", fullyBooted: false}))
