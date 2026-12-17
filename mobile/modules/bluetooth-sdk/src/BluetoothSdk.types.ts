@@ -269,8 +269,11 @@ export type VersionInfoResult = {
   androidVersion: string
   firmwareVersion: string
   besFirmwareVersion: string
-  /** Mentra Live 2: the speaker amplifiers that did not start, from the BES; `""` when unknown. */
-  speakerAmplifierFault: "" | "none" | "left" | "right" | "both"
+  /**
+   * Mentra Live 2: the speaker amplifiers that did not start, from the BES. `"unknown"` until they first start, and `""`
+   * when the glasses didn't report it: neither is a pass or a fault.
+   */
+  speakerAmplifierFault: "" | "unknown" | "none" | "left" | "right" | "both"
   mtkFirmwareVersion: string
   buildNumber: string
   systemTimeMs?: number

@@ -404,7 +404,7 @@ public struct VersionInfoResult: CustomStringConvertible {
     public let androidVersion: String
     public let firmwareVersion: String
     public let besFirmwareVersion: String
-    /// Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both); "" unknown.
+    /// Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both; unknown until the amplifiers first start); "" when not reported.
     public let speakerAmplifierFault: String
     public let mtkFirmwareVersion: String
     public let buildNumber: String

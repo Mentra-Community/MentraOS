@@ -239,7 +239,7 @@ data class VersionInfoResult(
     val savedWifiNetworksVersion: Int? = null,
     val versionInfoType: String? = null,
     val sid: String? = null,
-    /** Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both); "" unknown. */
+    /** Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both; unknown until the amplifiers first start); "" when not reported. */
     val speakerAmplifierFault: String = "",
 ) {
     internal fun toMap(): Map<String, Any> =
