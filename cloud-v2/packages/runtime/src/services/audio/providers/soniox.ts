@@ -901,8 +901,15 @@ export async function createSonioxProvider(
         if (!closed && current() && state === "open") handleDrop("disconnected");
       }],
       ["error", (err?: Error) => {
+        // A session we are finishing ourselves (idle close, close()) gets no
+        // more audio, and Soniox answers "No audio received": expected, not a
+        // provider error.
+        if (closed || (current() && state === "closing")) {
+          if (err) logger.info(`error while closing scope=${opts.scope}: ${err.message}`);
+          return;
+        }
         if (err) opts.onError?.(err);
-        if (!closed && current() && state === "open") handleDrop("error");
+        if (current() && state === "open") handleDrop("error");
       }],
       ["finished", () => {
         logger.info(`finished scope=${opts.scope}`);
