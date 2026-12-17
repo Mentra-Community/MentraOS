@@ -16,7 +16,12 @@ export type CrustModuleEvents = {
   onHeading: (params: HeadingPayload) => void
   phone_notification: (event: PhoneNotificationEvent) => void
   phone_notification_dismissed: (event: PhoneNotificationDismissedEvent) => void
+  /** Android: debug settings provided over adb, to hold and then answer with answerDebugSettings. */
+  debug_settings: (event: DebugSettingsEvent) => void
 }
+
+/** Android: one adb request, `json` the whole debug settings document, setting keys to their values. */
+export type DebugSettingsEvent = {id: string; json: string}
 
 export type NavOffRoutePayload = {
   /** Approximate perpendicular distance in meters from the route. */

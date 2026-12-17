@@ -38,6 +38,16 @@
       android:permission="${applicationId}.permission.CRUST_NOTIFICATION_BRIDGE"
       android:process=":notif" />
 
+    <!-- Debug settings from adb (DebugSettingsReceiver): DUMP is held only by the shell and the system. -->
+    <receiver
+      android:name="com.mentra.crust.services.DebugSettingsReceiver"
+      android:exported="true"
+      android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="com.mentra.DEBUG_SETTINGS" />
+      </intent-filter>
+    </receiver>
+
     <!-- The Mapbox Navigation SDK delivers turn-by-turn steps inline via
          RouteProgress (no Messenger-IPC service), so the Google-era
          NavInfoReceiverService is gone. Nothing to register here for nav. -->

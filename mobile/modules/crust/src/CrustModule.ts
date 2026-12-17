@@ -16,6 +16,8 @@ declare class CrustModule extends NativeModule<CrustModuleEvents> {
   getPermissionStatus(requestId: string): Promise<AppPermissionReceipt>
   PI: number
   hello(): string
+  /** Android: answer a debug_settings request, with the debug settings now held as JSON, or why not. */
+  answerDebugSettings(id: string, held: string | null, error: string | null): void
   /**
    * The canonical path of an existing file or directory: absolute, with `.`,
    * `..` and every symlink resolved. Null when nothing is there. The engine

@@ -1,3 +1,4 @@
+import {DebugSettings} from "@/effects/DebugSettings"
 import {GalleryModeSync} from "@/effects/GalleryModeSync"
 import {GlassesHeatNotice} from "@/effects/GlassesHeatNotice"
 import {MemoryWarningMonitor} from "@/effects/MemoryWarningMonitor"
@@ -36,6 +37,7 @@ export const AllEffects = () => {
       <SideColumnBar />
       <FirebaseAnalyticsSetup />
       <NetworkStatusLog />
+      <DebugSettings />
       {selectionResolved && (
         <>
           <Reconnect />

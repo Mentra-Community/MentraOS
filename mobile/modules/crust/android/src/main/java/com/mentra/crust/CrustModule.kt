@@ -2,6 +2,7 @@ package com.mentra.crust
 
 import android.content.BroadcastReceiver
 import android.util.Log
+import com.mentra.crust.services.DebugSettingsReceiver
 import com.mentra.crust.services.NotificationListener
 import com.mentra.crust.services.NotificationProcessBridge
 import expo.modules.kotlin.modules.Module
@@ -201,10 +202,13 @@ class CrustModule : Module() {
       // MentraJS — per-miniapp JSContext outbound message bus.
       // MentraJSRouter subscribes via Crust.addListener.
       "mentrajs_message",
+      // Debug settings provided over adb (DebugSettingsReceiver), for the app's JS to hold.
+      DebugSettingsReceiver.EVENT,
     )
 
     OnCreate {
       eventEmitter = { eventName, data -> sendEvent(eventName, data) }
+      DebugSettingsReceiver.emitter = { data -> sendEvent(DebugSettingsReceiver.EVENT, data) }
       registerNotificationBridgeIfPossible()
       installRuntimeIfPossible("OnCreate")
     }
@@ -225,10 +229,14 @@ class CrustModule : Module() {
       notificationEventReceiver = null
       notificationBridgeContext = null
       eventEmitter = null
+      DebugSettingsReceiver.emitter = null
       nativeHttpRequests.cancelAll()
       mentraJsQueue.cancel()
       mentraJsExecutor.shutdown()
     }
+
+    /** The JS's answer to a DebugSettingsReceiver request: the debug settings it holds as JSON, or why not. */
+    Function("answerDebugSettings") { id: String, held: String?, error: String? -> DebugSettingsReceiver.answer(id, held, error) }
 
     Function("hello") {
       "Hello world! 👋"

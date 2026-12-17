@@ -1060,6 +1060,18 @@ export const PHONE_WIDE_SETTING_KEYS: ReadonlySet<string> = new Set([
   "controller_address",
 ])
 
+/**
+ * The debug settings a test run provides whole, over adb (DebugSettings effect): what it doesn't name
+ * goes back to its default. Debug mode, super mode, and each glasses model's custom OTA manifest, which the app
+ * follows only in super mode. The Core URLs stay out: changing them signs out, which Debug settings asks about first.
+ */
+export const DEBUG_SETTING_KEYS: readonly string[] = [
+  "debug_mode",
+  "super_mode",
+  "ota_manifest_override_mentra_live",
+  "ota_manifest_override_mentra_live_2",
+]
+
 /** Persisted settings erased at sign-out instead of kept for the account. */
 export const SIGN_OUT_ERASED_SETTING_KEYS: ReadonlySet<string> = new Set(["auth_email", "core_token"])
 
