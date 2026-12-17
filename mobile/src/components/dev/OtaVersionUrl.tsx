@@ -36,7 +36,7 @@ export const OTA_MANIFEST_PRESETS: ReadonlyArray<{labelTx: TxKeyPath; detail: st
   {
     labelTx: "debug:otaPresetDay1January",
     detail: "ASG 27 · MTK MentraLive_20260113 · BES 17.26.1.13",
-    url: `${MANIFEST_BASE}/january-6b2ec114.json`,
+    url: `${MANIFEST_BASE}/january-3f9a8de0.json`,
   },
 ]
 
