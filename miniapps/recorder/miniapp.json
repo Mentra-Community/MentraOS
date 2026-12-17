@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.recorder",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Recorder",
   "description": "Audio recordings using the glasses microphone, backed up to your Mentra account.",
   "icon": "icon.png",
@@ -31,6 +31,16 @@
       "label": "Backend",
       "description": "The Recorder backend, which keeps recordings in the person's Mentra account: a build ships its own as the default, where Mentra's Core reads it to reach Recorder's routed actions.",
       "default": "${MENTRA_PUBLIC_RECORDER_BACKEND_URL}"
+    },
+    {
+      "key": "backupRecordings",
+      "type": "boolean",
+      "label": "Backup Recordings",
+      "description": "Back up recordings to each person's Mentra account, where they can play them on another phone and their AI clients can read them through the Mentra MCP. Off, recordings stay on the phone.",
+      "default": true,
+      "setBy": [
+        "workspace"
+      ]
     }
   ],
   "actions": [

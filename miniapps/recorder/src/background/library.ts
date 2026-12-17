@@ -12,6 +12,10 @@
  *
  * The backend is the manifest's `backendUrl` setting, the one Core and the Mentra App use for the routed actions.
  * Without one (a build made without a backend), or signed out, everything stays on the phone as before.
+ *
+ * Backup is the `backupRecordings` setting, on unless a workspace admin turns it off. Off, a sync only sends the
+ * deletes: nothing new goes to the account and nothing comes from it, and what the account already holds stays there
+ * (still played, shared and deleted from this phone).
  */
 
 import type {BlobMeta, MiniappSession} from "@mentra/miniapp/background"
@@ -19,6 +23,8 @@ import type {BlobMeta, MiniappSession} from "@mentra/miniapp/background"
 import type {RecordingItem} from "../shared/types"
 
 const ENTRY_PREFIX = "rec:"
+/** The manifest's setting that turns backup off (a workspace admin's, in Mentra Portal). */
+export const BACKUP_SETTING = "backupRecordings"
 const PENDING_DELETES = "pending-deletes"
 /** A failed sync tries again after a minute, then less and less often, up to every half hour. */
 const RETRY_MS = 60_000
@@ -111,6 +117,7 @@ export class RecordingLibrary {
   private failures = 0
   private lastOpenSync = 0
   private stopped = false
+  private unwatchSettings: (() => void) | null = null
 
   constructor(
     private readonly session: MiniappSession,
@@ -146,6 +153,7 @@ export class RecordingLibrary {
     }
     await this.reconcile()
     this.loaded = true
+    this.watchSettings()
   }
 
   /**
@@ -275,6 +283,8 @@ export class RecordingLibrary {
 
   stop(): void {
     this.stopped = true
+    this.unwatchSettings?.()
+    this.unwatchSettings = null
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
   }
@@ -283,8 +293,10 @@ export class RecordingLibrary {
     if (!this.loaded || !(await this.backend())) return
     try {
       await this.sendDeletes()
-      await this.backUp()
-      await this.pull()
+      if (await this.backupOn()) {
+        await this.backUp()
+        await this.pull()
+      }
       this.failures = 0
     } catch (err) {
       this.failures++
@@ -398,6 +410,28 @@ export class RecordingLibrary {
   }
 
   // ── Plumbing ─────────────────────────────────────────────────────────────
+
+  /** Whether backup is on: unless the `backupRecordings` setting is `false`. Read at each sync, as an admin may change it. */
+  private async backupOn(): Promise<boolean> {
+    try {
+      return (await this.session.configuration.get<boolean>(BACKUP_SETTING)) !== false
+    } catch {
+      return true
+    }
+  }
+
+  /** A change to the settings: the backend is read again, and a sync runs (backup turned back on catches up). */
+  private watchSettings(): void {
+    if (this.unwatchSettings || this.stopped) return
+    try {
+      this.unwatchSettings = this.session.configuration.onChange((changed) => {
+        if (changed.includes("backendUrl")) this.backendUrl = undefined
+        if (changed.includes("backendUrl") || changed.includes(BACKUP_SETTING)) void this.requestSync()
+      })
+    } catch (err) {
+      console.log("Recorder: settings not watched", err)
+    }
+  }
 
   private async backend(): Promise<string | null> {
     if (this.backendUrl !== undefined) return this.backendUrl

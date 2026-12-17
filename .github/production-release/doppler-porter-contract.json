@@ -231,6 +231,11 @@
       "groups": ["mentra-paperwork-prod-doppler"]
     },
     {
+      "name": "mentra-recorder-dev",
+      "cluster": 5783,
+      "groups": ["mentra-recorder-dev-doppler"]
+    },
+    {
       "name": "cloud-v2",
       "cluster": 5690,
       "groups": ["cloud-v2-legacy-east-doppler"]
@@ -1664,6 +1669,24 @@
         "MENTRA_CORE_URL",
         "MONGODB_DB",
         "MONGODB_URI",
+        "NODE_ENV",
+        "PORT"
+      ]
+    },
+    {
+      "name": "mentra-recorder-dev-doppler",
+      "cluster": 5783,
+      "project": "recorder",
+      "config": "dev",
+      "keys": [
+        "CLOUDFLARE_R2_ACCESS_KEY_ID",
+        "CLOUDFLARE_R2_BUCKET_NAME",
+        "CLOUDFLARE_R2_ENDPOINT",
+        "CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+        "DOPPLER_CONFIG",
+        "DOPPLER_ENVIRONMENT",
+        "DOPPLER_PROJECT",
+        "MENTRA_CORE_URL",
         "NODE_ENV",
         "PORT"
       ]

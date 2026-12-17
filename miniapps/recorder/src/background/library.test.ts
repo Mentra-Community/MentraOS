@@ -30,10 +30,13 @@ function cloud() {
   let online = true
   const requests: string[] = []
   /** A phone signed in as `user`, with `recordings` already on it. */
-  const phone = (user: string, {backendUrl = BACKEND as string | null} = {}) => {
+  const phone = (
+    user: string,
+    {backendUrl = BACKEND as string | null, settings = {} as Record<string, unknown>} = {},
+  ) => {
     const fake = fakeSession({
       userId: user,
-      configuration: backendUrl ? {backendUrl} : {},
+      configuration: {...(backendUrl ? {backendUrl} : {}), ...settings},
       fetch: async (url, init) => {
         if (!online) throw new TypeError("Network request failed")
         const method = init?.method ?? "GET"
@@ -180,6 +183,36 @@ describe("RecordingLibrary", () => {
     await p.library.load()
     await p.library.requestSync()
     expect(c.store.keys()).toContain("users/u1/rec-old.json")
+  })
+
+  it("backs nothing up while a workspace admin has backup off, still sends deletes, and catches up once it is on", async () => {
+    const c = cloud()
+    const p = c.phone("u1")
+    await p.library.load()
+    await record(p.session, "rec-a", 1000)
+    await p.library.saved()
+    await p.library.requestSync()
+    expect(c.store.keys().sort()).toEqual(["users/u1/rec-a.json", "users/u1/rec-a.wav"])
+
+    // Off: a new recording stays on the phone.
+    p.fake.configure("backupRecordings", false)
+    await record(p.session, "rec-b", 2000)
+    await p.library.saved()
+    await p.library.requestSync()
+    expect(c.store.keys().sort()).toEqual(["users/u1/rec-a.json", "users/u1/rec-a.wav"])
+    expect(p.library.item("rec-b")).not.toHaveProperty("cloud")
+
+    // A backed-up recording deleted while off still leaves the account.
+    await p.library.remove("rec-a")
+    await p.library.requestSync()
+    expect(c.store.keys()).toEqual([])
+
+    // Turned back on, the next sync backs up what was made meanwhile.
+    p.fake.configure("backupRecordings", true)
+    await p.library.requestSync()
+    expect(c.store.keys().sort()).toEqual(["users/u1/rec-b.json", "users/u1/rec-b.wav"])
+    expect(p.library.item("rec-b")).toMatchObject({cloud: true})
+    p.library.stop()
   })
 
   it("keeps everything on the phone without a backend", async () => {

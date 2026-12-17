@@ -26,8 +26,7 @@ services:
     instances: 1
     cpuCores: 0.1
     ramMegabytes: 256
-    domains:
-      - name: mentra-recorder-dev.mentraglass.com
+    # Served on the onporter.run host Porter gives the service, which the phone's bundle calls (.env.example).
     livenessCheck:
       enabled: true
       httpPath: /healthz
