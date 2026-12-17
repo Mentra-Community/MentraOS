@@ -2,12 +2,16 @@
  * @fileoverview SonioxProvider — real Soniox streaming transcription.
  *
  * Wraps `@soniox/node`'s `RealtimeSttSession` behind the cloud-v2
- * `TranscriptionProvider` interface. One Soniox session per active
- * subscription (per user). Sends PCM as it arrives, emits transcripts
- * back via the provider callback.
+ * `TranscriptionProvider` interface. One provider per active subscription
+ * (per user), holding at most one Soniox session at a time. Sends PCM as it
+ * arrives, emits transcripts back via the provider callback. Soniox bills a
+ * session for every second it is open, paused or not, so the provider closes
+ * a session that gets no audio for `SONIOX_IDLE_CLOSE_MS` and opens a new one
+ * on the next frame (see `lifecycleConfig`).
  *
  * Configuration:
- *   - Requires `SONIOX_API_KEY` env var.
+ *   - Requires `SONIOX_API_KEY` env var, one key per deployment's Doppler
+ *     config so Soniox reports each deployment's usage apart.
  *   - Model defaults to `"stt-rt-v5"`; override via `SONIOX_MODEL`.
  *   - Audio format hardcoded to s16le, 16kHz, mono (matches our LC3 output).
  *
@@ -98,36 +102,52 @@ const MIN_REGRESSION_DROP_CHARS = 12;
 const MIN_REGRESSION_PREFIX_CHARS = 12;
 
 /**
- * Self-heal backoff for an unexpected Soniox session drop.
+ * Session lifecycle tunables. Read per-provider (not at module load) so tests
+ * can shrink them via env before constructing a provider; in production these
+ * are stable for the process lifetime.
  *
- * The underlying Soniox WebSocket can die WITHOUT our `close()` being called:
- * a network blip, a Soniox-side idle timeout, or a transient upstream error.
- * When that happens the provider object is still held (alive) in the worker's
- * per-user provider map, keyed by subscription identity — and the worker's
- * reconcile is idempotent by that key, so it will NEVER recreate the provider.
- * Audio keeps flowing into a dead session and transcripts silently stop.
+ * Soniox bills a session for every second it is open, paused (keepalive) or
+ * not. So a session with no audio arriving is closed after `idleCloseMs`, and
+ * the next frame opens a new one: reconnecting takes ~155 ms at the median
+ * (~350 ms at p99, from prod logs), and the frames that arrive meanwhile are
+ * buffered (`bufferMs`) and replayed, so no word is lost.
  *
- * This is exactly the "captions freeze after a hostile network drop" wedge: a
- * clean pod-roll recovers (it DETACHes the user → the provider map is cleared →
- * a fresh ATTACH recreates providers), but a same-pod reconnect keeps the same
- * worker + the same (now-dead) provider, so only a full app restart recovers.
- *
- * The fix is for the provider to reconnect its OWN Soniox session in place on an
- * unexpected drop, so its identity in the worker map stays valid and transcripts
- * resume without any teardown/recreate. Bounded retries with capped backoff; we
- * give up (and surface onError) only after exhausting them.
+ * The same path heals an upstream drop (a network blip, Soniox's 300-minute
+ * cap, an upstream error) while the provider keeps its identity in the
+ * worker's per-user provider map. Retries back off (`baseMs` doubling to
+ * `maxMs`) while sessions keep failing, and stop after `maxAttempts` sessions
+ * in a row that failed to connect or died before turning healthy (a result, or
+ * `healthyMs` up); frames are then dropped for `cooldownMs` before trying again.
  */
-/**
- * Read the self-heal backoff tunables. Read per-provider (not at module load)
- * so tests can shrink the delays via env before constructing a provider; in
- * production these are stable for the process lifetime.
- */
-function reconnectConfig(): { baseMs: number; maxMs: number; maxAttempts: number } {
+function lifecycleConfig(): {
+  idleCloseMs: number;
+  bufferMs: number;
+  healthyMs: number;
+  finishTimeoutMs: number;
+  baseMs: number;
+  maxMs: number;
+  maxAttempts: number;
+  cooldownMs: number;
+} {
   return {
+    idleCloseMs: Number(process.env.SONIOX_IDLE_CLOSE_MS ?? 30_000),
+    bufferMs: Number(process.env.SONIOX_REOPEN_BUFFER_MS ?? 10_000),
+    healthyMs: Number(process.env.SONIOX_SESSION_HEALTHY_MS ?? 10_000),
+    finishTimeoutMs: Number(process.env.SONIOX_FINISH_TIMEOUT_MS ?? 3_000),
     baseMs: Number(process.env.SONIOX_RECONNECT_BASE_MS ?? 500),
     maxMs: Number(process.env.SONIOX_RECONNECT_MAX_MS ?? 8_000),
     maxAttempts: Number(process.env.SONIOX_RECONNECT_MAX_ATTEMPTS ?? 10),
+    cooldownMs: Number(process.env.SONIOX_RECONNECT_COOLDOWN_MS ?? 300_000),
   };
+}
+
+/**
+ * Soniox `client_reference_id` for a stream: the deployment and the
+ * subscription it serves (e.g. `prod:t:a:en`), so `/v1/usage-logs` attributes
+ * spend without joining logs. Capped at Soniox's 256 characters.
+ */
+export function sonioxClientReferenceId(environment: string, subscription: string): string {
+  return `${environment}:${subscription}`.slice(0, 256);
 }
 
 export interface CreateSonioxProviderOptions extends ProviderOptions {
@@ -140,6 +160,8 @@ export interface CreateSonioxProviderOptions extends ProviderOptions {
    * (all tokens emitted as source-language text).
    */
   targetLanguage?: string;
+  /** Soniox `client_reference_id` for this stream's sessions (`sonioxClientReferenceId`). */
+  clientReferenceId?: string;
 }
 
 /**
@@ -194,6 +216,7 @@ export async function createSonioxProvider(
 ): Promise<TranscriptionProvider> {
   const client = opts.client ?? getClient();
   const gapConfig = audioGapConfig();
+  const lifecycle = lifecycleConfig();
   const endpointDebounce = endpointDebounceMs();
 
   // Build session config. For language="auto" we enable detection; for a
@@ -242,28 +265,50 @@ export async function createSonioxProvider(
     translation: opts.targetLanguage
       ? { type: "one_way", target_language: sonioxTranslationTarget(opts.targetLanguage) }
       : undefined,
+    client_reference_id: opts.clientReferenceId,
   } as SttSessionConfig;
   const isTranslation = !!opts.targetLanguage;
 
-  // The live Soniox session. Mutable because we replace it on a self-heal
-  // reconnect (the old one is dead; a fresh `client.realtime.stt(...)` takes its
-  // place) while keeping THIS provider object — and therefore its identity in
-  // the worker's per-user provider map — stable.
-  let session: RealtimeSttSession = client.realtime.stt(sessionConfig);
+  // The live Soniox session, or null while there is none. A provider outlives
+  // its sessions: it closes one after `SONIOX_IDLE_CLOSE_MS` without audio
+  // (Soniox bills every second a session is open, paused or not), and opens a
+  // fresh one on the next frame, buffering frames while it connects so no word
+  // is lost. The worker's per-user provider map keeps this provider object, so
+  // its reconcile stays idempotent by subscription key.
+  let session: RealtimeSttSession | null = client.realtime.stt(sessionConfig);
 
-  // True once `close()` has run. Gates the self-heal path so an expected
-  // teardown (our own `session.finish()` → `disconnected`) does not trigger a
-  // reconnect, and so a frame written after close is dropped, not sent.
+  // Where the upstream session is:
+  //   open        connected; audio goes straight to it
+  //   closing     an idle close is finishing it; frames are buffered
+  //   connecting  a new session is being opened (or waits out a backoff); frames are buffered
+  //   dormant     no session; the next frame opens one
+  //   failed      gave up after `maxAttempts` unhealthy sessions; frames are dropped until the cooldown ends
+  let state: "open" | "closing" | "connecting" | "dormant" | "failed" = "connecting";
+
+  // True once `close()` has run. Gates the reopen path so an expected
+  // teardown (our own `session.finish()` → `disconnected`) does not reopen,
+  // and so a frame written after close is dropped, not sent.
   let closed = false;
 
-  // True while a self-heal reconnect is in flight. Audio written during this
-  // window is dropped (there is no live upstream session to take it); the rest
-  // of the pipeline already tolerates dropped frames during a reconnect.
-  let reconnecting = false;
-  let reconnectAttempts = 0;
+  // Consecutive sessions that failed to connect or died before turning
+  // healthy (a result, or `healthyMs` up). Reset only by a healthy session,
+  // never by a bare connect: a session Soniox accepts and then drops at once
+  // ("No audio received") must count, or the retries never end.
+  let failures = 0;
+  let healthy = false;
+  let healthTimer: ReturnType<typeof setTimeout> | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  let failedUntil = 0;
   let gapCheckInterval: ReturnType<typeof setInterval> | null = null;
+  // Last frame sent to (or queued for) the current session, reset when a
+  // session opens: drives the 2 s pause and the idle close.
   let lastAudioWriteTime = Date.now();
+  // Last frame from the phone, whatever the session state. 0 until one comes.
+  let lastFrameAt = 0;
   let pausedForGap = false;
+  // Frames that arrived with no open session, sent in order once one opens.
+  let pendingFrames: Array<{ pcm: Int16Array; position?: AudioPosition }> = [];
+  let pendingSamples = 0;
 
   // === Per-utterance state (ports v1's SonioxTranscriptionProvider) ===
   //
@@ -830,65 +875,72 @@ export async function createSonioxProvider(
     emitFinal();
   };
 
-  const handleError = (err: Error) => {
-    stopGapDetection();
-    opts.onError?.(err);
-    // A provider-side error usually precedes (or accompanies) the socket dying.
-    // Treat it as a trigger for the self-heal path: if the session is no longer
-    // usable, `scheduleReconnect` brings up a fresh one; if it is still alive,
-    // the reconnect is a no-op once `connected` re-fires.
-    scheduleReconnect("error");
-  };
-
-  // The `disconnected` handler is named so the same function is wired onto every
-  // session instance (original + each reconnect) and can be `off`-ed on close.
-  const handleDisconnected = (reason: unknown) => {
-    logger.info(`disconnected scope=${opts.scope} reason=${typeof reason === "string" ? reason : JSON.stringify(reason)}`);
-    // An UNEXPECTED disconnect (not our own close()) means the upstream session
-    // is gone. Self-heal in place so the provider keeps producing transcripts
-    // for the audio that is still arriving. An expected disconnect (closed=true)
-    // is the normal teardown and must NOT reconnect.
-    scheduleReconnect("disconnected");
-  };
-
-  const handleConnected = () => {
-    logger.info(
-      `connected scope=${opts.scope} lang=${opts.language}${opts.targetLanguage ? ` → ${opts.targetLanguage}` : ""}`,
-    );
-  };
-
   const handleFinished = () => {
-    logger.info(`finished scope=${opts.scope}`);
     commitPendingFinal();
     emitFinal();
   };
 
-  /**
-   * Wire our handlers onto a Soniox session instance. Visibility events
-   * (`connected`/`finished`) and the data/lifecycle events (`result`,
-   * `endpoint`, `error`, `disconnected`). Called for the initial session and
-   * for every replacement built on a self-heal reconnect.
-   */
+  // A session's handlers, kept so they can be `off`-ed when it is replaced or
+  // closed. Each handler knows its own session: events from a session that is
+  // no longer the current one (a late teardown event, a session being idle
+  // closed) never drive a reopen.
+  const sessionHandlers = new Map<RealtimeSttSession, Array<[string, (arg?: never) => void]>>();
+
   const wireSession = (s: RealtimeSttSession): void => {
-    s.on("connected", handleConnected);
-    s.on("disconnected", handleDisconnected);
-    s.on("finished", handleFinished);
-    s.on("result", handleResult);
-    s.on("endpoint", handleEndpoint);
-    s.on("finalized", handleFinalized);
-    s.on("error", handleError);
+    const current = () => s === session;
+    const handlers: Array<[string, (arg?: never) => void]> = [
+      ["connected", () => {
+        logger.info(
+          `connected scope=${opts.scope} lang=${opts.language}${opts.targetLanguage ? ` → ${opts.targetLanguage}` : ""}`,
+        );
+      }],
+      ["disconnected", (reason?: unknown) => {
+        logger.info(`disconnected scope=${opts.scope} reason=${typeof reason === "string" ? reason : JSON.stringify(reason)}`);
+        // An UNEXPECTED disconnect (not our own close() or idle close) means the
+        // upstream session is gone.
+        if (!closed && current() && state === "open") handleDrop("disconnected");
+      }],
+      ["error", (err?: Error) => {
+        if (err) opts.onError?.(err);
+        if (!closed && current() && state === "open") handleDrop("error");
+      }],
+      ["finished", () => {
+        logger.info(`finished scope=${opts.scope}`);
+        if (current()) handleFinished();
+      }],
+      ["result", (result?: RealtimeResult) => {
+        if (!current() || !result) return;
+        markHealthy();
+        handleResult(result);
+      }],
+      ["endpoint", () => {
+        if (current()) handleEndpoint();
+      }],
+      ["finalized", () => {
+        if (current()) handleFinalized();
+      }],
+    ];
+    for (const [event, handler] of handlers) s.on(event as never, handler as never);
+    sessionHandlers.set(s, handlers);
   };
 
   /** Detach our handlers from a session instance (on replace or close). */
   const unwireSession = (s: RealtimeSttSession): void => {
+    const handlers = sessionHandlers.get(s);
+    sessionHandlers.delete(s);
+    if (!handlers) return;
     try {
-      s.off("connected", handleConnected);
-      s.off("disconnected", handleDisconnected);
-      s.off("finished", handleFinished);
-      s.off("result", handleResult);
-      s.off("endpoint", handleEndpoint);
-      s.off("finalized", handleFinalized);
-      s.off("error", handleError);
+      for (const [event, handler] of handlers) s.off(event as never, handler as never);
+    } catch {
+      /* best-effort */
+    }
+  };
+
+  /** Cancel a session without waiting: its socket is dead or unwanted. */
+  const discardSession = (s: RealtimeSttSession): void => {
+    unwireSession(s);
+    try {
+      void Promise.resolve(s.close()).catch(() => {});
     } catch {
       /* best-effort */
     }
@@ -901,14 +953,34 @@ export async function createSonioxProvider(
     }
   };
 
+  const clearHealthTimer = (): void => {
+    if (healthTimer) {
+      clearTimeout(healthTimer);
+      healthTimer = null;
+    }
+  };
+
+  /** A session that produced a result, or stayed up `healthyMs`, ends the retry count. */
+  const markHealthy = (): void => {
+    if (healthy) return;
+    healthy = true;
+    failures = 0;
+    clearHealthTimer();
+  };
+
   const startGapDetection = (): void => {
     stopGapDetection();
     lastAudioWriteTime = Date.now();
     pausedForGap = false;
 
     gapCheckInterval = setInterval(() => {
-      if (closed || reconnecting || pausedForGap) return;
-      if (Date.now() - lastAudioWriteTime < gapConfig.thresholdMs) return;
+      if (closed || state !== "open" || !session) return;
+      const idleMs = Date.now() - lastAudioWriteTime;
+      if (lifecycle.idleCloseMs > 0 && idleMs >= lifecycle.idleCloseMs) {
+        void idleClose(idleMs);
+        return;
+      }
+      if (pausedForGap || idleMs < gapConfig.thresholdMs) return;
 
       try {
         session.pause();
@@ -920,88 +992,209 @@ export async function createSonioxProvider(
     }, gapConfig.checkIntervalMs);
   };
 
+  /** Mark a session open and start watching it. */
+  const adopt = (s: RealtimeSttSession): void => {
+    session = s;
+    state = "open";
+    healthy = false;
+    clearHealthTimer();
+    healthTimer = setTimeout(markHealthy, lifecycle.healthyMs);
+    startGapDetection();
+  };
+
+  /** Send one frame to the open session, keeping the sample clock in step. */
+  const sendFrame = (s: RealtimeSttSession, pcm: Int16Array, position?: AudioPosition): void => {
+    // Soniox SDK accepts Uint8Array of raw PCM bytes.
+    const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    frameTimelineVersion = position ? 1 : undefined;
+    if (position && currentUtteranceId) activeFrameTimelineVersion = 1;
+    audioTimeline.add(pcm.length, position);
+    s.sendAudio(bytes);
+  };
+
+  /** Keep a frame for the next session, dropping the oldest past `bufferMs`. */
+  const bufferFrame = (pcm: Int16Array, position?: AudioPosition): void => {
+    pendingFrames.push({ pcm: new Int16Array(pcm), position });
+    pendingSamples += pcm.length;
+    const maxSamples = lifecycle.bufferMs * 16;
+    while (pendingSamples > maxSamples && pendingFrames.length > 1) {
+      pendingSamples -= pendingFrames.shift()!.pcm.length;
+    }
+  };
+
+  const clearBuffer = (): void => {
+    pendingFrames = [];
+    pendingSamples = 0;
+  };
+
   /**
-   * Rebuild the underlying Soniox session in place after an unexpected drop.
-   *
-   * Reentrancy-guarded by `reconnecting`, so a burst of `disconnected` + `error`
-   * for the same drop schedules exactly one heal. Each attempt builds a fresh
-   * session, wires it, and connects; on failure it backs off and retries up to
-   * `SONIOX_RECONNECT_MAX_ATTEMPTS`, after which it surfaces the failure via
-   * `onError` and stops (the next provider recreate, e.g. a real detach, is the
-   * recovery path of last resort). We do NOT flush a final on the dead session's
-   * in-flight utterance — the rolling-window state is preserved so the resumed
-   * session continues the same card where possible.
+   * Finish a session and commit what it said. Soniox sends its last tokens in
+   * answer to `finish()`, and they go into the in-flight utterance, so the
+   * commit comes after: committing first would make them a second caption
+   * with the same words.
    */
-  const reconnect = reconnectConfig();
-  const scheduleReconnect = (trigger: string): void => {
-    if (closed || reconnecting) return;
+  const drain = async (s: RealtimeSttSession): Promise<void> => {
+    try {
+      if (pausedForGap) s.resume();
+      await withTimeout(s.finish(), lifecycle.finishTimeoutMs);
+    } catch {
+      /* best-effort */
+    }
+    try {
+      commitPendingFinal();
+      emitFinal();
+    } catch {
+      /* best-effort */
+    }
+  };
+
+  /**
+   * Stop paying for a session nobody is sending audio to. Finishes the
+   * session, commits the in-flight utterance with the last tokens Soniox
+   * returned, and leaves the provider dormant: the next frame opens a new one.
+   */
+  const idleClose = async (idleMs: number): Promise<void> => {
+    const s = session;
+    if (!s || state !== "open") return;
+    state = "closing";
     stopGapDetection();
+    clearHealthTimer();
+    logger.info(`idle-closed scope=${opts.scope} after ${Math.round(idleMs / 1000)}s without audio`);
+    await drain(s);
+    discardSession(s);
+    if (session === s) session = null;
     pausedForGap = false;
-    reconnecting = true;
+    if (closed) return;
+    state = "dormant";
+    // An idle session is not a failure: whatever it was, it worked.
+    failures = 0;
+    // Audio that arrived while it finished goes to a new session.
+    if (pendingFrames.length > 0) requestOpen("audio");
+  };
 
-    const attempt = async (): Promise<void> => {
-      while (!closed) {
-        reconnectAttempts += 1;
-        if (reconnectAttempts > reconnect.maxAttempts) {
-          logger.error(`self-heal gave up scope=${opts.scope} after ${reconnect.maxAttempts} attempts (trigger=${trigger})`);
-          opts.onError?.(
-            new Error(`soniox session lost and could not reconnect (scope=${opts.scope})`),
-          );
-          reconnecting = false;
-          return;
-        }
+  /**
+   * The upstream session died without our close(): a network blip, Soniox's
+   * 300-minute cap, or an upstream error. Reopen at once if audio is flowing,
+   * buffering what arrives meanwhile; otherwise stay dormant until it does.
+   * Without audio, reopening only buys a session Soniox drops again ("No audio
+   * received"), which is the loop this replaces.
+   */
+  const handleDrop = (trigger: string): void => {
+    const s = session;
+    session = null;
+    state = "dormant";
+    stopGapDetection();
+    clearHealthTimer();
+    pausedForGap = false;
+    if (!healthy) failures += 1;
+    if (s) discardSession(s);
 
-        const delay = Math.min(
-          reconnect.maxMs,
-          reconnect.baseMs * 2 ** (reconnectAttempts - 1),
-        );
-        logger.info(`self-heal reconnect scope=${opts.scope} attempt=${reconnectAttempts} delayMs=${delay} trigger=${trigger}`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        if (closed) break;
+    if (failures >= lifecycle.maxAttempts) {
+      giveUp(trigger);
+      return;
+    }
+    const audioFlowing = lastFrameAt > 0 && Date.now() - lastFrameAt < gapConfig.thresholdMs;
+    if (audioFlowing || pendingFrames.length > 0) {
+      // Keep the rolling-window state, so the new session continues the same card.
+      requestOpen(trigger);
+    } else {
+      // Nothing is coming: commit what we have rather than hold a card open.
+      commitPendingFinal();
+      emitFinal();
+      logger.info(`dormant scope=${opts.scope} after ${trigger}: no audio arriving, the next frame reopens`);
+    }
+  };
 
-        // Drop the dead session's handlers so its late events can't drive us.
-        unwireSession(session);
+  const giveUp = (trigger: string): void => {
+    state = "failed";
+    failedUntil = Date.now() + lifecycle.cooldownMs;
+    clearBuffer();
+    commitPendingFinal();
+    emitFinal();
+    logger.error(
+      `self-heal gave up scope=${opts.scope} after ${failures} unhealthy sessions (trigger=${trigger}); next try in ${Math.round(lifecycle.cooldownMs / 1000)}s`,
+    );
+    opts.onError?.(new Error(`soniox session lost and could not reconnect (scope=${opts.scope})`));
+  };
 
-        const next = client.realtime.stt(sessionConfig);
-        wireSession(next);
-        try {
-          await next.connect();
-          // Connected: swap in the fresh session and clear the heal state.
-          session = next;
-          providerGeneration += 1;
-          audioTimeline.reset();
-          reconnecting = false;
-          reconnectAttempts = 0;
-          startGapDetection();
-          logger.info(`self-heal reconnected scope=${opts.scope}`);
-          return;
-        } catch (err) {
-          logger.error(
-            { err },
-            `self-heal connect failed scope=${opts.scope} attempt=${reconnectAttempts}`,
-          );
-          unwireSession(next);
-          try {
-            await next.close();
-          } catch {
-            /* best-effort */
-          }
-          // Loop and back off again.
-        }
+  /** Open a new session, after the backoff the failures so far call for. */
+  const requestOpen = (trigger: string): void => {
+    if (closed || state === "open" || state === "closing" || state === "connecting") return;
+    if (state === "failed") {
+      if (Date.now() < failedUntil) return;
+      failures = 0;
+    }
+    state = "connecting";
+    const delay = failures === 0 ? 0 : Math.min(lifecycle.maxMs, lifecycle.baseMs * 2 ** (failures - 1));
+    openTimer = setTimeout(() => {
+      openTimer = null;
+      void openSession(trigger, delay);
+    }, delay);
+  };
+
+  const openSession = async (trigger: string, delayMs: number): Promise<void> => {
+    if (closed) return;
+    const attempt = failures + 1;
+    const bufferedMs = Math.round(pendingSamples / 16);
+    logger.info(
+      `self-heal reconnect scope=${opts.scope} attempt=${attempt} delayMs=${delayMs} trigger=${trigger} bufferedMs=${bufferedMs}`,
+    );
+    const next = client.realtime.stt(sessionConfig);
+    wireSession(next);
+    const startedAt = Date.now();
+    try {
+      await next.connect();
+    } catch (err) {
+      logger.error({ err }, `self-heal connect failed scope=${opts.scope} attempt=${attempt}`);
+      discardSession(next);
+      if (closed) return;
+      failures += 1;
+      state = "dormant";
+      if (failures >= lifecycle.maxAttempts) {
+        giveUp(trigger);
+      } else if (pendingFrames.length > 0 || Date.now() - lastFrameAt < gapConfig.thresholdMs) {
+        requestOpen(trigger);
       }
-      reconnecting = false;
-    };
-
-    void attempt();
+      return;
+    }
+    if (closed) {
+      discardSession(next);
+      return;
+    }
+    // A fresh session restarts Soniox's sample clock.
+    providerGeneration += 1;
+    audioTimeline.reset();
+    adopt(next);
+    const frames = pendingFrames;
+    const replayedMs = Math.round(pendingSamples / 16);
+    clearBuffer();
+    let sent = 0;
+    try {
+      for (; sent < frames.length; sent++) sendFrame(next, frames[sent].pcm, frames[sent].position);
+    } catch (err) {
+      // The session died mid-replay: keep the frame that failed and the rest
+      // for the next session, ahead of anything written since.
+      opts.onError?.(err as Error);
+      const later = pendingFrames;
+      clearBuffer();
+      for (const frame of [...frames.slice(sent), ...later]) bufferFrame(frame.pcm, frame.position);
+      handleDrop("writeAudio");
+      return;
+    }
+    logger.info(
+      `self-heal reconnected scope=${opts.scope} connectMs=${Date.now() - startedAt} replayedMs=${replayedMs}`,
+    );
   };
 
   // Wire the initial session and connect it.
-  wireSession(session);
+  const initial = session!;
+  wireSession(initial);
   try {
-    await session.connect();
-    startGapDetection();
+    await initial.connect();
+    adopt(initial);
   } catch (err) {
     logger.error({ err }, `connect failed scope=${opts.scope}`);
+    discardSession(initial);
     opts.onError?.(err as Error);
     throw err;
   }
@@ -1009,59 +1202,84 @@ export async function createSonioxProvider(
   return {
     name: "soniox",
     writeAudio(pcm: Int16Array, position?: AudioPosition): void {
-      // Drop frames while a self-heal reconnect is in flight (or after close):
-      // there is no live upstream session to take them, and the pipeline already
-      // tolerates a brief audio gap across a reconnect.
-      if (closed || reconnecting) return;
-      // Soniox SDK accepts Uint8Array of raw PCM bytes.
-      const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      lastAudioWriteTime = Date.now();
-      if (pausedForGap) {
-        try {
-          session.resume();
-          pausedForGap = false;
-          resetActiveUtterance();
-          logger.info(`resumed scope=${opts.scope} after audio gap`);
-        } catch (err) {
-          logger.warn({ err }, `resume failed scope=${opts.scope}`);
+      if (closed) return;
+      const now = Date.now();
+      lastFrameAt = now;
+      const s = session;
+      if (state === "open" && s) {
+        lastAudioWriteTime = now;
+        if (pausedForGap) {
+          try {
+            s.resume();
+            pausedForGap = false;
+            resetActiveUtterance();
+            logger.info(`resumed scope=${opts.scope} after audio gap`);
+          } catch (err) {
+            logger.warn({ err }, `resume failed scope=${opts.scope}`);
+          }
         }
+        try {
+          sendFrame(s, pcm, position);
+        } catch (err) {
+          // A throw here usually means the socket died between checks: keep the
+          // frame for the next session and reopen.
+          opts.onError?.(err as Error);
+          bufferFrame(pcm, position);
+          handleDrop("writeAudio");
+        }
+        return;
       }
-      try {
-        frameTimelineVersion = position ? 1 : undefined;
-        if (position && currentUtteranceId) activeFrameTimelineVersion = 1;
-        audioTimeline.add(pcm.length, position);
-        session.sendAudio(bytes);
-      } catch (err) {
-        // A throw here usually means the socket died between checks: surface it
-        // and kick off self-heal so the next frames have somewhere to land.
-        opts.onError?.(err as Error);
-        scheduleReconnect("writeAudio");
-      }
+      if (state === "failed" && now < failedUntil) return;
+      bufferFrame(pcm, position);
+      requestOpen("audio");
     },
     async close(): Promise<void> {
       // Mark closed FIRST so any disconnect/error fired by our own teardown does
-      // not spin up a self-heal reconnect.
+      // not reopen.
       closed = true;
       stopGapDetection();
-      // Flush any in-flight utterance as a final so a card that was mid-update
-      // gets committed instead of being left dangling on detach.
-      try {
-        commitPendingFinal();
-        emitFinal();
-      } catch {
-        /* best-effort */
+      clearHealthTimer();
+      if (openTimer) {
+        clearTimeout(openTimer);
+        openTimer = null;
       }
-      try {
-        await session.finish();
-      } catch {
-        /* best-effort */
+      clearBuffer();
+      const s = session;
+      // Commit any in-flight utterance as a final, so a card that was
+      // mid-update isn't left dangling on detach: after the session's last
+      // tokens when there is one (drain), at once otherwise.
+      if (!s || state !== "open") {
+        try {
+          commitPendingFinal();
+          emitFinal();
+        } catch {
+          /* best-effort */
+        }
+        // An idle close in flight finishes and discards its own session.
+        return;
       }
+      await drain(s);
+      unwireSession(s);
       try {
-        unwireSession(session);
-        await session.close();
+        await s.close();
       } catch {
         /* best-effort */
       }
     },
   };
+}
+
+/** Resolve with `promise`, or give up waiting after `ms`. */
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

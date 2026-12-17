@@ -34,7 +34,7 @@ import {resolveWorkerIdentity} from "./identity"
 import {LC3Decoder} from "./lc3"
 import {Lc3Decoders} from "./decoders"
 import {createMockProvider} from "../providers/mock"
-import {createSonioxProvider} from "../providers/soniox"
+import {createSonioxProvider, sonioxClientReferenceId} from "../providers/soniox"
 import type {TranscriptionProvider, TranscriptEvent} from "../providers/provider"
 import {
   subscriptionKey,
@@ -205,6 +205,12 @@ let running = true
  * exercise routing / scaling / failover without depending on transcription.
  */
 const PROVIDER_KIND = process.env.AUDIO_PROVIDER ?? "soniox"
+/**
+ * The deployment these streams bill to, for Soniox's `client_reference_id`:
+ * the Doppler config (`prod`, `staging`, `dev`, `dev_debug`, ...), else the
+ * Core environment name Doppler syncs to every Cloud V2 config.
+ */
+const DEPLOYMENT = process.env.DOPPLER_CONFIG || process.env.CLOUD_CORE_ENVIRONMENT || "unknown"
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379"
 // Identity comes from `workerData` (set by pool.ts); see identity.ts for why
@@ -464,6 +470,7 @@ async function createProvider(mentraUserId: string, sub: AudioSubscription): Pro
         language: isTranslation ? (sourceLanguage as string) : langCode((sub as TranscriptionSubscription).language),
         languageHints,
         targetLanguage: isTranslation ? (target as string) : undefined,
+        clientReferenceId: sonioxClientReferenceId(DEPLOYMENT, subscriptionKey(sub)),
         onTranscript,
         onError,
       })
