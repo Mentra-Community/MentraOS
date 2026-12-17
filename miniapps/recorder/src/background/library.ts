@@ -20,7 +20,7 @@
 
 import type {BlobMeta, MiniappSession} from "@mentra/miniapp/background"
 
-import type {RecordingItem} from "../shared/types"
+import type {RecordingItem, TranscriptSegment} from "../shared/types"
 
 const ENTRY_PREFIX = "rec:"
 /** The manifest's setting that turns backup off (a workspace admin's, in Mentra Portal). */
@@ -36,6 +36,8 @@ interface Entry {
   item: RecordingItem
   /** True once the account has it (its record saved after its audio). */
   cloud: boolean
+  /** The item changed here (renamed) since the account's record was saved: the next sync saves it again. */
+  recordStale?: boolean
 }
 
 /** An entry's item, marked `cloud` once it is backed up. */
@@ -53,6 +55,7 @@ interface RecordSummary {
   sampleRate: number
   truncated?: boolean
   transcript?: string
+  segments?: TranscriptSegment[]
 }
 
 class BackendError extends Error {
@@ -76,7 +79,26 @@ export function itemOfBlob(m: BlobMeta): RecordingItem {
     sampleRate: Number(m.meta?.sampleRate ?? 0),
     truncated: m.meta?.truncated === true,
     transcript: typeof m.meta?.transcript === "string" ? m.meta.transcript : undefined,
+    segments: segmentsOf(m.meta?.segments),
   }
+}
+
+/** A blob's `segments` meta (JSON): the well-formed phrases, or undefined. */
+function segmentsOf(value: unknown): TranscriptSegment[] | undefined {
+  let parsed: unknown = value
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value)
+    } catch {
+      return undefined
+    }
+  }
+  if (!Array.isArray(parsed)) return undefined
+  const segments = parsed.filter(
+    (s): s is TranscriptSegment =>
+      !!s && typeof s.text === "string" && Number.isFinite(s.startMs) && Number.isFinite(s.endMs),
+  )
+  return segments.length ? segments : undefined
 }
 
 function itemOfRecord(r: RecordSummary): RecordingItem {
@@ -90,6 +112,7 @@ function itemOfRecord(r: RecordSummary): RecordingItem {
     sampleRate: r.sampleRate,
     truncated: r.truncated === true,
     transcript: r.transcript,
+    segments: segmentsOf(r.segments),
   }
 }
 
@@ -103,6 +126,22 @@ function blobMetaOf(item: RecordingItem): Record<string, string | number | boole
     ...(item.title ? {title: item.title} : {}),
     ...(item.truncated ? {truncated: true} : {}),
     ...(item.transcript ? {transcript: item.transcript} : {}),
+    ...(item.segments?.length ? {segments: JSON.stringify(item.segments)} : {}),
+  }
+}
+
+/** The record the account keeps of an item. */
+function recordOf(item: RecordingItem, bytes: number) {
+  return {
+    name: item.name,
+    title: item.title,
+    createdAt: item.createdAt,
+    durationMs: item.durationMs,
+    bytes,
+    sampleRate: item.sampleRate,
+    truncated: item.truncated === true,
+    transcript: item.transcript,
+    segments: item.segments,
   }
 }
 
@@ -205,6 +244,18 @@ export class RecordingLibrary {
   }
 
   /** Deletes a recording from the phone and from the account. */
+  /** Gives a recording a new title, here and, at the next sync, in the account. Null when there is no such recording. */
+  async rename(id: string, title: string): Promise<RecordingItem | null> {
+    const entry = this.entries.get(id)
+    if (!entry) return null
+    entry.item = {...entry.item, title}
+    entry.recordStale = true
+    await this.persist({[ENTRY_PREFIX + id]: JSON.stringify(entry)}, [])
+    this.onChange()
+    void this.requestSync()
+    return itemOfEntry(entry)
+  }
+
   async remove(id: string): Promise<void> {
     try {
       await this.session.blob.delete(id)
@@ -327,9 +378,11 @@ export class RecordingLibrary {
 
   private async backUp(): Promise<void> {
     for (const entry of [...this.entries.values()]) {
-      if (entry.cloud || this.stopped) continue
+      if (this.stopped) return
+      if (entry.cloud && !entry.recordStale) continue
       try {
-        await this.backUpOne(entry)
+        if (entry.cloud) await this.saveRecord(entry)
+        else await this.backUpOne(entry)
       } catch (err) {
         // One recording the backend refuses (400) waits on its own; anything else stops this sync to retry it.
         if (!(err instanceof BackendError && err.status === 400)) throw err
@@ -350,27 +403,32 @@ export class RecordingLibrary {
     )
     if (!link) return
     await this.session.blob.upload(id, link.url, {method: link.method ?? "PUT", headers: link.headers})
-    const item = itemOfBlob(blob)
-    await this.request("PUT", path, {
-      name: item.name,
-      title: item.title,
-      createdAt: item.createdAt,
-      durationMs: item.durationMs,
-      bytes: blob.bytes,
-      sampleRate: item.sampleRate,
-      truncated: item.truncated === true,
-      transcript: item.transcript,
-    })
+    // The index's item, which a rename may have changed since the blob was saved.
+    const sent = entry.item
+    await this.request("PUT", path, recordOf(sent, blob.bytes))
     if (this.entries.get(id) !== entry) {
       // Deleted or re-recorded while it uploaded: the delete waiting for it goes next.
       this.again = true
       return
     }
     entry.cloud = true
+    if (entry.item === sent) entry.recordStale = false
+    else this.again = true
     await this.persist({[ENTRY_PREFIX + id]: JSON.stringify(entry)}, [])
     // Backed up: the phone may trim it when it needs the room, and download it again when it's played.
     await this.session.blob.setCached(id, true).catch((err) => console.log("Recorder: setCached failed", err))
     this.onChange()
+  }
+
+  /** Saves a backed-up recording's record again (it was renamed here): its audio is already in the account. */
+  private async saveRecord(entry: Entry): Promise<void> {
+    const id = entry.item.id
+    const sent = entry.item
+    await this.request("PUT", `/api/recordings/${encodeURIComponent(id)}`, recordOf(sent, sent.bytes))
+    if (this.entries.get(id) !== entry) return
+    if (entry.item === sent) entry.recordStale = false
+    else this.again = true
+    await this.persist({[ENTRY_PREFIX + id]: JSON.stringify(entry)}, [])
   }
 
   private async pull(): Promise<void> {
@@ -386,6 +444,10 @@ export class RecordingLibrary {
         // On the phone and in the account (backed up from another install, or before the index knew it).
         if (!known.cloud && known.item.bytes === summary.bytes) {
           known.cloud = true
+          writes[ENTRY_PREFIX + summary.id] = JSON.stringify(known)
+        } else if (known.cloud && !known.recordStale && (summary.title ?? undefined) !== known.item.title) {
+          // Renamed on another phone.
+          known.item = {...known.item, title: summary.title}
           writes[ENTRY_PREFIX + summary.id] = JSON.stringify(known)
         }
         continue
@@ -404,6 +466,12 @@ export class RecordingLibrary {
       await this.session.blob.delete(entry.item.id).catch(() => {})
     }
     if (Object.keys(writes).length || removed.length) {
+      // Written as they are now: a rename while this pull waited on the backend is kept.
+      for (const key of Object.keys(writes)) {
+        const entry = this.entries.get(key.slice(ENTRY_PREFIX.length))
+        if (entry) writes[key] = JSON.stringify(entry)
+        else delete writes[key]
+      }
       await this.persist(writes, removed)
       this.onChange()
     }

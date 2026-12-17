@@ -141,6 +141,7 @@ function makeHarness(
   const writes: Uint8Array[] = []
   let committed = false
   let audioHandler: ((data: {data: string; sampleRate?: number}) => void) | null = null
+  let transcriptHandler: ((data: {text: string; isFinal: boolean}) => void) | null = null
   const writer = {
     key: "rec-test",
     write: mock(async (bytes: Uint8Array) => {
@@ -189,7 +190,12 @@ function makeHarness(
         return () => {}
       }),
     },
-    transcription: {on: mock(() => () => {})},
+    transcription: {
+      on: mock((handler: typeof transcriptHandler) => {
+        transcriptHandler = handler
+        return () => {}
+      }),
+    },
     speaker: {stop: speakerStop},
     display: {render: mock(async () => ({status: "rendered"}))},
   }
@@ -206,6 +212,15 @@ function makeHarness(
       playingId: string | null
     },
     getAudioHandler: () => audioHandler,
+    getTranscriptHandler: () => transcriptHandler,
+    /** An action as the phone calls it (the methods its handlers call; this harness doesn't start the controller). */
+    action: (id: "start_recording" | "rename_recording", params?: Record<string, unknown>) => {
+      const c = controller as unknown as {
+        startRecordingAction(title?: unknown): Promise<unknown>
+        renameRecordingAction(params: Record<string, unknown>): Promise<unknown>
+      }
+      return id === "start_recording" ? c.startRecordingAction(params?.title) : c.renameRecordingAction(params ?? {})
+    },
     send,
     speakerStop,
     writer,
@@ -330,9 +345,55 @@ describe("RecorderController recording edges", () => {
     expect(result).toEqual({
       status: "recording",
       recordingId: "rec-test",
+      title: expect.stringMatching(/^Recording — /),
       startedAt: expect.any(Number),
       paused: false,
     })
+  })
+
+  it("starts a recording with the title it is given, and checks it", async () => {
+    const h = makeHarness()
+    await expect(h.action("start_recording", {title: 5})).rejects.toThrow("title must be a string")
+    await expect(h.action("start_recording", {title: "x".repeat(201)})).rejects.toThrow()
+
+    expect(await h.action("start_recording", {title: "  Standup  "})).toMatchObject({recordingId: "rec-test", title: "Standup"})
+    await h.controller.stopRecording()
+    expect(h.writer.close).toHaveBeenCalledWith(expect.objectContaining({title: "Standup"}))
+  })
+
+  it("renames the recording being made, which is saved with its new title", async () => {
+    const h = makeHarness()
+    await h.action("start_recording")
+    await expect(h.action("rename_recording", {recording_id: "rec-test"})).rejects.toThrow("title is required")
+    expect(await h.action("rename_recording", {recording_id: "rec-test", title: "Design review"})).toMatchObject({
+      recording: {id: "rec-test", title: "Design review"},
+    })
+    await h.controller.stopRecording()
+    expect(h.writer.close).toHaveBeenCalledWith(expect.objectContaining({title: "Design review"}))
+    await expect(h.action("rename_recording", {recording_id: "rec-zzz", title: "Nope"})).rejects.toThrow("No recording rec-zzz")
+  })
+
+  it("saves each phrase with where it starts and ends in the audio", async () => {
+    const h = makeHarness()
+    await h.controller.startRecording()
+    const audio = h.getAudioHandler()!
+    const transcript = h.getTranscriptHandler()!
+    const second = Buffer.alloc(32000).toString("base64") // 1 s at 16 kHz, 16-bit mono
+    audio({data: second, sampleRate: 16000})
+    transcript({text: "hello", isFinal: false})
+    audio({data: second, sampleRate: 16000})
+    transcript({text: "hello world", isFinal: true})
+    audio({data: second, sampleRate: 16000})
+    transcript({text: "still talking", isFinal: false})
+    audio({data: second, sampleRate: 16000})
+    await h.controller.stopRecording()
+
+    const meta = h.writer.close.mock.calls[0]![0] as unknown as Record<string, unknown>
+    expect(meta.transcript).toBe("hello world still talking")
+    expect(JSON.parse(String(meta.segments))).toEqual([
+      {startMs: 1000, endMs: 2000, text: "hello world"},
+      {startMs: 3000, endMs: 4000, text: "still talking"},
+    ])
   })
 
   it("stops a recording action after saving the capture", async () => {

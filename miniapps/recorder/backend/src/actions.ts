@@ -4,7 +4,7 @@
  * 256 KB cap, Core's 1 MB): audio is a link, never bytes, and a long transcript is cut.
  */
 
-import {LibraryError, newestFirst, type Library, type RecordingRecord} from "./library"
+import {LibraryError, newestFirst, type Library, type RecordingRecord, type TranscriptSegment} from "./library"
 
 /** get_recording's longest transcript: about 150 KB, under the phone's 256 KB action result. */
 export const MAX_ACTION_TRANSCRIPT_CHARS = 150_000
@@ -81,8 +81,25 @@ export async function listRecordings(library: Library, userId: string, params: R
   }
 }
 
+/** The segments that fit get_recording's budget, each with its place as a clock ("1:05"). */
+function timedSegments(segments: TranscriptSegment[]) {
+  const out: Array<TranscriptSegment & {at: string}> = []
+  let chars = 0
+  for (const s of segments) {
+    chars += s.text.length + 40
+    if (chars > MAX_ACTION_TRANSCRIPT_CHARS) return {segments: out, cut: true}
+    out.push({at: clock(s.startMs), startMs: s.startMs, endMs: s.endMs, text: s.text})
+  }
+  return {segments: out, cut: false}
+}
+
+function flag(value: unknown): boolean {
+  return value === true || value === "true"
+}
+
 export async function getRecording(library: Library, userId: string, params: Record<string, unknown>) {
   const record = await library.get(userId, params.recording_id as string)
+  const timed = flag(params.timestamps) && record.segments?.length ? timedSegments(record.segments) : null
   const audio = await library.audioLink(userId, record.id).catch((error) => {
     if (error instanceof LibraryError && error.code === "not_found") return null
     throw error
@@ -96,10 +113,19 @@ export async function getRecording(library: Library, userId: string, params: Rec
     sampleRate: record.sampleRate,
     bytes: record.bytes,
     ...(record.truncated ? {truncated: true} : {}),
-    transcript: cut ? transcript.slice(0, MAX_ACTION_TRANSCRIPT_CHARS) : transcript,
-    ...(cut ? {transcriptCut: true, transcriptChars: transcript.length} : {}),
+    ...(timed
+      ? {segments: timed.segments, ...(timed.cut ? {transcriptCut: true, segmentCount: record.segments!.length} : {})}
+      : {
+          transcript: cut ? transcript.slice(0, MAX_ACTION_TRANSCRIPT_CHARS) : transcript,
+          ...(cut ? {transcriptCut: true, transcriptChars: transcript.length} : {}),
+        }),
     audio: audio && {url: audio.url, mimeType: audio.mimeType, bytes: audio.bytes, expiresAt: new Date(audio.expiresAt).toISOString()},
   }
+}
+
+/** The first phrase that holds the words searched for: where in the audio they are said. */
+function segmentWith(segments: TranscriptSegment[] | undefined, needle: string): TranscriptSegment | undefined {
+  return segments?.find((s) => s.text.toLowerCase().includes(needle))
 }
 
 function snippet(text: string, at: number, length: number): string {
@@ -122,7 +148,13 @@ export async function searchRecordings(library: Library, userId: string, params:
     const lower = transcript.toLowerCase()
     const phrase = lower.indexOf(query.toLowerCase())
     const at = phrase >= 0 ? phrase : lower.indexOf(words[0]!)
-    matches.push({...listed(record), transcriptPreview: undefined, ...(at >= 0 ? {snippet: snippet(transcript, at, phrase >= 0 ? query.length : words[0]!.length)} : {})})
+    const segment = at >= 0 ? segmentWith(record.segments, phrase >= 0 ? query.toLowerCase() : words[0]!) : undefined
+    matches.push({
+      ...listed(record),
+      transcriptPreview: undefined,
+      ...(at >= 0 ? {snippet: snippet(transcript, at, phrase >= 0 ? query.length : words[0]!.length)} : {}),
+      ...(segment ? {at: clock(segment.startMs), atMs: segment.startMs} : {}),
+    })
   }
   return {recordings: matches.slice(0, limit), total: matches.length}
 }

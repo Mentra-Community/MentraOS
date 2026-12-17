@@ -140,6 +140,79 @@ describe("RecordingLibrary", () => {
     expect(await second.session.blob.get("rec-a")).toBeNull()
   })
 
+  it("carries a recording's timed transcript to the account and to another phone", async () => {
+    const c = cloud()
+    const first = c.phone("u1")
+    await first.library.load()
+    const segments = [
+      {startMs: 0, endMs: 1200, text: "hello"},
+      {startMs: 1500, endMs: 2900, text: "world"},
+    ]
+    await first.session.blob.set("rec-a", new Uint8Array(100).fill(3), {
+      mimeType: "audio/wav",
+      name: "rec-a.wav",
+      meta: {title: "Recording rec-a", durationMs: 3000, sampleRate: 16000, transcript: "hello world", segments: JSON.stringify(segments)},
+    })
+    await first.library.saved()
+    await first.library.requestSync()
+    expect(first.library.items()[0]).toMatchObject({segments})
+
+    const second = c.phone("u1")
+    await second.library.load()
+    await second.library.requestSync()
+    expect(second.library.items()[0]).toMatchObject({id: "rec-a", segments})
+    const downloaded = await second.library.download("rec-a")
+    expect(JSON.parse(String(downloaded!.meta!.segments))).toEqual(segments)
+  })
+
+  it("renames a recording here, in the account, and on another phone", async () => {
+    const c = cloud()
+    const first = c.phone("u1")
+    await first.library.load()
+    await record(first.session, "rec-a", 1000)
+    await first.library.saved()
+    await first.library.requestSync()
+    const second = c.phone("u1")
+    await second.library.load()
+    await second.library.requestSync()
+
+    expect(await first.library.rename("rec-a", "Standup")).toMatchObject({id: "rec-a", title: "Standup", cloud: true})
+    expect(await first.library.rename("rec-zzz", "Nope")).toBeNull()
+    await first.library.requestSync()
+    expect(first.library.items()[0]).toMatchObject({title: "Standup", cloud: true})
+    // The audio isn't uploaded again: only the record is saved.
+    expect(c.requests.filter((r) => r.startsWith("PUT memory://")).length).toBe(1)
+
+    await second.library.requestSync()
+    expect(second.library.items()[0]).toMatchObject({title: "Standup"})
+    // The second phone's download carries the new title.
+    expect((await second.library.download("rec-a"))!.meta).toMatchObject({title: "Standup"})
+  })
+
+  it("keeps a rename made offline, and saves it once back online", async () => {
+    const c = cloud()
+    const p = c.phone("u1")
+    await p.library.load()
+    await record(p.session, "rec-a", 1000)
+    await p.library.saved()
+    await p.library.requestSync()
+    c.setOnline(false)
+    await p.library.rename("rec-a", "Offline name")
+    await p.library.requestSync()
+    expect(p.library.items()[0]).toMatchObject({title: "Offline name"})
+
+    c.setOnline(true)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await p.library.requestSync()
+    const other = c.phone("u1")
+    await other.library.load()
+    await other.library.requestSync()
+    expect(other.library.items()[0]).toMatchObject({title: "Offline name"})
+    // The first phone's next pull doesn't put the old title back.
+    await p.library.requestSync()
+    expect(p.library.items()[0]).toMatchObject({title: "Offline name"})
+  })
+
   it("sends a delete made offline when back online", async () => {
     const c = cloud()
     const p = c.phone("u1")

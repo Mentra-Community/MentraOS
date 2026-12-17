@@ -30,7 +30,7 @@ import {base64ToBytes, bytesToBase64} from "@mentra/miniapp/background"
 import type {AudioChunkData, BlobMeta, BlobWriter, MiniappSession, UnsubscribeFn} from "@mentra/miniapp/background"
 
 import type {Channels} from "../../shared/channels"
-import type {RecorderStatus, RecordingItem, Usage} from "../../shared/types"
+import {titleOf, type RecorderStatus, type RecordingItem, type TranscriptSegment, type Usage} from "../../shared/types"
 import {RecordingLibrary} from "../library"
 import {buildInfoChunk, buildWavHeader, pcmDurationMs, pcmPeakLevel, pcmRmsLevel, WAV_HEADER_BYTES} from "../wav"
 
@@ -81,6 +81,10 @@ export class RecorderController {
   private interimTranscript = ""
   /** Detected/active transcription language tag (e.g. "en-US"). */
   private lang = ""
+  /** The capture's transcript, phrase by phrase, where each is in the audio. */
+  private segments: TranscriptSegment[] = []
+  /** Where in the audio the phrase being heard began (its first words), or null between phrases. */
+  private segmentStartMs: number | null = null
   /** Shared start promise so duplicate UI/action starts create one writer. */
   private startPromise: Promise<void> | null = null
   /** True while a stop/cancel is finalizing the blob — blocks a new start from racing its state. */
@@ -204,8 +208,15 @@ export class RecorderController {
 
   private registerActions(): void {
     try {
-      this.unsubs.push(this.session.actions.handle("start_recording", () => this.startRecordingAction()))
+      this.unsubs.push(
+        this.session.actions.handle("start_recording", (params) =>
+          this.startRecordingAction((params as Record<string, unknown> | undefined)?.title),
+        ),
+      )
       this.unsubs.push(this.session.actions.handle("stop_recording", () => this.stopRecordingAction()))
+      this.unsubs.push(
+        this.session.actions.handle("rename_recording", (params) => this.renameRecordingAction(params as Record<string, unknown>)),
+      )
       for (const id of ROUTED_ACTIONS) {
         this.unsubs.push(this.session.actions.handle(id, (params) => this.library.action(id, params as Record<string, unknown>)))
       }
@@ -232,9 +243,10 @@ export class RecorderController {
 
   // ── Recording (capture in the miniapp) ─────────────────────────────────────
 
-  private async startRecordingAction(): Promise<{
+  private async startRecordingAction(title?: unknown): Promise<{
     status: "recording"
     recordingId: string
+    title: string
     startedAt: number
     paused: boolean
   }> {
@@ -245,13 +257,14 @@ export class RecorderController {
       throw new Error("The previous recording is still being saved")
     }
 
-    await this.startRecording()
+    await this.startRecording(titleOf(title))
     if (!this.recordingId || !this.lastStatus) {
       throw new Error("Failed to start recording")
     }
     return {
       status: "recording",
       recordingId: this.recordingId,
+      title: this.captureTitle,
       startedAt: this.lastStatus.startedAt,
       paused: this.lastStatus.paused === true,
     }
@@ -267,22 +280,49 @@ export class RecorderController {
     await this.stopRecording()
     return {
       status: "stopped",
-      recording: this.recordings.find((recording) => recording.id === recordingId) ?? null,
+      recording: listed(this.recordings.find((recording) => recording.id === recordingId) ?? null),
     }
   }
 
-  private startRecording(): Promise<void> {
+  private async renameRecordingAction(params: Record<string, unknown>): Promise<{recording: RecordingItem}> {
+    const id = typeof params?.recording_id === "string" ? params.recording_id : ""
+    if (!id) throw new Error("recording_id is required")
+    const title = titleOf(params.title)
+    if (!title) throw new Error("title is required")
+    // The one being recorded is named as it is saved.
+    if (id === this.recordingId) {
+      this.captureTitle = title
+      return {recording: {...(listed(this.library.item(id) ?? null) ?? this.liveItem(id)), title}}
+    }
+    const item = await this.library.rename(id, title)
+    if (!item) throw new Error(`No recording ${id}`)
+    return {recording: listed(item)!}
+  }
+
+  /** The recording being made, before the library has it. */
+  private liveItem(id: string): RecordingItem {
+    return {
+      id,
+      name: this.captureTitle,
+      createdAt: this.captureStartedAt,
+      bytes: WAV_HEADER_BYTES + this.capturedBytes,
+      durationMs: pcmDurationMs(this.capturedBytes, this.sampleRate),
+      sampleRate: this.sampleRate,
+    }
+  }
+
+  private startRecording(title?: string): Promise<void> {
     if (this.startPromise) return this.startPromise
     if (this.recordingId || this.finalizing) return Promise.resolve()
 
-    const start = this.beginRecording()
+    const start = this.beginRecording(title)
     this.startPromise = start.finally(() => {
       this.startPromise = null
     })
     return this.startPromise
   }
 
-  private async beginRecording(): Promise<void> {
+  private async beginRecording(givenTitle?: string): Promise<void> {
     // Recording and playback are mutually exclusive. Stop synchronously before
     // opening the writer so no old clip keeps playing over the new capture.
     this.stopPlay()
@@ -291,7 +331,7 @@ export class RecorderController {
       // ICRD date tag so they all agree.
       const startedAt = new Date()
       const fileName = makeName(startedAt)
-      const title = makeTitle(startedAt)
+      const title = givenTitle ?? makeTitle(startedAt)
       const writer = await this.session.blob.createWriteStream(makeKey(), {
         mimeType: "audio/wav",
         name: fileName,
@@ -316,6 +356,8 @@ export class RecorderController {
       this.finalTranscript = ""
       this.interimTranscript = ""
       this.lang = ""
+      this.segments = []
+      this.segmentStartMs = null
       this.drainChain = Promise.resolve()
 
       this.micUnsub = this.session.mic.onAudioChunk((d) => this.onChunk(d))
@@ -445,6 +487,19 @@ export class RecorderController {
     if (!t) return
     this.finalTranscript = this.finalTranscript ? `${this.finalTranscript} ${t}` : t
     this.interimTranscript = ""
+    this.endSegment(t)
+  }
+
+  /** Where the capture is in its audio, in ms: what was recorded so far, pauses left out. */
+  private audioMs(): number {
+    return pcmDurationMs(this.capturedBytes, this.sampleRate)
+  }
+
+  /** A phrase is final: it spans from its first words to now. */
+  private endSegment(text: string): void {
+    const endMs = this.audioMs()
+    this.segments.push({startMs: Math.min(this.segmentStartMs ?? endMs, endMs), endMs, text})
+    this.segmentStartMs = null
   }
 
   /** Re-arm the mic + transcription feeds and continue appending. */
@@ -498,9 +553,13 @@ export class RecorderController {
     // transcript can't gain words with no matching recorded audio.
     if (!this.recordingId || this.paused) return
     if (d.language) this.lang = d.language
+    if (this.segmentStartMs === null && d.text.trim()) this.segmentStartMs = this.audioMs()
     if (d.isFinal) {
       const t = d.text.trim()
-      if (t) this.finalTranscript = this.finalTranscript ? `${this.finalTranscript} ${t}` : t
+      if (t) {
+        this.finalTranscript = this.finalTranscript ? `${this.finalTranscript} ${t}` : t
+        this.endSegment(t)
+      }
       this.interimTranscript = ""
     } else {
       this.interimTranscript = d.text
@@ -549,6 +608,8 @@ export class RecorderController {
       this.micUnsub = null
       this.unsubscribeTranscription()
       const transcript = `${this.finalTranscript} ${this.interimTranscript}`.trim()
+      // Words not yet final when it stopped are its last phrase.
+      if (this.interimTranscript.trim()) this.endSegment(this.interimTranscript.trim())
       // Snapshot title/date before resetCapture() clears them below.
       const title = this.captureTitle
       const startedAt = this.captureStartedAt
@@ -583,6 +644,7 @@ export class RecorderController {
         // UI can show a "capped" badge.
         if (this.writeErrored) meta.truncated = true
         if (transcript) meta.transcript = transcript
+        if (this.segments.length) meta.segments = JSON.stringify(this.segments)
         await writer.close(meta)
       } catch (err) {
         console.log("Recorder: finalize failed", err)
@@ -664,6 +726,8 @@ export class RecorderController {
     this.finalTranscript = ""
     this.interimTranscript = ""
     this.lang = ""
+    this.segments = []
+    this.segmentStartMs = null
     this.lastStatus = null
   }
 
@@ -682,7 +746,7 @@ export class RecorderController {
   /** The library's list, to the screen. */
   private publishList(): void {
     this.recordings = this.library.items()
-    this.ui?.send("rec:list", {recordings: this.recordings, usage: this.usage})
+    this.ui?.send("rec:list", {recordings: this.recordings.map((r) => listed(r)!), usage: this.usage})
   }
 
   private async remove(id: string): Promise<void> {
@@ -820,6 +884,13 @@ export class RecorderController {
 }
 
 /** A stable storage key for one recording. */
+/** A recording as the screen's list and the actions show it: without its timed segments, which can be long. */
+function listed(item: RecordingItem | null): RecordingItem | null {
+  if (!item?.segments) return item
+  const {segments: _segments, ...rest} = item
+  return rest
+}
+
 function makeKey(): string {
   return `rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }

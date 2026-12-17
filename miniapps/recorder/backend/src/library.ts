@@ -24,12 +24,21 @@ export interface RecordingRecord {
   /** True when the phone's storage quota cut the recording short. */
   truncated?: boolean
   transcript?: string
+  /** The transcript's phrases, each with where it starts and ends in the audio. */
+  segments?: TranscriptSegment[]
   /** Epoch ms the backend saved the record. */
   savedAt: number
 }
 
+/** One phrase of a transcript, at milliseconds into the audio. */
+export interface TranscriptSegment {
+  startMs: number
+  endMs: number
+  text: string
+}
+
 /** A record without its transcript, for lists. */
-export type RecordingSummary = Omit<RecordingRecord, "transcript"> & {hasTranscript: boolean}
+export type RecordingSummary = Omit<RecordingRecord, "transcript" | "segments"> & {hasTranscript: boolean}
 
 export class LibraryError extends Error {
   constructor(
@@ -47,6 +56,8 @@ export const RECORDING_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 export const MAX_AUDIO_BYTES = 4 * 1024 * 1024 * 1024
 export const MAX_TRANSCRIPT_CHARS = 2_000_000
 export const MAX_TITLE_CHARS = 300
+export const MAX_SEGMENTS = 50_000
+export const MAX_SEGMENT_CHARS = 10_000
 export const AUDIO_CONTENT_TYPE = "audio/wav"
 /** How long a presigned upload or download link works. */
 export const LINK_SECONDS = 15 * 60
@@ -85,6 +96,7 @@ export function parseRecord(id: string, input: unknown, now = Date.now()): Recor
   if (!finite(r.sampleRate, 0, 384_000)) throw bad("sampleRate")
   if (r.truncated !== undefined && typeof r.truncated !== "boolean") throw bad("truncated")
   if (r.transcript !== undefined && (typeof r.transcript !== "string" || r.transcript.length > MAX_TRANSCRIPT_CHARS)) throw bad("transcript")
+  const segments = r.segments === undefined ? undefined : parseSegments(r.segments, bad)
   return {
     id,
     ...(typeof r.title === "string" && r.title.trim() ? {title: r.title.trim()} : {}),
@@ -95,8 +107,27 @@ export function parseRecord(id: string, input: unknown, now = Date.now()): Recor
     sampleRate: Math.round(r.sampleRate),
     ...(r.truncated === true ? {truncated: true} : {}),
     ...(typeof r.transcript === "string" && r.transcript.trim() ? {transcript: r.transcript.trim()} : {}),
+    ...(segments?.length ? {segments} : {}),
     savedAt: now,
   }
+}
+
+/** A record's segments, checked: blank phrases are dropped. */
+function parseSegments(input: unknown, bad: (field: string) => LibraryError): TranscriptSegment[] {
+  if (!Array.isArray(input) || input.length > MAX_SEGMENTS) throw bad("segments")
+  const segments: TranscriptSegment[] = []
+  let chars = 0
+  for (const s of input) {
+    const seg = s as Record<string, unknown> | null
+    if (!seg || typeof seg !== "object") throw bad("segments")
+    const {startMs, endMs, text} = seg
+    if (!finite(startMs, 0, 1e10) || !finite(endMs, startMs, 1e10)) throw bad("segments")
+    if (typeof text !== "string" || text.length > MAX_SEGMENT_CHARS) throw bad("segments")
+    chars += text.length
+    if (chars > MAX_TRANSCRIPT_CHARS) throw bad("segments")
+    if (text.trim()) segments.push({startMs: Math.round(startMs), endMs: Math.round(endMs), text: text.trim()})
+  }
+  return segments
 }
 
 function isRecord(value: unknown): value is RecordingRecord {
@@ -105,7 +136,7 @@ function isRecord(value: unknown): value is RecordingRecord {
 }
 
 export function summaryOf(record: RecordingRecord): RecordingSummary {
-  const {transcript, ...rest} = record
+  const {transcript, segments: _segments, ...rest} = record
   return {...rest, hasTranscript: !!transcript}
 }
 

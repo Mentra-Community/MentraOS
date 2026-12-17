@@ -173,6 +173,64 @@ describe("routed actions", () => {
     expect((await t.call("POST", "/mcp/get_recording", "u1", {})).body.error.code).toBe("invalid_arguments")
   })
 
+  test("get_recording with timestamps has each phrase and when it was said", async () => {
+    const t = setup()
+    const segments = [
+      {startMs: 0, endMs: 1200, text: "Good morning."},
+      {startMs: 65_000, endMs: 67_500, text: "Budget is due Friday."},
+    ]
+    await backUp(t, "u1", "rec-a", 1, {transcript: "Good morning. Budget is due Friday.", segments})
+    await backUp(t, "u1", "rec-b", 2, {transcript: "No times kept."})
+    const plain = await t.call("POST", "/mcp/get_recording", "u1@mcp:claude", {recording_id: "rec-a"})
+    expect(plain.body.result.transcript).toBe("Good morning. Budget is due Friday.")
+    expect(plain.body.result).not.toHaveProperty("segments")
+    const timed = await t.call("POST", "/mcp/get_recording", "u1@mcp:claude", {recording_id: "rec-a", timestamps: true})
+    expect(timed.body.result.segments).toEqual([
+      {at: "0:00", startMs: 0, endMs: 1200, text: "Good morning."},
+      {at: "1:05", startMs: 65_000, endMs: 67_500, text: "Budget is due Friday."},
+    ])
+    expect(timed.body.result).not.toHaveProperty("transcript")
+    // A recording without times answers its text.
+    const old = await t.call("POST", "/mcp/get_recording", "u1", {recording_id: "rec-b", timestamps: true})
+    expect(old.body.result.transcript).toBe("No times kept.")
+    // Lists don't carry segments.
+    const list = await t.call("GET", "/api/recordings", "u1")
+    expect(list.body.recordings[1]).not.toHaveProperty("segments")
+    expect(list.body.recordings[1].hasTranscript).toBe(true)
+  })
+
+  test("segments are checked", async () => {
+    const t = setup()
+    await t.call("POST", "/api/recordings/rec-a/upload", "u1", {bytes: 1000})
+    t.store.put(audioKey("u1", "rec-a"), 1000)
+    for (const segments of [
+      "x",
+      [{startMs: 5, endMs: 1, text: "backwards"}],
+      [{startMs: -1, endMs: 1, text: "before"}],
+      [{startMs: 0, endMs: 1, text: 3}],
+      [null],
+    ]) {
+      expect((await t.call("PUT", "/api/recordings/rec-a", "u1", record("rec-a", 1, {segments}))).status).toBe(400)
+    }
+    const saved = await t.call("PUT", "/api/recordings/rec-a", "u1", record("rec-a", 1, {segments: [{startMs: 0, endMs: 1, text: "  "}, {startMs: 1, endMs: 2, text: " hi "}]}))
+    expect(saved.status).toBe(200)
+    const got = await t.call("POST", "/mcp/get_recording", "u1", {recording_id: "rec-a", timestamps: true})
+    expect(got.body.result.segments).toEqual([{at: "0:00", startMs: 1, endMs: 2, text: "hi"}])
+  })
+
+  test("search_recordings says when in the recording a match is said", async () => {
+    const t = setup()
+    await backUp(t, "u1", "rec-1", 1, {
+      transcript: "Hello there. The budget moved.",
+      segments: [
+        {startMs: 0, endMs: 900, text: "Hello there."},
+        {startMs: 3_000, endMs: 4_000, text: "The budget moved."},
+      ],
+    })
+    const found = await t.call("POST", "/mcp/search_recordings", "u1", {query: "budget"})
+    expect(found.body.result.recordings[0]).toMatchObject({recordingId: "rec-1", at: "0:03", atMs: 3_000})
+  })
+
   test("search_recordings finds every word in titles and transcripts, with a snippet", async () => {
     const t = setup()
     await backUp(t, "u1", "rec-1", 1, {transcript: "We talked about the quarterly budget and hiring."})
