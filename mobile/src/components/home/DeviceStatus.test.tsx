@@ -489,6 +489,17 @@ describe("the closed ring's spoken value", () => {
     expect(screen.queryByTestId("home.glasses.reconnecting")).toBeNull()
   })
 
+  it("shows a bolt on the ring and the card's battery while the glasses charge, and none otherwise", () => {
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({battery: 100, charging: true}))
+    const charging = render(<GlassesStatus defaultOpen />)
+    expect(charging.getByTestId("home.glasses.charging")).toBeTruthy()
+    expect(charging.getByTestId("home.glasses.ring.charging")).toBeTruthy()
+    ;(engine.glasses.status as jest.Mock).mockReturnValue(status({battery: 100}))
+    const notCharging = render(<GlassesStatus defaultOpen />)
+    expect(notCharging.queryByTestId("home.glasses.charging")).toBeNull()
+    expect(notCharging.queryByTestId("home.glasses.ring.charging")).toBeNull()
+  })
+
   it("does not go round while the glasses are just disconnected", () => {
     ;(engine.glasses.status as jest.Mock).mockReturnValue(status({state: "disconnected", fullyBooted: false}))
     const screen = render(<GlassesStatus />)

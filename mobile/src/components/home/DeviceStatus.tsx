@@ -249,8 +249,19 @@ export const batteryColor = (level: number): string => (level < 15 ? "#ef4444" :
 export const batteryFillWidth = (level: number): number =>
   Math.max(3.2, (21.4 * Math.min(100, Math.max(0, level))) / 100)
 
-/** The battery, filled to its level; with no level (glasses not connected) only its outline. */
-const BatteryGlyph = ({level, outline}: {level: number | null; outline: string}) => (
+/** The battery, filled to its level; with no level (glasses not connected) only its outline. While charging, a bolt
+ * across it, cut out of the fill by the background's color. */
+const BatteryGlyph = ({
+  level,
+  outline,
+  charging = false,
+  knockout,
+}: {
+  level: number | null
+  outline: string
+  charging?: boolean
+  knockout?: string
+}) => (
   <Svg width={31} height={15} viewBox="0 0 31 15" fill="none">
     <Rect
       x={0.75}
@@ -266,6 +277,16 @@ const BatteryGlyph = ({level, outline}: {level: number | null; outline: string})
       <Rect x={2.8} y={2.8} width={batteryFillWidth(level)} height={9.4} rx={2.4} fill={batteryColor(level)} />
     )}
     <Path d="M28.3 5v5c1.1-.4 1.9-1.4 1.9-2.5S29.4 5.4 28.3 5z" fill={outline} fillOpacity={0.42} />
+    {charging && (
+      <Path
+        testID="home.glasses.charging"
+        d="M14.9 1.9 9.4 8.4h3.7l-1.2 4.7 5.6-6.6h-3.8z"
+        fill={outline}
+        stroke={knockout}
+        strokeWidth={knockout ? 1.1 : 0}
+        strokeLinejoin="round"
+      />
+    )}
   </Svg>
 )
 
@@ -636,7 +657,12 @@ export const GlassesStatus = ({
             </Pressable>
           )}
           <View className="flex-row items-center gap-1.5" style={{opacity: showLevel ? 1 : GREYED}}>
-            <BatteryGlyph level={showLevel ? level : null} outline={theme.colors.foreground} />
+            <BatteryGlyph
+              level={showLevel ? level : null}
+              outline={theme.colors.foreground}
+              charging={showLevel && card.charging}
+              knockout={theme.colors.background}
+            />
             <Text
               className="text-secondary-foreground text-sm font-medium"
               style={{width: PERCENT_WIDTH, fontVariant: ["tabular-nums"]}}
@@ -767,6 +793,14 @@ export const GlassesStatus = ({
               animatedProps={arcProps}
             />
           </Svg>
+        )}
+        {showLevel && !card.simulated && card.charging && (
+          <View
+            testID="home.glasses.ring.charging"
+            className="absolute bg-background rounded-full items-center justify-center"
+            style={{width: 20, height: 20, left: (RING - 20) / 2, bottom: -8}}>
+            <Icon name="bolt" size={13} color={batteryColor(level)} />
+          </View>
         )}
         {!card.ready && !card.simulated && !reconnecting && (
           <View
