@@ -1,0 +1,65 @@
+import {expect, mock, test} from 'bun:test';
+
+mock.module('@mentra/engine/bluetooth-sdk', () => ({default: {}}));
+mock.module('expo-audio', () => ({createAudioPlayer: () => undefined}));
+mock.module('expo-file-system', () => ({File: class {}, Paths: {}}));
+
+const {heardAbove, pcmSamples, speakerVerdict, toneLevel} = await import('./hardwareChecks');
+
+test('pcmSamples reads mic bytes as 16-bit little-endian samples', () => {
+  expect([...pcmSamples(Uint8Array.from([0x34, 0x12, 0xff, 0xff]))]).toEqual([0x1234, -1]);
+});
+
+test('toneLevel measures a 1 kHz tone and ignores another frequency', () => {
+  const tone = Int16Array.from({length: 16_000}, (_, i) => Math.round(Math.sin((2 * Math.PI * 1000 * i) / 16_000) * 16_384));
+  expect(Math.round(toneLevel(tone, 1000))).toBe(-6);
+  expect(toneLevel(tone, 1500)).toBeLessThan(-60);
+});
+
+const {imageStats, jpegSize} = await import('./image');
+
+test('jpegSize reads the frame header', () => {
+  // SOI, an APP0 segment of 4 bytes, then SOF0 for 1280x960.
+  const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, 0x03, 0xc0, 0x05, 0x00, 3, 0, 0, 0]);
+  expect(jpegSize(bytes)).toEqual({width: 1280, height: 960});
+});
+
+test('imageStats tells a sharp checkerboard from a flat gray', () => {
+  const size = 16;
+  const image = (pixel: (x: number, y: number) => number) =>
+    Uint8Array.from({length: size * size * 4}, (_, i) => (i % 4 === 3 ? 255 : pixel((i >> 2) % size, Math.floor((i >> 2) / size))));
+  const flat = imageStats(image(() => 128), size, size);
+  const checker = imageStats(image((x, y) => ((x + y) % 2 ? 255 : 0)), size, size);
+  expect(flat.contrast).toBe(0);
+  expect(checker.contrast).toBeGreaterThan(100);
+  expect(checker.sharpness).toBeGreaterThan(flat.sharpness + 1000);
+});
+
+test('a speaker tone needs a measured level', () => {
+  expect(heardAbove(-Infinity, -Infinity)).toBe(false);
+  expect(heardAbove(-Infinity, -60)).toBe(false);
+});
+
+test('a speaker tone needs the margin over the room', () => {
+  expect(heardAbove(-30, -60)).toBe(true);
+  expect(heardAbove(-50, -60)).toBe(false);
+  expect(heardAbove(-30, -Infinity)).toBe(true);
+});
+
+test('the Speakers row names each failed side and why', () => {
+  const levels = {room: -70, left: -30, right: -75};
+  expect(speakerVerdict(levels, [], false)).toEqual({
+    pass: false,
+    detail: expect.objectContaining({text: '{faults} (L {left}, R {right}, room {room} dB)'}),
+  });
+  expect(JSON.stringify(speakerVerdict(levels, [], false))).toContain('Right speaker not heard');
+  expect(JSON.stringify(speakerVerdict(levels, ['amplifier_right'], false))).toContain('Right amplifier not detected');
+  expect(JSON.stringify(speakerVerdict(levels, ['amplifier_left', 'amplifier_right'], false))).toContain('Left amplifier not detected');
+  expect(speakerVerdict({room: -70, left: -30, right: -30}, [], false).pass).toBe(true);
+  expect(JSON.stringify(speakerVerdict(levels, [], true))).toContain("Can't measure");
+  // Unchecked amplifiers (not started yet) or no report are no fault and no pass: the tones decide.
+  for (const faults of [['amplifiers_unchecked'], undefined]) {
+    expect(JSON.stringify(speakerVerdict(levels, faults, false))).toContain('Right speaker not heard');
+    expect(JSON.stringify(speakerVerdict(levels, faults, false))).not.toContain('amplifier');
+  }
+});

@@ -224,8 +224,10 @@ mock.module("@mentra/crust", () => ({default: {}, nativeHttpRequest: async () =>
 
 let authCallback: ((event: string, session: {token?: string | null} | null) => void) | null = null
 const endpoints = {current: {core: CORE_X, runtime: RUNTIME} as {core?: string; runtime: string}}
+/** An app that never signs in, like Mentra QC, configures an empty auth. */
+let signedOut = false
 mock.module("../../runtime/bootstrap", () => ({
-  getAuth: () => ({
+  getAuth: () => (signedOut ? {} : {
     getSubjectToken: async () => ({token: "subject", type: "mentra"}),
     getRuntimeToken: async () => "runtime-token",
     onStateChange: (callback: typeof authCallback) => {
@@ -333,6 +335,20 @@ describe("an iOS network path change", () => {
     emitNative("network_path_changed", {type: "network_path_changed", from: "a", to: "b"})
     expect(runtime.reconnectNow).toHaveBeenCalledTimes(1)
     expect(nativeListeners.get("network_path_changed")?.size ?? 0).toBe(0)
+  })
+})
+
+describe("an app that never signs in", () => {
+  test("starts without a cloud client instead of failing", () => {
+    signedOut = true
+    try {
+      const built = FakeCloudClient.built.length
+      expect(() => cloudClientService.init()).not.toThrow()
+      expect(FakeCloudClient.built.length).toBe(built)
+      expect(cloudClientService.getCoreSession()).toBeNull()
+    } finally {
+      signedOut = false
+    }
   })
 })
 

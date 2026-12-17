@@ -1,0 +1,106 @@
+{
+  "expo": {
+    "name": "Mentra QC",
+    "slug": "mentra-live-2-qc",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/app-icon.png",
+    "splash": {
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.mentra.qc",
+      "entitlements": {
+        "com.apple.developer.networking.HotspotConfiguration": true,
+        "com.apple.developer.networking.wifi-info": true
+      },
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "audio"
+        ],
+        "NSBluetoothAlwaysUsageDescription": "Mentra QC uses Bluetooth to connect to smart glasses.",
+        "NSBluetoothPeripheralUsageDescription": "Mentra QC uses Bluetooth to connect to smart glasses.",
+        "NSCameraUsageDescription": "Mentra QC can trigger camera capture on connected smart glasses.",
+        "NSLocalNetworkUsageDescription": "Mentra QC can talk to local media upload and streaming preview servers.",
+        "NSMicrophoneUsageDescription": "Mentra QC can stream microphone audio from connected smart glasses.",
+        "NSPhotoLibraryUsageDescription": "Mentra QC can save photos from connected smart glasses to your photo library."
+      }
+    },
+    "android": {
+      "package": "com.mentra.qc",
+      "softwareKeyboardLayoutMode": "pan",
+      "blockedPermissions": [
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE"
+      ],
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.NEARBY_WIFI_DEVICES",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.INTERNET",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "./plugins/withAndroid16KbPageSize",
+      [
+        "@mentra/bluetooth-sdk",
+        {
+          "node": true
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "16.4"
+          },
+          "android": {
+            "minSdkVersion": 33,
+            "enableMinifyInReleaseBuilds": false,
+            "usesCleartextTraffic": true,
+            "packagingOptions": {
+              "exclude": [
+                "**/libcoder.so"
+              ],
+              "pickFirst": [
+                "**/libc++_shared.so",
+                "**/libonnxruntime.so",
+                "**/libonnxruntime4j_jni.so"
+              ]
+            }
+          }
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#ffffff",
+          "image": "./assets/glasses/mentra_live.png",
+          "imageWidth": 200
+        }
+      ],
+      "expo-video",
+      "react-native-wifi-reborn",
+      "./plugins/withConnectedDeviceForegroundService"
+    ]
+  }
+}

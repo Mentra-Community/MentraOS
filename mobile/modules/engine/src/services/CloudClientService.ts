@@ -575,16 +575,13 @@ function stopLc3FrameSizeWatcher(): void {
   lc3FrameSizeUnsubscribe = null
 }
 
-function construct(): void {
-  ensureTransports()
-
-  const endpoints = resolveEndpoints()
-  console.log(`${LOG_TAG}: endpoints ${JSON.stringify(endpoints)}`)
-
+/** How the client authenticates to the Runtime: the host's token, the local dev token, or Core's. Null when the host
+ * configured none of them, as an app that never signs in does (Mentra QC). */
+function runtimeAuth(endpoints: {core?: string; runtime: string}) {
   const configuredAuth = getAuth()
   if (!configuredAuth) throw new Error("cloudClient: engine.configure({auth}) not called")
   const coreAuth = configuredAuth.getSubjectToken ? {getSubjectToken} : undefined
-  const auth = configuredAuth.getRuntimeToken
+  return configuredAuth.getRuntimeToken
     ? {
         ...(coreAuth && endpoints.core ? {core: coreAuth} : {}),
         runtime: {getToken: configuredAuth.getRuntimeToken},
@@ -597,6 +594,15 @@ function construct(): void {
       : coreAuth && endpoints.core
         ? {core: coreAuth, runtime: {source: "core" as const}}
         : null
+}
+
+function construct(): void {
+  ensureTransports()
+
+  const endpoints = resolveEndpoints()
+  console.log(`${LOG_TAG}: endpoints ${JSON.stringify(endpoints)}`)
+
+  const auth = runtimeAuth(endpoints)
   if (!auth) throw new Error("cloudClient: no Runtime authentication mode is configured")
 
   client = new CloudClient({
@@ -742,6 +748,11 @@ export const cloudClientService = {
    */
   init(): void {
     if (client) return
+    // Signed out for good: an app that never signs in runs its local services without the cloud client.
+    if (!runtimeAuth(resolveEndpoints())) {
+      console.log(`${LOG_TAG}: no Runtime authentication configured; the cloud client stays off`)
+      return
+    }
     ensureAuthWatch()
     ensureNetworkPathWatch()
     construct()

@@ -11,6 +11,7 @@ import {
   selectIssyncing,
   selectGlassesGalleryStatus,
 } from "../stores/gallerySync"
+import {cameraRollExportCoordinator} from "../services/asg/cameraRollExportCoordinator"
 import {gallerySyncService} from "../services/asg/gallerySyncService"
 import {onGalleryNotice, type GalleryNotice} from "../services/asg/galleryNotices"
 
@@ -60,6 +61,8 @@ export const gallery = {
   cancel: (): Promise<void> => gallerySyncService.cancelSync(),
   /** Ask glasses to refresh their gallery summary counts. */
   refreshStatus: (): Promise<void> => gallerySyncService.queryGlassesGalleryStatus(),
+  /** Whether synced photos and videos are also saved to the phone's camera roll (on by default; the app keeps them either way). */
+  setSaveToCameraRoll: (enabled: boolean): Promise<void> => cameraRollExportCoordinator.setEnabled(enabled),
   /** Remove local files from the current gallery queue after host-owned deletion UI completes. */
   removeFilesFromQueue: (fileNames: string[]): void => useGallerySyncStore.getState().removeFilesFromQueue(fileNames),
   /** Clear the current gallery sync queue after host-owned bulk deletion completes. */

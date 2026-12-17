@@ -28,8 +28,9 @@ export function mentraOsPath(filename, repository) {
 export const MONOREPO_PR_BUILD_PATHS = [
   "mentra_live/bes/*",
   "testing/*",
-  // The Bluetooth example app, built beside the Mentra App.
+  // The apps of the examples workspace, built beside the Mentra App.
   "public/mentraos/examples/bluetooth/react-native/*",
+  "public/mentraos/examples/mentra-live-2-qc/*",
   "public/mentraos/examples/package.json",
   "public/mentraos/examples/bun.lock",
   "public/mentraos/examples/patches/*",

@@ -299,6 +299,62 @@
         "typescript": "~5.9.2",
       },
     },
+    "mentra-live-2-qc": {
+      "name": "mentra-live-2-qc",
+      "version": "0.1.0",
+      "dependencies": {
+        "@craftzdog/react-native-buffer": "^6.1.2",
+        "@dr.pogodin/react-native-fs": "^2.37.0",
+        "@mentra/bluetooth-sdk": "workspace:*",
+        "@mentra/engine": "workspace:*",
+        "@react-native-community/netinfo": "12.0.1",
+        "axios": "^1.13.6",
+        "expo": "~58.1.1",
+        "expo-application": "~58.1.2",
+        "expo-asset": "~58.0.21",
+        "expo-audio": "~58.0.12",
+        "expo-battery": "~58.0.4",
+        "expo-build-properties": "~58.0.12",
+        "expo-calendar": "~58.0.8",
+        "expo-clipboard": "~58.0.4",
+        "expo-constants": "~58.0.16",
+        "expo-dev-client": "~58.0.22",
+        "expo-device": "~58.0.5",
+        "expo-document-picker": "~58.0.5",
+        "expo-file-system": "~58.0.16",
+        "expo-linear-gradient": "~58.0.4",
+        "expo-location": "~58.0.24",
+        "expo-notifications": "~58.1.11",
+        "expo-secure-store": "~58.0.3",
+        "expo-splash-screen": "~58.0.15",
+        "expo-task-manager": "~58.0.15",
+        "expo-video": "~58.0.14",
+        "jpeg-js": "^0.4.4",
+        "react": "19.3.0",
+        "react-native": "0.88.1",
+        "react-native-ble-manager": "^12.4.4",
+        "react-native-localize": "^3.7.0",
+        "react-native-mmkv": "4.3.2",
+        "react-native-nitro-bg-timer": "^0.2.0",
+        "react-native-nitro-modules": "^0.37.2",
+        "react-native-permissions": "^5.5.1",
+        "react-native-reanimated": "4.7.1",
+        "react-native-safe-area-context": "~5.11.1",
+        "react-native-share": "^12.2.5",
+        "react-native-udp": "^4.1.7",
+        "react-native-webview": "14.0.1",
+        "react-native-wifi-reborn": "4.14.1",
+        "react-native-worklets": "0.13.0",
+        "react-native-zip-archive": "7.1.1",
+        "zustand": "^5.0.11",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.3.14",
+        "@types/react": "~19.3.0",
+        "typescript": "~6.0.3",
+        "ws": "^8.20.1",
+      },
+    },
     "oem-app": {
       "name": "example-oem-app",
       "version": "1.0.0",
@@ -1767,6 +1823,8 @@
 
     "joi": ["joi@17.13.8", "", { "dependencies": { "@hapi/hoek": "^9.3.0", "@hapi/topo": "^5.1.0", "@sideway/address": "^4.1.5", "@sideway/formula": "^3.0.1", "@sideway/pinpoint": "^2.0.0" } }, "sha512-iPKOGmiRw1jxf/JOPwxmCcUQAOdF359mdzYiP2DJ+TMX0YK2zjK3D+zYOaGjpumWxOFF/l2xVWjRVK5bGSLdEw=="],
 
+    "jpeg-js": ["jpeg-js@0.4.4", "", {}, "sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg=="],
+
     "js-tokens": ["js-tokens@4.0.0", "", {}, "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ=="],
 
     "js-yaml": ["js-yaml@4.3.0", "", { "dependencies": { "argparse": "^2.0.1" }, "bin": { "js-yaml": "bin/js-yaml.js" } }, "sha512-1td788aAnnZ5qs7V2QIRl1owjtYpbKt749Y3xauqQgwIIGF/xXWz1wMTEBx5O3LK3lXLVuqXPdPxj2BoFHaW9Q=="],
@@ -1876,6 +1934,8 @@
     "mentra-bluetooth-sdk-rn-example": ["mentra-bluetooth-sdk-rn-example@workspace:bluetooth/react-native"],
 
     "mentra-elevenlabs-audio-repro": ["mentra-elevenlabs-audio-repro@workspace:bluetooth/react-native-elevenlabs-audio"],
+
+    "mentra-live-2-qc": ["mentra-live-2-qc@workspace:mentra-live-2-qc"],
 
     "merge-stream": ["merge-stream@2.0.0", "", {}, "sha512-abv/qOcuPfk3URPfDzmZU1LKmuw8kT+0nIHvKrKgFrwifol/doWcdA4ZqsWQ8ENrFKkd67Mfpo/LovbIUsbt3w=="],
 
@@ -2852,6 +2912,8 @@
     "mentra-bluetooth-sdk-rn-example/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "mentra-elevenlabs-audio-repro/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "mentra-live-2-qc/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "metro/accepts": ["accepts@2.0.0", "", { "dependencies": { "mime-types": "^3.0.0", "negotiator": "^1.0.0" } }, "sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng=="],
 

@@ -470,7 +470,7 @@ test("the monorepo maps its layout to MentraOS's paths, and no miniapp requires 
     "public/mentraos/.github/scripts/pr-ios-artifacts.mjs", "mentra_live/bes/src/main.c", ".github/workflows/bes.yml",
     ".github/ci/asg-build-identity.mjs", "testing/routines/example.md",
     "public/mentraos/cloud-v2/packages/protocol/src/index.ts", "public/mentraos/examples/bluetooth/react-native/src/App.tsx",
-    "public/mentraos/examples/bun.lock"])
+    "public/mentraos/examples/mentra-live-2-qc/src/App.tsx", "public/mentraos/examples/bun.lock"])
     assert.equal(iosBuildRequired([{filename}], monorepo), true, filename)
   for (const filename of ["public/mentraos/README.md", "internal_tools/app.ts",
     "public/mentraos/cloud-v2/packages/core/src/service.ts", "miniapps/public/captions/src/index.ts",

@@ -27,11 +27,10 @@ export const MOBILE_INPUT_PATHS = [
 // The build workflows and scripts every PR app compiles with.
 const SHARED_BUILD_PATHS = MOBILE_INPUT_PATHS.filter((entry) => !MOBILE_SOURCE_PATHS.includes(entry))
 
-// What compiles into the Bluetooth example app: its own sources, its workspace
-// and the SDK packages it links (the `examples` component of the monorepo's
-// component-fingerprints.mjs).
-export const EXAMPLE_INPUT_PATHS = [
-  "examples/bluetooth/react-native",
+// What compiles into every app of the examples workspace besides its own
+// sources: the workspace and the SDK packages it links (the `examples`
+// component of the monorepo's component-fingerprints.mjs).
+const EXAMPLES_WORKSPACE_PATHS = [
   "examples/package.json",
   "examples/bun.lock",
   "examples/patches",
@@ -45,6 +44,12 @@ export const EXAMPLE_INPUT_PATHS = [
   "cloud-v2/packages/cloud-client",
   "cloud-v2/packages/protocol",
   "cloud-v2/packages/workspace-contract",
+]
+
+// What compiles into the Bluetooth example app.
+export const EXAMPLE_INPUT_PATHS = [
+  "examples/bluetooth/react-native",
+  ...EXAMPLES_WORKSPACE_PATHS,
   // The iOS build script, shared with the Mentra App, whose mobile/ tree includes it.
   "mobile/ci/pr-ios/build.mjs",
   "mobile/ci/pr-ios/xcode-attempt.mjs",
@@ -53,11 +58,15 @@ export const EXAMPLE_INPUT_PATHS = [
   ...SHARED_BUILD_PATHS,
 ]
 
+// What compiles into Mentra QC, the Mentra Live 2 factory check, built for Android only.
+export const QC_INPUT_PATHS = ["examples/mentra-live-2-qc", ...EXAMPLES_WORKSPACE_PATHS, ...SHARED_BUILD_PATHS]
+
 /**
  * The apps a PR build publishes, by MENTRA_PR_APP: each one's receipts and
  * downloads are named `<prefix>-<platform>-pr-...`, and it is compiled from
- * its `root` with its `inputs`; on iOS from its `xcodeProject` (workspace,
- * scheme and product), and installed on a Mac by its own `macInstaller`.
+ * its `root` with its `inputs`; on iOS, for an app built there, from its
+ * `xcodeProject` (workspace, scheme and product), and installed on a Mac by its
+ * own `macInstaller`.
  * Everything else (signing, packaging, its OTA pin, reuse, receipts and the
  * notification) is the same for every app. mobile/ci/pr-ios/artifacts.py and
  * the Mac installer (mobile/ci/pr-ios/mac-installer) mirror the iOS values.
@@ -84,6 +93,13 @@ export const PR_APPS = Object.freeze({
       bundleId: "com.mentra.mac-installer.example",
       scheme: "mentra-example-install",
     },
+  },
+  qc: {
+    name: "Mentra QC",
+    prefix: "mentra-qc",
+    packageId: "com.mentra.qc",
+    root: "examples/mentra-live-2-qc",
+    inputs: QC_INPUT_PATHS,
   },
 })
 
@@ -283,7 +299,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const platform = process.argv[2] || "android"
   if (!["android", "ios"].includes(platform)) throw new Error("Expected android or ios")
   const app = prApp(process.env.MENTRA_PR_APP || "mentra")
-  // The Mentra App's backend configuration; the example app has none.
+  // The Mentra App's backend configuration; the examples' apps have none.
   if (app.root === "mobile") process.loadEnvFile("mobile/.env")
   // A release compiles other outputs (every ABI for Google Play) and signs for the stores, so a release
   // compile and a PR compile never match (.github/ci/release-compile.mjs).

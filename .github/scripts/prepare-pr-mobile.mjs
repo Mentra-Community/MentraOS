@@ -42,7 +42,7 @@ export async function readPrFamilyBuildNumber(baseVersion, options) {
 }
 
 // The build number a PR build pins. The Mentra App's Android build sits above
-// every reserved code (prAndroidVersionCode); iOS, the Bluetooth example and the
+// every reserved code (prAndroidVersionCode); iOS, the examples' apps and the
 // dev app, which has no floor on Play, take the family number, one above the
 // family's latest release.
 export async function pinnedPrBuildNumber({

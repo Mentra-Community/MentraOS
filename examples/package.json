@@ -2,6 +2,7 @@
   "private": true,
   "workspaces": [
     "oem-app",
+    "mentra-live-2-qc",
     "bluetooth/react-native",
     "bluetooth/react-native-elevenlabs-audio",
     "bluetooth/react-native-macos",
