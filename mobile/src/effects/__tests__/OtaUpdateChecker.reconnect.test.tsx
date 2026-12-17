@@ -12,8 +12,6 @@ type CheckResult = {
   updates: string[]
   isApkDowngrade: boolean
   skippedReason?: string
-  manifestUrl?: string
-  manifestBody?: string
 }
 
 const mockSnapshot = {
@@ -28,6 +26,7 @@ const mockSnapshot = {
   manifestUrl: "https://example.test/manifest.json",
   mtkUpdatedThisSession: false,
 }
+const mockSettings: Record<string, unknown> = {}
 const mockPendingChecks: Array<(result: CheckResult) => void> = []
 const mockCheckForUpdates = jest.fn(
   (_options: unknown) => new Promise<CheckResult>((resolve) => mockPendingChecks.push(resolve)),
@@ -35,12 +34,12 @@ const mockCheckForUpdates = jest.fn(
 
 jest.mock("@mentra/engine", () => ({
   SETTINGS: {default_wearable: {key: "default_wearable"}, super_mode: {key: "super_mode"}},
-  useSetting: (key: string) => [key === "default_wearable" ? "Mentra Live" : false],
-  getModelCapabilities: () => ({hasOta: true}),
-  BgTimer: {
-    setInterval: jest.fn(() => 1),
-    clearInterval: jest.fn(),
+  OTA_MANIFEST_OVERRIDE_SETTING: {
+    mentra_live: "ota_manifest_override_mentra_live",
+    mentra_live_2: "ota_manifest_override_mentra_live_2",
   },
+  useSetting: (key: string) => [key === "default_wearable" ? "Mentra Live" : (mockSettings[key] ?? false)],
+  getModelCapabilities: () => ({hasOta: true}),
   engine: {
     ota: {
       snapshot: () => mockSnapshot,
@@ -88,6 +87,7 @@ describe("OtaUpdateChecker on reconnect", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockPendingChecks.length = 0
+    for (const key of Object.keys(mockSettings)) delete mockSettings[key]
     jest.mocked(hasAlertHost).mockReturnValue(true)
     mockSnapshot.connected = true
     mockSnapshot.mtkFirmwareVersion = "MentraLive_20260923.0"
@@ -124,6 +124,23 @@ describe("OtaUpdateChecker on reconnect", () => {
     expect(jest.mocked(showAlert).mock.calls[0]![0]).toBe("ota:updateAvailable")
     expect(alertSpy).not.toHaveBeenCalled()
     alertSpy.mockRestore()
+  })
+
+  it("checks again and offers the update when a developer's manifest override changes", async () => {
+    const view = render(<OtaUpdateChecker />)
+    await settle()
+    await resolveCheck(0, upToDate)
+    expect(showAlert).not.toHaveBeenCalled()
+
+    // Super Mode and an override to an older manifest, as Debug settings or the lab set them.
+    mockSettings.super_mode = true
+    mockSettings.ota_manifest_override_mentra_live = "https://example.test/older.json"
+    view.rerender(<OtaUpdateChecker />)
+    await settle()
+    expect(mockCheckForUpdates).toHaveBeenCalledTimes(2)
+    await resolveCheck(1, besUpdate)
+    expect(showAlert).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(showAlert).mock.calls[0]![0]).toBe("ota:updateAvailable")
   })
 
   it("offers a Mentra Live 2 system update whose manifest names no ASG client", async () => {

@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from "react"
 
 import {useNavigationStore} from "@/stores/navigation"
-import {Capabilities, getModelCapabilities, SETTINGS, useSetting} from "@mentra/engine"
+import {Capabilities, getModelCapabilities, OTA_MANIFEST_OVERRIDE_SETTING, SETTINGS, useSetting} from "@mentra/engine"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import showAlert, {type AlertButton, dismissAlert} from "@/utils/AlertUtils"
 import {hasAlertHost} from "@/contexts/ModalContext"
@@ -18,8 +18,7 @@ export function componentList(updates: string[]): string {
   return updates.map((update) => (componentKey[update] ? translate(componentKey[update]) : update)).join(", ")
 }
 import {usePathname} from "expo-router"
-import {BgTimer, engine} from "@mentra/engine"
-import {fetchVersionInfo} from "@mentra/engine-host-internal"
+import {engine} from "@mentra/engine"
 
 export {
   fetchVersionInfo,
@@ -68,10 +67,6 @@ export function offerUpdateOnSheet(
   void showAlert(title, message, buttons)
   return true
 }
-
-// How often to re-fetch the OTA manifest while glasses stay connected, so a
-// server-side manifest change surfaces the update prompt without a reconnect.
-const MANIFEST_POLL_INTERVAL_MS = 60_000
 
 export function OtaUpdateChecker() {
   const {push} = useNavigationStore.getState()
@@ -145,10 +140,30 @@ export function OtaUpdateChecker() {
     return offered
   }
 
-  // Bumped when the OTA manifest changes server-side; re-arms the main check
-  // effect the same way a fresh glasses connection does.
+  // Bumped when a developer's manifest override changes; re-arms the main check effect the same
+  // way a fresh glasses connection does. A build's own manifest never changes: each build is
+  // pinned to an immutable manifest, so a new one comes with a new build and a reconnect.
   const [manifestGeneration, setManifestGeneration] = useState(0)
-  const manifestBaselineRef = useRef<{url: string; body: string} | null>(null)
+
+  // A developer's manifest override (Debug settings, or the lab's settings over adb) chooses
+  // another manifest, which Super Mode turns on: the glasses are checked against it at once,
+  // as a new build's pin is checked at the glasses' next connection.
+  const [live1Override] = useSetting(OTA_MANIFEST_OVERRIDE_SETTING.mentra_live)
+  const [live2Override] = useSetting(OTA_MANIFEST_OVERRIDE_SETTING.mentra_live_2)
+  const manifestChoice = JSON.stringify([superMode, live1Override ?? null, live2Override ?? null])
+  const manifestChoiceRef = useRef(manifestChoice)
+  useEffect(() => {
+    if (manifestChoiceRef.current === manifestChoice) return
+    manifestChoiceRef.current = manifestChoice
+    // Before the first check there is nothing to re-arm: that check reads the choice itself.
+    if (!hasCheckedOta.current) return
+    console.log("OTA: manifest override changed - re-arming update check")
+    pendingUpdate.current = null
+    hasCheckedOta.current = false
+    hasPromptedOta.current = false
+    hasPromptedOtaWifiSetup.current = false
+    setManifestGeneration((generation) => generation + 1)
+  }, [manifestChoice])
 
   // Reset OTA check flag when glasses disconnect (allows fresh check on reconnect)
   useEffect(() => {
@@ -221,58 +236,6 @@ export function OtaUpdateChecker() {
     if (mtkFirmwareVersion) last.mtk = mtkFirmwareVersion
     if (besFirmwareVersion) last.bes = besFirmwareVersion
   }, [buildNumber, mtkFirmwareVersion, besFirmwareVersion])
-
-  // Watch the OTA manifest for server-side changes while glasses stay connected.
-  // The baseline is the manifest body the last completed check actually fetched
-  // (set in the main check effect below), so the watcher can never disagree with
-  // what was prompted on; polls do nothing until the first check completes. A
-  // later difference in content resets the per-connection check latches and
-  // bumps manifestGeneration so the main check effect runs again and surfaces
-  // the same prompt flow as a fresh connection.
-  useEffect(() => {
-    if (!glassesConnected || !buildNumber) {
-      manifestBaselineRef.current = null
-      return
-    }
-    if (otaSnapshot.inProgress) {
-      // Pause polling during an install but keep the baseline: a manifest edit
-      // made during the install window must still re-arm the prompt if the
-      // install ends without a disconnect (failed/abandoned session).
-      return
-    }
-    const features: Capabilities = getModelCapabilities(defaultWearable)
-    if (!features?.hasOta) {
-      return
-    }
-
-    let cancelled = false
-    const pollManifest = async () => {
-      if (!manifestBaselineRef.current) return // no completed check yet to compare against
-      const url = engine.ota.snapshot().manifestUrl
-      if (!url) return
-      const versionJson = await fetchVersionInfo(url)
-      if (cancelled || !versionJson) return
-      // Re-read after the await: a check completing mid-fetch refreshes the baseline.
-      const baseline = manifestBaselineRef.current
-      if (!baseline) return
-      const body = JSON.stringify(versionJson)
-      if (baseline.url === url && baseline.body === body) return
-
-      console.log("OTA: manifest changed on server - re-arming update check")
-      manifestBaselineRef.current = {url, body}
-      pendingUpdate.current = null
-      hasCheckedOta.current = false
-      hasPromptedOta.current = false
-      hasPromptedOtaWifiSetup.current = false
-      setManifestGeneration((generation) => generation + 1)
-    }
-
-    const intervalId = BgTimer.setInterval(() => void pollManifest(), MANIFEST_POLL_INTERVAL_MS)
-    return () => {
-      cancelled = true
-      BgTimer.clearInterval(intervalId)
-    }
-  }, [glassesConnected, buildNumber, otaSnapshot.inProgress, defaultWearable])
 
   // Show pending update alert when user navigates back to /home.
   const wasAwayFromHomeRef = useRef(false)
@@ -409,8 +372,6 @@ export function OtaUpdateChecker() {
           updates,
           isApkDowngrade,
           skippedReason,
-          manifestUrl,
-          manifestBody,
           hasCheckCompleted,
         }) => {
           if (!mountedRef.current) {
@@ -420,11 +381,6 @@ export function OtaUpdateChecker() {
           if (skippedReason) {
             console.log(`OTA: check skipped - ${skippedReason}`)
             return
-          }
-          // Baseline the manifest watcher on exactly what this check fetched,
-          // so later polls only re-arm for content the check has not seen.
-          if (manifestUrl && manifestBody) {
-            manifestBaselineRef.current = {url: manifestUrl, body: manifestBody}
           }
           console.log(
             `OTA: check completed - updateAvailable: ${updateAvailable}, updates: ${updates?.join(", ") || "none"}`,
