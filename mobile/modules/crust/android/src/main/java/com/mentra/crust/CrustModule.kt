@@ -871,6 +871,12 @@ class CrustModule : Module() {
           }
                   ?: throw IllegalStateException("Failed to open output stream")
 
+          if (captureTimeMillis != null) {
+            // Publishing rescans the file and replaces the DATE_TAKEN set above with the file's
+            // own metadata, so the capture time has to be in the file before it is published.
+            stampGalleryCaptureTime(resolver, uri, mimeType, captureTimeMillis)
+          }
+
           if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             values.clear()
             values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
@@ -1135,6 +1141,65 @@ class CrustModule : Module() {
     AsyncFunction("stopHeading") {
       HeadingManager.stop()
       mapOf("ok" to true)
+    }
+  }
+
+  /**
+   * Put the capture time into a pending gallery file so MediaProvider's publish scan derives the
+   * right DATE_TAKEN and DATE_MODIFIED (see [com.mentra.crust.utils.GalleryCaptureTime]).
+   *
+   * - JPEG: add the UTC offset of DateTimeOriginal (and DateTime, DateTimeDigitized) when the
+   *   camera left it out, or write DateTimeOriginal in UTC when there is none.
+   * - Every file: set its mtime to the capture time, which becomes DATE_MODIFIED.
+   *
+   * Android 11+ only. Best effort: a failure leaves the export as it was before and is only logged.
+   */
+  private fun stampGalleryCaptureTime(
+          resolver: android.content.ContentResolver,
+          uri: android.net.Uri,
+          mimeType: String,
+          captureTimeMillis: Long,
+  ) {
+    // The EXIF offset tags and pending-row queries are Android 11 APIs.
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return
+    if (mimeType == "image/jpeg") {
+      try {
+        resolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
+          com.mentra.crust.utils.GalleryCaptureExif.addCaptureTimeOffsets(
+                  descriptor.fileDescriptor,
+                  captureTimeMillis,
+          )
+        }
+      } catch (e: Exception) {
+        android.util.Log.w("CrustModule", "Could not write the capture time offset to EXIF", e)
+      }
+    }
+
+    // DATE_MODIFIED is the file's mtime. Without this it is the time of the copy to the phone.
+    // The pending file belongs to this app, so its path is writable through the media FUSE mount.
+    // A pending row is only returned when asked for.
+    try {
+      val pendingIncluded =
+              android.os.Bundle().apply {
+                putInt(
+                        android.provider.MediaStore.QUERY_ARG_MATCH_PENDING,
+                        android.provider.MediaStore.MATCH_INCLUDE,
+                )
+              }
+      @Suppress("DEPRECATION")
+      val path =
+              resolver.query(
+                              uri,
+                              arrayOf(android.provider.MediaStore.MediaColumns.DATA),
+                              pendingIncluded,
+                              null,
+                      )
+                      ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+      if (path == null || !java.io.File(path).setLastModified(captureTimeMillis)) {
+        android.util.Log.w("CrustModule", "Could not set the gallery file's modified time")
+      }
+    } catch (e: Exception) {
+      android.util.Log.w("CrustModule", "Could not set the gallery file's modified time", e)
     }
   }
 
