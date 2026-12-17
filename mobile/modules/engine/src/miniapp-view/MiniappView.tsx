@@ -729,6 +729,10 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       allowsInlineMediaPlayback={true}
       mediaPlaybackRequiresUserAction={false}
       allowsFullscreenVideo={true}
+      // iOS: no form bar (previous, next, done) above the keyboard. A miniapp is an app screen, not a web form:
+      // the bar covered a chat's input as the keyboard came up, and the keyboard's return key and a tap outside
+      // already finish typing. Android has no such bar.
+      hideKeyboardAccessoryView={true}
       injectedJavaScriptBeforeContentLoaded={injectedJS}
       injectedJavaScript={Platform.OS === "android" ? miniappHistoryBridge : undefined}
       onMessage={handleMessage}
