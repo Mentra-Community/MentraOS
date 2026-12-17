@@ -1,5 +1,5 @@
 import {useState} from "react"
-import {ChevronDown, FileText, Pause, Play, Share2, Trash2} from "lucide-react"
+import {ChevronDown, Cloud, FileText, Pause, Play, Share2, Trash2} from "lucide-react"
 
 import type {RecordingItem} from "../../shared/types"
 import {fmtDuration, fmtRelative} from "../lib/format"
@@ -83,8 +83,14 @@ export function RecordingRow({
                 style={{color: "var(--text-muted)", transform: open ? "rotate(180deg)" : "none"}}
               />
             </div>
-            <div className="text-[12px] truncate mt-0.5" style={{color: "var(--text-muted)"}}>
-              {fmtRelative(item.createdAt)}
+            <div className="flex items-center gap-1.5 text-[12px] mt-0.5" style={{color: "var(--text-muted)"}}>
+              <span className="truncate">{fmtRelative(item.createdAt)}</span>
+              {item.cloud ? (
+                <span className="flex items-center gap-1 shrink-0" title="Backed up to your Mentra account">
+                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Backed up</span>
+                </span>
+              ) : null}
             </div>
           </button>
           <div className="mt-2.5">

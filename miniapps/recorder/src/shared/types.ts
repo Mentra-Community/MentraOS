@@ -26,6 +26,8 @@ export interface RecordingItem {
   truncated?: boolean
   /** Soniox transcript captured live during recording (final text). */
   transcript?: string
+  /** True once it is backed up to the person's Mentra account. */
+  cloud?: boolean
 }
 
 /** Live status while a capture is in progress. */

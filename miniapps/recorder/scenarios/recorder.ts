@@ -4,7 +4,8 @@
  *
  * A scenario's `recordings` are what the phone already holds: each is put in the fake phone's file storage with its
  * title, length and transcript, as the background saves one. The fake phone dates a file when it is stored, so the
- * background's list is answered with the same files dated as the scenario says.
+ * background's list is answered with the same files dated as the scenario says. One marked `cloud` is also in the
+ * background's index as backed up to the person's account.
  */
 import {join} from "node:path"
 
@@ -12,6 +13,7 @@ import type {BlobMeta} from "@mentra/miniapp/background"
 import type {Miniapp, Scenario} from "@mentra/miniapp-harness"
 
 import {RecorderController} from "../src/background/controllers/RecorderController"
+import {itemOfBlob} from "../src/background/library"
 
 /** A recording the phone holds when the scenario starts. */
 export interface Recording {
@@ -21,6 +23,8 @@ export interface Recording {
   at: string
   durationMs: number
   transcript?: string
+  /** Already backed up to the person's Mentra account. */
+  cloud?: boolean
 }
 
 export interface RecorderScenario extends Scenario {
@@ -49,6 +53,11 @@ export const recorder: Miniapp<RecorderScenario> = {
           ...(recording.transcript ? {transcript: recording.transcript} : {}),
         },
       })
+      const file = recording.cloud ? await blob.stat(recording.key) : null
+      if (file) {
+        const item = itemOfBlob({...file, createdAt: madeAt.get(recording.key) ?? file.createdAt})
+        await fake.session.storage.set(`rec:${recording.key}`, JSON.stringify({item, cloud: true}))
+      }
     }
     if (madeAt.size > 0) {
       fake.answer(blob.list, async () => {

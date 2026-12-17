@@ -1,12 +1,13 @@
 import type {Recording, RecorderScenario} from "./recorder"
 
-/** Three recordings in three months, against the harness's clock (June 1, 2026, 10:30 Pacific). */
+/** Three recordings in three months, the two newest backed up, against the harness's clock (June 1, 2026, 10:30 Pacific). */
 const RECORDINGS: Recording[] = [
   {
     key: "rec-standup",
     title: "Standup notes",
     at: "2026-06-01T09:12:00-07:00",
     durationMs: 184_000,
+    cloud: true,
     transcript:
       "Quick standup. The pairing fix is in review, the firmware build goes out this afternoon, and the store listing still needs screenshots.",
   },
@@ -15,6 +16,7 @@ const RECORDINGS: Recording[] = [
     title: "Dentist follow-up",
     at: "2026-05-31T14:41:00-07:00",
     durationMs: 47_000,
+    cloud: true,
     transcript: "Call the dentist back on Tuesday about the appointment in July.",
   },
   {
@@ -48,6 +50,7 @@ export const SCENARIOS: RecorderScenario[] = [
       {see: "JUNE 2026"},
       {see: "Standup notes"},
       {see: "Lecture, week four"},
+      {see: "Backed up"},
       {shot: "list"},
       {tap: "Standup notes"},
       {see: "Share transcript"},

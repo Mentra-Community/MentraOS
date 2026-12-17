@@ -1,0 +1,25 @@
+{
+  "name": "recorder-backend",
+  "private": true,
+  "description": "Recorder's backend: the person's recordings in their Mentra account (R2), for the phone's sync and the Mentra MCP.",
+  "type": "module",
+  "workspaces": [
+    "../../../cloud-v2/packages/auth"
+  ],
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "build:auth": "tsc -p ../../../cloud-v2/packages/auth --typeRoots node_modules --types bun-types",
+    "postinstall": "bun run build:auth",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "@mentra/auth": "workspace:*",
+    "hono": "^4.11.1"
+  },
+  "devDependencies": {
+    "bun-types": "1.3.14",
+    "typescript": "^5.7.0"
+  }
+}

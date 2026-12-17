@@ -12,6 +12,9 @@
  *     (writeAt), then commit.
  *   - Playback uses `session.speaker.play` on the blob's file:// uri; export uses
  *     `session.blob.share` (OS share sheet).
+ *   - The library (`../library.ts`) backs each saved recording up to the person's
+ *     Mentra account and lists the account's recordings too; playing or sharing
+ *     one the phone no longer holds downloads it first.
  *
  * Alongside the audio, a live Soniox transcript is captured via
  * `session.transcription` while recording (pushed to the UI in real time and
@@ -28,6 +31,7 @@ import type {AudioChunkData, BlobMeta, BlobWriter, MiniappSession, UnsubscribeFn
 
 import type {Channels} from "../../shared/channels"
 import type {RecorderStatus, RecordingItem, Usage} from "../../shared/types"
+import {RecordingLibrary} from "../library"
 import {buildInfoChunk, buildWavHeader, pcmDurationMs, pcmPeakLevel, pcmRmsLevel, WAV_HEADER_BYTES} from "../wav"
 
 type Send = <C extends keyof Channels & string>(channel: C, payload: Channels[C]) => void
@@ -43,6 +47,8 @@ const WAV_SOFTWARE = "Mentra Recorder"
 const FLUSH_BYTES = 48 * 1024
 /** Throttle UI status pushes to ~5/sec (keyed off captured audio ms, not a timer). */
 const PROGRESS_MS = 200
+/** Recorder's routed actions (miniapp.json): the Mentra App calls their routes itself, these handlers serve older ones. */
+const ROUTED_ACTIONS = ["list_recordings", "get_recording", "search_recordings"] as const
 
 export class RecorderController {
   private started = false
@@ -97,12 +103,15 @@ export class RecorderController {
   private playPositionMs = 0
   private recordings: RecordingItem[] = []
   private usage: Usage = EMPTY_USAGE
+  private readonly library: RecordingLibrary
 
   constructor(
     private readonly session: MiniappSession,
     private readonly minimumSavingMs = 1000,
     private readonly stopTailDrainMs = 1500,
-  ) {}
+  ) {
+    this.library = new RecordingLibrary(session, () => this.publishList())
+  }
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -143,7 +152,9 @@ export class RecorderController {
       /* not available — ignore */
     }
 
+    await this.library.load()
     await this.refreshList()
+    void this.library.requestSync()
     this.renderHud()
     console.log(`Recorder: started (${this.recordings.length} recordings, hasMic=${this.session.mic.hasPermission})`)
   }
@@ -152,6 +163,7 @@ export class RecorderController {
     // Best-effort: stop the mic feed, transcription, and playback. An in-flight
     // capture is left for the host to clean up (it aborts the partial blob on
     // app teardown).
+    this.library.stop()
     try {
       this.micUnsub?.()
     } catch {
@@ -168,7 +180,12 @@ export class RecorderController {
   // ── UI bus ───────────────────────────────────────────────────────────────
 
   private registerUiHandlers(): void {
-    this.unsubs.push(this.ui.onOpen(() => this.sendSnapshot()))
+    this.unsubs.push(
+      this.ui.onOpen(() => {
+        this.sendSnapshot()
+        this.library.opened()
+      }),
+    )
     this.unsubs.push(this.ui.on("rec:request-snapshot", () => this.sendSnapshot()))
 
     this.unsubs.push(this.ui.on("rec:start", () => void this.startRecording()))
@@ -189,6 +206,9 @@ export class RecorderController {
     try {
       this.unsubs.push(this.session.actions.handle("start_recording", () => this.startRecordingAction()))
       this.unsubs.push(this.session.actions.handle("stop_recording", () => this.stopRecordingAction()))
+      for (const id of ROUTED_ACTIONS) {
+        this.unsubs.push(this.session.actions.handle(id, (params) => this.library.action(id, params as Record<string, unknown>)))
+      }
     } catch (err) {
       console.log("Recorder: failed to register actions", err)
     }
@@ -573,6 +593,7 @@ export class RecorderController {
         }
       }
       await this.refreshList()
+      void this.library.requestSync()
       await savingFeedback
       await this.resetCapture(false)
       this.renderHud()
@@ -649,23 +670,24 @@ export class RecorderController {
   // ── Library ──────────────────────────────────────────────────────────────
 
   private async refreshList(): Promise<void> {
+    await this.library.reconcile()
     try {
-      const [blobs, usage] = await Promise.all([this.session.blob.list(), this.session.blob.usage()])
-      this.recordings = blobs.map(toItem)
-      this.usage = usage
+      this.usage = await this.session.blob.usage()
     } catch (err) {
-      console.log("Recorder: list failed", err)
+      console.log("Recorder: usage failed", err)
     }
-    this.ui.send("rec:list", {recordings: this.recordings, usage: this.usage})
+    this.publishList()
+  }
+
+  /** The library's list, to the screen. */
+  private publishList(): void {
+    this.recordings = this.library.items()
+    this.ui?.send("rec:list", {recordings: this.recordings, usage: this.usage})
   }
 
   private async remove(id: string): Promise<void> {
     if (this.playingId === id) this.stopPlay()
-    try {
-      await this.session.blob.delete(id)
-    } catch (err) {
-      console.log("Recorder: delete failed", err)
-    }
+    await this.library.remove(id)
     await this.refreshList()
   }
 
@@ -674,11 +696,7 @@ export class RecorderController {
     // Stop an active capture first — clear() deletes the blob dir, so a writer
     // left open would keep writing to a now-deleted .part file.
     if (this.recordingId) await this.cancelRecording()
-    try {
-      await this.session.blob.clear()
-    } catch (err) {
-      console.log("Recorder: clear failed", err)
-    }
+    await this.library.clear()
     await this.refreshList()
   }
 
@@ -692,6 +710,8 @@ export class RecorderController {
     } catch {
       meta = null
     }
+    // Backed up, and trimmed from the phone since: download it again.
+    if (!meta && requestSeq === this.playRequestSeq) meta = await this.library.download(id)
     if (requestSeq !== this.playRequestSeq) return
     if (!meta) {
       // Stored audio is gone/unreadable — tell the UI instead of a dead tap.
@@ -736,6 +756,11 @@ export class RecorderController {
 
   private async exportRecording(id: string): Promise<void> {
     try {
+      // Backed up, and trimmed from the phone since: download it again.
+      if (this.library.item(id)?.cloud && !(await this.session.blob.get(id)) && !(await this.library.download(id))) {
+        this.ui.send("rec:audio-missing", {id})
+        return
+      }
       const result = await this.session.blob.share(id)
       if (!result.success && !result.cancelled) this.ui.send("rec:share-failed", {id})
     } catch (err) {
@@ -755,17 +780,13 @@ export class RecorderController {
    * An explicit text file can never be confused with the audio.
    */
   private async exportTranscript(id: string): Promise<void> {
-    let meta: BlobMeta | null = null
-    try {
-      meta = await this.session.blob.get(id)
-    } catch {
-      meta = null
-    }
-    const transcript = typeof meta?.meta?.transcript === "string" ? meta.meta.transcript : ""
+    // The library has it whether or not the phone still holds the audio.
+    const item = this.library.item(id)
+    const transcript = item?.transcript ?? ""
     if (!transcript.trim()) return
-    const title = typeof meta?.meta?.title === "string" ? meta.meta.title : meta?.name ?? id
-    const durationMs = Number(meta?.meta?.durationMs ?? 0)
-    const createdAt = meta?.createdAt ?? Date.now()
+    const title = item?.title ?? item?.name ?? id
+    const durationMs = item?.durationMs ?? 0
+    const createdAt = item?.createdAt ?? Date.now()
     const body = `${title}\n${fmtClock(durationMs)} · ${new Date(createdAt).toLocaleString()}\n\n${transcript}\n`
     try {
       await this.session.system.share({
@@ -795,20 +816,6 @@ export class RecorderController {
     void this.session.display.render([
       {type: "text", id: "hud", box: {x: 0, y: 0, w: d?.width ?? 576, h: d?.height ?? 288}, text},
     ])
-  }
-}
-
-function toItem(m: BlobMeta): RecordingItem {
-  return {
-    id: m.key,
-    name: m.name ?? m.key,
-    title: typeof m.meta?.title === "string" ? m.meta.title : undefined,
-    createdAt: m.createdAt,
-    bytes: m.bytes,
-    durationMs: Number(m.meta?.durationMs ?? 0),
-    sampleRate: Number(m.meta?.sampleRate ?? 0),
-    truncated: m.meta?.truncated === true,
-    transcript: typeof m.meta?.transcript === "string" ? m.meta.transcript : undefined,
   }
 }
 

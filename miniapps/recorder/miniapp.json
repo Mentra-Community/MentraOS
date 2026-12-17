@@ -1,9 +1,9 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.recorder",
-  "version": "1.0.24",
+  "version": "1.1.0",
   "name": "Recorder",
-  "description": "Audio recordings using the glasses microphone.",
+  "description": "Audio recordings using the glasses microphone, backed up to your Mentra account.",
   "icon": "icon.png",
   "type": "background",
   "port": 3170,
@@ -22,6 +22,15 @@
       "type": "MICROPHONE",
       "level": "REQUIRED",
       "description": "Captures audio from the glasses to record"
+    }
+  ],
+  "configuration": [
+    {
+      "key": "backendUrl",
+      "type": "url",
+      "label": "Backend",
+      "description": "The Recorder backend, which keeps recordings in the person's Mentra account: a build ships its own as the default, where Mentra's Core reads it to reach Recorder's routed actions.",
+      "default": "${MENTRA_PUBLIC_RECORDER_BACKEND_URL}"
     }
   ],
   "actions": [
@@ -81,6 +90,85 @@
           "recording"
         ]
       }
+    },
+    {
+      "id": "list_recordings",
+      "description": "List the user's Recorder recordings, newest first, with each one's title, start time, duration and the start of its transcript. Use to find a recording, or to see what was recorded in a time range.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string",
+            "description": "ISO time: only recordings started at or after it."
+          },
+          "until": {
+            "type": "string",
+            "description": "ISO time: only recordings started before it."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "nextCursor from the previous page."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Recordings per page, at most 50 (default 20)."
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "recordings: [{recordingId, title, startedAt, duration, durationMs, hasTranscript, transcriptPreview}], and nextCursor when there are more."
+      },
+      "route": "/mcp/list_recordings",
+      "access": "read"
+    },
+    {
+      "id": "get_recording",
+      "description": "Get one Recorder recording by its ID: its full transcript and a link to download its audio (a WAV file, good for 15 minutes). Use after list_recordings or search_recordings when the user wants what was said, or the audio itself.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "description": "The recordingId returned by list_recordings or search_recordings."
+          }
+        },
+        "required": [
+          "recording_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "recordingId, title, startedAt, duration, transcript (cut at 150,000 characters, with transcriptCut), and audio: {url, mimeType, bytes, expiresAt}."
+      },
+      "route": "/mcp/get_recording",
+      "access": "read"
+    },
+    {
+      "id": "search_recordings",
+      "description": "Search the user's Recorder recordings for words in their titles and transcripts, newest first, with a snippet of each match. Use when the user asks what was said about something in a recording.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The words to find; a recording matches when its title or transcript holds every one."
+          },
+          "limit": {
+            "type": "number",
+            "description": "At most 50 (default 10)."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "recordings: [{recordingId, title, startedAt, duration, snippet}], and total."
+      },
+      "route": "/mcp/search_recordings",
+      "access": "read"
     }
   ]
 }
