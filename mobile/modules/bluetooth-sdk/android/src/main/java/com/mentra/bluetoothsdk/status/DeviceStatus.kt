@@ -239,12 +239,15 @@ data class VersionInfoResult(
     val savedWifiNetworksVersion: Int? = null,
     val versionInfoType: String? = null,
     val sid: String? = null,
+    /** Mentra Live 2: the speaker amplifiers that did not start (none, left, right, both); "" unknown. */
+    val speakerAmplifierFault: String = "",
 ) {
     internal fun toMap(): Map<String, Any> =
         buildMap {
             put("androidVersion", androidVersion)
             put("firmwareVersion", firmwareVersion)
             put("besFirmwareVersion", besFirmwareVersion)
+            put("speakerAmplifierFault", speakerAmplifierFault)
             put("mtkFirmwareVersion", mtkFirmwareVersion)
             put("buildNumber", buildNumber)
             systemTimeMs?.let { put("systemTimeMs", it) }
@@ -296,6 +299,8 @@ data class VersionInfoResult(
                     numberValue(values, "savedWifiNetworksVersion", "saved_wifi_networks_version"),
                 versionInfoType = stringValue(values, "versionInfoType", "version_info_type"),
                 sid = stringValue(values, "sid"),
+                speakerAmplifierFault =
+                    stringValue(values, "speakerAmplifierFault", "speaker_amplifier_fault") ?: "",
             )
     }
 }

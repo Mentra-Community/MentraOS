@@ -433,6 +433,7 @@ class Bridge {
             "androidVersion": stringValue(values, "androidVersion", "android_version") ?? "",
             "firmwareVersion": stringValue(values, "firmwareVersion", "firmware_version") ?? "",
             "besFirmwareVersion": stringValue(values, "besFirmwareVersion", "bes_fw_version") ?? "",
+            "speakerAmplifierFault": stringValue(values, "speakerAmplifierFault", "speaker_amplifier_fault") ?? "",
             "mtkFirmwareVersion": stringValue(values, "mtkFirmwareVersion", "mtk_fw_version") ?? "",
             "buildNumber": stringValue(values, "buildNumber", "build_number") ?? "",
             "otaVersionUrl": stringValue(values, "otaVersionUrl", "ota_version_url") ?? "",

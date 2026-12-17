@@ -461,6 +461,8 @@ class MentraLive2: MentraLiveBase {
         let bes = version("bes") ?? ""
         fields["bes_fw_version"] = bes
         DeviceStore.shared.apply("glasses", "besFirmwareVersion", bes)
+        // The speaker amplifiers that did not start, from the same BES answer.
+        fields["speaker_amplifier_fault"] = version("pa_fault") ?? ""
         // The SoC's system version: the field every K900 update check reads (OtaUpdateCheckService).
         if let system = version("system") {
             fields["mtk_fw_version"] = system
