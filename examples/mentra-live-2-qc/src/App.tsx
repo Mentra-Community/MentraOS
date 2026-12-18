@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Text, View} from 'react-native';
+import {ActivityIndicator, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import BluetoothSdk, {type VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
 import {engine} from '@mentra/engine';
@@ -12,6 +12,8 @@ import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
 import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
+import {OPERATOR_CHECKS} from './qc/operatorChecks';
+import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, skippedSections, type Section, type Sections} from './qc/sections';
 import {QcPair} from './qc/QcPair';
 import {QcUpdate} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
@@ -24,6 +26,10 @@ type GallerySyncStatus = ReturnType<typeof engine.gallery.status>;
 // The worker's language stays chosen across launches.
 const settings = createMMKV({id: 'mentra-qc'});
 initLanguage(settings.getString('language'), language => settings.set('language', language));
+
+/** The Settings page's sections (src/qc/sections.ts), kept across launches. */
+const savedSections = (): Sections =>
+  Object.fromEntries(SECTIONS.map(({key}) => [key, settings.getBoolean(`section.${key}`) ?? ALL_ON[key]])) as Sections;
 
 /** `EXPO_PUBLIC_QC_MODEL=live`: developing against a Mentra Live 1, which skips the Mentra Live 2 update. */
 const DEVELOPING_ON_LIVE_1 = process.env.EXPO_PUBLIC_QC_MODEL === 'live';
@@ -88,6 +94,15 @@ STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => 
  */
 const NOT_CHECKED_THIS_BATCH: StepKey[] = ['identity', 'board'];
 const notChecked = async (): Promise<CheckResult> => ({pass: true, notChecked: true, detail: msg('Not checked in this batch')});
+/** A row of a section switched off in Settings: skipped, which doesn't fail the unit. */
+const SKIPPED: CheckResult = {pass: true, notChecked: true, detail: msg('Skipped in Settings')};
+
+/** Whether the run skips the row: its section is off, or for Your turn, both of the worker's sections are. */
+function skips(key: StepKey, on: Sections): boolean {
+  if (key === 'operator') return !on.actions && !on.questions;
+  const section = rowSection(key);
+  return section !== undefined && !on[section];
+}
 
 /** A unit that didn't pair or update can't be checked further. */
 const GATES: StepKey[] = ['pair', 'update'];
@@ -114,6 +129,13 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
  * this phone forgets them (the pairing spec's last QC step). The glasses answer with what they kept, so QC checks it:
  * no owner and no bond, or the customer's first pairing could find this phone in the way.
  */
+/** With the update off, the unit keeps a BES from before forget-all (3.6.0.437 has none): the phone unpairs it as an
+ * abort does, which clears its owner, this phone, and removes this phone's bond. */
+async function unpairThisPhone(): Promise<CheckResult> {
+  await engine.glasses.unpair({removeBond: true});
+  return {pass: true, detail: msg('Unpaired from this phone')};
+}
+
 async function unpairUnit(): Promise<CheckResult> {
   const kept = await engine.glasses.forgetAllPhones();
   if (kept.ownerExists || kept.bonds > 0) {
@@ -139,7 +161,10 @@ function readySteps(started: Set<StepKey>, results: Results): StepKey[] {
 }
 
 export default function App() {
-  const [phase, setPhase] = useState<'start' | 'running' | 'result'>('start');
+  const [phase, setPhase] = useState<'start' | 'settings' | 'running' | 'result'>('start');
+  // The sections switched on, as saved, and as the current run took them at Start.
+  const [sections, setSections] = useState(savedSections);
+  const [runSections, setRunSections] = useState(sections);
   const [started, setStarted] = useState<Set<StepKey>>(new Set());
   const [results, setResults] = useState<Results>({});
   const [unit, setUnit] = useState<string>();
@@ -151,9 +176,11 @@ export default function App() {
   useEffect(() => {
     if (phase !== 'running' || aborted) return;
     const ready = readySteps(started, results);
+    const skipped = ready.filter(key => skips(key, runSections));
+    if (skipped.length) setResults(r => ({...r, ...Object.fromEntries(skipped.map(key => [key, SKIPPED]))}));
     if (ready.length) setStarted(s => new Set([...s, ...ready]));
     else if (STEPS.every(s => !started.has(s.key) || results[s.key])) setPhase('result');
-  }, [phase, started, results, aborted]);
+  }, [phase, started, results, aborted, runSections]);
 
   const running = STEPS.filter(s => started.has(s.key) && !results[s.key]).map(s => s.key);
 
@@ -170,6 +197,7 @@ export default function App() {
   }, [phase, firstRunning]);
 
   const restart = useCallback(() => {
+    setRunSections(savedSections());
     setResults({});
     setStarted(new Set());
     setUnit(undefined);
@@ -190,7 +218,23 @@ export default function App() {
     return (
       <SafeAreaProvider>
         <StatusBar barStyle="dark-content" />
-        <StartPage onStart={restart} />
+        <StartPage onStart={restart} onSettings={() => setPhase('settings')} skipped={skippedSections(sections)} />
+      </SafeAreaProvider>
+    );
+  }
+
+  if (phase === 'settings') {
+    return (
+      <SafeAreaProvider>
+        <StatusBar barStyle="dark-content" />
+        <SettingsPage
+          sections={sections}
+          onChange={(key, on) => {
+            settings.set(`section.${key}`, on);
+            setSections(savedSections());
+          }}
+          onDone={toStart}
+        />
       </SafeAreaProvider>
     );
   }
@@ -206,14 +250,16 @@ export default function App() {
 
   const done = phase === 'result';
   const pass = done && STEPS.every(s => results[s.key]?.pass);
+  // A pass with sections off is a partial one, and says which.
+  const skippedRun = skippedSections(runSections);
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
       <SafeAreaView style={styles.page}>
         <TopBar>
           {done ? (
-            <Text style={[styles.verdict, {color: pass ? colors.greenDeep : colors.red}]}>
-              {t(pass ? 'PASS' : 'FAIL')}
+            <Text style={[styles.verdict, {color: pass ? (skippedRun.length ? colors.amber : colors.greenDeep) : colors.red}]}>
+              {t(pass ? (skippedRun.length ? 'PARTIAL PASS' : 'PASS') : 'FAIL')}
               {unit ? <Text style={styles.unit}>  {unit}</Text> : null}
             </Text>
           ) : (
@@ -228,8 +274,9 @@ export default function App() {
             </Pressable>
           )}
         </TopBar>
+        {done && skippedRun.length ? <SkippedNote skipped={skippedRun} /> : null}
         {running.includes('operator') ? (
-          <QcOperator onDone={result => finish('operator', result)} />
+          <QcOperator checks={operatorChecksOn(OPERATOR_CHECKS, runSections)} onDone={result => finish('operator', result)} />
         ) : (
           <ScrollView ref={scroll} contentContainerStyle={styles.scroll}>
             {STEPS.map(({key, label}) => {
@@ -286,7 +333,12 @@ export default function App() {
         {running.map(key => {
           const auto = AUTO_STEPS[key];
           return auto ? (
-            <AutoStep key={key} run={NOT_CHECKED_THIS_BATCH.includes(key) ? notChecked : auto.run} timeoutMs={auto.timeoutMs} onDone={result => finish(key, result)} />
+            <AutoStep
+              key={key}
+              run={NOT_CHECKED_THIS_BATCH.includes(key) ? notChecked : key === 'unpair' && !runSections.update ? unpairThisPhone : auto.run}
+              timeoutMs={auto.timeoutMs}
+              onDone={result => finish(key, result)}
+            />
           ) : null;
         })}
       </SafeAreaView>
@@ -383,7 +435,33 @@ function TopBar({children}: {children: React.ReactNode}) {
   );
 }
 
-function StartPage({onStart}: {onStart: () => void}) {
+/** The sections a run skipped, under its verdict and on the Start page: never taken for a full QC. */
+function SkippedNote({skipped}: {skipped: {label: string}[]}) {
+  useLanguage();
+  const names = msg(skipped.map((_, i) => `{s${i}}`).join(', '), Object.fromEntries(skipped.map((s, i) => [`s${i}`, msg(s.label)])));
+  return <Text style={[styles.body, styles.skipped]}>{t('Not a full QC. Skipped: {sections}', {sections: names})}</Text>;
+}
+
+/** Four switches, one per section (src/qc/sections.ts), saved on the phone as they change. */
+function SettingsPage({sections, onChange, onDone}: {sections: Sections; onChange: (key: Section, on: boolean) => void; onDone: () => void}) {
+  useLanguage();
+  return (
+    <SafeAreaView style={styles.page}>
+      <TopBar>
+        <Text style={styles.title}>{t('Settings')}</Text>
+      </TopBar>
+      {SECTIONS.map(({key, label}) => (
+        <View key={key} style={styles.settingRow}>
+          <Text style={styles.rowName}>{t(label)}</Text>
+          <Switch accessibilityLabel={t(label)} value={sections[key]} onValueChange={on => onChange(key, on)} />
+        </View>
+      ))}
+      <Button label={t('Done')} onPress={onDone} />
+    </SafeAreaView>
+  );
+}
+
+function StartPage({onStart, onSettings, skipped}: {onStart: () => void; onSettings: () => void; skipped: {label: string}[]}) {
   useLanguage();
   // Every permission QC needs is asked here, once, so nothing asks during a run.
   const [denied, setDenied] = useState<string[] | null>(null);
@@ -418,6 +496,10 @@ function StartPage({onStart}: {onStart: () => void}) {
       ) : engineError ? null : (
         <Button label={t('Start')} onPress={onStart} />
       )}
+      {skipped.length ? <SkippedNote skipped={skipped} /> : null}
+      <Pressable accessibilityRole="button" style={styles.settingsLink} onPress={onSettings}>
+        <Text style={styles.settingsText}>{t('Settings')}</Text>
+      </Pressable>
     </SafeAreaView>
   );
 }
@@ -522,4 +604,8 @@ const styles = StyleSheet.create({
   abortButton: {borderRadius: 18, borderWidth: 1.5, borderColor: colors.red, paddingHorizontal: 14, paddingVertical: 6},
   abortText: {fontSize: 16, fontWeight: '700', color: colors.red},
   abortDisabled: {opacity: 0.35},
+  skipped: {color: colors.amber, fontWeight: '700'},
+  settingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8},
+  settingsLink: {alignSelf: 'center', padding: 12},
+  settingsText: {fontSize: 17, fontWeight: '600', color: colors.greenDeep},
 });

@@ -89,10 +89,10 @@ export const OPERATOR_CHECKS: OperatorCheck[] = [
 /** How long QC waits for a gesture or state before it says Not detected. */
 export const GESTURE_TIMEOUT_MS = 30_000;
 
-/** The "Your turn" result: it passes when every check passed, and names the ones that didn't. */
-export function operatorVerdict(passed: Record<string, boolean>): CheckResult {
-  const failed = OPERATOR_CHECKS.filter(check => !passed[check.key]);
-  if (!failed.length) return {pass: true, detail: msg('{count} checks', {count: OPERATOR_CHECKS.length})};
+/** The "Your turn" result: it passes when every check it ran passed, and names the ones that didn't. */
+export function operatorVerdict(checks: OperatorCheck[], passed: Record<string, boolean>): CheckResult {
+  const failed = checks.filter(check => !passed[check.key]);
+  if (!failed.length) return {pass: true, detail: msg('{count} checks', {count: checks.length})};
   // Each name translated where it's shown: '{c0}, {c1}' with a message per name.
   const names = msg(
     failed.map((_, i) => `{c${i}}`).join(', '),

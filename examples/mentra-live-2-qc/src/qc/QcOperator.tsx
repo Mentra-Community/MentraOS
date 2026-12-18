@@ -8,7 +8,7 @@ import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {type CheckResult} from './checks';
 import {playTone} from './hardwareChecks';
-import {GESTURE_TIMEOUT_MS, OPERATOR_CHECKS, operatorVerdict, type OperatorCheck} from './operatorChecks';
+import {GESTURE_TIMEOUT_MS, operatorVerdict, type OperatorCheck} from './operatorChecks';
 
 /** How long a check's green or red stays on screen before the next one. */
 const SHOWN_MS = 700;
@@ -17,9 +17,9 @@ const SHOWN_MS = 700;
  * The "Your turn" screen: one check at a time, filling the screen. A gesture check turns green the moment the glasses
  * report it. Not seen in time, it says Not detected and the worker chooses: Retry waits for it again, Continue fails
  * it and goes on; it still turns green if the glasses report it meanwhile. An ask waits for Pass or Fail. Nothing
- * fails unless the worker chooses it. The result covers every check.
+ * fails unless the worker chooses it. The result covers every check it was given: those of the sections switched on.
  */
-export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
+export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (result: CheckResult) => void}) {
   const [at, setAt] = useState(0);
   const [mark, setMark] = useState<boolean>();
   // The check wasn't seen in time: the worker retries it or goes on.
@@ -27,13 +27,13 @@ export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
   const [attempt, setAttempt] = useState(0);
   const passed = useRef<Record<string, boolean>>({});
   useLanguage();
-  const check = OPERATOR_CHECKS[at];
+  const check = checks[at];
 
   // Each check ends once: its answer, its event, or the worker's Continue, whichever comes first.
   const answer = useRef<(pass: boolean) => void>(() => undefined);
   useEffect(() => {
     if (!check) {
-      onDone(operatorVerdict(passed.current));
+      onDone(operatorVerdict(checks, passed.current));
       return;
     }
     let ended = false;
@@ -64,7 +64,7 @@ export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
   return (
     <View style={styles.screen}>
       <Text style={styles.step}>
-        {t('Your turn')} · {t('{done} of {total}', {done: at + 1, total: OPERATOR_CHECKS.length})}
+        {t('Your turn')} · {t('{done} of {total}', {done: at + 1, total: checks.length})}
       </Text>
       <View style={styles.center}>
         <Text style={[styles.instruction, mark !== undefined && {color: mark ? colors.greenDeep : colors.red}]}>

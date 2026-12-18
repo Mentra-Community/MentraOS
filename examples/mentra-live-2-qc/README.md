@@ -33,7 +33,9 @@ Last, by themselves:
 - **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
 - **Unpair:** last, the phone unpairs the unit while it's still connected, so it ships with no owner and opens pairing for its customer at its next start. The phone removes its own bond too.
 
-It ends with PASS or FAIL for the unit. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
+It ends with PASS or FAIL for the unit.
+
+**Settings**, from the Start page, switch off whole sections to go faster (`src/qc/sections.ts`): the BES update, the automatic checks, the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choice. A section switched off shows its rows as Skipped in Settings, which never fails the unit. With the update off, Unpair unpairs this phone, as Abort does, since the factory BES has no forget-all. Start, and the result, say Not a full QC and name what was skipped; a pass is then PARTIAL PASS, never PASS. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.
 
 App id: `com.mentra.qc`.
