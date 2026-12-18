@@ -10,8 +10,10 @@
  *   - the token endpoint `/<tenant>/oauth2/v2.0/token`, which accepts only
  *     a client assertion (`private_key_jwt`) signed with the app's
  *     certificate, named by `x5t`, for that endpoint: client credentials
- *     (an app token whose `roles` hold `Connect` once an admin approved the
- *     directory) and authorization codes (an ID token with the sign-in's
+ *     (an app token as Microsoft issues one for an app's own API with
+ *     `requestedAccessTokenVersion: 2`: `aud` the client ID, `azp` the app,
+ *     `iss` the directory's v2.0 issuer, and `roles` holding `Connect` once an
+ *     admin approved the directory) and authorization codes (an ID token with the sign-in's
  *     nonce, after S256 PKCE, and the person's directory roles in `wids`).
  * `signIn` plays the person at Microsoft's sign-in page and `adminConsent` the
  * admin at its approval page; both answer the redirect back. `sessionToken`
@@ -50,6 +52,11 @@ export interface FakeMicrosoft {
   domains: Map<string, string>
   /** Directories whose admin approved Mentra: their app tokens carry `Connect`. */
   approved: Set<string>
+  /**
+   * Directories whose approval Microsoft's token service doesn't show yet: their app tokens lack `Connect`, though the
+   * admin approved. Remove one to let Microsoft catch up.
+   */
+  approvalLagging: Set<string>
   /** Directories where Mentra's app exists without an admin's approval (someone consented for themselves). */
   userConsented: Set<string>
   /** Every lookup Microsoft answered (domains). */
@@ -103,6 +110,7 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
     privateKeyPem,
     domains: new Map(),
     approved: new Set(),
+    approvalLagging: new Set(),
     userConsented: new Set(),
     lookups: [],
     tokenRequests: [],
@@ -221,7 +229,8 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
           return json(400, {error: "unauthorized_client", error_description: "AADSTS700016: Application not found in the directory", error_codes: [700016]})
         }
         const now = Math.floor(Date.now() / 1000)
-        const token = await new jose.SignJWT({tid: tenant, roles: fake.approved.has(tenant) ? ["Connect"] : undefined, appid: clientId, ver: "2.0"})
+        const approved = fake.approved.has(tenant) && !fake.approvalLagging.has(tenant)
+        const token = await new jose.SignJWT({tid: tenant, roles: approved ? ["Connect"] : undefined, azp: clientId, azpacr: "2", ver: "2.0"})
           .setProtectedHeader({alg: "RS256", kid})
           .setIssuer(`${LOGIN}/${tenant}/v2.0`)
           .setAudience(clientId)

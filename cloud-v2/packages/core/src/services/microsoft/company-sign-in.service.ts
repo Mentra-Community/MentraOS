@@ -25,7 +25,7 @@ import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {fail} from "../workspaces/workspace-error"
 import {auditActor, bumpRevision, type Actor} from "../workspaces/workspace.service"
 import {microsoftAppConfigured} from "./app"
-import {directoryApproved} from "./connect.service"
+import {directoryApproval} from "./connect.service"
 import {connectionsOfWorkspace} from "./connection.service"
 import {microsoftTenantId} from "./tokens"
 
@@ -51,7 +51,7 @@ export async function companySignInStatus(workspaceId: string): Promise<CompanyS
       let approved: boolean | null = null
       if (microsoftAppConfigured()) {
         try {
-          approved = await directoryApproved(connection.tid)
+          approved = (await directoryApproval(connection.tid)).approved
           if (approved) await CompanyConnectionModel.updateOne({tid: connection.tid}, {$set: {approvalCheckedAt: new Date()}})
         } catch (err) {
           if (!(err instanceof IdentityProviderUnavailableError)) throw err

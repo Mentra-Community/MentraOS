@@ -6,7 +6,8 @@
  * SHA-256. The attempt carries the Microsoft sign-in's `state`, `nonce` and
  * PKCE verifier, then the admin it proved (`tid`, `oid`, and that a directory
  * role of theirs can approve Mentra), then the workspace they chose and the
- * `state` sent to `/adminconsent`. It expires after twenty minutes and is
+ * `state` sent to `/adminconsent`, and whether Microsoft answered that it
+ * approved. It expires after twenty minutes and is
  * consumed once.
  */
 
@@ -40,6 +41,11 @@ const CompanyConnectAttemptSchema = new Schema(
     /** The workspace chosen, or "new" with `newWorkspaceName`. */
     workspaceChoice: {type: String, default: null},
     newWorkspaceName: {type: String, default: null},
+    /**
+     * When Microsoft answered this attempt's approval with success, though Core couldn't see the `Connect` role yet:
+     * the page's "Check again" may then finish the connect without another trip to Microsoft.
+     */
+    approvalAnsweredAt: {type: Date, default: null},
     expiresAt: {type: Date, required: true},
   },
   {timestamps: {createdAt: true, updatedAt: false}, collection: "company_connect_attempts"},

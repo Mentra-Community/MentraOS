@@ -150,6 +150,7 @@ beforeEach(async () => {
   ms.domains.set("army.test", "gov")
   ms.domains.set("flaky.test", "error")
   ms.approved.clear()
+  ms.approvalLagging.clear()
   ms.userConsented.clear()
   ms.lookups.length = 0
   ms.tokenRequests.length = 0
@@ -216,6 +217,11 @@ async function connect(
   expect(approved.status).toBe(302)
   const done = new URL(approved.headers.get("location")!)
   return {browser, view, approvalUrl: new URL(approvalUrl), done, error: done.searchParams.get("error")}
+}
+
+/** The connect page's "Check again", from `browser`. */
+function checkAgain(browser: Browser) {
+  return browser.request(`${PORTAL_ORIGIN}/api/portal/connect/check`, {method: "POST", headers: {origin: PORTAL_ORIGIN}})
 }
 
 const acmeAdmin = (): MsPerson => ({tid: ACME, oid: randomUUID(), name: "Ada Admin", email: "ada@acme.test", roles: [GLOBAL_ADMINISTRATOR]})
@@ -358,7 +364,7 @@ describe("an admin connects their directory", () => {
     expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
   })
 
-  test("an approval answer without the Connect role is refused as not an admin", async () => {
+  test("an approval answer without the Connect role is pending, never \"not an admin\", and connects nothing", async () => {
     const browser = new Browser(app)
     // An admin by role, but the directory never approved Mentra.
     const admin = {tid: ACME, oid: randomUUID(), email: "eve@acme.test", roles: [APPLICATION_ADMINISTRATOR]}
@@ -377,18 +383,93 @@ describe("an admin connects their directory", () => {
     back.searchParams.set("admin_consent", "True")
     back.searchParams.set("tenant", ACME)
     const answered = await browser.request(back)
-    expect(new URL(answered.headers.get("location")!).searchParams.get("error")).toBe("not_admin")
+    expect(new URL(answered.headers.get("location")!).searchParams.get("error")).toBe("approval_pending")
     expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
     // The answer is read once.
     const replay = await browser.request(back)
     expect(new URL(replay.headers.get("location")!).searchParams.get("error")).toBe("expired")
+    // Checking again asks Microsoft again: still no role, still nothing connected.
+    const check = await checkAgain(browser)
+    expect(check.status).toBe(409)
+    expect(await check.json()).toEqual({error: "approval_pending"})
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+  })
+
+  test("an approval Microsoft's tokens don't show yet: pending, then Check again connects once they do", async () => {
+    ms.approvalLagging.add(ACME)
+    const {browser, done, error} = await connect(acmeAdmin())
+    expect(error).toBe("approval_pending")
+    expect(done!.pathname).toBe("/connect")
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+    // Each check is a new app token: nothing is cached between them.
+    const tokensBefore = ms.tokenRequests.filter(request => request.grantType === "client_credentials").length
+    expect((await checkAgain(browser)).status).toBe(409)
+    expect(ms.tokenRequests.filter(request => request.grantType === "client_credentials").length).toBe(tokensBefore + 1)
+
+    // Only the same browser, from the Portal's own origin.
+    expect((await checkAgain(new Browser(app))).status).toBe(404)
+    const crossOrigin = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/check`, {method: "POST", headers: {origin: "https://evil.test"}})
+    expect(crossOrigin.status).toBe(403)
+
+    // Microsoft catches up.
+    ms.approvalLagging.delete(ACME)
+    const check = await checkAgain(browser)
+    expect(check.status).toBe(200)
+    const body = (await check.json()) as {workspaceId: string; created: boolean}
+    expect(body.created).toBe(true)
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({status: "connected", workspaceId: body.workspaceId})
+    // The attempt is spent.
+    expect(await CompanyConnectAttemptModel.countDocuments({})).toBe(0)
+    expect((await checkAgain(browser)).status).toBe(404)
+  })
+
+  test("Check again needs Microsoft's success answer first", async () => {
+    // Declined: nothing to check again; the page offers to start again.
+    ms.userConsented.add(ACME)
+    const declined = await connect(acmeAdmin(), {approve: false})
+    expect(declined.error).toBe("approval_declined")
+    expect((await checkAgain(declined.browser)).status).toBe(404)
+    // Signed in but never sent to Microsoft's approval page.
+    const browser = new Browser(app)
+    const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start?email=ada%40acme.test`)
+    await browser.request(ms.signIn(new URL(start.headers.get("location")!), acmeAdmin()))
+    ms.approved.add(ACME)
+    expect((await checkAgain(browser)).status).toBe(404)
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+  })
+
+  test("Microsoft's \"an admin must approve\" error is not_admin; its other errors aren't", async () => {
+    for (const [description, expected] of [
+      ["AADSTS90094: Admin consent is required for the permissions requested by this application.", "not_admin"],
+      ["AADSTS650052: The app is trying to access a service that your organization lacks a service principal for.", "approval_declined"],
+    ] as const) {
+      const browser = new Browser(app)
+      const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start?email=ada%40acme.test`)
+      await browser.request(ms.signIn(new URL(start.headers.get("location")!), acmeAdmin()))
+      const approve = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+        method: "POST",
+        headers: {"content-type": "application/json", origin: PORTAL_ORIGIN},
+        body: JSON.stringify({newWorkspaceName: "Acme"}),
+      })
+      const url = new URL(((await approve.json()) as {approvalUrl: string}).approvalUrl)
+      const back = new URL(url.searchParams.get("redirect_uri")!)
+      back.searchParams.set("state", url.searchParams.get("state")!)
+      back.searchParams.set("error", "invalid_request")
+      back.searchParams.set("error_description", description)
+      const answered = new URL((await browser.request(back)).headers.get("location")!)
+      expect(answered.searchParams.get("error")).toBe(expected)
+      expect(answered.searchParams.get("code")).toBe(description.slice(0, description.indexOf(":")))
+    }
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
   })
 
   test("a forged state, another browser, or a cross-origin approve are refused", async () => {
     const {error} = await connect(acmeAdmin(), {tamperState: true})
     expect(error).toBe("expired")
-    // Another browser has no attempt.
-    expect((await app.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`)).status).toBe(404)
+    // Another browser has no attempt: the page's start, not an error.
+    const none = await app.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`)
+    expect(none.status).toBe(204)
+    expect(await none.text()).toBe("")
     const crossOrigin = await app.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
       method: "POST",
       headers: {"content-type": "application/json", origin: "https://evil.test"},

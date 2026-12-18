@@ -10,12 +10,15 @@
  *                    workspaces can be chosen.
  *   GET  /callback   Microsoft's sign-in answer → 302 to `/connect` (or
  *                    `/connect?error=<reason>`)
- *   GET  /attempt    what the page shows (`describeConnect`), or 404
- *                    `{error: "expired"}`
+ *   GET  /attempt    what the page shows (`describeConnect`), or 204 when
+ *                    this browser has no attempt (never started, used or
+ *                    expired): the page's start, not an error
  *   POST /approve    `{workspaceId}` or `{newWorkspaceName}` → `{approvalUrl}`,
  *                    Microsoft's admin approval page. Same origin only.
  *   GET  /approved   Microsoft's approval answer → 302 to
  *                    `/connect?connected=<workspaceId>` (or `?error=<reason>`)
+ *   POST /check      after `?error=approval_pending`: checks the approval again
+ *                    → `{workspaceId, created}`, or `{error}`. Same origin only.
  *
  * The cookie is `__Host-mentra_connect` (HttpOnly, Secure, SameSite=Lax,
  * Path=/) on the Portal's origin: Microsoft's redirects back are top-level
@@ -30,6 +33,7 @@ import {deleteCookie, getCookie, setCookie} from "hono/cookie"
 import {microsoftAppConfigured} from "../../services/microsoft/app"
 import {
   approveConnect,
+  checkConnectApproval,
   CONNECT_ATTEMPT_TTL_MS,
   connectRedirects,
   ConnectRefused,
@@ -127,7 +131,7 @@ export function createConnectApi(): Hono<AppEnv> {
     try {
       return c.json(await describeConnect(getCookie(c, cookieName(portal.secureCookies))))
     } catch (err) {
-      if (err instanceof ConnectRefused) return c.json({error: err.reason}, 404)
+      if (err instanceof ConnectRefused) return c.body(null, 204)
       throw err
     }
   })
@@ -173,6 +177,26 @@ export function createConnectApi(): Hono<AppEnv> {
       return toPage(c, portal.origin, {connected: done.workspaceId, ...(done.created ? {created: "1"} : {})})
     } catch (err) {
       return refusedPage(c, portal.origin, err)
+    }
+  })
+
+  app.post("/check", async c => {
+    const portal = site(c)
+    if (!portal) return c.json({error: "not_found"}, 404)
+    if (!isSameOrigin(c, portal.origin)) return c.json({error: "forbidden", error_description: "cross-origin request refused"}, 403)
+    c.header("cache-control", "no-store")
+    if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return c.json({error: "too_many_requests"}, 429)
+    try {
+      const done = await checkConnectApproval(getCookie(c, cookieName(portal.secureCookies)))
+      deleteCookie(c, cookieName(portal.secureCookies), {path: "/", secure: portal.secureCookies})
+      return c.json({workspaceId: done.workspaceId, created: done.created})
+    } catch (err) {
+      if (err instanceof ConnectRefused) {
+        logger.warn({reason: err.reason}, "connect check refused")
+        return c.json({error: err.reason}, err.reason === "expired" ? 404 : 409)
+      }
+      if (err instanceof IdentityProviderUnavailableError) return c.json({error: "unavailable"}, 503)
+      throw err
     }
   })
 

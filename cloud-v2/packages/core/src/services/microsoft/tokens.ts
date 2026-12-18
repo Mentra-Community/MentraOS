@@ -178,20 +178,40 @@ export async function verifyWebIdToken(idToken: string, nonce: string): Promise<
   return person(payload, tid, issuer)
 }
 
+/** Why an app token can't say whether the directory approved Mentra, when it can't. */
+export type AppTokenProblem = "not_a_jwt" | "wrong_directory" | "wrong_audience"
+
+/** What Core read in an app token: its `roles`, and the claims that say which directory and app it is for. */
+export interface AppTokenReading {
+  roles: string[]
+  /** Set when the token isn't one for Mentra's app in the directory asked for: its roles are then ignored. */
+  problem: AppTokenProblem | null
+  /** For the log when the approval isn't there: never the token itself. */
+  claims: {tid: string | null; aud: string[]; ver: string | null; issuedAt: number | null}
+}
+
 /**
- * The roles in an app token Core just got from Microsoft's token endpoint for directory `tid`. The token came
- * straight from Microsoft over TLS, so it is read, not verified; its `tid` and `aud` are still checked so that a
- * mistake elsewhere can never read one directory's approval as another's.
+ * Reads an app token Core just got from Microsoft's token endpoint for directory `tid`. The token came straight from
+ * Microsoft over TLS, so it is read, not verified; its `tid` and `aud` are still checked so that a mistake elsewhere
+ * can never read one directory's approval as another's. Mentra's app accepts v2.0 tokens
+ * (`requestedAccessTokenVersion: 2`), whose `aud` is the client ID; a v1.0 token's would be `api://<clientId>`.
  */
-export function appTokenRoles(appToken: string, tid: string, clientId: string): string[] {
+export function readAppToken(appToken: string, tid: string, clientId: string): AppTokenReading {
   let claims: jose.JWTPayload
   try {
     claims = jose.decodeJwt(appToken)
   } catch {
-    return []
+    return {roles: [], problem: "not_a_jwt", claims: {tid: null, aud: [], ver: null, issuedAt: null}}
   }
-  if (claims.tid !== tid) return []
-  const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
-  if (!audience.includes(clientId) && !audience.includes(`api://${clientId}`)) return []
-  return Array.isArray(claims.roles) ? claims.roles.filter((role): role is string => typeof role === "string") : []
+  const audience = (Array.isArray(claims.aud) ? claims.aud : [claims.aud]).filter((aud): aud is string => typeof aud === "string")
+  const read = {
+    tid: typeof claims.tid === "string" ? claims.tid : null,
+    aud: audience,
+    ver: typeof claims.ver === "string" ? claims.ver : null,
+    issuedAt: typeof claims.iat === "number" ? claims.iat : null,
+  }
+  const roles = Array.isArray(claims.roles) ? claims.roles.filter((role): role is string => typeof role === "string") : []
+  if (claims.tid !== tid) return {roles, problem: "wrong_directory", claims: read}
+  if (!audience.includes(clientId) && !audience.includes(`api://${clientId}`)) return {roles, problem: "wrong_audience", claims: read}
+  return {roles, problem: null, claims: read}
 }

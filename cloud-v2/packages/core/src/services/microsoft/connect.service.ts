@@ -22,6 +22,10 @@
  *                    an application permission only an admin can grant. Then
  *                    the directory is linked to the workspace (a new one, or
  *                    the chosen one) and the admin is, or stays, its Owner.
+ *                    When Microsoft says it approved but the role isn't in the
+ *                    token yet (`approval_pending`), the page's "Check again"
+ *                    (`checkConnectApproval`) asks for a new token, without
+ *                    another trip to Microsoft's page.
  *
  * Two proofs, both required: the `Connect` role proves that the directory
  * approved Mentra, and the person's directory role proves that the one
@@ -59,7 +63,15 @@ import {
 } from "../workspaces/workspace.service"
 import {adminConsentUrl, CONNECT_ROLE, microsoftApp, MicrosoftRefused, ownAppToken, redeemCode, webSignInUrl} from "./app"
 import {emailDomain, isPersonalDomain} from "./discovery"
-import {appTokenRoles, MICROSOFT_SOURCE_ID, microsoftTenantId, MicrosoftTokenRefused, verifyWebIdToken} from "./tokens"
+import {
+  MICROSOFT_SOURCE_ID,
+  microsoftTenantId,
+  MicrosoftTokenRefused,
+  readAppToken,
+  verifyWebIdToken,
+  type AppTokenProblem,
+  type AppTokenReading,
+} from "./tokens"
 
 const logger = createLogger("core").child({service: "company-connect"})
 
@@ -90,8 +102,9 @@ export type ConnectRefusal =
   | "expired" // no attempt for this browser, or it was used or expired
   | "sign_in_failed" // Microsoft refused the sign-in, or its ID token failed its checks
   | "personal_account" // a personal Microsoft account
-  | "not_admin" // the person holds no directory role that can approve Mentra, or the approval didn't happen (no Connect role)
-  | "approval_declined" // the admin declined, or closed Microsoft's page
+  | "not_admin" // the person holds no directory role that can approve Mentra (their `wids`, or Microsoft said so: AADSTS90094)
+  | "approval_pending" // Microsoft said it approved, but Core's app token doesn't carry the Connect role (yet)
+  | "approval_declined" // the admin declined or closed Microsoft's page, or Microsoft's approval failed
   | "already_connected" // the directory is connected to another workspace
   | "workspace_not_allowed" // the chosen workspace isn't one this admin owns
   | "creation_not_allowed" // this deployment lets only organization admins create workspaces
@@ -291,7 +304,7 @@ export async function approveConnect(args: {
   const state = randomToken()
   await CompanyConnectAttemptModel.updateOne(
     {attemptHash: attempt.attemptHash},
-    {$set: {step: "approving", state, workspaceChoice, newWorkspaceName}},
+    {$set: {step: "approving", state, workspaceChoice, newWorkspaceName, approvalAnsweredAt: null}},
   )
   return {approvalUrl: adminConsentUrl({tid: attempt.tid, redirectUri: args.redirects.approvalRedirectUri, state})}
 }
@@ -304,15 +317,36 @@ export interface ConnectDone {
   created: boolean
 }
 
-/** Whether Mentra's app is approved in directory `tid`: its app token there carries the `Connect` role. */
-export async function directoryApproved(tid: string): Promise<boolean> {
+/** Whether Mentra's app is approved in a directory, and when it isn't, what Microsoft's answer said. Never the token. */
+export type DirectoryApproval =
+  | {approved: true}
+  | {approved: false; why: "microsoft_refused"; microsoftError: string | null; microsoftCodes: number[]}
+  | {approved: false; why: "no_connect_role" | AppTokenProblem; roles: string[]; token: AppTokenReading["claims"]}
+
+/**
+ * Whether Mentra's app is approved in directory `tid`: a new app token there, never a cached one, carries the
+ * `Connect` role. Every "no" is logged with why, so a refused connect can be told apart from Microsoft's side.
+ * Throws IdentityProviderUnavailableError when Microsoft can't be reached.
+ */
+export async function directoryApproval(tid: string): Promise<DirectoryApproval> {
+  let result: DirectoryApproval
   try {
-    return appTokenRoles(await ownAppToken(tid), tid, microsoftApp().clientId).includes(CONNECT_ROLE)
+    const reading = readAppToken(await ownAppToken(tid), tid, microsoftApp().clientId)
+    if (!reading.problem && reading.roles.includes(CONNECT_ROLE)) return {approved: true}
+    result = {approved: false, why: reading.problem ?? "no_connect_role", roles: reading.roles, token: reading.claims}
   } catch (err) {
     // AADSTS700016: the app isn't in the directory at all (never approved, or removed). Any refusal means "no".
-    if (err instanceof MicrosoftRefused) return false
-    throw err
+    if (!(err instanceof MicrosoftRefused)) throw err
+    result = {approved: false, why: "microsoft_refused", microsoftError: err.error, microsoftCodes: err.codes}
   }
+  logger.warn({tid, ...result}, "Mentra isn't approved in the directory")
+  return result
+}
+
+/** Why Microsoft's approval page came back with an error, when the directory hasn't approved Mentra either. */
+function approvalErrorRefusal(code: string | null): ConnectRefusal {
+  // AADSTS90094: the person can't grant the permissions (not an admin who can approve them).
+  return code === "AADSTS90094" ? "not_admin" : "approval_declined"
 }
 
 export async function finishConnectApproval(args: {
@@ -323,22 +357,45 @@ export async function finishConnectApproval(args: {
   if (!attempt || attempt.step !== "approving" || !args.query.state || args.query.state !== attempt.state || !attempt.tid || !attempt.oid || !attempt.mentraUserId) {
     throw new ConnectRefused("expired")
   }
-  // Each approval answer is read once: the page starts the approval again for another try.
-  await CompanyConnectAttemptModel.updateOne({attemptHash: attempt.attemptHash}, {$set: {state: randomToken(), step: "signed_in"}})
+  // Each approval answer is read once: the page starts the approval again for another try, or checks again after a
+  // success Core couldn't see yet.
+  await CompanyConnectAttemptModel.updateOne(
+    {attemptHash: attempt.attemptHash},
+    {$set: {state: randomToken(), step: "signed_in", approvalAnsweredAt: args.query.error ? null : new Date()}},
+  )
   // The person connecting must be able to approve Mentra themselves (checked at sign-in); the directory's approval,
   // below, is the other half.
   if (attempt.consentAdmin !== true) throw new ConnectRefused("not_admin")
-  const tid = attempt.tid
   if (args.query.error) {
     const code = microsoftErrorCode(args.query.error_description) ?? microsoftErrorCode(args.query.error)
     // The approval may have happened even so (the person came back by another way): the role decides below.
-    if (!(await directoryApproved(tid))) {
-      throw new ConnectRefused(args.query.error === "access_denied" && code !== "AADSTS90094" ? "approval_declined" : "not_admin", code)
-    }
-  } else if (!(await directoryApproved(tid))) {
-    throw new ConnectRefused("not_admin")
+    if (!(await directoryApproval(attempt.tid)).approved) throw new ConnectRefused(approvalErrorRefusal(code), code)
+  } else if (!(await directoryApproval(attempt.tid)).approved) {
+    // Microsoft said it approved, and the person can approve: an admin. Microsoft hasn't put the role in its app
+    // tokens yet, or the approval didn't take; the page offers to check again.
+    throw new ConnectRefused("approval_pending")
   }
+  return completeConnect(attempt)
+}
 
+/**
+ * "Check again", after `approval_pending`: the same attempt, whose approval Microsoft answered with success, is
+ * checked with a new app token, and connects once the role is there. Bound to the attempt's cookie, like every step.
+ */
+export async function checkConnectApproval(cookieValue: string | undefined): Promise<ConnectDone> {
+  const attempt = await findAttempt(cookieValue)
+  if (!attempt || attempt.step !== "signed_in" || !attempt.approvalAnsweredAt || !attempt.workspaceChoice || !attempt.tid || !attempt.oid || !attempt.mentraUserId) {
+    throw new ConnectRefused("expired")
+  }
+  if (attempt.consentAdmin !== true) throw new ConnectRefused("not_admin")
+  if (!(await directoryApproval(attempt.tid)).approved) throw new ConnectRefused("approval_pending")
+  return completeConnect(attempt)
+}
+
+/** Links the attempt's directory to its workspace, now that both proofs hold, and spends the attempt. */
+async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<ConnectDone> {
+  const tid = attempt.tid!
+  if (!attempt.oid || !attempt.mentraUserId) throw new ConnectRefused("expired")
   const admin = {mentraUserId: attempt.mentraUserId, email: attempt.email ?? attempt.username ?? null}
   const actor: Actor & {kind: "user"} = {
     kind: "user",
