@@ -29,6 +29,41 @@ class MentraLiveOwnerLossPolicyTest {
     }
 
     @Test
+    fun aBondAndroidDropsOnTheLinkWhilePairingAnewIsStale() {
+        assertTrue(bondDroppedOnLink())
+        // Only a bond that was there: a failed or declined bond attempt is not a stale key.
+        assertFalse(bondDroppedOnLink(previous = BluetoothDevice.BOND_BONDING))
+        assertFalse(bondDroppedOnLink(current = BluetoothDevice.BOND_BONDED))
+        // An automatic reconnect is owner-loss territory, and legacy glasses never ask again.
+        assertFalse(bondDroppedOnLink(explicitPairing = false))
+        assertFalse(bondDroppedOnLink(securePairingTarget = false))
+        // No link, no spent security request; the GATT error path handles a refused connect.
+        assertFalse(bondDroppedOnLink(linkUp = false))
+        // The phone removing its own bond is not the glasses refusing it.
+        assertFalse(bondDroppedOnLink(unpairInProgress = true))
+        assertFalse(bondDroppedOnLink(killed = true))
+    }
+
+    private fun bondDroppedOnLink(
+            previous: Int = BluetoothDevice.BOND_BONDED,
+            current: Int = BluetoothDevice.BOND_NONE,
+            explicitPairing: Boolean = true,
+            securePairingTarget: Boolean = true,
+            linkUp: Boolean = true,
+            unpairInProgress: Boolean = false,
+            killed: Boolean = false,
+    ): Boolean =
+            MentraLiveOwnerLossPolicy.isStaleBondDroppedOnLink(
+                    previous,
+                    current,
+                    explicitPairing,
+                    securePairingTarget,
+                    linkUp,
+                    unpairInProgress,
+                    killed,
+            )
+
+    @Test
     fun legacyFirmwareRejectionsAreNeverOwnerLoss() {
         assertFalse(gattRejection(5, secureFirmware = false))
         assertFalse(gattRejection(15, secureFirmware = false))

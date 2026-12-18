@@ -7731,6 +7731,23 @@ abstract class MentraLiveBase : SGCManager() {
                                         ) {
                                             return
                                         }
+                                        if (MentraLiveOwnerLossPolicy.isStaleBondDroppedOnLink(
+                                                        previousBondState,
+                                                        bondState,
+                                                        isExplicitPairingAttempt(),
+                                                        isSecurePairingTarget(),
+                                                        isConnected,
+                                                        unpairFlushPending,
+                                                        isKilled,
+                                                )
+                                        ) {
+                                            Bridge.log(
+                                                    "LIVE: CTKD: stale bond dropped during pairing — reconnecting so the glasses ask for security again"
+                                            )
+                                            markPairingTiming("stale_bond_reconnect")
+                                            connectToDevice(device)
+                                            return
+                                        }
                                         markPairingTiming(
                                                 "ctkd_bond_none",
                                                 "prev=$previousBondState queueSize=${sendQueue.size}"

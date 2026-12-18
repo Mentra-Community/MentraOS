@@ -63,6 +63,33 @@ internal object MentraLiveOwnerLossPolicy {
     ): Boolean = manualPairing && bonded && isOwnerRejectionStatus(status)
 
     /**
+     * The same stale bond when the link comes up anyway: the glasses ask for security once per
+     * connection, Android answers with the keys they no longer have, and drops the bond itself
+     * (BONDED to NONE) when they refuse it. That request is spent, and `pairing_info` only follows
+     * a bond, so the link waits for nothing. The phone reconnects once: the new link's security
+     * request meets a phone with no bond and pairing goes on as a first pair. Each drop asks for
+     * one reconnect; the new link has no bond left to drop. The glasses ask again themselves
+     * (#3399), but not their factory BES, which every new or reset unit pairs with before it
+     * updates.
+     */
+    fun isStaleBondDroppedOnLink(
+            previousBondState: Int,
+            bondState: Int,
+            explicitPairing: Boolean,
+            securePairingTarget: Boolean,
+            linkUp: Boolean,
+            unpairInProgress: Boolean,
+            killed: Boolean,
+    ): Boolean =
+            previousBondState == BluetoothDevice.BOND_BONDED &&
+                    bondState == BluetoothDevice.BOND_NONE &&
+                    explicitPairing &&
+                    securePairingTarget &&
+                    linkUp &&
+                    !unpairInProgress &&
+                    !killed
+
+    /**
      * Android deletes its BLE keys when the glasses answer an encryption request without them.
      * Right after an automatic reconnect that can mean the glasses forgot this phone. Like
      * [isOwnerRejectionOnGattError] this is one observation, not yet owner loss.
