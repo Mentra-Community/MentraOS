@@ -14,7 +14,9 @@
 // ASG client, takes a sequence above every release of the family, derived from
 // the HEAD commit's committer time, so a local build always installs over a
 // release of the family and a release never adopts a PR's ASG client. Same
-// number for iOS CFBundleVersion and Android versionCode.
+// number for iOS CFBundleVersion and Android versionCode. Two commits of one
+// minute share that number: CI builds published for glasses claim it per image
+// (.github/ci/build-number-claim.sh), which moves a second image to the next.
 //
 // Pinning: release scripts set MENTRAOS_PINNED_BUILD_NUMBER before invoking
 // `bun expo prebuild`, so the value baked into the native projects matches
