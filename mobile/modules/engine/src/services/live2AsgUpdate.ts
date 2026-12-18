@@ -223,7 +223,6 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
   }
 
   publish("install", 0)
-  let rebootPending = false
   try {
     await run.request("install", {file}, SYSTEM_INSTALL_ANSWER_MS, (progress) => {
       const percent = progress.percent
@@ -231,10 +230,9 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     })
   } catch (error) {
     const code = errorCode(error)
-    // An update already staged waits for the reboot, which runs what was staged last.
-    if (code === "reboot_pending") rebootPending = true
-    // No answer (the link dropped, or a long apply): the state read below decides.
-    else if (code !== "timeout" && code !== "unreachable" && code !== "peer_restarted") {
+    // No answer (the link dropped, or a long apply): the state read below decides. A system an
+    // earlier update staged is no obstacle: the glasses drop it for the one they're asked to install.
+    if (code !== "timeout" && code !== "unreachable" && code !== "peer_restarted") {
       throw new Error(`The glasses couldn't install system ${step.version}: ${code ?? String(error)}`)
     }
   }
@@ -242,7 +240,7 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
 
   // The engine applies the payload; a reconnect meanwhile only delays the next read.
   let idleSince: number | null = null
-  while (run.isCurrent() && !rebootPending) {
+  while (run.isCurrent()) {
     let now: Live2State
     try {
       now = await readState()

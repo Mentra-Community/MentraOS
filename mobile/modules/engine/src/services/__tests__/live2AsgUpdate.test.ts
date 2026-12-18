@@ -240,12 +240,14 @@ describe("runLive2AsgStep", () => {
     expect(g.requests.map((q) => q.type)).not.toContain("reboot")
   })
 
-  test("system: an update already waiting for its reboot goes straight to the reboot", async () => {
-    const {g, request} = glasses({installError: "reboot_pending"})
+  test("system: one an earlier update staged and never booted is replaced by the step's own", async () => {
+    const {g, request} = glasses()
+    // Another system waits for its reboot; the glasses drop it for the one the step installs.
     g.engine = {status: 6, progress: 1, last_error: 0}
     const r = run(request)
     await settle(runLive2AsgStep(systemStep, r.run))
-    expect(g.requests.map((q) => q.type).slice(0, 4)).toEqual(["state", "download", "install", "reboot"])
+    expect(g.requests.filter((q) => q.type !== "state").map((q) => q.type)).toEqual(["download", "install", "reboot"])
+    expect(g.system).toBe(systemStep.version)
     expect(r.published.at(-1)).toMatchObject({status: "complete"})
   })
 
