@@ -2,7 +2,7 @@
 
 Factory quality check for Mentra Live 2 glasses, built on Mentra Engine the same way as the
 [Bluetooth example](../bluetooth/react-native/README.md). The worker presses Start and puts the
-unit in pairing mode; the rest runs by itself, independent checks in parallel:
+unit in pairing mode; the automatic checks run by themselves, independent ones in parallel:
 
 - **Pairing:** Engine's Mentra Live pairing flow, after unpairing the last unit.
 - **Update:** Engine's Mentra Live update flow, to the QC target.
@@ -12,7 +12,21 @@ unit in pairing mode; the rest runs by itself, independent checks in parallel:
 - **Photo:** a full-size photo, judged on brightness and contrast (`src/qc/camera.ts`).
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
 - **Speakers:** a tone on each side, heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).
-- **Gallery sync:** the photo and video come to the phone over the glasses' Wi-Fi.
+
+Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`):
+
+- **Charging:** the worker plugs in the charger; it turns green when the glasses report charging.
+- **Touch pad:** single, double and triple tap, touch and hold, and swipe forward, backward, up and down. Each turns green when the glasses report it, and fails after 30 s unseen.
+- **Wear sensor:** the worker puts the glasses on, then takes them off; each turns green when the sensor reports it (QC asks it every second), or fails after 30 s.
+- **Button:** hold, then press. Each is seen in the glasses' own button events the same way. The hold starts a video on the glasses, and the press stops it.
+- **RGB light:** it cycles red, green and blue; the worker taps Pass or Fail.
+- **Privacy light:** QC holds the white camera light on; Pass or Fail.
+- **Speakers by ear:** a tone on the left, then on the right; Pass or Fail for each.
+
+Last, by themselves:
+
+- **Gallery sync:** the photo and the videos come to the phone over the glasses' Wi-Fi, the button's video included.
+- **Video sound:** each video plays on the phone while QC reads its samples; one quieter than -60 dB is silent and fails.
 - **Unpair:** last, the phone unpairs the unit while it's still connected, so it ships with no owner and opens pairing for its customer at its next start. The phone removes its own bond too.
 
 It ends with PASS or FAIL for the unit, in English or Chinese. The plan for the offline factory

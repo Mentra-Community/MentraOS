@@ -4,7 +4,7 @@ mock.module('@mentra/engine/bluetooth-sdk', () => ({default: {}}));
 mock.module('expo-audio', () => ({createAudioPlayer: () => undefined}));
 mock.module('expo-file-system', () => ({File: class {}, Paths: {}}));
 
-const {heardAbove, pcmSamples, speakerVerdict, toneLevel} = await import('./hardwareChecks');
+const {heardAbove, pcmSamples, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
 
 test('pcmSamples reads mic bytes as 16-bit little-endian samples', () => {
   expect([...pcmSamples(Uint8Array.from([0x34, 0x12, 0xff, 0xff]))]).toEqual([0x1234, -1]);
@@ -62,4 +62,11 @@ test('the Speakers row names each failed side and why', () => {
     expect(JSON.stringify(speakerVerdict(levels, faults, false))).toContain('Right speaker not heard');
     expect(JSON.stringify(speakerVerdict(levels, faults, false))).not.toContain('amplifier');
   }
+});
+
+test("a video's sound fails when silent or missing, and passes above -60 dB", () => {
+  expect(videoSoundVerdict(undefined).pass).toBe(false);
+  expect(videoSoundVerdict(0).pass).toBe(false);
+  expect(videoSoundVerdict(0.0005).pass).toBe(false);
+  expect(videoSoundVerdict(0.01)).toEqual({pass: true, detail: {text: 'Peak {db} dB', params: {db: -40}}});
 });

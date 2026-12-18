@@ -10,10 +10,11 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
+import {QcOperator} from './qc/QcOperator';
 import {QcPair} from './qc/QcPair';
 import {QcUpdate} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
-import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan} from './qc/hardwareChecks';
+import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoPeak, videoSoundVerdict} from './qc/hardwareChecks';
 import {takeTestPhoto} from './qc/camera';
 import {requestPermissions} from './qc/permissions';
 
@@ -40,10 +41,12 @@ type StepKey =
   | 'photo'
   | 'video'
   | 'gallery'
+  | 'videoSound'
+  | 'operator'
   | 'unpair';
 
 /** What a check holds while it runs: two checks on the same lane never run together. */
-type Lane = 'link' | 'status' | 'led' | 'mic' | 'camera' | 'wifi';
+type Lane = 'link' | 'status' | 'led' | 'mic' | 'camera' | 'wifi' | 'operator';
 
 /** Checks run once the unit has its QC software; a Mentra Live 1 (development) has no Mentra Live 2 update. */
 const UPDATED: StepKey = DEVELOPING_ON_LIVE_1 ? 'pair' : 'update';
@@ -68,8 +71,13 @@ const STEPS: {key: StepKey; label: string; lane: Lane; after: StepKey[]}[] = [
   {key: 'mic', label: 'Microphone', lane: 'mic', after: ['video']},
   // On a Mentra Live 1 the microphone doesn't hear this tone (D910, Dec 16), so the loopback is for Mentra Live 2.
   ...(DEVELOPING_ON_LIVE_1 ? [] : [{key: 'speakers' as const, label: 'Speakers', lane: 'mic' as const, after: ['video' as const]}]),
-  {key: 'gallery', label: 'Gallery sync', lane: 'wifi', after: ['photo', 'video', 'wifi']},
 ];
+// Then the worker's turn, on a screen of its own (src/qc/QcOperator.tsx), once every automatic check is done.
+STEPS.push({key: 'operator', label: 'Your turn', lane: 'operator', after: STEPS.map(s => s.key)});
+// After the worker's button hold, which records a video: the sync takes it off the glasses with QC's own.
+STEPS.push({key: 'gallery', label: 'Gallery sync', lane: 'wifi', after: ['photo', 'video', 'wifi', 'operator']});
+// The videos' sound, once they are on the phone.
+STEPS.push({key: 'videoSound', label: 'Video sound', lane: 'wifi', after: ['gallery']});
 // Last, once every other check is done: the unit leaves QC with no owner, so it opens pairing for its customer.
 STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => s.key)});
 
@@ -89,6 +97,7 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
   photo: {run: takeTestPhoto},
   video: {run: recordTestVideo},
   gallery: {run: syncGallery, timeoutMs: 120_000},
+  videoSound: {run: checkSyncedVideoSound},
   unpair: {run: unpairUnit},
 };
 
@@ -183,42 +192,45 @@ export default function App() {
             <Text style={styles.title}>{unit ? t('Checking {unit}', {unit}) : t('Checking a unit')}</Text>
           )}
         </TopBar>
-        <ScrollView ref={scroll} contentContainerStyle={styles.scroll}>
-          {STEPS.map(({key, label}) => {
-            const result = results[key];
-            const isRunning = running.includes(key);
-            return (
-              <View
-                key={key}
-                style={[styles.row, isRunning && styles.rowRunning]}
-                onLayout={(event: LayoutChangeEvent) => {
-                  rowY.current[key] = event.nativeEvent.layout.y;
-                }}>
-                <View style={styles.rowHead}>
-                  {isRunning ? (
-                    <ActivityIndicator color={colors.greenPrimary} />
-                  ) : (
-                    <Text style={[styles.mark, {color: result ? (result.pass ? colors.greenDeep : colors.red) : colors.muted}]}>
-                      {result ? (result.pass ? '✓' : '✗') : '○'}
-                    </Text>
-                  )}
-                  <Text style={styles.rowName}>{t(label)}</Text>
-                  {result ? (
-                    <Text style={[styles.rowDetail, !result.pass && styles.rowDetailFail]} numberOfLines={result.pass ? 2 : 3}>
-                      {t(result.detail.text, result.detail.params)}
-                    </Text>
-                  ) : null}
-                  {!result && done ? <Text style={styles.rowDetail}>{t('Not run')}</Text> : null}
-                </View>
-                {result?.previews?.length ? (
-                  <ScrollView horizontal contentContainerStyle={styles.previews}>
-                    {result.previews.map(preview => (
-                      <View key={preview.uri}>
-                        <Image source={{uri: preview.uri}} style={styles.preview} />
-                        {preview.video ? <Text style={styles.videoBadge}>▶</Text> : null}
-                      </View>
-                    ))}
-                  </ScrollView>
+        {running.includes('operator') ? (
+          <QcOperator onDone={result => finish('operator', result)} />
+        ) : (
+          <ScrollView ref={scroll} contentContainerStyle={styles.scroll}>
+            {STEPS.map(({key, label}) => {
+              const result = results[key];
+              const isRunning = running.includes(key);
+              return (
+                <View
+                  key={key}
+                  style={[styles.row, isRunning && styles.rowRunning]}
+                  onLayout={(event: LayoutChangeEvent) => {
+                    rowY.current[key] = event.nativeEvent.layout.y;
+                  }}>
+                  <View style={styles.rowHead}>
+                    {isRunning ? (
+                      <ActivityIndicator color={colors.greenPrimary} />
+                    ) : (
+                      <Text style={[styles.mark, {color: result ? (result.pass ? colors.greenDeep : colors.red) : colors.muted}]}>
+                        {result ? (result.pass ? '✓' : '✗') : '○'}
+                      </Text>
+                    )}
+                    <Text style={styles.rowName}>{t(label)}</Text>
+                    {result ? (
+                      <Text style={[styles.rowDetail, !result.pass && styles.rowDetailFail]} numberOfLines={result.pass ? 2 : 3}>
+                        {t(result.detail.text, result.detail.params)}
+                      </Text>
+                    ) : null}
+                    {!result && done ? <Text style={styles.rowDetail}>{t('Not run')}</Text> : null}
+                  </View>
+                  {result?.previews?.length ? (
+                    <ScrollView horizontal contentContainerStyle={styles.previews}>
+                      {result.previews.map(preview => (
+                        <View key={preview.uri}>
+                          <Image source={{uri: preview.uri}} style={styles.preview} />
+                          {preview.video ? <Text style={styles.videoBadge}>▶</Text> : null}
+                        </View>
+                      ))}
+                    </ScrollView>
                 ) : null}
                 {isRunning && key === 'update' ? <QcUpdate onDone={result => finish('update', result)} /> : null}
                 {isRunning && key === 'pair' ? (
@@ -234,6 +246,7 @@ export default function App() {
           })}
           {done ? <Button label={t('Next unit')} onPress={restart} /> : null}
         </ScrollView>
+        )}
         {running.map(key => {
           const auto = AUTO_STEPS[key];
           return auto ? (
@@ -277,6 +290,18 @@ async function syncGallery(): Promise<CheckResult> {
   const bytes = synced.reduce((sum, item) => sum + fileSize(item.filePath!), 0);
   const detail = msg('{photos} photo(s), {videos} video(s) · {mb} MB in {seconds} s', {photos, videos, mb: (bytes / 1e6).toFixed(1), seconds});
   return {pass: photos > 0 && videos > 0, detail, previews};
+}
+
+/** Every video the sync brought, QC's and the button's, must have sound: the row shows a silent one, or else the first. */
+async function checkSyncedVideoSound(): Promise<CheckResult> {
+  const videos = engine.gallery.status().queue.filter(item => item.is_video && item.filePath);
+  if (!videos.length) return {pass: false, detail: msg('No video on the phone')};
+  const results = [];
+  for (const video of videos) {
+    const path = video.filePath!;
+    results.push(videoSoundVerdict(await videoPeak(path.startsWith('file://') ? path : `file://${path}`)));
+  }
+  return results.find(result => !result.pass) ?? results[0];
 }
 
 function fileSize(path: string): number {

@@ -199,6 +199,50 @@ export function speakerVerdict(
     : {pass: true, detail: msg('L {left} · R {right} dB', params)};
 }
 
+/** The 1 kHz tone on one side only, over Bluetooth audio, for the worker to listen to; resolves once it has played. */
+export async function playTone(side: Side): Promise<void> {
+  const file = new File(Paths.cache, `qc-tone-${side}.wav`);
+  file.write(toneWav(side));
+  const player = createAudioPlayer(file.uri);
+  try {
+    player.play();
+    await wait(TONE_MS + 500);
+  } finally {
+    player.remove();
+  }
+}
+
+/** Below this peak (-60 dBFS) a video's sound counts as silent: a working microphone always hears the room above it. */
+export const SILENT_PEAK = 0.001;
+
+/** A video's sound from its loudest sample, as `audioSampleUpdate` gives them (-1 to 1); undefined: none came. */
+export function videoSoundVerdict(peak: number | undefined): CheckResult {
+  if (peak === undefined) return {pass: false, detail: msg('No sound track played')};
+  const db = peak > 0 ? Math.round(20 * Math.log10(peak)) : -Infinity;
+  return peak < SILENT_PEAK ? {pass: false, detail: msg('Silent ({db} dB)', {db})} : {pass: true, detail: msg('Peak {db} dB', {db})};
+}
+
+/** How long QC listens to each video: QC's own records 5 s. */
+const VIDEO_LISTEN_MS = 5_000;
+
+/** Plays a video's sound and returns its loudest sample, or undefined when the player gave none. */
+export async function videoPeak(uri: string): Promise<number | undefined> {
+  const player = createAudioPlayer(uri);
+  let peak: number | undefined;
+  const sub = player.addListener('audioSampleUpdate', sample => {
+    for (const channel of sample.channels) for (const frame of channel.frames) peak = Math.max(peak ?? 0, Math.abs(frame));
+  });
+  try {
+    player.setAudioSamplingEnabled(true);
+    player.play();
+    await wait(VIDEO_LISTEN_MS);
+  } finally {
+    sub.remove();
+    player.remove();
+  }
+  return peak;
+}
+
 /**
  * Each speaker on its own: the phone plays a 1 kHz tone over Bluetooth audio, on one side at a time, and the glasses'
  * microphone hears it. Bluetooth audio must be up first, or the phone's own speaker would play it.
