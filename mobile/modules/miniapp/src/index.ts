@@ -47,8 +47,19 @@ export {
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
 
-export {getMentraOSGlobals, MENTRAOS_LAYOUT_EVENT} from "./globals"
-export type {MentraOSGlobals, MiniappCapsuleMenuRect, MiniappColorScheme, MiniappSafeAreaInsets} from "./globals"
+export {
+  getMentraOSGlobals,
+  MENTRAOS_KEYBOARD_CAPABILITY,
+  MENTRAOS_KEYBOARD_EVENT,
+  MENTRAOS_LAYOUT_EVENT,
+} from "./globals"
+export type {
+  MentraOSGlobals,
+  MiniappCapsuleMenuRect,
+  MiniappColorScheme,
+  MiniappKeyboard,
+  MiniappSafeAreaInsets,
+} from "./globals"
 
 export {MiniappErrorCode, MiniappRequestType, MiniappResponseType, MiniappStreamType} from "./protocol"
 export {CLOUD_STATUS_STREAM} from "./modules/cloud"

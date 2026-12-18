@@ -67,6 +67,10 @@ of a miniapp's routine passes its recorder's pipe, and shows the video live at t
   foot. They carry the page's labels, so a scenario presses them by name, as any control
   (`{tap: "Settings"}`, `{tap: "Back"}`). With `--older-app` the harness draws the capsule only, as a Mentra App from
   before these controls does, and the SDK's components draw them in the page.
+- **The keyboard** is a grey block over the bottom of the screen, as high as a `keyboard` step says, and the page is
+  told how much of it it covers as the Mentra App on iPhone tells it (`useKeyboardInset`, `--mentra-keyboard-inset`),
+  at once rather than as it slides. The page keeps its size under it, as on iPhone. A field being typed in that is
+  still under it fails the scenario.
 - **Time** starts at the same moment every run (2026-06-01 10:30 Pacific) in both the page and the background, and
   runs, so a scenario's screenshots are the same from one run to the next.
 
@@ -111,6 +115,7 @@ See `miniapps/documentation/scenarios/` for one, and `miniapps/notes/scenarios/`
     {see: /doesn't check out/}, {notSee: "1HGCM82643A004352"},
     {neverSee: "Writing your report"}, // from here to the end, not even for a moment
     {scrollTo: "VIN"},
+    {fill: "Notes", text: "Scratch"}, {keyboard: 336}, // the keyboard up, 336 px, as after a tap on a field; 0 puts it down
     {shot: "form"},                   // form-<phone>-<scheme>.png
   ],
 }

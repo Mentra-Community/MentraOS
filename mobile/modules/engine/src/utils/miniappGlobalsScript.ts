@@ -184,6 +184,55 @@ export function miniappLayoutUpdateScript(opts: MiniappLayoutOptions): string {
   `
 }
 
+/** A host that tells the page how much of it the keyboard covers says so with this in `capabilities`. */
+export const MINIAPP_KEYBOARD_CAPABILITY = "keyboard_inset"
+
+/** The event a miniapp's page gets on `window` when the keyboard comes up, changes height or goes down. */
+export const MINIAPP_KEYBOARD_EVENT = "mentraos:keyboard"
+
+/** The keyboard as the page is told it. */
+export interface MiniappKeyboard {
+  /** How much of the web view the keyboard covers, up from its bottom edge, in CSS pixels; 0 while it is down. */
+  inset: number
+  /** How long the keyboard takes to get there, in milliseconds; 0 when the system doesn't say. */
+  duration: number
+}
+
+/**
+ * The script that tells a loaded page where the keyboard is. A web view on iPhone keeps its size under the keyboard,
+ * and its visual viewport doesn't reliably say how much it covers, so the host, which knows the keyboard's frame,
+ * says it. It sets `window.MentraOS.keyboard`, the `--mentra-keyboard-inset` and `--mentra-keyboard-duration` CSS
+ * variables, then dispatches `MINIAPP_KEYBOARD_EVENT` on `window` with the same `{inset, duration}` as its detail.
+ */
+export function miniappKeyboardUpdateScript(keyboard: MiniappKeyboard): string {
+  const value: MiniappKeyboard = {
+    inset: Math.max(0, Math.round(keyboard.inset)),
+    duration: Math.max(0, Math.round(keyboard.duration)),
+  }
+  return `
+    (function() {
+      try {
+        var keyboard = ${JSON.stringify(value)};
+        var mentra = window.MentraOS || (window.MentraOS = {});
+        mentra.keyboard = keyboard;
+        var root = document.head || document.documentElement;
+        if (root) {
+          var styleEl = document.querySelector("style[data-mentra-keyboard]");
+          if (!styleEl) {
+            styleEl = document.createElement("style");
+            styleEl.setAttribute("data-mentra-keyboard", "1");
+            root.appendChild(styleEl);
+          }
+          styleEl.textContent =
+            ":root { --mentra-keyboard-inset: " + keyboard.inset + "px; --mentra-keyboard-duration: " + keyboard.duration + "ms; }";
+        }
+        window.dispatchEvent(new CustomEvent(${JSON.stringify(MINIAPP_KEYBOARD_EVENT)}, {detail: keyboard}));
+      } catch (_) {}
+    })();
+    true;
+  `
+}
+
 export type MiniappColorScheme = "light" | "dark"
 
 /** What every host of a miniapp's page offers it; one that draws its Back, action and tabs adds `MINIAPP_CHROME_CAPABILITY`. */

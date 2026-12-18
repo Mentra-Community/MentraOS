@@ -66,6 +66,12 @@ export type Step =
   | {neverSee: Text}
   /** A screenshot of the screen as it is, named. */
   | {shot: string}
+  /**
+   * The keyboard comes up this high over the screen, in CSS pixels (iPhone's is about 336 with its suggestions), as
+   * after a `tap` on a field, or goes down (0). Drawn where it would be and told to the page as the Mentra App on
+   * iPhone tells it.
+   */
+  | {keyboard: number}
   /** Wait, for what has no other signal. */
   | {wait: number}
 
@@ -414,6 +420,8 @@ async function play<S extends Scenario>(
           } else if ("neverSee" in step) {
             await watchFor(page, step.neverSee)
             watched.push(step.neverSee)
+          } else if ("keyboard" in step) {
+            await screen.keyboard(step.keyboard)
           } else if ("shot" in step) {
             const file = join(scenario.name, `${step.shot}-${name}.png`)
             mkdirSync(join(out, scenario.name), {recursive: true})

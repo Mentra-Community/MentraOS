@@ -73,6 +73,44 @@ test("without Google Chrome, Playwright's own Chromium; with neither, an error t
   await expect(launchChrome(undefined, nothing)).rejects.toThrow("playwright-core install --only-shell chromium")
 })
 
+test("the keyboard is drawn over the screen and told to the page, as the Mentra App on iPhone tells it", async () => {
+  const out = mkdtempSync(join(tmpdir(), "harness-"))
+  const [result] = await runScenarios(
+    page("keyboard"),
+    [
+      {
+        name: "keyboard",
+        about: "keyboard",
+        steps: [
+          {open: ""},
+          {see: "No keyboard, reported"},
+          {fill: "Type here", text: "Hi"},
+          {keyboard: 336},
+          {see: "Keyboard 336 (336)"},
+          {see: "CSS 336px"},
+          {keyboard: 0},
+          {see: "Keyboard 0 (0)"},
+        ],
+      },
+    ],
+    {out, variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.checks.filter((check) => !check.ok)).toEqual([])
+  expect(result!.ok).toBe(true)
+}, 30_000)
+
+test("a field being typed in that stays under the keyboard fails the scenario", async () => {
+  const [result] = await runScenarios(
+    page("keyboard-covered"),
+    [{name: "covered", about: "covered", steps: [{open: ""}, {fill: "Type here", text: "Hi"}, {keyboard: 336}]}],
+    {out: mkdtempSync(join(tmpdir(), "harness-")), variants: VARIANTS.slice(0, 1)},
+  )
+  expect(result!.ok).toBe(false)
+  expect(result!.checks.filter((check) => !check.ok).map((check) => check.detail)).toContainEqual(
+    expect.stringContaining("the field being typed in (Type here) is under the keyboard"),
+  )
+}, 30_000)
+
 test("a long press holds a pointer on the control, then lifts it there", async () => {
   const [result] = await runScenarios(
     page("hold"),

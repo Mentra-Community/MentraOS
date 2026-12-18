@@ -1,5 +1,7 @@
 export {useSafeArea} from "./useSafeArea"
 export type {UseSafeAreaResult} from "./useSafeArea"
+export {useKeyboardInset} from "./useKeyboardInset"
+export type {UseKeyboardInsetResult} from "./useKeyboardInset"
 export {useColorScheme} from "./useColorScheme"
 export {useCapabilities} from "./useCapabilities"
 export {useConnected} from "./useConnected"

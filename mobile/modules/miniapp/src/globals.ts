@@ -22,6 +22,14 @@ export interface MiniappCapsuleMenuRect {
 
 export type MiniappColorScheme = "light" | "dark"
 
+/** The keyboard as the host reports it. */
+export interface MiniappKeyboard {
+  /** How much of the WebView the keyboard covers, up from its bottom edge, in CSS pixels; 0 while it is down. */
+  inset: number
+  /** How long the keyboard takes to get there, in milliseconds; 0 when the system doesn't say. */
+  duration: number
+}
+
 export interface MentraOSGlobals {
   /** Package id the host assigned to this miniapp (e.g. "com.mentra.example"). */
   packageName?: string
@@ -56,6 +64,11 @@ export interface MentraOSGlobals {
    * `colorScheme` event — see `useColorScheme()` in @mentra/miniapp/react.
    */
   colorScheme?: MiniappColorScheme
+  /**
+   * Where the keyboard is, once it has come up under a loaded page, from a host with `"keyboard_inset"` in its
+   * `capabilities`. Updates arrive with `MENTRAOS_KEYBOARD_EVENT`; see `useKeyboardInset()`.
+   */
+  keyboard?: MiniappKeyboard
 }
 
 declare global {
@@ -70,6 +83,20 @@ declare global {
  * (`--mentra-safe-*`, `--mentra-capsule-*`) follow by themselves.
  */
 export const MENTRAOS_LAYOUT_EVENT = "mentraos:layout"
+
+/**
+ * In `capabilities` when the host tells the page where the keyboard is: the Mentra App on iPhone, whose WebView keeps
+ * its size under the keyboard. Without it, the page's own size is all there is: Android's WebView shrinks to above the
+ * keyboard, and a browser preview has none.
+ */
+export const MENTRAOS_KEYBOARD_CAPABILITY = "keyboard_inset"
+
+/**
+ * Dispatched on `window` as the keyboard starts to come up, change height or go down, with the new `MiniappKeyboard`
+ * as its `detail`. `window.MentraOS.keyboard` and the `--mentra-keyboard-inset` and `--mentra-keyboard-duration` CSS
+ * variables have the same values by then.
+ */
+export const MENTRAOS_KEYBOARD_EVENT = "mentraos:keyboard"
 
 /** Reads window.MentraOS safely — returns an empty object if not set. */
 export function getMentraOSGlobals(): MentraOSGlobals {

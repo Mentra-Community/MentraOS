@@ -120,6 +120,69 @@ use the CSS variables:
 
 Its dimming can still cover the whole screen.
 
+## The keyboard
+
+On iPhone the keyboard comes up over your page: the WebView keeps its size, and
+WebKit doesn't reliably tell the page how much of it the keyboard covers (its
+`visualViewport` can stay as it was). An input at the foot of your page, like a
+chat's, would stay under the keyboard. The Mentra App knows the keyboard's
+frame, so it tells your page how much of the WebView the keyboard covers, as
+the keyboard starts to move. `useKeyboardInset()` reads it:
+
+```tsx
+import { useKeyboardInset, useSafeArea } from "@mentra/miniapp/react";
+
+function App() {
+  const { insets } = useSafeArea();
+  const keyboard = useKeyboardInset();
+
+  return (
+    <div
+      style={{
+        boxSizing: "border-box",
+        height: "100vh",
+        paddingTop: insets.top,
+        // The keyboard covers the home indicator too: keep clear of whichever is higher.
+        paddingBottom: Math.max(insets.bottom, keyboard.inset),
+        transition: keyboard.duration
+          ? `padding-bottom ${keyboard.duration}ms cubic-bezier(0.38, 0.7, 0.125, 1)`
+          : undefined,
+      }}>
+      {/* the messages, then the input at the foot */}
+    </div>
+  );
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `inset` | `number` | How much of the WebView the keyboard covers, up from its bottom edge, in CSS pixels. `0` while it's down, and for a keyboard that doesn't reach the bottom edge (iPad's floating keyboard). |
+| `duration` | `number` | How long the keyboard takes to get there, in milliseconds, so your page can move with it. `0` when the system doesn't say. |
+| `reported` | `boolean` | Whether the Mentra App reports the keyboard (`"keyboard_inset"` in `window.MentraOS.capabilities`). |
+
+Without React, the same value is `window.MentraOS.keyboard` (`{ inset, duration }`)
+and the `--mentra-keyboard-inset` and `--mentra-keyboard-duration` CSS
+variables, and `window` gets the `MENTRAOS_KEYBOARD_EVENT` event
+(`"mentraos:keyboard"`, exported from `@mentra/miniapp`) each time it changes,
+with `{ inset, duration }` as its `detail`:
+
+```css
+.composer {
+  position: fixed;
+  bottom: var(--mentra-keyboard-inset, 0px);
+  transition: bottom var(--mentra-keyboard-duration, 0ms) ease-out;
+}
+```
+
+On Android the WebView shrinks to above the keyboard by itself, so your page's
+own height already keeps clear of it, and the Mentra App reports nothing there:
+`inset` stays `0` and `reported` is `false`. So does a Mentra App from before it
+reported the keyboard, and a browser preview. Write the layout so `0` is the
+keyboard down, and it works on all of them.
+
+When the list above the input is scrolled to its end, keep it there as the
+keyboard shrinks the page, so the latest message stays in view above the input.
+
 ## `useCapsuleHeaderStyle()`
 
 When you want your own header markup but want the capsule alignment done for you,

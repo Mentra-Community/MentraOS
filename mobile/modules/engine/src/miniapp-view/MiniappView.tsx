@@ -17,8 +17,17 @@
  * Installed screens need the patched react-native-webview the Mentra App ships
  * (its `miniappOrigin` prop serves the bundle from the package's own origin).
  */
-import {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react"
-import {AppState, Linking, Platform, useWindowDimensions} from "react-native"
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from "react"
+import {AppState, Keyboard, Linking, Platform, useWindowDimensions, View} from "react-native"
 import {WebView, type WebViewMessageEvent, type WebViewProps} from "react-native-webview"
 
 import {getConfigValues} from "../runtime/bootstrap"
@@ -46,11 +55,16 @@ import {
   type MiniappSafeArea,
   type MiniappSideColumn,
 } from "../utils/miniappGlobals"
-import {MINIAPP_HOST_CAPABILITIES} from "../utils/miniappGlobalsScript"
+import {
+  MINIAPP_HOST_CAPABILITIES,
+  MINIAPP_KEYBOARD_CAPABILITY,
+  miniappKeyboardUpdateScript,
+} from "../utils/miniappGlobalsScript"
 import {BgTimer} from "../utils/timers"
 import {packageNameOfApp} from "../services/miniappAppId"
 import {miniappHistoryBridge} from "./historyBridge"
 import {decideMiniappNavigation, miniappOriginWhitelist} from "./miniappNavigation"
+import {keyboardInset, type KeyboardFrame} from "./keyboardInset"
 import {getWebViewLoadErrorDiagnostics} from "./webViewLoadErrorDiagnostics"
 
 // Ready-handshake tuning (see readyTimerRef). Reloads only retry a page the shim reached late or not at all.
@@ -58,6 +72,8 @@ const READY_TIMEOUT_MS = 5000
 const MAX_LOAD_ATTEMPTS = 10
 
 const NO_INSETS: MiniappSafeArea = {top: 0, bottom: 0, left: 0, right: 0}
+// Whether the host tells the page where the keyboard is: on iOS only (see `tellKeyboard`).
+const TELLS_KEYBOARD = Platform.OS === "ios"
 
 /** The screen the launcher resolved for this view, before the WebView loads it. */
 export interface MiniappScreen {
@@ -667,6 +683,63 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       }),
     )
   }, [top, bottom, left, right, windowWidth, windowHeight, capsuleButtons, sideColumn, documentStarts])
+
+  // The keyboard. On iPhone the web view keeps its size under it, and WebKit doesn't reliably tell the page how much
+  // it covers (its visual viewport stays as it was), so a page can't keep its input above it alone: the host says how
+  // much of the web view the keyboard covers, as the keyboard starts to move, with how long it takes. On Android the
+  // window, and the web view with it, shrinks to above the keyboard (adjustResize), which the page sees as its own
+  // size: nothing to tell it.
+  const frameRef = useRef<ComponentRef<typeof View>>(null)
+  const keyboardRef = useRef<KeyboardFrame | null>(null)
+  // What the current document was last told: a new one has been told nothing.
+  const toldInsetRef = useRef(0)
+  const tellKeyboard = useCallback((duration: number) => {
+    const frame = frameRef.current
+    if (!frame) return
+    frame.measureInWindow((_x, y, _width, height) => {
+      const inset = keyboardInset({y, height}, keyboardRef.current)
+      if (inset === toldInsetRef.current) return
+      toldInsetRef.current = inset
+      webViewRef.current?.injectJavaScript(miniappKeyboardUpdateScript({inset, duration}))
+    })
+  }, [])
+  useEffect(() => {
+    if (!TELLS_KEYBOARD) return
+    // "Will change frame" comes for every move, the keyboard going down included; "will hide" in case it doesn't.
+    const changes = Keyboard.addListener("keyboardWillChangeFrame", (event) => {
+      keyboardRef.current = event.endCoordinates
+      tellKeyboard(event.duration)
+    })
+    const hides = Keyboard.addListener("keyboardWillHide", (event) => {
+      keyboardRef.current = null
+      tellKeyboard(event.duration)
+    })
+    return () => {
+      changes.remove()
+      hides.remove()
+    }
+  }, [tellKeyboard])
+  // A new document starts with the keyboard down; one that starts with it up is told at once.
+  useEffect(() => {
+    toldInsetRef.current = 0
+    if (TELLS_KEYBOARD && keyboardRef.current) tellKeyboard(0)
+  }, [documentStarts, tellKeyboard])
+  // The web view moved or changed size under the keyboard (the phone rotated): what it covers changed too.
+  const handleFrameLayout = useCallback(() => {
+    if (TELLS_KEYBOARD && keyboardRef.current) tellKeyboard(0)
+  }, [tellKeyboard])
+
+  const capabilities = useMemo(
+    () =>
+      drawsChrome || TELLS_KEYBOARD
+        ? [
+            ...MINIAPP_HOST_CAPABILITIES,
+            ...(drawsChrome ? [MINIAPP_CHROME_CAPABILITY] : []),
+            ...(TELLS_KEYBOARD ? [MINIAPP_KEYBOARD_CAPABILITY] : []),
+          ]
+        : undefined,
+    [drawsChrome],
+  )
   const injectedJS = useMemo(
     () =>
       [
@@ -677,7 +750,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
           packageName: packageNameOfApp(packageName),
           miniappLocal: true,
           miniappDeveloperMode: devBuild,
-          capabilities: drawsChrome ? [...MINIAPP_HOST_CAPABILITIES, MINIAPP_CHROME_CAPABILITY] : undefined,
+          capabilities,
           safeAreaInsets: {top, bottom, left, right},
           webviewFillsStatusBar: true,
           colorScheme,
@@ -691,7 +764,7 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
       beforeContentScript,
       packageName,
       devBuild,
-      drawsChrome,
+      capabilities,
       top,
       bottom,
       left,
@@ -705,71 +778,74 @@ export const MiniappView = forwardRef<MiniappViewHandle, MiniappViewProps>(funct
   if (!screen || holdWebView) return null
 
   return (
-    <WebView
-      // A new bundle root (an update) is a new document on the same URL.
-      key={screen.uiRootDir}
-      ref={handleRef}
-      source={holdSource ? undefined : {uri: screen.uiUri}}
-      // The bundle loads from its own origin, which serves only that bundle
-      // and never has file access: the package's for a release, a
-      // development origin for a development build.
-      miniappOrigin={{
-        packageName: screen.uiOriginName,
-        rootDir: screen.uiRootDir,
-        ...(screen.uiFilesDir ? {filesDir: screen.uiFilesDir} : {}),
-      }}
-      originWhitelist={miniappOriginWhitelist(screen.uiOrigin, getConfigValues().hostLinkPatterns)}
-      onShouldStartLoadWithRequest={handleShouldStartLoad}
-      javaScriptEnabled={true}
-      domStorageEnabled={true}
-      // Miniapps such as Livestreamer render muted autoplay previews using
-      // either an inline WebRTC <video> or an HLS player iframe. WKWebView
-      // blocks both unless the native host explicitly permits inline,
-      // non-user-initiated media playback.
-      allowsInlineMediaPlayback={true}
-      mediaPlaybackRequiresUserAction={false}
-      allowsFullscreenVideo={true}
-      // iOS: no form bar (previous, next, done) above the keyboard. A miniapp is an app screen, not a web form:
-      // the bar covered a chat's input as the keyboard came up, and the keyboard's return key and a tap outside
-      // already finish typing. Android has no such bar.
-      hideKeyboardAccessoryView={true}
-      injectedJavaScriptBeforeContentLoaded={injectedJS}
-      injectedJavaScript={Platform.OS === "android" ? miniappHistoryBridge : undefined}
-      onMessage={handleMessage}
-      onLoadStart={handleLoadStart}
-      onLoadEnd={handleLoadEnd}
-      onLoadProgress={handleLoadProgress}
-      onContentProcessDidTerminate={handleTerminate}
-      onError={handleError}
-      onNavigationStateChange={handleNavStateChange}
-      // ALWAYS true: WKWebView only arms its back-forward snapshot system when
-      // this is true at mount time. A host's back gesture pops in-WebView
-      // history first (through goBack) and only then closes the screen.
-      allowsBackForwardNavigationGestures={true}
-      bounces={false}
-      overScrollMode="never"
-      automaticallyAdjustContentInsets={false}
-      contentInsetAdjustmentBehavior="never"
-      scalesPageToFit={false}
-      setBuiltInZoomControls={false}
-      setDisplayZoomControls={false}
-      // Android: forces requestDisallowInterceptTouchEvent(true) on every
-      // touch so the RN parent ViewGroup can't steal multi-touch events
-      // mid-pinch. Fixes pinch-zoom freeze on JS-driven maps (Google Maps)
-      // where the second finger's touchend gets eaten and the recognizer
-      // stays stuck in zoom mode. See flutter#182828,
-      // react-native-webview#1649, manuelstofer/pinchzoom#115.
-      nestedScrollEnabled={true}
-      // A development build (one installed from a local address, such as the
-      // URL `mentra-miniapp dev` prints) is inspectable from desktop Chrome
-      // (chrome://inspect) or Safari in any app build, so its developer can see
-      // the live page. On Android the switch is process-wide: once a
-      // development build opens, the app's other web views are inspectable too
-      // until it restarts, which needs adb (or a Mac the iPhone trusts) anyway.
-      webviewDebuggingEnabled={__DEV__ || devBuild}
-      // Until the page draws, the WebView is this colour, not Android's white.
-      style={backgroundColor ? {flex: 1, backgroundColor} : {flex: 1}}
-    />
+    // The web view's frame, which the keyboard is measured against.
+    <View ref={frameRef} collapsable={false} style={{flex: 1}} onLayout={handleFrameLayout}>
+      <WebView
+        // A new bundle root (an update) is a new document on the same URL.
+        key={screen.uiRootDir}
+        ref={handleRef}
+        source={holdSource ? undefined : {uri: screen.uiUri}}
+        // The bundle loads from its own origin, which serves only that bundle
+        // and never has file access: the package's for a release, a
+        // development origin for a development build.
+        miniappOrigin={{
+          packageName: screen.uiOriginName,
+          rootDir: screen.uiRootDir,
+          ...(screen.uiFilesDir ? {filesDir: screen.uiFilesDir} : {}),
+        }}
+        originWhitelist={miniappOriginWhitelist(screen.uiOrigin, getConfigValues().hostLinkPatterns)}
+        onShouldStartLoadWithRequest={handleShouldStartLoad}
+        javaScriptEnabled={true}
+        domStorageEnabled={true}
+        // Miniapps such as Livestreamer render muted autoplay previews using
+        // either an inline WebRTC <video> or an HLS player iframe. WKWebView
+        // blocks both unless the native host explicitly permits inline,
+        // non-user-initiated media playback.
+        allowsInlineMediaPlayback={true}
+        mediaPlaybackRequiresUserAction={false}
+        allowsFullscreenVideo={true}
+        // iOS: no form bar (previous, next, done) above the keyboard. A miniapp is an app screen, not a web form:
+        // the bar covered a chat's input as the keyboard came up, and the keyboard's return key and a tap outside
+        // already finish typing. Android has no such bar.
+        hideKeyboardAccessoryView={true}
+        injectedJavaScriptBeforeContentLoaded={injectedJS}
+        injectedJavaScript={Platform.OS === "android" ? miniappHistoryBridge : undefined}
+        onMessage={handleMessage}
+        onLoadStart={handleLoadStart}
+        onLoadEnd={handleLoadEnd}
+        onLoadProgress={handleLoadProgress}
+        onContentProcessDidTerminate={handleTerminate}
+        onError={handleError}
+        onNavigationStateChange={handleNavStateChange}
+        // ALWAYS true: WKWebView only arms its back-forward snapshot system when
+        // this is true at mount time. A host's back gesture pops in-WebView
+        // history first (through goBack) and only then closes the screen.
+        allowsBackForwardNavigationGestures={true}
+        bounces={false}
+        overScrollMode="never"
+        automaticallyAdjustContentInsets={false}
+        contentInsetAdjustmentBehavior="never"
+        scalesPageToFit={false}
+        setBuiltInZoomControls={false}
+        setDisplayZoomControls={false}
+        // Android: forces requestDisallowInterceptTouchEvent(true) on every
+        // touch so the RN parent ViewGroup can't steal multi-touch events
+        // mid-pinch. Fixes pinch-zoom freeze on JS-driven maps (Google Maps)
+        // where the second finger's touchend gets eaten and the recognizer
+        // stays stuck in zoom mode. See flutter#182828,
+        // react-native-webview#1649, manuelstofer/pinchzoom#115.
+        nestedScrollEnabled={true}
+        // A development build (one installed from a local address, such as the
+        // URL `mentra-miniapp dev` prints) is inspectable from desktop Chrome
+        // (chrome://inspect) or Safari in any app build, so its developer can see
+        // the live page. On Android the switch is process-wide: once a
+        // development build opens, the app's other web views are inspectable too
+        // until it restarts, which needs adb (or a Mac the iPhone trusts) anyway.
+        webviewDebuggingEnabled={__DEV__ || devBuild}
+        // Until the page draws, the WebView is this colour, not Android's white.
+        style={backgroundColor ? {flex: 1, backgroundColor} : {flex: 1}}
+      />
+    </View>
   )
 })
 

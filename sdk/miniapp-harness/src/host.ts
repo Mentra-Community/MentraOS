@@ -36,7 +36,9 @@ import {
 import {
   capsuleMenuRect,
   MINIAPP_HOST_CAPABILITIES,
+  MINIAPP_KEYBOARD_CAPABILITY,
   miniappGlobalsScript,
+  miniappKeyboardUpdateScript,
   miniappLayoutUpdateScript,
   SIDE_COLUMN_AXIS,
   SIDE_COLUMN_CAPSULE_TOP,
@@ -247,6 +249,13 @@ export interface Screen {
    * menu instead. A control scrolled under it doesn't count.
    */
   checkCapsule(): Promise<void>
+  /**
+   * The keyboard comes up this high over the bottom of the screen, in CSS pixels, or goes down (0): drawn as a grey
+   * block where it would be, and told to the page as the Mentra App on iPhone tells it (at once, with no animation).
+   * The harness has no keyboard of its own, and the page's size doesn't change, as on iPhone. A field the page is
+   * typing in that is still under it is a problem.
+   */
+  keyboard(inset: number): Promise<void>
   /** Waits until the frames sent to the page have been delivered. */
   delivered(): Promise<void>
   /** A PNG of the screen as it is, its animations finished and the caret hidden, at the phone's pixels. */
@@ -352,6 +361,7 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
 
   // What the page declares for its host to draw (MiniappView's `chrome`): Back, its actions and its tabs.
   const drawsControls = options.drawsControls ?? true
+  const reportsKeyboard = phone.platform === "ios"
   const column = phone.sideColumn ?? null
   let chrome: MiniappChrome = NO_MINIAPP_CHROME
   const layout = () => ({
@@ -412,7 +422,12 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
       miniappLocal: true,
       colorScheme,
       platform: phone.platform,
-      capabilities: drawsControls ? [...MINIAPP_HOST_CAPABILITIES, MINIAPP_CHROME_CAPABILITY] : undefined,
+      // As MiniappView: the Mentra App on iPhone tells the page where the keyboard is.
+      capabilities: [
+        ...MINIAPP_HOST_CAPABILITIES,
+        ...(drawsControls ? [MINIAPP_CHROME_CAPABILITY] : []),
+        ...(reportsKeyboard ? [MINIAPP_KEYBOARD_CAPABILITY] : []),
+      ],
     }),
   )
   await page.addInitScript(
@@ -460,6 +475,17 @@ export async function openScreen(options: OpenScreenOptions, host: ScreenHost): 
         const problem = `${control} is under the capsule menu, where a tap reaches the app's minimize and close`
         if (!problems.includes(problem)) problems.push(problem)
       }
+    },
+    keyboard: async (inset) => {
+      await page.evaluate(drawKeyboard, {inset, dark: colorScheme === "dark"})
+      if (reportsKeyboard) host.inject(miniappKeyboardUpdateScript({inset, duration: 0}))
+      await delivered()
+      if (!inset) return
+      // Once the page has laid out for it: the field being typed in shows above the keyboard, or a person can't see
+      // what they type.
+      const under = await page.evaluate(fieldUnderKeyboard, inset).catch(() => null)
+      const problem = under && `the field being typed in (${under}) is under the keyboard`
+      if (problem && !problems.includes(problem)) problems.push(problem)
     },
     delivered,
     screenshot: appWindowed
@@ -656,6 +682,29 @@ interface HostControls {
  * queries never find it. The app draws it above the web view, so it's a popover in the top layer, raised again over
  * each modal dialog or popover the page opens later (the top layer stacks in the order things enter it).
  */
+/** The focused field's name when its bottom is under a keyboard `inset` high, after two frames of layout; else null. */
+async function fieldUnderKeyboard(inset: number): Promise<string | null> {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const field = document.activeElement
+  if (!field || field === document.body || !field.matches("input, textarea, select, [contenteditable]")) return null
+  if (field.getBoundingClientRect().bottom <= innerHeight - inset + 0.5) return null
+  return field.getAttribute("aria-label") || field.getAttribute("placeholder") || field.tagName.toLowerCase()
+}
+
+/** A plain grey keyboard over the bottom of the page, `inset` high, above everything the page draws; none at 0. */
+function drawKeyboard({inset, dark}: {inset: number; dark: boolean}): void {
+  let keyboard = document.querySelector<HTMLElement>("mentra-harness-keyboard")
+  if (!inset) return void keyboard?.remove()
+  if (!keyboard) {
+    keyboard = document.createElement("mentra-harness-keyboard")
+    keyboard.popover = "manual"
+    document.documentElement.append(keyboard)
+    keyboard.showPopover()
+  }
+  keyboard.style.cssText = `all:initial;position:fixed;inset:auto 0 0 0;margin:0;border:0;padding:0;width:100%;
+    height:${inset}px;background:${dark ? "#2C2C2E" : "#D1D3D9"}`
+}
+
 function drawHostControls(first: HostControls): void {
   // Over the page, not inside each of its frames: an init script runs in those too.
   if (window.top !== window.self) return

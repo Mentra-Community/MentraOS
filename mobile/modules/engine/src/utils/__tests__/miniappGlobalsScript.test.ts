@@ -5,8 +5,10 @@ import {Window} from "happy-dom"
 
 import {
   capsuleMenuRect,
+  MINIAPP_KEYBOARD_EVENT,
   MINIAPP_LAYOUT_EVENT,
   miniappGlobalsScript,
+  miniappKeyboardUpdateScript,
   miniappLayoutUpdateScript,
 } from "../miniappGlobalsScript"
 
@@ -230,5 +232,49 @@ describe("miniappLayoutUpdateScript", () => {
     run(window, update)
     run(window, update)
     expect(window.document.querySelectorAll("style[data-mentra-layout]").length).toBe(1)
+  })
+})
+
+describe("miniappKeyboardUpdateScript", () => {
+  const run = (window: Window, script: string) =>
+    new Function("window", "document", "CustomEvent", script)(window, window.document, window.CustomEvent)
+  const keyboardOf = (window: Window) => (window as unknown as {MentraOS: {keyboard?: unknown}}).MentraOS.keyboard
+
+  test("tells a loaded page where the keyboard is, in its globals, CSS variables and an event", () => {
+    const window = newWindow()
+    inject(window)
+    const told: unknown[] = []
+    window.addEventListener(MINIAPP_KEYBOARD_EVENT, (event) => told.push((event as unknown as CustomEvent).detail))
+
+    run(window, miniappKeyboardUpdateScript({inset: 335.6, duration: 250}))
+
+    expect(keyboardOf(window)).toEqual({inset: 336, duration: 250})
+    expect(cssVar(window, "--mentra-keyboard-inset")).toBe("336px")
+    expect(cssVar(window, "--mentra-keyboard-duration")).toBe("250ms")
+    expect(told).toEqual([{inset: 336, duration: 250}])
+    // The layout's own globals stay as they were.
+    expect((window as unknown as {MentraOS: {safeAreaInsets: unknown}}).MentraOS.safeAreaInsets).toEqual({
+      top: 40,
+      bottom: 48,
+      left: 0,
+      right: 0,
+    })
+  })
+
+  test("the keyboard going down sets it back to 0, in one stylesheet", () => {
+    const window = newWindow()
+    inject(window)
+    run(window, miniappKeyboardUpdateScript({inset: 336, duration: 250}))
+    run(window, miniappKeyboardUpdateScript({inset: 0, duration: 250}))
+    expect(keyboardOf(window)).toEqual({inset: 0, duration: 250})
+    expect(cssVar(window, "--mentra-keyboard-inset")).toBe("0px")
+    expect(window.document.querySelectorAll("style[data-mentra-keyboard]").length).toBe(1)
+  })
+
+  test("never a negative inset or duration", () => {
+    const window = newWindow()
+    inject(window)
+    run(window, miniappKeyboardUpdateScript({inset: -20, duration: -1}))
+    expect(keyboardOf(window)).toEqual({inset: 0, duration: 0})
   })
 })

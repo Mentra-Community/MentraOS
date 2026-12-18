@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+  <body>
+    <p id="said">No keyboard</p>
+    <p id="css"></p>
+    <!-- Kept above the keyboard by the host's CSS variable. -->
+    <input placeholder="Type here" style="position: fixed; left: 0; bottom: var(--mentra-keyboard-inset, 0px)" />
+    <script>
+      // What the host says of the keyboard: its event, its globals and its CSS variable.
+      const said = document.getElementById("said")
+      const css = document.getElementById("css")
+      const reports = (window.MentraOS.capabilities || []).includes("keyboard_inset")
+      window.addEventListener("mentraos:keyboard", (event) => {
+        said.textContent = `Keyboard ${event.detail.inset} (${window.MentraOS.keyboard.inset})`
+        css.textContent = `CSS ${getComputedStyle(document.documentElement).getPropertyValue("--mentra-keyboard-inset").trim()}`
+      })
+      if (reports) said.textContent += ", reported"
+      mentra.ready()
+    </script>
+  </body>
+</html>
