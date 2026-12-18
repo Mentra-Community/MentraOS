@@ -50,6 +50,7 @@ export function ConnectionsRoute({ api, navigate, returnedFromSignIn }: Connecti
         <ConnectionsView
           connections={state.connections}
           mcpUrl={state.mcpUrl}
+          {...(state.stepsUrl ? { stepsUrl: state.stepsUrl } : {})}
           notice={state.notice}
           busy={busy}
           onRevoke={(clientId) => {
@@ -76,6 +77,7 @@ export function grantedText(grantedAt: string | null): string {
 export function ConnectionsView({
   connections,
   mcpUrl = null,
+  stepsUrl,
   notice,
   busy,
   onRevoke,
@@ -83,6 +85,8 @@ export function ConnectionsView({
   connections: Connection[];
   /** The Mentra MCP's URL: with it, the page says how to connect an AI client. */
   mcpUrl?: string | null;
+  /** The Mentra Portal's page with each AI client's steps, linked from that section. */
+  stepsUrl?: string;
   notice: "none" | "revoke-failed" | "rate-limited";
   /** The client being revoked, if any: every button waits for it. */
   busy: string | null;
@@ -124,7 +128,7 @@ export function ConnectionsView({
       <p className="muted">
         Revoking signs a site out of your account within five minutes, and stops an AI client at once. Each will ask again the next time you connect it.
       </p>
-      {mcpUrl ? <ConnectAiClient mcpUrl={mcpUrl} /> : null}
+      {mcpUrl ? <ConnectAiClient mcpUrl={mcpUrl} {...(stepsUrl ? { stepsUrl } : {})} /> : null}
       <nav className="links" aria-label="Account">
         <a href="/">Mentra account</a>
         <a href="/signout">Sign out</a>
@@ -133,15 +137,25 @@ export function ConnectionsView({
   );
 }
 
-/** How to use Mentra in an AI client: add the Mentra MCP's URL as a custom connector. */
-export function ConnectAiClient({ mcpUrl }: { mcpUrl: string }) {
+/**
+ * How to use Mentra in an AI client: add the Mentra MCP's URL as a custom connector. The clicks for each client are
+ * the Mentra Portal's (Integrations, Connect an AI client), which `stepsUrl` links to, so they are kept in one place.
+ */
+export function ConnectAiClient({ mcpUrl, stepsUrl }: { mcpUrl: string; stepsUrl?: string }) {
   return (
     <section aria-labelledby="connect-ai-client">
       <h2 id="connect-ai-client">Use Mentra in Claude or ChatGPT</h2>
       <p>
-        Add <code>{mcpUrl}</code> to your AI client as a custom connector (an MCP server): in Claude, Settings, Connectors, Add custom
-        connector; in ChatGPT, Settings, Apps &amp; Connectors, Advanced settings, Developer mode, then Create. It sends you here to sign in
-        and asks whether it may only read your miniapps, such as your notes, or also change them. It then appears in this list.
+        Add <code>{mcpUrl}</code> to your AI client as a custom connector (a remote MCP server).{" "}
+        {stepsUrl ? (
+          <>
+            <a href={stepsUrl}>The Mentra Portal shows the steps</a> for Claude, ChatGPT and others.
+          </>
+        ) : (
+          "The Mentra Portal shows the steps, under Integrations."
+        )}{" "}
+        It sends you here to sign in and asks whether it may only read your miniapps, such as your notes, or also change them. It then
+        appears in this list.
       </p>
     </section>
   );

@@ -2,8 +2,10 @@
  * Integrations: how a workspace's people and systems use its miniapps from outside the Mentra App, through the Mentra
  * MCP (design_docs/platform/mentra-mcp/spec.md).
  *
- *  - Everyone: connecting their own AI client to the MCP's URL, one tab per client. The client signs them in to
- *    Mentra and asks which of their miniapps it may use; Connected apps on their Mentra account lists and revokes it.
+ *  - Everyone: connecting their own AI client to the MCP's URL, one tab per client, with each client's menus as
+ *    design_docs/platform/mentra-mcp/connect.md gives them (change both together). The client signs them in to Mentra,
+ *    which asks for Read, and Write if they tick it, over all their miniapps; Connected apps on their Mentra account
+ *    lists and revokes it.
  *  - Whoever may create keys (Developers, Admins and Owners): Keys, the one place a workspace key is made, for a
  *    system, a script or an AI client. A key has Read, always, and Write when it is given it, and acts as the member
  *    who created it, never beyond their role now (`keyCapabilities`): Read reaches the workspace's miniapps' read
@@ -191,17 +193,25 @@ function stepsFor(client: AiClient, mcpUrl: string) {
     case "Claude":
       return (
         <ol className="list-decimal space-y-1.5 pl-5">
-          <li>In Claude, open Settings, then Connectors, and choose Add custom connector.</li>
-          <li>Name it Mentra and paste the server URL. Leave the OAuth fields empty.</li>
-          <li>Choose Connect, sign in to Mentra, and pick the miniapps Claude can use.</li>
+          <li>
+            In Claude, on the web or in the desktop app, open Customize, then Connectors (claude.ai/customize/connectors). Some of it is
+            called Plugins now.
+          </li>
+          <li>
+            Choose Add, then Add custom connector. Where the page lists plugins, choose Browse plugins, then Add, then Custom. If Mentra
+            is already there, your organization added it: choose it and skip to the last step.
+          </li>
+          <li>Paste the server URL, choose Continue, and name it Mentra. Keep the sign-in Claude detects and leave the client ID empty.</li>
+          <li>Choose Add, then Connect, and sign in to Mentra.</li>
         </ol>
       );
     case "ChatGPT":
       return (
         <ol className="list-decimal space-y-1.5 pl-5">
-          <li>In ChatGPT, open Settings, then Apps &amp; Connectors, then Advanced settings, and turn on Developer mode.</li>
-          <li>Choose Create, paste the server URL, and select OAuth.</li>
-          <li>Sign in to Mentra and pick the miniapps ChatGPT can use.</li>
+          <li>On chatgpt.com, in a Business, Enterprise or Edu workspace, open Plugins, choose +, then Add custom MCP server.</li>
+          <li>Name it Mentra, paste the server URL, and choose OAuth.</li>
+          <li>Tick I understand and want to continue, then Create as a plugin.</li>
+          <li>Install it and sign in to Mentra. In a chat, type @ and pick Mentra.</li>
         </ol>
       );
     case "Other MCP client":
@@ -244,7 +254,10 @@ export function ClientSteps({ mcpUrl, initialClient = "Claude" }: { mcpUrl: stri
       <div id={panelId} role="tabpanel">
         {stepsFor(client, mcpUrl)}
       </div>
-      <p className="text-muted-foreground">Disconnect it any time from Connected apps in your Mentra account.</p>
+      <p className="text-muted-foreground">
+        Mentra then asks whether it may only read your miniapps or also change them. It reaches every miniapp you have, including ones
+        you add later. Disconnect it any time from Connected apps in your Mentra account.
+      </p>
     </div>
   );
 }

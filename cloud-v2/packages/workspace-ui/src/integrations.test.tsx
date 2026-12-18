@@ -92,7 +92,9 @@ describe("integrations panel", () => {
     expect(markup).toContain('role="tablist"');
     for (const client of ["Claude", "ChatGPT", "Other MCP client"]) expect(markup).toContain(`>${client}</button>`);
     expect(markup).toContain("Add custom connector");
-    expect(markup).not.toContain("Developer mode");
+    expect(markup).toContain("Browse plugins");
+    expect(markup).not.toContain("Add custom MCP server");
+    expect(markup).not.toContain("pick the miniapps");
     expect(markup).toContain("Connected apps");
     expect(markup).not.toContain("notes");
     expect(requests).toEqual([]);
@@ -101,7 +103,9 @@ describe("integrations panel", () => {
   });
 
   test("each client's tab has its own steps", () => {
-    expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="ChatGPT" />)).toContain("Developer mode");
+    const chatgpt = renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="ChatGPT" />);
+    expect(chatgpt).toContain("Add custom MCP server");
+    expect(chatgpt).not.toContain("Developer mode");
     expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="Other MCP client" />)).toContain(
       "claude mcp add --transport http mentra https://mcp.mentra.test/mcp",
     );

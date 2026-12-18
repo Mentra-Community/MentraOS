@@ -4,9 +4,10 @@
  * the person by the provider's own session cookie: no token is involved.
  *
  *   GET  /oidc/connections
- *        `{connections: [{clientId, name, kind, scopes, access, grantedAt}], mcpUrl}`, one per website or AI client, oldest
+ *        `{connections: [{clientId, name, kind, scopes, access, grantedAt}], mcpUrl, stepsUrl}`, one per website or AI client, oldest
  *        grant first; `kind` is `website` or `mcp`, and `access` is an AI client's `read` or `read_write` over every
- *        miniapp the Mentra MCP lists the person (`services/mcp/grants.ts`), null for a website. 401
+ *        miniapp the Mentra MCP lists the person (`services/mcp/grants.ts`), null for a website. `stepsUrl` is the Mentra
+ *        Portal's Integrations page, which shows each AI client's steps, or null without a portal. 401
  *        `{error: "sign_in_required"}` without a session Core still accepts. First-party clients are not
  *        listed: the person never granted them anything.
  *   POST /oidc/connections/revoke   `{clientId}`
@@ -33,6 +34,7 @@ import {grantedAccessOf} from "../../services/mcp/grants"
 import {mcpClientNames, isMcpClientId} from "../../services/oidc/mcp-clients.service"
 import {listGrants, revokeGrantsOfClient} from "../../services/oidc/mongo-adapter"
 import {isWebsiteClientId, websiteClientNames} from "../../services/oidc/website-clients.service"
+import {portalSite} from "../../services/signin/portal-signin.service"
 import {s256} from "../../services/signin/random"
 import {clientIp, isSameOrigin, json, readJsonBody, redirect, withinLimit, type KoaContext} from "./provider-http"
 
@@ -98,8 +100,18 @@ export async function connectionsOf(mentraUserId: string): Promise<Connection[]>
 async function list(provider: Provider, ctx: KoaContext): Promise<void> {
   const mentraUserId = await signedInPerson(provider, ctx)
   if (!mentraUserId) return json(ctx, 401, {error: "sign_in_required"})
-  // `mcpUrl`: what the person adds to an AI client to connect it, shown on the page with the steps.
-  return json(ctx, 200, {connections: await connectionsOf(mentraUserId), mcpUrl: mcpResource()})
+  // `mcpUrl`: what the person adds to an AI client to connect it; `stepsUrl`: where the page sends them for the steps.
+  return json(ctx, 200, {connections: await connectionsOf(mentraUserId), mcpUrl: mcpResource(), stepsUrl: integrationsPage()})
+}
+
+/** The Mentra Portal's Integrations page, which shows how to connect each AI client; null without a portal URL. */
+function integrationsPage(): string | null {
+  try {
+    const origin = portalSite("portal")?.origin
+    return origin ? `${origin}/integrations` : null
+  } catch {
+    return null
+  }
 }
 
 async function revoke(provider: Provider, ctx: KoaContext, issuer: string): Promise<void> {

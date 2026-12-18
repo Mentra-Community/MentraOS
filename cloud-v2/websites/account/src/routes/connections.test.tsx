@@ -8,6 +8,7 @@ const NOTES: Connection = { clientId: "mwc_notes", name: "Notes", kind: "website
 const PAPERWORK: Connection = { clientId: "mwc_paperwork", name: "Paperwork", kind: "website", scopes: ["openid"], access: null, grantedAt: null };
 const CLAUDE: Connection = { clientId: "mcp_01KA", name: "Claude", kind: "mcp", scopes: [], access: "read_write", grantedAt: null };
 const MCP_URL = "https://mcp.mentra.test/mcp";
+const STEPS_URL = "https://portal.mentra.test/integrations";
 
 function listOf(connections: Connection[]) {
   return { kind: "list" as const, connections, mcpUrl: MCP_URL, notice: "none" as const };
@@ -115,6 +116,13 @@ describe("connecting an AI client", () => {
     const html = renderToStaticMarkup(<ConnectionsView connections={[]} mcpUrl={MCP_URL} notice="none" busy={null} onRevoke={() => undefined} />);
     expect(html).toContain("Use Mentra in Claude or ChatGPT");
     expect(html).toContain(MCP_URL);
+    // The clicks are the portal's, not repeated here.
+    expect(html).not.toContain("Developer mode");
+    expect(html).not.toContain("Settings, Connectors");
+    const linked = renderToStaticMarkup(
+      <ConnectionsView connections={[]} mcpUrl={MCP_URL} stepsUrl={STEPS_URL} notice="none" busy={null} onRevoke={() => undefined} />,
+    );
+    expect(linked).toContain(`href="${STEPS_URL}"`);
     expect(renderToStaticMarkup(<ConnectionsView connections={[]} notice="none" busy={null} onRevoke={() => undefined} />)).not.toContain("Use Mentra in Claude");
   });
 });
@@ -126,6 +134,9 @@ describe("the Connected apps calls", () => {
     // The MCP's URL when Core sends an HTTPS one.
     expect(await createConnectionsApi(respond(200, { connections: [], mcpUrl: MCP_URL })).list()).toEqual({ kind: "ok", connections: [], mcpUrl: MCP_URL });
     expect(await createConnectionsApi(respond(200, { connections: [], mcpUrl: "javascript:alert(1)" })).list()).toEqual({ kind: "ok", connections: [], mcpUrl: null });
+    // The portal's steps page when Core sends an HTTPS one, and nothing otherwise.
+    expect(await createConnectionsApi(respond(200, { connections: [], mcpUrl: MCP_URL, stepsUrl: STEPS_URL })).list()).toEqual({ kind: "ok", connections: [], mcpUrl: MCP_URL, stepsUrl: STEPS_URL });
+    expect(await createConnectionsApi(respond(200, { connections: [], mcpUrl: MCP_URL, stepsUrl: "javascript:alert(1)" })).list()).toStrictEqual({ kind: "ok", connections: [], mcpUrl: MCP_URL });
     expect(fetchImpl.mock.calls[0]).toEqual(["/oidc/connections", { credentials: "same-origin", cache: "no-store" }]);
     expect(await createConnectionsApi(respond(401, { error: "sign_in_required" })).list()).toEqual({ kind: "signed-out" });
     expect(await createConnectionsApi(respond(503, {})).list()).toEqual({ kind: "error" });
