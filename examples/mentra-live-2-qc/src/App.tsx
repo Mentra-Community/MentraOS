@@ -14,7 +14,7 @@ import {QcOperator} from './qc/QcOperator';
 import {QcPair} from './qc/QcPair';
 import {QcUpdate} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
-import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoPeak, videoSoundVerdict} from './qc/hardwareChecks';
+import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
 import {takeTestPhoto} from './qc/camera';
 import {requestPermissions} from './qc/permissions';
 
@@ -299,7 +299,7 @@ async function checkSyncedVideoSound(): Promise<CheckResult> {
   const results = [];
   for (const video of videos) {
     const path = video.filePath!;
-    results.push(videoSoundVerdict(await videoPeak(path.startsWith('file://') ? path : `file://${path}`)));
+    results.push(videoSoundVerdict(await videoSound(path.startsWith('file://') ? path : `file://${path}`)));
   }
   return results.find(result => !result.pass) ?? results[0];
 }

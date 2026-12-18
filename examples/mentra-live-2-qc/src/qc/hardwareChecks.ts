@@ -212,25 +212,57 @@ export async function playTone(side: Side): Promise<void> {
   }
 }
 
-/** Below this peak (-60 dBFS) a video's sound counts as silent: a working microphone always hears the room above it. */
-export const SILENT_PEAK = 0.001;
+/**
+ * A video's sound over the whole clip, both 0 to 1: its typical level, the median RMS of short windows, so a click
+ * lifts one window and not the level; and the share of its samples at full scale.
+ */
+export type VideoSound = {level: number; clipped: number};
 
-/** A video's sound from its loudest sample, as `audioSampleUpdate` gives them (-1 to 1); undefined: none came. */
-export function videoSoundVerdict(peak: number | undefined): CheckResult {
-  if (peak === undefined) return {pass: false, detail: msg('No sound track played')};
-  const db = peak > 0 ? Math.round(20 * Math.log10(peak)) : -Infinity;
-  return peak < SILENT_PEAK ? {pass: false, detail: msg('Silent ({db} dB)', {db})} : {pass: true, detail: msg('Peak {db} dB', {db})};
+/** Below this level a video's sound counts as silent: a working microphone always hears the room above it. */
+export const SILENT_LEVEL = 0.0003;
+/** Samples per window: about 20 ms of sound. */
+const WINDOW = 1024;
+/** A sample this close to full scale is clipped. */
+const CLIP_LEVEL = 0.99;
+/** More than this share of clipped samples: the microphone saturates, so the clip is noise, not sound. */
+const MOSTLY_CLIPPED = 0.5;
+
+/** Measures samples as `audioSampleUpdate` gives them (-1 to 1); undefined: none came. */
+export function measureVideoSound(frames: readonly number[]): VideoSound | undefined {
+  if (!frames.length) return undefined;
+  const windows: number[] = [];
+  let clipped = 0;
+  for (let start = 0; start < frames.length; start += WINDOW) {
+    const window = frames.slice(start, start + WINDOW);
+    windows.push(Math.sqrt(window.reduce((sum, frame) => sum + frame * frame, 0) / window.length));
+    clipped += window.filter(frame => Math.abs(frame) >= CLIP_LEVEL).length;
+  }
+  windows.sort((a, b) => a - b);
+  return {level: windows[Math.floor(windows.length / 2)], clipped: clipped / frames.length};
+}
+
+/**
+ * A video's sound over the clip, not its loudest sample: one click passes a peak check whatever the microphone hears
+ * the rest of the time.
+ */
+export function videoSoundVerdict(sound: VideoSound | undefined): CheckResult {
+  if (!sound) return {pass: false, detail: msg('No sound track played')};
+  const db = sound.level > 0 ? Math.round(20 * Math.log10(sound.level)) : -Infinity;
+  if (sound.clipped > MOSTLY_CLIPPED) {
+    return {pass: false, detail: msg('Clipped ({percent}% of the clip)', {percent: Math.round(sound.clipped * 100)})};
+  }
+  return sound.level < SILENT_LEVEL ? {pass: false, detail: msg('Silent ({db} dB)', {db})} : {pass: true, detail: msg('Loudness {db} dB', {db})};
 }
 
 /** How long QC listens to each video: QC's own records 5 s. */
 const VIDEO_LISTEN_MS = 5_000;
 
-/** Plays a video's sound and returns its loudest sample, or undefined when the player gave none. */
-export async function videoPeak(uri: string): Promise<number | undefined> {
+/** Plays a video's sound and measures it, or undefined when the player gave no samples. */
+export async function videoSound(uri: string): Promise<VideoSound | undefined> {
   const player = createAudioPlayer(uri);
-  let peak: number | undefined;
+  const frames: number[] = [];
   const sub = player.addListener('audioSampleUpdate', sample => {
-    for (const channel of sample.channels) for (const frame of channel.frames) peak = Math.max(peak ?? 0, Math.abs(frame));
+    for (const channel of sample.channels) frames.push(...channel.frames);
   });
   try {
     player.setAudioSamplingEnabled(true);
@@ -240,7 +272,7 @@ export async function videoPeak(uri: string): Promise<number | undefined> {
     sub.remove();
     player.remove();
   }
-  return peak;
+  return measureVideoSound(frames);
 }
 
 /**
