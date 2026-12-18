@@ -1,4 +1,5 @@
 import * as RNFS from "@dr.pogodin/react-native-fs"
+import {getConfigValues, type OtaSource} from "../runtime/bootstrap"
 import {BgTimer} from "../utils/timers"
 import {otaArtifactFailure, type OtaArtifactFailure} from "./OtaArtifactFailure"
 import type {OtaCheckCurrentGlassesResult, VersionJson} from "./OtaUpdateCheckService"
@@ -163,6 +164,9 @@ let preparing: Promise<unknown> = Promise.resolve()
  * Preparations share the store and its part files, so each waits for the one before it. Live 2's
  * BES leg and the hotspot transport both ask for the BES image: whichever comes second finds it
  * already verified in the store.
+ *
+ * A host's otaSource supplies each file instead of the network, native or not: it is copied into the
+ * part file, and verified and saved like a download.
  */
 export function prepareArtifacts(
   plan: OtaArtifactPlanEntry[],
@@ -190,6 +194,7 @@ async function prepareArtifactsNow(
     onProgress?: (bytesWritten: number, contentLength: number) => void,
   ) => Promise<{statusCode: number}>,
 ): Promise<PreparedOtaArtifact[]> {
+  const otaSource = getConfigValues().otaSource
   const directory = otaArtifactsDirectory()
   try {
     await RNFS.mkdir(directory, {NSURLIsExcludedFromBackupKey: true})
@@ -243,7 +248,7 @@ async function prepareArtifactsNow(
     let contentLength = 0
     let httpStatus: number | undefined
     let loggedTenth = -1
-    console.log(`[OTA_PROGRESS] downloading the ${entry.kind} package to the phone`)
+    console.log(`[OTA_PROGRESS] ${otaSource ? "copying" : "downloading"} the ${entry.kind} package to the phone`)
     try {
       const reportProgress = (written: number, length: number) => {
         bytesWritten = written
@@ -262,11 +267,13 @@ async function prepareArtifactsNow(
           contentLength,
         })
       }
-      const downloadResult = nativeDownload
-        ? await nativeDownload(entry, partPath, reportProgress)
-        : await downloadResumable(entry.url, partPath, reportProgress, (status) => {
-            httpStatus = status
-          })
+      const downloadResult = otaSource
+        ? await copyFromSource(otaSource, entry, partPath, reportProgress)
+        : nativeDownload
+          ? await nativeDownload(entry, partPath, reportProgress)
+          : await downloadResumable(entry.url, partPath, reportProgress, (status) => {
+              httpStatus = status
+            })
       httpStatus = downloadResult.statusCode
       // A resumed native download can finish with 206. Accept it only through
       // the same full-file manifest SHA256 verification below.
@@ -297,6 +304,20 @@ async function prepareArtifactsNow(
     }
   }
   return prepared
+}
+
+/** Copy the host's file for `entry` into `partPath`, reported as a whole-file download. */
+async function copyFromSource(
+  source: OtaSource,
+  entry: OtaArtifactPlanEntry,
+  partPath: string,
+  onProgress: (bytesWritten: number, contentLength: number) => void,
+): Promise<{statusCode: number}> {
+  const sourcePath = await source.artifact(entry)
+  await RNFS.copyFile(sourcePath, partPath)
+  const {size} = await RNFS.stat(partPath)
+  onProgress(Number(size), Number(size))
+  return {statusCode: 200}
 }
 
 /** Bytes downloaded of a package, for the logs: "163.2 of 408.0 MB (40%)". */

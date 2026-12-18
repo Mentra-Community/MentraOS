@@ -26,6 +26,7 @@ import {hotspotOtaTransport, type HotspotOtaPhase} from "./HotspotOtaTransport"
 import {OTA_ERROR_ENGLISH_COPY, phoneOtaErrorCopyKey} from "./OtaErrorMapping"
 import type {OtaArtifactFailure} from "./OtaArtifactFailure"
 import {waitForOtaInternet} from "./OtaInternetRecovery"
+import {getConfigValues} from "../runtime/bootstrap"
 import {submitOtaFailureReport, type OtaFailureReason} from "./OtaFailureReportService"
 import {isReportedWifiDirectJoinFailure} from "./WifiDirectJoinReportService"
 import {OtaArtifactError, type OtaArtifactDownloadProgress} from "./OtaArtifactDownloader"
@@ -409,6 +410,10 @@ class OtaInstallCoordinator {
     if (!isOtaCheckForCurrentDevice(checkResult)) throw new Error("The checked glasses have changed")
     const state = useGlassesStore.getState()
     const hotspotSupported = hotspotOtaVersionFor(currentOtaModelProfile(), state.hotspotOtaVersion) === 1
+    // A host's offline otaSource can only serve the files itself, over the glasses' hotspot.
+    if (getConfigValues().otaSource && !hotspotSupported) {
+      throw new Error("These glasses can't take an update from this app's files: they have no OTA hotspot")
+    }
     if (!hotspotSupported && !state.wifiStatusKnown) {
       throw new Error("Glasses Wi-Fi status is not available")
     }
@@ -627,7 +632,8 @@ class OtaInstallCoordinator {
     void (async () => {
       await this.cleanupFinishedInstall()
       // Recovery does not imply request success: the final check owns its result.
-      if (usedHotspot && Platform.OS === "android") await waitForOtaInternet(isCurrent)
+      // An offline otaSource needs no Internet for the final check.
+      if (usedHotspot && Platform.OS === "android" && !getConfigValues().otaSource) await waitForOtaInternet(isCurrent)
     })().then(resolve, (error) => {
       if (this.finishCompletion === completion) this.finishCompletion = null
       reject(error)
@@ -2240,6 +2246,10 @@ class OtaInstallCoordinator {
         if (besLeg) this.startAttemptDeadline(ownership)
       }
       const state = useGlassesStore.getState()
+      // The glasses can't fetch a host's offline otaSource: only the hotspot serves its files.
+      if (this.selectedTransport !== "hotspot" && getConfigValues().otaSource) {
+        throw new Error("An update from this app's files goes over the glasses' hotspot only")
+      }
       // The check before an install resolved the pin; a resumed install with nothing resolved fetches it.
       let otaVersionUrl =
         this.selectedTransport === "hotspot"

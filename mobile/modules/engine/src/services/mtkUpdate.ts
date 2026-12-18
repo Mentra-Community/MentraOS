@@ -42,12 +42,13 @@ export function mtkDowngradeRecordUrl(currentVersion: string, target: string): s
  * The MTK change the manifest asks for when the glasses run another MTK, in either direction: the
  * patch from this MTK, listed or else its published record (an older release's manifest predates
  * the newer MTK), which this adds to the manifest so the glasses get it on the hotspot; without
- * one (a development build has none), the full OTA, which installs over any build.
+ * one (a development build has none), the full OTA, which installs over any build. A null
+ * `fetchRecord` (a host's offline otaSource) looks up no record.
  */
 export async function selectMtkUpdate(
   manifest: VersionJson | undefined,
   currentVersion: string | undefined,
-  fetchRecord: (url: string) => Promise<unknown> = fetchMtkDowngradeRecord,
+  fetchRecord: ((url: string) => Promise<unknown>) | null = fetchMtkDowngradeRecord,
 ): Promise<MtkUpdate | null> {
   const target = mtkTarget(manifest)
   const current = currentVersion ? normalizeMtkVersion(currentVersion) : ""
@@ -56,14 +57,16 @@ export async function selectMtkUpdate(
   const patch = listed.find((entry) => isMtkPackage(entry, current, target))
   if (patch) return patch
   const url = mtkDowngradeRecordUrl(current, target)
-  try {
-    const record = await fetchRecord(url)
-    if (isMtkPackage(record, current, target)) {
-      manifest.mtk_downgrade_patches = [...(manifest.mtk_downgrade_patches ?? []), record as MtkPatch]
-      return record
+  if (fetchRecord) {
+    try {
+      const record = await fetchRecord(url)
+      if (isMtkPackage(record, current, target)) {
+        manifest.mtk_downgrade_patches = [...(manifest.mtk_downgrade_patches ?? []), record as MtkPatch]
+        return record
+      }
+    } catch (error) {
+      console.log(`OTA: no MTK patch ${current} -> ${target} at ${url}`, error)
     }
-  } catch (error) {
-    console.log(`OTA: no MTK patch ${current} -> ${target} at ${url}`, error)
   }
   return isMtkPackage(manifest.mtk_full_ota, null, target) ? manifest.mtk_full_ota! : null
 }
@@ -92,12 +95,12 @@ export function live2DowngradeRecordUrl(currentVersion: string, target: string):
  * direction, as selectMtkUpdate does for Live 1: the patch from this build, listed or else its
  * published downgrade record (an older release's manifest predates the newer build), which this
  * adds to the manifest's sw5100_downgrade_patches so the glasses get it on the hotspot; without
- * one, the full OTA, which installs over any build.
+ * one, the full OTA, which installs over any build. A null `fetchRecord` looks up no record.
  */
 export async function selectLive2SystemUpdate(
   manifest: VersionJson | undefined,
   currentVersion: string | undefined,
-  fetchRecord: (url: string) => Promise<unknown> = fetchMtkDowngradeRecord,
+  fetchRecord: ((url: string) => Promise<unknown>) | null = fetchMtkDowngradeRecord,
 ): Promise<MtkUpdate | null> {
   const current = currentVersion?.trim() ?? ""
   const target = manifest?.sw5100_full_ota?.end_firmware
@@ -115,14 +118,16 @@ export async function selectLive2SystemUpdate(
   const patch = listed.find((entry) => isPackage(entry, current))
   if (patch) return patch
   const url = live2DowngradeRecordUrl(current, target)
-  try {
-    const record = await fetchRecord(url)
-    if (isPackage(record, current)) {
-      manifest.sw5100_downgrade_patches = [...(manifest.sw5100_downgrade_patches ?? []), record as MtkPatch]
-      return record
+  if (fetchRecord) {
+    try {
+      const record = await fetchRecord(url)
+      if (isPackage(record, current)) {
+        manifest.sw5100_downgrade_patches = [...(manifest.sw5100_downgrade_patches ?? []), record as MtkPatch]
+        return record
+      }
+    } catch (error) {
+      console.log(`OTA: no Live 2 system patch ${current} -> ${target} at ${url}`, error)
     }
-  } catch (error) {
-    console.log(`OTA: no Live 2 system patch ${current} -> ${target} at ${url}`, error)
   }
   return isPackage(manifest.sw5100_full_ota, null) ? manifest.sw5100_full_ota! : null
 }

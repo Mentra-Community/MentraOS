@@ -37,6 +37,11 @@ const rnfsMock = {
   unlink: mock(async (path: string) => {
     files.delete(path)
   }),
+  copyFile: mock(async (from: string, to: string) => {
+    const content = files.get(from)
+    if (content === undefined) throw new Error(`no such file ${from}`)
+    files.set(to, content)
+  }),
   moveFile: mock(async (from: string, to: string) => {
     const content = files.get(from)
     if (content === undefined) throw new Error(`no such file ${from}`)
@@ -78,6 +83,10 @@ mock.module("@dr.pogodin/react-native-fs", () => ({
 mock.module("../../utils/timers", () => ({
   BgTimer: {setTimeout: (callback: () => void) => setTimeout(callback, 0)},
 }))
+
+// A host's offline otaSource, when a test sets one.
+const config: {otaSource?: import("../../runtime/bootstrap").OtaSource} = {}
+mock.module("../../runtime/bootstrap", () => ({getConfigValues: () => config}))
 
 const {OtaArtifactError, cleanupArtifacts, planArtifacts, prepareArtifacts, rewriteManifestForLocalServer} =
   await import("../OtaArtifactDownloader")
@@ -121,6 +130,8 @@ function checkResult(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   files.clear()
+  delete config.otaSource
+  rnfsMock.downloadFile.mockClear()
   downloadImpl = async ({fromUrl, toFile}) => {
     files.set(toFile, contentFor(fromUrl))
     return {statusCode: 200}
@@ -350,7 +361,10 @@ describe("prepareArtifacts", () => {
     downloadImpl = async (options) => {
       requests.push(options.headers?.Range)
       if (requests.length === 1) {
-        throw Object.assign(new Error('Unable to resolve host "firmwarecdn.mentraglass.com": No address associated with hostname'), {code: "RNFS"})
+        throw Object.assign(
+          new Error('Unable to resolve host "firmwarecdn.mentraglass.com": No address associated with hostname'),
+          {code: "RNFS"},
+        )
       }
       options.begin?.({statusCode: 200, contentLength: 3})
       files.set(options.toFile, "apk")
@@ -532,6 +546,61 @@ describe("prepareArtifacts", () => {
     })
     expect(files.has(`/docs/ota_artifacts/${hashes.apk}`)).toBe(false)
     expect(files.has("/docs/ota_artifacts/download-0.part")).toBe(false)
+  })
+})
+
+describe("prepareArtifacts from a host's otaSource", () => {
+  const asked: string[] = []
+  beforeEach(() => {
+    asked.length = 0
+    config.otaSource = {
+      manifest: async () => "{}",
+      artifact: async (entry) => {
+        asked.push(entry.url)
+        return `/apk-assets/${entry.kind}`
+      },
+    }
+  })
+
+  test("copies each file into staging, verifies it and stores it by hash, with no download", async () => {
+    files.set("/apk-assets/apk", "apk")
+    files.set("/apk-assets/bes", "bes")
+    const nativeDownload = mock(async () => ({statusCode: 200}))
+    const prepared = await prepareArtifacts(
+      [
+        {kind: "apk", url: APK_URL, sha256: hashes.apk},
+        {kind: "bes", url: BES_URL, sha256: hashes.bes},
+      ],
+      undefined,
+      nativeDownload,
+    )
+    expect(asked).toEqual([APK_URL, BES_URL])
+    expect(prepared.map((artifact) => artifact.filePath)).toEqual([
+      `/docs/ota_artifacts/${hashes.apk}`,
+      `/docs/ota_artifacts/${hashes.bes}`,
+    ])
+    expect(files.get(`/docs/ota_artifacts/${hashes.bes}`)).toBe("bes")
+    // The host's files stay theirs.
+    expect(files.get("/apk-assets/bes")).toBe("bes")
+    expect(rnfsMock.downloadFile).not.toHaveBeenCalled()
+    expect(nativeDownload).not.toHaveBeenCalled()
+  })
+
+  test("rejects a file whose sha256 is not the manifest's, keeping nothing", async () => {
+    files.set("/apk-assets/bes", "tampered")
+    await expect(prepareArtifacts([{kind: "bes", url: BES_URL, sha256: hashes.bes}])).rejects.toMatchObject({
+      code: "artifact_verify_failed",
+    })
+    expect(files.has(`/docs/ota_artifacts/${hashes.bes}`)).toBe(false)
+    expect(files.has("/docs/ota_artifacts/download-0.part")).toBe(false)
+    expect(rnfsMock.downloadFile).not.toHaveBeenCalled()
+  })
+
+  test("fails the preparation when the host has no file for an artifact", async () => {
+    await expect(prepareArtifacts([{kind: "apk", url: APK_URL, sha256: hashes.apk}])).rejects.toMatchObject({
+      code: "artifact_download_failed",
+    })
+    expect(rnfsMock.downloadFile).not.toHaveBeenCalled()
   })
 })
 

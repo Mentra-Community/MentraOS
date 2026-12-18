@@ -16,6 +16,7 @@ import {isLive2SystemVersion, selectLive2SystemUpdate, selectMtkUpdate} from "./
 import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {isPhoneOtaProfile, type OtaModelProfile} from "./otaModelProfile"
 import {observeManifestNativeErrors} from "./otaNativeNetworkDiagnostics"
+import {getConfigValues, type OtaSource} from "../runtime/bootstrap"
 
 export interface VersionInfo {
   versionCode: number
@@ -239,6 +240,17 @@ async function fetchVersionInfoDetailed(url: string): Promise<ManifestFetchResul
   }
 }
 
+/** The manifest a host's otaSource supplies: anything it can't give or that isn't JSON is unavailable. */
+async function readSourceManifest(source: OtaSource, profile: OtaModelProfile): Promise<ManifestFetchResult> {
+  const model = profile === "live2_sw5100" ? "mentra_live_2" : "mentra_live"
+  try {
+    return {json: JSON.parse(await source.manifest(model))}
+  } catch (error) {
+    console.warn(`OTA: the host's ${model} manifest is unavailable:`, error)
+    return {json: null, failureReason: "pin_unavailable"}
+  }
+}
+
 export async function fetchVersionInfo(url: string): Promise<VersionJson | null> {
   return (await fetchVersionInfoDetailed(url)).json
 }
@@ -370,9 +382,13 @@ export async function checkForOtaUpdate(
   profile: OtaModelProfile = "live1_mtk",
 ): Promise<OtaCheckResult> {
   const live2 = profile === "live2_sw5100"
+  // A host's otaSource is the whole update, offline: its manifest, and no downgrade records to look up.
+  const otaSource = getConfigValues().otaSource
   try {
     console.log("OTA: Checking for OTA update - URL: " + otaVersionUrl + ", current build: " + currentBuildNumber)
-    const fetched = await fetchVersionInfoDetailed(otaVersionUrl)
+    const fetched = otaSource
+      ? await readSourceManifest(otaSource, profile)
+      : await fetchVersionInfoDetailed(otaVersionUrl)
     const versionJson = fetched.json
     if (!versionJson) {
       return {
@@ -394,12 +410,14 @@ export async function checkForOtaUpdate(
     // glasses (zeroed pins are only legitimate in the frozen legacy rescue manifests
     // that pre-39 glasses are checked against). Report the check as FAILED rather
     // than silently completing as "up to date" — an unverifiable state must never
-    // present as a verified one.
+    // present as a verified one. A host's otaSource manifest is exactly what the host installs:
+    // one without an ASG entry leaves the ASG client as it is.
     const currentVersionNumber = parseInt(currentBuildNumber, 10)
     const pinnedEntry = versionJson ? asgAppEntry(versionJson) : undefined
     const pinnedVersion = pinnedEntry?.versionCode ?? versionJson?.versionCode
     if (
       !live2 &&
+      !otaSource &&
       versionJson &&
       Number.isFinite(currentVersionNumber) &&
       currentVersionNumber >= 39 &&
@@ -427,8 +445,8 @@ export async function checkForOtaUpdate(
     }
 
     const mtkPatch = live2
-      ? await selectLive2SystemUpdate(versionJson, currentMtkVersion)
-      : await selectMtkUpdate(versionJson, currentMtkVersion)
+      ? await selectLive2SystemUpdate(versionJson, currentMtkVersion, otaSource ? null : undefined)
+      : await selectMtkUpdate(versionJson, currentMtkVersion, otaSource ? null : undefined)
     const mtkUpdateAvailable = mtkPatch !== null
     if (!currentMtkVersion && versionJson?.mtk_patches?.length) {
       console.log(`OTA: MTK current version unknown - skipping MTK patch check`)
@@ -732,14 +750,16 @@ export async function checkCurrentGlassesForUpdate(
   // legacy host check. Loud-log it so the case is visible in the field;
   // surfacing firmware-only updates is a deliberate behavior change to make
   // separately, not silently inside the boundary migration. Live 2 surfaces a
-  // firmware-only manifest: its system image carries an ASG client.
-  if (!live2 && filteredUpdates.length > 0 && !result.latestVersionInfo) {
+  // firmware-only manifest: its system image carries an ASG client. So does a host's
+  // otaSource, whose manifest is exactly what the host installs (a QC app's BES-only update).
+  const firmwareOnlyAllowed = live2 || !!getConfigValues().otaSource
+  if (!firmwareOnlyAllowed && filteredUpdates.length > 0 && !result.latestVersionInfo) {
     console.warn(
       `OTA: manifest lists updates [${filteredUpdates.join(", ")}] but has no APK version metadata - ` +
         "reporting no update (legacy behavior)",
     )
   }
-  const updateAvailable = filteredUpdates.length > 0 && (live2 || !!result.latestVersionInfo)
+  const updateAvailable = filteredUpdates.length > 0 && (firmwareOnlyAllowed || !!result.latestVersionInfo)
 
   if (!updateAvailable && waitForLegacyMigrationMs > 0 && isLegacyOtaManifestSelected(buildNumber)) {
     // The legacy MTK rescue can boot ASG 37 before its bundled ASG 39 takes over.

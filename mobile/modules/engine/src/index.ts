@@ -60,6 +60,7 @@ export type {
   IslandConfigureOptions,
   IslandAuth,
   IslandConfigValues,
+  OtaSource,
   IslandAnalytics,
   IslandUiSeams,
   CodeType,
@@ -131,6 +132,7 @@ export {
 export {deriveDisplayState} from "./services/otaDisplayState"
 export {OTA_MANIFEST_OVERRIDE_SETTING, otaManifestOverrideModels} from "./services/otaManifestUrl"
 export type {OtaManifestModel} from "./services/otaManifestUrl"
+export type {OtaArtifactPlanEntry} from "./services/OtaArtifactDownloader"
 export type {DisplayState} from "./services/otaDisplayState"
 export type {
   OtaProgress,

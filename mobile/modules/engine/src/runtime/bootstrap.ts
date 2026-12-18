@@ -8,6 +8,8 @@
 
 import {isTrustedSystemMiniappRelease} from "../services/systemMiniappTrust"
 import {packageNameOfApp} from "../services/miniappAppId"
+import type {OtaArtifactPlanEntry} from "../services/OtaArtifactDownloader"
+import type {OtaManifestModel} from "../services/otaManifestUrl"
 
 export type SubjectTokenType = "supabase" | "authing" | (string & {})
 
@@ -101,6 +103,11 @@ export interface IslandConfigValues {
   otaManifestUrl?: string | null
   /** Official deployments retain the legacy-device and embedded release fallback. */
   allowLegacyOtaFallback?: boolean
+  /**
+   * The Mentra Live update from the host's own files, fully offline (a factory app with no internet). Set, it
+   * replaces every network read of the update: no OTA index, no pin, no downgrade records, no downloads.
+   */
+  otaSource?: OtaSource
   /** Deployment capability policy. Omitted entries preserve consumer behavior. */
   features?: Partial<Record<IslandFeatureName, boolean>>
   /** OEM identifier (Mentra is OEM #0); reserved for OEM auth/telemetry. */
@@ -110,6 +117,18 @@ export interface IslandConfigValues {
    * cloud on connect (20 for G1, 40 for G2, …). Defaults to 20 if unset.
    */
   audioFrameSizeBytes?: number
+}
+
+/**
+ * Where the Mentra Live update comes from when it is not the network: the model's manifest (the same JSON as a
+ * release's model manifest), and a local file for each artifact it names. The engine checks each file's sha256
+ * against the manifest, as it does a download, and installs over the glasses' hotspot only.
+ */
+export interface OtaSource {
+  /** The manifest JSON for `model`. */
+  manifest(model: OtaManifestModel): Promise<string>
+  /** A readable local file path holding `entry` (the manifest's url and sha256 for one artifact). */
+  artifact(entry: OtaArtifactPlanEntry): Promise<string>
 }
 
 export interface ManagedMiniappPolicyEntry {

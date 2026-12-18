@@ -155,6 +155,30 @@ disabled unless an Expo/React Native host explicitly sets
 debug `setOtaVersionUrl` surface. Pre-39 glasses retain their separate legacy
 path because those clients ignore the URL sent by the phone.
 
+A host with no internet, such as a factory app that packages the update in its
+APK, supplies it through `config.otaSource` instead:
+
+```ts
+engine.configure({
+  config: {
+    otaSource: {
+      // The model's manifest JSON, as a release publishes it (`mentra_live` or `mentra_live_2`).
+      manifest: async (model) => readPackagedManifest(model),
+      // A readable local file for one artifact the manifest names ({kind, url, sha256}).
+      artifact: async (entry) => extractPackagedFile(entry.sha256),
+    },
+  },
+})
+```
+
+With it set, nothing goes to the network: no index, pin or downgrade-record
+fetch, no downloads, and no wait for the internet after the install. Each file
+is copied into the artifact store and must match the manifest's sha256, like a
+download. The manifest is exactly what gets installed: one with only
+`bes_firmware` updates the BES alone, on either model, with no ASG pin needed.
+The update goes over the glasses' hotspot only; glasses without one are
+refused.
+
 ### Mentra Live pairing flow
 
 Pairing works the same way, one stock flow and one hook:

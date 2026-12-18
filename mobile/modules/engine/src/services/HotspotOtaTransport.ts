@@ -2,7 +2,7 @@ import NetInfo from "@react-native-community/netinfo"
 import {otaServer} from "@mentra/bluetooth-sdk/ota-transport"
 import {Platform} from "react-native"
 import WifiManager from "react-native-wifi-reborn"
-import {getUiSeams} from "../runtime/bootstrap"
+import {getConfigValues, getUiSeams} from "../runtime/bootstrap"
 import {BgTimer} from "../utils/timers"
 import {otaDeviceSessionRevision} from "./OtaDeviceSession"
 import type {OtaCheckCurrentGlassesResult} from "./OtaUpdateCheckService"
@@ -328,7 +328,8 @@ class HotspotOtaTransport {
       .requestPhoneWifiEnable?.()
       .catch(() => null)
     if (result?.enabled === true) {
-      await this.waitForWifiInternet()
+      // A host's offline otaSource downloads nothing: the radio is all the hotspot join needs.
+      if (!getConfigValues().otaSource) await this.waitForWifiInternet()
       return
     }
     throw new HotspotOtaTransportError("hotspot_wifi_disabled", "Phone Wi-Fi is off")

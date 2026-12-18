@@ -18,7 +18,8 @@ import {sha256Hex} from "../utils/sha256"
  * both and holds nothing else; any other file is a model manifest itself (a release before the index, a self-hosted deployment's, or an
  * override pointing straight at one): Mentra Live 2's carries `product: "mentra-live-2"`, any other
  * is Mentra Live's. Pre-39 Live 1 glasses take their legacy manifest as it is (otaManifestPolicy).
- * `refreshOtaManifestUrl` resolves before each check; the rest read the result.
+ * `refreshOtaManifestUrl` resolves before each check; the rest read the result. A host's `otaSource` replaces all of
+ * this: the manifest is the one it supplies, named by `otaSourceManifestUrl`, and nothing is fetched.
  */
 export type OtaManifestModel = "mentra_live" | "mentra_live_2"
 
@@ -60,6 +61,15 @@ function currentModel(): OtaManifestModel | null {
 
 function isLive2(): boolean {
   return currentModel() === "mentra_live_2"
+}
+
+/** The name a host's `otaSource` manifest goes by in check results and logs. It is never fetched. */
+export function otaSourceManifestUrl(model: OtaManifestModel): string {
+  return `ota-source:${model}`
+}
+
+function hasOtaSource(): boolean {
+  return getConfigValues().otaSource !== undefined
 }
 
 let resolved: {model: OtaManifestModel; source: string; url: string | null} | null = null
@@ -167,6 +177,7 @@ export async function refreshOtaManifestUrl(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string | null> {
   const model = currentModel()
+  if (model && hasOtaSource()) return otaSourceManifestUrl(model)
   const source = model && modernSource(glassesUrl, glassesBuildNumber)
   if (!model || !source) return resolveOtaManifestUrl(glassesUrl, glassesBuildNumber)
   let url: string | null
@@ -257,6 +268,7 @@ function getEmbeddedEngineReleasePin(): string | null {
 }
 
 export function hasConfiguredModernOtaManifestPin(): boolean {
+  if (hasOtaSource()) return true
   return Boolean(
     selectModernOtaManifestPin({
       developerOverride: getOtaManifestOverride(currentModel()),
@@ -268,7 +280,7 @@ export function hasConfiguredModernOtaManifestPin(): boolean {
 
 /** Legacy rescue manifests are intermediate targets before the release pin can be used. */
 export function isLegacyOtaManifestSelected(glassesBuildNumber?: string | null): boolean {
-  if (isLive2()) return false
+  if (isLive2() || hasOtaSource()) return false
   return !hasDeploymentOtaPolicy() && isLegacyAsgOtaStartBuild(glassesBuildNumber)
 }
 
@@ -281,6 +293,7 @@ export function isHeldByOtaOverride(glassesBuildNumber?: string | null): boolean
 export function resolveOtaManifestUrl(glassesUrl?: string | null, glassesBuildNumber?: string | null): string | null {
   const model = currentModel()
   if (!model) return null
+  if (hasOtaSource()) return otaSourceManifestUrl(model)
   const source = modernSource(glassesUrl, glassesBuildNumber)
   if (source) return resolved?.model === model && resolved.source === source ? resolved.url : null
   // Mentra Live 2 has no legacy manifest: without a pin it gets nothing.
