@@ -41,6 +41,10 @@ const NEW_KEYS = [
   "onboarding.forgetIosPairingStep1",
   "onboarding.forgetIosPairingStep2",
   "onboarding.forgetIosPairingStep3",
+  "onboarding.forgetIpadPairingSubtitle",
+  "onboarding.forgetMacPairingSubtitle",
+  "onboarding.forgetMacPairingStep1",
+  "onboarding.forgetMacPairingStep2",
 ]
 
 const DELETED_KEYS = [
@@ -86,6 +90,7 @@ describe("pairing copy audit", () => {
   it.each(Object.keys(locales))("%s keeps the placeholders of the parameterised steps", (code) => {
     expect(get(locales[code], "onboarding.btClassicStep3")).toContain("{{name}}")
     expect(get(locales[code], "onboarding.forgetIosPairingStep2")).toContain("{{name}}")
+    expect(get(locales[code], "onboarding.forgetMacPairingStep2")).toContain("{{name}}")
   })
 
   it("keeps the exact English copy for the new screens", () => {
@@ -110,5 +115,10 @@ describe("pairing copy audit", () => {
     expect(en.onboarding.forgetIosPairingStep1).toBe("Open Settings, then tap Bluetooth.")
     expect(en.onboarding.forgetIosPairingStep2).toBe("Tap ⓘ next to {{name}}, then tap Forget This Device.")
     expect(en.onboarding.forgetIosPairingStep3).toBe("Return to the Mentra App to pair again.")
+    // A Mac and an iPad aren't an iPhone: their own words, and macOS's System Settings steps.
+    expect(en.onboarding.forgetIpadPairingSubtitle).toBe("Remove the saved Bluetooth pairing on your iPad to continue.")
+    expect(en.onboarding.forgetMacPairingSubtitle).toBe("Remove the saved Bluetooth pairing on your Mac to continue.")
+    expect(en.onboarding.forgetMacPairingStep1).toBe("Open System Settings, then click Bluetooth.")
+    expect(en.onboarding.forgetMacPairingStep2).toBe("Point to {{name}}, click ⓘ, then click Forget This Device.")
   })
 })

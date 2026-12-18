@@ -82,6 +82,10 @@ const ar = {
     forgetIosPairingStep1: "افتح الإعدادات ثم اضغط على Bluetooth.",
     forgetIosPairingStep2: "اضغط على ⓘ بجوار {{name}} ثم اضغط على «تجاهل هذا الجهاز».",
     forgetIosPairingStep3: "ارجع إلى Mentra App للاقتران مرة أخرى.",
+    forgetIpadPairingSubtitle: "أزل اقتران Bluetooth المحفوظ على iPad للمتابعة.",
+    forgetMacPairingSubtitle: "أزل اقتران Bluetooth المحفوظ على Mac للمتابعة.",
+    forgetMacPairingStep1: "افتح «إعدادات النظام» ثم انقر على Bluetooth.",
+    forgetMacPairingStep2: "مرّر المؤشر فوق {{name}} وانقر على ⓘ ثم انقر على «تجاهل هذا الجهاز».",
   },
   demoNavigator: {
     componentsTab: "عناصر",

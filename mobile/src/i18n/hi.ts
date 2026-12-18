@@ -84,6 +84,10 @@ const hi = {
     forgetIosPairingStep1: "सेटिंग्स खोलें, फिर Bluetooth पर टैप करें।",
     forgetIosPairingStep2: "{{name}} के बगल में ⓘ पर टैप करें, फिर इस डिवाइस को भूल जाएँ पर टैप करें।",
     forgetIosPairingStep3: "फिर से पेयर करने के लिए Mentra App पर लौटें।",
+    forgetIpadPairingSubtitle: "जारी रखने के लिए अपने iPad पर सहेजी गई Bluetooth पेयरिंग हटाएँ।",
+    forgetMacPairingSubtitle: "जारी रखने के लिए अपने Mac पर सहेजी गई Bluetooth पेयरिंग हटाएँ।",
+    forgetMacPairingStep1: "सिस्टम सेटिंग्स खोलें, फिर Bluetooth पर क्लिक करें।",
+    forgetMacPairingStep2: "पॉइंटर को {{name}} पर ले जाएँ, ⓘ पर क्लिक करें, फिर इस डिवाइस को भूल जाएँ पर क्लिक करें।",
   },
   demoNavigator: {
     componentsTab: "कंपोनेंट्स",

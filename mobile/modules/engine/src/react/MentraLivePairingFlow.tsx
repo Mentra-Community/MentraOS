@@ -6,6 +6,7 @@ import {
   BackHandler,
   Easing,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -86,6 +87,8 @@ export type MentraLivePairingPagesProps = {
   setupRemaining?: boolean
   /** Adds the Bluetooth name on the connecting page. */
   superMode?: boolean
+  /** The host is an iOS app running on a Mac: "Forget the old pairing" gives macOS's Bluetooth settings steps. */
+  onMac?: boolean
   style?: StyleProp<ViewStyle>
 }
 
@@ -160,6 +163,10 @@ const ENGLISH_COPY: Record<string, string> = {
   "onboarding:forgetIosPairingStep1": "Open Settings, then tap Bluetooth.",
   "onboarding:forgetIosPairingStep2": "Tap ⓘ next to {{name}}, then tap Forget This Device.",
   "onboarding:forgetIosPairingStep3": "Return to the Mentra App to pair again.",
+  "onboarding:forgetIpadPairingSubtitle": "Remove the saved Bluetooth pairing on your iPad to continue.",
+  "onboarding:forgetMacPairingSubtitle": "Remove the saved Bluetooth pairing on your Mac to continue.",
+  "onboarding:forgetMacPairingStep1": "Open System Settings, then click Bluetooth.",
+  "onboarding:forgetMacPairingStep2": "Point to {{name}}, click ⓘ, then click Forget This Device.",
   "errors:pairingCouldNotStart":
     "Couldn't start connecting to your {{glassesModel}}. Please make sure Bluetooth is turned on and try again.",
   "errors:pairingBatteryTooLow":
@@ -178,7 +185,7 @@ const defaultAlert = (title: string, message: string, buttons: MentraLivePairing
   Alert.alert(title, message, buttons)
 
 type PageContext = Required<
-  Pick<MentraLivePairingPagesProps, "modelName" | "translate" | "showAlert" | "setupRemaining" | "superMode">
+  Pick<MentraLivePairingPagesProps, "modelName" | "translate" | "showAlert" | "setupRemaining" | "superMode" | "onMac">
 > &
   Pick<MentraLivePairingPagesProps, "images" | "prepMedia" | "onOpenHelp" | "onShowAudioDevicePicker"> & {
     colors: MentraLivePairingFlowTheme
@@ -240,6 +247,7 @@ export function MentraLivePairingPages({
   showAlert = defaultAlert,
   setupRemaining = false,
   superMode = false,
+  onMac = false,
   style,
 }: MentraLivePairingPagesProps) {
   const colors = useMemo(() => ({...DEFAULT_THEME, ...theme}), [theme])
@@ -257,6 +265,7 @@ export function MentraLivePairingPages({
     showAlert,
     setupRemaining,
     superMode,
+    onMac,
   }
   return (
     <SafeAreaView edges={["top", "bottom"]} style={[styles.safeArea, {backgroundColor: colors.background}, style]}>
@@ -553,21 +562,27 @@ function ForgetIosPairingPage({
   context: PageContext
   state: Extract<MentraLivePairingState, {page: "forget_ios_pairing"}>
 }) {
-  const {modelName, colors, controller, translate, images} = context
+  const {modelName, colors, controller, translate, images, onMac} = context
   // Underscores wrap mid-token, so `Mentra_Live_E511` was clipping to `Mentra_Live_` and hiding the code.
   const name = state.deviceName.trim().replace(/_/g, " ") || modelName
+  // iPhone and iPad share Settings' steps; a Mac's System Settings has its own, and the iPhone picture doesn't fit it.
+  const subtitle = onMac
+    ? "onboarding:forgetMacPairingSubtitle"
+    : Platform.OS === "ios" && Platform.isPad
+      ? "onboarding:forgetIpadPairingSubtitle"
+      : "onboarding:forgetIosPairingSubtitle"
   return (
     <View style={styles.page}>
       <Header colors={colors} onBack={controller.back} />
       <GuideStep
         bullets={[
-          translate("onboarding:forgetIosPairingStep1"),
-          translate("onboarding:forgetIosPairingStep2", {name}),
+          translate(onMac ? "onboarding:forgetMacPairingStep1" : "onboarding:forgetIosPairingStep1"),
+          translate(onMac ? "onboarding:forgetMacPairingStep2" : "onboarding:forgetIosPairingStep2", {name}),
           translate("onboarding:forgetIosPairingStep3"),
         ]}
         colors={colors}
-        media={<GuideImage colors={colors} source={images?.forgetIosPairing} />}
-        subtitle={translate("onboarding:forgetIosPairingSubtitle")}
+        media={<GuideImage colors={colors} source={onMac ? undefined : images?.forgetIosPairing} />}
+        subtitle={translate(subtitle)}
         title={translate("onboarding:forgetIosPairingTitle")}
       />
       <FlowButton

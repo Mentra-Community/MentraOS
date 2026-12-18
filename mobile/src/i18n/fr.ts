@@ -86,6 +86,10 @@ const fr = {
     forgetIosPairingStep1: "Ouvrez Réglages, puis appuyez sur Bluetooth.",
     forgetIosPairingStep2: "Appuyez sur ⓘ à côté de {{name}}, puis sur Oublier cet appareil.",
     forgetIosPairingStep3: "Revenez à la Mentra App pour appairer à nouveau.",
+    forgetIpadPairingSubtitle: "Supprimez l'appairage Bluetooth enregistré sur votre iPad pour continuer.",
+    forgetMacPairingSubtitle: "Supprimez l'appairage Bluetooth enregistré sur votre Mac pour continuer.",
+    forgetMacPairingStep1: "Ouvrez Réglages Système, puis cliquez sur Bluetooth.",
+    forgetMacPairingStep2: "Placez le pointeur sur {{name}}, cliquez sur ⓘ, puis sur Oublier cet appareil.",
   },
   demoNavigator: {
     componentsTab: "Composants",

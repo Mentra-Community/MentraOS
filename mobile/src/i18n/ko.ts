@@ -83,6 +83,10 @@ const ko = {
     forgetIosPairingStep1: "설정을 열고 Bluetooth를 탭하세요.",
     forgetIosPairingStep2: "{{name}} 옆의 ⓘ를 탭한 다음 이 기기 지우기를 탭하세요.",
     forgetIosPairingStep3: "다시 페어링하려면 Mentra App으로 돌아오세요.",
+    forgetIpadPairingSubtitle: "계속하려면 iPad에 저장된 Bluetooth 페어링을 삭제하세요.",
+    forgetMacPairingSubtitle: "계속하려면 Mac에 저장된 Bluetooth 페어링을 삭제하세요.",
+    forgetMacPairingStep1: "시스템 설정을 열고 Bluetooth를 클릭하세요.",
+    forgetMacPairingStep2: "{{name}} 위에 포인터를 올리고 ⓘ를 클릭한 다음 이 기기 지우기를 클릭하세요.",
   },
   demoNavigator: {
     componentsTab: "컴포넌트",

@@ -83,6 +83,10 @@ const ja = {
     forgetIosPairingStep1: "設定を開き、Bluetoothをタップします。",
     forgetIosPairingStep2: "{{name}}の横にあるⓘをタップし、「このデバイスの登録を解除」をタップします。",
     forgetIosPairingStep3: "Mentra Appに戻って、もう一度ペアリングします。",
+    forgetIpadPairingSubtitle: "続行するには、iPadに保存されているBluetoothペアリングを削除してください。",
+    forgetMacPairingSubtitle: "続行するには、Macに保存されているBluetoothペアリングを削除してください。",
+    forgetMacPairingStep1: "システム設定を開き、Bluetoothをクリックします。",
+    forgetMacPairingStep2: "{{name}}にポインタを置いてⓘをクリックし、「このデバイスの登録を解除」をクリックします。",
   },
   demoNavigator: {
     componentsTab: "コンポーネント",

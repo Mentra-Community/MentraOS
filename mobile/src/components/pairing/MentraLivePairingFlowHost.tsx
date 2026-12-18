@@ -149,6 +149,7 @@ export function MentraLivePairingFlowHost({
         setupRemaining
         showAlert={showAlert}
         superMode={Boolean(superMode)}
+        onMac={CrustModule.isIOSAppOnMac === true}
         theme={{
           background: theme.colors.background,
           card: theme.colors.primary_foreground,
