@@ -2158,6 +2158,10 @@ class OtaInstallCoordinator {
       if (step.component === "system") useGlassesStore.getState().setMtkUpdatedThisSession(true)
     } catch (err) {
       console.warn("[OTA_PROGRESS] Live 2 update step failed", err)
+      // A started BES write must finish and restart: the update ends with the BES leg, so nothing
+      // (a retry, leaving the flow, an unpair) disturbs it. The BES leg never rejects.
+      if (besLeg) console.log("[OTA_PROGRESS] Live 2 update step failed: waiting for the BES leg before failing")
+      await besLeg
       this.failPhoneLegs(legs, ownership, isCurrentAttempt, err, "asg")
       return
     }

@@ -9,6 +9,7 @@ import {createMMKV} from 'react-native-mmkv';
 import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
+import {canAbort} from './qc/abort';
 import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {QcPair} from './qc/QcPair';
@@ -132,15 +133,17 @@ export default function App() {
   const [started, setStarted] = useState<Set<StepKey>>(new Set());
   const [results, setResults] = useState<Results>({});
   const [unit, setUnit] = useState<string>();
+  // The worker pressed Abort (src/qc/abort.ts).
+  const [aborted, setAborted] = useState(false);
   useLanguage();
 
-  // Start every check that can run; the run ends when none is running and none can start.
+  // Start every check that can run; the run ends when none is running and none can start. An abort starts nothing more.
   useEffect(() => {
-    if (phase !== 'running') return;
+    if (phase !== 'running' || aborted) return;
     const ready = readySteps(started, results);
     if (ready.length) setStarted(s => new Set([...s, ...ready]));
     else if (STEPS.every(s => !started.has(s.key) || results[s.key])) setPhase('result');
-  }, [phase, started, results]);
+  }, [phase, started, results, aborted]);
 
   const running = STEPS.filter(s => started.has(s.key) && !results[s.key]).map(s => s.key);
 
@@ -160,7 +163,13 @@ export default function App() {
     setResults({});
     setStarted(new Set());
     setUnit(undefined);
+    setAborted(false);
     setPhase('running');
+  }, []);
+
+  const toStart = useCallback(() => {
+    setAborted(false);
+    setPhase('start');
   }, []);
 
   const finish = useCallback((key: StepKey, result: CheckResult) => {
@@ -172,6 +181,15 @@ export default function App() {
       <SafeAreaProvider>
         <StatusBar barStyle="dark-content" />
         <StartPage onStart={restart} />
+      </SafeAreaProvider>
+    );
+  }
+
+  if (aborted) {
+    return (
+      <SafeAreaProvider>
+        <StatusBar barStyle="dark-content" />
+        <AbortPage unit={unit} onDone={toStart} />
       </SafeAreaProvider>
     );
   }
@@ -190,6 +208,14 @@ export default function App() {
             </Text>
           ) : (
             <Text style={styles.title}>{unit ? t('Checking {unit}', {unit}) : t('Checking a unit')}</Text>
+          )}
+          {done ? null : (
+            <Pressable
+              style={[styles.abortButton, !canAbort(running) && styles.abortDisabled]}
+              disabled={!canAbort(running)}
+              onPress={() => setAborted(true)}>
+              <Text style={styles.abortText}>{t('Abort')}</Text>
+            </Pressable>
           )}
         </TopBar>
         {running.includes('operator') ? (
@@ -333,10 +359,13 @@ const STEP_TIMEOUT_MS = 45_000;
 /** A page's title row, with the language toggle always at its right. */
 function TopBar({children}: {children: React.ReactNode}) {
   const language = useLanguage();
+  // The title, then any controls beside it (Abort).
+  const [first, ...rest] = React.Children.toArray(children);
   return (
     // Development builds float Expo's menu button at the top right; the toggle sits left of it.
     <View style={[styles.topBar, __DEV__ && {paddingRight: 64}]}>
-      <View style={styles.topBarTitle}>{children}</View>
+      <View style={styles.topBarTitle}>{first}</View>
+      {rest}
       <Pressable style={styles.languageToggle} onPress={() => setLanguage(language === 'en' ? 'zh' : 'en')}>
         <Text style={styles.languageText}>{language === 'en' ? '中文' : 'EN'}</Text>
       </Pressable>
@@ -378,6 +407,38 @@ function StartPage({onStart}: {onStart: () => void}) {
         </>
       ) : engineError ? null : (
         <Button label={t('Start')} onPress={onStart} />
+      )}
+    </SafeAreaView>
+  );
+}
+
+/**
+ * The worker aborted the unit: QC unpairs it as its last step does, so it leaves with no owner and this phone keeps no
+ * bond, then goes back to Start. A failed unpair stays on screen; the next unit's pairing clears the phone again.
+ */
+function AbortPage({unit, onDone}: {unit?: string; onDone: () => void}) {
+  useLanguage();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    unpairUnit().then(onDone, e => setError(e instanceof Error ? e.message : String(e)));
+    // Unpairs once, when the worker aborts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <SafeAreaView style={styles.page}>
+      <TopBar>
+        <Text style={styles.title}>{unit ? t('Aborting {unit}', {unit}) : t('Aborting')}</Text>
+      </TopBar>
+      {error === undefined ? (
+        <>
+          <Text style={styles.body}>{t('Unpairing the unit')}</Text>
+          <ActivityIndicator color={colors.greenPrimary} />
+        </>
+      ) : (
+        <>
+          <Text style={[styles.body, {color: colors.red}]}>{t("Couldn't unpair the unit: {error}", {error})}</Text>
+          <Button label={t('Next unit')} onPress={onDone} />
+        </>
       )}
     </SafeAreaView>
   );
@@ -447,4 +508,7 @@ const styles = StyleSheet.create({
   rowDetailFail: {color: colors.red, textAlign: 'left'},
   button: {backgroundColor: colors.greenPrimary, borderRadius: 14, paddingVertical: 16, alignItems: 'center', marginTop: 8},
   buttonText: {color: '#fff', fontSize: 18, fontWeight: '700'},
+  abortButton: {borderRadius: 18, borderWidth: 1.5, borderColor: colors.red, paddingHorizontal: 14, paddingVertical: 6},
+  abortText: {fontSize: 16, fontWeight: '700', color: colors.red},
+  abortDisabled: {opacity: 0.35},
 });
