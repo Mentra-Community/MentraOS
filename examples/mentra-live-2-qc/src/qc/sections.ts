@@ -1,3 +1,4 @@
+import {rowApplies, type Model} from './model';
 import type {OperatorCheck} from './operatorChecks';
 
 /**
@@ -29,5 +30,15 @@ export function operatorChecksOn(checks: OperatorCheck[], on: Sections): Operato
   return checks.filter(check => on[check.kind === 'ask' ? 'questions' : 'actions']);
 }
 
-/** The sections switched off, in the Settings page's order. */
-export const skippedSections = (on: Sections) => SECTIONS.filter(section => !on[section.key]);
+/** Whether the section has anything to check on this model: the BES update is Mentra Live 2's alone. */
+export const sectionApplies = (section: Section, model: Model) => section !== 'update' || rowApplies('update', model);
+
+/**
+ * Whether the last step can make the glasses forget every phone: only a Mentra Live 2 that QC updated has it (the
+ * factory BES and Mentra Live 1 refuse it). Otherwise this phone only unpairs.
+ */
+export const forgetsAllPhones = (on: Sections, model: Model) => sectionApplies('update', model) && on.update;
+
+/** The sections switched off, in the Settings page's order. One that doesn't apply to the model isn't switched off. */
+export const skippedSections = (on: Sections, model: Model) =>
+  SECTIONS.filter(section => sectionApplies(section.key, model) && !on[section.key]);

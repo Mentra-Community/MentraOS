@@ -1,18 +1,11 @@
 import React, {useEffect} from 'react';
 import {StyleSheet, Text, View} from 'react-native';
-import {DeviceTypes} from '@mentra/engine';
 import type {MentraLivePairingController, MentraLivePairingGlasses} from '@mentra/engine/pairing';
 
 import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {msg, type CheckResult} from './checks';
 import {PAIRING_ERRORS} from './engineErrors';
-
-/**
- * The model QC lists and pairs. Mentra Live 2 in the factory; `EXPO_PUBLIC_QC_MODEL=live` develops against a Mentra
- * Live 1: the Start page's selector then lists Mentra Live 1 units in pairing mode.
- */
-export const QC_MODEL = process.env.EXPO_PUBLIC_QC_MODEL === 'live' ? DeviceTypes.LIVE : DeviceTypes.LIVE_2;
 
 /**
  * Pairs the unit the worker selected on the Start page, at once: the Start page's scan (the same pairing controller)

@@ -27,3 +27,13 @@ test('each unit shows its last verdict: pass, fail or partial pass', () => {
 test('a fail with sections skipped is still a fail', () => {
   expect(runVerdict(false, 3)).toBe('FAIL');
 });
+
+test('an aborted run is the unit’s last status, over the verdict it had', () => {
+  const saved = store();
+  recordVerdict(saved, 'unit', runVerdict(true, 0));
+  recordVerdict(saved, 'unit', 'Aborted');
+  expect(lastVerdict(saved, 'unit')).toBe('Aborted');
+  // A later run replaces it in turn.
+  recordVerdict(saved, 'unit', runVerdict(false, 0));
+  expect(lastVerdict(saved, 'unit')).toBe('FAIL');
+});

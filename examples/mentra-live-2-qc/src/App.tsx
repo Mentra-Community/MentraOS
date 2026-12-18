@@ -14,10 +14,11 @@ import {canAbort} from './qc/abort';
 import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
-import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, skippedSections, type Section, type Sections} from './qc/sections';
-import {QC_MODEL, QcPair} from './qc/QcPair';
+import {ALL_ON, SECTIONS, forgetsAllPhones, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
+import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
+import {QcPair} from './qc/QcPair';
 import {chooseGlasses} from './qc/glassesSelection';
-import {lastVerdict, recordVerdict, runVerdict, type Verdict} from './qc/lastVerdict';
+import {lastVerdict, recordVerdict, runVerdict, type LastStatus, type Verdict} from './qc/lastVerdict';
 import {QcUpdate} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
@@ -34,8 +35,11 @@ initLanguage(settings.getString('language'), language => settings.set('language'
 const savedSections = (): Sections =>
   Object.fromEntries(SECTIONS.map(({key}) => [key, settings.getBoolean(`section.${key}`) ?? ALL_ON[key]])) as Sections;
 
-/** `EXPO_PUBLIC_QC_MODEL=live`: developing against a Mentra Live 1, which skips the Mentra Live 2 update. */
-const DEVELOPING_ON_LIVE_1 = QC_MODEL === DeviceTypes.LIVE;
+/** The Settings page's model (src/qc/model.ts), kept across launches. */
+const savedModel = (): Model => modelFrom(settings.getString('model'));
+
+/** The model the pairing scan lists and pairs. */
+const DEVICE_TYPES = {live: DeviceTypes.LIVE, live_2: DeviceTypes.LIVE_2} as const;
 
 type StepKey =
   | 'pair'
@@ -58,29 +62,25 @@ type StepKey =
 /** What a check holds while it runs: two checks on the same lane never run together. */
 type Lane = 'link' | 'status' | 'led' | 'mic' | 'camera' | 'wifi' | 'operator';
 
-/** Checks run once the unit has its QC software; a Mentra Live 1 (development) has no Mentra Live 2 update. */
-const UPDATED: StepKey = DEVELOPING_ON_LIVE_1 ? 'pair' : 'update';
-
 /**
  * The checks every unit goes through. Each starts as soon as the checks it comes `after` are done and its lane is
- * free, so checks on different lanes run together.
+ * free, so checks on different lanes run together. A row that doesn't apply to the model (src/qc/model.ts) ends at once.
  */
 const STEPS: {key: StepKey; label: string; lane: Lane; after: StepKey[]}[] = [
   {key: 'pair', label: 'Pairing', lane: 'link', after: []},
-  ...(DEVELOPING_ON_LIVE_1 ? [] : [{key: 'update' as const, label: 'Update', lane: 'link' as const, after: ['pair' as const]}]),
-  {key: 'versions', label: 'Versions', lane: 'status', after: [UPDATED]},
-  {key: 'board', label: 'Board', lane: 'status', after: [UPDATED]},
-  {key: 'identity', label: 'Serial and MACs', lane: 'status', after: [UPDATED]},
-  {key: 'battery', label: 'Battery', lane: 'status', after: [UPDATED]},
-  {key: 'led', label: 'LED', lane: 'led', after: [UPDATED]},
+  {key: 'update', label: 'Update', lane: 'link', after: ['pair']},
+  {key: 'versions', label: 'Versions', lane: 'status', after: ['update']},
+  {key: 'board', label: 'Board', lane: 'status', after: ['update']},
+  {key: 'identity', label: 'Serial and MACs', lane: 'status', after: ['update']},
+  {key: 'battery', label: 'Battery', lane: 'status', after: ['update']},
+  {key: 'led', label: 'LED', lane: 'led', after: ['update']},
 
-  {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: [UPDATED]},
-  {key: 'photo', label: 'Photo', lane: 'camera', after: [UPDATED]},
+  {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: ['update']},
+  {key: 'photo', label: 'Photo', lane: 'camera', after: ['update']},
   {key: 'video', label: 'Video', lane: 'camera', after: ['photo']},
   // After the video, which records sound too: one recording at a time.
   {key: 'mic', label: 'Microphone', lane: 'mic', after: ['video']},
-  // On a Mentra Live 1 the microphone doesn't hear this tone (D910, Dec 16), so the loopback is for Mentra Live 2.
-  ...(DEVELOPING_ON_LIVE_1 ? [] : [{key: 'speakers' as const, label: 'Speakers', lane: 'mic' as const, after: ['video' as const]}]),
+  {key: 'speakers', label: 'Speakers', lane: 'mic', after: ['video']},
 ];
 // Then the worker's turn, on a screen of its own (src/qc/QcOperator.tsx), once every automatic check is done.
 STEPS.push({key: 'operator', label: 'Your turn', lane: 'operator', after: STEPS.map(s => s.key)});
@@ -100,11 +100,16 @@ const notChecked = async (): Promise<CheckResult> => ({pass: true, notChecked: t
 /** A row of a section switched off in Settings: skipped, which doesn't fail the unit. */
 const SKIPPED: CheckResult = {pass: true, notChecked: true, detail: msg('Skipped in Settings')};
 
-/** Whether the run skips the row: its section is off, or for Your turn, both of the worker's sections are. */
-function skips(key: StepKey, on: Sections): boolean {
-  if (key === 'operator') return !on.actions && !on.questions;
+/** A row the model doesn't have, such as a Mentra Live 1's BES update: neither a fail nor switched off. */
+const NOT_ON_LIVE_1: CheckResult = {pass: true, notChecked: true, detail: msg("Doesn't apply to Mentra Live 1")};
+
+/** What a row ends with without running: it doesn't apply to the model, or its section is off (for Your turn, both of
+ * the worker's sections are). Undefined: it runs. */
+function skipResult(key: StepKey, on: Sections, model: Model): CheckResult | undefined {
+  if (!rowApplies(key, model)) return NOT_ON_LIVE_1;
+  if (key === 'operator') return !on.actions && !on.questions ? SKIPPED : undefined;
   const section = rowSection(key);
-  return section !== undefined && !on[section];
+  return section !== undefined && !on[section] ? SKIPPED : undefined;
 }
 
 /** A unit that didn't pair or update can't be checked further. */
@@ -132,8 +137,8 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
  * this phone forgets them (the pairing spec's last QC step). The glasses answer with what they kept, so QC checks it:
  * no owner and no bond, or the customer's first pairing could find this phone in the way.
  */
-/** With the update off, the unit keeps a BES from before forget-all (3.6.0.437 has none): the phone unpairs it as an
- * abort does, which clears its owner, this phone, and removes this phone's bond. */
+/** Without forget-all (a Mentra Live 2 whose update was off keeps a BES from before it, 3.6.0.437; a Mentra Live 1 has
+ * none): the phone unpairs the unit as an abort does, which clears its owner, this phone, and removes this phone's bond. */
 async function unpairThisPhone(): Promise<CheckResult> {
   await engine.glasses.unpair({removeBond: true});
   return {pass: true, detail: msg('Unpaired from this phone')};
@@ -185,6 +190,9 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   // The sections switched on, as saved, and as the current run took them at Start.
   const [sections, setSections] = useState(savedSections);
   const [runSections, setRunSections] = useState(sections);
+  // The model, saved, as this unit's scan took it: a change on the Settings page starts a new scan.
+  const [model] = useState(savedModel);
+  const [chosenModel, setChosenModel] = useState(model);
   const [started, setStarted] = useState<Set<StepKey>>(new Set());
   const [results, setResults] = useState<Results>({});
   const [unit, setUnit] = useState<string>();
@@ -196,11 +204,14 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   useEffect(() => {
     if (phase !== 'running' || aborted) return;
     const ready = readySteps(started, results);
-    const skipped = ready.filter(key => skips(key, runSections));
-    if (skipped.length) setResults(r => ({...r, ...Object.fromEntries(skipped.map(key => [key, SKIPPED]))}));
+    const skipped = ready.flatMap(key => {
+      const result = skipResult(key, runSections, model);
+      return result ? [[key, result] as const] : [];
+    });
+    if (skipped.length) setResults(r => ({...r, ...Object.fromEntries(skipped)}));
     if (ready.length) setStarted(s => new Set([...s, ...ready]));
     else if (STEPS.every(s => !started.has(s.key) || results[s.key])) setPhase('result');
-  }, [phase, started, results, aborted, runSections]);
+  }, [phase, started, results, aborted, runSections, model]);
 
   const running = STEPS.filter(s => started.has(s.key) && !results[s.key]).map(s => s.key);
 
@@ -224,7 +235,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const [glasses, setGlasses] = useState<MentraLivePairingGlasses>();
   const controller = useMentraLivePairing({
     initialPage: 'prep',
-    model: QC_MODEL,
+    model: DEVICE_TYPES[model],
     onExit: from => finish('pair', {pass: false, detail: msg('Pairing stopped on its {page} page', {page: from})}),
     onFinished: () => {
       setUnit(glasses?.label);
@@ -260,7 +271,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
 
   // The unit's verdict stays on this phone, so the Start page marks units already QC'd.
   useEffect(() => {
-    if (phase === 'result' && glasses) recordVerdict(settings, glasses.id, runVerdict(STEPS.every(s => results[s.key]?.pass), skippedSections(runSections).length));
+    if (phase === 'result' && glasses) recordVerdict(settings, glasses.id, runVerdict(STEPS.every(s => results[s.key]?.pass), skippedSections(runSections, model).length));
     // Once, when the run ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -273,7 +284,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onRetryUnpair={cleanStart}
         onStart={start}
         onSettings={() => setPhase('settings')}
-        skipped={skippedSections(sections)}
+        skipped={skippedSections(sections, model)}
       />
     );
   }
@@ -286,7 +297,13 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
           settings.set(`section.${key}`, on);
           setSections(savedSections());
         }}
-        onDone={() => setPhase('start')}
+        model={chosenModel}
+        onModelChange={next => {
+          settings.set('model', next);
+          setChosenModel(next);
+        }}
+        // A new model needs a new scan: a fresh unit session scans for it from a clean start.
+        onDone={() => (chosenModel === model ? setPhase('start') : onNextUnit())}
       />
     );
   }
@@ -296,6 +313,8 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const abort = () => {
     if (state.page === 'connecting') controller.back();
     else if (state.page === 'pair_audio') void controller.cancelPairing();
+    // The unit's last status, from the moment the worker aborts, whether or not the unpair succeeds.
+    if (glasses) recordVerdict(settings, glasses.id, 'Aborted');
     setAborted(true);
   };
 
@@ -303,8 +322,9 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
 
   const done = phase === 'result';
   // A pass with sections off is a partial one, and says which.
-  const skippedRun = skippedSections(runSections);
+  const skippedRun = skippedSections(runSections, model);
   const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
+  const forgetAll = forgetsAllPhones(runSections, model);
   return (
     <SafeAreaView style={styles.page}>
         <TopBar>
@@ -344,9 +364,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
                     {isRunning ? (
                       <ActivityIndicator color={colors.greenPrimary} />
                     ) : (
-                      <Text style={[styles.mark, {color: result && !result.notChecked ? (result.pass ? colors.greenDeep : colors.red) : colors.muted}]}>
-                        {result ? (result.notChecked ? '–' : result.pass ? '✓' : '✗') : '○'}
-                      </Text>
+                      <StatusMark status={result ? (result.notChecked ? 'skipped' : result.pass ? 'pass' : 'fail') : 'pending'} />
                     )}
                     <Text style={styles.rowName}>{t(label)}</Text>
                     {result ? (
@@ -381,7 +399,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
           return auto ? (
             <AutoStep
               key={key}
-              run={NOT_CHECKED_THIS_BATCH.includes(key) ? notChecked : key === 'unpair' && !runSections.update ? unpairThisPhone : auto.run}
+              run={NOT_CHECKED_THIS_BATCH.includes(key) ? notChecked : key === 'unpair' && !forgetAll ? unpairThisPhone : auto.run}
               timeoutMs={auto.timeoutMs}
               onDone={result => finish(key, result)}
             />
@@ -487,20 +505,57 @@ function SkippedNote({skipped}: {skipped: {label: string}[]}) {
   return <Text style={[styles.body, styles.skipped]}>{t('Not a full QC. Skipped: {sections}', {sections: names})}</Text>;
 }
 
-/** Four switches, one per section (src/qc/sections.ts), saved on the phone as they change. */
-function SettingsPage({sections, onChange, onDone}: {sections: Sections; onChange: (key: Section, on: boolean) => void; onDone: () => void}) {
+/**
+ * The model (src/qc/model.ts), then four switches, one per section (src/qc/sections.ts), all saved on the phone as they
+ * change. On Mentra Live 1 what it doesn't have is greyed out and says so.
+ */
+function SettingsPage({
+  sections,
+  onChange,
+  model,
+  onModelChange,
+  onDone,
+}: {
+  sections: Sections;
+  onChange: (key: Section, on: boolean) => void;
+  model: Model;
+  onModelChange: (model: Model) => void;
+  onDone: () => void;
+}) {
   useLanguage();
   return (
     <SafeAreaView style={styles.page}>
       <TopBar>
         <Text style={styles.title}>{t('Settings')}</Text>
       </TopBar>
-      {SECTIONS.map(({key, label}) => (
-        <View key={key} style={styles.settingRow}>
-          <Text style={styles.rowName}>{t(label)}</Text>
-          <Switch accessibilityLabel={t(label)} value={sections[key]} onValueChange={on => onChange(key, on)} />
-        </View>
-      ))}
+      <Text style={styles.rowName}>{t('Glasses')}</Text>
+      <View style={styles.modelChoice}>
+        {MODELS.map(({key, label}) => {
+          const isSelected = key === model;
+          return (
+            <Pressable
+              key={key}
+              accessibilityRole="radio"
+              accessibilityLabel={label}
+              accessibilityState={{selected: isSelected, checked: isSelected}}
+              style={[styles.modelOption, isSelected && styles.glassesRowSelected]}
+              onPress={() => onModelChange(key)}>
+              <Text style={[styles.mark, {color: isSelected ? colors.greenDeep : colors.muted}]}>{isSelected ? '●' : '○'}</Text>
+              <Text style={styles.rowName}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {SECTIONS.map(({key, label}) => {
+        const applies = sectionApplies(key, model);
+        return (
+          <View key={key} style={[styles.settingRow, !applies && styles.notApplicable]}>
+            <Text style={styles.rowName}>{t(label)}</Text>
+            <Switch accessibilityLabel={t(label)} disabled={!applies} value={sections[key]} onValueChange={on => onChange(key, on)} />
+          </View>
+        );
+      })}
+      {model === 'live' ? <Text style={[styles.body, {color: colors.muted}]}>{t("The BES update and the speakers loopback don't apply to Mentra Live 1.")}</Text> : null}
       <Button label={t('Done')} onPress={onDone} />
     </SafeAreaView>
   );
@@ -626,10 +681,34 @@ function StartPage({
 
 const VERDICT_COLORS: Record<Verdict, string> = {PASS: colors.greenDeep, 'PARTIAL PASS': colors.amber, FAIL: colors.red};
 
-/** A listed unit's last verdict on this phone; none for a unit this phone never finished. */
-function VerdictMark({verdict}: {verdict?: Verdict}) {
+type MarkStatus = 'pass' | 'partial' | 'fail' | 'skipped' | 'pending';
+
+/** The checklist's marks: a check, an amber check for a partial pass, a cross, a dash for skipped, a circle for not yet. */
+const MARKS: Record<MarkStatus, {symbol: string; color: string}> = {
+  pass: {symbol: '✓', color: colors.greenDeep},
+  partial: {symbol: '✓', color: colors.amber},
+  fail: {symbol: '✗', color: colors.red},
+  skipped: {symbol: '–', color: colors.muted},
+  pending: {symbol: '○', color: colors.muted},
+};
+
+/** One mark, as a checklist row and a listed unit show it. */
+function StatusMark({status, label}: {status: MarkStatus; label?: string}) {
+  const {symbol, color} = MARKS[status];
+  return (
+    <Text accessibilityLabel={label} style={[styles.mark, {color}]}>
+      {symbol}
+    </Text>
+  );
+}
+
+const LAST_STATUS_MARKS: Record<LastStatus, MarkStatus> = {PASS: 'pass', 'PARTIAL PASS': 'partial', FAIL: 'fail', Aborted: 'skipped'};
+
+/** A listed unit's last status on this phone, as the checklist's mark; none for a unit this phone never finished. */
+function VerdictMark({verdict}: {verdict?: LastStatus}) {
+  useLanguage();
   if (!verdict) return null;
-  return <Text style={[styles.verdictMark, {color: VERDICT_COLORS[verdict]}]}>{t(verdict)}</Text>;
+  return <StatusMark status={LAST_STATUS_MARKS[verdict]} label={t(verdict)} />;
 }
 
 /**
@@ -740,7 +819,9 @@ const styles = StyleSheet.create({
   glassesRow: {flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, padding: 18, backgroundColor: 'rgba(15,42,29,0.05)'},
   glassesRowSelected: {borderWidth: 2, borderColor: colors.greenPrimary, backgroundColor: '#fff'},
   glassesLabel: {flex: 1, fontSize: 24, fontWeight: '700', color: colors.ink},
-  verdictMark: {fontSize: 18, fontWeight: '800'},
+  modelChoice: {flexDirection: 'row', gap: 12},
+  modelOption: {flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 14, padding: 14, backgroundColor: 'rgba(15,42,29,0.05)'},
+  notApplicable: {opacity: 0.35},
   abortButton: {borderRadius: 18, borderWidth: 1.5, borderColor: colors.red, paddingHorizontal: 14, paddingVertical: 6},
   abortText: {fontSize: 16, fontWeight: '700', color: colors.red},
   abortDisabled: {opacity: 0.35},
