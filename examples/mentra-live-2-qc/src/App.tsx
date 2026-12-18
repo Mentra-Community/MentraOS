@@ -2,7 +2,8 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import BluetoothSdk, {type VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
-import {engine} from '@mentra/engine';
+import {DeviceTypes, engine} from '@mentra/engine';
+import {useMentraLivePairing, type MentraLivePairingController, type MentraLivePairingGlasses} from '@mentra/engine/pairing';
 import {File} from 'expo-file-system';
 import {createMMKV} from 'react-native-mmkv';
 
@@ -14,7 +15,9 @@ import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, skippedSections, type Section, type Sections} from './qc/sections';
-import {QcPair} from './qc/QcPair';
+import {QC_MODEL, QcPair} from './qc/QcPair';
+import {chooseGlasses} from './qc/glassesSelection';
+import {lastVerdict, recordVerdict, runVerdict, type Verdict} from './qc/lastVerdict';
 import {QcUpdate} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
@@ -32,7 +35,7 @@ const savedSections = (): Sections =>
   Object.fromEntries(SECTIONS.map(({key}) => [key, settings.getBoolean(`section.${key}`) ?? ALL_ON[key]])) as Sections;
 
 /** `EXPO_PUBLIC_QC_MODEL=live`: developing against a Mentra Live 1, which skips the Mentra Live 2 update. */
-const DEVELOPING_ON_LIVE_1 = process.env.EXPO_PUBLIC_QC_MODEL === 'live';
+const DEVELOPING_ON_LIVE_1 = QC_MODEL === DeviceTypes.LIVE;
 
 type StepKey =
   | 'pair'
@@ -160,7 +163,24 @@ function readySteps(started: Set<StepKey>, results: Results): StepKey[] {
   return ready;
 }
 
+/** QC asks its permissions and starts Engine once; then each unit gets its own session, from the Start page to its result. */
 export default function App() {
+  const [ready, setReady] = useState(false);
+  const [unitNumber, setUnitNumber] = useState(0);
+  const next = useCallback(() => setUnitNumber(n => n + 1), []);
+  return (
+    <SafeAreaProvider>
+      <StatusBar barStyle="dark-content" />
+      {ready ? <QcUnit key={unitNumber} onNextUnit={next} /> : <PreparePage onReady={() => setReady(true)} />}
+    </SafeAreaProvider>
+  );
+}
+
+/**
+ * One unit: the Start page selects it among the glasses in pairing mode, then the checklist runs on it. Its pairing
+ * controller is the one scan for glasses: the Start page lists what it finds, and the Pairing row pairs the selected unit.
+ */
+function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const [phase, setPhase] = useState<'start' | 'settings' | 'running' | 'result'>('start');
   // The sections switched on, as saved, and as the current run took them at Start.
   const [sections, setSections] = useState(savedSections);
@@ -196,70 +216,101 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [phase, firstRunning]);
 
-  const restart = useCallback(() => {
-    setRunSections(savedSections());
-    setResults({});
-    setStarted(new Set());
-    setUnit(undefined);
-    setAborted(false);
-    setPhase('running');
-  }, []);
-
-  const toStart = useCallback(() => {
-    setAborted(false);
-    setPhase('start');
-  }, []);
-
   const finish = useCallback((key: StepKey, result: CheckResult) => {
     setResults(r => ({...r, [key]: result}));
   }, []);
 
+  // The glasses the worker started with, which the Pairing row pairs.
+  const [glasses, setGlasses] = useState<MentraLivePairingGlasses>();
+  const controller = useMentraLivePairing({
+    initialPage: 'prep',
+    model: QC_MODEL,
+    onExit: from => finish('pair', {pass: false, detail: msg('Pairing stopped on its {page} page', {page: from})}),
+    onFinished: () => {
+      setUnit(glasses?.label);
+      finish('pair', {pass: true, detail: msg('{unit} verified', {unit: glasses?.label ?? '?'})});
+    },
+  });
+
+  // QC starts with no glasses chosen, as a new phone would, then scans. A passed unit already unpaired at its last step;
+  // this clears what a unit that stopped earlier (failed pairing or update) left on the phone. Unpair keeps the phone's
+  // bond on purpose when the glasses keep former owners' keys: the glasses take this phone back with it at the next
+  // pairing, so a remaining bond is the expected clean state.
+  const [unpairError, setUnpairError] = useState<string>();
+  const cleanStart = useCallback(() => {
+    setUnpairError(undefined);
+    engine.glasses.unpair().then(controller.continueToScan, error => setUnpairError(error instanceof Error ? error.message : String(error)));
+    // The controller's actions read its latest state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(cleanStart, [cleanStart]);
+
+  // The scan gives up after a while with nothing listed: on the Start page it keeps looking until a unit shows.
+  const {state} = controller;
+  useEffect(() => {
+    if (phase === 'start' && state.page === 'scan' && !state.scanning && state.glasses.length === 0) controller.scanAgain();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, state]);
+
+  const start = useCallback((selected: MentraLivePairingGlasses) => {
+    setGlasses(selected);
+    setRunSections(savedSections());
+    setPhase('running');
+  }, []);
+
+  // The unit's verdict stays on this phone, so the Start page marks units already QC'd.
+  useEffect(() => {
+    if (phase === 'result' && glasses) recordVerdict(settings, glasses.id, runVerdict(STEPS.every(s => results[s.key]?.pass), skippedSections(runSections).length));
+    // Once, when the run ends.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
   if (phase === 'start') {
     return (
-      <SafeAreaProvider>
-        <StatusBar barStyle="dark-content" />
-        <StartPage onStart={restart} onSettings={() => setPhase('settings')} skipped={skippedSections(sections)} />
-      </SafeAreaProvider>
+      <StartPage
+        controller={controller}
+        unpairError={unpairError}
+        onRetryUnpair={cleanStart}
+        onStart={start}
+        onSettings={() => setPhase('settings')}
+        skipped={skippedSections(sections)}
+      />
     );
   }
 
   if (phase === 'settings') {
     return (
-      <SafeAreaProvider>
-        <StatusBar barStyle="dark-content" />
-        <SettingsPage
-          sections={sections}
-          onChange={(key, on) => {
-            settings.set(`section.${key}`, on);
-            setSections(savedSections());
-          }}
-          onDone={toStart}
-        />
-      </SafeAreaProvider>
+      <SettingsPage
+        sections={sections}
+        onChange={(key, on) => {
+          settings.set(`section.${key}`, on);
+          setSections(savedSections());
+        }}
+        onDone={() => setPhase('start')}
+      />
     );
   }
 
-  if (aborted) {
-    return (
-      <SafeAreaProvider>
-        <StatusBar barStyle="dark-content" />
-        <AbortPage unit={unit} onDone={toStart} />
-      </SafeAreaProvider>
-    );
-  }
+  // The pairing controller outlives the Pairing row: an attempt still under way is cancelled first, so it can't
+  // reconnect the unit while the abort releases it.
+  const abort = () => {
+    if (state.page === 'connecting') controller.back();
+    else if (state.page === 'pair_audio') void controller.cancelPairing();
+    setAborted(true);
+  };
+
+  if (aborted) return <AbortPage unit={unit} onDone={onNextUnit} />;
 
   const done = phase === 'result';
-  const pass = done && STEPS.every(s => results[s.key]?.pass);
   // A pass with sections off is a partial one, and says which.
   const skippedRun = skippedSections(runSections);
+  const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
   return (
-    <SafeAreaProvider>
-      <StatusBar barStyle="dark-content" />
-      <SafeAreaView style={styles.page}>
+    <SafeAreaView style={styles.page}>
         <TopBar>
           {done ? (
-            <Text style={[styles.verdict, {color: pass ? (skippedRun.length ? colors.amber : colors.greenDeep) : colors.red}]}>
-              {t(pass ? (skippedRun.length ? 'PARTIAL PASS' : 'PASS') : 'FAIL')}
+            <Text style={[styles.verdict, {color: VERDICT_COLORS[verdict]}]}>
+              {t(verdict)}
               {unit ? <Text style={styles.unit}>  {unit}</Text> : null}
             </Text>
           ) : (
@@ -269,7 +320,7 @@ export default function App() {
             <Pressable
               style={[styles.abortButton, !canAbort(running) && styles.abortDisabled]}
               disabled={!canAbort(running)}
-              onPress={() => setAborted(true)}>
+              onPress={abort}>
               <Text style={styles.abortText}>{t('Abort')}</Text>
             </Pressable>
           )}
@@ -316,18 +367,13 @@ export default function App() {
                     </ScrollView>
                 ) : null}
                 {isRunning && key === 'update' ? <QcUpdate onDone={result => finish('update', result)} /> : null}
-                {isRunning && key === 'pair' ? (
-                  <QcPair
-                    onDone={(result, paired) => {
-                      setUnit(paired);
-                      finish('pair', result);
-                    }}
-                  />
+                {isRunning && key === 'pair' && glasses ? (
+                  <QcPair controller={controller} glasses={glasses} onFail={result => finish('pair', result)} />
                 ) : null}
               </View>
             );
           })}
-          {done ? <Button label={t('Next unit')} onPress={restart} /> : null}
+          {done ? <Button label={t('Next unit')} onPress={onNextUnit} /> : null}
         </ScrollView>
         )}
         {running.map(key => {
@@ -341,8 +387,7 @@ export default function App() {
             />
           ) : null;
         })}
-      </SafeAreaView>
-    </SafeAreaProvider>
+    </SafeAreaView>
   );
 }
 
@@ -461,9 +506,9 @@ function SettingsPage({sections, onChange, onDone}: {sections: Sections; onChang
   );
 }
 
-function StartPage({onStart, onSettings, skipped}: {onStart: () => void; onSettings: () => void; skipped: {label: string}[]}) {
+/** Before any unit: QC asks every permission it needs, once, so nothing asks during a run, then starts Engine. */
+function PreparePage({onReady}: {onReady: () => void}) {
   useLanguage();
-  // Every permission QC needs is asked here, once, so nothing asks during a run.
   const [denied, setDenied] = useState<string[] | null>(null);
   const [engineError, setEngineError] = useState<string>();
   const ask = useCallback(() => {
@@ -471,10 +516,12 @@ function StartPage({onStart, onSettings, skipped}: {onStart: () => void; onSetti
     requestPermissions().then(
       refused => {
         setDenied(refused);
-        if (!refused.length) startEngine().then(() => setEngineError(''), e => setEngineError(String(e)));
+        if (!refused.length) startEngine().then(onReady, e => setEngineError(String(e)));
       },
       () => setDenied(['unknown']),
     );
+    // Asked once, when QC opens, and again from the button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(ask, [ask]);
   return (
@@ -482,26 +529,107 @@ function StartPage({onStart, onSettings, skipped}: {onStart: () => void; onSetti
       <TopBar>
         <Text style={styles.title}>{t('Mentra QC')}</Text>
       </TopBar>
-      <Text style={styles.body}>{t('Turn the unit on, then press Start.')}</Text>
       {engineError ? (
         <Text style={[styles.body, {color: colors.red}]}>{t("Mentra Engine didn't start: {error}", {error: engineError})}</Text>
-      ) : null}
-      {denied === null || (!denied.length && engineError === undefined) ? (
-        <ActivityIndicator color={colors.greenPrimary} />
-      ) : denied.length ? (
+      ) : denied?.length ? (
         <>
           <Text style={[styles.body, {color: colors.red}]}>{t('Allow every permission to start: {list}', {list: denied.join(', ')})}</Text>
           <Button label={t('Allow permissions')} onPress={ask} />
         </>
-      ) : engineError ? null : (
-        <Button label={t('Start')} onPress={onStart} />
+      ) : (
+        <ActivityIndicator color={colors.greenPrimary} />
       )}
+    </SafeAreaView>
+  );
+}
+
+/**
+ * The glasses selector: every unit in pairing mode, live from the pairing controller's scan (src/qc/glassesSelection.ts).
+ * One is selected by itself; with several, the worker taps theirs. Start pairs the selected unit.
+ */
+function StartPage({
+  controller,
+  unpairError,
+  onRetryUnpair,
+  onStart,
+  onSettings,
+  skipped,
+}: {
+  controller: MentraLivePairingController;
+  unpairError?: string;
+  onRetryUnpair: () => void;
+  onStart: (glasses: MentraLivePairingGlasses) => void;
+  onSettings: () => void;
+  skipped: {label: string}[];
+}) {
+  useLanguage();
+  const [chosenId, setChosenId] = useState<string>();
+  const {state} = controller;
+  const choice = chooseGlasses(state.page === 'scan' ? state.glasses : [], chosenId);
+  const {selected} = choice;
+  return (
+    <SafeAreaView style={styles.page}>
+      <TopBar>
+        <Text style={styles.title}>{t('Mentra QC')}</Text>
+      </TopBar>
+      {unpairError !== undefined ? (
+        <>
+          <Text style={[styles.body, {color: colors.red}]}>{t('Could not unpair this phone: {error}', {error: unpairError})}</Text>
+          <Button label={t('Try again')} onPress={onRetryUnpair} />
+        </>
+      ) : state.page !== 'scan' ? (
+        <>
+          <Text style={styles.body}>{t('Unpairing this phone')}</Text>
+          <ActivityIndicator color={colors.greenPrimary} />
+        </>
+      ) : (
+        <>
+          <Text style={styles.rowName}>{t('Glasses in pairing mode')}</Text>
+          {choice.hint ? (
+            <View style={styles.hint}>
+              <ActivityIndicator color={colors.greenPrimary} />
+              <Text style={styles.body}>{t('Turn the glasses on.')}</Text>
+              <Text style={styles.body}>
+                {t("If they don't appear, put them in pairing mode: press the button 3 times. Glasses QC already updated: hold the button 5 s.")}
+              </Text>
+            </View>
+          ) : (
+            <ScrollView style={styles.glassesList} contentContainerStyle={styles.scroll}>
+              {choice.listed.map(glasses => {
+                const isSelected = glasses.id === selected?.id;
+                return (
+                  <Pressable
+                    key={glasses.id}
+                    accessibilityRole="radio"
+                    accessibilityLabel={glasses.label}
+                    accessibilityState={{selected: isSelected, checked: isSelected}}
+                    style={[styles.glassesRow, isSelected && styles.glassesRowSelected]}
+                    onPress={() => setChosenId(glasses.id)}>
+                    <Text style={[styles.mark, {color: isSelected ? colors.greenDeep : colors.muted}]}>{isSelected ? '●' : '○'}</Text>
+                    <Text style={styles.glassesLabel}>{glasses.label}</Text>
+                    <VerdictMark verdict={lastVerdict(settings, glasses.id)} />
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+        </>
+      )}
+      <Button label={t('Start')} disabled={!selected} onPress={() => selected && onStart(selected)} />
       {skipped.length ? <SkippedNote skipped={skipped} /> : null}
       <Pressable accessibilityRole="button" style={styles.settingsLink} onPress={onSettings}>
         <Text style={styles.settingsText}>{t('Settings')}</Text>
       </Pressable>
     </SafeAreaView>
   );
+}
+
+const VERDICT_COLORS: Record<Verdict, string> = {PASS: colors.greenDeep, 'PARTIAL PASS': colors.amber, FAIL: colors.red};
+
+/** A listed unit's last verdict on this phone; none for a unit this phone never finished. */
+function VerdictMark({verdict}: {verdict?: Verdict}) {
+  if (!verdict) return null;
+  return <Text style={[styles.verdictMark, {color: VERDICT_COLORS[verdict]}]}>{t(verdict)}</Text>;
 }
 
 /**
@@ -567,9 +695,14 @@ function AutoStep({
   return null;
 }
 
-function Button({label, onPress}: {label: string; onPress: () => void}) {
+function Button({label, onPress, disabled = false}: {label: string; onPress: () => void; disabled?: boolean}) {
   return (
-    <Pressable style={styles.button} onPress={onPress}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{disabled}}
+      disabled={disabled}
+      style={[styles.button, disabled && styles.buttonDisabled]}
+      onPress={onPress}>
       <Text style={styles.buttonText}>{label}</Text>
     </Pressable>
   );
@@ -601,6 +734,13 @@ const styles = StyleSheet.create({
   rowDetailFail: {color: colors.red, textAlign: 'left'},
   button: {backgroundColor: colors.greenPrimary, borderRadius: 14, paddingVertical: 16, alignItems: 'center', marginTop: 8},
   buttonText: {color: '#fff', fontSize: 18, fontWeight: '700'},
+  buttonDisabled: {opacity: 0.35},
+  hint: {gap: 8},
+  glassesList: {flexGrow: 0},
+  glassesRow: {flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, padding: 18, backgroundColor: 'rgba(15,42,29,0.05)'},
+  glassesRowSelected: {borderWidth: 2, borderColor: colors.greenPrimary, backgroundColor: '#fff'},
+  glassesLabel: {flex: 1, fontSize: 24, fontWeight: '700', color: colors.ink},
+  verdictMark: {fontSize: 18, fontWeight: '800'},
   abortButton: {borderRadius: 18, borderWidth: 1.5, borderColor: colors.red, paddingHorizontal: 14, paddingVertical: 6},
   abortText: {fontSize: 16, fontWeight: '700', color: colors.red},
   abortDisabled: {opacity: 0.35},

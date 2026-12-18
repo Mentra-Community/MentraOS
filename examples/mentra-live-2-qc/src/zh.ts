@@ -5,7 +5,11 @@
 export const ZH: Record<string, string> = {
   // Start page
   'Mentra QC': 'Mentra 质检',
-  'Turn the unit on, then press Start.': '打开眼镜电源，然后按“开始”。',
+  'Glasses in pairing mode': '处于配对模式的眼镜',
+  'Turn the glasses on.': '请打开眼镜电源。',
+  "If they don't appear, put them in pairing mode: press the button 3 times. Glasses QC already updated: hold the button 5 s.":
+    '如果眼镜没有出现，请让眼镜进入配对模式：按按键 3 次。已经由质检升级过的眼镜：按住按键 5 秒。',
+  'Try again': '重试',
   Start: '开始',
   'Allow permissions': '允许权限',
   'Allow every permission to start: {list}': '请允许所有权限后再开始：{list}',
@@ -117,9 +121,7 @@ export const ZH: Record<string, string> = {
   'Owner cleared': '已清除绑定',
   'The unit kept an owner or bond: owner {owner}, bonds {bonds}': '眼镜仍保留绑定：主人 {owner}，配对 {bonds}',
   'Could not unpair this phone: {error}': '无法解除这台手机的配对：{error}',
-  'Press the button 3 times': '按按键 3 次',
-  'Which unit?': '哪一台？',
-  'Tap the code the unit said.': '请点眼镜播报的编号。',
+  '{unit} verified': '{unit} 已验证',
   'Pairing {unit}': '正在配对 {unit}',
   'Pairing audio': '正在配对音频',
   'Tap Pair if the phone asks.': '如果手机询问，请点“配对”。',

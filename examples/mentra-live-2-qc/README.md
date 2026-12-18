@@ -1,10 +1,17 @@
 # Mentra QC
 
 Factory quality check for Mentra Live 2 glasses, built on Mentra Engine the same way as the
-[Bluetooth example](../bluetooth/react-native/README.md). The worker presses Start and puts the
-unit in pairing mode; the automatic checks run by themselves, independent ones in parallel:
+[Bluetooth example](../bluetooth/react-native/README.md). The Start page lists the Mentra Live 2 glasses in pairing
+mode around, live, from Engine's Mentra Live pairing scan (`src/qc/glassesSelection.ts`): new units, with no owner, open
+pairing by themselves once they have started. One unit is selected by itself; with several, the worker taps theirs. Each
+shows its last verdict on this phone (PASS, PARTIAL PASS or FAIL, kept with QC's settings, `src/qc/lastVerdict.ts`), so
+units not yet QC'd have no mark; units QC'd on another phone have none either. With none listed, Start is disabled and
+the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: three presses of the
+button on the factory BES (3.6.0.437), a 5 s hold on the BES QC installs. The worker presses Start; the automatic checks
+run by themselves, independent ones in parallel:
 
-- **Pairing:** Engine's Mentra Live pairing flow, after unpairing the last unit.
+- **Pairing:** pairs the selected unit at once, through the same pairing flow that scanned for it, with no button press,
+  and shows it verified. The phone unpaired the last unit before the Start page's scan.
 - **Update:** the BES alone, the one `qc-update.json` pins, from the image packaged in QC, over Bluetooth through Engine's Mentra Live update flow. No network is needed, on the phone or the glasses. The unit keeps the system and glasses app it was flashed with; its customer's Mentra App updates them.
 - **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
@@ -62,5 +69,5 @@ ANDROID_SERIAL=<phone serial> bun run android:dev
 reloads the app. A development build has no packaged update, so its Update row fails; use a CI build to update
 units.
 
-To develop against a Mentra Live 1, which skips the update and the speaker check, set
+To develop against a Mentra Live 1, which skips the update and the speaker check (the Start page then lists Mentra Live 1 units in pairing mode), set
 `EXPO_PUBLIC_QC_MODEL=live`.
