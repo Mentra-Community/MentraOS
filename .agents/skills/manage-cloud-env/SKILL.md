@@ -114,9 +114,22 @@ then staging, then production; production's resolved values must remain identica
 when the change only moves storage into inheritance. Do not migrate other
 environments or restart deliberately stopped apps as a side effect of a feature.
 
+## Deployments that read Doppler without Porter
+
+Some backends run as plain Kubernetes deployments, not Porter apps (Mentra's
+dev miniapp backends, in the miniapps cluster's `miniapps-dev` namespace). The
+Doppler Kubernetes operator syncs their config: a `DopplerSecret` names the
+project and config, reads it with a read-only service token of that config
+(the Secret `doppler-token-<release>`), writes the Secret `<release>-env`, and
+restarts the deployment when a value changes. Everything above still applies:
+the key goes in the Doppler config, never in the chart's values. There is no
+Porter group or Porter override to check; a missing key is a Doppler change.
+
 ## Verify the deployed result
 
-Verify the intended SecretStore and ExternalSecret are Ready=True and have an
+For an operator-synced deployment, verify the `DopplerSecret`'s Ready
+condition and that the deployment restarted after the change. For a Porter
+app, verify the intended SecretStore and ExternalSecret are Ready=True and have an
 advancing, recent successful refresh. Privately compare the linked group's values
 with the resolved Doppler config. Then verify running process values; environment
 variables are startup snapshots. If a rollout is needed, use the owning deployment
