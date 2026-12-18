@@ -126,49 +126,9 @@
       "groups": ["linklingo-prod-doppler"]
     },
     {
-      "name": "linklingo-miniapp-staging",
-      "cluster": 5783,
-      "groups": ["linklingo-staging-doppler"]
-    },
-    {
-      "name": "mentra-notes-miniapp-staging",
-      "cluster": 5783,
-      "groups": ["mentra-notes-staging-doppler"]
-    },
-    {
-      "name": "mentra-ai-miniapp-staging",
-      "cluster": 5783,
-      "groups": ["mentra-ai-staging-doppler"]
-    },
-    {
-      "name": "livestreamer-miniapp-staging",
-      "cluster": 5783,
-      "groups": ["livestreamer-staging-doppler"]
-    },
-    {
-      "name": "merge-staging",
-      "cluster": 5783,
-      "groups": ["merge-staging-doppler"]
-    },
-    {
-      "name": "mentra-enterprise-staging",
-      "cluster": 5783,
-      "groups": ["mentra-enterprise-staging-doppler"]
-    },
-    {
-      "name": "mentra-documentation-staging",
-      "cluster": 5783,
-      "groups": ["mentra-documentation-staging-doppler"]
-    },
-    {
       "name": "mentra-documentation-prod",
       "cluster": 5783,
       "groups": ["mentra-documentation-prod-doppler"]
-    },
-    {
-      "name": "mentra-paperwork-staging",
-      "cluster": 5783,
-      "groups": ["mentra-paperwork-staging-doppler"]
     },
     {
       "name": "mentra-paperwork-miniapp-prod",
@@ -1361,75 +1321,6 @@
         "OPENROUTER_API_KEY",
         "OPENROUTER_SEARCH_MODEL",
         "PORT"
-      ]
-    },
-    {
-      "name": "livestreamer-staging-doppler",
-      "cluster": 5783,
-      "project": "livestreamer",
-      "config": "stg",
-      "keys": [
-        "DOPPLER_CONFIG",
-        "DOPPLER_ENVIRONMENT",
-        "DOPPLER_PROJECT",
-        "MENTRA_CORE_URL",
-        "NODE_ENV",
-        "PORT",
-        "PUBLIC_BASE_URL"
-      ]
-    },
-    {
-      "name": "merge-staging-doppler",
-      "cluster": 5783,
-      "project": "merge-miniapp",
-      "config": "stg",
-      "keys": [
-        "DOPPLER_CONFIG",
-        "DOPPLER_ENVIRONMENT",
-        "DOPPLER_PROJECT",
-        "GEMINI_API_KEY",
-        "GEMINI_MODEL",
-        "GOOGLE_API_KEY",
-        "GOOGLE_GENERATIVE_AI_API_KEY",
-        "GOOGLE_MAPS_API_KEY",
-        "GOOGLE_WEATHER_API_KEY",
-        "LLM_MODEL",
-        "LLM_PROVIDER",
-        "MENTRAOS_API_KEY",
-        "MENTRA_CORE_URL",
-        "MENTRA_PUBLIC_MERGE_BACKEND_URL",
-        "MERGE_ALLOW_MOCK_INSIGHTS",
-        "MERGE_ENABLE_WEB_SEARCH",
-        "NODE_ENV",
-        "OPENROUTER_API_KEY",
-        "OPENROUTER_MODEL",
-        "OPENROUTER_SEARCH_MODEL",
-        "PORT",
-        "SERPAPI_API_KEY",
-        "VEHICLE_DATABASES_API_KEY"
-      ]
-    },
-    {
-      "name": "mentra-enterprise-staging-doppler",
-      "cluster": 5783,
-      "project": "mentra-enterprise",
-      "config": "stg",
-      "keys": [
-        "CEREBRAS_API_KEY",
-        "DOPPLER_CONFIG",
-        "DOPPLER_ENVIRONMENT",
-        "DOPPLER_PROJECT",
-        "GEMINI_API_KEY",
-        "GEMINI_MODEL",
-        "GOOGLE_API_KEY",
-        "GOOGLE_GENERATIVE_AI_API_KEY",
-        "MENTRA_CORE_URL",
-        "MENTRA_PUBLIC_ENTERPRISE_BACKEND_URL",
-        "NODE_ENV",
-        "OWNER_MANUAL_CACHE_DIR",
-        "OWNER_MANUAL_INDEX_PATH",
-        "PORT",
-        "VEHICLE_DATABASES_API_KEY"
       ]
     },
     {

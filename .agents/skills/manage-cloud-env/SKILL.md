@@ -117,7 +117,8 @@ environments or restart deliberately stopped apps as a side effect of a feature.
 ## Deployments that read Doppler without Porter
 
 Some backends run as plain Kubernetes deployments, not Porter apps (Mentra's
-dev miniapp backends, in the miniapps cluster's `miniapps-dev` namespace). The
+dev and staging miniapp backends, in the miniapps cluster's `miniapps-dev` and
+`miniapps-staging` namespaces). The
 Doppler Kubernetes operator syncs their config: a `DopplerSecret` names the
 project and config, reads it with a read-only service token of that config
 (the Secret `doppler-token-<release>`), writes the Secret `<release>-env`, and
