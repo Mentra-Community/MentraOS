@@ -230,6 +230,26 @@ class MentraLive2: MentraLiveBase {
         return true
     }
 
+    /// The BES forgets every phone, this one included (pairing-spec V10). Only the owner's own encrypted
+    /// link may ask; the BES answers with what it kept, then drops the link.
+    func forgetAllPhones() async throws -> ForgetAllPhonesResult {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = requestLive2(Nodes.bes, .forgetAllPhones, [:]) { answer in
+                if answer.ok, let body = answer.body {
+                    continuation.resume(returning: ForgetAllPhonesResult(
+                        ownerExists: body["owner_exists"] as? Bool ?? true,
+                        bonds: (body["bonds"] as? NSNumber)?.intValue ?? -1
+                    ))
+                } else {
+                    continuation.resume(throwing: BluetoothSdkError(
+                        code: answer.code ?? "failed",
+                        message: answer.message ?? "The glasses didn't forget their phones."
+                    ))
+                }
+            }
+        }
+    }
+
     /// Request `type` of `to`: `onAnswer` hears its answer on the main thread.
     private func requestLive2(
         _ to: String,

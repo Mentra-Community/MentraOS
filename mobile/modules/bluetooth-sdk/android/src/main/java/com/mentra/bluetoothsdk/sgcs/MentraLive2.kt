@@ -48,6 +48,7 @@ import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.GlassesHeat
 import com.mentra.bluetoothsdk.DeviceManager
+import com.mentra.bluetoothsdk.ForgetAllPhonesResult
 import com.mentra.bluetoothsdk.PhotoPreview
 import com.mentra.bluetoothsdk.PhotoRequest
 import com.mentra.bluetoothsdk.PhotoSize
@@ -92,6 +93,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -363,6 +367,24 @@ open class MentraLive2 : MentraLiveBase() {
         }
         onSent?.invoke()
         return true
+    }
+
+    /**
+     * The BES forgets every phone, this one included (pairing-spec V10). Only the owner's own
+     * encrypted link may ask; the BES answers with what it kept, then drops the link.
+     */
+    suspend fun forgetAllPhones(): ForgetAllPhonesResult = suspendCancellableCoroutine { cont ->
+        requestMessage(Nodes.BES, MessageType.FORGET_ALL_PHONES, JSONObject()) { answer ->
+            if (!cont.isActive) return@requestMessage
+            val body = answer.body
+            if (answer.ok && body != null) {
+                cont.resume(ForgetAllPhonesResult(body.optBoolean("owner_exists", true), body.optInt("bonds", -1)))
+            } else {
+                cont.resumeWithException(
+                        BluetoothSdkException(answer.code ?: "failed", answer.message ?: "The glasses didn't forget their phones."),
+                )
+            }
+        }
     }
 
     /** A request to Mentra Live 2's BES; its ok goes to the BES reader under [type]. */

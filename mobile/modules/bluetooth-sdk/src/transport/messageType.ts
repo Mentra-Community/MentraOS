@@ -36,6 +36,7 @@ export type MessageType =
   | "fetch_photo"
   | "file"
   | "firmware_update"
+  | "forget_all_phones"
   | "forget_wifi"
   | "gallery_status"
   | "get_auto_power_off"
@@ -190,6 +191,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "fetch_photo",
   "file",
   "firmware_update",
+  "forget_all_phones",
   "forget_wifi",
   "gallery_status",
   "get_auto_power_off",

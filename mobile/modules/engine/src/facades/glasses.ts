@@ -11,7 +11,7 @@
 // surface, not the public entry. Relative path (the alias doesn't resolve in engine's
 // standalone build); jest moduleNameMapper + tsconfig both resolve it.
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
-import type {ButtonPressEvent, ConnectOptions, Device, TouchEvent} from "@mentra/bluetooth-sdk"
+import type {ButtonPressEvent, ConnectOptions, Device, ForgetAllPhonesResult, TouchEvent} from "@mentra/bluetooth-sdk"
 import {fleetEvents} from "../services/fleet/fleetEvents"
 import {useGlassesStore} from "../stores/glasses"
 import {useSettingsStore, SETTINGS} from "../stores/settings"
@@ -119,6 +119,13 @@ export const glasses = {
     fleetEvents.userDisconnect()
     await userDisconnected(false)
     await BluetoothSdk.unpair(options?.removeBond === true)
+  },
+  /** Mentra Live 2: the glasses forget every phone, this one included, and this phone forgets them: the pairing state
+   * they were flashed with, for glasses leaving the factory. The glasses answer with what they kept. */
+  forgetAllPhones: async (): Promise<ForgetAllPhonesResult> => {
+    fleetEvents.userDisconnect()
+    await userDisconnected(false)
+    return BluetoothSdk.forgetAllPhones()
   },
   /** Whether the person disconnected the glasses in the app and hasn't connected them since. */
   userDisconnected: (): boolean => !!useSettingsStore.getState().getSetting(SETTINGS.glasses_user_disconnected.key),

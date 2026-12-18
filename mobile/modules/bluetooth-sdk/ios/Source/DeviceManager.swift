@@ -2175,6 +2175,19 @@ struct ViewState {
         forget()
     }
 
+    /// Mentra Live 2: the glasses forget every phone, this one included, then this phone forgets them: the
+    /// pairing state they were flashed with, for glasses leaving the factory.
+    func forgetAllPhones() async throws -> ForgetAllPhonesResult {
+        guard let live = sgc as? MentraLive2 else {
+            throw BluetoothSdkError(code: "unsupported", message: "Only connected Mentra Live 2 glasses forget all phones.")
+        }
+        let result = try await live.forgetAllPhones()
+        // The glasses kept none of this phone's keys: nothing is left to take it back with.
+        if !result.ownerExists, result.bonds == 0 { clearFormerOwnerKeys() }
+        forget()
+        return result
+    }
+
     func forget() {
         Bridge.log("MAN: Forgetting smart glasses")
         MentraLivePairingStateStore.shared.update("forget") { $0.onForget() }

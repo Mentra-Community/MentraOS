@@ -400,6 +400,17 @@ struct GlassesStatus: CustomStringConvertible {
     }
 }
 
+/// What Mentra Live 2 kept after forgetting every phone (pairing-spec V10): no owner and 0 bonds is the
+/// pairing state it was flashed with.
+public struct ForgetAllPhonesResult {
+    public let ownerExists: Bool
+    public let bonds: Int
+
+    public func toMap() -> [String: Any] {
+        ["ownerExists": ownerExists, "bonds": bonds]
+    }
+}
+
 public struct VersionInfoResult: CustomStringConvertible {
     public let androidVersion: String
     public let firmwareVersion: String

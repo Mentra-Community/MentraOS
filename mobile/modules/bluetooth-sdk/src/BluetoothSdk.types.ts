@@ -263,6 +263,13 @@ export type HotspotErrorEvent = {
   timestamp: number
 }
 
+/** What Mentra Live 2 kept after forgetting every phone (pairing-spec V10): no owner and 0 bonds is the pairing
+ * state it was flashed with. */
+export type ForgetAllPhonesResult = {
+  ownerExists: boolean
+  bonds: number
+}
+
 export type VersionInfoResult = {
   versionInfoType?: string
   sid?: string
@@ -1729,6 +1736,10 @@ export interface BluetoothSdkPublicModule {
   /** Unpair the glasses: disconnect, forget them as the default device and, on Mentra Live, remove the phone's Bluetooth
    * bond, so the next pairing starts from pairing mode. */
   unpair(): Promise<void>
+  /** Mentra Live 2: the glasses forget every phone, this one included, and this phone forgets them: the pairing state
+   * they were flashed with, for glasses leaving the factory. Only their owner, connected, may ask; the glasses answer
+   * with what they kept, then drop the link. */
+  forgetAllPhones(): Promise<ForgetAllPhonesResult>
 
   displayText(text: string, x?: number, y?: number, size?: number): Promise<void>
   clearDisplay(): Promise<void>

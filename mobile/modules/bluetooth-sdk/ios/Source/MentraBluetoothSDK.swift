@@ -692,6 +692,14 @@ public final class MentraBluetoothSDK {
         DeviceManager.shared.forget()
     }
 
+    /// Mentra Live 2: the glasses forget every phone, this one included, and this phone forgets them: the
+    /// pairing state they were flashed with. Only their owner, connected, may ask.
+    public func forgetAllPhones() async throws -> ForgetAllPhonesResult {
+        analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.disconnectForget)
+        clearBluetoothRestoreIntent()
+        return try await DeviceManager.shared.forgetAllPhones()
+    }
+
     /// Unpair the glasses: disconnect, forget the default device and, on Mentra Live, remove the phone's Bluetooth bond.
     public func unpair() async throws {
         analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.disconnectForget)
