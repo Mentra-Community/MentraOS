@@ -103,6 +103,32 @@ export function configureAudioSession(opts: {
   };
 }
 
+/**
+ * connection.ack's `speechGate`: whether a phone that can detect speech sends
+ * only speech (plus padding) instead of continuous audio. On unless
+ * `AUDIO_PHONE_SPEECH_GATE=off`; the padding defaults live on the phone and
+ * are overridden here only when the env sets them. Read per handshake, so a
+ * changed env reaches phones as they reconnect.
+ */
+export function phoneSpeechGate(env: Record<string, string | undefined> = process.env): {
+  enabled: boolean;
+  preRollMs?: number;
+  hangoverMs?: number;
+} {
+  const ms = (value: string | undefined): number | undefined => {
+    if (value === undefined || value.trim() === "") return undefined;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  };
+  const preRollMs = ms(env.AUDIO_PHONE_SPEECH_GATE_PRE_ROLL_MS);
+  const hangoverMs = ms(env.AUDIO_PHONE_SPEECH_GATE_HANGOVER_MS);
+  return {
+    enabled: (env.AUDIO_PHONE_SPEECH_GATE ?? "on").trim().toLowerCase() !== "off",
+    ...(preRollMs === undefined ? {} : { preRollMs }),
+    ...(hangoverMs === undefined ? {} : { hangoverMs }),
+  };
+}
+
 /** What we attach to each WebSocket. Available as `ws.data` in handlers. */
 export interface WsData {
   frameTimelineVersion?: 1;
@@ -823,6 +849,7 @@ async function handleConnectionInit(
             key: ws.data.encryptionKeyB64,
           },
         },
+        speechGate: phoneSpeechGate(),
       },
     }),
   );

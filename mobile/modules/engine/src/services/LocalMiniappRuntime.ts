@@ -6445,7 +6445,7 @@ class LocalMiniappRuntime {
     wakeWordService.setSubscribed(this.hasStreamSubscribers("wake_word"), (event) =>
       this.forwardEvent("wake_word", event),
     )
-    speechActivityService.setEnabled(this.hasStreamSubscribers("vad"))
+    speechActivityService.setDemand("miniapps", this.hasStreamSubscribers("vad"))
     micStateCoordinator.setLocalRequirements({
       pcm: anyPcm,
       lc3: anyLc3,

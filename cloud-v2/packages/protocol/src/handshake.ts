@@ -60,5 +60,20 @@ export const connectionAckPayloadSchema = z.object({
       }),
     })
     .optional(),
+  // Whether the phone may hold back audio while nobody speaks, so the cloud
+  // sees no frames during silence and its speech-to-text stream can close.
+  // The phone sends speech only, plus `preRollMs` of audio before speech starts
+  // and `hangoverMs` after it ends. Absent (an older runtime): the phone's own
+  // default, which in the Mentra App is on. Set by the runtime's
+  // `AUDIO_PHONE_SPEECH_GATE*` env, so it can be turned off without an app
+  // release.
+  speechGate: z
+    .object({
+      enabled: z.boolean(),
+      preRollMs: z.number().int().nonnegative().optional(),
+      hangoverMs: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 export type ConnectionAck = z.infer<typeof connectionAckPayloadSchema>;
+export type SpeechGateConfig = NonNullable<ConnectionAck["speechGate"]>;

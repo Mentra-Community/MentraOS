@@ -23,6 +23,7 @@ import type {
   TranslationData,
   ProtocolError,
   ConnectionAck,
+  SpeechGateConfig,
   CloudToClientMessage,
 } from "@mentra/cloud-protocol";
 import type { Logger } from "../../logger";
@@ -106,6 +107,12 @@ export interface RuntimeModule {
   sendAudioFrame(frame: Uint8Array): void;
   /** @internal Audio cursor for the phone runtime; not a miniapp API. */
   getAudioPosition(): AudioPosition | null;
+  /**
+   * @internal The live session's `connection.ack.speechGate`: whether the phone
+   * may send speech only. Null before the handshake or from a runtime that
+   * doesn't say, which leaves it to the phone.
+   */
+  getSpeechGate(): SpeechGateConfig | null;
 
   getStatus(): RuntimeSnapshot;
 
@@ -485,6 +492,10 @@ export class Runtime implements RuntimeModule {
 
   getAudioPosition(): AudioPosition | null {
     return this.audio.audioPosition;
+  }
+
+  getSpeechGate(): SpeechGateConfig | null {
+    return this.connection.ack?.speechGate ?? null;
   }
 
   // --- Camera: managed photo/stream (delegated) -----------------------------

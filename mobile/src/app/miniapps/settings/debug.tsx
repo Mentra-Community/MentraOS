@@ -44,6 +44,7 @@ export default function DebugSettingsScreen() {
   const [appearanceMenuEnabled, setAppearanceMenuEnabled] = useSetting(SETTINGS.appearance_menu_enabled.key)
   const [appBootExtraInfo, setAppBootExtraInfo] = useSetting(SETTINGS.app_boot_extra_info.key)
   const [debugConsole, setDebugConsole] = useSetting(SETTINGS.debug_console.key)
+  const [cloudSpeechGate, setCloudSpeechGate] = useSetting(SETTINGS.cloud_speech_gate_enabled.key)
   const [_onboardingOsCompleted, setOnboardingOsCompleted] = useSetting(SETTINGS.onboarding_os_completed.key)
   const [_onboardingLiveCompleted, setOnboardingLiveCompleted] = useSetting(SETTINGS.onboarding_live_completed.key)
   const [lc3FrameSize, setLc3FrameSize] = useSetting(SETTINGS.lc3_frame_size.key)
@@ -99,6 +100,13 @@ export default function DebugSettingsScreen() {
               subtitle={translate("debugSettings:debugConsoleSubtitle")}
               value={debugConsole}
               onValueChange={(value) => setDebugConsole(value)}
+            />
+
+            <ToggleSetting
+              label="Send Only Speech to Cloud Transcription"
+              subtitle="Hold back microphone audio while the phone hears no speech. The cloud can also turn this off."
+              value={cloudSpeechGate}
+              onValueChange={(value) => setCloudSpeechGate(value)}
             />
 
             <ToggleSetting

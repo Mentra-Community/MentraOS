@@ -29,6 +29,7 @@ import type {
   AudioSubscription,
   FleetDesiredStateWithPins,
   FleetReport,
+  SpeechGateConfig,
   TranscriptionData,
   TranslationData,
 } from "@mentra/cloud-protocol"
@@ -114,6 +115,7 @@ let connected = false
 let persistentFailureTimer: ReturnType<typeof BgTimer.setTimeout> | null = null
 let persistentFailureNotified = false
 let audioSubscriptions: AudioSubscription[] = []
+const audioSubscriptionListeners = new Set<(hasSubscriptions: boolean) => void>()
 let transportsReady = false
 /** Endpoints to build with — seeded from config, overridable via reconnect(). */
 let endpointsOverride: {core?: string; runtime: string} | null = null
@@ -917,7 +919,11 @@ export const cloudClientService = {
   async setSubscriptions(subs: AudioSubscription[]): Promise<void> {
     // Cache unconditionally so the desired set survives a not-yet-connected
     // session and reconnects; the onConnected handler re-applies the cached set.
+    const had = audioSubscriptions.length > 0
     audioSubscriptions = subs
+    if (had !== subs.length > 0) {
+      for (const listener of [...audioSubscriptionListeners]) listener(subs.length > 0)
+    }
     const c = client
     if (connected && c) {
       await c.runtime.setSubscriptions(subs)
@@ -930,6 +936,18 @@ export const cloudClientService = {
 
   getAudioPosition(): AudioPosition | null {
     return client?.runtime.getAudioPosition() ?? null
+  },
+
+  /**
+   * The speech gate for this phone (see AudioCloudUplink): the live session's `connection.ack.speechGate`, on with the
+   * phone's own padding when the Runtime doesn't say (one older than the field), and off when this phone's
+   * `cloud_speech_gate_enabled` setting is.
+   */
+  getSpeechGate(): SpeechGateConfig {
+    const remote = client?.runtime.getSpeechGate() ?? {enabled: true}
+    if (!remote.enabled) return remote
+    const allowedHere = useSettingsStore.getState().getSetting(SETTINGS.cloud_speech_gate_enabled.key) !== false
+    return allowedHere ? remote : {...remote, enabled: false}
   },
 
   onTranscript(cb: (d: TranscriptionData) => void): () => void {
@@ -1198,6 +1216,14 @@ export const cloudClientService = {
 
   hasAudioSubscriptions(): boolean {
     return audioSubscriptions.length > 0
+  },
+
+  /** Called when the desired cloud audio subscription set becomes empty or non-empty. Returns an unsubscribe fn. */
+  onAudioSubscriptionsChange(listener: (hasSubscriptions: boolean) => void): () => void {
+    audioSubscriptionListeners.add(listener)
+    return () => {
+      audioSubscriptionListeners.delete(listener)
+    }
   },
 }
 

@@ -130,6 +130,14 @@ interface ConnectionAck {
       key: string;                      // base64, 32 bytes
     };
   };
+  // Whether the phone may hold back audio while nobody speaks (its own speech
+  // detector), sending speech only, `preRollMs` of audio before it and
+  // `hangoverMs` after it. Absent: the phone's own default (the Mentra App's
+  // is on, with the same padding). From the Runtime's
+  // AUDIO_PHONE_SPEECH_GATE (default on; "off" turns it off for every phone as
+  // it reconnects), AUDIO_PHONE_SPEECH_GATE_PRE_ROLL_MS and
+  // AUDIO_PHONE_SPEECH_GATE_HANGOVER_MS (unset: the phone's 1500 and 2000).
+  speechGate?: { enabled: boolean; preRollMs?: number; hangoverMs?: number };
 }
 ```
 

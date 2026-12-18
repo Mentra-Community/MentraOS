@@ -624,6 +624,19 @@ export const SETTINGS: Record<string, Setting> = {
     saveOnServer: true,
     persist: true,
   },
+  /*
+   * Send cloud transcription only what the phone's own speech detector (Silero) hears as speech, plus padding
+   * (AudioCloudUplink). The cloud's connection.ack can turn it off for everyone; this switch only turns it off on
+   * this phone. On-device consumers (raw audio, recording, calls, wake word, on-device transcription) always get
+   * every frame.
+   */
+  cloud_speech_gate_enabled: {
+    key: "cloud_speech_gate_enabled",
+    defaultValue: () => true,
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
   // Legacy cloud/mobile setting name. Locally it maps to glasses-side Voice Activity Detection.
   bypass_vad_for_debugging: {
     key: "bypass_vad_for_debugging",
@@ -1009,6 +1022,7 @@ export const PHONE_WIDE_SETTING_KEYS: ReadonlySet<string> = new Set([
   "debug_core_status_bar",
   "bypass_vad_for_debugging",
   "bypass_audio_encoding_for_debugging",
+  "cloud_speech_gate_enabled",
   "nex_lc3_audio_playback",
   // cloud and updates
   "china_deployment",

@@ -62,6 +62,9 @@ function installAudioCloudClient(): void {
     hasAudioSubscriptions: () => true,
     isConnected: () => true,
     sendAudioFrame,
+    getSpeechGate: () => null,
+    onAudioSubscriptionsChange: () => () => {},
+    onConnectionChange: () => () => {},
   })
 }
 
