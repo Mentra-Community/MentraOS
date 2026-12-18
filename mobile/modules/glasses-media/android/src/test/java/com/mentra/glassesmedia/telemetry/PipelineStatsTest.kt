@@ -319,4 +319,32 @@ class PipelineStatsTest {
 
   private fun extractCum(line: String): String =
     Regex("""cum\{[^}]+\}""").find(line)?.value ?: line
+
+  /** The two-second hop line: each side's rate and longest hole, per window, reset by each read. */
+  @Test
+  fun hopWindowNamesTheLongestHoleOnEachSideOfTheGates() {
+    var clock = 0L
+    val stats = PipelineStats { clock }
+    stats.hopWindow("na")
+    // Thirty frames in two seconds; the sender let all but one through.
+    for (i in 0 until 30) {
+      val arrivalNs = i * 66_666_667L
+      stats.onSink()
+      stats.recordGap(nowNs = arrivalNs + 1)
+      if (i == 10) {
+        stats.onDropPaced()
+        continue
+      }
+      stats.onSub()
+      stats.onSubFrame(captureNs = arrivalNs + 1, bytes = 1_382_400)
+    }
+    clock += 2000
+    val line = stats.hopWindow("1280x720@15.0")
+    assertThat(line).contains("sink{fps=15.0 maxGapMs=66}")
+    assertThat(line).contains("out{fps=14.5 drop=1 paced=1 busy=0 maxGapMs=133")
+    assertThat(line).contains("acs{asked=1280x720@15.0")
+    // The next window starts empty.
+    clock += 2000
+    assertThat(stats.hopWindow("1280x720@15.0")).contains("sink{fps=0.0 maxGapMs=0}")
+  }
 }

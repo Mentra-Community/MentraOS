@@ -120,7 +120,8 @@ class AcsMeetingSession(
 ) {
   internal val stats = PipelineStats()
   private val avSync = AvSyncProbe()
-  private val ticker = PipelineTicker(stats, avSync, onTick = { sampleBwe() }) {
+  private var hopTicks = 0
+  private val ticker = PipelineTicker(stats, avSync, onTick = { sampleBwe(); logHops() }) {
     Log.i(TAG, it)
   }
   private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
@@ -1368,6 +1369,7 @@ class AcsMeetingSession(
         stats.wireHeight = video?.frameHeight
         stats.wireBitrateBps = video?.bitrateInBps?.toLong()
         stats.wirePacketCount = video?.packetCount
+        stats.wireRttMs = video?.roundTripTimeInMs
         val codec = video?.codecName.orEmpty()
         if (codec.isNotBlank() && codec != stats.codecName) {
           Log.i(TAG, "P6 wire codec=$codec ${video?.frameWidth}x${video?.frameHeight} fps=${video?.frameRate}")
@@ -1642,6 +1644,17 @@ class AcsMeetingSession(
    * Before `connected` the dense rate applies too: the outgoing stream exists during the lobby,
    * and what it does there is half the hypothesis.
    */
+  /**
+   * Every ten seconds, the frames at each hop from the glasses to ACS on one line, tagged
+   * [HOP_TAG]: `adb logcat -s CallVideoHops`. Ten seconds keeps it to six lines a minute in every
+   * call while still showing where a stretch of freezes entered.
+   */
+  private fun logHops() {
+    hopTicks += 1
+    if (hopTicks % HOP_TICKS != 0) return
+    Log.i(HOP_TAG, stats.hopWindow(frameSender.negotiatedLabel(), HOP_TICKS * 1000L))
+  }
+
   private fun sampleBwe() {
     val now = SystemClock.elapsedRealtime()
     val sinceConnectedMs = if (connectedAtMs == 0L) -1L else now - connectedAtMs
@@ -2204,6 +2217,10 @@ class AcsMeetingSession(
 
   companion object {
     private const val TAG = "ACS-SPIKE"
+
+    /** The per-hop line's own tag, so `logcat -s CallVideoHops` reads a call's smoothness alone. */
+    private const val HOP_TAG = "CallVideoHops"
+    private const val HOP_TICKS = 10
     const val GLASSES_REQUIRES_UNMUTED_TRANSPORT = true
     private const val ROSTER_COALESCE_MS = 150L
     private const val VIDEO_TOGGLE_TIMEOUT_MS = 10_000L

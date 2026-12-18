@@ -40,6 +40,20 @@ class PipelineStats(
 
   private val lastArrivalNs = AtomicLong(0)
 
+  // The two-second hop window ([hopWindow]): the worst holes on each side of our own gates, and the
+  // bytes we handed ACS. Reset by every read.
+  private val windowMaxSinkGapNs = AtomicLong(0)
+  private val windowMaxSubGapNs = AtomicLong(0)
+  private val lastSubCaptureNs = AtomicLong(0)
+  private val subBytes = AtomicLong(0)
+  private val windowStartMs = AtomicLong(0)
+  private val windowSink = AtomicInteger(0)
+  private val windowSub = AtomicInteger(0)
+  private val windowDrops = AtomicInteger(0)
+  private val windowPaced = AtomicInteger(0)
+  private val windowBusy = AtomicInteger(0)
+  private val windowBytes = AtomicLong(0)
+
   val gap = RingPercentile()
   val pack = RingPercentile()
   val scale = RingPercentile()
@@ -161,8 +175,25 @@ class PipelineStats(
 
   fun recordGap(nowNs: Long = System.nanoTime()) {
     val prev = lastArrivalNs.getAndSet(nowNs)
-    if (prev != 0L) gap.record(nowNs - prev)
+    if (prev != 0L) {
+      gap.record(nowNs - prev)
+      windowMaxSinkGapNs.accumulateAndGet(nowNs - prev) { a, b -> maxOf(a, b) }
+    }
   }
+
+  /**
+   * A frame ACS accepted: its capture time, so the gap between two sent frames is the hole the far
+   * side sees, and the bytes we handed over.
+   */
+  fun onSubFrame(captureNs: Long, bytes: Long) {
+    subBytes.addAndGet(bytes)
+    if (captureNs <= 0) return
+    val prev = lastSubCaptureNs.getAndSet(captureNs)
+    if (prev in 1 until captureNs) windowMaxSubGapNs.accumulateAndGet(captureNs - prev) { a, b -> maxOf(a, b) }
+  }
+
+  /** ACS's MEDIA_STATISTICS round trip for the outgoing video, its one send-side network figure. */
+  @Volatile var wireRttMs: Int? = null
 
   /** Kept as the explicit hand-off point; inFlight is derived, so this records nothing. */
   fun onQueued() = Unit
@@ -374,6 +405,42 @@ class PipelineStats(
   }
 
   private fun rate(delta: Int, dtMs: Long): String = formatRate(delta * 1000.0 / dtMs)
+
+  /**
+   * One line per window, hop by hop, for reading a call's smoothness from logcat: what came from
+   * the glasses, what our gates let through and the longest hole each side, what we handed ACS, and
+   * what ACS says it sent. The caller picks the cadence and says it as [windowMs], which the first
+   * window, with no start to measure from, is taken to cover; each call starts a window.
+   *
+   * ACS exposes no bandwidth estimate. What it sends (`acs=` size, fps, kbps) under the ceiling we
+   * granted (`ceiling=`) is the estimate's effect, and `sendQ` and `rttMs` are its only inputs it
+   * reports.
+   */
+  fun hopWindow(negotiated: String, windowMs: Long = 2000L): String {
+    val now = nowMs()
+    val started = windowStartMs.getAndSet(now)
+    val dt = if (started == 0L) windowMs else (now - started).coerceAtLeast(1L)
+    fun delta(counter: AtomicInteger, current: Int): Int = current - counter.getAndSet(current)
+    val sinkDelta = delta(windowSink, sink.get())
+    val subDelta = delta(windowSub, sub.get())
+    val dropDelta = delta(windowDrops, dropCount())
+    val pacedDelta = delta(windowPaced, dropPaced.get())
+    val busyDelta = delta(windowBusy, dropBusy.get())
+    val bytesNow = subBytes.get()
+    val bytesDelta = bytesNow - windowBytes.getAndSet(bytesNow)
+    val inGapMs = windowMaxSinkGapNs.getAndSet(0) / 1_000_000
+    val outGapMs = windowMaxSubGapNs.getAndSet(0) / 1_000_000
+    val inKbps = inboundBitrateBps?.let { (it / 1000).toString() } ?: "na"
+    val acsKbps = wireBitrateBps?.let { (it / 1000).toString() } ?: "na"
+    val acsFps = wireFps?.let { formatRate(it) } ?: "na"
+    val codec = codecName.ifBlank { "na" }.replace(' ', '_')
+    return "glasses{recv=${recvFps?.let { formatRate(it) } ?: "na"} dec=${decodedFps?.let { formatRate(it) } ?: "na"} kbps=$inKbps} " +
+      "sink{fps=${rate(sinkDelta, dt)} maxGapMs=$inGapMs} " +
+      "out{fps=${rate(subDelta, dt)} drop=$dropDelta paced=$pacedDelta busy=$busyDelta maxGapMs=$outGapMs " +
+      "kBps=${bytesDelta / dt}} " +
+      "acs{asked=$negotiated sent=${wireWidth ?: 0}x${wireHeight ?: 0}@$acsFps kbps=$acsKbps ceiling=${budgetBps / 1000} " +
+      "codec=$codec sendQ=${sendQuality.ifBlank { "na" }} rttMs=${wireRttMs ?: "na"}}"
+  }
 
   companion object {
     fun formatRate(value: Double): String = ((value * 10).roundToInt() / 10.0).toString()

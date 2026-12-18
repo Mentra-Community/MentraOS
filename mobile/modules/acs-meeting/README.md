@@ -80,7 +80,7 @@ mobile/modules/acs-meeting/android/src/main/java/com/mentra/acsmeeting/
 ├── video/                    Pixels into ACS
 │   ├── AcsFrameSender.kt         Owns RawOutgoingVideoStream, the send executor and the pool
 │   ├── SendGate.kt               Single-in-flight backpressure
-│   ├── FramePacer.kt             Absolute-schedule time gate at the advertised fps
+│   ├── FramePacer.kt             Token bucket holding the long-run rate at the advertised fps
 │   ├── VideoProfile.kt           Geometry + rate + bitrate ceiling. One source of truth
 │   ├── I420FormatSpec.kt         The I420 format we advertise, as plain values
 │   ├── Nv12FormatSpec.kt         The NV12 format we advertise, as plain values
@@ -129,7 +129,7 @@ mobile/modules/glasses-media/android/src/main/java/com/mentra/glassesmedia/
 │   ├── I420Packer.kt             Stride-aware planar copy; planeMinBytes guards
 │   └── FrameGeometry.kt          Buffer-vs-display coordinates under rotation
 ├── telemetry/
-│   ├── PipelineStats.kt          Every counter, and the 1 Hz "P6 ladder" line
+│   ├── PipelineStats.kt          Every counter, the 1 Hz "P6 ladder" line, and the 10 s CallVideoHops line
 │   ├── PipelineTicker.kt         Emits the ladder, P7 rate, P9 quality and AVSYNC each second
 │   ├── VideoRateVerdict.kt       "P7 rate" — what is actually binding the wire rate
 │   ├── VideoQuality.kt           "P9 quality" — bits per pixel band
@@ -498,7 +498,7 @@ ladder's `drop{}` block:
 | `nullI420` | `toI420()` returned null | relay |
 | `notStarted` | Stream not `STARTED`, or no negotiated format yet | sender |
 | `size` | Plane size ≠ negotiated size | sender |
-| `pace` | `FramePacer` says this frame is early | sender |
+| `pace` | `FramePacer`'s bucket is empty: the source is running faster than advertised | sender |
 | `busy` | `SendGate` already has a send in flight | sender |
 | `fail` | Submit threw, **or** a plane was shorter than `planeMinBytes` | sender |
 | `abandoned` | The send timed out and its buffers were not reclaimed | sender |
@@ -506,13 +506,16 @@ ladder's `drop{}` block:
 Note that malformed-plane drops fold into `fail`; the distinguishing evidence is the
 `P5 send plane too small` warning, not a separate counter.
 
-**`FramePacer` is the time gate.** `sendRawVideoFrame` returns in about a millisecond, so
-without it we hand ACS every frame the decoder produces and ACS's encoder has to drop them —
-which is the over-reservation that collapses the wire bitrate. It keeps an **absolute**
-schedule rather than measuring from the last admit: a "has the interval elapsed since the
-last admit" test turns a 14.6 fps source into exact 2:1 decimation, which was observed on
-device as `sub=7.0` against an advertised 8. A frame more than two intervals late resyncs
-instead of replaying the debt as a burst.
+**`FramePacer` caps the rate; it does not keep time.** `sendRawVideoFrame` returns in about a
+millisecond, so a source faster than the rate we advertised (15 fps against the 8 fps
+software-encoder arm, a 30 fps camera against 15) would otherwise reach ACS's encoder, which
+reserves budget for the advertised rate and starves the wire. It is a token bucket at the
+advertised rate holding 2.75 frames, run on each frame's capture timestamp: a faster source is
+decimated evenly, and a source at or under the advertised rate loses nothing to jitter of up to
+0.875 of an interval either way. It never queues, so it adds no latency. The absolute schedule
+it replaced had no tolerance and re-anchored on "now" after a two-interval lag, so a 14.5–15 fps
+glasses stream against a 15 fps advertise lost every frame that arrived a little early, each a
+133 ms freeze on the far side.
 
 **`SendGate` is the concurrency gate**, and only that: exactly one send in flight, no time
 component. `busyCount` is the backpressure signal.
@@ -870,7 +873,19 @@ Everything logs under the tag `ACS-SPIKE`. SoftAP sequencing additionally emits
 ```bash
 adb logcat -s ACS-SPIKE
 adb logcat -s ACS-SPIKE | grep "P6 ladder"
+adb logcat -s CallVideoHops   # one line every 10 s, hop by hop
+adb logcat -s ACS-SPIKE | grep "video spacing"   # frame spacing at each hop, every 30 s and at the end
 ```
+
+`CallVideoHops` has its own tag so a call's smoothness reads alone. Each line covers the ten seconds
+since the last: `glasses{recv dec kbps}` is the glasses' WebRTC stream as the phone receives and
+decodes it; `sink{fps maxGapMs}` the frames reaching the relay and the longest gap between two
+arrivals; `out{fps drop paced busy maxGapMs kBps}` what our gates handed ACS, why the rest were
+dropped, the longest gap between the capture times of two sent frames (the hole the far side
+sees) and the raw bytes handed over; `acs{asked sent kbps ceiling codec sendQ rttMs}` the format
+ACS negotiated, what `MEDIA_STATISTICS` says it sent, the ceiling we granted, and its two network
+signals. ACS exposes no bandwidth estimate: what it sends under the ceiling is the estimate's
+effect.
 
 | Line | What it is |
 |---|---|
