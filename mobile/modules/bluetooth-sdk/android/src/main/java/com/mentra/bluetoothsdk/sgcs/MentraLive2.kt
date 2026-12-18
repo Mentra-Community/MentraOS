@@ -461,6 +461,9 @@ open class MentraLive2 : MentraLiveBase() {
     override val ownLinkCarriesAsgMessages: Boolean
         get() = false
 
+    /** This instance's hold on the shared node's events, given back when it's destroyed. */
+    private val removeEventListener: () -> Unit
+
     init {
         type = DeviceTypes.LIVE_2
         // Mentra Live 2's ASG client speaks the glasses messages; its Bluetooth link is the
@@ -469,7 +472,7 @@ open class MentraLive2 : MentraLiveBase() {
         GlassesTransport.shared.setLinks(Nodes.BES, listOf(transportBluetoothLink))
         // The glasses' events, each to the reader of its type; a type Mentra Live 2 doesn't
         // have is dropped.
-        GlassesTransport.shared.messages.addEventListener { event ->
+        removeEventListener = GlassesTransport.shared.messages.addEventListener { event ->
             if (event.type !in MessageType.ALL) {
                 Log.w(TAG, MessageNode.unhandledLine(event.type, event.from, 0))
                 return@addEventListener
@@ -477,6 +480,9 @@ open class MentraLive2 : MentraLiveBase() {
             gattLifecycleHandler.post { processLiveTwoEvent(event) }
         }
     }
+
+    /** The node is shared and outlives this instance: a destroyed one must not hear the next glasses' events. */
+    override fun releaseSharedTransport() = removeEventListener()
 
     /** Mentra Live 2's glasses messages correlate and acknowledge on their own: no mId there. */
     override fun handleMessageAck(json: JSONObject, type: String): Boolean = false

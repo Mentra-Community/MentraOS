@@ -8709,12 +8709,16 @@ abstract class MentraLiveBase : SGCManager() {
         isA2dpProxyRegistered = false
     }
 
+    /** Gives back what this instance holds on the process-wide glasses transport; once, from [destroy]. */
+    protected open fun releaseSharedTransport() {}
+
     fun destroy() {
         if (postGattLifecycle { destroy() }) return
         // Nothing waiting for these glasses may reach the next ones.
         GlassesTransport.shared.peer(null)
         connectionRequestEpoch++
         Bridge.log("LIVE: Destroying MentraLiveSGC")
+        releaseSharedTransport()
         unregisterWireTestReceiver()
 
         // Mark as killed to prevent reconnection attempts
