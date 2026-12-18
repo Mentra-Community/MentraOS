@@ -6,7 +6,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
-import android.os.Build
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellableContinuation
@@ -25,9 +24,6 @@ class GlassesHotspotConnector(
     private var pendingContinuation: CancellableContinuation<Unit>? = null
 
     suspend fun connect(ssid: String, password: String, connectionGeneration: Int) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            throw IOException("Automatic hotspot connection requires Android 10 or newer.")
-        }
         disconnect()
         withTimeout(35_000) {
             suspendCancellableCoroutine { continuation ->

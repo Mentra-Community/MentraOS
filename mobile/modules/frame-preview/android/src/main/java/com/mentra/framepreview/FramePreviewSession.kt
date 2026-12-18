@@ -848,7 +848,6 @@ class FramePreviewSession(
   }
 
   private fun thermalStateName(): String {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "unavailable"
     val power = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return "unavailable"
     return when (power.currentThermalStatus) {
       PowerManager.THERMAL_STATUS_NONE -> "none"

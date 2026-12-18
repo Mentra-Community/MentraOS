@@ -18,7 +18,7 @@ import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowAudioRecord
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], manifest = Config.NONE)
+@Config(sdk = [29], manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneMicFallbackTest {
   private lateinit var mic: PhoneMic

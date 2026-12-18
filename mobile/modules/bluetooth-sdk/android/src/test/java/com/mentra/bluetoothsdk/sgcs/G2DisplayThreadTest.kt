@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], shadows = [RecordingGatt::class])
+@Config(sdk = [29], shadows = [RecordingGatt::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class G2DisplayThreadTest {
     @Test fun `worker clear cannot remove containers under the main-thread reconcile loop`() {

@@ -4040,11 +4040,6 @@ abstract class MentraLiveBase : SGCManager() {
         if (!enableL2capFilePath) {
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            // createInsecureL2capChannel requires API 29
-            Bridge.log("LIVE: L2CAP: unavailable, staying on GATT (requires Android 10+)")
-            return
-        }
         if (l2capFileChannel != null) {
             // Already open (or connecting) for this connection — e.g. repeated glasses_ready
             return

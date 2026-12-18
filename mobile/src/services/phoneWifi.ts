@@ -19,19 +19,6 @@ export async function isPhoneWifiEnabled(): Promise<boolean | null> {
 
 type WifiSettingsTarget = "panel" | "settings"
 
-/**
- * How "Turn on Wi-Fi" works on this phone. Below Android 10 (API 29) apps may switch Wi-Fi on with
- * no UI. From 10 on that is refused, and the Wi-Fi panel is the only sanctioned way: Mentra opens
- * it and closes it the moment the radio reads on. iOS has no API either, so Settings it is.
- */
-export function phoneWifiEnableStrategy(
-  os: string = Platform.OS,
-  apiLevel: number = Number(Platform.Version),
-): "silent" | "panel" | "settings" {
-  if (os !== "android") return "settings"
-  return apiLevel < 29 ? "silent" : "panel"
-}
-
 /** How often the radio is read while the sheet or the Wi-Fi panel is open. */
 const WIFI_POLL_MS = 500
 
@@ -55,24 +42,17 @@ function watchWifiOn(onWifiOn: () => void): () => void {
   return stop
 }
 
-/** After a silent enable: the radio takes a moment to come up. */
-async function waitForWifiOn(timeoutMs: number): Promise<boolean> {
-  for (let waited = 0; ; waited += WIFI_POLL_MS) {
-    if ((await isPhoneWifiEnabled().catch(() => null)) === true) return true
-    if (waited >= timeoutMs) return false
-    await new Promise((resolve) => setTimeout(resolve, WIFI_POLL_MS))
-  }
-}
-
+/**
+ * Android apps can't switch Wi-Fi on themselves: the Wi-Fi panel is the sanctioned way, and Mentra
+ * closes it the moment the radio reads on. iOS has no API either, so Settings it is.
+ */
 async function openPhoneWifiSettings(): Promise<WifiSettingsTarget> {
   if (Platform.OS === "android") {
-    if (phoneWifiEnableStrategy() === "panel") {
-      try {
-        await Crust.openWifiPanel()
-        return "panel"
-      } catch {
-        // Some OEMs don't implement the panel. The full settings page is the fallback.
-      }
+    try {
+      await Crust.openWifiPanel()
+      return "panel"
+    } catch {
+      // Some OEMs don't implement the panel. The full settings page is the fallback.
     }
     await Linking.sendIntent("android.settings.WIFI_SETTINGS")
   } else {
@@ -199,7 +179,6 @@ export async function requestPhoneWifiEnable(
     const actionLabel = translate(
       Platform.OS === "ios" ? "phoneWifi:openSettings" : photos ? "phoneWifi:turnOn" : "phoneWifi:openWifiSettings",
     )
-    const strategy = phoneWifiEnableStrategy()
     const message = reason?.trim() || translate(photos ? "phoneWifi:photosReason" : "phoneWifi:reason")
     let stillOff = false
     for (;;) {
@@ -222,10 +201,6 @@ export async function requestPhoneWifiEnable(
       const confirmed = await prompted.finally(stopWatching)
       if (cameOn) return {enabled: true, cancelled: false}
       if (!confirmed) return {enabled: false, cancelled: true}
-      // Below Android 10: switch it on, no Settings, no network list.
-      if (strategy === "silent" && (await Crust.enablePhoneWifi().catch(() => false))) {
-        return {enabled: await waitForWifiOn(5000), cancelled: false}
-      }
       const result = await visitWifiSettings(photos)
       if (result.cancelled || result.enabled == null) return result
       if (result.enabled) {

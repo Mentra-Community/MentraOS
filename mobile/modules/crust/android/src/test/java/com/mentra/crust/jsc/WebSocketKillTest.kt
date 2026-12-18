@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
  * conversation, say) isn't left open by a miniapp that was stopped.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], manifest = Config.NONE)
+@Config(sdk = [29], manifest = Config.NONE)
 class WebSocketKillTest {
     private val packageName = "com.mentra.wskilltest"
     private val results = LinkedBlockingQueue<Map<*, *>>()

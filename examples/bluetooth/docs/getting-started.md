@@ -41,7 +41,7 @@ dependencyResolutionManagement {
 // app/build.gradle.kts
 android {
     defaultConfig {
-        minSdk = 28
+        minSdk = 29
     }
     packaging {
         jniLibs {
@@ -121,7 +121,7 @@ bunx expo install expo-build-properties
         "expo-build-properties",
         {
           "android": {
-            "minSdkVersion": 28,
+            "minSdkVersion": 29,
             "packagingOptions": {
               "pickFirst": [
                 "**/libc++_shared.so",

@@ -55,7 +55,7 @@ export default function PairingPrepScreen() {
 
           // Bluetooth permissions based on Android version
           if (typeof Platform.Version === "number" && Platform.Version < 31) {
-            // For Android 9, 10, and 11 (API 28-30), use legacy Bluetooth permissions
+            // For Android 10 and 11 (API 29-30), use legacy Bluetooth permissions
             bluetoothPermissions.push("android.permission.BLUETOOTH")
             bluetoothPermissions.push("android.permission.BLUETOOTH_ADMIN")
           }

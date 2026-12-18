@@ -10,7 +10,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [29])
 class G2ConnectionRecoveryTest {
     private fun recovery() = G2ConnectionRecovery(RuntimeEnvironment.getApplication())
     private fun settings() = mapOf<String, Any>(

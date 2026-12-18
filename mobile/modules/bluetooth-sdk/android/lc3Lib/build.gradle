@@ -109,7 +109,7 @@ android {
     }
 
     defaultConfig {
-        minSdk 28
+        minSdk 29
         targetSdk 32
         versionCode 3
         versionName "0.1"

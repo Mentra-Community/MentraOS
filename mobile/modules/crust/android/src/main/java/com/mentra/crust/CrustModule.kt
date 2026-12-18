@@ -463,24 +463,7 @@ class CrustModule : Module() {
 
     // MARK: - Phone Wi-Fi
 
-    // Below Android 10 an app may switch Wi-Fi on with no UI. From Android 10 on this is refused,
-    // and false tells JS to open the Wi-Fi panel instead.
-    AsyncFunction("enablePhoneWifi") {
-      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-        return@AsyncFunction false
-      }
-      val context =
-              appContext.reactContext
-                      ?: appContext.currentActivity
-                              ?: throw IllegalStateException("No context available")
-      val wifi =
-              context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as
-                      android.net.wifi.WifiManager
-      @Suppress("DEPRECATION")
-      wifi.isWifiEnabled || wifi.setWifiEnabled(true)
-    }
-
-    // Android 10+: the Wi-Fi panel, started for a result so it can be finished. JS timers stop while
+    // The Wi-Fi panel, started for a result so it can be finished. JS timers stop while
     // the panel is up, so the radio is watched here: every 500 ms, and the moment it reads on the
     // panel is finished and Mentra's task is brought back to the front.
     AsyncFunction("openWifiPanel") {
@@ -763,21 +746,13 @@ class CrustModule : Module() {
         val isVideo = mimeType.startsWith("video/")
         val collection =
                 if (isVideo) {
-                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    android.provider.MediaStore.Video.Media.getContentUri(
-                            android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
-                    )
-                  } else {
-                    android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                  }
+                  android.provider.MediaStore.Video.Media.getContentUri(
+                          android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                  )
                 } else {
-                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    android.provider.MediaStore.Images.Media.getContentUri(
-                            android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
-                    )
-                  } else {
-                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                  }
+                  android.provider.MediaStore.Images.Media.getContentUri(
+                          android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                  )
                 }
 
         val mediaDisplayName =
@@ -796,12 +771,7 @@ class CrustModule : Module() {
                           }
                         }
 
-        val relativePath =
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                  if (isVideo) "Movies/Mentra" else "Pictures/Mentra"
-                } else {
-                  null
-                }
+        val relativePath = if (isVideo) "Movies/Mentra" else "Pictures/Mentra"
         val resolver = context.contentResolver
         val stableDisplayName =
                 mediaDisplayName.takeIf {
@@ -863,10 +833,8 @@ class CrustModule : Module() {
                     )
                   }
 
-                  if (relativePath != null) {
-                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-                  }
+                  put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                  put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
                 }
 
         val uri =
@@ -885,11 +853,9 @@ class CrustModule : Module() {
             stampGalleryCaptureTime(resolver, uri, mimeType, captureTimeMillis)
           }
 
-          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-          }
+          values.clear()
+          values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+          resolver.update(uri, values, null, null)
 
           android.util.Log.d(
                   "CrustModule",
@@ -1224,7 +1190,7 @@ class CrustModule : Module() {
           displayNames: List<String>,
           size: Long,
           captureTimeMillis: Long?,
-          relativePath: String?,
+          relativePath: String,
           ownerPackageName: String,
           requireUniqueMatch: Boolean,
   ): android.net.Uri? {
@@ -1240,33 +1206,25 @@ class CrustModule : Module() {
       selectionParts.add("$dateColumn = ?")
       selectionArgs.add(captureTimeMillis.toString())
     }
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-                    relativePath != null
-    ) {
-      val pathWithoutTrailingSlash = relativePath.trimEnd('/')
-      selectionParts.add(
-              "(${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
-                      "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
-      )
-      // MediaProvider normally canonicalizes RELATIVE_PATH with a trailing slash. Accept the
-      // caller's original representation too so exports created by older Android builds remain
-      // reconcilable, while still requiring an exact Mentra album match.
-      selectionArgs.add(pathWithoutTrailingSlash)
-      selectionArgs.add("$pathWithoutTrailingSlash/")
-      // Never reconcile or delete another application's pending MediaStore row.
-      selectionParts.add("${android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?")
-      selectionArgs.add(ownerPackageName)
-    }
+    val pathWithoutTrailingSlash = relativePath.trimEnd('/')
+    selectionParts.add(
+            "(${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+    )
+    // MediaProvider normally canonicalizes RELATIVE_PATH with a trailing slash. Accept the
+    // caller's original representation too so exports created by older Android builds remain
+    // reconcilable, while still requiring an exact Mentra album match.
+    selectionArgs.add(pathWithoutTrailingSlash)
+    selectionArgs.add("$pathWithoutTrailingSlash/")
+    // Never reconcile or delete another application's pending MediaStore row.
+    selectionParts.add("${android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?")
+    selectionArgs.add(ownerPackageName)
     val projection =
-            mutableListOf(
-                            android.provider.BaseColumns._ID,
-                            android.provider.MediaStore.MediaColumns.SIZE,
-                    )
-                    .apply {
-              if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                add(android.provider.MediaStore.MediaColumns.IS_PENDING)
-              }
-            }
+            listOf(
+                    android.provider.BaseColumns._ID,
+                    android.provider.MediaStore.MediaColumns.SIZE,
+                    android.provider.MediaStore.MediaColumns.IS_PENDING,
+            )
 
     return try {
       resolver
@@ -1283,11 +1241,7 @@ class CrustModule : Module() {
                 val sizeColumn =
                         cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.SIZE)
                 val pendingColumn =
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                          cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.IS_PENDING)
-                        } else {
-                          -1
-                        }
+                        cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.IS_PENDING)
                 while (cursor.moveToNext()) {
                   val uri =
                           android.content.ContentUris.withAppendedId(

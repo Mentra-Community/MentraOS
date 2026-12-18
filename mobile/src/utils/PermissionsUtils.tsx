@@ -153,9 +153,6 @@ if (Platform.OS === "android") {
   const basicPermissions = []
 
   // Storage permissions based on Android version
-  if (Platform.Version < 29) {
-    basicPermissions.push(PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE)
-  }
   if (Platform.Version < 33) {
     basicPermissions.push(PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE)
   }
@@ -279,12 +276,7 @@ export const requestBackgroundLocationPermission = async (): Promise<boolean> =>
     return true
   }
 
-  if (typeof Platform.Version !== "number" || Platform.Version < 29) {
-    // No special handling needed for Android < 10
-    return true
-  }
-
-  // For Android 10+, need to request separately after other permissions
+  // Android asks for background location separately, after the other permissions
   try {
     const backgroundLocationPermission = PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION
 

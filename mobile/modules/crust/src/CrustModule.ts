@@ -70,9 +70,7 @@ declare class CrustModule extends NativeModule<CrustModuleEvents> {
    */
   bringAppToFront?(message?: string | null): Promise<"already" | "started" | "failed">
   openBluetoothSettings(): Promise<boolean>
-  /** Android below 10: switches Wi-Fi on with no UI. Android 10+ and iOS: false (not allowed). */
-  enablePhoneWifi(): Promise<boolean>
-  /** Android 10+: opens the system Wi-Fi panel, started for a result so closeWifiPanel can close it. */
+  /** Android: opens the system Wi-Fi panel, started for a result so closeWifiPanel can close it. */
   openWifiPanel(): Promise<boolean>
   /** Android: closes the Wi-Fi panel opened by openWifiPanel and brings Mentra back in front. */
   closeWifiPanel(): Promise<boolean>

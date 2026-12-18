@@ -56,9 +56,9 @@ internal class WifiDirectJoin(context: Context) {
 
     /**
      * The link kind for the connected glasses, decided once they have said what they support in
-     * their `version_info`: Wi-Fi Direct when they advertise it, unless this phone can't hold a group
-     * (Android 9, or its own hotspot on: asked for a group then, Samsung offers to turn the person's
-     * hotspot off, and the glasses' hotspot works beside it). Throws when the glasses never say.
+     * their `version_info`: Wi-Fi Direct when they advertise it, unless this phone's own hotspot is on
+     * (asked for a group then, Samsung offers to turn the person's hotspot off, and the glasses'
+     * hotspot works beside it). Throws when the glasses never say.
      */
     @Throws(ScopedNetworkError::class)
     fun choose(): Choice {
@@ -66,7 +66,6 @@ internal class WifiDirectJoin(context: Context) {
             ?: throw ScopedNetworkError.RequestFailed("glasses_capability_unknown")
         val choice = when {
             version < 1 -> Choice(false, "the glasses don't advertise Wi-Fi Direct")
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> Choice(false, "Android ${Build.VERSION.SDK_INT} can't join a Wi-Fi Direct group")
             phoneHotspotOn() -> Choice(false, "this phone's own hotspot is on")
             else -> Choice(true, "the glasses advertise wifi_direct_version $version")
         }

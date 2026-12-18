@@ -36,7 +36,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -224,11 +223,6 @@ open class MentraLive2 : MentraLiveBase() {
      */
     override fun openMessageChannel() {
         if (messageChannel != null) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            // Mentra Live 2's messages go only over the message channel: nothing goes on GATT.
-            Bridge.log("LIVE: Mentra Live 2 needs Android 10 or later for its message channel; no messages can reach it")
-            return
-        }
         val device = connectedDevice ?: return
         lateinit var channel: MentraLiveL2capChannel
         val reader = MessageReader(Envelope.MAX_BYTES, ::processChannelMessage)

@@ -75,12 +75,8 @@ class ForegroundService : Service() {
     private var locationTypeRequested = false
 
     private val declaredServiceTypes: Int by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            packageManager.getServiceInfo(ComponentName(this, ForegroundService::class.java), 0)
-                    .foregroundServiceType
-        } else {
-            DEFAULT_SERVICE_TYPES
-        }
+        packageManager.getServiceInfo(ComponentName(this, ForegroundService::class.java), 0)
+                .foregroundServiceType
     }
 
     override fun onCreate() {
@@ -159,22 +155,11 @@ class ForegroundService : Service() {
                         .setOngoing(true)
                         .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Bridge.log(
-                    "ForegroundService: Starting with type: ${getServiceTypeName(serviceType)}"
-            )
-            startForeground(NOTIFICATION_ID, notification, serviceType)
-        } else {
-            Bridge.log("ForegroundService: Starting foreground (pre-Q, no service types)")
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        Bridge.log("ForegroundService: Starting with type: ${getServiceTypeName(serviceType)}")
+        startForeground(NOTIFICATION_ID, notification, serviceType)
     }
 
     private fun detectServiceType(): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return 0 // No service types before Android Q
-        }
-
         // MentraOS uses background audio prompts; Bluetooth-only hosts can omit
         // this type from their merged manifest.
         val includeMediaPlayback =
@@ -274,8 +259,6 @@ class ForegroundService : Service() {
     }
 
     private fun getNotificationText(serviceType: Int): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "Service active"
-
         val hasConnectedDevice =
                 (serviceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) != 0
         val hasMicrophone = (serviceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0
@@ -298,8 +281,6 @@ class ForegroundService : Service() {
     }
 
     private fun getServiceTypeName(serviceType: Int): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "legacy"
-
         val types = mutableListOf<String>()
         if (serviceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC != 0)
                 types.add("dataSync")

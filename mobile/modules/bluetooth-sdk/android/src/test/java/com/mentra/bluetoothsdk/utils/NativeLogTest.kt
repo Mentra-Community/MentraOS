@@ -10,7 +10,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [29])
 class NativeLogTest {
     @Test
     fun tracingAnEventDoesNotRecursivelyTraceTheLog() {

@@ -33,7 +33,7 @@ import org.robolectric.annotation.Config
  * through a `test` dispatch, which the runtime forwards to `onOutbound`.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], manifest = Config.NONE)
+@Config(sdk = [29], manifest = Config.NONE)
 class FetchBridgeTest {
     private val packageName = "com.mentra.fetchtest"
     private val results = LinkedBlockingQueue<Map<*, *>>()

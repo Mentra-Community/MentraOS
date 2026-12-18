@@ -78,7 +78,7 @@ For Expo apps, add the plugin to `app.json` or `app.config.ts`:
         "expo-build-properties",
         {
           "android": {
-            "minSdkVersion": 28,
+            "minSdkVersion": 29,
             "packagingOptions": {
               "pickFirst": [
                 "**/libc++_shared.so",

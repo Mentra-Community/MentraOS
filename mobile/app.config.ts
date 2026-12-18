@@ -409,7 +409,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         "expo-build-properties",
         {
           android: {
-            minSdkVersion: 28,
+            minSdkVersion: 29,
             targetSdkVersion: 36,
             compileSdkVersion: 37, // Expo SDK 58's; targetSdkVersion is what changes runtime behavior
             enableCoreLibraryDesugaring: true,
