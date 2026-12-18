@@ -96,7 +96,10 @@ export type MentraLivePairingController = {
 
 export type UseMentraLivePairingOptions = {
   initialPage?: MentraLivePairingEntryPage
-  /** Which Mentra Live the person chose: DeviceTypes.LIVE (default) or DeviceTypes.LIVE_2. */
+  /**
+   * Which Mentra Live the person chose: DeviceTypes.LIVE or DeviceTypes.LIVE_2. Without one, the scan lists every
+   * Mentra Live, for hosts that don't ask the person which glasses they have.
+   */
   model?: DeviceTypes.LIVE | DeviceTypes.LIVE_2
   /** Bluetooth name of the glasses for a standalone `pair_audio` or `forget_ios_pairing` entry. */
   deviceName?: string
@@ -154,10 +157,12 @@ type Attempt = {
 export function useMentraLivePairing(options: UseMentraLivePairingOptions): MentraLivePairingController {
   const {
     initialPage = "scan",
-    model = DeviceTypes.LIVE,
+    model: chosenModel,
     deviceName: entryDeviceName = "",
     initializeRuntime = true,
   } = options
+  // One scan reports every Mentra Live with its own model, so a host that chose none scans as Mentra Live.
+  const model = chosenModel ?? DeviceTypes.LIVE
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -243,11 +248,14 @@ export function useMentraLivePairing(options: UseMentraLivePairingOptions): Ment
     const found = searchResults.filter(
       (result) =>
         result.name !== "NOTREQUIREDSKIP" &&
-        (result.model === model || result.model === DeviceTypes.UNSUPPORTED),
+        (chosenModel
+          ? result.model === chosenModel
+          : result.model === DeviceTypes.LIVE || result.model === DeviceTypes.LIVE_2) ||
+          result.model === DeviceTypes.UNSUPPORTED,
     )
     const kept = carried.map((row) => found.find((result) => result.id === row.id) ?? row)
     return [...kept, ...found.filter((result) => !carried.some((row) => row.id === result.id))]
-  }, [searchResults, carried, model])
+  }, [searchResults, carried, chosenModel])
   const visibleRef = useRef(visible)
   visibleRef.current = visible
 

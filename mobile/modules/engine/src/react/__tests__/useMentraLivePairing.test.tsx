@@ -171,6 +171,17 @@ describe("useMentraLivePairing", () => {
     expect(controller.state).toMatchObject({page: "scan", status: "searching", scanning: true})
   })
 
+  test("without a chosen model, lists every Mentra Live; with one, only that model", async () => {
+    const both = [live("MENTRA_LIVE_BLE_E511"), live("MentraLive2_A3AC", {model: "Mentra Live 2"})]
+    await renderFlow()
+    await emitResults(both)
+    expect(controller.state).toMatchObject({glasses: [{label: "E511"}, {label: "A3AC"}]})
+    await renderFlow({model: "Mentra Live 2" as Options["model"]})
+    await emitResults(both)
+    expect(controller.state).toMatchObject({glasses: [{label: "A3AC"}]})
+    expect(fakePairing.scan).toHaveBeenLastCalledWith("Mentra Live 2")
+  })
+
   test("lists glasses by their code and never auto-connects one", async () => {
     await renderFlow()
     await emitResults([live("MENTRA_LIVE_BLE_E511", {pairingMode: true, securePairingCapable: true})])
