@@ -633,9 +633,9 @@ class MentraBluetoothSdk private constructor(
     }
 
     /** Unpair the glasses: disconnect, forget the default device and, on Mentra Live, remove the phone's Bluetooth bond. */
-    suspend fun unpair() {
+    suspend fun unpair(removeBond: Boolean = false) {
         analytics.noteDisconnectRequested(BluetoothSdkAnalyticsTracker.DISCONNECT_FORGET)
-        deviceManager.unpair()
+        deviceManager.unpair(removeBond)
     }
 
     @JvmOverloads

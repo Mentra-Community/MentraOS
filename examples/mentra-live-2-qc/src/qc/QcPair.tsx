@@ -22,7 +22,8 @@ export function QcPair({onDone}: {onDone: (result: CheckResult, unit?: string) =
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // QC starts with no glasses chosen, as a new phone would.
+      // QC starts with no glasses chosen, as a new phone would. A passed unit already unpaired at its last step; this
+      // clears what a unit that stopped earlier (failed pairing or update) left on the phone.
       // Unpair keeps the phone's bond on purpose when the glasses keep former owners' keys: the glasses take this phone
       // back with it at the next pairing, so a remaining bond is the expected clean state.
       await engine.glasses.unpair();

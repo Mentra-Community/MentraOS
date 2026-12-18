@@ -2593,8 +2593,11 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     private var unpairInProgress = false
 
-    /** Explicit user Unpair, separate from passive pairing cleanup and logout. */
-    suspend fun unpair() = withContext(Dispatchers.Main) {
+    /**
+     * Explicit user Unpair, separate from passive pairing cleanup and logout. [removeBond]: remove the
+     * phone's Mentra Live bond even when the glasses keep this phone's keys as a former owner's.
+     */
+    suspend fun unpair(removeBond: Boolean = false) = withContext(Dispatchers.Main) {
         check(!unpairInProgress) { "Unpair already in progress" }
         unpairInProgress = true
         try {
@@ -2616,13 +2619,14 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             } else if (target == null && savedNimoAddress != null) {
                 Nimo.removeBluetoothBond(savedNimoAddress)
             }
-            forget()
+            forget(removeBond)
         } finally {
             unpairInProgress = false
         }
     }
 
-    fun forget() {
+    /** [removeBonds]: remove the phone's Mentra Live bonds even when the glasses would take it back with them. */
+    fun forget(removeBonds: Boolean = false) {
         synchronized(recoveryLock) {
             recoverG2Connection = false
             connectionRecovery.clear()
@@ -2631,7 +2635,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         // Read before it is cleared: glasses that keep former owners' keys (pairing-spec V9)
         // take this phone back later with the bond it has, so Unpair keeps it.
         val keepLiveBonds =
-                !MentraLiveOwnerLossPolicy.removesBondWhenGlassesLetGo(
+                !removeBonds && !MentraLiveOwnerLossPolicy.removesBondWhenGlassesLetGo(
                         DeviceStore.store.get("bluetooth", "mentra_live_former_owner_keys") as? Boolean == true
                 )
         clearPairingStateOnForget()

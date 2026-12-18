@@ -39,7 +39,8 @@ type StepKey =
   | 'wifi'
   | 'photo'
   | 'video'
-  | 'gallery';
+  | 'gallery'
+  | 'unpair';
 
 /** What a check holds while it runs: two checks on the same lane never run together. */
 type Lane = 'link' | 'status' | 'led' | 'mic' | 'camera' | 'wifi';
@@ -69,6 +70,8 @@ const STEPS: {key: StepKey; label: string; lane: Lane; after: StepKey[]}[] = [
   ...(DEVELOPING_ON_LIVE_1 ? [] : [{key: 'speakers' as const, label: 'Speakers', lane: 'mic' as const, after: ['video' as const]}]),
   {key: 'gallery', label: 'Gallery sync', lane: 'wifi', after: ['photo', 'video', 'wifi']},
 ];
+// Last, once every other check is done: the unit leaves QC with no owner, so it opens pairing for its customer.
+STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => s.key)});
 
 /** A unit that didn't pair or update can't be checked further. */
 const GATES: StepKey[] = ['pair', 'update'];
@@ -86,7 +89,18 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
   photo: {run: takeTestPhoto},
   video: {run: recordTestVideo},
   gallery: {run: syncGallery, timeoutMs: 120_000},
+  unpair: {run: unpairUnit},
 };
+
+/**
+ * Unpairs while the unit is still connected, so the glasses clear their owner, and removes this phone's bond, so the
+ * glasses don't take this phone back as their former owner. Unpair doesn't wait for the glasses' answer, so QC can't
+ * read their state back.
+ */
+async function unpairUnit(): Promise<CheckResult> {
+  await engine.glasses.unpair({removeBond: true});
+  return {pass: true, detail: msg('Owner cleared')};
+}
 
 type Results = Partial<Record<StepKey, CheckResult>>;
 

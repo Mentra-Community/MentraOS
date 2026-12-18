@@ -13,6 +13,7 @@ unit in pairing mode; the rest runs by itself, independent checks in parallel:
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
 - **Speakers:** a tone on each side, heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).
 - **Gallery sync:** the photo and video come to the phone over the glasses' Wi-Fi.
+- **Unpair:** last, the phone unpairs the unit while it's still connected, so it ships with no owner and opens pairing for its customer at its next start. The phone removes its own bond too.
 
 It ends with PASS or FAIL for the unit, in English or Chinese. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.

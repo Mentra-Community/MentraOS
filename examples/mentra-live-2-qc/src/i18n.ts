@@ -108,6 +108,8 @@ const ZH: Record<string, string> = {
 
   // Pairing
   'Unpairing this phone': '正在解除这台手机的配对',
+  'Unpair': '解除配对',
+  'Owner cleared': '已清除绑定',
   'Could not unpair this phone: {error}': '无法解除这台手机的配对：{error}',
   'Press the power button 3 times': '按电源键 3 次',
   'Which unit?': '哪一台？',

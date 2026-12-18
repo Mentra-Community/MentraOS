@@ -248,7 +248,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        AsyncFunction("unpair") {
+        // removeBond is Android's: an iOS app can't remove the phone's Bluetooth bond.
+        AsyncFunction("unpair") { (_: Bool?) in
             try await self.bluetoothSdk().unpair()
         }
 

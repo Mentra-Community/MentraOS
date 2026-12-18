@@ -581,7 +581,7 @@ class BluetoothSdkModule : Module() {
 
         SdkAsyncFunction("forget") { -> sdk?.forget() }
 
-        SdkCoroutineFunction("unpair") { -> sdk?.unpair() }
+        SdkCoroutineFunction("unpair") { removeBond: Boolean? -> sdk?.unpair(removeBond == true) }
 
         AsyncFunction("connectDefaultController") { deviceManager?.connectDefaultController() }
 

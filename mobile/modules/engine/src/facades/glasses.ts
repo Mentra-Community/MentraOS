@@ -113,11 +113,12 @@ export const glasses = {
     await userDisconnected(false)
     await BluetoothSdk.forget()
   },
-  /** Explicit user Unpair; NIMO is reset before its local pairing is cleared. */
-  unpair: async (): Promise<void> => {
+  /** Explicit user Unpair; NIMO is reset before its local pairing is cleared. `removeBond` (Android): remove the
+   * phone's bond too, even when the glasses keep this phone's keys to take it back with. */
+  unpair: async (options?: {removeBond?: boolean}): Promise<void> => {
     fleetEvents.userDisconnect()
     await userDisconnected(false)
-    await BluetoothSdk.unpair()
+    await BluetoothSdk.unpair(options?.removeBond === true)
   },
   /** Whether the person disconnected the glasses in the app and hasn't connected them since. */
   userDisconnected: (): boolean => !!useSettingsStore.getState().getSetting(SETTINGS.glasses_user_disconnected.key),
