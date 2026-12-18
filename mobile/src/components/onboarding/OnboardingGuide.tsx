@@ -82,6 +82,13 @@ interface OnboardingGuideProps {
   requiresGlassesConnection?: boolean
 }
 
+/** The step's title block's bottom margin (`mb-4`). */
+const STEP_CONTENT_MARGIN = 16
+/** The row under the media for the step's check (`h-12`). */
+const STEP_CHECK_HEIGHT = 48
+/** The smallest the media gets to fit a short window: past it, the page scrolls. */
+const MIN_MEDIA_SIZE = 160
+
 // Find next video step's source for preloading
 const findNextVideoSource = (steps: OnboardingStep[], fromIndex: number): VideoSource | null => {
   for (let i = fromIndex; i < steps.length; i++) {
@@ -152,6 +159,20 @@ export function OnboardingGuide({
   const nonTransitionVideoFiles = steps.filter((step) => !step.transition)
   const counter = translate("onboarding:stepCounter", {index: uiIndex, total: nonTransitionVideoFiles.length})
   const step = steps[currentIndex]
+
+  // On a short window (iPhone Duo folded, a phone in landscape) a full-width square would push the page past the
+  // screen, and its title would scroll up under the header. A step with nothing under its media sizes the square to
+  // the room left under its title, so the page fits; a step with more to read below it still scrolls.
+  const [scrollHeight, setScrollHeight] = useState(0)
+  const [stepContentHeight, setStepContentHeight] = useState(0)
+  const [mediaWidth, setMediaWidth] = useState(0)
+  const fitsMedia = !step.details && !step.action && !step.bullets && !step.numberedBullets
+  const titleHeight = step.title || step.subtitle || step.info ? stepContentHeight + STEP_CONTENT_MARGIN : 0
+  const mediaRoom = scrollHeight - titleHeight - (step.compactBody ? 0 : STEP_CHECK_HEIGHT)
+  const mediaSize =
+    fitsMedia && scrollHeight > 0 && mediaWidth > 0 && mediaRoom < mediaWidth
+      ? Math.max(MIN_MEDIA_SIZE, mediaRoom)
+      : null
   const isCurrentStepImage = step.type === "image"
   const isCurrentStepVideo = step.type === "video"
 
@@ -924,6 +945,8 @@ export function OnboardingGuide({
     return (
       <View
         id="step-content"
+        testID="onboarding-step-content"
+        onLayout={(event) => setStepContentHeight(event.nativeEvent.layout.height)}
         className={`flex mb-4 pt-3 gap-3 w-full justify-start ${step.compactHeader ? "" : "h-34"}`}>
         {step.title && (
           <Text
@@ -1042,16 +1065,23 @@ export function OnboardingGuide({
             onLeftPress={handleClose}
           />
         )}
-        <ScrollView id="top" className="flex-1 -mx-6 px-6">
+        <ScrollView
+          id="top"
+          testID="onboarding-scroll"
+          className="flex-1 -mx-6 px-6"
+          onLayout={(event) => setScrollHeight(event.nativeEvent.layout.height)}>
           {showContent && renderStepContent()}
-          <View className={step.compactBody ? "" : "-mx-6"}>
+          <View
+            className={step.compactBody ? "" : "-mx-6"}
+            testID="onboarding-media-row"
+            onLayout={(event) => setMediaWidth(event.nativeEvent.layout.width)}>
             <Animated.View
               className="relative"
-              style={{
-                width: "100%",
-                aspectRatio: 1,
-                opacity: fadeOpacity,
-              }}>
+              testID="onboarding-media"
+              style={[
+                {width: "100%", aspectRatio: 1, opacity: fadeOpacity},
+                mediaSize !== null && {width: mediaSize, alignSelf: "center"},
+              ]}>
               {renderContent()}
             </Animated.View>
             {showReplayButton && isCurrentStepVideo && (

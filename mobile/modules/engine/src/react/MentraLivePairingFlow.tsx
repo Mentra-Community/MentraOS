@@ -268,7 +268,11 @@ export function MentraLivePairingPages({
     onMac,
   }
   return (
-    <SafeAreaView edges={["top", "bottom"]} style={[styles.safeArea, {backgroundColor: colors.background}, style]}>
+    // Every edge: on a screen with the system's status in a column at the side (iPhone Duo folded, a phone in
+    // landscape), the pages keep clear of it, as they do of the status bar.
+    <SafeAreaView
+      edges={["top", "bottom", "left", "right"]}
+      style={[styles.safeArea, {backgroundColor: colors.background}, style]}>
       {Override ? <Override state={state} controller={controller} /> : <StockPage state={state} context={context} />}
     </SafeAreaView>
   )
@@ -795,7 +799,10 @@ function GlassesRow({
   )
   if (!selectable) {
     return (
-      <View accessibilityLabel={`${title}, ${subtitle}`} accessibilityRole="text" style={[styles.row, {backgroundColor: colors.card}]}>
+      <View
+        accessibilityLabel={`${title}, ${subtitle}`}
+        accessibilityRole="text"
+        style={[styles.row, {backgroundColor: colors.card}]}>
         {label}
       </View>
     )

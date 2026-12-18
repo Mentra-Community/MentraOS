@@ -27,6 +27,7 @@ import {scheduleOnRN} from "react-native-worklets"
 import G2ConnectionProgress from "@/components/glasses/G2ConnectionProgress"
 import {Button, Icon, Text} from "@/components/ignite"
 import {useBatteryLevel} from "expo-battery"
+import {useSaferAreaInsets} from "@/contexts/SaferAreaContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
 import {usePairingReconnectHold} from "@/hooks/usePairingReconnectHold"
@@ -399,6 +400,9 @@ export const GlassesStatus = ({
   onOpenBottom?: (y: number) => void
 }) => {
   const {theme} = useAppTheme()
+  // The dimming behind the open card covers the whole screen, the system's side column too (iPhone Duo folded), not
+  // only Home's own area inside it.
+  const insets = useSaferAreaInsets()
   // The card spans the area Home gives it, measured: the window's width is not always the app's (on iPhone Duo folded,
   // the system's column takes part of the window).
   const {width: windowWidth} = useWindowDimensions()
@@ -685,7 +689,8 @@ export const GlassesStatus = ({
       testID="home.glasses.area"
       onLayout={(event) => setAreaWidth(Math.round(event.nativeEvent.layout.width))}>
       {mounted && (
-        <Animated.View style={[FILL, {backgroundColor: "#14161a"}, scrimStyle]}>
+        <Animated.View
+          style={[FILL, {left: -insets.left, right: -insets.right, backgroundColor: "#14161a"}, scrimStyle]}>
           <Pressable style={FILL} accessibilityLabel={translate("common:close")} onPress={hide} disabled={!open} />
         </Animated.View>
       )}

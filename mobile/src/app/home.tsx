@@ -177,8 +177,9 @@ export default function Homepage() {
       {/* A long-press menu: the page blurs behind it, so the menu is the one sharp thing on screen. */}
       {menu && (
         <Animated.View style={FILL} entering={FadeIn.duration(140)} exiting={FadeOut.duration(120)}>
+          {/* The blur covers the whole screen, the system's side column too (iPhone Duo folded). */}
           <BlurView
-            style={FILL}
+            style={[FILL, {left: -insets.left, right: -insets.right}]}
             intensity={30}
             tint={theme.isDark ? "dark" : "light"}
             blurTarget={blurTargetRef}
