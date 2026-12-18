@@ -89,19 +89,9 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Init StreamPackLite submodule
-        # asg_client/settings.gradle builds :core, :extension-rtmp and
-        # :extension-srt out of this submodule, so the APK cannot compile
-        # without it. The persistent Mac runners kept it across jobs; an
-        # ephemeral runner has to fetch it. Path-scoped on purpose: .gitmodules
-        # also carries a dangling mcu_client/peripheral_uart_next/nrf5340 entry
-        # with an unfetchable relative self-URL, and a blanket recursive init
-        # would break if its gitlink ever lands.
-        run: git submodule update --init asg_client/StreamPackLite
-
       - name: Free up disk space
         # Ubuntu runners ship ~14GB free and a full ASG release build (NDK +
-        # Gradle + StreamPackLite) can exhaust it. Drop unused preinstalled
+        # Gradle) can exhaust it. Drop unused preinstalled
         # toolchains; keep the Android SDK. Mirrors the standalone ASG build.
         run: |
           echo "Before:"; df -h / | tail -1

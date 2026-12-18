@@ -9,7 +9,7 @@ import {
 
 const entries = [
   {mode: "100644", object: "a".repeat(40), path: "asg_client/app/build.gradle"},
-  {mode: "160000", object: "b".repeat(40), path: "asg_client/StreamPackLite"},
+  {mode: "100644", object: "b".repeat(40), path: "asg_client/app/src/main/AndroidManifest.xml"},
 ]
 const versionName = "3.1.0"
 

@@ -10,7 +10,6 @@ version_code="$1"
 version_name="$2"
 
 cp asg_client/.env.example asg_client/.env
-git submodule update --init asg_client/StreamPackLite
 chmod +x asg_client/recovery_worker/build_and_deploy.sh
 (
   cd asg_client/recovery_worker

@@ -291,22 +291,16 @@ jobs:
       - name: Clean build artifacts (preserve caches)
         run: |
           # Only clean build outputs, NOT dependency caches
-          rm -rf asg_client/app/build asg_client/.gradle asg_client/StreamPackLite
+          rm -rf asg_client/app/build asg_client/.gradle
 
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
 
-      - name: Init StreamPackLite submodule
-        # Path-scoped on purpose: .gitmodules also carries a dangling
-        # mcu_client/peripheral_uart_next/nrf5340 entry with an unfetchable relative
-        # self-URL; a blanket recursive init would break if its gitlink ever lands.
-        run: git submodule update --init asg_client/StreamPackLite
-
       - name: Free up disk space
         # GitHub-hosted ubuntu ships ~14GB free; a full ASG release build (NDK +
-        # Gradle + StreamPackLite) can exhaust it. Drop unused preinstalled
+        # Gradle) can exhaust it. Drop unused preinstalled
         # toolchains to reclaim ~15GB+. Keep the Android SDK.
         run: |
           echo "Before:"; df -h / | tail -1
