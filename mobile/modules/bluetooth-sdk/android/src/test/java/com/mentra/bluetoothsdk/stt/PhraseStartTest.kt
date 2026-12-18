@@ -71,4 +71,14 @@ class PhraseStartTest {
         assertNull(timeline.micPosition(1_600))
         assertNull(timeline.micPosition(1_100))
     }
+
+    @Test
+    fun theTimelineKeepsCountingPast37HoursOfContinuousAudio() {
+        // A span grows for as long as the microphone runs without a gap: Int.MAX_VALUE samples is 37 h at 16 kHz.
+        val timeline = PhraseStart.Timeline()
+        val past = Int.MAX_VALUE.toLong()
+        timeline.add(0, 0, Int.MAX_VALUE)
+        timeline.add(past, past, 1_000)
+        assertEquals(past + 500, timeline.micPosition(past + 500))
+    }
 }

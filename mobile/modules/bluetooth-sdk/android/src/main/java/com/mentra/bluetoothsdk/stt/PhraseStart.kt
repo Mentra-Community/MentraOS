@@ -45,7 +45,7 @@ internal object PhraseStart {
      * the stream but not from the timeline. Keeps the last [keepSamples] of the stream.
      */
     class Timeline(private val keepSamples: Long = 160_000) {
-        private class Span(val start: Long, val mic: Long, val length: Int)
+        private class Span(val start: Long, val mic: Long, val length: Long)
 
         private val spans = ArrayDeque<Span>()
 
@@ -60,7 +60,7 @@ internal object PhraseStart {
                 spans.removeLast()
                 spans.addLast(Span(last.start, last.mic, last.length + length))
             } else {
-                spans.addLast(Span(streamStart, micPosition, length))
+                spans.addLast(Span(streamStart, micPosition, length.toLong()))
             }
             while (spans.size > 1 && spans.first().start + spans.first().length <= streamStart + length - keepSamples) {
                 spans.removeFirst()
