@@ -612,6 +612,11 @@ const en = {
     errorBesRestartRequired: "Restart your glasses to safely exit firmware update mode before trying again",
     errorBesDidNotComeBack: "Your glasses didn't come back after updating. Turn them off and on again, then tap Retry.",
     errorBesNotStarted: "Your glasses could not start the firmware update. Keep them nearby and try again.",
+    errorTimedOut: "Update took too long. Please try again.",
+    errorRestartTimeout: "Glasses did not finish restarting. Restart them before trying the update again.",
+    errorStalled: "The update stopped making progress. Keep your glasses near your phone and try again.",
+    errorStalledGlassesInternet:
+      "The update stopped making progress. Make sure your glasses have internet access and try again.",
     errorPhoneInternet: "Your phone could not connect to the internet. Check its connection and try again.",
     errorPhoneConnection: "Your phone could not reach the update server. Check its connection and try again.",
     errorPhoneDownloadServer: "The update server could not provide the download. Please try again later.",

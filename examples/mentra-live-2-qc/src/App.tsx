@@ -82,6 +82,13 @@ STEPS.push({key: 'videoSound', label: 'Video sound', lane: 'wifi', after: ['gall
 // Last, once every other check is done: the unit leaves QC with no owner, so it opens pairing for its customer.
 STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => s.key)});
 
+/**
+ * The PVT batch keeps its factory system and glasses app, which can't report these rows: they show Not checked and
+ * don't fail the unit. Production batch 1 updates those too and checks every row again: empty this list then.
+ */
+const NOT_CHECKED_THIS_BATCH: StepKey[] = ['identity', 'board'];
+const notChecked = async (): Promise<CheckResult> => ({pass: true, notChecked: true, detail: msg('Not checked in this batch')});
+
 /** A unit that didn't pair or update can't be checked further. */
 const GATES: StepKey[] = ['pair', 'update'];
 
@@ -103,12 +110,15 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
 };
 
 /**
- * Unpairs while the unit is still connected, so the glasses clear their owner, and removes this phone's bond, so the
- * glasses don't take this phone back as their former owner. Unpair doesn't wait for the glasses' answer, so QC can't
- * read their state back.
+ * The unit leaves as it was flashed: the glasses forget every phone, this one and its former-owner keys included, and
+ * this phone forgets them (the pairing spec's last QC step). The glasses answer with what they kept, so QC checks it:
+ * no owner and no bond, or the customer's first pairing could find this phone in the way.
  */
 async function unpairUnit(): Promise<CheckResult> {
-  await engine.glasses.unpair({removeBond: true});
+  const kept = await engine.glasses.forgetAllPhones();
+  if (kept.ownerExists || kept.bonds > 0) {
+    return {pass: false, detail: msg('The unit kept an owner or bond: owner {owner}, bonds {bonds}', {owner: String(kept.ownerExists), bonds: String(kept.bonds)})};
+  }
   return {pass: true, detail: msg('Owner cleared')};
 }
 
@@ -236,8 +246,8 @@ export default function App() {
                     {isRunning ? (
                       <ActivityIndicator color={colors.greenPrimary} />
                     ) : (
-                      <Text style={[styles.mark, {color: result ? (result.pass ? colors.greenDeep : colors.red) : colors.muted}]}>
-                        {result ? (result.pass ? '✓' : '✗') : '○'}
+                      <Text style={[styles.mark, {color: result && !result.notChecked ? (result.pass ? colors.greenDeep : colors.red) : colors.muted}]}>
+                        {result ? (result.notChecked ? '–' : result.pass ? '✓' : '✗') : '○'}
                       </Text>
                     )}
                     <Text style={styles.rowName}>{t(label)}</Text>
@@ -276,7 +286,7 @@ export default function App() {
         {running.map(key => {
           const auto = AUTO_STEPS[key];
           return auto ? (
-            <AutoStep key={key} run={auto.run} timeoutMs={auto.timeoutMs} onDone={result => finish(key, result)} />
+            <AutoStep key={key} run={NOT_CHECKED_THIS_BATCH.includes(key) ? notChecked : auto.run} timeoutMs={auto.timeoutMs} onDone={result => finish(key, result)} />
           ) : null;
         })}
       </SafeAreaView>
@@ -309,7 +319,7 @@ async function syncGallery(): Promise<CheckResult> {
   const videos = synced.filter(item => item.is_video).length;
   const photos = synced.length - videos;
   if (ended !== 'complete') {
-    return {pass: false, detail: msg('Sync {state}: {reason}', {state: ended, reason: status.failedFiles.join(', ') || 'no reason given'}), previews};
+    return {pass: false, detail: msg('Sync {state}: {reason}', {state: msg(ended), reason: status.failedFiles.join(', ') || msg('no reason given')}), previews};
   }
   // The whole sync, from joining the glasses' Wi-Fi to the last byte: a weak antenna makes it slow.
   const seconds = Math.round((Date.now() - startedAt) / 1000);
@@ -413,14 +423,15 @@ function StartPage({onStart}: {onStart: () => void}) {
 }
 
 /**
- * The worker aborted the unit: QC unpairs it as its last step does, so it leaves with no owner and this phone keeps no
- * bond, then goes back to Start. A failed unpair stays on screen; the next unit's pairing clears the phone again.
+ * The worker aborted the unit: QC unpairs it, so it leaves with no owner and this phone keeps no bond, then goes back
+ * to Start. Not the last step's forget-all: an abort can come before pairing, or before the update brings a BES that
+ * has it. A failed unpair stays on screen; the next unit's pairing clears the phone again. An aborted unit is QC'd again.
  */
 function AbortPage({unit, onDone}: {unit?: string; onDone: () => void}) {
   useLanguage();
   const [error, setError] = useState<string>();
   useEffect(() => {
-    unpairUnit().then(onDone, e => setError(e instanceof Error ? e.message : String(e)));
+    engine.glasses.unpair({removeBond: true}).then(onDone, e => setError(e instanceof Error ? e.message : String(e)));
     // Unpairs once, when the worker aborts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

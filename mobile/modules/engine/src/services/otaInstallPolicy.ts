@@ -125,9 +125,6 @@ export function selectOtaProtocolProfile(
 }
 
 export const OtaProgressMessages = {
-  stalledOrStuck: "Update may have failed. Ensure glasses have internet access and try again.",
-  globalTimeout: "Update took too long. Please try again.",
-  restartTimeout: "Glasses did not finish restarting. Restart them before trying the update again.",
   sendOtaStartFailed: "Failed to communicate with glasses.",
   hotspotArtifactDownloadFailed: "The update could not be downloaded to your phone. Please try again.",
   hotspotArtifactVerifyFailed: "The update file could not be verified. Please try again later.",

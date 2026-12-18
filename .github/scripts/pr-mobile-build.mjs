@@ -162,6 +162,7 @@ export const PACKAGING_PATHS = {
     ".github/scripts/pr-android-artifacts.mjs",
     ".github/scripts/pr-android-artifacts-diagnostic.mjs",
     ".github/scripts/repackage-pr-apk.py",
+    ".github/scripts/qc-update-bundle.mjs",
     ".github/scripts/pr_mobile_config.py",
   ],
   ios: [

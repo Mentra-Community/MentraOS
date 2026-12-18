@@ -202,14 +202,32 @@ def configure(config, *, fingerprint, ota_url, build_number, metadata, identity)
                            platform="android", build_info=metadata, identity=identity)
 
 
+def packaged_assets(files, env=os.environ):
+    """Files packaging adds to the assets, {entry: bytes}: the folders in the directory MENTRA_PACKAGED_ASSETS names
+    (Mentra QC's packaged update, qc-update-bundle.mjs). Each replaces the folder of that name an earlier packaging
+    added."""
+    root = env.get("MENTRA_PACKAGED_ASSETS")
+    if not root:
+        return {}
+    assets = files.config.rsplit("/", 1)[0]
+    return {f"{assets}/{path.relative_to(root).as_posix()}": path.read_bytes()
+            for path in sorted(Path(root).rglob("*")) if path.is_file()}
+
+
+def replaced(name, added):
+    """An entry in a folder packaging adds again."""
+    return any(name.startswith(folder) for folder in {"/".join(entry.split("/")[:-1]) + "/" for entry in added})
+
+
 def rewrite(source, destination, **inputs):
     files = layout(source)
+    added = packaged_assets(files)
     with zipfile.ZipFile(source) as original:
         config, _ = read_config(original, files)
         config = configure(config, **inputs)
         with zipfile.ZipFile(destination, "w") as output:
             for entry in original.infolist():
-                if signature_entry(entry.filename):
+                if signature_entry(entry.filename) or replaced(entry.filename, added):
                     continue
                 content = original.read(entry)
                 if entry.filename == files.config:
@@ -217,6 +235,8 @@ def rewrite(source, destination, **inputs):
                 elif entry.filename == files.manifest:
                     content = files.version_code(content, inputs["build_number"])
                 output.writestr(entry, content)
+            for name, content in added.items():
+                output.writestr(name, content, compress_type=zipfile.ZIP_DEFLATED)
 
 
 def verify_payload(source, output, **inputs):
@@ -230,9 +250,13 @@ def verify_payload(source, output, **inputs):
         build_number = inputs["build_number"]
         if config["android"]["versionCode"] != build_number or files.version_code(after.read(files.manifest)) != build_number:
             raise ValueError("Packaged versionCode mismatch")
-        names = {name for name in before.namelist() if not signature_entry(name)}
-        if names != {name for name in after.namelist() if not signature_entry(name)}:
+        added = packaged_assets(files)
+        names = {name for name in before.namelist() if not signature_entry(name) and not replaced(name, added)}
+        if names | set(added) != {name for name in after.namelist() if not signature_entry(name)}:
             raise ValueError("Payload entry set changed")
+        for name, content in added.items():
+            if after.read(name) != content:
+                raise ValueError(f"Packaged asset changed: {name}")
         for name in names - {files.config, files.manifest}:
             if before.read(name) != after.read(name):
                 raise ValueError(f"Compiled payload changed: {name}")

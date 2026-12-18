@@ -1,0 +1,8 @@
+{
+  "product": "mentra-live-2",
+  "bes_firmware": {
+    "version": "3.6.0.581",
+    "url": "https://firmwarecdn.mentraglass.com/live2/bes/live2_bes_firmware_3.6.0.581.bin",
+    "sha256": "b2b0d8189dc70f45867a91ef82a409e97c4d667f7c9a7f2d0ae83003648de4bb"
+  }
+}

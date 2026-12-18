@@ -902,6 +902,19 @@ class OtaInstallCoordinator {
     this.react()
   }
 
+  /**
+   * The update stopped making progress. Only Mentra Live's Wi-Fi update has the glasses download it
+   * themselves, so only there can their internet be the cause; everywhere else the phone serves it.
+   */
+  private failStalled(reason: "download_stuck" | "progress_stalled"): void {
+    const glassesDownload = this.selectedTransport === "wifi" && currentOtaModelProfile() !== "live2_sw5100"
+    this.failWith(glassesDownload ? "ota:errorStalledGlassesInternet" : "ota:errorStalled", reason)
+  }
+
+  private failWith(copyKey: string, reason: OtaFailureReason): void {
+    this.setErrorMsg(OTA_ERROR_ENGLISH_COPY[copyKey], reason, copyKey)
+  }
+
   private setSawReconnectEdge(next: boolean): void {
     if (this.sawReconnectEdge === next) return
     this.sawReconnectEdge = next
@@ -1346,7 +1359,7 @@ class OtaInstallCoordinator {
         this.restartRecoveryTimeout = null
         if (this.computeDisplayStateNow() !== "restarting") return
         console.log(`[OTA_PROGRESS] watchdog: glasses did not finish restarting in ${restartTimeoutMs}ms`)
-        this.setErrorMsg(OtaProgressMessages.restartTimeout, "restart_timeout")
+        this.failWith("ota:errorRestartTimeout", "restart_timeout")
       }, restartTimeoutMs)
     } else if (displayStateChanged) {
       this.clearRestartRecoveryTimeout()
@@ -1890,7 +1903,7 @@ class OtaInstallCoordinator {
         // errorMsg outranks them in the projection, and retry()/last-write-wins reset them).
         this.clearLegacyApkSettleTimer()
         this.clearMtkSimulationTimers()
-        this.setErrorMsg(OtaProgressMessages.globalTimeout, "session_timeout")
+        this.failWith("ota:errorTimedOut", "session_timeout")
       },
       Math.max(0, (this.otaStartOwnership?.deadlineAt ?? Date.now() + globalTimeoutMs) - Date.now()),
     )
@@ -1915,7 +1928,7 @@ class OtaInstallCoordinator {
       if (pct !== 0) return
       console.log(`[OTA_PROGRESS] watchdog: stuck at 0% for ${stuckTimeoutMs}ms, failing`)
       this.clearRetryTimeout()
-      this.setErrorMsg(OtaProgressMessages.stalledOrStuck, "download_stuck")
+      this.failStalled("download_stuck")
     }, stuckTimeoutMs)
   }
 
@@ -2485,7 +2498,7 @@ class OtaInstallCoordinator {
         return
       }
       console.log(`[OTA_PROGRESS] watchdog: progress stalled for ${duration}ms, failing`)
-      this.setErrorMsg(OtaProgressMessages.stalledOrStuck, "progress_stalled")
+      this.failStalled("progress_stalled")
     }, duration)
   }
 

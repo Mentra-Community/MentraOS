@@ -5,8 +5,8 @@ Factory quality check for Mentra Live 2 glasses, built on Mentra Engine the same
 unit in pairing mode; the automatic checks run by themselves, independent ones in parallel:
 
 - **Pairing:** Engine's Mentra Live pairing flow, after unpairing the last unit.
-- **Update:** Engine's Mentra Live update flow, to the QC target.
-- **Versions:** the unit runs the QC target's system and BES (`src/qc/checks.ts`).
+- **Update:** the BES alone, the one `qc-update.json` pins, from the image packaged in QC, over Bluetooth through Engine's Mentra Live update flow. No network is needed, on the phone or the glasses. The unit keeps the system and glasses app it was flashed with; its customer's Mentra App updates them.
+- **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
 - **Serial, battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
 - **Photo:** a full-size photo, judged on brightness and contrast (`src/qc/camera.ts`).
@@ -36,7 +36,9 @@ App id: `com.mentra.qc`.
 
 ## Download
 
-Each dev and staging release publishes QC's signed APK, pinned to that release's glasses software:
+Each dev and staging release publishes QC's signed APK, with the Mentra Live 2 BES that `qc-update.json` pins
+packaged in it (`assets/qc-update/`, added by CI, never in git). The pin is 3.6.0.581, checked to work with the factory
+system and glasses app (306000439) the PVT units keep; change it only after checking a new BES against them:
 `https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-builds-v<version>/mentra-qc-<release>.apk`,
 for example `mentra-builds-v3.6.0/mentra-qc-3.6.0-dev.2069.apk`. A PR labeled `build-apps` publishes its own build.
 
@@ -51,7 +53,8 @@ ANDROID_SERIAL=<phone serial> bun run android:dev
 ```
 
 `android:dev` starts Metro, installs the development build on the phone and opens it; every save
-reloads the app.
+reloads the app. A development build has no packaged update, so its Update row fails; use a CI build to update
+units.
 
 To develop against a Mentra Live 1, which skips the update and the speaker check, set
 `EXPO_PUBLIC_QC_MODEL=live`.

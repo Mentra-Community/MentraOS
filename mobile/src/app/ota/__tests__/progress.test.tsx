@@ -10,7 +10,7 @@ import GlobalEventEmitter from "@/utils/GlobalEventEmitter"
 import {initI18n} from "@/i18n"
 
 import OtaProgressScreen from "@/app/ota/progress"
-import {BES_RESTART_TIMEOUT_MS, MINIMUM_OTA_STATUS_BUILD, OtaProgressMessages} from "@mentra/engine"
+import {BES_RESTART_TIMEOUT_MS, MINIMUM_OTA_STATUS_BUILD, OTA_ERROR_ENGLISH_COPY, OtaProgressMessages} from "@mentra/engine"
 import {BES_INSTALL_RESTART_MESSAGE} from "@/utils/otaErrorMapping"
 import {beginOtaAutoChain, isOtaAutoChainActive, stopOtaAutoChain} from "@/services/otaAutoChain"
 
@@ -720,7 +720,7 @@ describe("progress.tsx watchdog timers", () => {
     })
 
     expect(getByText("Update Failed")).toBeDefined()
-    expect(getByText(OtaProgressMessages.stalledOrStuck)).toBeDefined()
+    expect(getByText(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])).toBeDefined()
   })
 
   it("fails progress stall after PROGRESS_TIMEOUT_MS with frozen ota_status", async () => {
@@ -854,7 +854,7 @@ describe("progress.tsx progress heartbeat", () => {
       await jest.advanceTimersByTimeAsync(60_000)
     })
 
-    expect(queryByText(OtaProgressMessages.stalledOrStuck)).toBeNull()
+    expect(queryByText(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])).toBeNull()
   })
 })
 

@@ -176,6 +176,10 @@ export const OTA_ERROR_ENGLISH_COPY: Readonly<Record<string, string>> = {
   "ota:errorBesDidNotComeBack":
     "Your glasses didn't come back after updating. Turn them off and on again, then tap Retry.",
   "ota:errorBesNotStarted": "Your glasses could not start the firmware update. Keep them nearby and try again.",
+  "ota:errorTimedOut": "Update took too long. Please try again.",
+  "ota:errorRestartTimeout": "Glasses did not finish restarting. Restart them before trying the update again.",
+  "ota:errorStalled": "The update stopped making progress. Keep your glasses near your phone and try again.",
+  "ota:errorStalledGlassesInternet": "The update stopped making progress. Make sure your glasses have internet access and try again.",
   "ota:errorCode": "Error code: {{code}}",
 }
 

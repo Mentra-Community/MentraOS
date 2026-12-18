@@ -642,6 +642,12 @@ const es: LocaleTranslations = {
       "Tus gafas no se reconectaron después de la actualización. Apágalas y vuelve a encenderlas, luego toca Reintentar.",
     errorBesNotStarted:
       "Tus gafas no pudieron iniciar la actualización de firmware. Mantenlas cerca y vuelve a intentarlo.",
+    errorTimedOut: "La actualización tardó demasiado. Inténtalo de nuevo.",
+    errorRestartTimeout:
+      "Las gafas no terminaron de reiniciarse. Reinícialas antes de volver a intentar la actualización.",
+    errorStalled: "La actualización dejó de avanzar. Mantén tus gafas cerca del teléfono e inténtalo de nuevo.",
+    errorStalledGlassesInternet:
+      "La actualización dejó de avanzar. Asegúrate de que tus gafas tengan acceso a internet e inténtalo de nuevo.",
     errorPhoneInternet: "Tu teléfono no pudo conectarse a internet. Revisa su conexión y vuelve a intentarlo.",
     errorPhoneConnection:
       "Tu teléfono no pudo conectarse al servidor de actualizaciones. Revisa su conexión y vuelve a intentarlo.",

@@ -36,6 +36,7 @@ import {
   RETRY_INTERVAL_MS,
   VERSION_CHANGE_VERSION_POLL_MS,
 } from "../../modules/engine/src/services/otaInstallPolicy"
+import {OTA_ERROR_ENGLISH_COPY} from "../../modules/engine/src/services/OtaErrorMapping"
 import {
   legacyOtaProgressFromOtaStatusEvent,
   normalizeOtaStatusEvent,
@@ -501,7 +502,7 @@ describe("OtaInstallCoordinator hotspot transport selection", () => {
     expect(otaInstallCoordinator.snapshot().errorMsg).toBe("")
     useGlassesStore.getState().setOtaStatus(inProgressStatus({stepPercent: 99, overallPercent: 99}))
     await jest.advanceTimersByTimeAsync(60_000)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
   })
 
   it("sends a retried start's update to the hotspot's new address when the link comes back there", async () => {
@@ -634,7 +635,7 @@ describe("OtaInstallCoordinator hotspot transport selection", () => {
     await flushNativeStartPromise()
     expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledWith("http://192.168.43.2:8791/version.json")
     await jest.advanceTimersByTimeAsync(DOWNLOAD_STUCK_TIMEOUT_MS)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalled"])
   })
 
   it("waits for an explicit glasses Wi-Fi status when hotspot OTA is unavailable", () => {
@@ -815,7 +816,7 @@ describe("OtaInstallCoordinator initial-mount arbitration", () => {
 
     const snap = otaInstallCoordinator.snapshot()
     expect(mockFailureReport).toHaveBeenCalledWith(expect.objectContaining({reason: "session_timeout"}))
-    expect(snap.errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(snap.errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
     expect(snap.displayState).toBe("failed")
     // The acknowledged native request never re-sent.
     expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(1)
@@ -1012,7 +1013,7 @@ describe("OtaInstallCoordinator ota_start request ownership", () => {
     expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(2)
 
     await jest.advanceTimersByTimeAsync(DOWNLOAD_STUCK_TIMEOUT_MS)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
   })
 })
 
@@ -1258,7 +1259,7 @@ describe("OtaInstallCoordinator version-change detour retry gate", () => {
     useGlassesStore.getState().setOtaStatus(idleStatus())
     await jest.advanceTimersByTimeAsync(LEGACY_GLOBAL_OTA_TIMEOUT_MS)
     expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
     expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(1)
   })
 
@@ -1346,7 +1347,7 @@ describe("OtaInstallCoordinator version-change detour retry gate", () => {
       if (reply === "repeated") useGlassesStore.getState().setOtaStatus({...oldBes})
       await jest.advanceTimersByTimeAsync(LEGACY_GLOBAL_OTA_TIMEOUT_MS)
       expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
-      expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+      expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
       expect(bluetoothSdkMock.startOtaUpdate).toHaveBeenCalledTimes(1)
       expect(bluetoothSdkMock.queryOtaStatus).not.toHaveBeenCalled()
     },
@@ -1360,7 +1361,7 @@ describe("OtaInstallCoordinator version-change detour retry gate", () => {
     useGlassesStore.getState().setOtaStatus(null)
     await jest.advanceTimersByTimeAsync(LEGACY_GLOBAL_OTA_TIMEOUT_MS)
     expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
     expect(bluetoothSdkMock.startOtaUpdate).not.toHaveBeenCalled()
   })
 
@@ -1382,7 +1383,7 @@ describe("OtaInstallCoordinator version-change detour retry gate", () => {
     expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(false)
     await jest.advanceTimersByTimeAsync(LEGACY_GLOBAL_OTA_TIMEOUT_MS / 2 - 1_000)
     expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
   })
 
   it("completes without another start when the exact target arrives while the progress screen is detached", async () => {
@@ -1611,7 +1612,7 @@ describe("OtaInstallCoordinator stuck-at-zero watchdog", () => {
     await jest.advanceTimersByTimeAsync(30_000)
     useGlassesStore.getState().setOtaStatus({...status, bytesDownloaded: 5 * 8192})
     await jest.advanceTimersByTimeAsync(30_000)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
   })
 
   it("fails after DOWNLOAD_STUCK_TIMEOUT_MS at 0%", async () => {
@@ -1622,7 +1623,7 @@ describe("OtaInstallCoordinator stuck-at-zero watchdog", () => {
     await jest.advanceTimersByTimeAsync(DOWNLOAD_STUCK_TIMEOUT_MS)
 
     const snap = otaInstallCoordinator.snapshot()
-    expect(snap.errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(snap.errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
     expect(snap.displayState).toBe("failed")
   })
 
@@ -1635,7 +1636,7 @@ describe("OtaInstallCoordinator stuck-at-zero watchdog", () => {
 
     await jest.advanceTimersByTimeAsync(DOWNLOAD_STUCK_TIMEOUT_MS)
 
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
   })
 
   it("is cleared by the first NON-ZERO progress", async () => {
@@ -1936,7 +1937,7 @@ describe("OtaInstallCoordinator detach()", () => {
     await flushNativeStartPromise()
     await jest.advanceTimersByTimeAsync(DOWNLOAD_STUCK_TIMEOUT_MS)
 
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
     expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
   })
 
@@ -1963,7 +1964,7 @@ describe("OtaInstallCoordinator detach()", () => {
       await jest.advanceTimersByTimeAsync(60_000)
     }
 
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
     expect(otaInstallCoordinator.snapshot().displayState).toBe("failed")
   })
 })
@@ -1985,11 +1986,11 @@ describe("OtaInstallCoordinator snapshot subscription", () => {
 
     // Progress stall sets internal errorMsg — subscribers must hear about it.
     await jest.advanceTimersByTimeAsync(PROGRESS_TIMEOUT_MS)
-    expect(seen[seen.length - 1]).toBe(`failed|${OtaProgressMessages.stalledOrStuck}`)
+    expect(seen[seen.length - 1]).toBe(`failed|${OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"]}`)
 
     unsubscribe()
     useGlassesStore.getState().setOtaStatus(null)
-    expect(seen[seen.length - 1]).toBe(`failed|${OtaProgressMessages.stalledOrStuck}`)
+    expect(seen[seen.length - 1]).toBe(`failed|${OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"]}`)
   })
 })
 
@@ -2805,7 +2806,7 @@ describe("OtaInstallCoordinator legacy MTK install stall simulation (WP 8C-e)", 
 
     await jest.advanceTimersByTimeAsync(LEGACY_EXTRA_TIMEOUT_MS)
     const snap = otaInstallCoordinator.snapshot()
-    expect(snap.errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(snap.errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
     expect(snap.displayState).toBe("failed")
   })
 })
@@ -2852,7 +2853,7 @@ describe("OtaInstallCoordinator legacy padded watchdogs (WP 8C-g)", () => {
     expect(otaInstallCoordinator.snapshot().errorMsg).toBe("")
 
     await jest.advanceTimersByTimeAsync(LEGACY_EXTRA_TIMEOUT_MS)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
   })
 
   it("legacy progress-stall watchdog uses the padded duration", async () => {
@@ -2865,7 +2866,7 @@ describe("OtaInstallCoordinator legacy padded watchdogs (WP 8C-g)", () => {
     expect(otaInstallCoordinator.snapshot().errorMsg).toBe("")
 
     await jest.advanceTimersByTimeAsync(LEGACY_EXTRA_TIMEOUT_MS)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
   })
 
   it("legacy global timeout uses the padded cap", async () => {
@@ -2883,7 +2884,7 @@ describe("OtaInstallCoordinator legacy padded watchdogs (WP 8C-g)", () => {
 
     emitLegacyOtaProgress({stage: "download", status: "PROGRESS", progress: pct, currentUpdate: "apk"})
     await jest.advanceTimersByTimeAsync(LEGACY_EXTRA_TIMEOUT_MS)
-    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.globalTimeout)
+    expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorTimedOut"])
   })
 
   it("legacy ping keepalive uses the padded interval", async () => {
@@ -3105,7 +3106,7 @@ it("BES download completion waits for install and fails as a stall rather than a
   )
   expect(otaInstallCoordinator.snapshot().displayState).toBe("updating")
   await jest.advanceTimersByTimeAsync(PROGRESS_TIMEOUT_MS)
-  expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OtaProgressMessages.stalledOrStuck)
+  expect(otaInstallCoordinator.snapshot().errorMsg).toBe(OTA_ERROR_ENGLISH_COPY["ota:errorStalledGlassesInternet"])
 })
 
 describe("automatic OTA failure incidents", () => {

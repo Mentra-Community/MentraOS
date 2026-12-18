@@ -5,12 +5,14 @@ import {useMentraLiveOta, type MentraLiveOtaState} from '@mentra/engine/ota';
 import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {msg, type CheckResult} from './checks';
+import {UPDATE_ERRORS} from './engineErrors';
 
 /** One retry of a failed check or install before the unit fails: a factory line has no one to press Retry. */
 const RETRIES = 1;
 
 /**
- * Engine's Mentra Live update flow, driven by QC instead of a person: it installs whatever the check offers,
+ * Engine's Mentra Live update flow, driven by QC instead of a person, from the update packaged in QC (packagedUpdate:
+ * the BES alone): it installs whatever the check offers,
  * finishes each completed pass, and passes when the unit is up to date. Anything that would ask a person
  * (low battery, a development build, no update information) fails the unit with the reason.
  */
@@ -72,9 +74,10 @@ export function QcUpdate({onDone}: {onDone: (result: CheckResult) => void}) {
 
 function failure(state: MentraLiveOtaState) {
   if (state.screen === 'battery_required') return msg('Battery {level}%: charge the unit', {level: state.batteryLevel ?? '?'});
-  return state.error?.message
-    ? msg('Update failed: {error}', {error: state.error.message})
-    : msg('Update stopped: {screen}', {screen: state.screen});
+  const key = state.error?.copyKey ?? null;
+  if (key && UPDATE_ERRORS[key]) return msg('Update failed: {error}', {error: msg(UPDATE_ERRORS[key])});
+  if (state.error) return msg('Update failed: {error}', {error: key ?? state.error.glassesCode ?? state.error.code});
+  return msg('Update stopped: {screen}', {screen: state.screen});
 }
 
 function progressText(state: MentraLiveOtaState) {

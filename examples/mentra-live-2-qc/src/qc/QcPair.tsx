@@ -6,6 +6,7 @@ import {useMentraLivePairing, type MentraLivePairingGlasses} from '@mentra/engin
 import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
 import {msg, type CheckResult} from './checks';
+import {PAIRING_ERRORS} from './engineErrors';
 
 /** The model QC pairs. Mentra Live 2 in the factory; `EXPO_PUBLIC_QC_MODEL=live` develops against a Mentra Live 1. */
 const QC_MODEL = process.env.EXPO_PUBLIC_QC_MODEL === 'live' ? DeviceTypes.LIVE : DeviceTypes.LIVE_2;
@@ -107,11 +108,7 @@ function Status({title, body}: {title: string; body?: string}) {
   );
 }
 
-/** Engine reports pairing errors as message keys; QC shows their text. */
-const PAIRING_ERRORS: Record<string, string> = {
-  'errors:pairingCouldNotStart': "Pairing couldn't start. Press the button 3 times again and keep the unit close.",
-};
-const readable = (error: unknown) => PAIRING_ERRORS[String(error)] ?? String(error);
+const readable = (error: unknown) => (PAIRING_ERRORS[String(error)] ? msg(PAIRING_ERRORS[String(error)]) : String(error));
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 

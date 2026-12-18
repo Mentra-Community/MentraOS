@@ -117,6 +117,32 @@ class RepackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError): apk.rewrite(source, target, **dict(inputs, fingerprint="c" * 64))
             with self.assertRaises(ValueError): apk.rewrite(source, target, **dict(inputs, ota_url="file:///tmp/x"))
 
+    def test_adds_packaged_assets_replacing_an_earlier_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, once, twice = (Path(tmp) / name for name in ("source.apk", "once.apk", "twice.apk"))
+            write_archive(source, APK, config())
+            bundle = Path(tmp) / "assets"
+            (bundle / "qc-update").mkdir(parents=True)
+            (bundle / "qc-update/manifest.json").write_bytes(b"{}")
+            (bundle / "qc-update/old").write_bytes(b"old image")
+            os.environ["MENTRA_PACKAGED_ASSETS"] = str(bundle)
+            try:
+                apk.rewrite(source, once, **INPUTS)
+                apk.verify_payload(source, once, **INPUTS)
+                (bundle / "qc-update/old").unlink()
+                (bundle / "qc-update/new").write_bytes(b"new image")
+                apk.rewrite(once, twice, **INPUTS)
+                apk.verify_payload(once, twice, **INPUTS)
+                with zipfile.ZipFile(twice) as result:
+                    names = result.namelist()
+                    self.assertEqual(result.read("assets/qc-update/new"), b"new image")
+                self.assertNotIn("assets/qc-update/old", names)
+                self.assertIn("assets/index.android.bundle", names)
+                (bundle / "qc-update/new").write_bytes(b"tampered")
+                with self.assertRaises(ValueError): apk.verify_payload(once, twice, **INPUTS)
+            finally:
+                del os.environ["MENTRA_PACKAGED_ASSETS"]
+
     @unittest.skipUnless(os.environ.get("ANDROID_HOME"), "ANDROID_HOME needed for real aapt2/signing proof")
     def test_real_android_manifest_alignment_and_resigning(self):
         sdk = Path(os.environ["ANDROID_HOME"])
