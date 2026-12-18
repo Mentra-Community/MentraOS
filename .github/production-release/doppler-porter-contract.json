@@ -81,11 +81,6 @@
       "groups": ["mentra-ai-miniapp-dev"]
     },
     {
-      "name": "mentra-ai-miniapp-dev",
-      "cluster": 5783,
-      "groups": ["mentra-ai-legacy-dev-doppler"]
-    },
-    {
       "name": "mentra-ai-miniapp-prod",
       "cluster": 5783,
       "groups": ["mentra-ai-miniapp-prod"]
@@ -144,11 +139,6 @@
       "name": "mentra-dev-agent",
       "cluster": 5783,
       "groups": ["mentra-dev-agent-doppler"]
-    },
-    {
-      "name": "mongodb-triage-demo",
-      "cluster": 5783,
-      "groups": ["mongodb-triage-demo-doppler"]
     },
     {
       "name": "livestreamer-miniapp-dev",
@@ -913,36 +903,6 @@
       ]
     },
     {
-      "name": "mentra-ai-legacy-dev-doppler",
-      "cluster": 5783,
-      "project": "mentra-ai",
-      "config": "dev_legacy_porter",
-      "keys": [
-        "AGENTS_BASE_URL",
-        "COMPOSIO_API_KEY",
-        "DOPPLER_CONFIG",
-        "DOPPLER_ENVIRONMENT",
-        "DOPPLER_PROJECT",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GOOGLE_GENERATIVE_AI_API_KEY",
-        "JINA_API_KEY",
-        "LLM_MODEL",
-        "MENTRA_AGENT_API_KEY",
-        "MENTRA_AI_CERBERAS_API_KEY",
-        "MENTRA_AI_PORT",
-        "MENTRA_AUTH_ALLOW_LOCAL_BUILDS",
-        "MENTRA_CORE_URL",
-        "MENTRA_DIRECTORY_URL",
-        "MONGODB_DB",
-        "MONGODB_URI",
-        "NGROK_DOMAIN",
-        "OPENROUTER_API_KEY",
-        "OPENROUTER_SEARCH_MODEL",
-        "PORT"
-      ]
-    },
-    {
       "name": "mentra-ai-miniapp-prod",
       "cluster": 5783,
       "project": "mentra-ai",
@@ -1059,8 +1019,6 @@
         "NODE_ENV",
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
-        "OPENROUTER_FAST_MODEL",
-        "OPENROUTER_SMART_MODEL",
         "OPENROUTER_VISION_MODEL",
         "PORT",
         "POSTHOG_API_KEY",
@@ -1098,8 +1056,6 @@
         "NODE_ENV",
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
-        "OPENROUTER_FAST_MODEL",
-        "OPENROUTER_SMART_MODEL",
         "OPENROUTER_VISION_MODEL",
         "PORT",
         "POSTHOG_API_KEY",
@@ -1353,23 +1309,6 @@
         "ROUTINE_FAILURE_INTAKE_ENABLED",
         "WORKSPACE_PERSISTENT",
         "WORKSPACE_ROOT"
-      ]
-    },
-    {
-      "name": "mongodb-triage-demo-doppler",
-      "cluster": 5783,
-      "project": "mentra-triage-demo",
-      "config": "prd",
-      "keys": [
-        "DOPPLER_CONFIG",
-        "DOPPLER_ENVIRONMENT",
-        "DOPPLER_PROJECT",
-        "MONGODB_DB",
-        "MONGODB_URI",
-        "WF_LLM_API_KEY",
-        "WF_LLM_MODEL",
-        "WF_LLM_PROVIDER",
-        "WF_SHARED_TOKEN"
       ]
     },
     {
