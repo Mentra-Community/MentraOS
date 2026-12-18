@@ -206,6 +206,7 @@ if (standaloneBuild) {
   tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
     exclude(
       '**/com/mentra/bluetoothsdk/BluetoothSdkModule.kt',
+      '**/com/mentra/bluetoothsdk/GlassesWifiReceiver.kt',
       '**/com/mentra/bluetoothsdk/MentraLocalNetworkModule.kt',
       '**/com/mentra/bluetoothsdk/otaserver/MentraOtaServerModule.kt',
       '**/com/mentra/bluetoothsdk/photoreceiver/MentraPhotoReceiverModule.kt',

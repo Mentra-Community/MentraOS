@@ -140,6 +140,8 @@ class BluetoothSdkModule : Module() {
     internal val sdkInstance: MentraBluetoothSdk?
         get() = sdk
     private var deviceManager: DeviceManager? = null
+    /** adb's way to give the glasses a Wi-Fi network (GlassesWifiReceiver). */
+    private val glassesWifi = GlassesWifiReceiver { sdk }
     private var transportListeners: List<() -> Unit> = emptyList()
     private val logForwarding = LogForwardingBudget()
     private val sdkListener =
@@ -446,6 +448,7 @@ class BluetoothSdkModule : Module() {
                             sdkListener,
                     )
             deviceManager = DeviceManager.getInstance()
+            glassesWifi.register(context.applicationContext)
             val transport = GlassesTransport.shared
             transportListeners =
                     listOf(
@@ -479,6 +482,7 @@ class BluetoothSdkModule : Module() {
             )
             transportListeners.forEach { it() }
             transportListeners = emptyList()
+            (appContext.reactContext ?: appContext.currentActivity)?.applicationContext?.let { glassesWifi.unregister(it) }
             sdk?.close()
             PcmStreamManager.abortAll()
             sdk = null
