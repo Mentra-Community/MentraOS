@@ -3,7 +3,9 @@ import type { CredentialView, UnassignedToolsMiniappView, WorkspaceToolView } fr
 import type { AnchorHTMLAttributes } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  claudeInstallLink,
   ClientSteps,
+  connectorName,
   curlFor,
   INTEGRATIONS_TABS,
   IntegrationsScreen,
@@ -92,7 +94,12 @@ describe("integrations panel", () => {
     expect(markup).toContain('role="tablist"');
     for (const client of ["Claude", "ChatGPT", "Other MCP client"]) expect(markup).toContain(`>${client}</button>`);
     expect(markup).toContain("Add custom connector");
-    expect(markup).not.toContain("Developer mode");
+    expect(markup).toContain(">Add to Claude");
+    expect(markup).toContain(
+      'href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Mentra&amp;connectorUrl=https%3A%2F%2Fmcp.mentra.test%2Fmcp"',
+    );
+    expect(markup).not.toContain("Add custom MCP server");
+    expect(markup).not.toContain("pick the miniapps");
     expect(markup).toContain("Connected apps");
     expect(markup).not.toContain("notes");
     expect(requests).toEqual([]);
@@ -100,8 +107,23 @@ describe("integrations panel", () => {
     expect(markup).not.toContain("use a workspace key for those");
   });
 
+  test("Add to Claude names the connector for its environment and encodes the URL", () => {
+    expect(connectorName("https://mcp.mentraglass.com/")).toBe("Mentra");
+    expect(connectorName("https://mcp.staging.mentraglass.com/")).toBe("Mentra [Staging]");
+    expect(connectorName("https://mcp.dev.mentraglass.com/")).toBe("Mentra [Dev]");
+    expect(connectorName("not a url")).toBe("Mentra");
+    expect(claudeInstallLink("https://mcp.dev.mentraglass.com/")).toBe(
+      "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Mentra%20%5BDev%5D&connectorUrl=https%3A%2F%2Fmcp.dev.mentraglass.com%2F",
+    );
+  });
+
   test("each client's tab has its own steps", () => {
-    expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="ChatGPT" />)).toContain("Developer mode");
+    const chatgpt = renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="ChatGPT" />);
+    expect(chatgpt).toContain("Add custom MCP server");
+    expect(chatgpt).toContain('href="https://chatgpt.com/plugins"');
+    expect(chatgpt).toContain(">Open ChatGPT Plugins");
+    expect(chatgpt).toContain("Copy server URL");
+    expect(chatgpt).not.toContain("Developer mode");
     expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="Other MCP client" />)).toContain(
       "claude mcp add --transport http mentra https://mcp.mentra.test/mcp",
     );
