@@ -18,6 +18,8 @@ export type DetailsResult =
       packageName: string | null;
       /** `mcp` for an AI client of the Mentra MCP, which asks to use the person's miniapps. */
       clientKind: "mcp" | "website" | "first_party";
+      /** On a login: the page offers company sign-in with a work email (hosted Mentra with Mentra's Microsoft app). */
+      companySignIn: boolean;
     }
   | { kind: "expired" }
   | { kind: "error" };
@@ -81,6 +83,7 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         client?: { name?: unknown; packageName?: unknown; kind?: unknown };
         redirectUri?: unknown;
         scopes?: unknown;
+        companySignIn?: unknown;
       } | null;
       if (!body || typeof body.prompt !== "string") return { kind: "error" };
       return {
@@ -91,6 +94,7 @@ export function createInteractionApi(origin: string, fetchImpl: Fetch = (input, 
         redirectUri: typeof body.redirectUri === "string" ? body.redirectUri : "",
         packageName: typeof body.client?.packageName === "string" && body.client.packageName ? body.client.packageName : null,
         clientKind: body.client?.kind === "mcp" || body.client?.kind === "website" ? body.client.kind : "first_party",
+        companySignIn: body.companySignIn === true,
       };
     },
     handOff(interactionId, accessToken) {

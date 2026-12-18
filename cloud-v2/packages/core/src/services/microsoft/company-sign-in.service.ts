@@ -42,14 +42,14 @@ export interface CompanySignInStatus {
   requireMicrosoftSignIn: boolean
 }
 
-export async function companySignInStatus(workspaceId: string, opts: {checkApproval?: boolean} = {}): Promise<CompanySignInStatus> {
+export async function companySignInStatus(workspaceId: string): Promise<CompanySignInStatus> {
   const workspace = await WorkspaceModel.findOne({workspaceId, status: "active"}, {requireMicrosoftSignIn: 1}).lean()
   if (!workspace) fail("not_found", "workspace not found")
   const connections = await connectionsOfWorkspace(workspaceId)
   const directories = await Promise.all(
     connections.map(async connection => {
       let approved: boolean | null = null
-      if (opts.checkApproval !== false && microsoftAppConfigured()) {
+      if (microsoftAppConfigured()) {
         try {
           approved = await directoryApproved(connection.tid)
           if (approved) await CompanyConnectionModel.updateOne({tid: connection.tid}, {$set: {approvalCheckedAt: new Date()}})
@@ -88,7 +88,8 @@ export async function setRequireMicrosoftSignIn(actor: Actor, workspaceId: strin
       after: {requireMicrosoftSignIn: value},
     })
   })
-  return companySignInStatus(workspaceId, {checkApproval: false})
+  // The same status GET gives, approvals checked, so the settings page shows the same thing after the change.
+  return companySignInStatus(workspaceId)
 }
 
 /**

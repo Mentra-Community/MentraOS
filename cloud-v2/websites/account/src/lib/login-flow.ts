@@ -19,7 +19,7 @@ export type LoginState =
   | { kind: "loading" }
   | { kind: "invalid" }
   | { kind: "expired" }
-  | { kind: "sign-in"; interactionId: string; clientName: string; error: string | null }
+  | { kind: "sign-in"; interactionId: string; clientName: string; error: string | null; companySignIn?: boolean }
   | { kind: "redirecting" }
   | { kind: "error" };
 
@@ -50,7 +50,13 @@ export async function startLogin(deps: LoginDeps, search: string): Promise<Login
     deps.navigate(`/consent?interaction=${encodeURIComponent(interactionId)}`);
     return { kind: "redirecting" };
   }
-  const signIn: LoginState = { kind: "sign-in", interactionId, clientName: details.clientName, error: null };
+  const signIn: LoginState = {
+    kind: "sign-in",
+    interactionId,
+    clientName: details.clientName,
+    error: null,
+    companySignIn: details.companySignIn,
+  };
   try {
     const { data, error } = await deps.auth.getSession();
     if (error) {

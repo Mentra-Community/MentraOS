@@ -171,6 +171,24 @@ input:disabled {
   opacity: 0.45;
 }
 
+input::placeholder {
+  color: var(--muted);
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.field-error {
+  color: var(--error);
+  font-size: 14px;
+  padding: 0 4px;
+}
+
+.break {
+  overflow-wrap: anywhere;
+}
+
 .button {
   display: inline-flex;
   align-items: center;
@@ -389,6 +407,14 @@ a:hover,
   border-top-color: var(--brand);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+.spinner-small {
+  width: 18px;
+  height: 18px;
+  border-width: 2px;
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: var(--button-text);
 }
 
 @keyframes spin {

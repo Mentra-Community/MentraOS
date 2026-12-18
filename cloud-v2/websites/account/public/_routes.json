@@ -7,7 +7,8 @@
     "/oidc/*",
     "/interaction/*",
     "/api/account/password/forgot",
-    "/api/account/password/reset"
+    "/api/account/password/reset",
+    "/api/client/auth/discover"
   ],
   "exclude": []
 }

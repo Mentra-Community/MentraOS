@@ -10,7 +10,9 @@
  *  - `/oidc/*`: authorization, token, revocation, end-session and userinfo;
  *  - `/interaction/*`: the provider's sign-in steps;
  *  - `/api/account/password/forgot` and `/api/account/password/reset`:
- *    password reset through Core's account API.
+ *    password reset through Core's account API;
+ *  - `/api/client/auth/discover`: the company a work email signs in with,
+ *    for "Sign in to your organization".
  * Everything else is the static sign-in page.
  *
  * Core's responses, including every `Set-Cookie` and redirect (`Location`),
@@ -33,6 +35,7 @@ const RELAYED_PATHS = new Set([
   "/.well-known/jwks.json",
   "/api/account/password/forgot",
   "/api/account/password/reset",
+  "/api/client/auth/discover",
 ]);
 const RELAYED_PREFIXES = ["/oidc/", "/interaction/"];
 

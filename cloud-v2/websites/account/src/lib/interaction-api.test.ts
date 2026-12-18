@@ -66,7 +66,13 @@ describe("calls to Core's sign-in server", () => {
       redirectUri: "https://notes.example/callback",
       packageName: "com.mentra.notes",
       clientKind: "first_party",
+      companySignIn: false,
     });
+    // A login on hosted Mentra with Mentra's Microsoft app offers company sign-in; only an explicit true counts.
+    const login = (companySignIn: unknown) =>
+      createInteractionApi(ORIGIN, respond(200, { prompt: "login", client: { name: "Mentra Portal" }, scopes: [], companySignIn })).details("uid-1234567890");
+    expect(await login(true)).toMatchObject({ prompt: "login", companySignIn: true });
+    expect(await login("true")).toMatchObject({ companySignIn: false });
     // An AI client: its kind. A list of miniapps from an older Core is not read: the grant covers every one.
     const ai = createInteractionApi(
       ORIGIN,
@@ -79,7 +85,7 @@ describe("calls to Core's sign-in server", () => {
       }),
     );
     const shown = await ai.details("uid-1234567890");
-    expect(shown).toMatchObject({ clientKind: "mcp" });
+    expect(shown).toMatchObject({ clientKind: "mcp", companySignIn: false });
     expect(shown).not.toHaveProperty("miniapps");
     // A Core that sends neither, or sends something else in their place, names no address.
     const bare = createInteractionApi(ORIGIN, respond(200, { prompt: "consent", client: { name: "Notes", packageName: 7 }, redirectUri: ["x"], scopes: [] }));

@@ -35,11 +35,12 @@ test("relays exactly the provider's routes and the password reset calls; everyth
     "/interaction/callback/workforce",
     "/api/account/password/forgot",
     "/api/account/password/reset",
+    "/api/client/auth/discover",
   ]) {
     expect(isRelayedPath(path)).toBe(true);
   }
   // `/connections` is the site's own page; only its calls under `/oidc/` go to Core.
-  for (const path of ["/", "/login", "/consent", "/connections", "/signout", "/api/account/login", "/api/admin/me", "/.well-known/other", "/oidc", "/mcp", "/.well-known/oauth-protected-resource"]) {
+  for (const path of ["/", "/login", "/consent", "/connections", "/signout", "/api/account/login", "/api/admin/me", "/api/client/auth/exchange", "/api/client/auth/discover/x", "/.well-known/other", "/oidc", "/mcp", "/.well-known/oauth-protected-resource"]) {
     expect(isRelayedPath(path)).toBe(false);
   }
 });
@@ -54,6 +55,7 @@ test("the Pages routes file sends the same paths to the Function", () => {
       "/interaction/*",
       "/api/account/password/forgot",
       "/api/account/password/reset",
+      "/api/client/auth/discover",
     ].sort(),
   );
 });

@@ -671,14 +671,22 @@ describe("Require Microsoft sign-in", () => {
     const portal = await signInAdminToPortal(admin)
     const status = await app.request(`${PORTAL_ORIGIN}/api/portal/company-sign-in/${workspaceId}`, {headers: {cookie: portal}})
     expect(status.status).toBe(200)
-    expect(await status.json()).toMatchObject({offered: true, requireMicrosoftSignIn: false, directories: [{directoryId: ACME, domain: "acme.test", approved: true}]})
+    const before = (await status.json()) as Record<string, unknown>
+    expect(before).toMatchObject({
+      offered: true,
+      requireMicrosoftSignIn: false,
+      directories: [{directoryId: ACME, domain: "acme.test", approved: true}],
+      connectUrl: `${PORTAL_ORIGIN}/connect?workspaceId=${workspaceId}`,
+      shareUrl: `${PORTAL_ORIGIN}/connect`,
+    })
     const set = await app.request(`${PORTAL_ORIGIN}/api/portal/company-sign-in/${workspaceId}`, {
       method: "PUT",
       headers: {cookie: portal, "content-type": "application/json", origin: PORTAL_ORIGIN},
       body: JSON.stringify({requireMicrosoftSignIn: true}),
     })
     expect(set.status).toBe(200)
-    expect(((await set.json()) as {requireMicrosoftSignIn: boolean}).requireMicrosoftSignIn).toBe(true)
+    // The answer is GET's, the change made: the links and each directory's approval stay.
+    expect(await set.json()).toEqual({...before, requireMicrosoftSignIn: true})
 
     // The personal account with the company's address is no member now; the company's people and Owners are.
     expect((await authorize(principal(personal.mentraUserId, "mallory@acme.test") as any, {workspaceId})).allowed).toBe(false)

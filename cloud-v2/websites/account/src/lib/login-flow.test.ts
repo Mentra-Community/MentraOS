@@ -17,7 +17,7 @@ describe("the login route", () => {
     expect(initialLoginState("?interaction=a&interaction=b")).toEqual({ kind: "invalid" });
     const d = deps();
     const state = await startLogin(d, `${SEARCH}&redirect_url=https://evil.example&return_to=//evil.example`);
-    expect(state).toEqual({ kind: "sign-in", interactionId: "uid-1234567890", clientName: "Mentra admin portal", error: null });
+    expect(state).toEqual({ kind: "sign-in", interactionId: "uid-1234567890", clientName: "Mentra admin portal", error: null, companySignIn: false });
     expect(d.navigate).not.toHaveBeenCalled();
   });
 
@@ -71,8 +71,15 @@ describe("the login route", () => {
     expect(await startLogin(deps({ handOff: { kind: "expired" } }, SIGNED_IN), SEARCH)).toEqual({ kind: "expired" });
   });
 
+  test("a login that offers company sign-in says so to the sign-in screen", async () => {
+    const d = deps({
+      details: { kind: "ok", prompt: "login", clientName: "Mentra Portal", scopes: [], redirectUri: "", packageName: null, clientKind: "first_party", companySignIn: true },
+    });
+    expect(await startLogin(d, SEARCH)).toMatchObject({ kind: "sign-in", companySignIn: true });
+  });
+
   test("an interaction waiting for consent goes to the consent route", async () => {
-    const d = deps({ details: { kind: "ok", prompt: "consent", clientName: "Notes", scopes: ["openid"], redirectUri: "https://notes.example/cb", packageName: null, clientKind: "website" } });
+    const d = deps({ details: { kind: "ok", prompt: "consent", clientName: "Notes", scopes: ["openid"], redirectUri: "https://notes.example/cb", packageName: null, clientKind: "website", companySignIn: false } });
     expect(await startLogin(d, SEARCH)).toEqual({ kind: "redirecting" });
     expect(d.navigate.mock.calls).toEqual([["/consent?interaction=uid-1234567890"]]);
   });

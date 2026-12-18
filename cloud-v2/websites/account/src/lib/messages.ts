@@ -1,6 +1,8 @@
 /**
  * Every message the site shows. All are fixed: no request parameter and no
- * Supabase error message is ever displayed.
+ * Supabase error message is ever displayed. The company sign-in messages name
+ * the domain Core looked up, which is the person's own typing, checked to be a
+ * domain (lib/company-signin).
  */
 export const MESSAGES = {
   notConfigured: "Sign-in is not configured.",
@@ -29,4 +31,15 @@ export const MESSAGES = {
   connectionsSignInFailed: "We could not sign you in to show your connected apps.",
   revokeFailed: "That site could not be revoked. Try again.",
   emailLinkFailed: "This link is invalid or has expired. Open the Mentra app to request a new one.",
+  personalEmail: "This is a personal email. Sign in with it as a Mentra account.",
+  companyNotFound: (domain: string) => `We couldn't find a work account for ${domain}. Check the email, or use a Mentra account instead.`,
+  governmentCloud: (domain: string) => `${domain} is in Microsoft's US Government cloud, which Mentra doesn't support yet.`,
+  microsoftUnavailable: "We couldn't reach Microsoft. Try again in a minute.",
+  workEmailInvalid: "Enter your work email, like name@company.com.",
+  companySignInNotOffered: "Company sign-in isn't available here. Use a Mentra account.",
+  notConnected: (domain: string, email: string) =>
+    `Your IT team needs to connect ${domain} to Mentra before you can sign in with ${email}. They only do it once.`,
+  notConnectedNoLink: (domain: string) => `Ask your IT team to connect ${domain} to Mentra. Until then, you can use a Mentra account.`,
+  connectLinkCopied: "Link copied. Send it to your IT team.",
+  connectLinkNotCopied: "Couldn't copy the link. Copy it from here:",
 } as const;

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { AppleIcon, GoogleIcon } from "../brand";
+import { AppleIcon, BuildingIcon, GoogleIcon } from "../brand";
 import { signInWithEmail, startSocialSignIn } from "../lib/account-actions";
 import { resetPath, signUpPath } from "../lib/links";
 import type { AccountAuthClient, SocialProvider } from "../lib/supabase";
@@ -15,9 +15,19 @@ export interface SignInViewProps {
   initialError?: string | null;
   /** Called after a successful email and password sign-in. */
   onSignedIn: () => void;
+  /** Offers "Sign in to your organization" (company sign-in with a work email) and opens it. */
+  onCompanySignIn?: () => void;
 }
 
-export function SignInView({ auth, origin, interactionId, clientName = "", initialError = null, onSignedIn }: SignInViewProps) {
+export function SignInView({
+  auth,
+  origin,
+  interactionId,
+  clientName = "",
+  initialError = null,
+  onSignedIn,
+  onCompanySignIn,
+}: SignInViewProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,6 +91,12 @@ export function SignInView({ auth, origin, interactionId, clientName = "", initi
           <AppleIcon />
           Continue with Apple
         </button>
+        {onCompanySignIn ? (
+          <button className="button button-secondary" type="button" disabled={busy} onClick={onCompanySignIn}>
+            <BuildingIcon />
+            Sign in to your organization
+          </button>
+        ) : null}
       </div>
       <nav className="links" aria-label="Account help">
         <a href={signUpPath(interactionId)}>Create a Mentra account</a>
