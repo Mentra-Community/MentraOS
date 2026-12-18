@@ -185,6 +185,16 @@
       ]
     },
     {
+      "name": "a forwarded message from a sender's new session drops that sender's older session still queued",
+      "node": {"self": "bes", "links": {"ble": {"up": false, "window": 4}, "uart": {"up": true, "window": 4}}, "routes": {"phone": ["ble"], "asg": ["uart"]}},
+      "steps": [
+        {"receive": {"to": "phone", "from": "asg", "ses": 300, "seq": 7, "kind": "evt", "type": "battery", "pri": 1, "body": {}}, "on": "uart"},
+        {"receive": {"to": "phone", "from": "asg", "ses": 400, "seq": 1, "kind": "evt", "type": "button", "pri": 0, "body": {}}, "on": "uart"},
+        {"link": "ble", "up": true},
+        {"expect": {"sent": {"ble": [{"to": "phone", "from": "asg", "ses": 400, "seq": 1, "type": "button"}], "uart": []}, "delivered": []}}
+      ]
+    },
+    {
       "name": "the queue serves by priority, FIFO within a level, a window at a time",
       "node": {"self": "asg", "links": {"uart": {"up": true, "window": 1}, "wifi": {"up": false, "window": 4}}, "routes": {"phone": ["uart", "wifi"], "bes": ["uart"]}},
       "steps": [

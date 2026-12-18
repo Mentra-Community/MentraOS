@@ -153,6 +153,8 @@ class MessageNode(
     /** Each node's sessions before its current one: their late messages are dropped. */
     private val retired = HashMap<String, ArrayDeque<Long>>()
     private val repeats = HashMap<String, RepeatFilter>()
+    /** Per sender, the session of the last message forwarded from it. */
+    private val forwardedSessions = HashMap<String, Long>()
     private val eventListeners = java.util.concurrent.CopyOnWriteArrayList<(Event) -> Unit>()
     private val sessionListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
     private val handlers = java.util.concurrent.ConcurrentHashMap<String, (Request) -> Unit>()
@@ -310,6 +312,7 @@ class MessageNode(
                 sessions.clear()
                 retired.clear()
                 repeats.clear()
+                forwardedSessions.clear()
                 lost to requests.keys.toList()
             }
         lost.sortedBy { it.message.seq }.forEach {
@@ -330,7 +333,7 @@ class MessageNode(
                     null
                 } else {
                     val entry = Entry(numbered, options?.ttl?.let { clock.now() + it }, done, forwarded = false)
-                    numbered.key?.let { key -> replaced += removeQueued { it.message.to == numbered.to && it.message.key == key } }
+                    numbered.key?.let { key -> replaced += removeQueued { !it.forwarded && it.message.to == numbered.to && it.message.key == key } }
                     enqueue(entry)
                     entry
                 }
@@ -343,9 +346,18 @@ class MessageNode(
         pump()
     }
 
+    /**
+     * A sender's messages reach this node in order, so a new session from it means the old one is
+     * gone: its messages still queued here are dropped, so none goes out after the new session's
+     * and reads as a restart.
+     */
     private fun forward(message: Envelope) {
         synchronized(lock) {
             if (routes[message.to] == null) return
+            val before = forwardedSessions.put(message.from, message.ses)
+            if (before != null && before != message.ses) {
+                removeQueued { it.forwarded && it.message.from == message.from && it.message.ses != message.ses }
+            }
             enqueue(Entry(message, null, null, forwarded = true))
         }
         pump()
@@ -368,7 +380,7 @@ class MessageNode(
                 val it = queue.iterator()
                 while (it.hasNext()) {
                     val entry = it.next()
-                    if (!entry.forwarded && matches(entry)) {
+                    if (matches(entry)) {
                         it.remove()
                         removed += entry
                     }
@@ -377,7 +389,7 @@ class MessageNode(
         }
         removed.forEach {
             it.cancelGiveUp?.invoke()
-            pending.remove(it.message.seq)
+            if (!it.forwarded) pending.remove(it.message.seq)
         }
         return removed
     }

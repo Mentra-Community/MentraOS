@@ -198,6 +198,8 @@ final class MessageNode: @unchecked Sendable {
     /// Each node's sessions before its current one: their late messages are dropped.
     private var retired: [String: [Int64]] = [:]
     private var repeats: [String: RepeatFilter] = [:]
+    /// Per sender, the session of the last message forwarded from it.
+    private var forwardedSessions: [String: Int64] = [:]
     private var eventListeners: [UUID: (Event) -> Void] = [:]
     private var sessionListeners: [UUID: (String) -> Void] = [:]
     private var handlers: [String: (Request) -> Void] = [:]
@@ -369,6 +371,7 @@ final class MessageNode: @unchecked Sendable {
             sessions.removeAll()
             retired.removeAll()
             repeats.removeAll()
+            forwardedSessions.removeAll()
             return (lost, Array(requests.keys))
         }
         for entry in lost.sorted(by: { $0.message.seq! < $1.message.seq! }) {
@@ -393,7 +396,7 @@ final class MessageNode: @unchecked Sendable {
             if numbered.encode().utf8.count > Envelope.maxBytes { return nil }
             let entry = Entry(message: numbered, expiresAt: options?.ttl.map { clock.now() + $0 }, done: done, forwarded: false)
             if let key = numbered.key {
-                replaced = removeQueued { $0.message.to == numbered.to && $0.message.key == key }
+                replaced = removeQueued { !$0.forwarded && $0.message.to == numbered.to && $0.message.key == key }
             }
             enqueue(entry)
             return entry
@@ -406,9 +409,16 @@ final class MessageNode: @unchecked Sendable {
         pump()
     }
 
+    /// A sender's messages reach this node in order, so a new session from it means the old one is
+    /// gone: its messages still queued here are dropped, so none goes out after the new session's
+    /// and reads as a restart.
     private func forward(_ message: Envelope) {
         let queued: Bool = lock.withLock {
             guard routes[message.to] != nil else { return false }
+            let before = forwardedSessions.updateValue(message.ses, forKey: message.from)
+            if let before, before != message.ses {
+                _ = removeQueued { $0.forwarded && $0.message.from == message.from && $0.message.ses != message.ses }
+            }
             enqueue(Entry(message: message, expiresAt: nil, done: nil, forwarded: true))
             return true
         }
@@ -449,7 +459,7 @@ final class MessageNode: @unchecked Sendable {
         for to in queueOrder {
             for level in 0 ..< 3 {
                 queues[to]![level].removeAll { entry in
-                    guard !entry.forwarded, matches(entry) else { return false }
+                    guard matches(entry) else { return false }
                     removed.append(entry)
                     return true
                 }
@@ -457,7 +467,7 @@ final class MessageNode: @unchecked Sendable {
         }
         for entry in removed {
             entry.cancelGiveUp?()
-            pending[entry.message.seq!] = nil
+            if !entry.forwarded { pending[entry.message.seq!] = nil }
         }
         return removed
     }
