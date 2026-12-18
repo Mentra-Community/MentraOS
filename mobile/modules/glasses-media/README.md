@@ -32,20 +32,24 @@ xcodebuild -project mobile/ios/Pods/Pods.xcodeproj -target AcsMeeting \
 
 Before merging/releasing, exercise iPhone + glasses: first-use local-network permission and hotspot prompts; join/admit/mute/leave; music/camera sounds; rapid Start/Cancel/Start during sign-in, hotspot join, and WHIP negotiation; hotspot loss; repeated joins; screen-off/background streaming; and a sustained call while measuring latency, audio/video alignment, and thermal behavior. Screen-off operation and background gallery transfers already exist in the Mentra App; these checks qualify the new media pipeline. A simulator build and loopback HTTP tests cannot establish physical Wi-Fi/cellular routing or camera behavior.
 
-## Managed WebRTC relay
+## The stream relay
 
-`PhoneStreamCoordinator` provisions Cloudflare and owns subscribers for the entire route:
+Every glasses stream to a destination takes this route, managed (Cloudflare, provisioned by `PhoneStreamCoordinator`) or the caller's own URL:
 
 ```text
-Glasses -- video-only WHIP over SoftAP --> shared receiver --> phone WHIP publisher --> Cloudflare
-Glasses MCU -- BLE LC3 --> phone PCM decoder ----------------------^
+Glasses -- video-only WHIP over SoftAP --> shared receiver --> phone publisher --> WHIP, RTMP(S) or SRT destination
+Glasses MCU -- BLE LC3 --> phone PCM decoder ------------------------^
 ```
 
-Only `ingest: "whip"` selects this route. Default SRT and explicit RTMP continue publishing directly from the glasses. WHIP never falls back to SRT/RTMP when Cloudflare omits its WHIP URL. The phone needs mobile data; the glasses need no internet Wi-Fi credentials. Livestreamer's Stream Here path skips its glasses Wi-Fi setup gate accordingly.
+The destination URL's scheme picks the publisher: `https` is `PhoneWhipPublisher`, `rtmp(s)` and `srt` are `RepackagingPublisher` (RootEncoder on Android, HaishinKit on iOS). The iPhone doesn't send SRT yet (HaishinKit's SRT needs OpenSSL embedded in the app): it refuses an `srt://` destination, and managed streams there take Cloudflare's RTMPS ingest. The glasses publish only WHIP, only to the phone, and need no internet Wi-Fi credentials; the phone needs its own internet.
 
 `MentraGlassesMediaRelay.prepare` checks the hotspot address the glasses Wi-Fi service joined, prepares both native peers, and returns a local WHIP URL for the BLE start command. Cloudflare credentials stay on the phone. Video queues hold at most one frame; decoded PCM is downmixed/resampled into a bounded 200ms, 48kHz mono queue. Unless the caller asks for video passthrough (below), WebRTC re-encodes both tracks. No phone microphone is captured. Android uses the WebRTC library's external AudioRecord buffer mode; iOS uses a custom `RTCAudioDevice`.
 
-### Video passthrough (Android)
+### RTMP and SRT: repackaged, never re-encoded
+
+`RepackagingPublisher` puts the glasses' H.264 into FLV (RTMP) or MPEG-TS (SRT) as it arrives, on both platforms: the receiver's decoder does not decode (`PassthroughH264Decoder`) and hands each access unit on. The connection opens on the first key frame, whose SPS and PPS describe the video. Only audio is encoded, PCM to AAC, because RTMP and SRT ingest do not take the glasses' Opus. A delta frame after a loss is refused, which makes libwebrtc ask the glasses for a key frame, as below.
+
+### WHIP video passthrough (Android)
 
 `startStream({ingest: "whip", videoPassthrough: true})` has the phone forward the glasses' H.264 as it arrives instead of decoding it and encoding it again. The host advertises support as `hostFeatures.videoPassthrough`; a caller can pass the option without checking, and the iOS relay ignores it.
 

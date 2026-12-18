@@ -5522,7 +5522,7 @@ class LocalMiniappRuntime {
         rebindIngest: () => acsMeetingService.rebindSoftApIngest(),
         firstFrame: (fresh) => acsMeetingService.waitForFirstFrame(MEETING_FIRST_FRAME_MS, {fresh}),
         glassesLc3Uplink: () => acsMeetingService.glassesLc3UplinkActive(),
-        startPublishing: (options) => phoneStreamCoordinator.startUnmanaged(packageName, options),
+        startPublishing: (options) => phoneStreamCoordinator.publishToPhone(packageName, options),
         stopPublishing: async () => {
           await phoneStreamCoordinator.stop(packageName)
           phoneStreamCoordinator.discardPendingBleStop()

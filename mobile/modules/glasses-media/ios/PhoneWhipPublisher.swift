@@ -12,6 +12,7 @@ final class PhoneWhipPublisher: NSObject {
     private let endpoint: URL
     private let captureAudio: Bool
     private let bitrate: Int
+    private let authToken: String?
     private let onState: (String, String) -> Void
     private let audio: RelayAudioPipeline
     private let audioDevice: RelayAudioDevice
@@ -30,8 +31,11 @@ final class PhoneWhipPublisher: NSObject {
     private var lastTimestamp: Int64 = 0
     private let http: URLSession
 
-    init(endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int, onState: @escaping (String, String) -> Void) {
-        self.endpoint = endpoint; self.captureAudio = captureAudio; self.bitrate = bitrate; self.onState = onState
+    init(endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int, authToken: String?,
+         onState: @escaping (String, String) -> Void)
+    {
+        self.endpoint = endpoint; self.captureAudio = captureAudio; self.bitrate = bitrate; self.authToken = authToken
+        self.onState = onState
         audio = RelayAudioPipeline(transport: audioTransport, log: { MediaLog.log("ManagedRelay \($0)") })
         audioDevice = RelayAudioDevice(source: audio.source)
         let config = URLSessionConfiguration.ephemeral
@@ -127,6 +131,7 @@ final class PhoneWhipPublisher: NSObject {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
+        authorize(&request)
         request.httpBody = Data(offer.sdp.utf8)
         // Retain this attempt through a late response, so stop cannot orphan a created WHIP resource.
         http.dataTask(with: request) { data, response, error in
@@ -159,10 +164,15 @@ final class PhoneWhipPublisher: NSObject {
         }.resume()
     }
 
+    private func authorize(_ request: inout URLRequest) {
+        if let authToken { request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+    }
+
     private func delete(_ url: URL) {
         guard url.scheme == "https" else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
+        authorize(&request)
         http.dataTask(with: request) { _, _, _ in }.resume()
     }
 

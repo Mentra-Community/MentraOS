@@ -1,9 +1,9 @@
 import {describe, expect, mock, test} from "bun:test"
 import "./bluetoothSdkTestMock"
-import type {RelayDependencies, RelayOptions} from "../ManagedWebRtcRelay"
+import type {RelayDependencies, RelayOptions} from "../StreamRelay"
 import type {StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
-const {ManagedWebRtcRelay} = await import("../ManagedWebRtcRelay")
 import type {GlassesWifiBinding, GlassesWifiEvent, GlassesWifiHold} from "@mentra/bluetooth-sdk/glasses-wifi"
+const {StreamRelay} = await import("../StreamRelay")
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -97,7 +97,7 @@ function harness(overrides: Partial<RelayDependencies> = {}, options: Partial<Re
     now: Date.now,
     ...overrides,
   }
-  const relay = new ManagedWebRtcRelay(
+  const relay = new StreamRelay(
     {streamId: "phone-m-1", ingestUrl: "https://cloudflare.test/whip", ...options},
     status,
     failure,
@@ -124,7 +124,7 @@ function microphone() {
   }
 }
 
-describe("ManagedWebRtcRelay", () => {
+describe("StreamRelay", () => {
   test("native diagnostics do not change the user-visible stream lifecycle", async () => {
     const h = harness()
     await h.relay.start()

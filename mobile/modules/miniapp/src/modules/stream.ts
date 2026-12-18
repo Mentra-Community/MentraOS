@@ -60,8 +60,9 @@ export interface RestreamDestination {
 
 export interface StartStreamOptions {
   /**
-   * Publish straight to your own ingest URL (rtmp/rtmps/srt/whip). The glasses
-   * connect to it directly with no Mentra relay, so no playback URLs come back.
+   * Publish straight to your own ingest URL (rtmp/rtmps/srt/whip). The phone
+   * sends the stream to it without Mentra's cloud, so no playback URLs come back.
+   * An iPhone can't send SRT yet.
    * Omit this to use the managed relay (the default, best for most apps).
    */
   direct?: string
@@ -333,8 +334,8 @@ export class StreamModule {
    * `hlsUrl`/`dashUrl`/`webrtcUrl` for playback. Optionally fan out to your own
    * `destinations`.
    *
-   * Direct -- pass `direct` with your own ingest URL; the glasses publish to it
-   * and no playback URLs are returned.
+   * Direct -- pass `direct` with your own ingest URL; the phone sends the stream to
+   * it and no playback URLs are returned.
    */
   async startStream(options: StartStreamOptions = {}): Promise<StreamResult> {
     if (options.direct !== undefined) {

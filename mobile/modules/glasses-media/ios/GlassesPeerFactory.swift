@@ -12,11 +12,13 @@ enum GlassesPeerFactory {
         RTCPeerConnectionFactory.configureFieldTrials("WebRTC-Network-UseNWPathMonitor/Disabled/")
     }()
 
-    static func make(audioDevice: RTCAudioDevice) -> RTCPeerConnectionFactory {
+    static func make(audioDevice: RTCAudioDevice,
+                     decoderFactory: RTCVideoDecoderFactory = RTCDefaultVideoDecoderFactory()) -> RTCPeerConnectionFactory
+    {
         _ = configure
         return RTCPeerConnectionFactory(
             encoderFactory: RTCDefaultVideoEncoderFactory(),
-            decoderFactory: RTCDefaultVideoDecoderFactory(),
+            decoderFactory: decoderFactory,
             audioDevice: audioDevice
         )
     }

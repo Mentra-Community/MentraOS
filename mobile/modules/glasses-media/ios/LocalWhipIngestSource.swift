@@ -7,6 +7,8 @@ import WebRTC
 /// decoded buffers. All peer lifecycle transitions and generation checks run on `queue`.
 public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
     public var onFrame: ((CVPixelBuffer) -> Void)?
+    /// Set before [prepare] to receive the glasses' H.264 undecoded instead of [onFrame].
+    var onEncodedFrame: ((EncodedAccessUnit) -> Void)?
     public var onPcm: ((Data, Int, Int) -> Void)?
     public var onStateChange: ((SourceState, String) -> Void)?
     private let queue = DispatchQueue(label: "com.mentra.glassesmedia.whip.peer")
@@ -147,7 +149,10 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
         transition(.connecting, "listening")
         if factory == nil {
             RTCInitializeSSL()
-            let factory = GlassesPeerFactory.make(audioDevice: ReceiveOnlyAudioDevice())
+            let decoders: RTCVideoDecoderFactory = onEncodedFrame == nil
+                ? RTCDefaultVideoDecoderFactory()
+                : PassthroughDecoderFactory { [weak self] unit in self?.deliverEncoded(unit) }
+            let factory = GlassesPeerFactory.make(audioDevice: ReceiveOnlyAudioDevice(), decoderFactory: decoders)
             let options = RTCPeerConnectionFactoryOptions()
             options.ignoreCellularNetworkAdapter = true
             options.ignoreVPNNetworkAdapter = true
@@ -337,6 +342,16 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
             // Where a photo taken during this stream gets its frame.
             StreamFrameGrab.shared.offer(buffer)
             onFrame?(buffer)
+        }
+    }
+
+    /// Never dropped: a missing access unit would leave the deltas behind it undecodable downstream.
+    private func deliverEncoded(_ unit: EncodedAccessUnit) {
+        queue.async { [self] in
+            guard peer != nil, !stopping else { return }
+            firstFrameSeen = true
+            transition(.live, "first_frame")
+            onEncodedFrame?(unit)
         }
     }
 

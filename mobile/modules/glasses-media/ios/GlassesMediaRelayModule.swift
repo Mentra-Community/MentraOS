@@ -27,8 +27,12 @@ public final class GlassesMediaRelayModule: Module {
         }
 
         AsyncFunction("prepare") { (options: [String: Any], promise: Promise) in
+            if (options["ingestUrl"] as? String)?.lowercased().hasPrefix("srt:") == true {
+                throw LocalMediaError("SRT destinations aren't supported on iPhone yet: use RTMP(S) or WHIP")
+            }
             guard let id = options["attemptId"] as? String,
-                  let ingest = options["ingestUrl"] as? String, let url = URL(string: ingest), url.scheme == "https",
+                  let ingest = options["ingestUrl"] as? String, let url = URL(string: ingest),
+                  ["https", "rtmp", "rtmps"].contains(url.scheme ?? ""),
                   let address = options["bindAddress"] as? String
             else {
                 throw LocalMediaError("Invalid relay options")
@@ -44,6 +48,7 @@ public final class GlassesMediaRelayModule: Module {
                               captureAudio: captureAudio,
                               audioTransport: audioTransport,
                               bitrate: options["bitrate"] as? Int ?? 2_000_000,
+                              authToken: options["authToken"] as? String,
                               onState: { [weak self] state, reason in
                                   self?.sendEvent("onRelayState", ["attemptId": id, "state": state, "reason": reason])
                               }) { result in
@@ -118,6 +123,8 @@ private final class ManagedRelaySession {
     private let hotspot: GlassesHotspotNetwork
     private var receiver: LocalWhipIngestSource?
     private var publisher: PhoneWhipPublisher?
+    /// RTMP(S): the glasses' H.264 goes on undecoded.
+    private var repackager: RepackagingPublisher?
     private var stopped = false
     private var stopFinished = false
     private var stopReplies: [(Result<Void, Error>) -> Void] = []
@@ -129,7 +136,7 @@ private final class ManagedRelaySession {
     }
 
     func start(address: String, endpoint: URL, captureAudio: Bool, audioTransport: RelayAudioTransport, bitrate: Int,
-               onState: @escaping (String, String) -> Void, completion: @escaping (Result<String, Error>) -> Void)
+               authToken: String?, onState: @escaping (String, String) -> Void, completion: @escaping (Result<String, Error>) -> Void)
     {
         ready = completion
         hotspot.verifiedAddress { verified in
@@ -139,30 +146,40 @@ private final class ManagedRelaySession {
                     self.finish(.failure(LocalMediaError("The glasses hotspot address changed before the relay started"))); return
                 }
                 // Internet traffic uses the phone's default network, whatever it is.
-                let publisher = PhoneWhipPublisher(endpoint: endpoint, captureAudio: captureAudio,
-                                                   audioTransport: audioTransport, bitrate: bitrate, onState: onState)
-                self.publisher = publisher
+                let receiver = LocalWhipIngestSource()
+                self.receiver = receiver
                 // The wearer's voice comes from exactly one place: BLE LC3 the host pushes, or the
                 // glasses' WHIP track, which they then publish with audio.
                 let bleAudio = captureAudio && audioTransport == .bleLc3
-                if bleAudio {
-                    self.pcmInput.attach(self.id) { [weak publisher] in publisher?.onPcm($0, rate: $1, channels: $2) }
+                let onPcm: (Data, Int, Int) -> Void
+                if endpoint.scheme == "https" {
+                    let publisher = PhoneWhipPublisher(endpoint: endpoint, captureAudio: captureAudio,
+                                                       audioTransport: audioTransport, bitrate: bitrate,
+                                                       authToken: authToken, onState: onState)
+                    self.publisher = publisher
+                    onPcm = { [weak publisher] in publisher?.onPcm($0, rate: $1, channels: $2) }
+                    // The publisher takes the frame first. The phone's own preview of the
+                    // stream is a guest: it reads the pixels this relay already decoded, so
+                    // showing the wearer their video downloads nothing.
+                    receiver.onFrame = { [weak publisher] buffer in
+                        DecodedFrameTap.shared.relay(buffer) { publisher?.onFrame($0) }
+                    }
+                } else {
+                    let repackager = RepackagingPublisher(endpoint: endpoint, captureAudio: captureAudio, onState: onState)
+                    self.repackager = repackager
+                    onPcm = { [weak repackager] data, rate, channels in
+                        self.queue.async { repackager?.onPcm(data, rate: rate, channels: channels) }
+                    }
+                    receiver.onEncodedFrame = { [weak repackager] unit in self.queue.async { repackager?.onEncodedFrame(unit) } }
                 }
-                let receiver = LocalWhipIngestSource()
-                self.receiver = receiver
-                // The publisher takes the frame first. The phone's own preview of the
-                // stream is a guest: it reads the pixels this relay already decoded, so
-                // showing the wearer their video downloads nothing.
-                receiver.onFrame = { [weak publisher] buffer in
-                    DecodedFrameTap.shared.relay(buffer) { publisher?.onFrame($0) }
-                }
-                receiver.onPcm = { [weak publisher] in publisher?.onPcm($0, rate: $1, channels: $2) }
+                if bleAudio { self.pcmInput.attach(self.id, sink: onPcm) }
+                receiver.onPcm = onPcm
                 receiver.onStateChange = { state, reason in if state == .failed { onState("failed", "Glasses receiver: \(reason)") } }
                 receiver.setPcmDeliveryEnabled(captureAudio && !bleAudio)
                 receiver.prepare(config: SourceConfig(url: "", kind: .softap, bindAddress: address)) { result in
                     self.queue.async {
                         guard !self.stopped else { return }
-                        if case .success = result { publisher.start() }
+                        if case .success = result { self.publisher?.start() }
                         self.finish(result)
                     }
                 }
@@ -190,8 +207,11 @@ private final class ManagedRelaySession {
         if let publisher {
             group.enter(); publisher.stop { group.leave() }
         }
+        if let repackager {
+            group.enter(); repackager.stop { group.leave() }
+        }
         group.notify(queue: queue) {
-            self.receiver = nil; self.publisher = nil
+            self.receiver = nil; self.publisher = nil; self.repackager = nil
             self.stopFinished = true
             let replies = self.stopReplies; self.stopReplies.removeAll(); replies.forEach { $0(.success(())) }
         }

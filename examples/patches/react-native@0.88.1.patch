@@ -1,0 +1,26 @@
+diff --git a/scripts/cocoapods/spm.rb b/scripts/cocoapods/spm.rb
+index f49230270d1fc097293498031794b5420a1b6d22..359205bd6b97364fac8f80f45f507cd90241808d 100644
+--- a/scripts/cocoapods/spm.rb
++++ b/scripts/cocoapods/spm.rb
+@@ -95,6 +95,21 @@ class SPMManager
+         config_file.save_as(aggregate_target.xcconfig_path(config_name))
+       end
+     end
++
++    # Pods that import a flattened pod point at its old module map and Swift module paths in
++    # their own xcconfigs, already written by the time this hook runs.
++    installer.pod_targets.each do |pod_target|
++      Dir.glob(File.join(pod_target.support_files_dir.to_s, '*.xcconfig')).each do |path|
++        value = File.read(path)
++        updated_value = pod_names.reduce(value) do |acc, pod_name|
++          acc.gsub(
++            "${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}/#{pod_name}.modulemap",
++            "${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}.modulemap"
++          ).gsub("\"${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}\"", "\"${PODS_CONFIGURATION_BUILD_DIR}\"")
++        end
++        File.write(path, updated_value) if updated_value != value
++      end
++    end
+   end
+ 
+   # Creates a new object in the project with a UUID guaranteed not to collide

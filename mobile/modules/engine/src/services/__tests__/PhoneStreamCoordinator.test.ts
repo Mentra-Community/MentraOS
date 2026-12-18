@@ -120,7 +120,7 @@ const {
   LINK_STATUS,
 } = await import("../PhoneStreamCoordinator")
 const {PhoneCameraFovCoordinator} = await import("../PhoneCameraFovCoordinator")
-const {ManagedWebRtcRelay} = await import("../ManagedWebRtcRelay")
+const {StreamRelay} = await import("../StreamRelay")
 const relayPrepare = mock(async (_options: unknown) => "http://192.168.43.2:8080/whip")
 const relayStop = mock(async (_id: string) => {})
 const relayRelease = mock(async () => {})
@@ -135,7 +135,7 @@ class PhoneStreamCoordinator extends BaseCoordinator {
   constructor(...[timings, deps]: ConstructorParameters<typeof BaseCoordinator>) {
     super(timings, {
       relayFactory: (options, status, failure, connected, deferredStop) =>
-        new ManagedWebRtcRelay(options, status, failure, {
+        new StreamRelay(options, status, failure, {
           native: {prepare: relayPrepare, stop: relayStop, addListener: () => ({remove() {}})},
           holdWifi: relayHoldWifi,
           startGlasses: (request) => {
@@ -148,6 +148,7 @@ class PhoneStreamCoordinator extends BaseCoordinator {
           sleep: async () => {},
           now: Date.now,
         }),
+      relaySendsSrt: () => true,
       ...deps,
     })
   }
@@ -255,7 +256,7 @@ describe("PhoneStreamCoordinator", () => {
       const coord = new PhoneStreamCoordinator(timings, {linkSource: link.source})
       const updates: Array<{status: string; data?: Record<string, unknown>}> = []
       coord.setStatusSubscriber((_pkg, u) => updates.push({status: u.status, data: u.data}))
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       await settle(35)
 
       link.set(false)
@@ -275,7 +276,7 @@ describe("PhoneStreamCoordinator", () => {
       const coord = new PhoneStreamCoordinator({...timings, glassesGraceMs: 10_000}, {linkSource: link.source})
       const updates: string[] = []
       coord.setStatusSubscriber((_pkg, u) => updates.push(u.status))
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
 
       link.set(false)
       await settle()
@@ -297,7 +298,7 @@ describe("PhoneStreamCoordinator", () => {
       coord.setStatusSubscriber((_pkg, u) => {
         if (u.status === "error") errors.push(u.data)
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
 
       link.set(false)
       await settle(90)
@@ -370,7 +371,7 @@ describe("PhoneStreamCoordinator", () => {
     test("explicit stop while the link is down skips the BLE write and defers it", async () => {
       const link = fakeLink()
       const coord = new PhoneStreamCoordinator({...timings, glassesGraceMs: 10_000}, {linkSource: link.source})
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       link.set(false)
       await settle()
       await coord.stop("com.a", streamId)
@@ -384,7 +385,7 @@ describe("PhoneStreamCoordinator", () => {
     test("discardPendingBleStop drops a failSuspended deferred stop so reconnect cannot hit the next generation", async () => {
       const link = fakeLink()
       const coord = new PhoneStreamCoordinator(timings, {linkSource: link.source})
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       link.set(false)
       await settle(90)
       expect(coord.owns(streamId)).toBe(false)
@@ -397,7 +398,7 @@ describe("PhoneStreamCoordinator", () => {
       link.set(true)
       await settle()
       expect(stopStream).not.toHaveBeenCalled()
-      const next = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://y"})
+      const next = await coord.publishToPhone("com.a", {streamUrl: "rtmp://y"})
       expect(coord.owns(next.streamId)).toBe(true)
       expect(stopStream).not.toHaveBeenCalled()
       await coord.stop("com.a")
@@ -406,7 +407,7 @@ describe("PhoneStreamCoordinator", () => {
     test("destroying generation N cannot flush stopStream into generation N+1", async () => {
       const link = fakeLink()
       const coord = new PhoneStreamCoordinator({...timings, glassesGraceMs: 10_000}, {linkSource: link.source})
-      await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       link.set(false)
       await settle()
       await coord.stop("com.a")
@@ -414,7 +415,7 @@ describe("PhoneStreamCoordinator", () => {
       coord.discardPendingBleStop()
       link.set(true)
       await settle()
-      const next = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://y"})
+      const next = await coord.publishToPhone("com.a", {streamUrl: "rtmp://y"})
       expect(coord.owns(next.streamId)).toBe(true)
       expect(stopStream).not.toHaveBeenCalled()
       await coord.stop("com.a")
@@ -424,7 +425,7 @@ describe("PhoneStreamCoordinator", () => {
     test("a new stream started after reconnect supersedes the deferred stop", async () => {
       const link = fakeLink()
       const coord = new PhoneStreamCoordinator(timings, {linkSource: link.source})
-      const first = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const first = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       link.set(false)
       await settle(90)
       expect(coord.owns(first.streamId)).toBe(false)
@@ -432,7 +433,7 @@ describe("PhoneStreamCoordinator", () => {
       link.set(true)
       await settle()
       expect(stopStream).toHaveBeenCalledTimes(1)
-      const second = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://y"})
+      const second = await coord.publishToPhone("com.a", {streamUrl: "rtmp://y"})
       expect(coord.owns(second.streamId)).toBe(true)
       expect(coord.getDiagnosticSnapshot()).toMatchObject({active: true, suspended: false})
       await coord.stop("com.a")
@@ -442,7 +443,7 @@ describe("PhoneStreamCoordinator", () => {
     test("start is refused while the link is down, with the GLASSES_NOT_CONNECTED code", async () => {
       const link = fakeLink(false)
       const coord = new PhoneStreamCoordinator(timings, {linkSource: link.source})
-      const err = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"}).catch((e) => e)
+      const err = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"}).catch((e) => e)
       expect(err).toBeInstanceOf(StreamConflictError)
       expect((err as InstanceType<typeof StreamConflictError>).code).toBe("GLASSES_NOT_CONNECTED")
       expect(startStream).not.toHaveBeenCalled()
@@ -455,7 +456,7 @@ describe("PhoneStreamCoordinator", () => {
       link.set(false)
       link.set(true)
       expect(coord.isSuspended()).toBe(false)
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       expect(link.listenerCount()).toBe(1)
       await coord.stop("com.a", streamId)
       expect(link.listenerCount()).toBe(0)
@@ -463,13 +464,22 @@ describe("PhoneStreamCoordinator", () => {
   })
 
   describe("unmanaged", () => {
-    test("startUnmanaged commands glasses and returns a phone-minted streamId", async () => {
+    test("startUnmanaged sends the stream on from the phone: the glasses publish to its receiver", async () => {
+      const coord = new PhoneStreamCoordinator()
+      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "srt://dest.test:9000"})
+      expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("srt://dest.test:9000")
+      expect((startStream.mock.calls.at(-1)![0] as {streamUrl: string}).streamUrl).toBe("http://192.168.43.2:8080/whip")
+      expect(coord.owns(streamId)).toBe(true)
+      await coord.stop("com.a")
+    })
+
+    test("publishToPhone commands glasses and returns a phone-minted streamId", async () => {
       const coord = new PhoneStreamCoordinator({
         hlsReadinessInitialDelayMs: 5,
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      const result = await coord.startUnmanaged("com.a", {
+      const result = await coord.publishToPhone("com.a", {
         streamUrl: "rtmp://my.server/key",
         sound: false,
       })
@@ -497,8 +507,8 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
-      await expect(coord.startUnmanaged("com.b", {streamUrl: "rtmp://y"})).rejects.toBeInstanceOf(StreamConflictError)
+      await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
+      await expect(coord.publishToPhone("com.b", {streamUrl: "rtmp://y"})).rejects.toBeInstanceOf(StreamConflictError)
     })
 
     test("stop tears down the stream and reverses owns()", async () => {
@@ -507,7 +517,7 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       await coord.stop("com.a", streamId)
       expect(stopStream).toHaveBeenCalled()
       expect(coord.owns(streamId)).toBe(false)
@@ -519,7 +529,7 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})
       await coord.stop("com.b")
       expect(stopStream).not.toHaveBeenCalled()
       expect(coord.owns(streamId)).toBe(true)
@@ -532,11 +542,11 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      await expect(coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})).rejects.toThrow("BLE down")
+      await expect(coord.publishToPhone("com.a", {streamUrl: "rtmp://x"})).rejects.toThrow("BLE down")
       // The glasses answered, so there is no publisher left to stop.
       expect(stopStream).not.toHaveBeenCalled()
       // Should be able to start another stream after the failure.
-      await coord.startUnmanaged("com.a", {streamUrl: "rtmp://y"})
+      await coord.publishToPhone("com.a", {streamUrl: "rtmp://y"})
       expect(startStream).toHaveBeenCalledTimes(2)
     })
 
@@ -550,10 +560,10 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      await expect(coord.startUnmanaged("com.a", {streamUrl: "srt://x:1?passphrase=p"})).rejects.toBe(timeout)
+      await expect(coord.publishToPhone("com.a", {streamUrl: "srt://x:1?passphrase=p"})).rejects.toBe(timeout)
       expect(stopStream).toHaveBeenCalledTimes(1)
       expect(coord.getDiagnosticSnapshot().active).toBe(false)
-      await coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})
+      await coord.publishToPhone("com.a", {streamUrl: "srt://x:1"})
       expect(startStream).toHaveBeenCalledTimes(2)
     })
 
@@ -568,7 +578,7 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      await expect(coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})).rejects.toBe(timeout)
+      await expect(coord.publishToPhone("com.a", {streamUrl: "srt://x:1"})).rejects.toBe(timeout)
       expect(coord.getDiagnosticSnapshot().pendingBleStop).not.toBeNull()
 
       const order: string[] = []
@@ -579,7 +589,7 @@ describe("PhoneStreamCoordinator", () => {
         order.push("start")
         return streamStatusFor(request)
       })
-      await coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})
+      await coord.publishToPhone("com.a", {streamUrl: "srt://x:1"})
       expect(order).toEqual(["stop", "start"])
     })
 
@@ -596,7 +606,7 @@ describe("PhoneStreamCoordinator", () => {
         {hlsReadinessInitialDelayMs: 5, hlsReadinessPollMs: 5, cloudflareStatusPollMs: 1000},
         {linkSource: link.source},
       )
-      await expect(coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})).rejects.toBe(timeout)
+      await expect(coord.publishToPhone("com.a", {streamUrl: "srt://x:1"})).rejects.toBe(timeout)
       expect(stopStream).not.toHaveBeenCalled()
       link.set(true)
       await settle()
@@ -739,7 +749,9 @@ describe("PhoneStreamCoordinator", () => {
       }
       // SRT preferred over WHIP/RTMP: Cloudflare's WebRTC ingest doesn't feed
       // HLS playback or recording, and SRT survives RTMPS-hostile firewalls.
-      expect(arg.streamUrl).toBe("srt://ingest.test/abc")
+      // The phone sends it on; the glasses publish to the phone's receiver.
+      expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("srt://ingest.test/abc")
+      expect(arg.streamUrl).toBe("http://192.168.43.2:8080/whip")
       expect(arg.sound).toBe(false)
       expect(arg.video).toEqual({fps: 30})
       expect(arg.audio).toEqual({bitrate: 64_000})
@@ -781,8 +793,17 @@ describe("PhoneStreamCoordinator", () => {
       })
       const result = await coord.startManaged("com.a", {ingest: "rtmp"})
       expect(result.mode).toBe("hls")
-      const arg = startStream.mock.calls[0]![0] as {streamUrl: string}
-      expect(arg.streamUrl).toBe("rtmp://ingest.test/abc")
+      expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("rtmp://ingest.test/abc")
+      await coord.stop("com.a")
+    })
+
+    test("a phone whose relay can't send SRT takes the RTMPS ingest", async () => {
+      const coord = new PhoneStreamCoordinator(
+        {hlsReadinessInitialDelayMs: 5, hlsReadinessPollMs: 5, cloudflareStatusPollMs: 1000},
+        {relaySendsSrt: () => false},
+      )
+      await coord.startManaged("com.a", {})
+      expect((relayPrepare.mock.calls.at(-1)![0] as {ingestUrl: string}).ingestUrl).toBe("rtmp://ingest.test/abc")
       await coord.stop("com.a")
     })
 
@@ -912,7 +933,7 @@ describe("PhoneStreamCoordinator", () => {
         type: "stream_status",
         kind: "lifecycle",
         status: "streaming",
-        streamId: result.streamId,
+        streamId: `${result.streamId}-relay-1`,
       } as never)
       const streaming = updates.filter((u) => u.status === "streaming")
       expect(streaming.map((u) => u.pkg).sort()).toEqual(["com.a", "com.b"])
@@ -928,7 +949,7 @@ describe("PhoneStreamCoordinator", () => {
       coord.setStatusSubscriber((_pkg, update) => {
         if (update.status === "streaming") telemetry = update.data
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "http://192.168.43.2:8080/whip"})
 
       coord.handleGlassesStatus({
         type: "stream_status",
@@ -948,7 +969,7 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "http://192.168.43.2:8080/whip"})
       coord.handleGlassesStatus({
         type: "stream_status",
         kind: "error",
@@ -970,7 +991,7 @@ describe("PhoneStreamCoordinator", () => {
       coord.setStatusSubscriber((_pkg, update) => {
         if (update.status === "error") errorData = update.data
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "http://192.168.43.2:8080/whip"})
       coord.handleGlassesStatus({
         type: "stream_status",
         kind: "error",
@@ -987,7 +1008,7 @@ describe("PhoneStreamCoordinator", () => {
 
     test("ASG restart stopped snapshot without a stream ID clears phone ownership", async () => {
       const coord = new PhoneStreamCoordinator()
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "http://192.168.43.2:8080/whip"})
       coord.handleGlassesStatus({
         type: "stream_status",
         kind: "snapshot",
@@ -1009,7 +1030,7 @@ describe("PhoneStreamCoordinator", () => {
         hlsReadinessPollMs: 5,
         cloudflareStatusPollMs: 1000,
       })
-      const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
+      const {streamId} = await coord.publishToPhone("com.a", {streamUrl: "http://192.168.43.2:8080/whip"})
       coord.handleGlassesStatus({
         type: "stream_status",
         kind: "reconnect",
@@ -1104,7 +1125,6 @@ describe("PhoneStreamCoordinator", () => {
 })
 
 describe("managed relay ownership", () => {
-
   test("a failed start returns without waiting for remote cleanup and releases the transition lock", async () => {
     const coord = new PhoneStreamCoordinator()
     let finishCleanup!: () => void
@@ -1249,8 +1269,6 @@ describe("managed relay ownership", () => {
     expect(stopStream).toHaveBeenCalledTimes(1)
     expect(link.listenerCount()).toBe(0)
   })
-
-
 })
 
 describe("relay stop while playback is warming up", () => {

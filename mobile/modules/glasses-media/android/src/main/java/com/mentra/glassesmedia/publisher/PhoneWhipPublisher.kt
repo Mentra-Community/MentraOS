@@ -39,13 +39,15 @@ class PhoneWhipPublisher(
   private val endpoint: String,
   private val captureAudio: Boolean,
   private val bitrate: Int,
+  /** Bearer token for a WHIP endpoint that asks for one. */
+  private val authToken: String?,
   /**
    * Forward the glasses' encoded H.264 as it arrives instead of encoding decoded pictures. The
    * receiver feeds [onEncodedFrame] rather than [onVideoFrame] on this route. Null encodes.
    */
   private val passthrough: PassthroughBridge? = null,
   private val onState: (String, String) -> Unit,
-) {
+) : RelayPublisher {
   private val thread = HandlerThread("Mentra WHIP uplink").apply { start() }
   private val queue = Handler(thread.looper)
   private val closed = AtomicBoolean(false)
@@ -72,7 +74,7 @@ class PhoneWhipPublisher(
   private var lastTimestamp = 0L
   private val disconnectDeadline = Runnable { fail("Phone internet connection was lost") }
 
-  fun start() {
+  override fun start() {
     queue.post {
       if (closed.get()) return@post
       try {
@@ -150,7 +152,7 @@ class PhoneWhipPublisher(
     }
   }
 
-  fun onPcm(bytes: ByteArray, rate: Int, channels: Int) {
+  override fun onPcm(bytes: ByteArray, rate: Int, channels: Int) {
     if (!closed.get() && captureAudio) pcm.push(bytes, rate, channels)
   }
 
@@ -160,7 +162,7 @@ class PhoneWhipPublisher(
    * in order, and only when the queue overflows are they dropped, all of them, followed by a request
    * for a key frame so the stream starts again from one.
    */
-  fun onEncodedFrame(frame: EncodedFrameBuffer, receivedAtNs: Long) {
+  override fun onEncodedFrame(frame: EncodedFrameBuffer, receivedAtNs: Long) {
     val bridge = passthrough ?: return
     if (closed.get()) return
     if (pendingEncoded.incrementAndGet() > MAX_PENDING_ENCODED_FRAMES) {
@@ -187,7 +189,7 @@ class PhoneWhipPublisher(
     }
   }
 
-  fun onVideoFrame(planes: I420Planes) {
+  override fun onVideoFrame(planes: I420Planes) {
     if (closed.get() || !planes.planesReadable() || !frameBusy.compareAndSet(false, true)) return
     // Copy before returning to the receiver. At most one frame is waiting on the publisher queue.
     val buffer = JavaI420Buffer.allocate(planes.width, planes.height)
@@ -229,8 +231,7 @@ class PhoneWhipPublisher(
     if (closed.get() || posted) return
     posted = true
     val http = client ?: return
-    val request = Request.Builder().url(endpoint)
-      .post(pc.localDescription.description.toRequestBody("application/sdp".toMediaType())).build()
+    val request = offerRequest(endpoint, pc.localDescription.description, authToken)
     http.newCall(request).enqueue(object : Callback {
       override fun onFailure(call: Call, error: IOException) {
         // Exception messages can contain the credential-bearing publish URL. Record types only.
@@ -297,7 +298,7 @@ class PhoneWhipPublisher(
   }
 
   /** Called off WebRTC threads. Drains callbacks before disposing factory/ADM/encoder resources. */
-  fun close() {
+  override fun close() {
     if (closed.compareAndSet(false, true)) {
       queue.post {
         fun step(action: () -> Unit) {
@@ -324,9 +325,16 @@ class PhoneWhipPublisher(
 
   private fun delete(http: OkHttpClient, url: HttpUrl) {
     if (!url.isHttps) return
-    http.newCall(Request.Builder().url(url).delete().build()).enqueue(object : Callback {
+    http.newCall(Request.Builder().url(url).delete().bearer(authToken).build()).enqueue(object : Callback {
       override fun onFailure(call: Call, e: IOException) = Unit
       override fun onResponse(call: Call, response: Response) { response.close() }
     })
+  }
+
+  companion object {
+    fun offerRequest(endpoint: String, sdp: String, authToken: String?): Request =
+      Request.Builder().url(endpoint).post(sdp.toRequestBody("application/sdp".toMediaType())).bearer(authToken).build()
+
+    private fun Request.Builder.bearer(token: String?) = apply { token?.let { header("Authorization", "Bearer $it") } }
   }
 }

@@ -34,7 +34,7 @@
 
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import type {StreamResolvedConfig, StreamStartRequest, StreamStatusEvent} from "@mentra/bluetooth-sdk/internal"
-import {createManagedWebRtcRelay, type ManagedRelay} from "./ManagedWebRtcRelay"
+import {createStreamRelay, relaySendsSrt, type Relay} from "./StreamRelay"
 import {isGlassesConnected} from "./GlassesReadiness"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
 import {useGlassesStore} from "../stores/glasses"
@@ -178,6 +178,8 @@ interface UnmanagedEntry {
   streamId: string
   packageName: string
   streamUrl: string
+  /** Set for a stream to a destination; absent when the glasses publish to a receiver on this phone. */
+  relay?: Relay
 }
 
 interface ManagedEntry {
@@ -192,7 +194,7 @@ interface ManagedEntry {
   dashUrl: string
   webrtcUrl?: string
   stopping?: boolean
-  relay?: ManagedRelay
+  relay?: Relay
   relayConnected?: boolean
   relayConnectionRevision?: number
   publisherStart?: StreamPublisherStartResult
@@ -245,7 +247,8 @@ export class PhoneStreamCoordinator {
   private statusSubscriber: StatusSubscriber | null = null
   private idCounter = 0
   private readonly timings: TimingConfig
-  private readonly relayFactory: typeof createManagedWebRtcRelay
+  private readonly relayFactory: typeof createStreamRelay
+  private readonly relaySendsSrt: () => boolean
   private readonly linkSource: GlassesLinkSource
   private readonly pendingCameraChanges: () => Promise<void>
   private unsubscribeLink: (() => void) | null = null
@@ -285,10 +288,12 @@ export class PhoneStreamCoordinator {
     deps: {
       linkSource?: GlassesLinkSource
       pendingCameraChanges?: () => Promise<void>
-      relayFactory?: typeof createManagedWebRtcRelay
+      relayFactory?: typeof createStreamRelay
+      relaySendsSrt?: () => boolean
     } = {},
   ) {
-    this.relayFactory = deps.relayFactory ?? createManagedWebRtcRelay
+    this.relayFactory = deps.relayFactory ?? createStreamRelay
+    this.relaySendsSrt = deps.relaySendsSrt ?? relaySendsSrt
     this.timings = {...DEFAULT_TIMINGS, ...timings}
     this.linkSource = deps.linkSource ?? storeLinkSource
     this.pendingCameraChanges = deps.pendingCameraChanges ?? (() => phoneCameraFovCoordinator.whenSettled())
@@ -342,10 +347,7 @@ export class PhoneStreamCoordinator {
    * check covers the multi-subscriber case.
    */
   owns(streamId: string): boolean {
-    return (
-      this.current !== null &&
-      (this.current.streamId === streamId || (this.current.kind === "managed" && !!this.current.relay?.owns(streamId)))
-    )
+    return this.current !== null && (this.current.streamId === streamId || !!this.current.relay?.owns(streamId))
   }
 
   /**
@@ -419,7 +421,21 @@ export class PhoneStreamCoordinator {
         }
   }
 
-  async startUnmanaged(packageName: string, opts: StartUnmanagedOptions): Promise<StreamPublisherStartResult> {
+  /** A stream to the caller's own destination: the glasses stream to this phone, which sends it on. */
+  startUnmanaged(packageName: string, opts: StartUnmanagedOptions): Promise<StreamPublisherStartResult> {
+    return this.startUnmanagedEntry(packageName, opts, true)
+  }
+
+  /** The glasses publish to a receiver on this phone, such as Mentra Call's meeting listener. */
+  publishToPhone(packageName: string, opts: StartUnmanagedOptions): Promise<StreamPublisherStartResult> {
+    return this.startUnmanagedEntry(packageName, opts, false)
+  }
+
+  private async startUnmanagedEntry(
+    packageName: string,
+    opts: StartUnmanagedOptions,
+    relayed: boolean,
+  ): Promise<StreamPublisherStartResult> {
     // Pre-check the obvious-bad input before queueing — the lock is for
     // serializing state transitions, not for validating arguments.
     if (!opts.streamUrl || typeof opts.streamUrl !== "string") {
@@ -453,6 +469,13 @@ export class PhoneStreamCoordinator {
       this.current = entry
 
       try {
+        if (relayed) {
+          entry.relay = this.createRelay(entry, opts.streamUrl, opts)
+          const event = await entry.relay.start()
+          this.startLifecycle(streamId)
+          // The glasses report the relay attempt's id; the caller knows the stream's.
+          return {...publisherStartResult(streamId, event), streamId}
+        }
         const event = await BluetoothSdk.startStream({
           type: "start_stream",
           streamUrl: opts.streamUrl,
@@ -471,11 +494,56 @@ export class PhoneStreamCoordinator {
         this.startLifecycle(streamId)
         return result
       } catch (err) {
-        if (isRequestTimeout(err)) await this.stopTimedOutPublisher(streamId)
+        if (entry.relay) await entry.relay.stop()
+        else if (isRequestTimeout(err)) await this.stopTimedOutPublisher(streamId)
         this.current = null
         throw err
       }
     })
+  }
+
+  /** The relay that carries [entry] to [destination]. Its failure tears the stream down. */
+  private createRelay(entry: Entry, destination: string, opts: StartManagedOptions & {authToken?: string}): Relay {
+    const {streamId} = entry
+    if (entry.kind === "managed") {
+      entry.relayConnected = false
+      entry.relayConnectionRevision = 0
+    }
+    return this.relayFactory(
+      {
+        streamId,
+        ingestUrl: destination,
+        ...(opts.video !== undefined ? {video: opts.video} : {}),
+        ...(opts.audio !== undefined ? {audio: opts.audio} : {}),
+        ...(opts.sound !== undefined ? {sound: opts.sound} : {}),
+        ...(opts.captureAudio !== undefined ? {captureAudio: opts.captureAudio} : {}),
+        ...(opts.videoPassthrough !== undefined ? {videoPassthrough: opts.videoPassthrough} : {}),
+        ...(opts.authToken ? {authToken: opts.authToken} : {}),
+      },
+      (status, reason) => {
+        if (this.current !== entry || (entry.kind === "managed" && entry.stopping)) return
+        if (entry.kind === "managed") {
+          const connected = status === "connected" || status === "reconnected"
+          if (entry.relayConnected !== connected) {
+            entry.relayConnected = connected
+            entry.relayConnectionRevision = (entry.relayConnectionRevision ?? 0) + 1
+          }
+        }
+        this.fanout({streamId, source: "coordinator", status, data: {reason, transport: "softap_relay"}})
+      },
+      (error) => {
+        void this.runExclusive(async () => {
+          if (this.current !== entry) return
+          this.fanout({streamId, source: "coordinator", status: "error", data: {reason: error.message}})
+          await this.teardownLocked("relay_failed")
+        }).catch((cleanupError) => console.warn("[STREAM] relay cleanup failed", cleanupError))
+      },
+      () => this.linkSource.isConnected(),
+      () => {
+        this.pendingBleStop = {streamId, generation: this.publisherGeneration}
+        this.attachLink()
+      },
+    )
   }
 
   async startManaged(packageName: string, opts: StartManagedOptions): Promise<ManagedStartResult> {
@@ -544,7 +612,7 @@ export class PhoneStreamCoordinator {
       ++this.publisherGeneration
       let ingestUrl: string
       try {
-        ingestUrl = pickIngestUrl(provision, opts.ingest)
+        ingestUrl = pickIngestUrl(provision, opts.ingest, this.relaySendsSrt())
       } catch (error) {
         await teardownManagedStream(provision.liveInputId).catch(() => undefined)
         throw error
@@ -580,47 +648,8 @@ export class PhoneStreamCoordinator {
       })
 
       try {
-        if (mode === "webrtc") {
-          entry.relayConnected = false
-          entry.relayConnectionRevision = 0
-          entry.relay = this.relayFactory(
-            {streamId, ingestUrl, ...opts},
-            (status, reason) => {
-              if (this.current === entry && !entry.stopping) {
-                const connected = status === "connected" || status === "reconnected"
-                if (entry.relayConnected !== connected) {
-                  entry.relayConnected = connected
-                  entry.relayConnectionRevision = (entry.relayConnectionRevision ?? 0) + 1
-                }
-                this.fanout({streamId, source: "coordinator", status, data: {reason, transport: "softap_relay"}})
-              }
-            },
-            (error) => {
-              void this.runExclusive(async () => {
-                if (this.current !== entry) return
-                this.fanout({streamId, source: "coordinator", status: "error", data: {reason: error.message}})
-                await this.teardownLocked("relay_failed")
-              }).catch((cleanupError) => console.warn("[STREAM] relay cleanup failed", cleanupError))
-            },
-            () => this.linkSource.isConnected(),
-            () => {
-              this.pendingBleStop = {streamId, generation: this.publisherGeneration}
-              this.attachLink()
-            },
-          )
-        }
-        const event = entry.relay
-          ? await entry.relay.start()
-          : await BluetoothSdk.startStream({
-              type: "start_stream",
-              streamUrl: ingestUrl,
-              streamId,
-              sound: opts.sound ?? true,
-              // See startUnmanaged: the native bridge rejects explicit `undefined`.
-              ...(opts.video !== undefined ? {video: opts.video} : {}),
-              ...(opts.audio !== undefined ? {audio: opts.audio} : {}),
-              ...(typeof opts.captureAudio === "boolean" ? {captureAudio: opts.captureAudio} : {}),
-            })
+        entry.relay = this.createRelay(entry, ingestUrl, opts)
+        const event = await entry.relay.start()
         entry.publisherStart = {...publisherStartResult(streamId, event), streamId}
         console.info("[STREAM_STARTUP]", {
           streamId,
@@ -636,7 +665,6 @@ export class PhoneStreamCoordinator {
         this.attachLink()
         try {
           await entry.relay?.stop()
-          if (!entry.relay && isRequestTimeout(err)) await this.stopTimedOutPublisher(streamId)
           this.current = null
           await this.flushPendingBleStop()
           this.detachLinkIfIdle()
@@ -742,11 +770,11 @@ export class PhoneStreamCoordinator {
    */
   handleGlassesStatus(event: StreamStatusEvent): void {
     if (!this.current) return
-    if (this.current.kind === "managed" && this.current.relay) {
+    if (this.current.relay) {
       const live = this.current.relay.handleGlassesStatus(event)
-      // The relay owns lifecycle in WHIP mode: a glasses stop or terminal error is one
-      // attempt ending, which the relay reports as `reconnecting` or `error`. Forward only
-      // the live attempt's narration, under the managed streamId miniapps know.
+      // The relay owns the lifecycle: a glasses stop or terminal error is one attempt ending,
+      // which the relay reports as `reconnecting` or `error`. Forward only the live attempt's
+      // narration, under the streamId miniapps know.
       const attemptEnded = event.status === "stopped" || event.status === "reconnect_failed" || event.terminal === true
       if (live && !attemptEnded) this.fanoutGlassesStatus(this.current.streamId, event)
       return
@@ -1183,9 +1211,9 @@ export class PhoneStreamCoordinator {
 
     // Relay stop owns the BLE publisher, native peers and its Wi-Fi hold. Keep the entry on failure
     // so another start cannot acquire resources whose teardown has not been confirmed.
-    if (entry.kind === "managed" && entry.relay) await entry.relay.stop()
+    if (entry.relay) await entry.relay.stop()
     try {
-      if (sendBleStop && linkUp && !(entry.kind === "managed" && entry.relay)) {
+      if (sendBleStop && linkUp && !entry.relay) {
         await BluetoothSdk.stopStream()
       }
     } catch (err) {
@@ -1217,7 +1245,7 @@ function isRequestTimeout(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as {code?: unknown}).code === "request_timeout"
 }
 
-function pickIngestUrl(p: ProvisionResult, preference?: "srt" | "whip" | "rtmp"): string {
+function pickIngestUrl(p: ProvisionResult, preference: "srt" | "whip" | "rtmp" | undefined, sendsSrt: boolean): string {
   // Glasses' StreamCommandHandler detects protocol from URL prefix.
   //
   // Default priority: SRT > RTMP. WHIP is explicit. SRT first: Cloudflare's WebRTC (WHIP)
@@ -1232,10 +1260,12 @@ function pickIngestUrl(p: ProvisionResult, preference?: "srt" | "whip" | "rtmp")
   // get HLS playback. Callers must request it explicitly; WHIP starts do not
   // fall back to RTMP.
   //
+  // A phone whose relay can't send SRT (iPhone, for now) takes RTMPS, which feeds the same HLS.
+  //
   // Throw if none resolved so the caller's Promise rejects with a clear
   // message rather than the glasses' "unknown protocol" error.
-  const url =
-    preference === "whip" ? p.webrtcPublishUrl : preference === "rtmp" ? p.rtmpUrl || p.srtUrl : p.srtUrl || p.rtmpUrl
+  const srt = sendsSrt ? p.srtUrl : undefined
+  const url = preference === "whip" ? p.webrtcPublishUrl : preference === "rtmp" ? p.rtmpUrl || srt : srt || p.rtmpUrl
   if (!url) {
     throw new Error("Cloudflare provision returned no usable ingest URL")
   }

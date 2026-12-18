@@ -16,6 +16,12 @@ Pod::Spec.new do |s|
   s.dependency 'MentraBluetoothSDK'
   # Keep in sync with the iOS-only @livekit/react-native-webrtc podspec patch.
   s.dependency 'WebRTC-SDK', '144.7559.15'
+  # The RTMP(S) muxer fed the glasses' H.264 as it is, and the AAC encoder for their audio.
+  spm_dependency(s,
+    url: 'https://github.com/HaishinKit/HaishinKit.swift.git',
+    requirement: {kind: 'exactVersion', version: '2.3.3'},
+    products: ['HaishinKit', 'RTMPHaishinKit']
+  )
   s.frameworks = 'AVFoundation', 'CoreImage', 'CoreMedia', 'CoreVideo', 'ImageIO', 'Network'
   s.source_files = '*.{swift,h,m,mm}', 'CoreKit/Sources/GlassesMediaCore/*.swift'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }

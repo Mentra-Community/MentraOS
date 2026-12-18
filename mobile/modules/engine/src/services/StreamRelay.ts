@@ -11,8 +11,10 @@ export interface RelayOptions {
   audio?: StreamStartRequest["audio"]
   captureAudio?: boolean
   sound?: boolean
-  /** Forward the glasses' encoded video untouched. Android's native relay honors it; iOS ignores it. */
+  /** WHIP only: forward the glasses' encoded video untouched. RTMP and SRT always do. */
   videoPassthrough?: boolean
+  /** Bearer token for an authenticated WHIP destination. */
+  authToken?: string
 }
 
 interface NativeRelayEvent {
@@ -28,6 +30,7 @@ interface NativeRelay {
     bindAddress?: string
     captureAudio: boolean
     videoPassthrough?: boolean
+    authToken?: string
     audioTransport: "whip" | "ble-lc3" | "none"
     bitrate: number
   }): Promise<string>
@@ -53,7 +56,7 @@ export interface RelayDependencies {
   }
 }
 
-export interface ManagedRelay {
+export interface Relay {
   start(): Promise<StreamStatusEvent | undefined>
   cancel(): void
   stop(): Promise<void>
@@ -63,11 +66,11 @@ export interface ManagedRelay {
 }
 
 /**
- * The managed stream's local leg: the glasses stream ([GlassesStream]) to the native relay on the
- * phone, which publishes on to the cloud ingest. Each rebuild is a new attempt id, for the native
+ * Every stream to a destination: the glasses stream ([GlassesStream]) to the native relay on the
+ * phone, which sends it on as WHIP, RTMP or SRT. Each rebuild is a new attempt id, for the native
  * relay and the glasses alike, so a late callback from an earlier one is ignored.
  */
-export class ManagedWebRtcRelay implements ManagedRelay {
+export class StreamRelay implements Relay {
   private readonly stream: GlassesStream
   private cancelled = false
   private started = false
@@ -95,7 +98,7 @@ export class ManagedWebRtcRelay implements ManagedRelay {
     let wasLive = false
     this.stream = new GlassesStream(
       {
-        consumer: "managed-relay",
+        consumer: "stream-relay",
         receiver: {
           open: (phoneAddress) => this.openReceiver(phoneAddress),
           close: () => this.closeReceiver(),
@@ -139,7 +142,7 @@ export class ManagedWebRtcRelay implements ManagedRelay {
     this.started = true
     this.listener = this.deps.native.addListener("onRelayState", (event) => {
       if (event.attemptId !== this.attemptId || event.attemptId === this.retiring || this.cancelled) return
-      console.log("[ManagedRelay]", {attemptId: event.attemptId, state: event.state, reason: event.reason})
+      console.log("[Relay]", {attemptId: event.attemptId, state: event.state, reason: event.reason})
       if (event.state === "diagnostic") return
       if (event.state === "failed") this.stream.restart(event.reason)
       else if (event.state === "connected") {
@@ -220,6 +223,7 @@ export class ManagedWebRtcRelay implements ManagedRelay {
         bindAddress: phoneAddress,
         captureAudio,
         ...(this.options.videoPassthrough === true ? {videoPassthrough: true} : {}),
+        ...(this.options.authToken ? {authToken: this.options.authToken} : {}),
         audioTransport: this.lc3 ? "ble-lc3" : captureAudio ? "whip" : "none",
         bitrate: this.options.video?.bitrate ?? 2_000_000,
       })
@@ -240,7 +244,7 @@ export class ManagedWebRtcRelay implements ManagedRelay {
           const accepted = this.deps.native.pushOutgoingPcm!(id, pcmToBase64(event.pcm), event.sampleRate ?? 16000, 1)
           if (accepted && !received) {
             received = true
-            console.log("[ManagedRelay] First BLE LC3 audio frame", {
+            console.log("[Relay] First BLE LC3 audio frame", {
               attemptId: id,
               sampleRate: event.sampleRate ?? 16000,
             })
@@ -269,19 +273,24 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
-export function createManagedWebRtcRelay(
+/** Whether this phone's relay sends SRT: the iPhone sends WHIP and RTMP(S) only, for now. */
+export function relaySendsSrt(): boolean {
+  const {Platform} = require("react-native") as typeof import("react-native")
+  return Platform.OS !== "ios"
+}
+
+export function createStreamRelay(
   options: RelayOptions,
   onStatus: (status: string, reason: string) => void,
   onFailure: (error: Error) => void,
   connected: () => boolean,
   deferredStop: () => void,
-): ManagedRelay {
-  // Load only for managed WHIP. Hosts using direct SRT/RTMP need no relay module.
+): Relay {
   const {requireNativeModule} = require("expo-modules-core") as typeof import("expo-modules-core")
   const {BgTimer} = require("../utils/timers") as typeof import("../utils/timers")
   const native = requireNativeModule<NativeRelay>("MentraGlassesMediaRelay")
   const {default: micSessionManager} = require("./MicSessionManager") as typeof import("./MicSessionManager")
-  return new ManagedWebRtcRelay(options, onStatus, onFailure, {
+  return new StreamRelay(options, onStatus, onFailure, {
     native,
     startGlasses: (request) => BluetoothSdk.startStream(request),
     stopGlasses: () => BluetoothSdk.stopStream(),
@@ -294,7 +303,7 @@ export function createManagedWebRtcRelay(
           microphone: {
             acquire: () =>
               micSessionManager.acquire({
-                owner: `engine:managed-relay:${options.streamId}`,
+                owner: `engine:stream-relay:${options.streamId}`,
                 source: "glasses",
                 useCase: "livestream",
               }).release,

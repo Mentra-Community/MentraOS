@@ -10,6 +10,8 @@ import com.mentra.glassesmedia.trace.MediaLog as Log
 import com.mentra.glassesmedia.network.*
 import com.mentra.glassesmedia.passthrough.PassthroughBridge
 import com.mentra.glassesmedia.publisher.PhoneWhipPublisher
+import com.mentra.glassesmedia.publisher.RelayPublisher
+import com.mentra.glassesmedia.publisher.RepackagingPublisher
 import com.mentra.glassesmedia.publisher.RelayPcmInput
 import com.mentra.glassesmedia.source.*
 import expo.modules.kotlin.Promise
@@ -26,7 +28,7 @@ class GlassesMediaRelayModule : Module() {
   private var activeId: String? = null
   private var network: ScopedSoftApNetwork? = null
   private var source: LocalWhipIngestSource? = null
-  private var publisher: PhoneWhipPublisher? = null
+  private var publisher: RelayPublisher? = null
   private var wakeLock: PowerManager.WakeLock? = null
   /** Keeps the Wi-Fi radio out of power save while it carries the glasses' video. */
   private var wifiLock: WifiManager.WifiLock? = null
@@ -50,11 +52,17 @@ class GlassesMediaRelayModule : Module() {
           val scoped = ScopedSoftApNetwork.shared(context).also { network = it }
           check(scoped.isAvailable()) { "The phone is not on the glasses network" }
           ScopedNetworkChangeDetector.registerRelayNetwork(scoped)
-          // Forward the glasses' encoded video untouched instead of decoding and encoding it again.
-          // Only when the caller asked, so an old caller and every other stream keep the re-encode.
-          val bridge = if (options["videoPassthrough"] == true) PassthroughBridge() else null
-          val outgoing = PhoneWhipPublisher(context, endpoint, options["captureAudio"] != false,
-            (options["bitrate"] as? Number)?.toInt() ?: 2_000_000, bridge) { state, reason -> emit(id, state, reason) }
+          // RTMP and SRT always carry the glasses' H.264 as it is. WHIP forwards it untouched only
+          // when the caller asked; otherwise the WHIP publisher encodes the decoded frames again.
+          val repackage = RelayPublisher.repackages(endpoint)
+          val bridge = if (repackage || options["videoPassthrough"] == true) PassthroughBridge() else null
+          val captureAudio = options["captureAudio"] != false
+          val outgoing: RelayPublisher = if (repackage) {
+            RepackagingPublisher(endpoint, captureAudio, bridge!!) { state, reason -> emit(id, state, reason) }
+          } else {
+            PhoneWhipPublisher(context, endpoint, captureAudio,
+              (options["bitrate"] as? Number)?.toInt() ?: 2_000_000, options["authToken"] as? String, bridge) { state, reason -> emit(id, state, reason) }
+          }
           publisher = outgoing
           val bleAudio = options["captureAudio"] != false && options["audioTransport"] == "ble-lc3"
           if (bleAudio) pcmInput.attach(id, outgoing::onPcm)

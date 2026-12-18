@@ -1,11 +1,55 @@
+diff --git a/node_modules/react-native/.bun-tag-d9ef020930f7bc4b b/.bun-tag-d9ef020930f7bc4b
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/react-native/.bun-tag-eb9056db70a03228 b/.bun-tag-eb9056db70a03228
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/scripts/cocoapods/spm.rb b/scripts/cocoapods/spm.rb
+index f49230270d1fc097293498031794b5420a1b6d22..359205bd6b97364fac8f80f45f507cd90241808d 100644
+--- a/scripts/cocoapods/spm.rb
++++ b/scripts/cocoapods/spm.rb
+@@ -95,6 +95,21 @@ class SPMManager
+         config_file.save_as(aggregate_target.xcconfig_path(config_name))
+       end
+     end
++
++    # Pods that import a flattened pod point at its old module map and Swift module paths in
++    # their own xcconfigs, already written by the time this hook runs.
++    installer.pod_targets.each do |pod_target|
++      Dir.glob(File.join(pod_target.support_files_dir.to_s, '*.xcconfig')).each do |path|
++        value = File.read(path)
++        updated_value = pod_names.reduce(value) do |acc, pod_name|
++          acc.gsub(
++            "${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}/#{pod_name}.modulemap",
++            "${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}.modulemap"
++          ).gsub("\"${PODS_CONFIGURATION_BUILD_DIR}/#{pod_name}\"", "\"${PODS_CONFIGURATION_BUILD_DIR}\"")
++        end
++        File.write(path, updated_value) if updated_value != value
++      end
++    end
+   end
+ 
+   # Creates a new object in the project with a UUID guaranteed not to collide
 diff --git a/sdks/hermes-engine/hermes-utils.rb b/sdks/hermes-engine/hermes-utils.rb
-index 71ef048..0610a80 100644
+index 71ef0481bbd49fd08c476804a9c03a0f4853a729..0610a8072af5e36a9fdb65e86f24fc88e557387c 100644
 --- a/sdks/hermes-engine/hermes-utils.rb
 +++ b/sdks/hermes-engine/hermes-utils.rb
-@@ -44,2 +44 @@ end
+@@ -41,8 +41,7 @@ end
+ # - To force a build from source, install the dependencies with:
+ # `RCT_BUILD_HERMES_FROM_SOURCE=true bundle exec pod install`
+ # If none of the two are provided, Cocoapods will check whether there is a
 -# release tarball for the current version on Maven. If not, it will fall back
 -# to building from the stable Hermes branch.
 +# release tarball for the current version on Maven. If not, build the tag shipped with React Native, never a moving branch.
-@@ -78 +77 @@ def hermes_source_type(version, react_native_path)
+ #
+ # Parameters:
+ # - version: current version of the pod
+@@ -75,7 +74,7 @@ def hermes_source_type(version, react_native_path)
+         return HermesEngineSourceType::DOWNLOAD_PREBUILD_RELEASE_TARBALL
+     end
+ 
 -    return HermesEngineSourceType::BUILD_FROM_GITHUB_STABLE_BRANCH
 +    return HermesEngineSourceType::BUILD_FROM_GITHUB_TAG
+ end
+ 
+ def override_hermes_dir_envvar_defined()

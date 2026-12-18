@@ -65,6 +65,10 @@ afterEvaluate {
   }
 }
 
+repositories {
+  maven { url 'https://jitpack.io' }
+}
+
 dependencies {
   implementation project(':mentra-bluetooth-sdk')
   coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
@@ -73,6 +77,10 @@ dependencies {
   // Same libwebrtc AAR as @livekit/react-native-webrtc so Gradle dedupes instead
   // of shipping two WebRTC stacks. P4 confirms remote AudioTrackSink.
   implementation 'io.github.webrtc-sdk:android:137.7151.05'
+  // RTMP(S) and SRT muxers fed the glasses' H.264 as it is, and the AAC encoder for their audio.
+  implementation 'com.github.pedroSG94.RootEncoder:rtmp:2.8.2'
+  implementation 'com.github.pedroSG94.RootEncoder:srt:2.8.2'
+  implementation 'com.github.pedroSG94.RootEncoder:encoder:2.8.2'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.mockito:mockito-core:5.11.0'
   testImplementation 'org.assertj:assertj-core:3.24.2'
