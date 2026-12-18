@@ -67,7 +67,7 @@
             "deploymentTarget": "16.4"
           },
           "android": {
-            "minSdkVersion": 28,
+            "minSdkVersion": 29,
             "enableMinifyInReleaseBuilds": false,
             "usesCleartextTraffic": true,
             "packagingOptions": {
