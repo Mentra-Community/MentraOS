@@ -19,7 +19,7 @@ const releaseEnv = {BRANCH: "dev", REPOSITORY: "Mentra-Community/MentraOS", RUN_
   RUN_ATTEMPT: "1", SHA: sha, COMMIT_MESSAGE: "Merge pull request #1152", COMMIT_AUTHOR: "someone", RELEASE_IDENTITY: "3.4.0-dev.12",
   FINALIZE_RESULT: "success", ANDROID_RESULT: "success", IOS_RESULT: "success", OTA_RESULT: "success",
   MOBILE_APK_URL: `${rcdn}/mentra.apk`, IPHONE_MANIFEST_URL: `${rcdn}/i.plist`, IPHONE_SHARE_URL: `${rcdn}/i.html`, MAC_URL: `${rcdn}/m.zip`,
-  OTA_MANIFEST_URL: `${rcdn}/ota.json`, EXAMPLE_APK_URL: `${rcdn}/example.apk`, EXAMPLE_TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/x"}
+  OTA_MANIFEST_URL: `${rcdn}/ota.json`, EXAMPLES_RESULT: "success", EXAMPLE_APK_URL: `${rcdn}/example.apk`, EXAMPLE_TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/x"}
 const manifest = (releaseVersion) => ({releaseVersion, apps: {"com.mentra.asg_client": {versionName: "3.4.0", versionCode: 340012}},
   bes_firmware: {version: "26.11.4.0"}, mtk_full_ota: {end_firmware: "MentraLive_20261101.0"}})
 const jobs = {jobs: [{id: 77, name: "Mobile / Build and distribute coordinated iOS app", conclusion: "failure", steps: []}]}

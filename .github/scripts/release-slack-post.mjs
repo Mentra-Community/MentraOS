@@ -158,9 +158,11 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
       ...(waiting ? [`Once the stores approve it and it's released there, anyone can press Publish and run it on main with version ${name}`] : []),
     ],
     actions: waiting ? [{label: ":rocket: Publish", url: env.PUBLISH_URL}] : [],
-    apps: [{name: "Mentra", installs: mentra}, {name: "Bluetooth example", installs: example},
-      // Mentra QC only when the release built the examples: a release that skips them (production) has no QC to miss.
-      ...(env.EXAMPLES_RESULT && env.EXAMPLES_RESULT !== "skipped" ? [{name: "Mentra QC", installs: qc, platforms: ["Android"]}] : [])],
+    apps: [{name: "Mentra", installs: mentra},
+      // The Bluetooth example and Mentra QC only when the release built the examples: a release that skips them
+      // (production) has none to miss.
+      ...(env.EXAMPLES_RESULT && env.EXAMPLES_RESULT !== "skipped"
+        ? [{name: "Bluetooth example", installs: example}, {name: "Mentra QC", installs: qc, platforms: ["Android"]}] : [])],
     docs: DOCS[env.BRANCH],
     ...ota,
     problems: [

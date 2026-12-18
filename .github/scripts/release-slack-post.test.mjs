@@ -184,9 +184,9 @@ test("posts once to the channel's webhook, and skips a channel without one", asy
   assert.match(log.mock.calls.map((call) => call.arguments[0]).join("\n"), /DEV_SLACK_WEBHOOK_URL is not set[\s\S]*branch main/)
 })
 
-test("a release that skips the examples has no Mentra QC button and nothing missing for it", async () => {
+test("a release that skips the examples has no Bluetooth example or Mentra QC button and nothing missing for them", async () => {
   const post = await releasePost({...env, EXAMPLES_RESULT: "skipped"}, {check: ok, fetchImpl: async (url) => (url === env.OTA_MANIFEST_URL ? json(manifest) : assert.fail(`Unexpected request ${url}`))})
-  assert.doesNotMatch(text(post), /Mentra QC/)
+  assert.doesNotMatch(text(post), /Mentra QC|Bluetooth example/)
 })
 
 test("production submitted to the stores waits with a Publish button, not a failure", async () => {
