@@ -117,7 +117,7 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
   const apk = env.MOBILE_APK_URL || (env.MOBILE_ASSET_BASE_URL && env.APK_NAME ? `${env.MOBILE_ASSET_BASE_URL}/${env.APK_NAME}` : undefined)
   const apple = env.IPHONE_MANIFEST_URL && (await Promise.all([env.IPHONE_MANIFEST_URL, env.IPHONE_SHARE_URL, env.MAC_URL].map((url) => check(url)))).every(Boolean)
   // Android and iOS for each app, the store's install when the build has no page of its own, then macOS.
-  const [mentra, example, ota, problem] = await Promise.all([
+  const [mentra, example, qc, ota, problem] = await Promise.all([
     Promise.all([
       slot("Android", [apk, env.PLAY_INSTALL_URL], android, check),
       // TestFlight once testers can install it, not while its beta review is pending or skipped.
@@ -131,6 +131,8 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
       // The example's App Store job exports its registered-device iPhone and Mac downloads.
       slot("macOS", [env.EXAMPLE_MAC_URL], env.EXAMPLE_TESTFLIGHT_RESULT, check),
     ]),
+    // Mentra QC, Android only, builds with the examples.
+    Promise.all([slot("Android", [env.QC_APK_URL], env.EXAMPLES_RESULT, check)]),
     glasses(env, fetchImpl),
     env.FINALIZE_RESULT === "success" || waiting || env.RELEASE_SCOPE === "examples" ? undefined : releaseFailureDetail(env, fetchImpl),
   ])
@@ -156,7 +158,9 @@ export async function releasePost(env, {check = reachable, fetchImpl = fetch} = 
       ...(waiting ? [`Once the stores approve it and it's released there, anyone can press Publish and run it on main with version ${name}`] : []),
     ],
     actions: waiting ? [{label: ":rocket: Publish", url: env.PUBLISH_URL}] : [],
-    apps: [{name: "Mentra", installs: mentra}, {name: "Bluetooth example", installs: example}],
+    apps: [{name: "Mentra", installs: mentra}, {name: "Bluetooth example", installs: example},
+      // Mentra QC only when the release built the examples: a release that skips them (production) has no QC to miss.
+      ...(env.EXAMPLES_RESULT && env.EXAMPLES_RESULT !== "skipped" ? [{name: "Mentra QC", installs: qc, platforms: ["Android"]}] : [])],
     docs: DOCS[env.BRANCH],
     ...ota,
     problems: [

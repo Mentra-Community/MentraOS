@@ -107,8 +107,8 @@ function prInstalls({android, androidError, apple, appleError}) {
 
 /** The #pr-builds post. `details` is the PR comment, which lists everything the post leaves out. */
 export function prBuildPost({pr, sha, androidUrl, targets, androidRunUrl, error, errorRunUrl, ios, backend,
-  unverifiedBackend = [], example, hasExample = Boolean(example), details = pr.html_url}) {
-  const ready = !error && !ios?.error && !example?.error
+  unverifiedBackend = [], example, qc, hasExample = Boolean(example), details = pr.html_url}) {
+  const ready = !error && !ios?.error && !example?.error && !qc?.error
   const title = ready ? "✅ PR build ready to test" : "⚠️ PR build incomplete"
   return buildPost({
     text: `${title}: #${pr.number} ${slackText(pr.title, 200)} (${sha.slice(0, 7)})`,
@@ -125,7 +125,9 @@ export function prBuildPost({pr, sha, androidUrl, targets, androidRunUrl, error,
         apple: ios?.assets && {iphone: ios.assets.install ?? ios.assets.iphone, mac: ios.macInstallUrl ?? ios.assets.mac}})},
       // The Bluetooth example, right after the Mentra App, in the repository that builds it.
       ...(hasExample ? [{name: "Bluetooth example", installs: prInstalls({android: example?.androidUrl, androidError: example?.error,
-        apple: example && {iphone: example.iphoneUrl, mac: example.macUrl}, appleError: example?.error})}] : []),
+        apple: example && {iphone: example.iphoneUrl, mac: example.macUrl}, appleError: example?.error})},
+      // Mentra QC, the Mentra Live 2 factory check, built beside it for Android only.
+      {name: "Mentra QC", platforms: ["Android"], installs: prInstalls({android: qc?.androidUrl, androidError: qc?.error})}] : []),
     ],
     docs: DOCS[pr.base.ref],
     glasses: !error && targets ? targets : undefined,
@@ -133,14 +135,15 @@ export function prBuildPost({pr, sha, androidUrl, targets, androidRunUrl, error,
       ...(error ? [{text: `*Android:* ${slackText(error, 200)}`, url: errorRunUrl ?? androidRunUrl}] : []),
       ...(ios?.error ? [{text: `*iPhone / Mac:* ${slackText(ios.error, 200)}`, url: ios.runUrl}] : []),
       ...(example?.error ? [{text: `*Bluetooth example:* ${slackText(example.error, 200)}`, url: example.runUrl}] : []),
+      ...(qc?.error ? [{text: `*Mentra QC:* ${slackText(qc.error, 200)}`, url: qc.runUrl}] : []),
     ],
   })
 }
 
 /** The PR comment: the post's details page, with every download, the glasses' OTA files and the logs. */
 export function prBuildComment({identity, sha, androidUrl, manifestUrl, targets, androidRunUrl, asgRunUrl, error, ios,
-  backend, example, changedBackends = []}) {
-  const incomplete = Boolean(error || ios.error || example?.error)
+  backend, example, qc, changedBackends = []}) {
+  const incomplete = Boolean(error || ios.error || example?.error || qc?.error)
   const links = (items) => items.map(([label, url]) => `[${label}](${url})`).join(" · ")
   const lines = [
     `**Mentra App:** ${error || links([["Download Android APK", androidUrl]])}`,
@@ -157,6 +160,7 @@ export function prBuildComment({identity, sha, androidUrl, manifestUrl, targets,
       ...(example.iphoneUrl ? [["Install on iPhone", example.iphoneUrl]] : []),
       ...(example.macUrl ? [["Install on Mac", example.macUrl]] : []),
     ])}`] : []),
+    ...(qc ? [`**Mentra QC:** ${qc.error || links([["Download Android APK", qc.androidUrl]])}`] : []),
     ...(!error && targets
       ? [`**Glasses:** ASG ${targets.asg.versionName} (build ${targets.asg.versionCode}) · BES ${targets.bes} · MTK ${targets.mtk}${
           targets.live2 ? ` · Mentra Live 2 system ${targets.live2.system} · BES ${targets.live2.bes}` : ""} · ${links([
@@ -205,6 +209,8 @@ const producers = {
   // The Bluetooth example app, which the monorepo builds beside the Mentra App.
   example: {workflow: "mentra-app-android-build.yml", jobs: ["example"]},
   exampleIos: {workflow: "mentra-app-ios-build.yml", jobs: ["example", "example-publish"]},
+  // Mentra QC, which it builds beside the example, for Android only.
+  qc: {workflow: "mentra-app-android-build.yml", jobs: ["qc"]},
 }
 
 async function readBuild(github, context, pr, sha, lane) {
@@ -290,14 +296,15 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
   const changedBackends = changedMiniappBackends(files)
   const ios = {required: iosBuildRequired(files, `${repo.owner}/${repo.repo}`)}
   const monorepo = `${repo.owner}/${repo.repo}` === MONOREPO
-  const [androidBuild, asgBuild, iosBuild, exampleBuild, exampleIosBuild] = await Promise.all([
+  const [androidBuild, asgBuild, iosBuild, exampleBuild, exampleIosBuild, qcBuild] = await Promise.all([
     readBuild(github, context, pr, sha, "android"),
     readBuild(github, context, pr, sha, "asg"),
     ios.required ? readBuild(github, context, pr, sha, "ios") : undefined,
     monorepo ? readBuild(github, context, pr, sha, "example") : undefined,
     monorepo && ios.required ? readBuild(github, context, pr, sha, "exampleIos") : undefined,
+    monorepo ? readBuild(github, context, pr, sha, "qc") : undefined,
   ])
-  const builds = [androidBuild, asgBuild, iosBuild, exampleBuild, exampleIosBuild].filter(Boolean)
+  const builds = [androidBuild, asgBuild, iosBuild, exampleBuild, exampleIosBuild, qcBuild].filter(Boolean)
   if (builds.some((build) => build.pending)) {
     core.info("Build/publication still pending; its completion will reconcile the notification.")
     return
@@ -407,28 +414,28 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
       error = failure.message
     }
   }
-  // The Bluetooth example app's downloads, from its receipts, verified as the Mentra App's.
-  const example = exampleBuild && {}
-  if (example && exampleBuild.conclusion !== "success") {
-    example.error = `Android build ${exampleBuild.conclusion}; no download is available.`
-    example.runUrl = exampleBuild.run.html_url
-  } else if (example) {
+  // An examples-workspace app's APK (`app` is a key of PR_APPS in pr-mobile-build.mjs), from its receipt, verified as
+  // the Mentra App's: `{androidUrl, archiveSha256}`, or `{error, runUrl}`.
+  const verifyExampleAndroid = async (build, app) => {
+    if (build.conclusion !== "success")
+      return {error: `Android build ${build.conclusion}; no download is available.`, runUrl: build.run.html_url}
     try {
-      const coordinates = {pr: pr.number, sha, runId: exampleBuild.run.id, attempt: exampleBuild.attempt}
+      const coordinates = {pr: pr.number, sha, runId: build.run.id, attempt: build.attempt}
       const receipt = await (await request(artifactUrl(MONOREPO, "pr-builds",
-        androidReceiptName(pr.number, sha, coordinates.runId, coordinates.attempt, false, "example")))).json()
-      const asset = validateAndroidReceipt(receipt, {...coordinates, repository: MONOREPO, app: "example"}).android
+        androidReceiptName(pr.number, sha, coordinates.runId, coordinates.attempt, false, app)))).json()
+      const asset = validateAndroidReceipt(receipt, {...coordinates, repository: MONOREPO, app}).android
       if (receipt.app.backend !== backend) throw new Error(mismatch("Android", receipt.app.backend))
       const url = artifactUrl(MONOREPO, "pr-builds", asset.name)
       if (Number((await request(url, "HEAD")).headers.get("content-length")) !== asset.size)
         throw new Error("Published Android APK size disagrees with its receipt")
-      example.androidUrl = url
-      example.archiveSha256 = asset.sha256
+      return {androidUrl: url, archiveSha256: asset.sha256}
     } catch (failure) {
-      example.error = failure.message
-      example.runUrl = exampleBuild.run.html_url
+      return {error: failure.message, runUrl: build.run.html_url}
     }
   }
+  // The Bluetooth example app's and Mentra QC's downloads.
+  const example = exampleBuild && await verifyExampleAndroid(exampleBuild, "example")
+  const qc = qcBuild && await verifyExampleAndroid(qcBuild, "qc")
   if (example && exampleIosBuild) {
     const apple = {}
     if (exampleIosBuild.conclusion !== "success") apple.error = `iOS ${exampleIosBuild.conclusion}; downloads are not ready.`
@@ -447,7 +454,7 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
     per_page: 100,
   })
   const comment = comments.find((item) => item.user?.type === "Bot" && item.body?.startsWith(marker))
-  const incomplete = Boolean(error || ios.error || example?.error)
+  const incomplete = Boolean(error || ios.error || example?.error || qc?.error)
   const publicationIdentity = builds
     .map((build) => `${build.run.id}-${build.attempt}`)
     .join(":")
@@ -467,7 +474,7 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
   // A verified APK binds its immutable hash; an unverified backend is distinct so a
   // later notification can replace it once its receipt verifies.
   const identity = `${buildIdentity}${android.receiptUnavailable ? ":android-receipt-unavailable" : android.archiveSha256 ? `:android-${android.archiveSha256}` : ""}${
-    example?.archiveSha256 ? `:example-${example.archiveSha256}` : ""}`
+    example?.archiveSha256 ? `:example-${example.archiveSha256}` : ""}${qc?.archiveSha256 ? `:qc-${qc.archiveSha256}` : ""}`
   if (comment?.body.includes(`<!-- ${identity} -->`)) {
     core.info("This PR revision's notification was already delivered.")
     return
@@ -486,6 +493,7 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
     error,
     ios,
     example,
+    qc,
     backend: android.backend ?? ios.backend,
   }
   await postToWebhook(webhook, prBuildPost({
@@ -503,4 +511,5 @@ export async function notifyPrBuilds({github, context, core, fetchImpl = fetch})
   if (error) core.warning(error)
   if (ios.error) core.warning(ios.error)
   if (example?.error) core.warning(example.error)
+  if (qc?.error) core.warning(qc.error)
 }

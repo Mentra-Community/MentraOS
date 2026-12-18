@@ -7,7 +7,7 @@ import {androidInstallUrl} from "./release-artifact-storage.mjs"
 //
 //   ✅ PR #123 ready to test: <title>                         [Details]
 //   feature → dev · by someone · abc1234 · Dev backend
-//   [🤖 Mentra] [🍎 Mentra] [🤖 Bluetooth example] [🍎 Bluetooth example] [📚 Docs]
+//   [🤖 Mentra] [🍎 Mentra] [🤖 Bluetooth example] [🍎 Bluetooth example] [🤖 Mentra QC] [📚 Docs]
 //   ➖ Missing: 🍎 Bluetooth example (failed)
 //   🕶️ ASG 3.4.0 (build 340) · BES 26.11.4.0 · MTK MentraLive_20261101 · Live 2 V1.2 · BES 26.11.4.0
 //   ⚠️ <each problem, with its logs>                         [Logs]
@@ -46,15 +46,15 @@ export const DOCS = {
 const installable = (url) => /^https:\/\//.test(url ?? "")
 
 /**
- * Mentra, then the Bluetooth example, each `{name, installs: [{platform, url?, missing?}]}`, with the same
- * slots: Android and iOS, and macOS when either app built it. Each is labelled by the app's name and
- * its platform in words. A slot without an HTTPS URL is missing, for `missing`'s reason. Mentra's buttons
- * stand out.
+ * Mentra, then the Bluetooth example and Mentra QC, each `{name, installs: [{platform, url?, missing?}], platforms?}`,
+ * with the same slots: Android and iOS, and macOS when any app built it, or only the `platforms` an app is built for
+ * (Mentra QC: Android). Each is labelled by the app's name and its platform in words. A slot without an HTTPS URL is
+ * missing, for `missing`'s reason. Mentra's buttons stand out.
  */
 export function installSlots(apps) {
   const platforms = ["Android", "iOS",
     ...(apps.some(({installs}) => installs.some(({platform, url}) => platform === "macOS" && installable(url))) ? ["macOS"] : [])]
-  return apps.flatMap(({name, installs}, index) => platforms.map((platform) => {
+  return apps.flatMap(({name, installs, platforms: only = platforms}, index) => platforms.filter((platform) => only.includes(platform)).map((platform) => {
     const install = installs.find((entry) => entry.platform === platform)
     return {label: `${name} on ${platform}`, name, platform, primary: !index,
       ...(installable(install?.url) ? {url: install.url} : {missing: install?.missing ?? "not built"})}
@@ -105,7 +105,7 @@ export const glassesLine = ({asg, bes, mtk, live2}) =>
  * `docs` adds a Docs button after the installs. Problems past Slack's 50 blocks to a message are counted, for
  * Details to show.
  * @param {{text: string, title: string, details?: string, facts?: string[],
- *   apps?: {name: string, installs: {platform: string, url?: string, missing?: string}[]}[], docs?: string,
+ *   apps?: {name: string, installs: {platform: string, url?: string, missing?: string}[], platforms?: string[]}[], docs?: string,
  *   glasses?: {asg: {versionName: string, versionCode: number}, bes: string, mtk: string, live2?: {system: string, bes: string}},
  *   glassesNote?: string,
  *   problems?: {text: string, url?: string, icon?: string}[]}} post

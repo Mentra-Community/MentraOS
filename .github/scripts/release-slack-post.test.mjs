@@ -42,14 +42,16 @@ const missing = (post) => post.blocks.find((block) => block.type === "context" &
 test("a finished release is a title, one row of buttons and the glasses versions", async () => {
   const post = await releasePost({...env, ANDROID_VERSION_CODE: "304000123", IOS_BUILD_NUMBER: "304000120",
     EXAMPLES_RESULT: "success", EXAMPLE_APK_URL: `${cdn}/example.apk`, EXAMPLE_TESTFLIGHT_RESULT: "success",
-    EXAMPLE_TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/abc", EXAMPLE_MAC_URL: `${cdn}/example-mac.zip`},
+    EXAMPLE_TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/abc", EXAMPLE_MAC_URL: `${cdn}/example-mac.zip`,
+    QC_APK_URL: `${cdn}/mentra-qc.apk`},
   {check: ok, fetchImpl: otaOnly})
   assert.deepEqual(post.blocks.map((block) => block.type), ["section", "context", "actions", "context"])
   assert.equal(post.blocks[0].text.text, "*✅ Dev 3.2.0-dev.265 released*")
   assert.equal(post.blocks[0].accessory.url, "https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v3.2.0-dev.265")
   assert.equal(post.blocks[1].elements[0].text, "aaaaaaa Ship the &lt;thing&gt; &amp; more · by Someone · Android 304000123 · iOS 304000120")
   assert.deepEqual(buttons(post), ["Install Mentra on Android", "Install Mentra on iOS", "Install Mentra on macOS",
-    "Install Bluetooth example on Android", "Install Bluetooth example on iOS", "Install Bluetooth example on macOS", ":books: Docs"])
+    "Install Bluetooth example on Android", "Install Bluetooth example on iOS", "Install Bluetooth example on macOS",
+    "Install Mentra QC on Android", ":books: Docs"])
   assert.match(post.blocks[3].elements[0].text, /ASG \*3\.2\.0\* \(build 302000265\) · BES \*26\.9\.21\.1\* · MTK \*MentraLive_20260915\.0\*/)
   // No inline links anywhere: every URL is a button's.
   assert.doesNotMatch(text(post), /<https?:|itms-services/)
@@ -59,16 +61,19 @@ test("both apps get Android and iOS, the store's when there is no page, and the 
   const stores = {...env, MOBILE_APK_URL: "", IPHONE_MANIFEST_URL: "", PLAY_INSTALL_URL: "https://play.google.com/apps/test/x",
     TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/app", TESTFLIGHT_DISTRIBUTION_STATUS: "available", EXAMPLES_RESULT: "success",
     EXAMPLE_GOOGLE_PLAY_INSTALL_URL: "https://play.google.com/apps/test/y", EXAMPLE_TESTFLIGHT_RESULT: "success",
-    EXAMPLE_TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/abc", DOCS_URL: "https://docs-dev.mentraglass.com/example"}
+    EXAMPLE_TESTFLIGHT_INSTALL_URL: "https://testflight.apple.com/join/abc", DOCS_URL: "https://docs-dev.mentraglass.com/example",
+    QC_APK_URL: `${cdn}/mentra-qc.apk`}
   for (const [BRANCH, docs] of [["dev", "https://docs-dev.mentraglass.com"], ["staging", "https://docs-beta.mentraglass.com"]]) {
     const post = await releasePost({...stores, BRANCH}, {check: ok, fetchImpl: otaOnly})
     const actions = post.blocks.find((block) => block.type === "actions").elements
     assert.deepEqual(actions.map(({text, url}) => [text.text, url]), [
       ["Install Mentra on Android", stores.PLAY_INSTALL_URL], ["Install Mentra on iOS", stores.TESTFLIGHT_INSTALL_URL],
       ["Install Bluetooth example on Android", stores.EXAMPLE_GOOGLE_PLAY_INSTALL_URL],
-      ["Install Bluetooth example on iOS", stores.EXAMPLE_TESTFLIGHT_INSTALL_URL], [":books: Docs", docs]])
+      ["Install Bluetooth example on iOS", stores.EXAMPLE_TESTFLIGHT_INSTALL_URL],
+      ["Install Mentra QC on Android", `${cdn}/android.html?file=mentra-qc.apk`],
+      [":books: Docs", docs]])
     // The Mentra App's buttons stand out from the example's.
-    assert.deepEqual(actions.map((button) => button.style), ["primary", "primary", undefined, undefined, undefined])
+    assert.deepEqual(actions.map((button) => button.style), ["primary", "primary", undefined, undefined, undefined, undefined])
     assert.equal(missing(post), undefined)
   }
 })
@@ -93,7 +98,7 @@ test("a slot without an install shows as missing, with why", async () => {
   const failed = await releasePost({...env, IOS_RESULT: "failure", EXAMPLES_RESULT: "failure", EXAMPLE_TESTFLIGHT_RESULT: "skipped"},
     {check: async (url) => url === env.MOBILE_APK_URL, fetchImpl: otaOnly})
   assert.deepEqual(buttons(failed), ["Install Mentra on Android", ":books: Docs"])
-  assert.equal(missing(failed), ":heavy_minus_sign: Missing: Mentra on iOS (failed) · Bluetooth example on Android (failed) · Bluetooth example on iOS (not built)")
+  assert.equal(missing(failed), ":heavy_minus_sign: Missing: Mentra on iOS (failed) · Bluetooth example on Android (failed) · Bluetooth example on iOS (not built) · Mentra QC on Android (failed)")
   // Apple installs need their manifest, page and Mac app; a published URL that does not answer is not published.
   const unanswered = await releasePost({...env, EXAMPLES_RESULT: "success", EXAMPLE_APK_URL: `${cdn}/example.apk`},
     {check: async (url) => url !== env.MAC_URL && url !== `${cdn}/example.apk`, fetchImpl: otaOnly})
@@ -177,6 +182,11 @@ test("posts once to the channel's webhook, and skips a channel without one", asy
   await notifyRelease({...env, BRANCH: "main"}, {check: ok, fetchImpl})
   assert.equal(requests.length, 1)
   assert.match(log.mock.calls.map((call) => call.arguments[0]).join("\n"), /DEV_SLACK_WEBHOOK_URL is not set[\s\S]*branch main/)
+})
+
+test("a release that skips the examples has no Mentra QC button and nothing missing for it", async () => {
+  const post = await releasePost({...env, EXAMPLES_RESULT: "skipped"}, {check: ok, fetchImpl: async (url) => (url === env.OTA_MANIFEST_URL ? json(manifest) : assert.fail(`Unexpected request ${url}`))})
+  assert.doesNotMatch(text(post), /Mentra QC/)
 })
 
 test("production submitted to the stores waits with a Publish button, not a failure", async () => {

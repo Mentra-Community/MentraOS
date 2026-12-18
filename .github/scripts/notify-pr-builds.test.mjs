@@ -228,7 +228,8 @@ function harness(options = {}) {
           : JSON.stringify(url.includes("mentra-ios-pr-") ? state.receipt
             : url.includes("mentra-android-pr-") ? state.androidReceipt
             : url.includes("mentra-example-android-pr-") ? state.exampleReceipt
-            : url.includes("mentra-example-ios-pr-") ? state.exampleIosReceipt : manifest),
+            : url.includes("mentra-example-ios-pr-") ? state.exampleIosReceipt
+            : url.includes("mentra-qc-android-pr-") ? state.qcReceipt : manifest),
       {
         status:
           (state.missingMac && url.endsWith(".zip")) || (state.missingInstall && url.endsWith(".html")) ||
@@ -878,17 +879,21 @@ test("names the miniapps whose backend a PR changes, once each", () => {
 })
 
 test("the Bluetooth example's buttons follow the Mentra App's, and its failure is its own problem", () => {
-  const post = (example, base = "dev") => buildPost({pr: {...pr, base: {ref: base}}, sha, androidUrl: "https://example.com/a.apk",
-    targets, androidRunUrl: run.html_url, ios: {}, backend: "dev", example, hasExample: true})
-  const ready = post({androidUrl: "https://example.com/example.apk", iphoneUrl: "https://example.com/example.html"})
+  const post = (example, base = "dev", qc) => buildPost({pr: {...pr, base: {ref: base}}, sha, androidUrl: "https://example.com/a.apk",
+    targets, androidRunUrl: run.html_url, ios: {}, backend: "dev", example, qc, hasExample: true})
+  const ready = post({androidUrl: "https://example.com/example.apk", iphoneUrl: "https://example.com/example.html"}, "dev",
+    {androidUrl: "https://example.com/qc.apk"})
   assert.deepEqual(installButtonsOf(ready).map((button) => [button.text.text, button.style]),
-    [["Install Mentra on Android", "primary"], ["Install Bluetooth example on Android", undefined], ["Install Bluetooth example on iOS", undefined]])
+    [["Install Mentra on Android", "primary"], ["Install Bluetooth example on Android", undefined], ["Install Bluetooth example on iOS", undefined],
+      ["Install Mentra QC on Android", undefined]])
   assert.doesNotMatch(ready.text, /incomplete/)
   // Each app has the same slots: one without an install shows as missing, with why.
   const missing = (post) => JSON.stringify(post.blocks.find((block) => /Missing:/.test(block.elements?.[0].text ?? "")))
   assert.match(missing(ready), /Missing: Mentra on iOS \(not built for this PR\)"/)
+  // Without its APK, Mentra QC has no button: Android is its only slot.
   const notBuilt = post(undefined)
   assert.deepEqual(installButtonsOf(notBuilt).map((button) => button.text.text), ["Install Mentra on Android"])
+  assert.match(missing(notBuilt), / · Mentra QC on Android \(not built for this PR\)"/)
   assert.match(missing(notBuilt), /Missing: Mentra on iOS \(not built for this PR\) · Bluetooth example on Android \(not built for this PR\) · Bluetooth example on iOS/)
   // The Docs button opens the docs root of the channel the PR merges into.
   const docs = (base) => post(undefined, base).blocks.find((block) => block.type === "actions").elements.at(-1)
@@ -912,7 +917,9 @@ test("the monorepo lists the Bluetooth example app's downloads right after the M
       artifacts: {android: {...androidReceipt("dev", "f".repeat(64)).artifacts.android, name: `mentra-example-android-pr-123-${sha}-2-1.apk`}}},
     exampleIosReceipt: {...iosReceipt, artifacts: Object.fromEntries(Object.entries(iosReceipt.artifacts).map(([kind, asset]) =>
       [kind, {...asset, name: asset.name.replace("mentra-", "mentra-example-")}]))},
-    jobs: {2: [job("build"), job("example", androidResult)], 3: [job("build"), job("publish"), job("example"), job("example-publish", iosResult)]},
+    qcReceipt: {...androidReceipt("dev", "e".repeat(64)), app: {...androidReceipt().app, packageId: "com.mentra.qc", otaManifestUrl: ota},
+      artifacts: {android: {...androidReceipt("dev", "e".repeat(64)).artifacts.android, name: `mentra-qc-android-pr-123-${sha}-2-1.apk`}}},
+    jobs: {2: [job("build"), job("example", androidResult), job("qc")], 3: [job("build"), job("publish"), job("example"), job("example-publish", iosResult)]},
   })
   const inMonorepo = (h) => ({...h.args, context: {...h.args.context, repo: {owner: "Mentra-Community", repo: "Mentra"}}})
   const ready = harness(options("success"))
@@ -920,11 +927,13 @@ test("the monorepo lists the Bluetooth example app's downloads right after the M
   assert.match(ready.posts[0].text, /ready to test/)
   const buttons = installButtonsOf(ready.posts[0])
   assert.deepEqual(buttons.map((button) => button.text.text), ["Install Mentra on Android", "Install Mentra on iOS", "Install Mentra on macOS",
-    "Install Bluetooth example on Android", "Install Bluetooth example on iOS", "Install Bluetooth example on macOS"])
+    "Install Bluetooth example on Android", "Install Bluetooth example on iOS", "Install Bluetooth example on macOS", "Install Mentra QC on Android"])
   assert.match(buttons[3].url, new RegExp(`mentra-example-android-pr-123-${sha}-2-1\\.apk$`))
+  assert.match(buttons[6].url, new RegExp(`mentra-qc-android-pr-123-${sha}-2-1\\.apk$`))
   assert.match(buttons[5].url, new RegExp(`mentra-example-ios-mac-pr-123-${sha}-3-1\\.zip$`))
   assert.match(ready.written[0].body, /\*\*Bluetooth example:\*\* \[Download Android APK\]\(.*mentra-example-android-pr-123-.*\) · \[Install on iPhone\]/)
-  assert.match(ready.written[0].body, /:example-f{64} -->/)
+  assert.match(ready.written[0].body, /\*\*Mentra QC:\*\* \[Download Android APK\]\(.*mentra-qc-android-pr-123-.*\)/)
+  assert.match(ready.written[0].body, /:example-f{64}:qc-e{64} -->/)
 
   // Each failure shows as the example's, and the Mentra App's downloads stay.
   for (const [failed, message] of [[harness(options("failure")), /Bluetooth example:\* Android build failure/],

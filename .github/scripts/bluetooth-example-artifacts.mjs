@@ -9,8 +9,12 @@
 // its App Store job exports (release-example-testflight.yml), take its prefix
 // and the Mentra App's suffixes (coordinated-install-downloads.mjs).
 //
-//   names  prints each file name, one per line
-//   urls   writes <key>_name and <key>_url outputs (keys in snake_case)
+// Mentra QC's APK, which only the monorepo's release builds
+// (release-examples.yml), has a name and URL too, for Slack; it is not one of
+// the examples the release page lists or MentraOS's examples workflow uploads.
+//
+//   names  prints each example's file name, one per line
+//   urls   writes <key>_name and <key>_url outputs (keys in snake_case), QC's included
 import {appendFileSync, readFileSync} from "node:fs"
 import path from "node:path"
 import {fileURLToPath} from "node:url"
@@ -26,8 +30,10 @@ export const EXAMPLE_ARTIFACTS = Object.freeze([
   {key: "ios", prefix: "mentra-example-ios", suffix: "-unsigned.ipa", contentType: "application/octet-stream"},
 ])
 
+export const QC_ARTIFACT = Object.freeze({key: "qc", prefix: "mentra-qc", suffix: ".apk", contentType: APK})
+
 export function exampleArtifactName(key, releaseIdentity) {
-  const artifact = EXAMPLE_ARTIFACTS.find((candidate) => candidate.key === key)
+  const artifact = [...EXAMPLE_ARTIFACTS, QC_ARTIFACT].find((candidate) => candidate.key === key)
   if (!artifact) throw new Error(`Unknown example artifact ${key}`)
   if (!/^\d+\.\d+\.\d+(?:-(?:dev|beta)\.[1-9]\d*)?$/.test(releaseIdentity || "")) {
     throw new Error(`Invalid release identity ${JSON.stringify(releaseIdentity)}`)
@@ -35,9 +41,9 @@ export function exampleArtifactName(key, releaseIdentity) {
   return `${artifact.prefix}-${releaseIdentity}${artifact.suffix}`
 }
 
-// Each example of the release, with its URL in the release's container.
-export function exampleArtifacts(plan, repository) {
-  return EXAMPLE_ARTIFACTS.map(({key}) => {
+// Each example of the release (or each of `artifacts`), with its URL in the release's container.
+export function exampleArtifacts(plan, repository, artifacts = EXAMPLE_ARTIFACTS) {
+  return artifacts.map(({key}) => {
     const name = exampleArtifactName(key, plan.releaseIdentity)
     return {key, name, url: artifactUrl(repository, plan.artifactContainerTag, name)}
   })
@@ -48,13 +54,13 @@ function main() {
   const args = {}
   for (let index = 0; index < rest.length; index += 2) args[rest[index].replace(/^--/, "")] = rest[index + 1]
   const plan = JSON.parse(readFileSync(path.resolve(args.plan), "utf8"))
-  const artifacts = exampleArtifacts(plan, args.repository || "Mentra-Community/MentraOS")
+  const repository = args.repository || "Mentra-Community/MentraOS"
   if (command === "names") {
-    for (const {name} of artifacts) console.log(name)
+    for (const {name} of exampleArtifacts(plan, repository)) console.log(name)
     return
   }
   if (command !== "urls") throw new Error(`Unknown command ${JSON.stringify(command)}`)
-  const lines = artifacts.flatMap(({key, name, url}) => {
+  const lines = exampleArtifacts(plan, repository, [...EXAMPLE_ARTIFACTS, QC_ARTIFACT]).flatMap(({key, name, url}) => {
     const id = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)
     return [`${id}_name=${name}`, `${id}_url=${url}`]
   })
