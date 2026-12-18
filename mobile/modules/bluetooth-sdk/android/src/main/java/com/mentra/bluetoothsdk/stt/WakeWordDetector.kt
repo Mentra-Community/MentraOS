@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicLong
  * The thresholds come from the wake-word sensitivity setting ([WakeWordSensitivity]: a preset, low, normal or high,
  * and optional raw overrides), re-read with [WakeWordTuning]'s file. Each wake logs one `WAKE_ACCEPT` line naming the
  * path that took it, its score and the setting, and the `detected` event's message carries `path=... score=...`.
+ * A detection the spotter timed also says where the phrase began on the microphone timeline, the sample positions
+ * `mic_pcm` buffers carry (`phraseStartPosition`, [PhraseStart]), so a consumer can keep the audio from just before it.
  *
  * Either way detections are ignored while the app's own speech plays ([OwnSpeechPlayback]): the assistant saying
  * "Mentra" must not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can
@@ -79,6 +81,9 @@ internal object WakeWordDetector {
      */
     const val OWN_SPEECH_RUN = 3
 
+    /** sherpa-onnx reports a keyword once more than this many blank frames follow its last token. */
+    private const val TRAILING_BLANKS = 1
+
     /** Detections this close (1.5 s) to the previous one are the same utterance heard by the other path. */
     private const val SAME_UTTERANCE_SAMPLES = 24000L
 
@@ -97,7 +102,8 @@ internal object WakeWordDetector {
         listOf("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt", "keywords.txt")
 
     private sealed class Task {
-        class Audio(val pcm: ByteArray, val generation: Long) : Task()
+        /** [position]: where [pcm] begins on the microphone timeline (null: not known). */
+        class Audio(val pcm: ByteArray, val generation: Long, val position: Long?) : Task()
         class Control(val action: () -> Unit) : Task()
     }
 
@@ -117,8 +123,24 @@ internal object WakeWordDetector {
     private var dump: java.io.OutputStream? = null
     private var dumpBytes = 0L
 
-    /** sherpa-onnx's spotter and its stream, and the second stage when verifying. */
+    /**
+     * sherpa-onnx's spotter and its stream, and the second stage when verifying. The stream's samples and decodes are
+     * counted from its creation (a spotter reset doesn't restart them), to place a keyword on it ([PhraseStart]).
+     */
     private class Engine(val key: String, var spotter: KeywordSpotter, var stream: OnlineStream, val verifier: Verifier?) {
+        var samples = 0L
+        var decodes = 0L
+        var samplesAtFirstDecode = 0L
+        var framesPerDecode: Int? = null
+        val timeline = PhraseStart.Timeline()
+
+        /** Where on the microphone timeline a keyword with [tokenTimes], reported after the latest decode, began. */
+        fun phraseStart(tokenTimes: FloatArray): Long? {
+            val frames = framesPerDecode ?: return null
+            val sample = PhraseStart.spotterSample(tokenTimes, decodes, frames, TRAILING_BLANKS) ?: return null
+            return timeline.micPosition(sample)
+        }
+
         fun reset() {
             spotter.reset(stream)
             verifier?.reset()
@@ -131,8 +153,17 @@ internal object WakeWordDetector {
         }
     }
 
-    /** A stage-1 proposal waiting for a score, at [position] samples into the stream. */
-    private class Proposal(val position: Long, val detail: String, val generation: Long, val peakDb: Float)
+    /**
+     * A stage-1 proposal waiting for a score, at [position] samples into the verifier's stream; its phrase began at
+     * [phraseStart] on the microphone timeline.
+     */
+    private class Proposal(
+        val position: Long,
+        val detail: String,
+        val generation: Long,
+        val peakDb: Float,
+        val phraseStart: Long?,
+    )
 
     /** Stage 2: [HeyMentraModel]'s recent scores, by the sample position each was computed at. */
     private class Verifier(val model: HeyMentraModel) {
@@ -322,7 +353,7 @@ internal object WakeWordDetector {
             KeywordSpotterConfig(
                 modelConfig = model,
                 keywordsFile = keywordsPath,
-                numTrailingBlanks = 1,
+                numTrailingBlanks = TRAILING_BLANKS,
                 maxActivePaths = 8,
             )
         val spotter =
@@ -348,10 +379,13 @@ internal object WakeWordDetector {
         return Engine("$kind:$modelDir", spotter, stream, verifier)
     }
 
-    /** Called on the audio thread. Never loads or runs the model there. */
-    fun accept(pcm: ByteArray) {
+    /**
+     * Called on the audio thread with the microphone audio from [position] on the microphone timeline (`mic_pcm`'s).
+     * Never loads or runs the model there.
+     */
+    fun accept(pcm: ByteArray, position: Long? = null) {
         if (!active || pcm.isEmpty() || pcm.size % 2 != 0) return
-        queue.offer(Task.Audio(pcm.copyOf(), generation.get()))
+        queue.offer(Task.Audio(pcm.copyOf(), generation.get(), position))
         ensureWorker()
     }
 
@@ -374,12 +408,23 @@ internal object WakeWordDetector {
                 it.strongFrames = tuning.strongFrames
                 it.accept(pcm)
             }
+            loaded.timeline.add(loaded.samples, task.position, pcm.size)
             loaded.stream.acceptWaveform(FloatArray(pcm.size) { pcm[it] / 32768f }, SAMPLE_RATE)
+            loaded.samples += pcm.size
             while (loaded.spotter.isReady(loaded.stream)) {
                 loaded.spotter.decode(loaded.stream)
+                if (++loaded.decodes == 1L) loaded.samplesAtFirstDecode = loaded.samples
+                if (loaded.framesPerDecode == null) {
+                    loaded.framesPerDecode =
+                        PhraseStart.framesPerDecode(loaded.samplesAtFirstDecode, loaded.samples, loaded.decodes)
+                }
                 val result = loaded.spotter.getResult(loaded.stream)
                 if (result.keyword.isNotEmpty()) {
                     loaded.spotter.reset(loaded.stream)
+                    val phraseStart = loaded.phraseStart(result.timestamps)
+                    // The newest audio the detector has, and how long before it the phrase began.
+                    val heard = task.position?.let { it + pcm.size }
+                    val began = if (phraseStart == null || heard == null) "unknown" else "${(heard - phraseStart) / 16}ms"
                     // sherpa-onnx 1.13.2's KeywordSpotterResult has no score: keyword, tokens and token
                     // timestamps only. The tokens tell which keywords.txt pronunciation matched.
                     val peakDb = gain.recentPeakDb()
@@ -387,12 +432,13 @@ internal object WakeWordDetector {
                         "keyword=${result.keyword} tokens=${result.tokens.joinToString(" ")} " +
                             "tokenTimes=${result.timestamps.joinToString(",") { String.format("%.2f", it) }} " +
                             "peak=${String.format("%.1f", peakDb)}dBFS gain=${String.format("%.2f", gain.currentGain)} " +
-                            "pos=${loaded.verifier?.samples ?: 0}"
+                            "pos=${loaded.verifier?.samples ?: 0} phraseStart=${phraseStart ?: "unknown"} " +
+                            "began=$began before mic=${heard ?: "unknown"}"
                     val verifier = loaded.verifier
                     if (verifier == null) {
-                        detected(task.generation, "engine=classic $detail", "spotter", "none", null)
+                        detected(task.generation, "engine=classic $detail", "spotter", "none", null, phraseStart)
                     } else {
-                        verifier.pending.addLast(Proposal(verifier.samples, detail, task.generation, peakDb))
+                        verifier.pending.addLast(Proposal(verifier.samples, detail, task.generation, peakDb, phraseStart))
                     }
                 }
             }
@@ -435,6 +481,7 @@ internal object WakeWordDetector {
                             "spotter+verifier",
                             String.format("%.3f", best),
                             best,
+                            proposal.phraseStart,
                         )
                     }
                 }
@@ -461,6 +508,7 @@ internal object WakeWordDetector {
             "verifier-alone",
             "${String.format("%.3f", min)}x${verifier.strongFrames}",
             min,
+            null,
         )
     }
 
@@ -570,9 +618,10 @@ internal object WakeWordDetector {
 
     /**
      * [path]: which stage accepted it (spotter+verifier, verifier-alone, spotter); [score]: the verifier's, as shown
-     * and as a number ([value], null when the verifier didn't score it).
+     * and as a number ([value], null when the verifier didn't score it); [phraseStart]: where the phrase began on the
+     * microphone timeline, when the spotter timed it ([PhraseStart]; not on the verifier-alone path).
      */
-    private fun detected(token: Long, detail: String, path: String, score: String, value: Float?) {
+    private fun detected(token: Long, detail: String, path: String, score: String, value: Float?, phraseStart: Long?) {
         val now = System.currentTimeMillis()
         when {
             !active || token != generation.get() -> return
@@ -595,6 +644,7 @@ internal object WakeWordDetector {
                     path = path,
                     score = value,
                     duringOwnSpeech = duringOwnSpeech,
+                    phraseStartPosition = phraseStart,
                 )
             }
         }

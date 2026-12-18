@@ -189,6 +189,15 @@ export interface AudioChunkData {
    * predate it.
    */
   ownSpeechAudible?: boolean
+  /**
+   * Where this chunk's first sample is on the microphone timeline: how many
+   * samples (at `sampleRate`) of microphone audio the phone had handled before
+   * it. Consecutive chunks follow on from each other unless audio was lost. A
+   * wake word detection's `phraseStartPosition` is on the same timeline, so a
+   * miniapp that keeps recent chunks can find where "Hey Mentra" began. Absent
+   * on hosts that predate it.
+   */
+  position?: number
 }
 
 // ---------------------------------------------------------------------------

@@ -115,9 +115,12 @@ class Bridge {
         Bridge.sendTypedMessage("pairing_info", body: body)
     }
 
+    /// `position`: where `data` begins on the microphone timeline (`DeviceManager.handlePcm` counts it).
     @MainActor
-    static func sendMicPcm(_ data: Data) {
-        Bridge.sendTypedMessage("mic_pcm", body: micPcmEventBody(data))
+    static func sendMicPcm(_ data: Data, position: Int64) {
+        var body = micPcmEventBody(data)
+        body["position"] = position
+        Bridge.sendTypedMessage("mic_pcm", body: body)
     }
 
     @MainActor

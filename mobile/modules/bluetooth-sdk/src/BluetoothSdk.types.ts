@@ -127,6 +127,12 @@ export type WakeWordEvent = {
    * over speech the microphone hears are dropped, so this is the only kind heard while the app speaks.
    */
   duringOwnSpeech?: boolean
+  /**
+   * `detected`: where the phrase began on the microphone timeline, the sample positions `mic_pcm` buffers carry
+   * (`MicPcmEvent.position`), from the keyword spotter's timing of its first sound (within about 80 ms). Absent on the
+   * `verifier-alone` path, which the spotter didn't time, and from SDKs that predate it.
+   */
+  phraseStartPosition?: number
 }
 
 /**
@@ -1174,6 +1180,12 @@ export type MicPcmEvent = {
    * hears itself. Absent from SDKs that predate it.
    */
   ownSpeechAudible?: boolean
+  /**
+   * Where this buffer's first sample is on the microphone timeline: how many 16 kHz samples the SDK had handled
+   * before it, from every microphone, since it started. A wake-word detection's `phraseStartPosition` is on the same
+   * timeline. Absent from SDKs that predate it.
+   */
+  position?: number
 }
 
 export type MicLc3Event = {

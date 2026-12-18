@@ -30,6 +30,12 @@ data class MicPcmEvent(
      * buffer back, or it hears itself.
      */
     val ownSpeechAudible: Boolean = false,
+    /**
+     * Where this buffer's first sample is on the microphone timeline: how many samples the SDK had handled before it,
+     * from every microphone, since it started. A "Hey Mentra" detection says where its phrase began on the same
+     * timeline (`phraseStartPosition`). Null from SDKs that predate it.
+     */
+    val position: Long? = null,
 ) {
     constructor(values: Map<String, Any>) : this(
         pcm = values["pcm"] as? ByteArray ?: ByteArray(0),
@@ -42,10 +48,11 @@ data class MicPcmEvent(
                 ?: BluetoothSdkDefaults.VOICE_ACTIVITY_DETECTION_ENABLED,
         source = stringValue(values, "source") ?: "",
         ownSpeechAudible = boolValue(values, "ownSpeechAudible") ?: false,
+        position = longValue(values, "position"),
     )
 
     fun toMap(): Map<String, Any> =
-        mapOf(
+        listOfNotNull(position?.let { "position" to it }).toMap() + mapOf(
             "type" to "mic_pcm",
             "pcm" to pcm,
             "sampleRate" to sampleRate,

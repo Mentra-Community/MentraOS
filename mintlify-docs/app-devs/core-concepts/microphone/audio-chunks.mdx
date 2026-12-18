@@ -34,6 +34,7 @@ Each `AudioChunkData` has:
 | `sampleRate` | `number?` | Sample rate, when reported. |
 | `format` | `string?` | The encoding, when reported. |
 | `ownSpeechAudible` | `boolean?` | `true` when your miniapp's own speech may be in this chunk: it was playing where this microphone hears it, and the phone mic's echo canceller wasn't removing it. |
+| `position` | `number?` | Where the chunk's first sample is on the microphone timeline: how many samples (at `sampleRate`) of microphone audio the phone had handled before it. The next chunk starts at `position` plus this chunk's samples, unless audio was lost. A wake word's `phraseStartPosition` is on the same timeline. |
 
 If your miniapp keeps sending the microphone on while it speaks, so the user can
 talk over it, hold back the chunks with `ownSpeechAudible` (or send silence in
@@ -91,6 +92,7 @@ Each `WakeWordEvent` has:
 | `path`            | `string?`                                        | A detection's stage: `"spotter+verifier"`, `"verifier-alone"` or `"spotter"`.                           |
 | `score`           | `number?`                                        | A detection's Hey Mentra model score, 0 to 1; absent when the model didn't score it.                    |
 | `duringOwnSpeech` | `boolean?`                                       | A detection heard over the app's own speech on the phone speaker, whose echo the phone mic's canceller removed. |
+| `phraseStartPosition` | `number?`                                    | Where "Hey Mentra" began, on the timeline of `AudioChunkData.position`. Absent when the keyword spotter didn't time the phrase (`path: "verifier-alone"`). |
 
 The phone ignores "Hey Mentra" while your miniapp's own speech plays where the
 microphone hears it, so a miniapp never wakes itself. Speech whose echo the
@@ -105,6 +107,35 @@ if needed; it is listed on the phone's Speech page) and every subscriber
 receives every detection. When no miniapp subscribes, the model is unloaded.
 These events describe only the wake-word model; for the speech-to-text model,
 use [`transcription.onModelStatus`](/app-devs/core-concepts/microphone/speech-to-text#model-status).
+
+### Audio from just before "Hey Mentra"
+
+A detection reaches your miniapp a second or more after the phrase began, and
+sometimes several. To send the whole request somewhere, including "Hey Mentra",
+keep the last few seconds of `onAudioChunk` and start from the detection's
+`phraseStartPosition`, a little before it: it is the keyword spotter's timing of
+the phrase's first sound, to within about 80 ms.
+
+```typescript
+const recent: AudioChunkData[] = [];
+session.mic.onAudioChunk((chunk) => {
+  recent.push(chunk);
+  while (recent.length > 1000) recent.shift(); // about 10 s of 10 ms chunks
+});
+
+session.mic.onWakeWord((event) => {
+  if (event.kind !== "detected") return;
+  const from = event.phraseStartPosition === undefined ? undefined : event.phraseStartPosition - 0.3 * 16000;
+  // Without a position (older Mentra App, or the verifier-alone path), fall back to the last few seconds.
+  const request = recent.filter(
+    (c) => from === undefined || c.position === undefined || c.position + pcmSamples(c) > from,
+  );
+  startRequest(request);
+});
+```
+
+Positions count 16-bit samples, so a PCM chunk holds `base64ToBytes(chunk.data).length / 2`
+of them (`pcmSamples` above).
 
 ## Cleaning up
 

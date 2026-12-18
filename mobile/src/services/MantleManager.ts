@@ -1281,6 +1281,7 @@ class MantleManager {
             sampleRate: event.sampleRate,
             format: event.encoding,
             ...(event.ownSpeechAudible === undefined ? {} : {ownSpeechAudible: event.ownSpeechAudible}),
+            ...(event.position === undefined ? {} : {position: event.position}),
           })
         }),
       )

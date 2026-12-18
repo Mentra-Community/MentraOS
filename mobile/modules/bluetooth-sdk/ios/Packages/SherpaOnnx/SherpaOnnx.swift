@@ -1598,6 +1598,12 @@ class SherpaOnnxKeywordResultWrapper {
         }
     }
 
+    /// Each token's time in seconds, since the spotter's hypotheses were last reset (Mentra: `PhraseStart`).
+    var timestamps: [Float] {
+        guard let timestamps = result.pointee.timestamps else { return [] }
+        return (0 ..< Int(count)).map { timestamps[$0] }
+    }
+
     init(result: UnsafePointer<SherpaOnnxKeywordResult>!) {
         self.result = result
     }

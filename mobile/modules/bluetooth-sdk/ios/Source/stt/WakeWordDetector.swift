@@ -16,6 +16,8 @@ import Foundation
 /// The thresholds come from the wake-word sensitivity setting (`WakeWordSensitivity`: a preset, low, normal or high,
 /// and optional raw overrides), re-read with `WakeWordTuning`'s file. Each wake logs one `WAKE_ACCEPT` line naming the
 /// path that took it, its score and the setting, and the `detected` event's message carries `path=... score=...`.
+/// A detection the spotter timed also says where the phrase began on the microphone timeline, the sample positions
+/// `mic_pcm` buffers carry (`phraseStartPosition`, `PhraseStart`), so a consumer can keep the audio from just before it.
 /// Detections are ignored while the app's own speech plays (`OwnSpeechPlayback`): the assistant saying "Mentra" must
 /// not wake it. Speech the phone mic's echo canceller removes doesn't count, so the user can interrupt it; a detection
 /// heard over it says so (`duringOwnSpeech`), since what the speech model transcribes around it is the user's voice
@@ -30,6 +32,8 @@ final class WakeWordDetector {
     static let requiredModelFiles = ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt", "keywords.txt"]
     private static let phrase = "Hey Mentra"
     private static let sampleRate = 16000
+    /// sherpa-onnx reports a keyword once more than this many blank frames follow its last token.
+    static let trailingBlanks: Int64 = 1
     /// Own speech: ignore detections this long after it was last audible (reverb, Bluetooth output latency).
     private static let ownSpeechTailMs: Int64 = 400
     /// One hour of 16 kHz int16.
@@ -41,6 +45,30 @@ final class WakeWordDetector {
         let modelDir: String
         var spotter: SherpaOnnxKeywordSpotterWrapper
         let verifier: WakeWordVerifier?
+        /// The spotter's stream, counted from its creation (a spotter reset doesn't restart it), to place a keyword on
+        /// it (`PhraseStart`). A new spotter starts them again.
+        var samples: Int64 = 0
+        var decodes: Int64 = 0
+        var samplesAtFirstDecode: Int64 = 0
+        var framesPerDecode: Int64?
+        var timeline = PhraseStart.Timeline()
+
+        /// Where on the microphone timeline a keyword with `tokenTimes`, reported after the latest decode, began.
+        func phraseStart(_ tokenTimes: [Float]) -> Int64? {
+            guard let frames = framesPerDecode,
+                  let sample = PhraseStart.spotterSample(tokenTimes: tokenTimes, decodes: decodes, framesPerDecode: frames,
+                                                         trailingBlanks: WakeWordDetector.trailingBlanks)
+            else { return nil }
+            return timeline.micPosition(sample)
+        }
+
+        func restartStream() {
+            samples = 0
+            decodes = 0
+            samplesAtFirstDecode = 0
+            framesPerDecode = nil
+            timeline = PhraseStart.Timeline()
+        }
 
         init(kind: String, modelDir: String, spotter: SherpaOnnxKeywordSpotterWrapper, verifier: WakeWordVerifier?) {
             self.kind = kind
@@ -70,8 +98,8 @@ final class WakeWordDetector {
     private lazy var worker: DemandDrivenAudioWorker<Engine> = DemandDrivenAudioWorker(
         queue: DispatchQueue(label: "com.mentra.wakeword.processor", qos: .userInitiated),
         makeProcessor: { [weak self] in self?.makeEngine() },
-        process: { [weak self] engine, data, generation in
-            self?.process(engine, data: data, generation: generation)
+        processAt: { [weak self] engine, data, generation, position in
+            self?.process(engine, data: data, generation: generation, position: position)
         }
     )
 
@@ -131,8 +159,9 @@ final class WakeWordDetector {
         }
     }
 
-    func accept(_ pcm: Data) {
-        worker.accept(pcm)
+    /// `position`: where `pcm` begins on the microphone timeline (`mic_pcm`'s).
+    func accept(_ pcm: Data, position: Int64? = nil) {
+        worker.accept(pcm, position: position)
     }
 
     /// Whether the directory or engine changed; clears the last load error.
@@ -212,7 +241,8 @@ final class WakeWordDetector {
         // Android's spotter settings (sherpa-onnx's Kotlin defaults, 8 paths, 1 trailing blank), which the verifier's
         // thresholds were measured with.
         var config = sherpaOnnxKeywordSpotterConfig(featConfig: sherpaOnnxFeatureConfig(), modelConfig: model,
-                                                    keywordsFile: keywordsPath, maxActivePaths: 8, numTrailingBlanks: 1,
+                                                    keywordsFile: keywordsPath, maxActivePaths: 8,
+                                                    numTrailingBlanks: Int(Self.trailingBlanks),
                                                     keywordsScore: 1.5, keywordsThreshold: 0.25)
         guard let spotter = SherpaOnnxKeywordSpotterWrapper(config: &config) else {
             setLoadError("sherpa-onnx rejected the keyword spotter model in \(dir)")
@@ -239,7 +269,7 @@ final class WakeWordDetector {
     }
 
     /// Worker queue only.
-    private func process(_ engine: Engine, data: Data, generation: UInt64) {
+    private func process(_ engine: Engine, data: Data, generation: UInt64, position: Int64?) {
         guard data.count >= 2 else { return }
         refreshTuning(engine)
         writeDump(data)
@@ -269,20 +299,37 @@ final class WakeWordDetector {
             return
         }
         let spotter = engine.spotter
+        engine.timeline.add(streamStart: engine.samples, micPosition: position, length: Int64(pcm.count))
         spotter.acceptWaveform(samples: pcm.map { $0 / 32768 }, sampleRate: Self.sampleRate)
+        engine.samples += Int64(pcm.count)
         while spotter.isReady() {
             spotter.decode()
+            engine.decodes += 1
+            if engine.decodes == 1 { engine.samplesAtFirstDecode = engine.samples }
+            if engine.framesPerDecode == nil {
+                engine.framesPerDecode = PhraseStart.framesPerDecode(samplesAtFirstDecode: engine.samplesAtFirstDecode,
+                                                                     samples: engine.samples, decodes: engine.decodes)
+            }
             let result = spotter.getResult()
             guard !result.keyword.isEmpty else { continue }
+            let tokenTimes = result.timestamps
             spotter.reset()
+            let phraseStart = engine.phraseStart(tokenTimes)
+            // The newest audio the detector has, and how long before it the phrase began.
+            let heard = position.map { $0 + Int64(pcm.count) }
+            let began = phraseStart.flatMap { start in heard.map { "\(($0 - start) / 16)ms" } } ?? "unknown"
             let peakDb = gain.recentPeakDb()
             let detail = "keyword=\(result.keyword) tokens=\(result.tokens.joined(separator: " ")) " +
+                "tokenTimes=\(tokenTimes.map { String(format: "%.2f", $0) }.joined(separator: ",")) " +
                 "peak=\(String(format: "%.1f", peakDb))dBFS gain=\(String(format: "%.2f", gain.currentGain)) " +
-                "pos=\(engine.verifier?.samples ?? 0)"
+                "pos=\(engine.verifier?.samples ?? 0) phraseStart=\(phraseStart.map(String.init) ?? "unknown") " +
+                "began=\(began) before mic=\(heard.map(String.init) ?? "unknown")"
             if let verifier = engine.verifier {
-                verifier.pending.append(.init(position: verifier.samples, detail: detail, generation: generation, peakDb: peakDb))
+                verifier.pending.append(.init(position: verifier.samples, detail: detail, generation: generation, peakDb: peakDb,
+                                              phraseStart: phraseStart))
             } else {
-                detected(generation, detail: "engine=classic \(detail)", path: "spotter", score: "none", value: nil)
+                detected(generation, detail: "engine=classic \(detail)", path: "spotter", score: "none", value: nil,
+                         phraseStart: phraseStart)
             }
         }
         guard let verifier = engine.verifier else { return }
@@ -292,7 +339,8 @@ final class WakeWordDetector {
             switch decision {
             case let .accepted(proposal, score):
                 detected(proposal.generation, detail: "engine=verified score=\(String(format: "%.3f", score)) \(proposal.detail)",
-                         path: "spotter+verifier", score: String(format: "%.3f", score), value: score)
+                         path: "spotter+verifier", score: String(format: "%.3f", score), value: score,
+                         phraseStart: proposal.phraseStart)
             case let .sameUtterance(proposal, score):
                 Bridge.log("WAKE_WORD: same utterance (already detected) score=\(String(format: "%.3f", score)) \(proposal.detail)")
             case let .rejected(proposal, score):
@@ -304,7 +352,7 @@ final class WakeWordDetector {
             let min = String(format: "%.3f", strong.min)
             detected(generation,
                      detail: "engine=strong score>=\(min) x\(verifier.strongFrames) peak=\(String(format: "%.1f", gain.recentPeakDb()))dBFS pos=\(strong.position)",
-                     path: "verifier-alone", score: "\(min)x\(verifier.strongFrames)", value: strong.min)
+                     path: "verifier-alone", score: "\(min)x\(verifier.strongFrames)", value: strong.min, phraseStart: nil)
         }
     }
 
@@ -328,6 +376,7 @@ final class WakeWordDetector {
         guard let engine, tuning.keywords != previous.keywords else { return }
         if let spotter = makeSpotter(dir: engine.modelDir) {
             engine.spotter = spotter
+            engine.restartStream()
             engine.verifier?.reset()
             // Positions restart with the new spotter; so does the dump.
             closeDump()
@@ -410,8 +459,10 @@ final class WakeWordDetector {
     }
 
     /// `path`: which stage accepted it (spotter+verifier, verifier-alone, spotter); `score`: the verifier's, as shown and
-    /// as a number (`value`, nil when the verifier didn't score it).
-    private func detected(_ generation: UInt64, detail: String, path: String, score: String, value: Float?) {
+    /// as a number (`value`, nil when the verifier didn't score it); `phraseStart`: where the phrase began on the
+    /// microphone timeline, when the spotter timed it (`PhraseStart`; not on the verifier-alone path).
+    private func detected(_ generation: UInt64, detail: String, path: String, score: String, value: Float?,
+                          phraseStart: Int64?) {
         let now = OwnSpeechPlayback.nowMs()
         guard worker.isCurrent(generation) else { return }
         if OwnSpeechPlayback.audible(tailMs: Self.ownSpeechTailMs, now: now) {
@@ -428,7 +479,7 @@ final class WakeWordDetector {
             Bridge.sendTypedMessage("wake_word", body: WakeWordEvents.body(
                 kind: "detected", phrase: Self.phrase, timestamp: Date().timeIntervalSince1970 * 1000,
                 message: "path=\(path) score=\(score) sensitivity=\(sensitivity.replacingOccurrences(of: " ", with: ","))",
-                path: path, score: value, duringOwnSpeech: duringOwnSpeech
+                path: path, score: value, duringOwnSpeech: duringOwnSpeech, phraseStartPosition: phraseStart
             ))
         }
     }

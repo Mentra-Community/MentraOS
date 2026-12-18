@@ -453,10 +453,10 @@ struct ViewState {
         Bridge.sendMicLc3(lc3Data)
     }
 
-    private func handleSendingPcm(_ pcmData: Data) {
+    private func handleSendingPcm(_ pcmData: Data, position: Int64) {
         // Bridge.log("MAN: handleSendingPcm() shouldSendPcm: \(shouldSendPcm) shouldSendLc3: \(shouldSendLc3)")
         if shouldSendPcm {
-            Bridge.sendMicPcm(pcmData)
+            Bridge.sendMicPcm(pcmData, position: position)
         }
         if shouldSendLc3 {
             convertAndSendMicLc3(pcmData)
@@ -558,16 +558,26 @@ struct ViewState {
         Bridge.sendMicHealth(micHealth(), reason: "decode_failure")
     }
 
+    /// The microphone timeline: 16 kHz samples handled by `handlePcm` so far, from every
+    /// microphone. `mic_pcm` buffers carry where they begin on it, and a wake-word detection where
+    /// its phrase began, so a consumer finds the phrase in the audio it kept.
+    private var micPosition: Int64 = 0
+    private let micPositionLock = NSLock()
+
     /// `wakePcm` is the same audio as the wake-word detector should hear it: from the phone's own
     /// mic, the echo canceller's output before its suppressor (`PhoneEchoCanceller.processCapture`).
     func handlePcm(_ pcmData: Data, wakePcm: Data? = nil) {
+        micPositionLock.lock()
+        let position = micPosition
+        micPosition += Int64(pcmData.count / 2)
+        micPositionLock.unlock()
         // The wake word, phone-side speech activity, and local STT all hear the same 16 kHz mono PCM,
         // the wake word before the echo canceller's suppressor.
         #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)
-            WakeWordDetector.shared.accept(wakePcm ?? pcmData)
+            WakeWordDetector.shared.accept(wakePcm ?? pcmData, position: position)
             SpeechActivityMonitor.shared.accept(pcmData)
         #endif
-        handleSendingPcm(pcmData)
+        handleSendingPcm(pcmData, position: position)
 
         // Send PCM to local transcriber.
 #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)

@@ -171,9 +171,11 @@ public class Bridge private constructor() {
             sendTypedMessage("audio_disconnected", data as Map<String, Any>)
         }
 
+        /** [position]: where [data] begins on the microphone timeline (DeviceManager.handlePcm counts it). */
         @JvmStatic
-        fun sendMicPcm(data: ByteArray) {
+        fun sendMicPcm(data: ByteArray, position: Long) {
             val body = micPcmEventBody(data)
+            body["position"] = position
             sendTypedMessage("mic_pcm", body as Map<String, Any>)
         }
         
@@ -279,10 +281,20 @@ public class Bridge private constructor() {
             path: String? = null,
             score: Float? = null,
             duringOwnSpeech: Boolean? = null,
+            phraseStartPosition: Long? = null,
         ) {
             sendTypedMessage(
                 "wake_word",
-                WakeWordEvents.body(kind, phrase, System.currentTimeMillis(), message, path, score, duringOwnSpeech),
+                WakeWordEvents.body(
+                    kind,
+                    phrase,
+                    System.currentTimeMillis(),
+                    message,
+                    path,
+                    score,
+                    duringOwnSpeech,
+                    phraseStartPosition,
+                ),
             )
         }
 

@@ -17,10 +17,11 @@ final class DemandDrivenAudioWorker<Processor> {
     private let queue: DispatchQueue
     private let capacity: Int
     private let makeProcessor: () -> Processor?
-    private let process: (Processor, Data, UInt64) -> Void
+    private let process: (Processor, Data, UInt64, Int64?) -> Void
     private var active = false
     private var generation: UInt64 = 0
-    private var buffers = [Data]()
+    /// Each buffer with where it begins on the microphone timeline, when the caller said.
+    private var buffers = [(data: Data, position: Int64?)]()
     private var scheduled = false
     private var initialized = false
     private var processing = false
@@ -34,16 +35,26 @@ final class DemandDrivenAudioWorker<Processor> {
     /// Control operations queued behind audio; while any wait, `drain` yields after each buffer.
     private var pendingControlOperations = 0
 
+    /// `process` gets each buffer with the position `accept` was given for it.
     init(capacity: Int = 100,
          queue: DispatchQueue = DispatchQueue(label: "com.mentra.speech.processor", qos: .userInitiated),
          makeProcessor: @escaping () -> Processor?,
-         process: @escaping (Processor, Data, UInt64) -> Void)
+         processAt process: @escaping (Processor, Data, UInt64, Int64?) -> Void)
     {
         precondition(capacity > 0)
         self.capacity = capacity
         self.queue = queue
         self.makeProcessor = makeProcessor
         self.process = process
+    }
+
+    convenience init(capacity: Int = 100,
+                     queue: DispatchQueue = DispatchQueue(label: "com.mentra.speech.processor", qos: .userInitiated),
+                     makeProcessor: @escaping () -> Processor?,
+                     process: @escaping (Processor, Data, UInt64) -> Void)
+    {
+        self.init(capacity: capacity, queue: queue, makeProcessor: makeProcessor,
+                  processAt: { processor, data, generation, _ in process(processor, data, generation) })
     }
 
     func setActive(_ value: Bool) {
@@ -68,7 +79,8 @@ final class DemandDrivenAudioWorker<Processor> {
         scheduleLocked()
     }
 
-    func accept(_ data: Data) {
+    /// `position`: where `data` begins on the microphone timeline (`mic_pcm`'s), passed on to `process`.
+    func accept(_ data: Data, position: Int64? = nil) {
         guard !data.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
@@ -78,7 +90,7 @@ final class DemandDrivenAudioWorker<Processor> {
             buffers.removeFirst()
             droppedBuffers &+= 1
         }
-        buffers.append(data)
+        buffers.append((data, position))
         scheduleLocked()
     }
 
@@ -209,10 +221,10 @@ final class DemandDrivenAudioWorker<Processor> {
                 lock.unlock()
                 return
             }
-            let data = buffers.removeFirst()
+            let buffer = buffers.removeFirst()
             processing = true
             lock.unlock()
-            process(processor, data, token)
+            process(processor, buffer.data, token, buffer.position)
             lock.lock()
             processedBuffers &+= 1
             processing = false

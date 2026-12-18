@@ -81,4 +81,13 @@ class MicPcmEventSourceTest {
     assertThat(pcm).hasSize(320)
     assertThat(pcm.size / 2).isEqualTo(160)
   }
+
+  @Test
+  fun positionRoundTripsAndIsAbsentFromOlderSdks() {
+    val placed = frame(MicTypes.PHONE_INTERNAL).copy(position = 5_000_000_000L).toMap()
+    assertThat(placed["position"]).isEqualTo(5_000_000_000L)
+    assertThat(MicPcmEvent(placed).position).isEqualTo(5_000_000_000L)
+    assertThat(frame(MicTypes.PHONE_INTERNAL).toMap()).doesNotContainKey("position")
+    assertThat(MicPcmEvent(frame(MicTypes.PHONE_INTERNAL).toMap()).position).isNull()
+  }
 }

@@ -38,4 +38,11 @@ class WakeWordEventsTest {
         val body = WakeWordEvents.body("loading", "Hey Mentra", 1L, "Downloading")
         assertEquals(setOf("kind", "phrase", "timestamp", "message"), body.keys)
     }
+
+    @Test
+    fun aTimedDetectionSaysWhereItsPhraseBegan() {
+        val body = WakeWordEvents.body("detected", "Hey Mentra", 1L, path = "spotter+verifier", phraseStartPosition = 91_461L)
+        assertEquals(91_461L, body["phraseStartPosition"])
+        assertFalse(WakeWordEvents.body("detected", "Hey Mentra", 1L, path = "verifier-alone").containsKey("phraseStartPosition"))
+    }
 }

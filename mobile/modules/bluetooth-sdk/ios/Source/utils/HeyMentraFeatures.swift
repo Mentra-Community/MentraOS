@@ -99,12 +99,14 @@ final class WakeWordVerifier {
     static let verifyBeforeSamples: Int64 = 9600
     static let verifyAfterSamples: Int64 = 7680
 
-    /// A spotter proposal waiting for a score, at `position` samples into the stream.
+    /// A spotter proposal waiting for a score, at `position` samples into the stream; its phrase began at
+    /// `phraseStart` on the microphone timeline (`PhraseStart`).
     struct Proposal {
         let position: Int64
         let detail: String
         let generation: UInt64
         let peakDb: Float
+        var phraseStart: Int64? = nil
     }
 
     /// What `resolve` decided for one proposal.

@@ -73,6 +73,15 @@ export interface WakeWordEvent {
    * it.
    */
   duringOwnSpeech?: boolean
+  /**
+   * For `detected`: where the phrase began on the microphone timeline, the
+   * `position` of `AudioChunkData`. A miniapp that keeps recent chunks finds
+   * "Hey Mentra" in them however late the detection arrived. It is the keyword
+   * spotter's timing of the phrase's first sound, within about 80 ms, so keep
+   * a little audio before it. Absent on the `verifier-alone` path (the spotter
+   * didn't time it), and on hosts that predate it.
+   */
+  phraseStartPosition?: number
 }
 
 /** How easily the on-device wake word wakes; see `mic.setWakeWordSensitivity`. */
