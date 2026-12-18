@@ -3,6 +3,7 @@ import {createAudioPlayer} from 'expo-audio';
 import {File, Paths} from 'expo-file-system';
 
 import {msg, type CheckResult} from './checks';
+import {decodeAudio} from '../../modules/video-sound';
 
 /** The unit reports its serial number and both MAC addresses. */
 export async function checkIdentity(): Promise<CheckResult> {
@@ -227,7 +228,7 @@ const CLIP_LEVEL = 0.99;
 /** More than this share of clipped samples: the microphone saturates, so the clip is noise, not sound. */
 const MOSTLY_CLIPPED = 0.5;
 
-/** Measures samples as `audioSampleUpdate` gives them (-1 to 1); undefined: none came. */
+/** Measures a sound track's samples (-1 to 1); undefined: there were none. */
 export function measureVideoSound(frames: readonly number[]): VideoSound | undefined {
   if (!frames.length) return undefined;
   const windows: number[] = [];
@@ -246,7 +247,7 @@ export function measureVideoSound(frames: readonly number[]): VideoSound | undef
  * the rest of the time.
  */
 export function videoSoundVerdict(sound: VideoSound | undefined): CheckResult {
-  if (!sound) return {pass: false, detail: msg('No sound track played')};
+  if (!sound) return {pass: false, detail: msg('No sound track')};
   const db = sound.level > 0 ? Math.round(20 * Math.log10(sound.level)) : -Infinity;
   if (sound.clipped > MOSTLY_CLIPPED) {
     return {pass: false, detail: msg('Clipped ({percent}% of the clip)', {percent: Math.round(sound.clipped * 100)})};
@@ -254,25 +255,9 @@ export function videoSoundVerdict(sound: VideoSound | undefined): CheckResult {
   return sound.level < SILENT_LEVEL ? {pass: false, detail: msg('Silent ({db} dB)', {db})} : {pass: true, detail: msg('Loudness {db} dB', {db})};
 }
 
-/** How long QC listens to each video: QC's own records 5 s. */
-const VIDEO_LISTEN_MS = 5_000;
-
-/** Plays a video's sound and measures it, or undefined when the player gave no samples. */
+/** Measures a video's sound track as the file holds it, or undefined when it has none. */
 export async function videoSound(uri: string): Promise<VideoSound | undefined> {
-  const player = createAudioPlayer(uri);
-  const frames: number[] = [];
-  const sub = player.addListener('audioSampleUpdate', sample => {
-    for (const channel of sample.channels) frames.push(...channel.frames);
-  });
-  try {
-    player.setAudioSamplingEnabled(true);
-    player.play();
-    await wait(VIDEO_LISTEN_MS);
-  } finally {
-    sub.remove();
-    player.remove();
-  }
-  return measureVideoSound(frames);
+  return measureVideoSound((await decodeAudio(uri)) ?? []);
 }
 
 /**

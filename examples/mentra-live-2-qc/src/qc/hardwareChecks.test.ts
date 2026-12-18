@@ -3,6 +3,7 @@ import {expect, mock, test} from 'bun:test';
 mock.module('@mentra/engine/bluetooth-sdk', () => ({default: {}}));
 mock.module('expo-audio', () => ({createAudioPlayer: () => undefined}));
 mock.module('expo-file-system', () => ({File: class {}, Paths: {}}));
+mock.module('../../modules/video-sound', () => ({decodeAudio: async () => null}));
 
 const {heardAbove, pcmSamples, measureVideoSound, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
 
@@ -66,7 +67,7 @@ test('the Speakers row names each failed side and why', () => {
 
 test("a video's sound is judged over the clip: one click doesn't pass a silent clip, mostly clipped fails", () => {
   const clip = (level: number, clicks = 0) => [...Array(48_000)].map((_, i) => (i < clicks ? 1 : i % 2 ? level : -level));
-  expect(videoSoundVerdict(measureVideoSound([]))).toEqual({pass: false, detail: {text: 'No sound track played'}});
+  expect(videoSoundVerdict(measureVideoSound([]))).toEqual({pass: false, detail: {text: 'No sound track'}});
   expect(videoSoundVerdict(measureVideoSound(clip(0, 1)))).toEqual({pass: false, detail: {text: 'Silent ({db} dB)', params: {db: -Infinity}}});
   expect(videoSoundVerdict(measureVideoSound(clip(0.00001, 0))).pass).toBe(false);
   expect(videoSoundVerdict(measureVideoSound(clip(0.01, 1)))).toEqual({pass: true, detail: {text: 'Loudness {db} dB', params: {db: -40}}});

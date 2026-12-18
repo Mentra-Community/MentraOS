@@ -26,7 +26,7 @@ Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx
 Last, by themselves:
 
 - **Gallery sync:** the photo and the videos come to the phone over the glasses' Wi-Fi, the button's video included.
-- **Video sound:** each video plays on the phone while QC reads its samples and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped.
+- **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
 - **Unpair:** last, the phone unpairs the unit while it's still connected, so it ships with no owner and opens pairing for its customer at its next start. The phone removes its own bond too.
 
 It ends with PASS or FAIL for the unit. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory

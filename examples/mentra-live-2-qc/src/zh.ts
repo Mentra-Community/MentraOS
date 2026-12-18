@@ -78,7 +78,7 @@ export const ZH: Record<string, string> = {
   'Wear sensor off': '佩戴检测（摘下）',
   'Video sound': '视频声音',
   'No video on the phone': '手机上没有视频',
-  'No sound track played': '没有播放出声音',
+  'No sound track': '视频没有声音轨道',
   'Silent ({db} dB)': '无声（{db} dB）',
   'Loudness {db} dB': '响度 {db} dB',
   'Clipped ({percent}% of the clip)': '削波（占片段 {percent}%）',
