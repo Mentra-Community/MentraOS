@@ -76,7 +76,7 @@ export const OPERATOR_CHECKS: OperatorCheck[] = [
   },
 ];
 
-/** How long the worker has for each gesture. */
+/** How long QC waits for a gesture or state before it says Not detected. */
 export const GESTURE_TIMEOUT_MS = 30_000;
 
 /** The "Your turn" result: it passes when every check passed, and names the ones that didn't. */

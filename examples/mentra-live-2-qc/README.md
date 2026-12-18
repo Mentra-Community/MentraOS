@@ -16,8 +16,8 @@ unit in pairing mode; the automatic checks run by themselves, independent ones i
 Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`):
 
 - **Charging:** the worker plugs in the charger; it turns green when the glasses report charging.
-- **Touch pad:** single, double and triple tap, touch and hold, and swipe forward, backward, up and down. Each turns green when the glasses report it, and fails after 30 s unseen.
-- **Wear sensor:** the worker puts the glasses on, then takes them off; each turns green when the sensor reports it (QC asks it every second), or fails after 30 s.
+- **Touch pad:** single, double and triple tap, touch and hold, and swipe forward, backward, up and down. Each turns green when the glasses report it. Not seen within 30 s, it says Not detected: Retry waits for it again, Continue fails it and goes on.
+- **Wear sensor:** the worker puts the glasses on, then takes them off; each turns green when the sensor reports it (QC asks it every second), with Not detected after 30 s as for the touch pad.
 - **Button:** hold, then press. Each is seen in the glasses' own button events the same way. The hold starts a video on the glasses, and the press stops it.
 - **RGB light:** it cycles red, green and blue; the worker taps Pass or Fail.
 - **Privacy light:** QC holds the white camera light on; Pass or Fail.

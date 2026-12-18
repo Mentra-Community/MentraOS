@@ -138,6 +138,7 @@ const ZH: Record<string, string> = {
   'Did you hear the right speaker clearly, without buzzing or crackling?': '右侧扬声器声音清晰吗？没有嗡嗡声或噼啪声？',
   'Pass': '通过',
   'Fail': '不通过',
+  'Not detected': '未检测到',
   '{count} checks': '{count} 项检查',
   'Failed: {checks}': '未通过：{checks}',
   'Single tap': '单击',

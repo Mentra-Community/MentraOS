@@ -15,16 +15,21 @@ const SHOWN_MS = 700;
 
 /**
  * The "Your turn" screen: one check at a time, filling the screen. A gesture check turns green the moment the glasses
- * report it, or red when it isn't seen in time; an ask waits for Pass or Fail. The result covers every check.
+ * report it. Not seen in time, it says Not detected and the worker chooses: Retry waits for it again, Continue fails
+ * it and goes on; it still turns green if the glasses report it meanwhile. An ask waits for Pass or Fail. Nothing
+ * fails unless the worker chooses it. The result covers every check.
  */
 export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
   const [at, setAt] = useState(0);
   const [mark, setMark] = useState<boolean>();
+  // The check wasn't seen in time: the worker retries it or goes on.
+  const [missed, setMissed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const passed = useRef<Record<string, boolean>>({});
   useLanguage();
   const check = OPERATOR_CHECKS[at];
 
-  // Each check ends once: its answer, its event or its timeout, whichever comes first.
+  // Each check ends once: its answer, its event, or the worker's Continue, whichever comes first.
   const answer = useRef<(pass: boolean) => void>(() => undefined);
   useEffect(() => {
     if (!check) {
@@ -37,6 +42,7 @@ export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
       if (ended) return;
       ended = true;
       passed.current[check.key] = pass;
+      setMissed(false);
       setMark(pass);
       next = setTimeout(() => {
         setMark(undefined);
@@ -44,15 +50,15 @@ export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
       }, SHOWN_MS);
     };
     answer.current = end;
-    const stop = check.kind === 'ask' ? show(check.show) : listen(check, end);
+    const stop = check.kind === 'ask' ? show(check.show) : listen(check, end, () => !ended && setMissed(true));
     return () => {
       ended = true;
       clearTimeout(next);
       stop();
     };
-    // Each check runs once, when the worker gets to it.
+    // Each check runs when the worker gets to it, and again on Retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [at]);
+  }, [at, attempt]);
 
   if (!check) return null;
   return (
@@ -74,13 +80,33 @@ export function QcOperator({onDone}: {onDone: (result: CheckResult) => void}) {
           <Answer label={t('Pass')} tone={colors.greenDeep} onPress={() => answer.current(true)} />
         </View>
       ) : null}
+      {check.kind !== 'ask' && missed && mark === undefined ? (
+        <View style={styles.missed}>
+          <Text style={styles.missedText}>{t('Not detected')}</Text>
+          <View style={styles.answers}>
+            <Answer label={t('Continue')} tone={colors.red} onPress={() => answer.current(false)} />
+            <Answer
+              label={t('Retry')}
+              tone={colors.ink}
+              onPress={() => {
+                setMissed(false);
+                setAttempt(attempt + 1);
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-/** Waits for what the check asks for; returns what stops listening. */
-function listen(check: Extract<OperatorCheck, {kind: 'touch' | 'button' | 'state'}>, end: (pass: boolean) => void): () => void {
-  const timer = setTimeout(() => end(false), GESTURE_TIMEOUT_MS);
+/** Waits for what the check asks for, and says when it isn't seen in time; returns what stops listening. */
+function listen(
+  check: Extract<OperatorCheck, {kind: 'touch' | 'button' | 'state'}>,
+  end: (pass: boolean) => void,
+  notSeen: () => void,
+): () => void {
+  const timer = setTimeout(notSeen, GESTURE_TIMEOUT_MS);
   const seen = (name: string) => name === check.expect && end(true);
   const stop =
     check.kind === 'touch'
@@ -176,6 +202,8 @@ const styles = StyleSheet.create({
   center: {flex: 1, justifyContent: 'center', alignItems: 'center', gap: 24},
   instruction: {fontSize: 34, fontWeight: '800', color: colors.ink, textAlign: 'center'},
   mark: {fontSize: 96, fontWeight: '800'},
+  missed: {gap: 16},
+  missedText: {fontSize: 26, fontWeight: '800', color: colors.red, textAlign: 'center'},
   answers: {flexDirection: 'row', gap: 16},
   answer: {flex: 1, borderRadius: 16, borderWidth: 3, paddingVertical: 28, alignItems: 'center'},
   answerText: {fontSize: 30, fontWeight: '800'},
