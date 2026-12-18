@@ -30,14 +30,14 @@ import type {
   WorkspaceToolView,
 } from "@mentra/workspace-contract";
 import type { WorkspaceKeyAccess } from "@mentra/workspace-contract";
-import { ChevronRight } from "lucide-react";
+import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { useId, useReducer, useState, type FormEvent } from "react";
 import type { WorkspaceApi } from "../api";
 import { cn } from "../lib/utils";
 import { PlainLink, type ShellLinkComponent } from "../shell/link";
 import { credentialsQuery, toolsQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
 import { can, canCreateCredentials } from "../roles";
-import { Button } from "../ui/button";
+import { Button, buttonVariants } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -192,18 +192,29 @@ function stepsFor(client: AiClient, mcpUrl: string) {
   switch (client) {
     case "Claude":
       return (
-        <ol className="list-decimal space-y-1.5 pl-5">
-          <li>
-            In Claude, on the web or in the desktop app, open Customize, then Connectors (claude.ai/customize/connectors). Some of it is
-            called Plugins now.
-          </li>
-          <li>
-            Choose Add, then Add custom connector. Where the page lists plugins, choose Browse plugins, then Add, then Custom. If Mentra
-            is already there, your organization added it: choose it and skip to the last step.
-          </li>
-          <li>Paste the server URL, choose Continue, and name it Mentra. Keep the sign-in Claude detects and leave the client ID empty.</li>
-          <li>Choose Add, then Connect, and sign in to Mentra.</li>
-        </ol>
+        <div className="space-y-3">
+          <p className="flex flex-wrap items-center gap-2">
+            <a
+              href={claudeInstallLink(mcpUrl)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonVariants({ variant: "default", size: "sm" })}
+            >
+              Add to Claude
+              <ArrowUpRight aria-hidden="true" />
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          </p>
+          <p>
+            This opens Claude&apos;s Add custom connector with the name and server URL filled in. Choose Add, then Connect, and sign in to
+            Mentra. If Claude asks for a sign-in method, keep the one it detects and leave the client ID empty.
+          </p>
+          <p className="text-muted-foreground">
+            No Add in Claude? On a Team or Enterprise plan an owner adds connectors. If Mentra is already in your connectors, your
+            organization added it: choose it, then Connect. To add it by hand, open Customize, then Connectors (some of it is called
+            Plugins now), choose Add, then Add custom connector, and paste the server URL.
+          </p>
+        </div>
       );
     case "ChatGPT":
       return (
@@ -222,6 +233,30 @@ function stepsFor(client: AiClient, mcpUrl: string) {
         </div>
       );
   }
+}
+
+/**
+ * The connector's name in Claude, as design_docs/platform/mentra-mcp/connect.md gives it: `Mentra` for production, and
+ * `Mentra [Staging]` or `Mentra [Dev]` for an `mcp.<env>.mentraglass.com`, so a person with several sees which is which.
+ */
+export function connectorName(mcpUrl: string): string {
+  let host: string;
+  try {
+    host = new URL(mcpUrl).hostname;
+  } catch {
+    return "Mentra";
+  }
+  const env = /^mcp\.([a-z0-9-]+)\.mentraglass\.com$/.exec(host)?.[1];
+  return env ? `Mentra [${env.charAt(0).toUpperCase()}${env.slice(1)}]` : "Mentra";
+}
+
+/**
+ * claude.ai's install link for a custom connector: it opens Add custom connector with the name and URL filled in, and
+ * the person confirms there (claude.com/docs/connectors/building/directory-vs-custom, "Custom connector install link").
+ */
+export function claudeInstallLink(mcpUrl: string): string {
+  const params = new URLSearchParams({ modal: "add-custom-connector", connectorName: connectorName(mcpUrl), connectorUrl: mcpUrl });
+  return `https://claude.ai/customize/connectors?${params.toString().replace(/\+/g, "%20")}`;
 }
 
 /** How a person connects their own AI client to the Mentra MCP, one tab per client. */
