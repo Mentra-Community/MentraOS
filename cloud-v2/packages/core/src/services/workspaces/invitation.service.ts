@@ -43,6 +43,7 @@
  * it was without another lookup.
  */
 
+import {blockedByRequiredMicrosoft} from "../microsoft/company-sign-in.service"
 import {createHash, randomBytes} from "node:crypto"
 
 import {createLogger} from "@mentra/cloud-shared"
@@ -445,6 +446,10 @@ async function acceptPendingInvitation(
     }
     if (actor.emailVerified !== true || normalizeAddress(actor.email) !== invitation.email) {
       fail("email_mismatch", "sign in with the verified email address this invitation was sent to")
+    }
+    // An Owner invitation is exempt, as Owners are: the backup Owner can be on a personal account.
+    if (invitation.role !== "owner" && (await blockedByRequiredMicrosoft(invitation.workspaceId, actor.mentraUserId, null))) {
+      fail("microsoft_sign_in_required", "this workspace requires signing in with your organization's Microsoft account")
     }
     await refuseDeletedAccount(session, actor.mentraUserId)
     const existing = await WorkspaceMembershipModel.findOne({

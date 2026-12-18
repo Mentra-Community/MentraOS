@@ -38,12 +38,27 @@ import {EnterpriseOrgModel} from "../models/enterprise-org.model"
 import {
   InvalidGrant,
   InvalidRequest,
+  OauthError,
   OauthServerError,
   UnauthorizedClient,
   type TokenResponse,
 } from "../types/oauth.types"
 import {findOrCreateUser, isDeletedAccount, isDeletedAccountId} from "./user.service"
 import {isConfiguredOidcTenant, recordSeenJti, verifyTenantJwt} from "./oem.service"
+import {microsoftAppConfigured} from "./microsoft/app"
+import {connectedDirectory, DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "./microsoft/connection.service"
+import {
+  companySessionEndsAt,
+  directoryOfTenant,
+  looksLikeMicrosoftIssuer,
+  MICROSOFT_SOURCE_ID,
+  MicrosoftTokenRefused,
+  microsoftTenantId,
+  verifySessionToken,
+  type MicrosoftPerson,
+} from "./microsoft/tokens"
+import {findProviderByIssuer} from "./signin/config"
+import {IdentityProviderUnavailableError} from "./signin/idp-tokens"
 import {SUPABASE_ASYMMETRIC_ALGORITHMS, supabaseIssuer, supabaseJwksUrl} from "./signin/config"
 import {KeySetUnavailableError, verifyWithKeySet} from "./signin/key-sets"
 import {revokePortalSessionsForUser} from "./signin/browser-session.service"
@@ -71,6 +86,9 @@ const logger = createLogger("core").child({service: "session.service"})
 // === Token lifetimes ===
 
 const ACCESS_TOKEN_TTL_SEC = 60 * 60 // 1 hour
+// A company sign-in's Microsoft token must leave at least this much of its hour: a token about to lapse is refused,
+// so the app gets a fresh one from MSAL (forceRefresh) instead of a session of a few seconds.
+const MIN_COMPANY_SESSION_SEC = 5 * 60
 const RUNTIME_TOKEN_TTL_SEC = 15 * 60 // 15 minutes
 const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60 // 30 days
 
@@ -121,11 +139,36 @@ const ACCOUNT_SUBJECT_TOKEN_TTL_SEC = 60
 export async function createSession(args: {subjectToken: string}): Promise<TokenResponse> {
   const identity = await resolveSubjectIdentity(args.subjectToken)
 
-  const user = await findOrCreateUser({
-    tenantId: identity.tenantId,
-    tenantUserId: identity.tenantUserId,
-  })
-  if (isDeletedAccount(user)) throw new InvalidGrant("account is deleted")
+  // A company session never outlives the Microsoft token it came from, nor the hour after Microsoft issued it
+  // (`companySessionEndsAt`): exchanging a cached token late, or again, buys no time. Everyone else gets the hour.
+  const nowSec = Math.floor(Date.now() / 1000)
+  let expiresAt = nowSec + ACCESS_TOKEN_TTL_SEC
+  if (identity.microsoft) {
+    const ends = companySessionEndsAt(identity.microsoft)
+    if (ends === null || ends - nowSec < MIN_COMPANY_SESSION_SEC) {
+      throw new InvalidGrant("subject_token is about to expire: get a fresh Microsoft token")
+    }
+    expiresAt = Math.min(expiresAt, ends)
+  }
+
+  let user: {mentraUserId: string}
+  if (identity.microsoft) {
+    // A company sign-in: only a connected directory's people, placed in its workspace.
+    try {
+      user = await signInFromDirectory(identity.microsoft)
+    } catch (err) {
+      if (err instanceof DirectoryNotConnected) throw new UnauthorizedClient("organization_not_connected")
+      if (err instanceof DeletedAccount) throw new InvalidGrant("account is deleted")
+      throw err
+    }
+  } else {
+    const found = await findOrCreateUser({
+      tenantId: identity.tenantId,
+      tenantUserId: identity.tenantUserId,
+    })
+    if (isDeletedAccount(found)) throw new InvalidGrant("account is deleted")
+    user = found
+  }
 
   // Burn the subject token's jti BEFORE minting anything. The unique-index
   // insert makes exactly one concurrent presentation win; doing it first means
@@ -148,12 +191,15 @@ export async function createSession(args: {subjectToken: string}): Promise<Token
     tenantId: identity.tenantId,
     sessionId,
     federatedIdentity: identity.federatedIdentity,
+    expiresAt,
   })
   const refreshToken = await issueRefreshToken({
     sessionId,
     mentraUserId: user.mentraUserId,
     tenantId: identity.tenantId,
     federatedIdentity: identity.federatedIdentity,
+    // A company session is never refreshed (`refreshSession`); its record ends with it.
+    ...(identity.microsoft ? {expiresAt: new Date(expiresAt * 1000)} : {}),
   })
 
   logger.info({sessionId, mentraUserId: user.mentraUserId, tenantId: identity.tenantId}, "session created")
@@ -162,7 +208,7 @@ export async function createSession(args: {subjectToken: string}): Promise<Token
     access_token: accessToken,
     refresh_token: refreshToken,
     token_type: "Bearer",
-    expires_in: ACCESS_TOKEN_TTL_SEC,
+    expires_in: expiresAt - nowSec,
   }
 }
 
@@ -203,6 +249,12 @@ export async function refreshSession(args: {refreshToken: string}): Promise<Toke
   }
   if (!oldDoc.sessionId || !oldDoc.mentraUserId || !oldDoc.tenantId) {
     throw new InvalidGrant("refresh_token session identity is incomplete")
+  }
+  // A company session lasts an hour and is renewed only with a fresh Microsoft token, so someone the company
+  // disabled, or a directory that withdrew its approval, loses Mentra within the hour. The app answers this by
+  // exchanging its MSAL token again, silently (the Cloud Client's `getSubjectToken`).
+  if (directoryOfTenant(oldDoc.tenantId)) {
+    throw new InvalidGrant("company sessions renew with a fresh Microsoft token")
   }
   // Deletion revokes the account's refresh tokens; one that slipped past that is refused here.
   if (await isDeletedAccountId(oldDoc.mentraUserId)) throw new InvalidGrant("account is deleted")
@@ -305,6 +357,11 @@ export async function refreshSession(args: {refreshToken: string}): Promise<Toke
  */
 async function assertTenantStillAuthorized(tenantId: string): Promise<void> {
   if (isConfiguredOidcTenant(tenantId)) return
+  const directory = directoryOfTenant(tenantId)
+  if (directory) {
+    if (microsoftAppConfigured() && (await connectedDirectory(directory))) return
+    throw new UnauthorizedClient("organization_not_connected")
+  }
   const oem = await OemModel.findOne({tenantId}).lean()
   if (oem) {
     if (oem.disabled) {
@@ -594,6 +651,8 @@ async function resolveSubjectIdentity(subjectToken: string): Promise<{
   jti?: string
   exp?: number
   federatedIdentity?: FederatedIdentity
+  /** A person signing in with Mentra's Microsoft app: `createSession` checks their directory is connected. */
+  microsoft?: MicrosoftPerson
 }> {
   let alg: string
   let iss: string | undefined
@@ -615,6 +674,31 @@ async function resolveSubjectIdentity(subjectToken: string): Promise<{
   if (alg.startsWith("HS")) {
     const tenantUserId = await verifyHs256Subject(subjectToken, "MENTRA_CORE_JWT_SECRET")
     return {tenantId: MENTRA_OEM_ID, tenantUserId}
+  }
+
+  // Mentra's multitenant Microsoft app, on hosted Mentra. A Private Cloud's own Entra tenant, configured in
+  // CLOUD_CORE_OIDC_PROVIDERS with its exact issuer, keeps its configured key and is verified below.
+  if (looksLikeMicrosoftIssuer(iss) && microsoftAppConfigured() && !findProviderByIssuer(iss!)) {
+    let person: MicrosoftPerson
+    try {
+      person = await verifySessionToken(subjectToken)
+    } catch (err) {
+      if (err instanceof MicrosoftTokenRefused) throw new InvalidGrant(`subject_token refused: ${err.message}`)
+      if (err instanceof IdentityProviderUnavailableError) throw new OauthError("server_error", "temporarily_unavailable", 503)
+      throw err
+    }
+    return {
+      tenantId: microsoftTenantId(person.tid),
+      tenantUserId: person.oid,
+      microsoft: person,
+      federatedIdentity: {
+        providerId: MICROSOFT_SOURCE_ID,
+        providerKind: "microsoft_entra",
+        issuer: person.issuer,
+        subject: person.oid,
+        directoryTenantId: person.tid,
+      },
+    }
   }
 
   const verified = await verifyTenantJwt(subjectToken)
@@ -741,6 +825,8 @@ async function issueAccessToken(args: {
   tenantId: string
   sessionId: string
   federatedIdentity?: FederatedIdentity
+  /** Expiry (Unix seconds), when earlier than the usual hour: a company session's (`createSession`). */
+  expiresAt?: number
 }): Promise<{token: string; jti: string}> {
   const {privateKey} = await getMentraKeys()
   const jti = ulid()
@@ -767,7 +853,7 @@ async function issueAccessToken(args: {
     .setSubject(args.mentraUserId)
     .setJti(jti)
     .setIssuedAt()
-    .setExpirationTime(`${ACCESS_TOKEN_TTL_SEC}s`)
+    .setExpirationTime(args.expiresAt ?? `${ACCESS_TOKEN_TTL_SEC}s`)
     .sign(privateKey)
   return {token, jti}
 }
@@ -777,6 +863,8 @@ async function issueRefreshToken(args: {
   mentraUserId: string
   tenantId: string
   federatedIdentity?: FederatedIdentity
+  /** When the session's record ends, if before the usual 30 days. */
+  expiresAt?: Date
 }): Promise<string> {
   const token = mintRefreshToken()
 
@@ -787,7 +875,7 @@ async function issueRefreshToken(args: {
     tenantId: args.tenantId,
     ...(args.federatedIdentity ? {federatedIdentity: args.federatedIdentity} : {}),
     issuedAt: new Date(),
-    expiresAt: token.expiresAt,
+    expiresAt: args.expiresAt && args.expiresAt < token.expiresAt ? args.expiresAt : token.expiresAt,
   })
 
   return token.plaintext

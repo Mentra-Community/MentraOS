@@ -83,6 +83,13 @@ const WorkspaceSchema = new Schema(
      */
     automatic: {type: Boolean, default: undefined},
     /**
+     * Require Microsoft sign-in: only people signed in with one of the workspace's connected Microsoft directories
+     * (`company_connections`) act as its members, checked by their key `(entra:<tid>, oid)`, never their email. Owners
+     * are exempt, so a backup Owner on a personal Mentra account keeps the workspace reachable when Microsoft sign-in
+     * breaks. Off (absent) by default.
+     */
+    requireMicrosoftSignIn: {type: Boolean, default: undefined},
+    /**
      * The member policy. Absent until an Owner changes it, which means everything is allowed. Not indexed: it
      * is read with the workspace, never searched.
      */

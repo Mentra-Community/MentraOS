@@ -19,6 +19,7 @@ const ENV_KEYS = [
   "NODE_ENV",
   "SUPABASE_URL",
   "ENTRA_BROWSER_CLIENT_SECRET",
+  "CLOUD_CORE_MICROSOFT_APP_CLIENT_ID",
 ] as const
 const saved = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]))
 
@@ -108,6 +109,19 @@ describe("valid configurations", () => {
     expect(isSourceEnabled("contoso", "entra")).toBe(true)
     expect(isSourceEnabled("contoso", "other")).toBe(false)
     expect(isSourceEnabled("mentra", "mentra")).toBe(false)
+  })
+
+  test("a Private Cloud provider named \"microsoft\" is checked like any other when Mentra's Microsoft app is off", async () => {
+    process.env.ENTRA_BROWSER_CLIENT_SECRET = "secret"
+    providers(entra({id: "microsoft"}))
+    await assertSigninConfiguration({skipDatabase: true})
+    expect(isSourceEnabled("contoso", "microsoft")).toBe(true)
+    expect(isSourceEnabled("entra:4a1c2b3d-0000-4000-8000-00000000a001", "microsoft")).toBe(false)
+    // With Mentra's app configured, the id is the app's: the provider is refused at startup.
+    process.env.CLOUD_CORE_MICROSOFT_APP_CLIENT_ID = "00000000-0000-4000-8000-000000000001"
+    await expect(assertSigninConfiguration({skipDatabase: true})).rejects.toBeInstanceOf(ConfigurationError)
+    expect(isSourceEnabled("entra:4a1c2b3d-0000-4000-8000-00000000a001", "microsoft")).toBe(true)
+    expect(isSourceEnabled("contoso", "microsoft")).toBe(false)
   })
 
   test("a provider without browser settings needs no secret", async () => {

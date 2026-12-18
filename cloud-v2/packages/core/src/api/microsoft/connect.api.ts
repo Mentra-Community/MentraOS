@@ -1,0 +1,193 @@
+/**
+ * @fileoverview "Connect your organization": the Portal's connect page's API,
+ * mounted at `/api/portal/connect`, ahead of the Portal's sign-in gate (an
+ * admin connecting needs no Mentra account first).
+ *
+ *   POST /discover   `{email}` → the company to sign in with (`discover.ts`)
+ *   GET  /start      `?email=&workspaceId=` → 302 to Microsoft's sign-in, with
+ *                    the attempt's cookie. A Portal person signed in already
+ *                    (Settings, Company sign-in) is remembered, so their
+ *                    workspaces can be chosen.
+ *   GET  /callback   Microsoft's sign-in answer → 302 to `/connect` (or
+ *                    `/connect?error=<reason>`)
+ *   GET  /attempt    what the page shows (`describeConnect`), or 404
+ *                    `{error: "expired"}`
+ *   POST /approve    `{workspaceId}` or `{newWorkspaceName}` → `{approvalUrl}`,
+ *                    Microsoft's admin approval page. Same origin only.
+ *   GET  /approved   Microsoft's approval answer → 302 to
+ *                    `/connect?connected=<workspaceId>` (or `?error=<reason>`)
+ *
+ * The cookie is `__Host-mentra_connect` (HttpOnly, Secure, SameSite=Lax,
+ * Path=/) on the Portal's origin: Microsoft's redirects back are top-level
+ * GETs, which Lax cookies follow. Every redirect goes to the Portal's own
+ * origin, from configuration.
+ */
+
+import {createLogger} from "@mentra/cloud-shared"
+import {Hono} from "hono"
+import {deleteCookie, getCookie, setCookie} from "hono/cookie"
+
+import {microsoftAppConfigured} from "../../services/microsoft/app"
+import {
+  approveConnect,
+  CONNECT_ATTEMPT_TTL_MS,
+  connectRedirects,
+  ConnectRefused,
+  describeConnect,
+  finishConnectApproval,
+  finishConnectSignIn,
+  startConnect,
+} from "../../services/microsoft/connect.service"
+import {IdentityProviderUnavailableError} from "../../services/signin/idp-tokens"
+import {isSameOrigin, portalSite} from "../../services/signin/portal-signin.service"
+import {principalFromBearerOrSession} from "../../services/signin/principal.service"
+import {consumeRateLimit} from "../../services/signin/rate-limit.service"
+import {WorkspaceError} from "../../services/workspaces/workspace-error"
+import type {AppContext, AppEnv} from "../../types/hono.types"
+import {discoverResponse, requestIp} from "./discover"
+
+const logger = createLogger("core").child({service: "company-connect-api"})
+const START_LIMIT_PER_MINUTE = 20
+const CALLBACK_LIMIT_PER_MINUTE = 30
+
+function cookieName(secure: boolean): string {
+  return secure ? "__Host-mentra_connect" : "mentra_connect"
+}
+
+function site(c: AppContext) {
+  const portal = portalSite("portal")
+  if (!portal || !microsoftAppConfigured()) return null
+  return portal
+}
+
+function toPage(c: AppContext, origin: string, params: Record<string, string>): Response {
+  const url = new URL("/connect", origin)
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
+  c.header("cache-control", "no-store")
+  return c.redirect(url.href, 302)
+}
+
+async function withinLimit(c: AppContext, name: string, limit: number): Promise<boolean> {
+  return consumeRateLimit(`company-connect-${name}:ip:${requestIp(c)}`, limit, 60)
+}
+
+export function createConnectApi(): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
+
+  app.post("/discover", c => discoverResponse(c))
+
+  app.get("/start", async c => {
+    const portal = site(c)
+    if (!portal) return c.json({error: "not_found"}, 404)
+    if (!(await withinLimit(c, "start", START_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
+    const principal = await principalFromBearerOrSession(c, {sessionCookie: "portal"}).catch(() => null)
+    const workspaceId = c.req.query("workspaceId")?.trim() || null
+    try {
+      const {cookieValue, authorizationUrl} = await startConnect({
+        redirects: connectRedirects(portal.origin),
+        startedByMentraUserId: principal?.kind === "user" ? principal.mentraUserId : null,
+        startedFromWorkspaceId: principal?.kind === "user" && workspaceId && /^ws_[0-9A-Z]{26}$/.test(workspaceId) ? workspaceId : null,
+        loginHint: c.req.query("email")?.trim() || null,
+      })
+      setCookie(c, cookieName(portal.secureCookies), cookieValue, {
+        httpOnly: true,
+        secure: portal.secureCookies,
+        sameSite: "Lax",
+        path: "/",
+        maxAge: Math.floor(CONNECT_ATTEMPT_TTL_MS / 1000),
+      })
+      c.header("cache-control", "no-store")
+      return c.redirect(authorizationUrl.href, 302)
+    } catch (err) {
+      logger.error({errorName: (err as Error)?.name}, "could not start a connect")
+      return toPage(c, portal.origin, {error: "unavailable"})
+    }
+  })
+
+  app.get("/callback", async c => {
+    const portal = site(c)
+    if (!portal) return c.json({error: "not_found"}, 404)
+    if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
+    try {
+      await finishConnectSignIn({
+        cookieValue: getCookie(c, cookieName(portal.secureCookies)),
+        redirects: connectRedirects(portal.origin),
+        query: {code: c.req.query("code"), state: c.req.query("state"), error: c.req.query("error")},
+      })
+      return toPage(c, portal.origin, {})
+    } catch (err) {
+      return refusedPage(c, portal.origin, err)
+    }
+  })
+
+  app.get("/attempt", async c => {
+    const portal = site(c)
+    if (!portal) return c.json({error: "not_found"}, 404)
+    c.header("cache-control", "no-store")
+    try {
+      return c.json(await describeConnect(getCookie(c, cookieName(portal.secureCookies))))
+    } catch (err) {
+      if (err instanceof ConnectRefused) return c.json({error: err.reason}, 404)
+      throw err
+    }
+  })
+
+  app.post("/approve", async c => {
+    const portal = site(c)
+    if (!portal) return c.json({error: "not_found"}, 404)
+    if (!isSameOrigin(c, portal.origin)) return c.json({error: "forbidden", error_description: "cross-origin request refused"}, 403)
+    c.header("cache-control", "no-store")
+    let body: Record<string, unknown> | null = null
+    try {
+      body = (await c.req.json()) as Record<string, unknown>
+    } catch {
+      // answered below
+    }
+    const workspaceId = typeof body?.workspaceId === "string" ? body.workspaceId : null
+    const newWorkspaceName = typeof body?.newWorkspaceName === "string" ? body.newWorkspaceName : null
+    if (!workspaceId === !newWorkspaceName) return c.json({error: "invalid_request", error_description: "send workspaceId or newWorkspaceName"}, 400)
+    try {
+      const {approvalUrl} = await approveConnect({
+        cookieValue: getCookie(c, cookieName(portal.secureCookies)),
+        redirects: connectRedirects(portal.origin),
+        choice: workspaceId ? {workspaceId} : {newWorkspaceName: newWorkspaceName!},
+      })
+      return c.json({approvalUrl: approvalUrl.href})
+    } catch (err) {
+      if (err instanceof ConnectRefused) return c.json({error: err.reason}, err.reason === "expired" ? 404 : 409)
+      if (err instanceof WorkspaceError) return c.json({error: err.code, error_description: err.message}, err.status as 400)
+      throw err
+    }
+  })
+
+  app.get("/approved", async c => {
+    const portal = site(c)
+    if (!portal) return c.json({error: "not_found"}, 404)
+    if (!(await withinLimit(c, "callback", CALLBACK_LIMIT_PER_MINUTE))) return toPage(c, portal.origin, {error: "too_many_requests"})
+    try {
+      const done = await finishConnectApproval({
+        cookieValue: getCookie(c, cookieName(portal.secureCookies)),
+        query: {state: c.req.query("state"), error: c.req.query("error"), error_description: c.req.query("error_description")},
+      })
+      deleteCookie(c, cookieName(portal.secureCookies), {path: "/", secure: portal.secureCookies})
+      return toPage(c, portal.origin, {connected: done.workspaceId, ...(done.created ? {created: "1"} : {})})
+    } catch (err) {
+      return refusedPage(c, portal.origin, err)
+    }
+  })
+
+  return app
+}
+
+function refusedPage(c: AppContext, origin: string, err: unknown): Response {
+  if (err instanceof ConnectRefused) {
+    logger.warn({reason: err.reason, microsoftCode: err.microsoftCode}, "connect refused")
+    return toPage(c, origin, {error: err.reason, ...(err.microsoftCode ? {code: err.microsoftCode} : {})})
+  }
+  if (err instanceof IdentityProviderUnavailableError) {
+    logger.warn("Microsoft could not be reached during a connect")
+    return toPage(c, origin, {error: "unavailable"})
+  }
+  logger.error({errorName: (err as Error)?.name}, "connect failed")
+  return toPage(c, origin, {error: "unavailable"})
+}

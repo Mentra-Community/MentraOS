@@ -5,9 +5,18 @@
  *
  *   POST /exchange      — RFC 8693 token exchange. OEM-signed JWT (or other
  *                         supported subject token) in, Mentra access + refresh
- *                         tokens out.
+ *                         tokens out. A company session from a Microsoft token
+ *                         ends with that token, and within an hour of its
+ *                         issue; a token with less than five minutes of that
+ *                         left is refused (`invalid_grant`): the app gets a
+ *                         fresh one from MSAL and exchanges it.
  *   POST /refresh       — RFC 6749 refresh flow. Old refresh token in, fresh
- *                         access + refresh out (rotated).
+ *                         access + refresh out (rotated). A company session
+ *                         (`entra:<tid>`) is not refreshed: the app exchanges
+ *                         a fresh Microsoft token instead.
+ *   POST /discover      — `{email}` in, the company to sign in with out
+ *                         (`services/microsoft/find-company.service.ts`).
+ *                         Public, rate-limited per IP.
  *   POST /runtime-token — Core access token (Bearer) in, short-lived Runtime
  *                         token out (`aud=cloud-runtime`).
  *   POST /miniapp-token — Access token (Bearer) + `{packageName, localBuild?}`
@@ -35,6 +44,7 @@ import {InvalidRequest, UnsupportedGrantType, type TokenResponse} from "../../ty
 import {MiniappTokenUnavailableError, mintMiniappTokenFor} from "../../services/miniapp-token.service"
 import {createSession, refreshSession, issueRuntimeToken, revokeSession} from "../../services/session.service"
 import {userAuth} from "../middleware/user-auth.middleware"
+import {discoverResponse} from "../microsoft/discover"
 import type {AppContext, AppEnv} from "../../types/hono.types"
 
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -46,6 +56,7 @@ const app = new Hono<AppEnv>()
 
 app.post("/exchange", postExchange)
 app.post("/refresh", postRefresh)
+app.post("/discover", postDiscover)
 
 // miniapp-token requires a verified access token, so it sits behind userAuth,
 // which populates `c.var.user` (mentraUserId + tenantId) from the Bearer token.
@@ -92,6 +103,10 @@ async function postRefresh(c: AppContext) {
 
   const tokens = await refreshSession({refreshToken})
   return c.json<TokenResponse>(tokens)
+}
+
+async function postDiscover(c: AppContext) {
+  return discoverResponse(c)
 }
 
 async function postMiniappToken(c: AppContext) {

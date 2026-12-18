@@ -5,14 +5,17 @@
  * provider's interaction cookie and Node's request and response.
  *
  *   GET  /interaction/:uid
- *        Login, hosted Core: 303 to the sign-in page's `/login?interaction=<uid>`.
+ *        Login, hosted Core: 303 to the sign-in page's `/login?interaction=<uid>`;
+ *        when this browser's session was a company person's whose hour is over,
+ *        straight back to Microsoft for them instead (below), usually silent.
  *        Login, Private Cloud: start the code flow at the customer's identity
  *        provider (rate-limited). A client's `prompt=login` ("Use another
  *        account") asks that provider to let the person choose an account.
  *        Consent: a first-party client is granted without a screen; any other
  *        client goes to the sign-in page's `/consent?interaction=<uid>`.
  *   GET  /interaction/:uid/details
- *        `{prompt, client: {name, packageName, kind}, redirectUri, scopes}` for the sign-in page. For an AI client of
+ *        `{prompt, client: {name, packageName, kind}, redirectUri, scopes}` for the sign-in page, and on a login
+ *        `companySignIn`: whether it offers work-email sign-in. For an AI client of
  *        the Mentra MCP (`kind: "mcp"`), the screen asks for Read, always, and Write (`services/mcp/grants.ts`).
  *   POST /interaction/:uid/supabase   (hosted)
  *        The sign-in page's hand-off: `{access_token}` of the person's Supabase
@@ -22,8 +25,17 @@
  *   POST /interaction/:uid/consent
  *        `{decision: "allow" | "deny", write?}` from the consent screen; `{redirectTo}`. An AI client is allowed Read
  *        over every miniapp the Mentra MCP lists the person, now and later, and Write too when `write` is true.
+ *   GET  /interaction/:uid/microsoft?email=   (hosted, with Mentra's Microsoft app)
+ *        The sign-in page's "work email" for a company that has connected: start
+ *        Microsoft's sign-in (`organizations`, with `login_hint` and `domain_hint`
+ *        from the email, which only routes the request), rate-limited.
  *   GET  /interaction/callback/:provider   (Private Cloud)
  *        The customer's identity provider's redirect back; finishes the login.
+ *   GET  /interaction/callback/microsoft   (hosted)
+ *        Microsoft's redirect back: the code is redeemed with the app's
+ *        certificate, the ID token checked (`services/microsoft/tokens.ts`), and
+ *        the person signed in as `(entra:<tid>, oid)` if their directory has
+ *        connected, in its workspace.
  *
  * Every response is `no-store`. POSTs are same-origin only (`Origin` equal to
  * the issuer's origin, or `Sec-Fetch-Site: same-origin` without one) and
@@ -56,6 +68,11 @@ import {endSupabaseSession, IdentityProviderUnavailableError, verifySupabaseHand
 import {consumeLoginTransaction, LOGIN_TRANSACTION_TTL_MS, startLoginTransaction} from "../../services/signin/login-transaction.service"
 import {s256} from "../../services/signin/random"
 import {findOrCreateUser, isDeletedAccount} from "../../services/user.service"
+import {MicrosoftRefused, microsoftAppConfigured, redeemCode, webSignInUrl} from "../../services/microsoft/app"
+import {DeletedAccount, DirectoryNotConnected, signInFromDirectory} from "../../services/microsoft/connection.service"
+import {emailDomain, isPersonalDomain} from "../../services/microsoft/discovery"
+import {directoryOfTenant, MICROSOFT_SOURCE_ID, MicrosoftTokenRefused, verifyWebIdToken} from "../../services/microsoft/tokens"
+import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {clientIp, isSameOrigin, json, readJsonBody, redirect, withinLimit, type KoaContext} from "./provider-http"
 
 const logger = createLogger("core").child({service: "oidc-interaction"})
@@ -83,6 +100,15 @@ const tooManyPage = (ctx: KoaContext) =>
   page(ctx, 429, "Too many attempts", "Too many sign-in attempts from this network. Wait a minute and try again.")
 const notConfiguredPage = (ctx: KoaContext) =>
   page(ctx, 503, "Sign-in is not configured", "Sign-in is not configured on this deployment.")
+const notConnectedPage = (ctx: KoaContext) =>
+  page(
+    ctx,
+    403,
+    "Your organization hasn't set up Mentra yet",
+    "Your organization's Microsoft account can't sign in to Mentra until its IT team connects it. Go back and use a Mentra account, or ask your IT team to connect your organization.",
+  )
+const personalMicrosoftPage = (ctx: KoaContext) =>
+  page(ctx, 400, "That's a personal Microsoft account", "Company sign-in takes a work or school account. Go back and use a Mentra account instead.")
 
 function txCookieName(issuer: string): string {
   return issuer.startsWith("https:") ? "__Host-mentra_signin_tx" : "mentra_signin_tx"
@@ -119,7 +145,11 @@ async function showInteraction(provider: Provider, ctx: KoaContext, issuer: stri
   if (details.prompt.name === "login") {
     const source = signInSource()
     if (!source) return notConfiguredPage(ctx)
-    if (source.kind === "supabase") return redirect(ctx, `${issuer}/login?interaction=${encodeURIComponent(uid)}`)
+    if (source.kind === "supabase") {
+      const again = await companySignInAgain(details)
+      if (again) return startMicrosoft(provider, ctx, issuer, uid, again)
+      return redirect(ctx, `${issuer}/login?interaction=${encodeURIComponent(uid)}`)
+    }
     return startUpstream(ctx, issuer, source, uid, String(details.params.prompt ?? "").split(" ").includes("login"))
   }
   if (details.prompt.name === "consent") {
@@ -146,6 +176,8 @@ async function describeInteraction(provider: Provider, ctx: KoaContext, uid: str
     // Where the person is sent back to. The provider has already matched it against the client's registration.
     redirectUri: String(details.params.redirect_uri ?? ""),
     scopes: grantableScopes(details.params.scope).split(" ").filter(Boolean),
+    // A login on hosted Mentra with Mentra's Microsoft app: the page offers "work email" sign-in (`/interaction/:uid/microsoft`).
+    ...(details.prompt.name === "login" ? {companySignIn: microsoftAppConfigured()} : {}),
   })
 }
 
@@ -245,7 +277,99 @@ async function startUpstream(ctx: KoaContext, issuer: string, source: WebIdentit
   return redirect(ctx, authorizationUrl.href)
 }
 
+function microsoftRedirectUri(issuer: string): string {
+  return `${issuer}/interaction/callback/${MICROSOFT_SOURCE_ID}`
+}
+
+/**
+ * The address to send a company person back to Microsoft with, when this browser's sign-in server session is theirs
+ * and has ended (their hour is over, `services/oidc/account.ts`): their sign-in goes back to Microsoft, which knows
+ * them and usually answers without a prompt, instead of to Mentra's sign-in page. Null otherwise, and when the site
+ * asked to choose another account.
+ */
+async function companySignInAgain(details: Details): Promise<string | null> {
+  const accountId = details.session?.accountId
+  if (!accountId || !microsoftAppConfigured() || String(details.params.prompt ?? "").split(" ").includes("login")) return null
+  const identity = await SigninIdentityModel.findOne({mentraUserId: accountId}, {tenantId: 1, sourceId: 1, email: 1}).lean()
+  if (!identity || identity.sourceId !== MICROSOFT_SOURCE_ID || !directoryOfTenant(identity.tenantId) || !identity.email) return null
+  return identity.email
+}
+
+/** Hosted Mentra's company sign-in: start Microsoft's sign-in for this interaction. */
+async function startMicrosoft(provider: Provider, ctx: KoaContext, issuer: string, uid: string, hint?: string): Promise<void> {
+  if (signInSource()?.kind !== "supabase" || !microsoftAppConfigured()) return notConfiguredPage(ctx)
+  const details = await interactionFor(provider, ctx, uid)
+  if (!details || details.prompt.name !== "login") return expiredPage(ctx)
+  if (!(await withinLimit(`oidc-upstream-start:ip:${clientIp(ctx)}`, UPSTREAM_START_LIMIT_PER_MINUTE))) return tooManyPage(ctx)
+  const email = (hint ?? (typeof ctx.query.email === "string" ? ctx.query.email : "")).trim().toLowerCase()
+  const domain = emailDomain(email)
+  let authorizationUrl: URL
+  let cookieValue: string
+  try {
+    const started = await startLoginTransaction("provider", "/", new Date(), {interactionUid: uid})
+    cookieValue = started.cookieValue
+    authorizationUrl = webSignInUrl({
+      redirectUri: microsoftRedirectUri(issuer),
+      state: started.tx.state,
+      nonce: started.tx.nonce,
+      codeChallenge: s256(started.tx.pkceVerifier),
+      loginHint: domain && !isPersonalDomain(domain) ? email : null,
+      domainHint: domain && !isPersonalDomain(domain) ? domain : null,
+      chooseAccount: !domain || String(details.params.prompt ?? "").split(" ").includes("login"),
+    })
+  } catch (err) {
+    logger.error({errorName: (err as Error)?.name}, "could not start the Microsoft sign-in")
+    return unavailablePage(ctx)
+  }
+  ctx.cookies.set(txCookieName(issuer), cookieValue, {
+    httpOnly: true,
+    secure: issuer.startsWith("https:"),
+    sameSite: "lax",
+    path: "/",
+    signed: false,
+    maxAge: LOGIN_TRANSACTION_TTL_MS,
+    overwrite: true,
+  })
+  return redirect(ctx, authorizationUrl.href)
+}
+
+/** Microsoft's redirect back to Core's sign-in server: finish the interaction as `(entra:<tid>, oid)`. */
+async function microsoftCallback(provider: Provider, ctx: KoaContext, issuer: string): Promise<void> {
+  if (!microsoftAppConfigured()) return refusedPage(ctx)
+  try {
+    if (!(await withinLimit(`oidc-upstream-callback:ip:${clientIp(ctx)}`, UPSTREAM_CALLBACK_LIMIT_PER_MINUTE))) return tooManyPage(ctx)
+    const cookieValue = ctx.cookies.get(txCookieName(issuer), {signed: false})
+    const state = typeof ctx.query.state === "string" ? ctx.query.state : ""
+    const tx = cookieValue && state ? await consumeLoginTransaction(cookieValue, state) : null
+    ctx.cookies.set(txCookieName(issuer), null, {path: "/", secure: issuer.startsWith("https:"), signed: false, overwrite: true})
+    if (!tx || tx.portal !== "provider" || !tx.interactionUid) return expiredPage(ctx)
+    const code = typeof ctx.query.code === "string" ? ctx.query.code : ""
+    if (!code) return refusedPage(ctx)
+    const idToken = await redeemCode({code, redirectUri: microsoftRedirectUri(issuer), codeVerifier: tx.pkceVerifier})
+    const person = await verifyWebIdToken(idToken, tx.nonce)
+    const interaction = await provider.Interaction.find(tx.interactionUid)
+    if (!interaction) return expiredPage(ctx)
+    const authTime = new Date()
+    const {mentraUserId} = await signInFromDirectory(person, authTime)
+    interaction.result = {login: {accountId: mentraUserId, ts: Math.floor(authTime.getTime() / 1000)}}
+    await interaction.save(interaction.exp - Math.floor(Date.now() / 1000))
+    logger.info({mentraUserId, tid: person.tid}, "signed in with Microsoft")
+    return redirect(ctx, new URL(interaction.returnTo, issuer).href)
+  } catch (err) {
+    if (err instanceof DirectoryNotConnected) return notConnectedPage(ctx)
+    if (err instanceof MicrosoftTokenRefused && err.message === "a personal Microsoft account") return personalMicrosoftPage(ctx)
+    if (err instanceof MicrosoftRefused || err instanceof MicrosoftTokenRefused || err instanceof DeletedAccount) {
+      logger.warn({reason: (err as Error).message}, "Microsoft sign-in refused")
+      return refusedPage(ctx)
+    }
+    if (err instanceof IdentityProviderUnavailableError) return unavailablePage(ctx)
+    logger.error({errorName: (err as Error)?.name}, "Microsoft sign-in failed")
+    return unavailablePage(ctx)
+  }
+}
+
 async function upstreamCallback(provider: Provider, ctx: KoaContext, issuer: string, sourceId: string): Promise<void> {
+  if (sourceId === MICROSOFT_SOURCE_ID && microsoftAppConfigured()) return microsoftCallback(provider, ctx, issuer)
   const source = findProviderBySourceId(sourceId)
   if (!source || source.kind !== "oidc_provider" || !source.browser) return refusedPage(ctx)
   try {
@@ -307,6 +431,7 @@ export function installInteractionRoutes(provider: Provider): void {
       if (!UID.test(uid)) return json(ctx, 404, {error: "not_found"})
       if (parts.length === 1 && ctx.method === "GET") return await showInteraction(provider, ctx, issuer, uid)
       if (parts.length === 2 && parts[1] === "details" && ctx.method === "GET") return await describeInteraction(provider, ctx, uid)
+      if (parts.length === 2 && parts[1] === "microsoft" && ctx.method === "GET") return await startMicrosoft(provider, ctx, issuer, uid)
       if (ctx.method === "POST" && parts.length === 2 && (parts[1] === "supabase" || parts[1] === "consent")) {
         // The body is read in full before anything else, so every answer leaves the connection clean.
         const body = await readJsonBody(ctx.req)

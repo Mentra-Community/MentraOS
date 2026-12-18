@@ -28,6 +28,8 @@ export type WorkspaceErrorCode =
   | "workspace_has_holds"
   | "leave_not_allowed"
   | "join_not_allowed"
+  // The workspace requires Microsoft sign-in (`services/microsoft/company-sign-in.service.ts`).
+  | "microsoft_sign_in_required"
   // Licenses (`services/licenses/license.service.ts`).
   | "stale_revision"
   | "owner_not_found"
@@ -59,6 +61,7 @@ const STATUS_BY_CODE: Record<WorkspaceErrorCode, number> = {
   workspace_has_holds: 409,
   leave_not_allowed: 403,
   join_not_allowed: 403,
+  microsoft_sign_in_required: 403,
   stale_revision: 409,
   owner_not_found: 404,
   license_not_found: 404,

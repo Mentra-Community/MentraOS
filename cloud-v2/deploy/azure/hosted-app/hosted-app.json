@@ -1,0 +1,14 @@
+{
+  "displayName": "Mentra",
+  "android": [
+    {"package": "com.mentra.mentra", "signatureHashes": ["q/ZbvbReOLgD1T6V3o1PK/zjwz0=", "Pwi/LvF9HHWTAMonaqwan+eIX6A="]},
+    {"package": "com.mentra.mentra.dev", "signatureHashes": ["uR50X0PvRqD3Ri2aLF3U0PbWdIQ="]},
+    {"package": "com.mentra.mentra.dev.rig", "signatureHashes": ["Xo8WBi6jzSxKDVR4drqm84yr9iU="]}
+  ],
+  "ios": ["com.mentra.mentra", "com.mentra.mentra.dev"],
+  "coreIssuers": ["https://account.dev.mentraglass.com", "https://account.staging.mentraglass.com", "https://account.mentraglass.com"],
+  "portals": ["https://portal.dev.mentraglass.com", "https://portal.staging.mentraglass.com", "https://portal.mentraglass.com"],
+  "homepage": "https://mentraglass.com",
+  "privacy": "https://mentraglass.com/privacy",
+  "terms": "https://mentraglass.com/terms"
+}

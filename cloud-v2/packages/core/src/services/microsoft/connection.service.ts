@@ -1,0 +1,145 @@
+/**
+ * @fileoverview Connected Microsoft directories, and what a sign-in from one
+ * does.
+ *
+ * A person from directory `tid` signs in (the phone's exchange, or a website
+ * through Core's sign-in server) only while `tid` is connected. Core then:
+ *   1. finds or creates the account `(entra:<tid>, oid)`;
+ *   2. records the sign-in (`signin_identities`: email, name, source), as the
+ *      sign-in server does for every source;
+ *   3. makes them a member of the directory's workspace, if they aren't one
+ *      already. Their empty automatic workspace, if they had one, gives way.
+ *
+ * There is no list of people: whoever the company's Microsoft lets sign in to
+ * Mentra (all employees, or those it assigned when "Assignment required" is on)
+ * is a member. Someone who leaves the company loses their Microsoft sign-in,
+ * and with it the workspace within the hour (company sessions are not renewed
+ * without a fresh Microsoft token, `session.service.ts`).
+ */
+
+import {createLogger} from "@mentra/cloud-shared"
+import type {ClientSession} from "mongoose"
+import {ulid} from "ulid"
+
+import {withTransaction} from "../../connections/mongo.connection"
+import {CompanyConnectionModel, type CompanyConnectionRow} from "../../models/company-connection.model"
+import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
+import {WorkspaceModel} from "../../models/workspace.model"
+import {recordSignIn} from "../oidc/interactions"
+import {findOrCreateUser, isDeletedAccount} from "../user.service"
+import {recordWorkspaceEvent} from "../workspaces/audit.service"
+import {yieldAutomaticWorkspace} from "../workspaces/automatic-workspace.service"
+import {bumpRevision, roleEntry, type Actor} from "../workspaces/workspace.service"
+import {MICROSOFT_SOURCE_ID, microsoftTenantId, type MicrosoftPerson} from "./tokens"
+
+const logger = createLogger("core").child({service: "company-connections"})
+
+/** The directory's connection, when it is connected; null otherwise. */
+export async function connectedDirectory(tid: string): Promise<CompanyConnectionRow | null> {
+  return CompanyConnectionModel.findOne({tid, status: "connected"}).lean<CompanyConnectionRow>()
+}
+
+/** The directories connected to a workspace. */
+export async function connectionsOfWorkspace(workspaceId: string): Promise<CompanyConnectionRow[]> {
+  return CompanyConnectionModel.find({workspaceId, status: "connected"}).sort({connectedAt: 1}).lean<CompanyConnectionRow[]>()
+}
+
+/** A directory that hasn't connected Mentra (or has disconnected): its people cannot sign in with Microsoft. */
+export class DirectoryNotConnected extends Error {
+  override name = "DirectoryNotConnected"
+  constructor(readonly tid: string) {
+    super("this organization hasn't set up Mentra yet")
+  }
+}
+
+/** The account is deleted: it never signs in again. */
+export class DeletedAccount extends Error {
+  override name = "DeletedAccount"
+}
+
+/**
+ * A Microsoft sign-in, after its token was checked: refuses a directory that isn't connected, then finds or creates
+ * the person, records the sign-in and places them in the directory's workspace. Returns their mentraUserId.
+ */
+export async function signInFromDirectory(person: MicrosoftPerson, authTime: Date = new Date()): Promise<{mentraUserId: string; workspaceId: string}> {
+  const connection = await connectedDirectory(person.tid)
+  if (!connection) throw new DirectoryNotConnected(person.tid)
+  const tenantId = microsoftTenantId(person.tid)
+  const user = await findOrCreateUser({tenantId, tenantUserId: person.oid})
+  if (isDeletedAccount(user)) throw new DeletedAccount("account is deleted")
+  await recordSignIn({
+    mentraUserId: user.mentraUserId,
+    tenantId,
+    sourceId: MICROSOFT_SOURCE_ID,
+    subject: person.oid,
+    email: person.email ?? null,
+    emailVerified: person.emailVerified,
+    name: person.name ?? null,
+    authTime,
+  })
+  await placeInWorkspace({
+    workspaceId: connection.workspaceId,
+    mentraUserId: user.mentraUserId,
+    email: person.email ?? person.username,
+    role: "member",
+  })
+  return {mentraUserId: user.mentraUserId, workspaceId: connection.workspaceId}
+}
+
+/**
+ * Make `mentraUserId` a member of `workspaceId` with `role` if they are not an active member already, in its own
+ * transaction (or the caller's). An existing membership keeps its role. Returns whether a membership was added.
+ */
+export async function placeInWorkspace(
+  args: {workspaceId: string; mentraUserId: string; email: string | null; role: "member" | "owner"},
+  session?: ClientSession,
+): Promise<boolean> {
+  const run = async (s: ClientSession): Promise<boolean> => {
+    const workspace = await WorkspaceModel.findOne({workspaceId: args.workspaceId, status: "active"}).session(s).lean()
+    if (!workspace) {
+      logger.warn({workspaceId: args.workspaceId}, "a connected directory's workspace is gone")
+      throw new DirectoryNotConnected("")
+    }
+    const existing = await WorkspaceMembershipModel.findOne({
+      workspaceId: args.workspaceId,
+      mentraUserId: args.mentraUserId,
+      status: "active",
+    })
+      .select({membershipId: 1, role: 1})
+      .session(s)
+      .lean()
+    if (existing) return false
+    const actor: Actor = {kind: "system"}
+    await yieldAutomaticWorkspace(s, actor, args.mentraUserId, {except: args.workspaceId})
+    const updated = await bumpRevision(s, args.workspaceId, undefined)
+    const now = new Date()
+    const membershipId = `wm_${ulid()}`
+    const email = args.email?.trim().toLowerCase() || null
+    await WorkspaceMembershipModel.create(
+      [
+        {
+          membershipId,
+          workspaceId: args.workspaceId,
+          mentraUserId: args.mentraUserId,
+          email,
+          role: args.role,
+          roleHistory: [roleEntry(args.role, now, updated.authorizationRevision)],
+          status: "active",
+          startedAt: now,
+        },
+      ],
+      {session: s},
+    )
+    await recordWorkspaceEvent(s, {
+      workspaceId: args.workspaceId,
+      action: "membership.added",
+      actor: {kind: "system"},
+      target: {membershipId, mentraUserId: args.mentraUserId, email},
+      before: {role: null},
+      after: {role: args.role, via: "company_sign_in"},
+    })
+    return true
+  }
+  if (session) return run(session)
+  return withTransaction(run)
+}

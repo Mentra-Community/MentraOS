@@ -1,0 +1,727 @@
+/**
+ * @fileoverview Company sign-in with Microsoft on hosted Core, end to end
+ * against a fake Microsoft (`support/fake-microsoft.ts`):
+ *
+ *   - finding the company from a work email (personal, not found, US
+ *     Government, a directory that hasn't connected, a connected one; the
+ *     cache; Microsoft unreachable is not "not found");
+ *   - an admin connecting their directory in the Portal: Microsoft sign-in,
+ *     the approval, and the `Connect` role check that ignores the redirect's
+ *     `tenant`, and the person's own directory role (`wids`); a non-admin,
+ *     even where the directory approved Mentra already, a declined approval
+ *     and a replayed answer;
+ *     connecting a workspace the admin already owns;
+ *   - the phone's exchange of a Microsoft token: refused for a directory that
+ *     hasn't connected, a forged issuer, a personal account, another app or
+ *     scope; accepted as `(entra:<tid>, oid)` in the company's workspace,
+ *     never refreshed, and never longer than the Microsoft token's bound;
+ *   - a website's sign-in through Core's sign-in server with Microsoft, good
+ *     for an hour, then back to Microsoft; no refresh tokens;
+ *   - "Require Microsoft sign-in", by key and never by email;
+ *   - Core authenticates to Microsoft only with its certificate.
+ *
+ * Run: `CLOUD_V2_TEST_MONGO_URL=mongodb://127.0.0.1:27017 bun test tests/company-sign-in.integration.test.ts`
+ */
+
+import {createHash, randomBytes, randomUUID} from "node:crypto"
+
+import {afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test} from "bun:test"
+
+import {createApp} from "../packages/core/src/api/app"
+import {connectMongo, disconnectMongo, mongoReadinessCheck} from "../packages/core/src/connections/mongo.connection"
+import {AuthRateLimitModel} from "../packages/core/src/models/auth-rate-limit.model"
+import {BrowserSessionModel} from "../packages/core/src/models/browser-session.model"
+import {CompanyConnectAttemptModel} from "../packages/core/src/models/company-connect-attempt.model"
+import {CompanyConnectionModel} from "../packages/core/src/models/company-connection.model"
+import {LoginTransactionModel} from "../packages/core/src/models/login-transaction.model"
+import {RefreshTokenModel} from "../packages/core/src/models/refresh-token.model"
+import {SigninIdentityModel} from "../packages/core/src/models/signin-identity.model"
+import {UserModel} from "../packages/core/src/models/user.model"
+import {WorkspaceAuditEventModel} from "../packages/core/src/models/workspace-audit-event.model"
+import {WorkspaceAuditCounterModel} from "../packages/core/src/models/workspace-audit-counter.model"
+import {WorkspaceInvitationModel} from "../packages/core/src/models/workspace-invitation.model"
+import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
+import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
+import {resetMicrosoftApp} from "../packages/core/src/services/microsoft/app"
+import {resetDiscoveryCache} from "../packages/core/src/services/microsoft/discovery"
+import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
+import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
+import {resetIdpTokenCaches} from "../packages/core/src/services/signin/idp-tokens"
+import {resetKeySets} from "../packages/core/src/services/signin/key-sets"
+import {resetPortalSigninCaches} from "../packages/core/src/services/signin/portal-signin.service"
+import {findOrCreateUser} from "../packages/core/src/services/user.service"
+import {authorize} from "../packages/core/src/services/workspaces/authorization.service"
+import {acceptInvitationById, createInvitation} from "../packages/core/src/services/workspaces/invitation.service"
+import {createWorkspace, listWorkspacesForUser} from "../packages/core/src/services/workspaces/workspace.service"
+import {installFakeIdp, type FakeIdp} from "./support/fake-idp"
+import {installFakeMicrosoft, type FakeMicrosoft, type MsPerson} from "./support/fake-microsoft"
+import {resetCoreKeyCaches} from "./support/key-caches"
+import {assertConnectedTo, localTestMongoUrl} from "./support/local-mongo"
+import {Browser, CLI_CALLBACK, routeOriginsToApp} from "./support/oidc-harness"
+import {
+  applyEnv,
+  HOSTED_ENV,
+  OIDC_ISSUER,
+  PORTAL_COOKIE,
+  PORTAL_ORIGIN,
+  portalSignIn,
+  SUPABASE_ISSUER,
+  SUPABASE_JWKS,
+  SUPABASE_PROJECT,
+  SUPABASE_SECRET,
+} from "./support/signin-harness"
+
+setDefaultTimeout(60_000)
+
+const databaseUrl = localTestMongoUrl("company-sign-in")
+const CONNECT_COOKIE = "__Host-mentra_connect"
+const ACME = "4a1c2b3d-0000-4000-8000-00000000a001"
+const GLOBEX = "4a1c2b3d-0000-4000-8000-00000000b002"
+const CONSUMER = "9188040d-6c67-4c5b-b112-36a304b66dad"
+// Entra role template IDs, as `wids` carries them.
+const GLOBAL_ADMINISTRATOR = "62e90394-69f5-4237-9190-012177145e10"
+const CLOUD_APPLICATION_ADMINISTRATOR = "158c047a-c907-4556-b7ef-446551a6b5f7"
+const APPLICATION_ADMINISTRATOR = "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3"
+const USER_ADMINISTRATOR = "fe930be7-5e62-47db-91af-98c3a49a38b1"
+
+let app: ReturnType<typeof createApp>
+let ms: FakeMicrosoft
+let supabase: FakeIdp
+let verified = false
+let restoreEnv: () => void = () => {}
+let restoreRoute: () => void = () => {}
+
+const MODELS = [
+  UserModel, BrowserSessionModel, LoginTransactionModel, AuthRateLimitModel, SigninIdentityModel, RefreshTokenModel,
+  WorkspaceModel, WorkspaceMembershipModel, WorkspaceAuditEventModel, WorkspaceAuditCounterModel, WorkspaceInvitationModel,
+  CompanyConnectionModel, CompanyConnectAttemptModel,
+]
+
+beforeAll(async () => {
+  ms = await installFakeMicrosoft()
+  supabase = await installFakeIdp({issuer: SUPABASE_ISSUER, jwksUrl: SUPABASE_JWKS, hs256Secret: SUPABASE_SECRET, projectUrl: SUPABASE_PROJECT})
+  restoreEnv = applyEnv({
+    ...HOSTED_ENV,
+    REFRESH_TOKEN_PEPPER: "company-sign-in-pepper",
+    CLOUD_CORE_MICROSOFT_APP_CLIENT_ID: ms.clientId,
+    CLOUD_CORE_MICROSOFT_APP_CERTIFICATE: ms.certificatePem,
+    CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY: ms.privateKeyPem,
+  })
+  resetCoreKeyCaches()
+  resetMicrosoftApp()
+  await connectMongo(databaseUrl)
+  assertConnectedTo(databaseUrl, UserModel.db.name)
+  verified = true
+  for (const model of MODELS) {
+    await model.createCollection().catch(() => {})
+    await model.syncIndexes()
+  }
+  await ensureOidcCollections()
+  app = createApp({readinessChecks: [mongoReadinessCheck]})
+  restoreRoute = routeOriginsToApp(app, [OIDC_ISSUER, PORTAL_ORIGIN])
+})
+
+afterAll(async () => {
+  restoreRoute()
+  await stopOidcBridge()
+  if (verified) {
+    assertConnectedTo(databaseUrl, UserModel.db.name)
+    await UserModel.db.dropDatabase()
+  }
+  await disconnectMongo()
+  supabase?.restore()
+  ms?.restore()
+  restoreEnv()
+  resetCoreKeyCaches()
+  resetMicrosoftApp()
+})
+
+beforeEach(async () => {
+  assertConnectedTo(databaseUrl, UserModel.db.name)
+  await Promise.all(MODELS.map(model => model.deleteMany({})))
+  resetDiscoveryCache()
+  resetKeySets()
+  resetIdpTokenCaches()
+  resetPortalSigninCaches()
+  ms.domains.clear()
+  ms.domains.set("acme.test", ACME)
+  ms.domains.set("globex.test", GLOBEX)
+  ms.domains.set("gmail.example", "9cd80435-793b-4f48-844b-6b3f37d1c1f3")
+  ms.domains.set("army.test", "gov")
+  ms.domains.set("flaky.test", "error")
+  ms.approved.clear()
+  ms.userConsented.clear()
+  ms.lookups.length = 0
+  ms.tokenRequests.length = 0
+})
+
+// --- helpers -----------------------------------------------------------------------------
+
+async function discover(email: string, path = "/api/client/auth/discover") {
+  const response = await app.request(`${PORTAL_ORIGIN}${path}`, {
+    method: "POST",
+    headers: {"content-type": "application/json", "x-forwarded-for": `10.0.0.${Math.floor(Math.random() * 250)}`},
+    body: JSON.stringify({email}),
+  })
+  return {status: response.status, body: (await response.json()) as Record<string, unknown>}
+}
+
+async function exchange(subjectToken: string) {
+  const response = await app.request(`${PORTAL_ORIGIN}/api/client/auth/exchange`, {
+    method: "POST",
+    headers: {"content-type": "application/x-www-form-urlencoded"},
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      subject_token: subjectToken,
+    }),
+  })
+  return {status: response.status, body: (await response.json()) as Record<string, string>}
+}
+
+/** An admin connects their directory in the Portal, from the connect page's first step to Microsoft's answer. */
+async function connect(
+  admin: MsPerson,
+  opts: {
+    approve?: boolean
+    choice?: {workspaceId: string} | {newWorkspaceName: string}
+    browser?: Browser
+    startQuery?: string
+    tamperState?: boolean
+  } = {},
+) {
+  const browser = opts.browser ?? new Browser(app)
+  const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start${opts.startQuery ?? `?email=${encodeURIComponent(admin.email ?? "")}`}`)
+  expect(start.status).toBe(302)
+  const signInAt = new URL(start.headers.get("location")!)
+  expect(`${signInAt.origin}${signInAt.pathname}`).toBe("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize")
+  const signedIn = await browser.request(ms.signIn(signInAt, admin))
+  expect(signedIn.status).toBe(302)
+  const afterSignIn = new URL(signedIn.headers.get("location")!)
+  if (afterSignIn.searchParams.get("error")) return {browser, error: afterSignIn.searchParams.get("error"), view: null, done: null}
+  const attempt = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`)
+  const view = (await attempt.json()) as Record<string, any>
+  const approve = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+    method: "POST",
+    headers: {"content-type": "application/json", origin: PORTAL_ORIGIN},
+    body: JSON.stringify(opts.choice ?? {newWorkspaceName: "Acme"}),
+  })
+  if (approve.status !== 200) return {browser, error: ((await approve.json()) as {error: string}).error, view, done: null}
+  const {approvalUrl} = (await approve.json()) as {approvalUrl: string}
+  let back = ms.adminConsent(approvalUrl, {approve: opts.approve !== false})
+  if (opts.tamperState) back.searchParams.set("state", "forged")
+  // The redirect's `tenant` can be forged: Core must not read it.
+  back.searchParams.set("tenant", GLOBEX)
+  const approved = await browser.request(back)
+  expect(approved.status).toBe(302)
+  const done = new URL(approved.headers.get("location")!)
+  return {browser, view, approvalUrl: new URL(approvalUrl), done, error: done.searchParams.get("error")}
+}
+
+const acmeAdmin = (): MsPerson => ({tid: ACME, oid: randomUUID(), name: "Ada Admin", email: "ada@acme.test", roles: [GLOBAL_ADMINISTRATOR]})
+
+// --- discovery ---------------------------------------------------------------------------
+
+describe("finding the company from a work email", () => {
+  test("personal providers, Microsoft's personal directories, US Government, not found and unreachable", async () => {
+    expect((await discover("someone@gmail.com")).body).toEqual({result: "personal", domain: "gmail.com"})
+    expect(ms.lookups).toEqual([]) // the list answers without asking Microsoft
+    expect((await discover("someone@gmail.example")).body).toEqual({result: "personal", domain: "gmail.example"})
+    expect((await discover("someone@army.test")).body).toEqual({result: "unsupported_cloud", domain: "army.test"})
+    expect((await discover("someone@nowhere.test")).body).toEqual({result: "not_found", domain: "nowhere.test"})
+    expect((await discover("not an email")).status).toBe(400)
+    const flaky = await discover("someone@flaky.test")
+    expect(flaky.status).toBe(503)
+    expect(flaky.body).toEqual({result: "unavailable", domain: "flaky.test"})
+    // Unreachable is never cached; "not found" is.
+    await discover("someone@flaky.test")
+    await discover("someone@nowhere.test")
+    expect(ms.lookups.filter(d => d === "flaky.test")).toHaveLength(2)
+    expect(ms.lookups.filter(d => d === "nowhere.test")).toHaveLength(1)
+  })
+
+  test("a directory that hasn't connected gets the connect link; once connected, the company's name", async () => {
+    const before = await discover("bob@acme.test")
+    expect(before.body).toEqual({result: "not_connected", domain: "acme.test", connectUrl: `${PORTAL_ORIGIN}/connect?email=bob%40acme.test`})
+    const {done} = await connect(acmeAdmin())
+    expect(done!.searchParams.get("connected")).toMatch(/^ws_/)
+    // The directory was cached; whether it is connected is read from the database.
+    const after = await discover("bob@acme.test")
+    expect(after.body).toEqual({result: "connected", domain: "acme.test", organizationName: "Acme", signIn: "microsoft"})
+    expect(ms.lookups.filter(d => d === "acme.test")).toHaveLength(1)
+    // The Portal asks the same question at its own path.
+    expect((await discover("bob@acme.test", "/api/portal/connect/discover")).body.result).toBe("connected")
+  })
+})
+
+// --- connecting ----------------------------------------------------------------------------
+
+describe("an admin connects their directory", () => {
+  test("a new workspace, with the admin as Owner, checked by the Connect role in Core's app token", async () => {
+    const admin = acmeAdmin()
+    const {view, approvalUrl, done, error} = await connect(admin)
+    expect(error).toBeNull()
+    expect(view).toMatchObject({step: "signed_in", admin: {name: "Ada Admin", email: "ada@acme.test"}, domain: "acme.test", connected: null, workspaces: []})
+    expect(`${approvalUrl!.origin}${approvalUrl!.pathname}`).toBe(`https://login.microsoftonline.com/${ACME}/adminconsent`)
+    expect(approvalUrl!.searchParams.get("redirect_uri")).toBe(`${PORTAL_ORIGIN}/api/portal/connect/approved`)
+    expect(done!.searchParams.get("created")).toBe("1")
+    const workspaceId = done!.searchParams.get("connected")!
+
+    const connection = await CompanyConnectionModel.findOne({tid: ACME}).lean()
+    expect(connection).toMatchObject({workspaceId, status: "connected", domain: "acme.test"})
+    // The forged `tenant` in the redirect connected nothing.
+    expect(await CompanyConnectionModel.findOne({tid: GLOBEX}).lean()).toBeNull()
+
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: admin.oid}).lean()
+    expect(user).toBeTruthy()
+    const membership = await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: user!.mentraUserId, status: "active"}).lean()
+    expect(membership?.role).toBe("owner")
+    expect(await WorkspaceAuditEventModel.findOne({workspaceId, action: "company_sign_in.connected"}).lean()).toBeTruthy()
+    expect(await SigninIdentityModel.findOne({mentraUserId: user!.mentraUserId}).lean()).toMatchObject({
+      tenantId: `entra:${ACME}`,
+      sourceId: "microsoft",
+      subject: admin.oid,
+      email: "ada@acme.test",
+      emailVerified: true,
+    })
+    // Core only ever authenticated with its certificate: code exchange at `organizations`, app token in Acme's directory.
+    expect(ms.tokenRequests).toEqual([
+      {tenant: "organizations", grantType: "authorization_code", assertionValid: true},
+      {tenant: ACME, grantType: "client_credentials", assertionValid: true},
+    ])
+    // The attempt is gone, and its cookie with it.
+    expect(await CompanyConnectAttemptModel.countDocuments({})).toBe(0)
+  })
+
+  test("someone who isn't an admin is refused at sign-in, before Microsoft's approval page", async () => {
+    ms.userConsented.add(ACME)
+    const browser = new Browser(app)
+    const {error, view} = await connect({tid: ACME, oid: randomUUID(), email: "eve@acme.test"}, {browser})
+    expect(error).toBe("not_admin")
+    expect(view).toBeNull()
+    // Nothing was asked of Microsoft but the sign-in, no account was made, and the attempt goes no further.
+    expect(ms.tokenRequests).toEqual([{tenant: "organizations", grantType: "authorization_code", assertionValid: true}])
+    expect(await UserModel.countDocuments({tenantId: `entra:${ACME}`})).toBe(0)
+    const approve = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+      method: "POST",
+      headers: {"content-type": "application/json", origin: PORTAL_ORIGIN},
+      body: JSON.stringify({newWorkspaceName: "Acme"}),
+    })
+    expect(approve.status).toBe(404)
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+    // A directory role that can't approve apps (User Administrator) is no admin here either.
+    expect((await connect({tid: ACME, oid: randomUUID(), email: "uma@acme.test", roles: [USER_ADMINISTRATOR]})).error).toBe("not_admin")
+  })
+
+  test("with Mentra approved in the directory already, a non-admin still can't connect it; an admin can", async () => {
+    // Approved earlier, outside the connect page or by a connect since disconnected: the app token has the Connect role.
+    ms.approved.add(ACME)
+    const eve = await connect({tid: ACME, oid: randomUUID(), email: "eve@acme.test"})
+    expect(eve.error).toBe("not_admin")
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+
+    // Even an attempt that got past sign-in without the role (forged here) is refused at approve and at the answer.
+    const browser = new Browser(app)
+    const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start?email=ada%40acme.test`)
+    await browser.request(ms.signIn(new URL(start.headers.get("location")!), acmeAdmin()))
+    const approve = () =>
+      browser.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+        method: "POST",
+        headers: {"content-type": "application/json", origin: PORTAL_ORIGIN},
+        body: JSON.stringify({newWorkspaceName: "Acme"}),
+      })
+    const first = await approve()
+    expect(first.status).toBe(200)
+    const url = new URL(((await first.json()) as {approvalUrl: string}).approvalUrl)
+    await CompanyConnectAttemptModel.updateMany({}, {$set: {consentAdmin: false}})
+    const refused = await approve()
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toEqual({error: "not_admin"})
+    const back = new URL(url.searchParams.get("redirect_uri")!)
+    back.searchParams.set("state", url.searchParams.get("state")!)
+    back.searchParams.set("admin_consent", "True")
+    const answered = await browser.request(back)
+    expect(new URL(answered.headers.get("location")!).searchParams.get("error")).toBe("not_admin")
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+
+    // A Cloud Application Administrator connects it.
+    const ada = await connect({...acmeAdmin(), roles: [CLOUD_APPLICATION_ADMINISTRATOR]})
+    expect(ada.error).toBeNull()
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({status: "connected", workspaceId: ada.done!.searchParams.get("connected")})
+  })
+
+  test("an admin who declines Microsoft's approval connects nothing", async () => {
+    ms.userConsented.add(ACME)
+    const {done, error} = await connect(acmeAdmin(), {approve: false})
+    expect(done!.pathname).toBe("/connect")
+    expect(error).toBe("approval_declined")
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+  })
+
+  test("an approval answer without the Connect role is refused as not an admin", async () => {
+    const browser = new Browser(app)
+    // An admin by role, but the directory never approved Mentra.
+    const admin = {tid: ACME, oid: randomUUID(), email: "eve@acme.test", roles: [APPLICATION_ADMINISTRATOR]}
+    const start = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/start?email=eve%40acme.test`)
+    await browser.request(ms.signIn(new URL(start.headers.get("location")!), admin))
+    const approve = await browser.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+      method: "POST",
+      headers: {"content-type": "application/json", origin: PORTAL_ORIGIN},
+      body: JSON.stringify({newWorkspaceName: "Acme"}),
+    })
+    const {approvalUrl} = (await approve.json()) as {approvalUrl: string}
+    const url = new URL(approvalUrl)
+    // A forged "success" that Microsoft never gave: no admin approved anything.
+    const back = new URL(url.searchParams.get("redirect_uri")!)
+    back.searchParams.set("state", url.searchParams.get("state")!)
+    back.searchParams.set("admin_consent", "True")
+    back.searchParams.set("tenant", ACME)
+    const answered = await browser.request(back)
+    expect(new URL(answered.headers.get("location")!).searchParams.get("error")).toBe("not_admin")
+    expect(await CompanyConnectionModel.countDocuments({})).toBe(0)
+    // The answer is read once.
+    const replay = await browser.request(back)
+    expect(new URL(replay.headers.get("location")!).searchParams.get("error")).toBe("expired")
+  })
+
+  test("a forged state, another browser, or a cross-origin approve are refused", async () => {
+    const {error} = await connect(acmeAdmin(), {tamperState: true})
+    expect(error).toBe("expired")
+    // Another browser has no attempt.
+    expect((await app.request(`${PORTAL_ORIGIN}/api/portal/connect/attempt`)).status).toBe(404)
+    const crossOrigin = await app.request(`${PORTAL_ORIGIN}/api/portal/connect/approve`, {
+      method: "POST",
+      headers: {"content-type": "application/json", origin: "https://evil.test"},
+      body: JSON.stringify({newWorkspaceName: "Acme"}),
+    })
+    expect(crossOrigin.status).toBe(403)
+  })
+
+  test("a personal Microsoft account cannot connect", async () => {
+    const {error} = await connect({tid: CONSUMER, oid: randomUUID(), email: "me@outlook.com"})
+    expect(error).toBe("personal_account")
+  })
+
+  test("a workspace the admin already owns, from a pilot on a Mentra account, keeps that Owner too", async () => {
+    // The pilot's Owner signs in to the Portal with their Mentra account.
+    const pilot = await portalSignIn(app, supabase, {portal: "portal", person: {sub: "supa-pilot", email: "pilot@acme.test", emailConfirmed: true}})
+    const pilotUser = await UserModel.findOne({tenantId: "mentra", tenantUserId: "supa-pilot"}).lean()
+    const workspace = await createWorkspace(
+      {kind: "user", mentraUserId: pilotUser!.mentraUserId, email: "pilot@acme.test", emailVerified: true, isOrganizationAdmin: false},
+      {name: "Acme pilot"},
+    )
+    const browser = new Browser(app)
+    browser.cookies(PORTAL_ORIGIN).set(PORTAL_COOKIE, {value: pilot.sessionCookie!, path: "/", secure: true})
+    const admin = acmeAdmin()
+    const {view, done, error} = await connect(admin, {
+      browser,
+      startQuery: `?email=ada%40acme.test&workspaceId=${workspace.workspaceId}`,
+      choice: {workspaceId: workspace.workspaceId},
+    })
+    expect(error).toBeNull()
+    expect(view!.workspaces).toEqual([{workspaceId: workspace.workspaceId, name: "Acme pilot"}])
+    expect(done!.searchParams.get("connected")).toBe(workspace.workspaceId)
+    expect(done!.searchParams.get("created")).toBeNull()
+    const owners = await WorkspaceMembershipModel.find({workspaceId: workspace.workspaceId, role: "owner", status: "active"}).lean()
+    expect(owners).toHaveLength(2)
+
+    // Nobody can connect a workspace they don't own.
+    const other = await connect(
+      {tid: GLOBEX, oid: randomUUID(), email: "gil@globex.test", roles: [GLOBAL_ADMINISTRATOR]},
+      {choice: {workspaceId: workspace.workspaceId}},
+    )
+    expect(other.error).toBe("workspace_not_allowed")
+  })
+})
+
+// --- the phone -----------------------------------------------------------------------------
+
+describe("the phone's exchange of a Microsoft token", () => {
+  test("refused until the directory connects; then (entra:<tid>, oid) in the company's workspace, never refreshed", async () => {
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const before = await exchange(await ms.sessionToken(person))
+    expect(before.status).toBe(401)
+    expect(before.body).toEqual({error: "unauthorized_client", error_description: "organization_not_connected"})
+    expect(await UserModel.countDocuments({tenantId: `entra:${ACME}`})).toBe(0)
+
+    const {done} = await connect(acmeAdmin())
+    const workspaceId = done!.searchParams.get("connected")!
+    const after = await exchange(await ms.sessionToken(person))
+    expect(after.status).toBe(200)
+    expect(after.body.access_token).toBeTruthy()
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: person.oid}).lean()
+    expect(user).toBeTruthy()
+    expect((await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: user!.mentraUserId, status: "active"}).lean())?.role).toBe("member")
+    expect(await SigninIdentityModel.findOne({mentraUserId: user!.mentraUserId}).lean()).toMatchObject({sourceId: "microsoft", email: "bob@acme.test", name: "Bob"})
+    // A second sign-in finds the same account and membership.
+    await exchange(await ms.sessionToken(person))
+    expect(await UserModel.countDocuments({tenantId: `entra:${ACME}`, tenantUserId: person.oid})).toBe(1)
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: user!.mentraUserId})).toBe(1)
+
+    const refresh = await app.request(`${PORTAL_ORIGIN}/api/client/auth/refresh`, {
+      method: "POST",
+      headers: {"content-type": "application/x-www-form-urlencoded"},
+      body: new URLSearchParams({grant_type: "refresh_token", refresh_token: after.body.refresh_token!}),
+    })
+    expect(refresh.status).toBe(400)
+    expect(((await refresh.json()) as {error: string}).error).toBe("invalid_grant")
+  })
+
+  test("a session never outlives the Microsoft token, nor the hour after Microsoft issued it", async () => {
+    await connect(acmeAdmin())
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    const now = Math.floor(Date.now() / 1000)
+    const coreExp = (token: string) => (JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as {exp: number}).exp
+
+    // A fresh token: the usual hour.
+    const fresh = await exchange(await ms.sessionToken(person))
+    expect(fresh.status).toBe(200)
+    expect(Number(fresh.body.expires_in)).toBeGreaterThan(3590)
+
+    // A cached 90-minute token, issued 50 minutes ago: ten minutes left, however late it is exchanged.
+    const cached = await ms.sessionToken(person, {iat: now - 50 * 60, exp: now + 40 * 60})
+    const late = await exchange(cached)
+    expect(late.status).toBe(200)
+    expect(Number(late.body.expires_in)).toBeLessThanOrEqual(600)
+    expect(Number(late.body.expires_in)).toBeGreaterThan(590)
+    expect(coreExp(late.body.access_token!)).toBeLessThanOrEqual(now - 50 * 60 + 3600)
+    // The session's record ends with it.
+    const row = await RefreshTokenModel.findOne({}, {}, {sort: {_id: -1}}).lean()
+    expect(row!.expiresAt.getTime()).toBeLessThanOrEqual((now - 50 * 60 + 3600) * 1000)
+    // Exchanging the same token again buys no time.
+    const again = await exchange(cached)
+    expect(again.status).toBe(200)
+    expect(coreExp(again.body.access_token!)).toBe(coreExp(late.body.access_token!))
+
+    // A day-long token (a client that handles Continuous Access Evaluation) still gets an hour from its issue.
+    const long = await exchange(await ms.sessionToken(person, {iat: now, exp: now + 86_400}))
+    expect(Number(long.body.expires_in)).toBeLessThanOrEqual(3600)
+    // A token ending before the Core hour sets the end.
+    const short = await exchange(await ms.sessionToken(person, {iat: now - 60, exp: now + 20 * 60}))
+    expect(Number(short.body.expires_in)).toBeLessThanOrEqual(20 * 60)
+
+    // Less than five minutes left of either: refused, so the app gets a fresh token.
+    for (const claims of [{iat: now - 10 * 60, exp: now + 3 * 60}, {iat: now - 57 * 60, exp: now + 30 * 60}]) {
+      const refused = await exchange(await ms.sessionToken(person, claims))
+      expect(refused.status).toBe(400)
+      expect(refused.body.error).toBe("invalid_grant")
+    }
+  })
+
+  test("forged issuer, personal account, another app, another scope, a v1 token", async () => {
+    await connect(acmeAdmin())
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    expect((await exchange(await ms.sessionToken(person))).status).toBe(200)
+    // A token from Globex's directory claiming to be Acme's: its `iss` names Globex, so it isn't Acme's.
+    expect((await exchange(await ms.sessionToken({tid: GLOBEX, oid: randomUUID(), claims: {tid: ACME}}))).status).toBe(400)
+    expect((await exchange(await ms.sessionToken({tid: CONSUMER, oid: randomUUID()}))).status).toBe(400)
+    expect((await exchange(await ms.sessionToken(person, {azp: randomUUID()}))).status).toBe(400)
+    expect((await exchange(await ms.sessionToken(person, {scp: "User.Read"}))).status).toBe(400)
+    expect((await exchange(await ms.sessionToken(person, {aud: "00000003-0000-0000-c000-000000000000"}))).status).toBe(400)
+    expect((await exchange(await ms.sessionToken(person, {ver: "1.0"}))).status).toBe(400)
+  })
+})
+
+// --- website sign-in -----------------------------------------------------------------------
+
+describe("a website signs in with Microsoft through Core's sign-in server", () => {
+  async function portalMicrosoftSignIn(person: MsPerson) {
+    const browser = new Browser(app)
+    const login = await browser.request(`${PORTAL_ORIGIN}/api/portal/auth/login`)
+    const step = await browser.follow(login.headers.get("location")!, location => location.pathname === "/login")
+    if (!("stoppedAt" in step)) throw new Error("no sign-in page")
+    const uid = step.stoppedAt.searchParams.get("interaction")!
+    const details = (await (await browser.request(`${OIDC_ISSUER}/interaction/${uid}/details`)).json()) as {companySignIn: boolean}
+    expect(details.companySignIn).toBe(true)
+    const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/microsoft?email=${encodeURIComponent(person.email!)}`)
+    expect(toMicrosoft.status).toBe(303)
+    const authorize = new URL(toMicrosoft.headers.get("location")!)
+    expect(authorize.searchParams.get("login_hint")).toBe(person.email!)
+    expect(authorize.searchParams.get("domain_hint")).toBe(person.email!.split("@")[1]!)
+    expect(authorize.searchParams.get("redirect_uri")).toBe(`${OIDC_ISSUER}/interaction/callback/microsoft`)
+    const back = await browser.request(ms.signIn(authorize, person))
+    if (back.status !== 303) return {browser, page: back, session: null}
+    const toPortal = await browser.follow(new URL(back.headers.get("location")!, OIDC_ISSUER).href, location => location.pathname === "/api/portal/auth/callback")
+    if (!("stoppedAt" in toPortal)) throw new Error("no redirect to the portal")
+    await browser.request(toPortal.stoppedAt)
+    return {browser, page: null, session: browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)?.value ?? null}
+  }
+
+  test("refused until the directory connects; then the person is in the Portal as (entra:<tid>, oid)", async () => {
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const refused = await portalMicrosoftSignIn(person)
+    expect(refused.page!.status).toBe(403)
+    expect(await refused.page!.text()).toContain("set up Mentra yet")
+
+    await connect(acmeAdmin())
+    const {session} = await portalMicrosoftSignIn(person)
+    expect(session).toBeTruthy()
+    const me = await app.request(`${PORTAL_ORIGIN}/api/portal/me`, {headers: {cookie: `${PORTAL_COOKIE}=${session}`}})
+    expect(me.status).toBe(200)
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: person.oid}).lean()
+    expect(((await me.json()) as {user: {mentraUserId: string; email: string}}).user).toMatchObject({mentraUserId: user!.mentraUserId, email: "bob@acme.test"})
+  })
+
+  /** The Portal's sign-in from `browser`: where it leaves Core's sign-in server for (Microsoft, the sign-in page or the Portal). */
+  async function portalLoginGoesTo(browser: Browser): Promise<URL> {
+    const login = await browser.request(`${PORTAL_ORIGIN}/api/portal/auth/login`)
+    const step = await browser.follow(
+      login.headers.get("location")!,
+      location => location.origin === "https://login.microsoftonline.com" || location.pathname === "/login" || location.pathname === "/api/portal/auth/callback",
+    )
+    if (!("stoppedAt" in step)) throw new Error(`the sign-in stopped at a page (${step.page.status})`)
+    return step.stoppedAt
+  }
+
+  test("good for an hour, as on the phone; then the sign-in goes back to Microsoft; Mentra accounts are unchanged", async () => {
+    await connect(acmeAdmin())
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    const {browser, session} = await portalMicrosoftSignIn(person)
+    expect(session).toBeTruthy()
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: person.oid}).lean()
+
+    // The Portal session ends an hour after the Microsoft sign-in, not in 30 days.
+    const row = await BrowserSessionModel.findOne({mentraUserId: user!.mentraUserId}).lean()
+    expect(row!.absoluteExpiresAt.getTime() - row!.authTime.getTime()).toBe(60 * 60_000)
+
+    // Within the hour, the sign-in server's session signs the Portal in again without Microsoft.
+    expect((await portalLoginGoesTo(browser)).pathname).toBe("/api/portal/auth/callback")
+
+    // An hour later the sign-in server no longer accepts that sign-in: straight back to Microsoft, for Bob.
+    await UserModel.db.collection("oidc_session").updateMany({accountId: user!.mentraUserId}, {$inc: {"payload.loginTs": -3601}})
+    const again = await portalLoginGoesTo(browser)
+    expect(`${again.origin}${again.pathname}`).toBe("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize")
+    expect(again.searchParams.get("login_hint")).toBe("bob@acme.test")
+    expect(again.searchParams.get("prompt")).toBeNull()
+    // Microsoft signs him in again (it would refuse him had Acme disabled him), and he is back in the Portal.
+    const back = await browser.request(ms.signIn(again, person))
+    expect(back.status).toBe(303)
+    const toPortal = await browser.follow(new URL(back.headers.get("location")!, OIDC_ISSUER).href, location => location.pathname === "/api/portal/auth/callback")
+    if (!("stoppedAt" in toPortal)) throw new Error("no redirect to the portal")
+    const callback = await browser.request(toPortal.stoppedAt)
+    expect(callback.status).toBe(302)
+    const fresh = browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)!.value
+    expect((await app.request(`${PORTAL_ORIGIN}/api/portal/me`, {headers: {cookie: `${PORTAL_COOKIE}=${fresh}`}})).status).toBe(200)
+
+    // A Mentra account's Portal session is still 30 days.
+    await portalSignIn(app, supabase, {portal: "portal", person: {sub: "supa-carol", email: "carol@example.test", emailConfirmed: true}})
+    const carol = await UserModel.findOne({tenantId: "mentra", tenantUserId: "supa-carol"}).lean()
+    const carolRow = await BrowserSessionModel.findOne({mentraUserId: carol!.mentraUserId}).lean()
+    expect(carolRow!.absoluteExpiresAt.getTime() - carolRow!.createdAt.getTime()).toBe(30 * 86_400_000)
+  })
+
+  test("a company person's refresh token is refused: the site signs in again", async () => {
+    await connect(acmeAdmin())
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    const {browser} = await portalMicrosoftSignIn(person)
+    // The CLI signs in through the same sign-in server session (a first-party client that gets refresh tokens).
+    const verifier = randomBytes(32).toString("base64url")
+    const authorize = new URL(`${OIDC_ISSUER}/oidc/auth`)
+    for (const [key, value] of Object.entries({
+      client_id: "mentra-cli",
+      redirect_uri: CLI_CALLBACK,
+      response_type: "code",
+      scope: "openid email profile",
+      state: randomBytes(8).toString("hex"),
+      nonce: randomBytes(8).toString("hex"),
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    })) {
+      authorize.searchParams.set(key, value)
+    }
+    const step = await browser.follow(authorize.href, location => location.href.startsWith(CLI_CALLBACK))
+    if (!("stoppedAt" in step)) throw new Error("no code for the CLI")
+    const token = async (form: Record<string, string>) => {
+      const response = await browser.request(`${OIDC_ISSUER}/oidc/token`, {
+        method: "POST",
+        headers: {"content-type": "application/x-www-form-urlencoded"},
+        body: new URLSearchParams({client_id: "mentra-cli", ...form}),
+      })
+      return {status: response.status, body: (await response.json()) as Record<string, string>}
+    }
+    const issued = await token({grant_type: "authorization_code", code: step.stoppedAt.searchParams.get("code")!, redirect_uri: CLI_CALLBACK, code_verifier: verifier})
+    expect(issued.status).toBe(200)
+    expect(issued.body.access_token).toBeTruthy()
+    expect(issued.body.refresh_token).toBeTruthy()
+    const refreshed = await token({grant_type: "refresh_token", refresh_token: issued.body.refresh_token!})
+    expect(refreshed.status).toBe(400)
+    expect(refreshed.body.error).toBe("invalid_grant")
+  })
+})
+
+// --- require Microsoft sign-in -------------------------------------------------------------
+
+describe("Require Microsoft sign-in", () => {
+  test("by key, never by email; Owners exempt; invitations only for the company's Microsoft accounts", async () => {
+    const admin = acmeAdmin()
+    const {done} = await connect(admin)
+    const workspaceId = done!.searchParams.get("connected")!
+    const adminUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: admin.oid}).lean()
+    const adminActor = {kind: "user" as const, mentraUserId: adminUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+
+    // A Mentra account with a company address, invited before the setting is on.
+    const personal = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-mallory"})
+    const personalActor = {kind: "user" as const, mentraUserId: personal.mentraUserId, email: "mallory@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    const invitation = await createInvitation(adminActor, workspaceId, {email: "mallory@acme.test", role: "member"})
+    await acceptInvitationById(personalActor, invitation.invitationId)
+    const principal = (id: string, email: string) => ({kind: "user" as const, mentraUserId: id, email, emailVerified: true, isOrganizationAdmin: false})
+    expect((await authorize(principal(personal.mentraUserId, "mallory@acme.test") as any, {workspaceId})).allowed).toBe(true)
+
+    // An admin sets it in Settings, Company sign-in; only an Owner may.
+    const portal = await signInAdminToPortal(admin)
+    const status = await app.request(`${PORTAL_ORIGIN}/api/portal/company-sign-in/${workspaceId}`, {headers: {cookie: portal}})
+    expect(status.status).toBe(200)
+    expect(await status.json()).toMatchObject({offered: true, requireMicrosoftSignIn: false, directories: [{directoryId: ACME, domain: "acme.test", approved: true}]})
+    const set = await app.request(`${PORTAL_ORIGIN}/api/portal/company-sign-in/${workspaceId}`, {
+      method: "PUT",
+      headers: {cookie: portal, "content-type": "application/json", origin: PORTAL_ORIGIN},
+      body: JSON.stringify({requireMicrosoftSignIn: true}),
+    })
+    expect(set.status).toBe(200)
+    expect(((await set.json()) as {requireMicrosoftSignIn: boolean}).requireMicrosoftSignIn).toBe(true)
+
+    // The personal account with the company's address is no member now; the company's people and Owners are.
+    expect((await authorize(principal(personal.mentraUserId, "mallory@acme.test") as any, {workspaceId})).allowed).toBe(false)
+    expect((await authorize(principal(adminUser!.mentraUserId, "ada@acme.test") as any, {workspaceId})).allowed).toBe(true)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    await exchange(await ms.sessionToken(bob))
+    const bobUser = await UserModel.findOne({tenantUserId: bob.oid}).lean()
+    expect((await authorize(principal(bobUser!.mentraUserId, "bob@acme.test") as any, {workspaceId})).allowed).toBe(true)
+    // The workspace list offers it only to accounts it lets in.
+    expect((await listWorkspacesForUser(personal.mentraUserId)).map(w => w.workspaceId)).not.toContain(workspaceId)
+    expect((await listWorkspacesForUser(bobUser!.mentraUserId)).map(w => w.workspaceId)).toContain(workspaceId)
+    expect((await listWorkspacesForUser(adminUser!.mentraUserId)).map(w => w.workspaceId)).toContain(workspaceId)
+
+    // An invitation is accepted only by the company's Microsoft account, whatever the address.
+    const another = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-trent"})
+    const second = await createInvitation(adminActor, workspaceId, {email: "trent@acme.test", role: "member"})
+    await expect(
+      acceptInvitationById({kind: "user", mentraUserId: another.mentraUserId, email: "trent@acme.test", emailVerified: true, isOrganizationAdmin: false}, second.invitationId),
+    ).rejects.toMatchObject({code: "microsoft_sign_in_required"})
+  })
+
+  test("needs a connected directory first", async () => {
+    const owner = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-owner"})
+    const workspace = await createWorkspace(
+      {kind: "user", mentraUserId: owner.mentraUserId, email: "o@x.test", emailVerified: true, isOrganizationAdmin: false},
+      {name: "No directory"},
+    )
+    const {setRequireMicrosoftSignIn} = await import("../packages/core/src/services/microsoft/company-sign-in.service")
+    await expect(setRequireMicrosoftSignIn({kind: "system"}, workspace.workspaceId, true)).rejects.toMatchObject({code: "invalid_request"})
+  })
+})
+
+/** The admin signs in to the Portal with Microsoft (their directory is connected); the Portal's cookie header. */
+async function signInAdminToPortal(admin: MsPerson): Promise<string> {
+  const browser = new Browser(app)
+  const login = await browser.request(`${PORTAL_ORIGIN}/api/portal/auth/login`)
+  const step = await browser.follow(login.headers.get("location")!, location => location.pathname === "/login")
+  if (!("stoppedAt" in step)) throw new Error("no sign-in page")
+  const uid = step.stoppedAt.searchParams.get("interaction")!
+  const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/microsoft?email=${encodeURIComponent(admin.email!)}`)
+  const back = await browser.request(ms.signIn(new URL(toMicrosoft.headers.get("location")!), admin))
+  const toPortal = await browser.follow(new URL(back.headers.get("location")!, OIDC_ISSUER).href, location => location.pathname === "/api/portal/auth/callback")
+  if (!("stoppedAt" in toPortal)) throw new Error("no redirect to the portal")
+  await browser.request(toPortal.stoppedAt)
+  return `${PORTAL_COOKIE}=${browser.cookies(PORTAL_ORIGIN).get(PORTAL_COOKIE)!.value}`
+}

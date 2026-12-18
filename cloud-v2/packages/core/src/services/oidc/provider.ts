@@ -17,6 +17,11 @@
  * - Refresh tokens go to clients registered for them (the Developer Console
  *   and the CLI). They rotate; reusing a spent one fails and ends its grant.
  *   They do not end with the sign-in site's session.
+ * - A company person (`entra:<tid>`, signed in with Microsoft) is accepted
+ *   for an hour after that sign-in (`account.ts`), as on the phone: the
+ *   session then asks for a new sign-in, which goes straight back to
+ *   Microsoft (`interaction.api.ts`), usually without a prompt. Their refresh
+ *   tokens are refused, as the phone's are: the site signs in again.
  * - Access tokens are JWTs for Core's API (`aud` `urn:mentra:core`, `typ`
  *   `at+jwt`) and carry `client_id`; ID tokens carry the client in `aud` and
  *   the person's `email`, `email_verified` and `name`. Both are signed with
@@ -41,6 +46,7 @@ import {createLogger} from "@mentra/cloud-shared"
 import type {KoaContextWithOIDC} from "oidc-provider"
 import Provider, {errors, interactionPolicy} from "oidc-provider"
 
+import {directoryOfTenant} from "../microsoft/tokens"
 import {loadAccount} from "./account"
 import {findClient} from "./clients"
 import {isMcpClientId} from "./mcp-clients.service"
@@ -69,6 +75,10 @@ function authTimeOf(ctx: KoaContextWithOIDC | undefined, token: unknown): number
   if (typeof fromToken === "number") return fromToken
   const session = ctx?.oidc?.session as {authTime?: () => number | undefined} | undefined
   return session?.authTime?.()
+}
+
+function isRefreshGrant(ctx: KoaContextWithOIDC | undefined): boolean {
+  return ctx?.oidc?.route === "token" && ctx.oidc.params?.grant_type === "refresh_token"
 }
 
 const ERROR_TEXT: Record<string, string> = {
@@ -288,6 +298,8 @@ export async function providerConfiguration(settings: ProviderSettings) {
     findAccount: async (ctx: KoaContextWithOIDC, sub: string, token?: unknown) => {
       const identity = await loadAccount(sub, authTimeOf(ctx, token))
       if (!identity) return undefined
+      // A company person's sign-in renews only through Microsoft, never with a refresh token (invalid_grant).
+      if (isRefreshGrant(ctx) && directoryOfTenant(identity.tenantId)) return undefined
       return {
         accountId: sub,
         claims: async () => ({

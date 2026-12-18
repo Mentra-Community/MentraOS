@@ -5,10 +5,16 @@
  * only while Core still does: the account exists and is not deleted, the
  * sign-in (or token) is not from before their `webSignInsRevokedAt`, and the
  * sign-in source they used is still configured.
+ *
+ * A company person (`entra:<tid>`) is accepted for an hour after they signed
+ * in with Microsoft (`COMPANY_SESSION_MAX_AGE_MS`), as on the phone: after
+ * that, the sign-in server's session asks for a new sign-in, which goes back
+ * to Microsoft, and their tokens and Portal sessions stop with it.
  */
 
 import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {UserModel} from "../../models/user.model"
+import {COMPANY_SESSION_MAX_AGE_MS, directoryOfTenant} from "../microsoft/tokens"
 import {isSourceEnabled} from "../signin/config"
 import {isDeletedAccount} from "../user.service"
 
@@ -22,8 +28,18 @@ export function signedInBeforeRevocation(revokedAt: Date | null | undefined, aut
 }
 
 /**
+ * Whether a company person's sign-in at `authTimeSec` is over at `now`. Without a sign-in time it is: a company
+ * sign-in is never accepted without a bound.
+ */
+export function companySignInOver(tenantId: string, authTimeSec: number | undefined, now: number = Date.now()): boolean {
+  if (!directoryOfTenant(tenantId)) return false
+  return typeof authTimeSec !== "number" || authTimeSec * 1000 + COMPANY_SESSION_MAX_AGE_MS <= now
+}
+
+/**
  * The person behind a provider session or token, or undefined when Core no
- * longer accepts them. `authTime` is when they signed in (seconds).
+ * longer accepts them. `authTime` is when they signed in (seconds); for a
+ * token without one, when it was issued.
  */
 export async function loadAccount(mentraUserId: string, authTime: number | undefined) {
   const user = await UserModel.findOne({mentraUserId}, {supportTelemetryDeletedAt: 1, webSignInsRevokedAt: 1}).lean()
@@ -31,5 +47,6 @@ export async function loadAccount(mentraUserId: string, authTime: number | undef
   if (typeof authTime === "number" && signedInBeforeRevocation(user.webSignInsRevokedAt, authTime)) return undefined
   const identity = await SigninIdentityModel.findOne({mentraUserId}).lean()
   if (!identity || !isSourceEnabled(identity.tenantId, identity.sourceId)) return undefined
+  if (companySignInOver(identity.tenantId, authTime)) return undefined
   return identity
 }

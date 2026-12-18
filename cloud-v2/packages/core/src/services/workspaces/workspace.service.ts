@@ -32,6 +32,7 @@
  * when it records none), so the audit log can say whose membership it was.
  */
 
+import {blockedByRequiredMicrosoft, signedInWithWorkspaceDirectory} from "../microsoft/company-sign-in.service"
 import {
   canChangeRole,
   capabilitiesForRole,
@@ -134,9 +135,16 @@ export async function listWorkspacesForUser(
   const memberships = await WorkspaceMembershipModel.find({mentraUserId, status: "active"}).lean()
   if (memberships.length === 0) return []
   const byWorkspace = new Map(memberships.map(row => [row.workspaceId, row]))
-  const workspaces = await WorkspaceModel.find({workspaceId: {$in: [...byWorkspace.keys()]}, status: "active"})
+  const listed = await WorkspaceModel.find({workspaceId: {$in: [...byWorkspace.keys()]}, status: "active"})
     .sort({_id: 1})
     .lean()
+  // A workspace that requires its Microsoft sign-in refuses this account (`blockedByRequiredMicrosoft`), so it isn't offered.
+  const refused = new Set<string>()
+  for (const workspace of listed) {
+    if (workspace.requireMicrosoftSignIn !== true || byWorkspace.get(workspace.workspaceId)!.role === "owner") continue
+    if (!(await signedInWithWorkspaceDirectory(workspace.workspaceId, mentraUserId))) refused.add(workspace.workspaceId)
+  }
+  const workspaces = listed.filter(workspace => !refused.has(workspace.workspaceId))
   const ownAutomatic = workspaces
     .filter(workspace => workspace.automatic === true && byWorkspace.get(workspace.workspaceId)!.role === "owner")
     .map(workspace => workspace.workspaceId)
@@ -972,7 +980,10 @@ export async function actingRole(
   })
     .session(session)
     .lean<MembershipRow>()
-  return membership ? (membership.role as WorkspaceRole) : null
+  if (!membership) return null
+  // "Require Microsoft sign-in": a member who didn't sign in with the company's directory acts as no member.
+  if (await blockedByRequiredMicrosoft(workspaceId, actor.mentraUserId, membership.role)) return null
+  return membership.role as WorkspaceRole
 }
 
 /**

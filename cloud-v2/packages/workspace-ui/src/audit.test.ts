@@ -109,6 +109,11 @@ describe("audit events as sentences", () => {
     });
     expect(say(joined)).toBe("Joined the workspace as Developer");
     expect(say({ ...joined, actor: ALEX })).toBe("Added jamie@acme.test as Developer");
+    // Company sign-in places the person themselves, and the note says how.
+    const placed = { ...joined, after: { role: "member", via: "company_sign_in" } };
+    expect(say(placed)).toBe("Joined the workspace as Member");
+    expect(notes(placed)).toEqual(["Through company sign-in with Microsoft."]);
+    expect(notes(joined)).toEqual([]);
 
     const removed = event("membership.removed", {
       target: { membershipId: "wm_1", email: "dana@acme.test" },
@@ -291,5 +296,30 @@ describe("who did it", () => {
       "Key 01ABC, created by alex@acme.test",
     );
     expect(actorLabel({ kind: "credential", email: null, credentialId: null, credentialName: null, service: null })).toBe("A key");
+  });
+});
+
+describe("company sign-in events", () => {
+  test("connecting names the directory's domain, and says when it was connected again", () => {
+    const connected = event("company_sign_in.connected", {
+      target: { workspaceId: "ws_1", directoryId: "4a1c2b3d-0000-4000-8000-00000000a001" },
+      before: { status: null },
+      after: { status: "connected", domain: "acme.test" },
+    });
+    expect(actionLabel("company_sign_in.connected")).toBe("Company sign-in connected");
+    expect(say(connected)).toBe("Connected the Microsoft directory of acme.test for company sign-in");
+    expect(say({ ...connected, action: "company_sign_in.reconnected" })).toBe(
+      "Reconnected the Microsoft directory of acme.test for company sign-in",
+    );
+    expect(say({ ...connected, after: { status: "connected" } })).toBe("Connected a Microsoft directory for company sign-in");
+  });
+
+  test("the Microsoft requirement says which way it changed", () => {
+    const on = event("company_sign_in.require_microsoft_changed", {
+      before: { requireMicrosoftSignIn: false },
+      after: { requireMicrosoftSignIn: true },
+    });
+    expect(say(on)).toBe("Required members to sign in with their organization's Microsoft account");
+    expect(say({ ...on, after: { requireMicrosoftSignIn: false } })).toBe("Stopped requiring members to sign in with Microsoft");
   });
 });

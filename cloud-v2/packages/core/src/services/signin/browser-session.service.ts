@@ -4,7 +4,10 @@
  * A portal session is Core's own session after a sign-in through the
  * deployment's identity provider. The browser holds an opaque cookie value;
  * Core stores only its SHA-256. Sessions:
- *  - end after 7 days without use, and 30 days after sign-in at the latest;
+ *  - end after 7 days without use, and 30 days after sign-in at the latest; a
+ *    company person's (`entra:<tid>`) an hour after they signed in with
+ *    Microsoft (`COMPANY_SESSION_MAX_AGE_MS`), so the portal sends them back
+ *    through the sign-in server to Microsoft;
  *  - rotate their cookie value after 24 hours, keeping the previous value
  *    valid for 60 seconds. Concurrent rotations converge on one value: one
  *    conditional `findOneAndUpdate` wins and the others re-read by the
@@ -20,6 +23,7 @@
 import {ulid} from "ulid"
 
 import {BrowserSessionModel, type BrowserSession} from "../../models/browser-session.model"
+import {companySignInExpiresAt} from "../microsoft/tokens"
 import {isDeletedAccountId} from "../user.service"
 import {isSourceEnabled} from "./config"
 import {randomToken, sha256Hex} from "./random"
@@ -51,6 +55,8 @@ export async function createPortalSession(
   now: Date = new Date(),
 ): Promise<{cookieValue: string}> {
   const cookieValue = randomToken()
+  const latest = new Date(now.getTime() + SESSION_ABSOLUTE_MS)
+  const company = companySignInExpiresAt(identity.tenantId, identity.authTime)
   await BrowserSessionModel.create({
     sessionId: `bs_${ulid()}`,
     portal,
@@ -65,7 +71,7 @@ export async function createPortalSession(
     createdAt: now,
     lastSeenAt: now,
     rotatedAt: now,
-    absoluteExpiresAt: new Date(now.getTime() + SESSION_ABSOLUTE_MS),
+    absoluteExpiresAt: company && company < latest ? company : latest,
   })
   return {cookieValue}
 }

@@ -213,6 +213,8 @@ describe("hosted Core: the sign-in page's hand-off", () => {
       client: {name: "Mentra admin portal", packageName: null, kind: "first_party"},
       redirectUri: ADMIN_CALLBACK,
       scopes: ["openid", "email", "profile"],
+      // No Microsoft app is configured here, so the page offers no work-email sign-in.
+      companySignIn: false,
     })
   })
 

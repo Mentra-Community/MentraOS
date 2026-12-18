@@ -25,6 +25,7 @@ import {createCoreStop, serveCore} from "./http-server"
 import {startReportReconciliation} from "./services/report-reconciliation"
 import {assertSupabaseApiKeys} from "./services/account/gotrue.client"
 import {assertSigninConfiguration} from "./services/signin/config"
+import {microsoftApp, microsoftAppConfigured} from "./services/microsoft/app"
 import {assertOidcConfiguration} from "./services/oidc/startup"
 import {assertCoreIssuerConfiguration} from "./services/core-issuer"
 import {stopOidcBridge} from "./services/oidc/bridge"
@@ -63,6 +64,8 @@ export async function startCore(opts: StartCoreOptions = {}): Promise<CoreHandle
     // Refuse sign-in configuration that is incomplete or would let one source
     // vouch for another's people. With none of it set, Core starts as before.
     await assertSigninConfiguration()
+    // Mentra's Microsoft app: a client ID without a matching certificate and key would fail every company sign-in.
+    if (microsoftAppConfigured()) microsoftApp()
     // Core's sign-in server: its issuer, cookie keys and clients.
     assertOidcConfiguration()
     // A person's sign-in claims the Store-imported memberships waiting under their verified email.

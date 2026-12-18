@@ -25,6 +25,8 @@ import {isCanonicalDomain} from "./email-trust"
 
 export const MENTRA_TENANT_ID = "mentra"
 export const MENTRA_SOURCE_ID = "mentra"
+/** Mentra's multitenant Microsoft app: `services/microsoft/tokens.ts` `MICROSOFT_SOURCE_ID`. */
+export const MICROSOFT_APP_SOURCE_ID = "microsoft"
 
 /** Asymmetric algorithms accepted on Supabase tokens, verified against the project's key set. HS256 uses the JWT secret. */
 export const SUPABASE_ASYMMETRIC_ALGORITHMS = ["RS256", "ES256"] as const
@@ -172,6 +174,13 @@ export function findProviderByIssuer(issuer: string): WebIdentityProvider | null
  * their next request.
  */
 export function isSourceEnabled(tenantId: string, sourceId: string): boolean {
+  // Mentra's multitenant Microsoft app (`services/microsoft`), where it is configured: its people are `entra:<tid>`
+  // from any directory. A directory that disconnects ends its people's sessions there (`revokePortalSessionsForSource`).
+  // Without the app, "microsoft" is free for a Private Cloud's own provider, checked like any other below
+  // (`assertSigninConfiguration` refuses the clash when both are configured).
+  if (sourceId === MICROSOFT_APP_SOURCE_ID && clean(process.env.CLOUD_CORE_MICROSOFT_APP_CLIENT_ID) !== "") {
+    return /^entra:[0-9a-f-]{36}$/.test(tenantId)
+  }
   const provider = findProviderBySourceId(sourceId)
   return provider !== null && provider.tenantId === tenantId
 }
@@ -217,6 +226,9 @@ export async function assertSigninConfiguration(opts: {skipDatabase?: boolean} =
 
   for (const provider of configured) {
     const label = `CLOUD_CORE_OIDC_PROVIDERS provider "${provider.id}"`
+    if (provider.id === MICROSOFT_APP_SOURCE_ID && clean(process.env.CLOUD_CORE_MICROSOFT_APP_CLIENT_ID)) {
+      throw new ConfigurationError(`${label}: the id "${MICROSOFT_APP_SOURCE_ID}" is Mentra's Microsoft app's (CLOUD_CORE_MICROSOFT_APP_CLIENT_ID)`)
+    }
     if (RESERVED_TENANT_IDS.has(provider.tenantId)) {
       throw new ConfigurationError(`${label} tenantId "${provider.tenantId}" is reserved`)
     }

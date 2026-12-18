@@ -55,7 +55,13 @@ const ACTION_LABELS: Record<string, string> = {
   "license.ended": "Subscriptions ended",
   "seat.assigned": "Subscription assigned",
   "seat.released": "Subscription released",
+  "company_sign_in.connected": "Company sign-in connected",
+  "company_sign_in.reconnected": "Company sign-in reconnected",
+  "company_sign_in.require_microsoft_changed": "Microsoft sign-in requirement changed",
 };
+
+/** A membership that company sign-in made, when the organization's admin connected or a person first signed in. */
+const VIA_COMPANY_SIGN_IN = "Through company sign-in with Microsoft.";
 
 /** A readable name for an audit action; an action this UI does not know shows as its raw name. */
 export function actionLabel(action: string): string {
@@ -171,17 +177,36 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     case "membership.added": {
       const as = role(after.role);
       const asRole: AuditText = as ? [" as ", strong(as)] : [];
-      // Joining by accepting an invitation is recorded with the new member as the actor.
-      if (email && !sameAddress(email, text(event.actor.email))) return done(["Added ", strong(email), ...asRole]);
-      return done(["Joined the workspace", ...asRole]);
+      const via = text(after.via) === "company_sign_in" ? [VIA_COMPANY_SIGN_IN] : [];
+      // Joining by accepting an invitation, or by company sign-in, is recorded with the new member as the actor.
+      if (email && !sameAddress(email, text(event.actor.email))) return done(["Added ", strong(email), ...asRole], via);
+      return done(["Joined the workspace", ...asRole], via);
     }
     case "membership.role_changed": {
       const from = role(before.role);
       const to = role(after.role);
       const who: AuditText = email ? [strong(email)] : ["a member"];
-      if (from && to) return done(["Changed ", ...who, " from ", strong(from), " to ", strong(to)]);
-      return done(["Changed the role of ", ...who]);
+      const via = text(after.via) === "company_sign_in" ? [VIA_COMPANY_SIGN_IN] : [];
+      if (from && to) return done(["Changed ", ...who, " from ", strong(from), " to ", strong(to)], via);
+      return done(["Changed the role of ", ...who], via);
     }
+    case "company_sign_in.connected":
+    case "company_sign_in.reconnected": {
+      const again = event.action === "company_sign_in.reconnected" ? "Reconnected" : "Connected";
+      const domain = text(after.domain);
+      return done(
+        domain
+          ? [`${again} the Microsoft directory of `, strong(domain), " for company sign-in"]
+          : [`${again} a Microsoft directory for company sign-in`],
+      );
+    }
+    case "company_sign_in.require_microsoft_changed":
+      if (typeof after.requireMicrosoftSignIn !== "boolean") return done(["Changed whether members must sign in with Microsoft"]);
+      return done([
+        after.requireMicrosoftSignIn
+          ? "Required members to sign in with their organization's Microsoft account"
+          : "Stopped requiring members to sign in with Microsoft",
+      ]);
     case "membership.removed": {
       const who: AuditText = email ? [strong(email)] : ["a member"];
       const reason = text(after.endedReason) === "account_deleted" ? " because their account was deleted" : "";

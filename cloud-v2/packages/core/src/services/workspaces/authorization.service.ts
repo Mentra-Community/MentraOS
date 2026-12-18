@@ -33,6 +33,7 @@ import {
   type OrganizationView,
   type WorkspaceCapability,
 } from "@mentra/workspace-contract"
+import {blockedByRequiredMicrosoft} from "../microsoft/company-sign-in.service"
 import {workspaceCreationPolicy} from "./organization"
 import {getActiveMembership, getWorkspace, isWorkspaceRole} from "./workspace.service"
 
@@ -122,6 +123,8 @@ export async function authorize(
     const role = row && isWorkspaceRole(row.role) ? row.role : null
     membership = row && role ? {membershipId: row.membershipId, role} : null
     if (p.isOrganizationAdmin) granted = capabilitiesForRole("owner")
+    // "Require Microsoft sign-in": a member who didn't sign in with the company's directory acts as no member.
+    else if (role && (await blockedByRequiredMicrosoft(workspaceId, p.mentraUserId, role))) return deny("not_a_member")
     else if (role) granted = capabilitiesForRole(role)
     else return deny("not_a_member")
   } else if (p.credentialKind === "workspace" && p.workspaceId === workspaceId) {

@@ -47,6 +47,8 @@ import workspaceLicenseResets from "./workspace-license-resets.api";
 import { licenseResetsOffered } from "../../services/licenses/workspace-license-reset.service";
 import { portalFleetApi } from "../fleet/fleet-forwarding";
 import { portalModuleApi, portalModulePublicApi } from "./portal-modules.api";
+import { createConnectApi } from "../microsoft/connect.api";
+import { createCompanySignInApi } from "../microsoft/company-sign-in.api";
 
 const app = new Hono<AppEnv>();
 const enterprise = new EnterpriseService();
@@ -80,7 +82,10 @@ app.route("/billing/public", portalModulePublicApi("billing"));
 // Fleet Management for a workspace's Admins and Owners, and for a workspace key of that workspace: not a portal
 // module, so it has its own mount, ahead of the person gate; its router has its own gates (`fleet-forwarding.ts`).
 app.route("/fleet", portalFleetApi);
+// "Connect your organization": an admin connecting needs no Mentra account first, so it is ahead of the gate too.
+app.route("/connect", createConnectApi());
 app.use("*", requireUserPrincipal("portal"));
+app.route("/company-sign-in", createCompanySignInApi());
 app.route("/workspaces", createWorkspacesApi());
 // An Organization Admin's tools on a workspace, in Mentra Portal: each route checks its own organization capability.
 app.route("/organization", createWorkspaceAdminToolsApi());
