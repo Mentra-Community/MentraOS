@@ -29,7 +29,7 @@ Last, by themselves:
 - **Video sound:** each video plays on the phone while QC reads its samples; one quieter than -60 dB is silent and fails.
 - **Unpair:** last, the phone unpairs the unit while it's still connected, so it ships with no owner and opens pairing for its customer at its next start. The phone removes its own bond too.
 
-It ends with PASS or FAIL for the unit, in English or Chinese. The plan for the offline factory
+It ends with PASS or FAIL for the unit. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.
 
 App id: `com.mentra.qc`.

@@ -12,7 +12,8 @@ const QC_MODEL = process.env.EXPO_PUBLIC_QC_MODEL === 'live' ? DeviceTypes.LIVE 
 
 /**
  * Starts the unit from a clean state, then pairs it. The phone first unpairs whatever glasses it holds, so
- * the unit under test is never a leftover bond. The operator then presses the unit's power button 3 times:
+ * the unit under test is never a leftover bond. The operator then presses the unit's one button 3 times, which
+ * opens pairing on the BES units leave the factory with (3.6.0.437; later ones pair on a 5 s hold instead):
  * only that unit is in pairing mode, so it's the one the scan lists, and it speaks its code. With one unit
  * listed, QC pairs it; with more (another unit left in pairing mode), the operator taps the code they heard.
  */
@@ -92,7 +93,7 @@ function PairUnit({onDone}: {onDone: (result: CheckResult, unit?: string) => voi
     return <Status title={t('Pairing audio')} body={t('Tap Pair if the phone asks.')} />;
   }
   return (
-    <Status title={t('Press the power button 3 times')} />
+    <Status title={t('Press the button 3 times')} />
   );
 }
 
@@ -108,7 +109,7 @@ function Status({title, body}: {title: string; body?: string}) {
 
 /** Engine reports pairing errors as message keys; QC shows their text. */
 const PAIRING_ERRORS: Record<string, string> = {
-  'errors:pairingCouldNotStart': "Pairing couldn't start. Press the power button 3 times again and keep the unit close.",
+  'errors:pairingCouldNotStart': "Pairing couldn't start. Press the button 3 times again and keep the unit close.",
 };
 const readable = (error: unknown) => PAIRING_ERRORS[String(error)] ?? String(error);
 

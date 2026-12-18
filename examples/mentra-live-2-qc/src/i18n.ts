@@ -8,13 +8,13 @@ import type {Message} from './qc/checks';
  */
 export type Language = 'en' | 'zh';
 
-let current: Language = 'en';
+let current: Language = 'zh';
 let save: (language: Language) => void = () => undefined;
 const listeners = new Set<() => void>();
 
-/** Starts in the language the app saved, and saves each one the worker picks from now on. */
+/** Starts in Chinese, the factory's language, or in English if the worker picked it; saves each pick from now on. */
 export function initLanguage(saved: string | undefined, saveLanguage: (language: Language) => void) {
-  current = saved === 'zh' ? 'zh' : 'en';
+  current = saved === 'en' ? 'en' : 'zh';
   save = saveLanguage;
 }
 
@@ -157,7 +157,7 @@ const ZH: Record<string, string> = {
   'Right speaker': '右扬声器',
   'Owner cleared': '已清除绑定',
   'Could not unpair this phone: {error}': '无法解除这台手机的配对：{error}',
-  'Press the power button 3 times': '按电源键 3 次',
+  'Press the button 3 times': '按按键 3 次',
   'Which unit?': '哪一台？',
   'Tap the code the unit said.': '请点眼镜播报的编号。',
   'Pairing {unit}': '正在配对 {unit}',
@@ -166,8 +166,8 @@ const ZH: Record<string, string> = {
   'the unit': '眼镜',
   'Pairing stopped on its {page} page': '配对在 {page} 页面停止',
   'Pairing failed: {error}': '配对失败：{error}',
-  "Pairing couldn't start. Press the power button 3 times again and keep the unit close.":
-    '配对未能开始。请再按电源键 3 次，并把眼镜放近一些。',
+  "Pairing couldn't start. Press the button 3 times again and keep the unit close.":
+    '配对未能开始。请再按按键 3 次，并把眼镜放近一些。',
 
   // Checks
   'Updated': '已升级',
