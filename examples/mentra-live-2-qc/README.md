@@ -34,6 +34,12 @@ app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/
 
 App id: `com.mentra.qc`.
 
+## Download
+
+Each dev and staging release publishes QC's signed APK, pinned to that release's glasses software:
+`https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-builds-v<version>/mentra-qc-<release>.apk`,
+for example `mentra-builds-v3.6.0/mentra-qc-3.6.0-dev.2069.apk`. A PR labeled `build-apps` publishes its own build.
+
 ## Run on an Android phone
 
 From `examples/`:
