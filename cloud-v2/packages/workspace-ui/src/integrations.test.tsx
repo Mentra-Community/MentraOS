@@ -120,6 +120,9 @@ describe("integrations panel", () => {
   test("each client's tab has its own steps", () => {
     const chatgpt = renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="ChatGPT" />);
     expect(chatgpt).toContain("Add custom MCP server");
+    expect(chatgpt).toContain('href="https://chatgpt.com/plugins"');
+    expect(chatgpt).toContain(">Open ChatGPT Plugins");
+    expect(chatgpt).toContain("Copy server URL");
     expect(chatgpt).not.toContain("Developer mode");
     expect(renderToStaticMarkup(<ClientSteps mcpUrl={URLS.mcpUrl} initialClient="Other MCP client" />)).toContain(
       "claude mcp add --transport http mentra https://mcp.mentra.test/mcp",

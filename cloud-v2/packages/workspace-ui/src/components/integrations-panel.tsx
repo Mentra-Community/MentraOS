@@ -218,12 +218,30 @@ function stepsFor(client: AiClient, mcpUrl: string) {
       );
     case "ChatGPT":
       return (
-        <ol className="list-decimal space-y-1.5 pl-5">
-          <li>On chatgpt.com, in a Business, Enterprise or Edu workspace, open Plugins, choose +, then Add custom MCP server.</li>
-          <li>Name it Mentra, paste the server URL, and choose OAuth.</li>
-          <li>Tick I understand and want to continue, then Create as a plugin.</li>
-          <li>Install it and sign in to Mentra. In a chat, type @ and pick Mentra.</li>
-        </ol>
+        <div className="space-y-3">
+          <p className="flex flex-wrap items-center gap-2">
+            <CopyButton text={mcpUrl} label="Copy server URL" ariaLabel="Copy the server URL" />
+            <a
+              href={CHATGPT_PLUGINS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonVariants({ variant: "default", size: "sm" })}
+            >
+              Open ChatGPT Plugins
+              <ArrowUpRight aria-hidden="true" />
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          </p>
+          <p className="text-muted-foreground">
+            ChatGPT has no link that fills in its form, so copy the URL first. A Business, Enterprise or Edu workspace is needed.
+          </p>
+          <ol className="list-decimal space-y-1.5 pl-5">
+            <li>In Plugins, choose +, then Add custom MCP server.</li>
+            <li>Name it {connectorName(mcpUrl)}, paste the server URL, and choose OAuth.</li>
+            <li>Tick I understand and want to continue, then Create as a plugin.</li>
+            <li>Install it and sign in to Mentra. In a chat, type @ and pick it.</li>
+          </ol>
+        </div>
       );
     case "Other MCP client":
       return (
@@ -258,6 +276,9 @@ export function claudeInstallLink(mcpUrl: string): string {
   const params = new URLSearchParams({ modal: "add-custom-connector", connectorName: connectorName(mcpUrl), connectorUrl: mcpUrl });
   return `https://claude.ai/customize/connectors?${params.toString().replace(/\+/g, "%20")}`;
 }
+
+/** ChatGPT's Plugins page, where Add custom MCP server is. ChatGPT has no link that fills that form in. */
+export const CHATGPT_PLUGINS_URL = "https://chatgpt.com/plugins";
 
 /** How a person connects their own AI client to the Mentra MCP, one tab per client. */
 export function ClientSteps({ mcpUrl, initialClient = "Claude" }: { mcpUrl: string; initialClient?: AiClient }) {
