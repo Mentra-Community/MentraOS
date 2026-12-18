@@ -11,17 +11,21 @@ unit in pairing mode; the automatic checks run by themselves, independent ones i
 - **Serial, battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
 - **Photo:** a full-size photo, judged on brightness and contrast (`src/qc/camera.ts`).
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
-- **Speakers:** a tone on each side, heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).
+- **Speakers:** a tone on each side at the phone's full media volume (`modules/media-volume`, put back afterwards), heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).
 
-Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`):
+Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`): first with the glasses in hand, then worn, as the touch pad and speakers are used, then set down:
 
-- **Charging:** the worker plugs in the charger; it turns green when the glasses report charging.
-- **Touch pad:** single, double and triple tap, touch and hold, and swipe forward, backward, up and down. Each turns green when the glasses report it. Not seen within 30 s, it says Not detected: Retry waits for it again, Continue fails it and goes on.
-- **Wear sensor:** the worker puts the glasses on, then takes them off; each turns green when the sensor reports it (QC asks it every second), with Not detected after 30 s as for the touch pad.
-- **Button:** hold, then press. Each is seen in the glasses' own button events the same way. The hold starts a video on the glasses, and the press stops it.
+- **Charger:** the worker plugs in the charger, then unplugs it; each turns green when the glasses report charging, then not.
+- **Button hold:** it starts a video on the glasses. Each button check is seen in the glasses' own button events.
+- **Privacy light:** QC holds the white camera light on, as the video does; Pass or Fail.
+- **Button press:** it stops the video.
 - **RGB light:** it cycles red, green and blue; the worker taps Pass or Fail.
-- **Privacy light:** QC holds the white camera light on; Pass or Fail.
+- **Glasses on:** the worker puts the glasses on; it turns green when the wear sensor reports worn (QC asks it every second).
+- **Touch pad:** single, double and triple tap, touch and hold, and swipe forward and backward, with the glasses on (the pad is one strip along the temple, so there is no up or down). Each turns green when the glasses report it.
 - **Speakers by ear:** a tone on the left, then on the right; Pass or Fail for each.
+- **Set down, last:** the worker takes the glasses off and sets them down untouched, since a hand on the frame reads as worn; it turns green when the sensor reports not worn.
+
+A state, button or touch check not seen within 30 s says Not detected: Retry waits for it again, Continue fails it and goes on.
 
 Last, by themselves:
 

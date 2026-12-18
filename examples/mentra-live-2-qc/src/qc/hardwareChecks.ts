@@ -4,6 +4,7 @@ import {File, Paths} from 'expo-file-system';
 
 import {msg, type CheckResult} from './checks';
 import {decodeAudio} from '../../modules/video-sound';
+import {atMaxMediaVolume} from '../../modules/media-volume';
 
 /** The unit reports its serial number and both MAC addresses. */
 export async function checkIdentity(): Promise<CheckResult> {
@@ -265,6 +266,11 @@ export async function videoSound(uri: string): Promise<VideoSound | undefined> {
  * microphone hears it. Bluetooth audio must be up first, or the phone's own speaker would play it.
  */
 export async function checkSpeakers(): Promise<CheckResult> {
+  // At full volume, as on every unit: QC measures the speakers, not the phone's volume setting.
+  return atMaxMediaVolume(measureSpeakers);
+}
+
+async function measureSpeakers(): Promise<CheckResult> {
   if (!(await BluetoothSdk.getGlassesStatus()).bluetoothAudioRouted) {
     return {pass: false, detail: msg("The phone's audio doesn't go to the glasses")};
   }

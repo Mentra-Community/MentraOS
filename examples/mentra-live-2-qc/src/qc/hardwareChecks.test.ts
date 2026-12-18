@@ -4,6 +4,7 @@ mock.module('@mentra/engine/bluetooth-sdk', () => ({default: {}}));
 mock.module('expo-audio', () => ({createAudioPlayer: () => undefined}));
 mock.module('expo-file-system', () => ({File: class {}, Paths: {}}));
 mock.module('../../modules/video-sound', () => ({decodeAudio: async () => null}));
+mock.module('../../modules/media-volume', () => ({atMaxMediaVolume: <T>(use: () => Promise<T>) => use()}));
 
 const {heardAbove, pcmSamples, measureVideoSound, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
 

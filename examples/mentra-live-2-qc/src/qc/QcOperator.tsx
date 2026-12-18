@@ -113,7 +113,7 @@ function listen(
       ? engine.glasses.onTouchGesture(event => seen(event.gestureName))
       : check.kind === 'button'
         ? engine.glasses.onButtonPress(event => seen(event.pressType))
-        : check.expect === 'charging'
+        : check.expect === 'charging' || check.expect === 'unplugged'
           ? watchCharging(seen)
           : watchWear(seen);
   return () => {
@@ -122,10 +122,11 @@ function listen(
   };
 }
 
-/** Charging as the glasses report it, now and at each change. */
+/** Charging or unplugged as the glasses report it, now and at each change. */
 function watchCharging(seen: (state: string) => void): () => void {
-  if (engine.glasses.status().charging) seen('charging');
-  return engine.glasses.onStatus(status => status.charging && seen('charging'));
+  const report = (charging: boolean) => seen(charging ? 'charging' : 'unplugged');
+  report(!!engine.glasses.status().charging);
+  return engine.glasses.onStatus(status => report(!!status.charging));
 }
 
 /** How often QC asks the wear sensor: it answers each query, whatever the glasses' auto power-off setting. */
