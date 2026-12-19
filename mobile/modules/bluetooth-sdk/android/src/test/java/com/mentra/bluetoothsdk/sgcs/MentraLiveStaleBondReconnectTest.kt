@@ -26,8 +26,8 @@ import org.robolectric.util.ReflectionHelpers
 
 /**
  * Glasses that forgot this phone ask for security once per connection. When Android answers with
- * its old keys and drops its bond on that link, the phone connects to them again, so the new
- * link's security request meets a phone with no bond.
+ * its old keys and drops its bond on that link, the phone connects to them again once Android has
+ * dropped the link, so the new link's security request meets a phone with no bond.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], shadows = [G1PairingTest.ShadowLc3Cpp::class], instrumentedPackages = ["com.mentra.lc3Lib"])
@@ -83,7 +83,10 @@ class MentraLiveStaleBondReconnectTest {
                             .putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
                             .putExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.BOND_BONDED)
             )
-            // Long enough for the old link's teardown to finish, even by its timeout.
+            // The phone closes its GATT client; Android then drops the link, and only then does the
+            // phone connect again, so the glasses see a new link and ask for security.
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            context.sendBroadcast(Intent(BluetoothDevice.ACTION_ACL_DISCONNECTED).putExtra(BluetoothDevice.EXTRA_DEVICE, target))
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
 
             return gattEpoch(live) - before
