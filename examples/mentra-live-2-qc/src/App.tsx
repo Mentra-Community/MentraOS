@@ -11,7 +11,7 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
-import {checkBoard, checkVersions, errorDetail, msg, type CheckResult, type Message} from './qc/checks';
+import {checkBoard, checkVersions, errorDetail, msg, withInterruptions, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
@@ -126,7 +126,8 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
   photo: {run: takeTestPhoto},
   // Two tries of up to 15 s each, the stop of a late first start, and the 5 s video.
   video: {run: () => recordTestVideo(BluetoothSdk), timeoutMs: 90_000},
-  gallery: {run: syncGallery, timeoutMs: 120_000},
+  // The engine resumes a transfer that died up to 3 times, one of them after 3 minutes without progress.
+  gallery: {run: syncGallery, timeoutMs: 480_000},
   videoSound: {run: checkSyncedVideoSound},
   unpair: {run: unpairUnit},
 };
@@ -430,9 +431,10 @@ async function syncGallery(): Promise<CheckResult> {
   if (!onGlasses) return {pass: false, detail: msg("The test photo and video aren't in the glasses' gallery")};
   const startedAt = Date.now();
   await engine.gallery.sync();
-  // The sync runs on its own after `sync()` returns; it ends complete, failed or cancelled.
-  const ended = (await galleryState(({syncState}) => ['complete', 'error', 'cancelled'].includes(syncState)))!.syncState;
-  const status = engine.gallery.status();
+  // The sync runs on its own after `sync()` returns, resuming a transfer that died as the Mentra App's does; it ends
+  // complete, failed or cancelled. Read as it ended: a later sync would clear its reason.
+  const status = (await galleryState(({syncState}) => ['complete', 'error', 'cancelled'].includes(syncState)))!;
+  const ended = status.syncState;
   const synced = status.queue.filter(item => item.filePath);
   const previews = synced.map(item => ({uri: item.thumbnailPath ?? item.url, video: !!item.is_video}));
   const videos = synced.filter(item => item.is_video).length;
@@ -444,7 +446,7 @@ async function syncGallery(): Promise<CheckResult> {
   const seconds = Math.round((Date.now() - startedAt) / 1000);
   const bytes = synced.reduce((sum, item) => sum + fileSize(item.filePath!), 0);
   const detail = msg('{photos} photo(s), {videos} video(s) · {mb} MB in {seconds} s', {photos, videos, mb: (bytes / 1e6).toFixed(1), seconds});
-  return {pass: photos > 0 && videos > 0, detail, previews};
+  return {pass: photos > 0 && videos > 0, detail: withInterruptions(detail, status.interruptions), previews};
 }
 
 /** Every video the sync brought, QC's and the button's, must have sound: the row shows a silent one, or else the first. */

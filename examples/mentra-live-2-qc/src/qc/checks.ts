@@ -10,6 +10,12 @@ export type Message = {text: string; params?: Record<string, string | number | M
 
 export const msg = (text: string, params?: Message['params']): Message => ({text, params});
 
+/** A sync that completed after the engine resumed it says so, with the last reason: a weak Wi-Fi link stays visible. */
+export function withInterruptions(detail: Message, interruptions: readonly string[]): Message {
+  if (!interruptions.length) return detail;
+  return msg('{detail} · after {count} interruption(s): {reason}', {detail, count: interruptions.length, reason: interruptions.at(-1)!});
+}
+
 /**
  * A check that threw, as its row says it: the reason the SDK or the glasses gave, with its code. Expo puts that reason
  * after its own "Call to function '…' has been rejected." line, which says nothing about the unit.

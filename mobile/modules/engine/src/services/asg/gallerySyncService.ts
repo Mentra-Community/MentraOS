@@ -57,8 +57,8 @@ const TIMING = {
   MAX_AUTO_RESUMES: 3,
 } as const
 
-/** Shown when a transfer dies mid-sync; files already downloaded are kept. */
-export const SYNC_INTERRUPTED_MESSAGE = "Sync interrupted. Tap Sync to continue."
+/** Shown when a transfer dies mid-sync, with why; files already downloaded are kept. */
+export const syncInterruptedMessage = (reason: string) => `Sync interrupted: ${reason}. Tap Sync to continue.`
 
 /** Phases in which files are moving over the hotspot. */
 function isTransferPhase(state: SyncState): boolean {
@@ -110,6 +110,8 @@ class GallerySyncService {
   private syncStoreUnsubscribe: (() => void) | null = null
   private autoResumes = 0
   private resumeOnForeground = false
+  // Why the last transfer died, while the sync waits to resume from it; null otherwise.
+  private interruption: string | null = null
   // Downloads are done and the sync is waiting for local processing (stabilization, export).
   // No network transfer is running, so neither the stall deadline nor the glasses' idle
   // hotspot shutdown means the sync died.
@@ -210,6 +212,7 @@ class GallerySyncService {
     }
     this.stopTransferStallWatch()
     this.resumeOnForeground = false
+    this.interruption = null
     this.autoResumes = 0
     this.lifecycleGeneration++
     this.drainingProcessing = false
@@ -364,10 +367,13 @@ class GallerySyncService {
     // A sync the person starts gets a fresh budget of automatic resumes.
     this.autoResumes = 0
     this.resumeOnForeground = false
+    this.interruption = null
+    useGallerySyncStore.getState().clearInterruptions()
     return this.beginSync()
   }
 
-  private async beginSync(): Promise<void> {
+  /** `resuming`: the engine's own resume of an interrupted transfer, which the sync already shows as starting. */
+  private async beginSync(resuming = false): Promise<void> {
     while (this.cleanupPromise || this.cancellationPromise || this.hotspotClosePromise) {
       if (this.cleanupPromise) await this.cleanupPromise
       if (this.cancellationPromise) await this.cancellationPromise
@@ -381,12 +387,12 @@ class GallerySyncService {
       return this.syncStartPromise
     }
 
-    if (this.isSyncing()) return
+    if (this.isSyncing() && !resuming) return
     const previous = this.abortController
     previous?.abort()
     const signal = (this.abortController = new AbortController()).signal
     useGallerySyncStore.getState().setSyncStarting(true)
-    const starting = this.admitStartSync(previous !== null, signal).finally(() => {
+    const starting = this.admitStartSync(previous !== null, signal, resuming).finally(() => {
       if (this.syncStartPromise !== starting) return
       this.syncStartPromise = null
       useGallerySyncStore.getState().setSyncStarting(false)
@@ -395,14 +401,14 @@ class GallerySyncService {
     return starting
   }
 
-  private async admitStartSync(replacingAttempt: boolean, signal: AbortSignal): Promise<void> {
+  private async admitStartSync(replacingAttempt: boolean, signal: AbortSignal, resuming: boolean): Promise<void> {
     if (replacingAttempt) {
       mediaProcessingQueue.abort()
       const failure = await this.closeHotspot()
       if (failure) throw failure
     }
     if (signal.aborted) return
-    await this.runStartSync(signal)
+    await this.runStartSync(signal, resuming)
   }
 
   /**
@@ -441,7 +447,7 @@ class GallerySyncService {
     return false
   }
 
-  private async runStartSync(signal: AbortSignal): Promise<void> {
+  private async runStartSync(signal: AbortSignal, resuming: boolean): Promise<void> {
     // Clear stale abort flag — it can persist when a prior pre-flight exited through
     // a non-shouldAbortPreFlight path (e.g. connectivity failed, disk full), which
     // would otherwise cause the next sync attempt to abort spuriously.
@@ -455,7 +461,7 @@ class GallerySyncService {
     const glassesStore = useGlassesStore.getState()
     const glassesConnected = isGlassesConnected(glassesStore.connection)
     // R1: Check if already syncing (including requesting_hotspot to prevent double-tap)
-    if (this.isSyncing()) {
+    if (this.isSyncing() && !resuming) {
       console.log(`[GallerySyncService] ⚠️ Already syncing (state: ${store.syncState}), ignoring start request`)
       return
     }
@@ -1709,6 +1715,7 @@ class GallerySyncService {
 
     // Abort any ongoing downloads
     this.invalidateAttempt()
+    this.interruption = null
 
     const store = useGallerySyncStore.getState()
 
@@ -1832,6 +1839,7 @@ class GallerySyncService {
   /**
    * End a transfer that can no longer finish, release the hotspot, and resume from the files
    * already downloaded: right away when the app is in the foreground, otherwise when it returns.
+   * A resume about to start isn't an end, so the sync shows the error only when it won't resume now.
    */
   private interruptTransfer(reason: string): void {
     const store = useGallerySyncStore.getState()
@@ -1839,7 +1847,11 @@ class GallerySyncService {
     console.warn(`[GallerySyncService] Transfer interrupted: ${reason}`)
     this.stopTransferStallWatch()
     this.invalidateAttempt()
-    store.setSyncError(SYNC_INTERRUPTED_MESSAGE)
+    this.interruption = reason
+    store.addInterruption(reason)
+    const resumeNow = AppState.currentState === "active" && this.autoResumes < TIMING.MAX_AUTO_RESUMES
+    if (resumeNow) store.setSyncState("requesting_hotspot")
+    else store.setSyncError(syncInterruptedMessage(reason))
 
     const generation = this.lifecycleGeneration
     const cleanup = this.closeHotspot().then((failure) => {
@@ -1856,24 +1868,46 @@ class GallerySyncService {
       })
       .catch((error) => {
         console.error("[GallerySyncService] Failed to release the hotspot after an interrupted transfer:", error)
-        gallerySyncNotifications.showSyncError(SYNC_INTERRUPTED_MESSAGE)
+        this.giveUp(reason)
       })
   }
 
   private autoResume(): void {
+    const reason = this.interruption
+    // A sync the person started, or cancelled, since the interruption is no longer this one's to resume.
+    if (reason === null) return
     const store = useGallerySyncStore.getState()
-    if (store.syncState !== "error" || store.lastError !== SYNC_INTERRUPTED_MESSAGE) return
-    if (!isGlassesConnected(useGlassesStore.getState().connection)) return
+    if (store.syncState !== "error" && store.syncState !== "requesting_hotspot") return
+    if (!isGlassesConnected(useGlassesStore.getState().connection)) {
+      this.giveUp(reason)
+      return
+    }
     if (this.autoResumes >= TIMING.MAX_AUTO_RESUMES) {
       console.warn("[GallerySyncService] Transfer keeps dying; waiting for the person to tap Sync")
-      gallerySyncNotifications.showSyncError(SYNC_INTERRUPTED_MESSAGE)
+      this.giveUp(reason)
       return
     }
     this.autoResumes++
+    this.interruption = null
     console.log(`[GallerySyncService] Resuming interrupted sync (${this.autoResumes}/${TIMING.MAX_AUTO_RESUMES})`)
-    void this.beginSync().catch((error) => {
-      console.error("[GallerySyncService] Automatic resume failed:", error)
-    })
+    // A resume that stops before it starts (pre-flight refused, glasses gone) must still end the sync.
+    const stillStarting = () => useGallerySyncStore.getState().syncState === "requesting_hotspot" && !this.syncStartPromise
+    void this.beginSync(true).then(
+      () => {
+        if (stillStarting()) this.giveUp(reason)
+      },
+      (error) => {
+        console.error("[GallerySyncService] Automatic resume failed:", error)
+        if (stillStarting()) this.giveUp(reason)
+      },
+    )
+  }
+
+  /** The engine stops resuming: the sync ends in error with why the last transfer died. */
+  private giveUp(reason: string): void {
+    this.interruption = null
+    useGallerySyncStore.getState().setSyncError(syncInterruptedMessage(reason))
+    void gallerySyncNotifications.showSyncError(syncInterruptedMessage(reason))
   }
 
   /**

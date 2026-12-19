@@ -18,7 +18,7 @@ import {onGalleryNotice} from "../../../modules/engine/src/services/asg/galleryN
 import {localNetworkTransport} from "../../../modules/engine/src/services/asg/localNetworkTransport"
 import {localStorageService} from "../../../modules/engine/src/services/asg/localStorageService"
 import {mediaProcessingQueue} from "../../../modules/engine/src/services/asg/mediaProcessingQueue"
-import {gallerySyncService, SYNC_INTERRUPTED_MESSAGE} from "../../../modules/engine/src/services/asg/gallerySyncService"
+import {gallerySyncService, syncInterruptedMessage} from "../../../modules/engine/src/services/asg/gallerySyncService"
 import {MediaLibraryPermissions} from "../../../modules/engine/src/utils/permissions/MediaLibraryPermissions"
 import {useGallerySyncStore} from "../../../modules/engine/src/stores/gallerySync"
 import {useGlassesStore} from "../../../modules/engine/src/stores/glasses"
@@ -1143,7 +1143,12 @@ describe("GallerySyncService", () => {
       await startTransfer()
 
       wifiHold.lose()
-      expect(useGallerySyncStore.getState()).toMatchObject({syncState: "error", lastError: SYNC_INTERRUPTED_MESSAGE})
+      // Resuming isn't an end: no error, and the sync keeps why its transfer died.
+      expect(useGallerySyncStore.getState()).toMatchObject({
+        syncState: "requesting_hotspot",
+        lastError: null,
+        interruptions: ["the glasses Wi-Fi link went down: the glasses turned their hotspot off"],
+      })
       await flush()
 
       // The dead attempt's link is released, then a fresh attempt holds it again.
@@ -1158,7 +1163,7 @@ describe("GallerySyncService", () => {
 
       wifiHold.lose()
 
-      expect(useGallerySyncStore.getState().lastError).not.toBe(SYNC_INTERRUPTED_MESSAGE)
+      expect(useGallerySyncStore.getState().lastError ?? "").not.toContain("Sync interrupted")
       expect(wifiHold.release).not.toHaveBeenCalled()
     })
 
@@ -1184,7 +1189,7 @@ describe("GallerySyncService", () => {
 
       await (gallerySyncService as any).handleAppStateChange("active")
 
-      expect(useGallerySyncStore.getState().lastError).toBe(SYNC_INTERRUPTED_MESSAGE)
+      expect(useGallerySyncStore.getState().interruptions).toEqual(["the glasses hotspot is off"])
       expect(wifiHold.release).toHaveBeenCalledTimes(1)
     })
 
@@ -1224,6 +1229,19 @@ describe("GallerySyncService", () => {
       expect(wifiHold.release).not.toHaveBeenCalled()
     })
 
+    it("ends the sync with why its transfer died when the resume can't start", async () => {
+      await startTransfer()
+      jest.spyOn(gallerySyncService as any, "shouldAbortPreFlight").mockReturnValue(true)
+
+      wifiHold.lose()
+      await flush()
+
+      expect(useGallerySyncStore.getState()).toMatchObject({
+        syncState: "error",
+        lastError: syncInterruptedMessage("the glasses Wi-Fi link went down: the glasses turned their hotspot off"),
+      })
+    })
+
     it("does not resume after the engine is torn down mid-interruption", async () => {
       await startTransfer()
       const beginSync = jest.spyOn(gallerySyncService as any, "beginSync")
@@ -1248,9 +1266,10 @@ describe("GallerySyncService", () => {
         }
       }
 
-      expect(useGallerySyncStore.getState()).toMatchObject({syncState: "error", lastError: SYNC_INTERRUPTED_MESSAGE})
+      const interrupted = expect.stringMatching(/^Sync interrupted: the glasses Wi-Fi link went down/)
+      expect(useGallerySyncStore.getState()).toMatchObject({syncState: "error", lastError: interrupted})
       expect(mockHoldGlassesWifi).not.toHaveBeenCalled()
-      expect(gallerySyncNotifications.showSyncError).toHaveBeenCalledWith(SYNC_INTERRUPTED_MESSAGE)
+      expect(gallerySyncNotifications.showSyncError).toHaveBeenCalledWith(interrupted)
     })
   })
 

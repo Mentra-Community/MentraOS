@@ -192,6 +192,7 @@ export const ZH: Record<string, string> = {
   error: '出错',
   cancelled: '已取消',
   '{photos} photo(s), {videos} video(s) · {mb} MB in {seconds} s': '{photos} 张照片，{videos} 段视频 · {mb} MB，{seconds} 秒',
+  '{detail} · after {count} interruption(s): {reason}': '{detail} · 中断 {count} 次后完成：{reason}',
 
   // Update screens
   'Your glasses may install more than one update and restart several times. Keep them nearby until finished.':

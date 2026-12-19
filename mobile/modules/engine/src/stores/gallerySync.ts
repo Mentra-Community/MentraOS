@@ -81,6 +81,8 @@ export interface GallerySyncInfo {
 
   // Error tracking
   lastError: string | null
+  // Why each transfer the engine resumed by itself died, in this sync the person started.
+  interruptions: string[]
 }
 
 export interface GallerySyncState extends GallerySyncInfo {
@@ -93,6 +95,8 @@ export interface GallerySyncState extends GallerySyncInfo {
   setSyncComplete: () => void
   setSyncError: (error: string) => void
   setSyncCancelled: () => void
+  addInterruption: (reason: string) => void
+  clearInterruptions: () => void
 
   // Progress updates
   setCurrentFile: (fileName: string | null, progress: number) => void
@@ -141,6 +145,7 @@ const initialState: GallerySyncInfo & {processingFiles: Set<string>; processedFi
   glassesTotalCount: 0,
   glassesHasContent: false,
   lastError: null,
+  interruptions: [],
   processingFiles: new Set<string>(),
   processedFiles: 0,
 }
@@ -197,6 +202,9 @@ export const useGallerySyncStore = create<GallerySyncState>()(
         currentFile: null,
         currentFileProgress: 0,
       }),
+
+    addInterruption: (reason: string) => set({interruptions: [...get().interruptions, reason]}),
+    clearInterruptions: () => set({interruptions: []}),
 
     setSyncCancelled: () =>
       set({
