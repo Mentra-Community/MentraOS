@@ -76,6 +76,8 @@ internal data class GlassesStatus(
     val wifi: WifiStatus,
     val batteryLevel: Int,
     val charging: Boolean,
+    /** A cable powers the glasses' charger, charging or full; null from glasses that don't say (Mentra Live 2 does). */
+    val chargerConnected: Boolean? = null,
     val caseBatteryLevel: Int,
     val caseCharging: Boolean,
     val caseOpen: Boolean,
@@ -147,6 +149,7 @@ internal data class GlassesStatus(
         )
         systemTimeMs?.let { values["systemTimeMs"] = it }
         deferredPhotosVersion?.let { values["deferredPhotosVersion"] = it }
+        chargerConnected?.let { values["chargerConnected"] = it }
         pairingState?.let { values["pairingState"] = it }
         values["audioSetup"] = audioSetup
         return values
@@ -192,6 +195,7 @@ internal data class GlassesStatus(
                 wifi = WifiStatus.fromStoreMap(values) ?: WifiStatus.Disconnected,
                 batteryLevel = numberValue(values, "batteryLevel") ?: -1,
                 charging = boolValue(values, "charging") ?: false,
+                chargerConnected = boolValue(values, "chargerConnected"),
                 caseBatteryLevel = numberValue(values, "caseBatteryLevel") ?: -1,
                 caseCharging = boolValue(values, "caseCharging") ?: false,
                 caseOpen = boolValue(values, "caseOpen") ?: true,
@@ -493,6 +497,7 @@ internal data class GlassesStatusUpdate(
     val wifi: WifiStatus? = null,
     val batteryLevel: Int? = null,
     val charging: Boolean? = null,
+    val chargerConnected: Boolean? = null,
     val caseBatteryLevel: Int? = null,
     val caseCharging: Boolean? = null,
     val caseOpen: Boolean? = null,
@@ -553,6 +558,7 @@ internal data class GlassesStatusUpdate(
             }
             putIfNotNull("batteryLevel", batteryLevel)
             putIfNotNull("charging", charging)
+            putIfNotNull("chargerConnected", chargerConnected)
             putIfNotNull("caseBatteryLevel", caseBatteryLevel)
             putIfNotNull("caseCharging", caseCharging)
             putIfNotNull("caseOpen", caseOpen)
@@ -616,6 +622,7 @@ internal data class GlassesStatusUpdate(
                     },
                 batteryLevel = optionalNumberValue(values, "batteryLevel"),
                 charging = optionalBoolValue(values, "charging"),
+                chargerConnected = optionalBoolValue(values, "chargerConnected"),
                 caseBatteryLevel = optionalNumberValue(values, "caseBatteryLevel"),
                 caseCharging = optionalBoolValue(values, "caseCharging"),
                 caseOpen = optionalBoolValue(values, "caseOpen"),

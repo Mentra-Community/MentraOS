@@ -1248,6 +1248,8 @@ abstract class MentraLiveBase : SGCManager() {
             // The BES restarts only with the link down: the version is the link's, from the next
             // link's report (Mentra Live 2's BES hello), never a ready on the same link.
             DeviceStore.apply("glasses", "besFirmwareVersion", "")
+            // The BES's battery reading, like its version, belongs to the link.
+            DeviceStore.remove("glasses", "chargerConnected")
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if (GlassesTransport.shared.routes(Nodes.ASG).none { it != GlassesTransport.BLUETOOTH }) {
@@ -6116,7 +6118,9 @@ abstract class MentraLiveBase : SGCManager() {
             MessageType.BATTERY -> {
                 val percent = json.optInt("battery_percent", -1)
                 Bridge.log("LIVE: 🔋 Mentra Live 2 battery: ${json.optInt("voltage_mv", 0)} mV, $percent%")
-                if (percent != -1) updateBatteryStatus(percent, json.opt("charging").let { it == true || it == 1 })
+                // charging: the cell is charging, not once full. charger_connected: a cable powers the charger.
+                if (json.has("charger_connected")) DeviceStore.apply("glasses", "chargerConnected", json.optBoolean("charger_connected"))
+                if (percent != -1) updateBatteryStatus(percent, json.optBoolean("charging"))
             }
             "sr_batv" -> {
                 // K900 battery voltage response

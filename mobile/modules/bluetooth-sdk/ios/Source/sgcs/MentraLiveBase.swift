@@ -857,6 +857,8 @@ class MentraLiveBase: NSObject, SGCManager {
             // The BES restarts only with the link down: the version is the link's, from the next
             // link's report (Mentra Live 2's BES hello), never a ready on the same link.
             DeviceStore.shared.apply("glasses", "besFirmwareVersion", "")
+            // The BES's battery reading, like its version, belongs to the link.
+            DeviceStore.shared.remove("glasses", "chargerConnected")
             // The ASG client's capabilities belong to these glasses while any link still reaches
             // them: Bluetooth dropping alone leaves Wi-Fi, and its photos, working.
             if !GlassesTransport.shared.routes(Nodes.asg).contains(where: { $0 != GlassesTransport.bluetooth }) {
@@ -3610,8 +3612,11 @@ class MentraLiveBase: NSObject, SGCManager {
                let voltage = K900Codec.jsonInt(body, "voltage_mv"),
                let percentage = K900Codec.jsonInt(body, "battery_percent")
             {
-                let isCharging = (body["charging"] as? NSNumber)?.boolValue ?? charging
-                Bridge.log("🔋 BES battery: \(Double(voltage) / 1000.0)V, \(percentage)%, charging \(isCharging)")
+                // charging: the cell is charging, not once full. charger_connected: a cable powers the charger.
+                let isCharging = (body["charging"] as? Bool) ?? false
+                let chargerConnected = body["charger_connected"] as? Bool
+                Bridge.log("🔋 BES battery: \(Double(voltage) / 1000.0)V, \(percentage)%, charging \(isCharging), charger connected \(chargerConnected.map(String.init) ?? "-")")
+                if let chargerConnected { DeviceStore.shared.apply("glasses", "chargerConnected", chargerConnected) }
                 updateBatteryStatus(level: percentage, isCharging: isCharging)
             }
 

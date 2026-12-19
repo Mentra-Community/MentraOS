@@ -35,6 +35,15 @@ describe("glasses facade", () => {
     expect(st.btClassic).toBe(true)
   })
 
+  it("status() carries chargerConnected while connected; undefined from glasses that don't say and after a disconnect", () => {
+    expect(glasses.status().chargerConnected).toBeUndefined()
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "connected", fullyBooted: true} as never, chargerConnected: true, charging: false})
+    expect(glasses.status().chargerConnected).toBe(true)
+    expect(glasses.status().charging).toBe(false)
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"} as never})
+    expect(glasses.status().chargerConnected).toBeUndefined()
+  })
+
   it("info() projects device info from the store", () => {
     useGlassesStore.setState({
       deviceModel: "Even Realities G1",

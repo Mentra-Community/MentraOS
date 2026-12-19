@@ -275,6 +275,11 @@ struct GlassesStatus: CustomStringConvertible {
         boolValue(values, "charging") ?? false
     }
 
+    /// A cable powers the glasses' charger, charging or full; nil from glasses that don't say (Mentra Live 2 does).
+    var chargerConnected: Bool? {
+        boolValue(values, "chargerConnected")
+    }
+
     var caseBatteryLevel: Int {
         intValue(values["caseBatteryLevel"]) ?? -1
     }
@@ -867,6 +872,10 @@ struct GlassesStatusUpdate: CustomStringConvertible {
 
     var charging: Bool? {
         optionalBoolValue(values, "charging")
+    }
+
+    var chargerConnected: Bool? {
+        optionalBoolValue(values, "chargerConnected")
     }
 
     var caseBatteryLevel: Int? {

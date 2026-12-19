@@ -2106,6 +2106,8 @@ export interface GlassesStatus {
   // battery info
   batteryLevel: number
   charging: boolean
+  /** A cable powers the glasses' charger, charging or full; absent from glasses that don't say (Mentra Live 2 does). */
+  chargerConnected?: boolean
   caseBatteryLevel: number
   caseCharging: boolean
   caseOpen: boolean

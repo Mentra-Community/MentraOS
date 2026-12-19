@@ -32,6 +32,8 @@ function projectStatus() {
     g2MissingArm: s.g2MissingArm ?? null,
     battery: s.batteryLevel,
     charging: s.charging,
+    /** A cable powers the glasses' charger, charging or full; undefined from glasses that don't say (Mentra Live 2 does). */
+    chargerConnected: s.chargerConnected,
     case: {battery: s.caseBatteryLevel, charging: s.caseCharging, open: s.caseOpen, removed: s.caseRemoved},
     signal: s.signalStrength,
     heat: s.heat,
