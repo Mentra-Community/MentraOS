@@ -48,6 +48,8 @@ import com.azure.android.communication.calling.RawOutgoingVideoStreamOptions
 import com.azure.android.communication.calling.TeamsMeetingLinkLocator
 import com.azure.android.communication.calling.VirtualOutgoingVideoStream
 import com.azure.android.communication.common.CommunicationTokenCredential
+import com.azure.android.communication.common.MicrosoftTeamsUserIdentifier
+import com.azure.android.communication.calling.StartTeamsCallOptions
 import com.mentra.acsmeeting.audio.AcsAudioPolicy
 import com.mentra.acsmeeting.audio.ActiveStreamKind
 import com.mentra.acsmeeting.audio.JoinAudioPlan
@@ -261,6 +263,8 @@ class AcsMeetingSession(
    * predates the field, and is kept distinct from either answer rather than guessed at.
    */
   @Volatile private var callOrigin = "unknown"
+  /** This call rings one Teams user (startCall) rather than joining a meeting. */
+  @Volatile private var personCall = false
 
   /** ACS call id once the SDK has one; the only key that ties these lines to a Teams-side record. */
   @Volatile private var callId = ""
@@ -406,7 +410,8 @@ class AcsMeetingSession(
 
   fun join(
     token: String,
-    teamsUrl: String,
+    /** The meeting to join; null for a call to [calleeTeamsUserId]. */
+    teamsUrl: String?,
     videoSource: MeetingVideoSourceSpec,
     displayName: String?,
     dumpWav: Boolean,
@@ -416,7 +421,11 @@ class AcsMeetingSession(
     /** `created` (Start) or `joined` (Join); see [callOrigin]. Diagnostic only. */
     origin: String = "unknown",
     identityMode: String = "guest",
+    /** A 1:1 call: the Teams user (directory object ID) to ring, with a `teams-user` identity. */
+    calleeTeamsUserId: String? = null,
   ): Map<String, Any> {
+    require((teamsUrl == null) != (calleeTeamsUserId == null)) { "exactly one of a meeting link and a callee" }
+    require(calleeTeamsUserId == null || identityMode == "teams-user") { "calling a Teams user needs a teams-user identity" }
     // Both glasses and phone feed RawOutgoingAudioStream so ACS never owns
     // the phone audio route (no MODE_IN_COMMUNICATION, no forced speaker).
     // Phone PCM comes from AudioRecord; glasses PCM still arrives via WHEP.
@@ -431,6 +440,7 @@ class AcsMeetingSession(
     phase = "connecting"
     lastError = null
     meetingUrl = teamsUrl
+    personCall = calleeTeamsUserId != null
     callOrigin = origin
     callId = ""
     joinStartedAtMs = SystemClock.elapsedRealtime()
@@ -666,11 +676,19 @@ class AcsMeetingSession(
           )
         }
 
-        val locator = TeamsMeetingLinkLocator(teamsUrl)
-        val joined = when (val agent = callAgent!!) {
-          is TeamsCallAgent -> agent.join(context, locator, JoinTeamsCallOptions()
+        val agent = callAgent!!
+        val joined = when {
+          // A 1:1 call rings the Teams user in their own Teams, from the caller's Teams identity.
+          calleeTeamsUserId != null && agent is TeamsCallAgent -> agent.startCall(
+            context,
+            MicrosoftTeamsUserIdentifier(calleeTeamsUserId),
+            StartTeamsCallOptions()
+              .setOutgoingVideoOptions(ov).setOutgoingAudioOptions(oa).setIncomingAudioOptions(ia),
+          )
+          calleeTeamsUserId != null -> throw IllegalStateException("Calling a Teams user needs a Teams identity")
+          agent is TeamsCallAgent -> agent.join(context, TeamsMeetingLinkLocator(teamsUrl!!), JoinTeamsCallOptions()
             .setOutgoingVideoOptions(ov).setOutgoingAudioOptions(oa).setIncomingAudioOptions(ia))
-          is CallAgent -> agent.join(context, locator, joinOptions)
+          agent is CallAgent -> agent.join(context, TeamsMeetingLinkLocator(teamsUrl!!), joinOptions)
           else -> throw IllegalStateException("Unsupported meeting agent")
         }
         call = joined
@@ -1266,6 +1284,8 @@ class AcsMeetingSession(
     val previous = phase
     phase = when (state) {
       CallState.CONNECTING -> "connecting"
+      // A 1:1 call: the callee's Teams is ringing.
+      CallState.RINGING, CallState.EARLY_MEDIA -> "ringing"
       CallState.IN_LOBBY -> "lobby"
       CallState.CONNECTED -> "connected"
       CallState.DISCONNECTING -> phase
@@ -1276,7 +1296,10 @@ class AcsMeetingSession(
     // A failed connection is recoverable; do not tell the wearer the remote meeting ended.
     // Wait for DISCONNECTED because DISCONNECTING may not yet carry the final reason.
     val endCode = (end["code"] as? Number)?.toInt()
-    if (state == CallState.DISCONNECTED && endCode != null && endCode != 0) {
+    // A call to a person that ends before it was answered (declined, busy, no answer) ended; it
+    // didn't lose its connection. The host reads why from the end code.
+    val unanswered = personCall && connectedAtMs == 0L
+    if (state == CallState.DISCONNECTED && endCode != null && endCode != 0 && !unanswered) {
       phase = "error"
       lastError = "ACS_CONNECTION_LOST: The Teams connection was lost. Check mobile data and rejoin. " +
         "(code=${end["code"]}, subcode=${end["subcode"]})"
@@ -2191,6 +2214,7 @@ class AcsMeetingSession(
     audioSource = "glasses"
     lastSafety = AudioSafety.DEGRADED
     meetingUrl = null
+    personCall = false
     // Not `callOrigin`: a teardown trace still belongs to the call that is ending, and the next
     // join overwrites it before anything else is stamped.
     callId = ""

@@ -32,7 +32,50 @@ export {ACS_CALL_MIC}
 export {pcmToBase64}
 export type {ResolvedAudioSource, SourceReason}
 
-type MeetingPhase = "idle" | "connecting" | "lobby" | "connected" | "disconnected" | "error"
+type MeetingPhase = "idle" | "connecting" | "ringing" | "lobby" | "connected" | "disconnected" | "error"
+
+/** What a call reaches: a Teams meeting by its link, or one Teams user, rung in their own Teams. */
+export type AcsCallTarget = {kind: "meeting"; meetingUrl: string} | {kind: "teams-user"; objectId: string}
+
+/** How a call to a person ended without being answered (the SDK's `MeetingUnansweredReason`). */
+export type MeetingUnansweredReason = "declined" | "no-answer" | "busy" | "unavailable" | "blocked"
+
+/**
+ * Why a call to a person ended without being answered, from ACS's end code and subcode. Microsoft's troubleshooting
+ * codes for calling (learn.microsoft.com, "troubleshooting-codes"):
+ *
+ * - no answer: 487/10004 (cancelled when it rang out, after about two minutes) and 408/4506;
+ * - declined: 603 and 487/10024 (declined on every endpoint);
+ * - unavailable: 480/10037, 10076, 10077 and 10078, 404, and 408/10057;
+ * - busy (486) and blocked (403) are SIP's meanings, not documented for Teams VoIP: the live test confirms them.
+ *
+ * 487/0 is the caller cancelling, and 0 a normal end: neither is a reason. Neither is a code this doesn't know.
+ */
+export function unansweredReason(
+  code: number | undefined,
+  subcode: number | undefined,
+): MeetingUnansweredReason | undefined {
+  switch (code) {
+    case 487:
+      if (subcode === 10004) return "no-answer"
+      if (subcode === 10024) return "declined"
+      return undefined
+    case 408:
+      if (subcode === 10057) return "unavailable"
+      return "no-answer"
+    case 603:
+      return "declined"
+    case 480:
+    case 404:
+      return "unavailable"
+    case 486:
+      return "busy"
+    case 403:
+      return "blocked"
+    default:
+      return undefined
+  }
+}
 
 export type AudioSafety = "safe" | "degraded" | "unsafe"
 export type ActiveStream = "none" | "virtual" | "local"
@@ -146,6 +189,8 @@ export interface MeetingState {
   mediaSource?: MediaSourceState
   mediaSourceReason?: string
   callEndReason?: {code: number; subcode: number}
+  /** A call to a person that ended without being answered, on its `disconnected` state. */
+  unanswered?: MeetingUnansweredReason
   participants?: MeetingParticipant[]
   /** Runtime capabilities. Omitted by natives that predate them; read that as unknown. */
   capabilities?: MeetingCapabilities
@@ -372,7 +417,10 @@ type NativeModule = {
     identityMode?: "guest" | "teams-user"
   }): Promise<MeetingState>
   join(options: {
-    meetingUrl: string
+    /** A meeting's link; or, with `callee`, absent. */
+    meetingUrl?: string
+    /** One Teams user to ring, by their directory object ID. Needs a `teams-user` identity. */
+    callee?: {teamsUserId: string}
     token: string
     identityMode?: "guest" | "teams-user"
     /** Legacy field, still sent for whep so an older native keeps working. */
@@ -560,6 +608,9 @@ const MIC_GAP_WARN_MS = 90
 
 class AcsMeetingService {
   private identity: Pick<MeetingState, "identityMode" | "guestReason"> = {}
+  /** The current call's target, and whether it has been answered (reached `connected`). */
+  private target: AcsCallTarget | null = null
+  private answered = false
   private owner: string | null = null
   private pcmStreamId: string | null = null
   private pcmFormat: {sampleRate: number; channels: number} | null = null
@@ -971,7 +1022,7 @@ class AcsMeetingService {
     packageName: string,
     args: {
       identity?: Pick<MeetingState, "identityMode" | "guestReason">
-      meetingUrl: string
+      target: AcsCallTarget
       token: string
       videoSource: AcsVideoSource
       displayName?: string
@@ -1002,12 +1053,18 @@ class AcsMeetingService {
     if (identity.identityMode === "teams-user" && !native.supportsTeamsIdentity?.()) {
       throw new Error("Update the Mentra App to use your Teams identity")
     }
+    // A person is rung as the caller's own Teams user; a guest has no way to call one.
+    if (args.target.kind === "teams-user" && identity.identityMode !== "teams-user") {
+      throw new Error("Calling a person needs the caller's own Teams identity")
+    }
     const generation = ++this.callGeneration
     this.hostStateReleased = false
     // Native takes the prepared agent for this join, or disposes of it for one that does not match.
     this.preparedAgent = null
     this.owner = packageName
     this.identity = identity
+    this.target = args.target
+    this.answered = false
     // Only a whep source has a URL to re-feed on recovery; softap rebuilds instead.
     this.whepUrl = args.videoSource.type === "whep" ? args.videoSource.url : null
     this.videoSource = args.videoSource
@@ -1058,7 +1115,9 @@ class AcsMeetingService {
     })
     try {
       const state = await native.join({
-        meetingUrl: args.meetingUrl,
+        ...(args.target.kind === "meeting"
+          ? {meetingUrl: args.target.meetingUrl}
+          : {callee: {teamsUserId: args.target.objectId}}),
         token: args.token,
         identityMode: this.identity.identityMode,
         whepUrl: this.whepUrl ?? "",
@@ -1401,6 +1460,8 @@ class AcsMeetingService {
     this.ingestUrl = null
     this.lastMediaRestartAt = 0
     this.identity = {}
+    this.target = null
+    this.answered = false
     this.lastState = {state: "idle", muted: false}
     for (const listener of [...this.releasedListeners]) {
       try {
@@ -1816,9 +1877,22 @@ class AcsMeetingService {
             : undefined
         const capabilities = parseMeetingCapabilities(event.capabilities)
         const endReason = parseMeetingEndReason(event as Record<string, unknown>)
+        const phase = (event.state as MeetingPhase) ?? "idle"
+        if (phase === "connected") this.answered = true
+        const endedUnanswered = this.target?.kind === "teams-user" && !this.answered && phase === "disconnected"
+        const unanswered = endedUnanswered ? unansweredReason(endReason?.code, endReason?.subcode) : undefined
+        if (endedUnanswered) {
+          // The codes ACS gives each way a call to a person ends unanswered are only partly documented: this line is
+          // what a live test records them from.
+          console.log("[AcsMeeting] phase=person-call-unanswered", {
+            code: endReason?.code,
+            subcode: endReason?.subcode,
+            unanswered: unanswered ?? "none",
+          })
+        }
         const state: MeetingState = {
           ...this.identity,
-          state: (event.state as MeetingPhase) ?? "idle",
+          state: phase,
           muted: Boolean(event.muted),
           ...(typeof event.videoEnabled === "boolean" ? {videoEnabled: event.videoEnabled} : {}),
           error: event.error as string | undefined,
@@ -1834,6 +1908,7 @@ class AcsMeetingService {
           ...(callEndReason ? {callEndReason} : {}),
           ...(participants ? {participants} : {}),
           ...(endReason ? {endReason} : {}),
+          ...(unanswered ? {unanswered} : {}),
           // Absent means unknown, so keep the last known verdict rather than clearing it.
           ...((capabilities ?? this.lastState.capabilities)
             ? {capabilities: capabilities ?? this.lastState.capabilities}

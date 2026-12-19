@@ -249,6 +249,18 @@ export type {
 export type {PermissionsModule, PermissionErrorEvent} from "./modules/permissions"
 export type {PhoneModule, PhoneNotificationsModule, PhoneCalendarModule} from "./modules/phone"
 export type {
+  Contact,
+  ContactKind,
+  ContactPresence,
+  ContactSource,
+  ContactsModule,
+  ContactsPresenceResult,
+  ContactsSearchResult,
+  ContactsUnavailableError,
+  ContactsUnavailableReason,
+} from "./modules/contacts"
+export {MAX_PRESENCE_IDS} from "./modules/contacts"
+export type {
   TranscriptionModule,
   TranscriptionConfig,
   IntentOptions,
@@ -289,9 +301,14 @@ export type {
   MeetingStillFailure,
   MeetingStillPhase,
   MeetingStillResult,
+  MeetingCallOptions,
+  MeetingCallRefusal,
+  MeetingCallRefusedError,
+  MeetingUnansweredReason,
 } from "./modules/meeting"
 export {
   MEETING_HOST_UPDATE_MESSAGE,
+  parseMeetingUnansweredReason,
   parseMeetingCapabilities,
   parseMeetingEndReason,
   parseMeetingMediaSource,

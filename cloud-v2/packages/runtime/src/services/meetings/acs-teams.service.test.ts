@@ -6,18 +6,36 @@ import {
   mintAcsGuestToken,
   resetAcsTeamsAuthCache,
   setAcsIdentityClientForTests,
-  bindTeamsSubject,
+  teamsSubjectFor,
   exchangeAcsTeamsUserToken,
   type AcsIdentityClient,
 } from "./acs-teams.service"
 
+/** A Runtime caller Core signed in with Microsoft. */
+function signedIn(federated: {tid: string; oid: string; issuer?: string; providerKind?: string}, tenantId = "tenant") {
+  return {
+    mentraUserId: "user-1",
+    tenantId,
+    sessionId: "sess",
+    jti: "jti",
+    exp: 0,
+    federatedIdentity: {
+      providerId: "workforce",
+      providerKind: federated.providerKind ?? "microsoft-entra",
+      issuer: federated.issuer ?? `https://login.microsoftonline.com/${federated.tid}/v2.0`,
+      subject: federated.oid,
+      directoryTenantId: federated.tid,
+    },
+  }
+}
+
 describe("ACS Teams opaque subject tokens", () => {
   const names = ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ACS_CONNECTION_STRING"] as const
   let saved: (string | undefined)[]
-  const expected = {tenantId: "tenant-1", objectId: "employee-1"}
+  const expected = {tid: "tenant-1", oid: "employee-1"}
   beforeEach(() => {
     saved = names.map((name) => process.env[name])
-    process.env.ENTRA_TENANT_ID = expected.tenantId
+    process.env.ENTRA_TENANT_ID = expected.tid
     process.env.ENTRA_CLIENT_ID = "mobile-client"
     process.env.ACS_CONNECTION_STRING = "endpoint=https://test.communication.azure.com/;accesskey=test"
   })
@@ -36,18 +54,69 @@ describe("ACS Teams opaque subject tokens", () => {
         throw new Error("must not mint a guest")
       },
       async getTokenForTeamsUser(input) {
-        expect(input).toEqual({teamsUserAadToken: opaque, userObjectId: expected.objectId, clientId: "mobile-client"})
+        expect(input).toEqual({teamsUserAadToken: opaque, userObjectId: expected.oid, clientId: "mobile-client"})
         return {token: "teams-credential", expiresOn: new Date("2030-01-01")}
       },
     })
-    expect(await exchangeAcsTeamsUserToken(bindTeamsSubject(opaque, expected))).toMatchObject({
+    expect(await exchangeAcsTeamsUserToken(teamsSubjectFor(signedIn(expected), opaque))).toMatchObject({
       identityMode: "teams-user",
     })
   })
 
-  test("rejects a foreign Runtime tenant before contacting Microsoft", () => {
-    expect(() => bindTeamsSubject("opaque", {...expected, tenantId: "other"})).toThrow("Runtime identity")
-    expect(() => bindTeamsSubject("opaque", {...expected, objectId: ""})).toThrow("Runtime identity")
+  test("rejects another directory, issuer or sign-in kind before contacting Microsoft", () => {
+    expect(() => teamsSubjectFor(signedIn({...expected, tid: "other"}), "opaque")).toThrow("rejected")
+    expect(() => teamsSubjectFor(signedIn({...expected, oid: ""}), "opaque")).toThrow("rejected")
+    expect(() =>
+      teamsSubjectFor(signedIn({...expected, issuer: "https://login.microsoftonline.com/other/v2.0"}), "opaque"),
+    ).toThrow("rejected")
+    expect(() => teamsSubjectFor(signedIn({...expected, providerKind: "oidc"}), "opaque")).toThrow("rejected")
+    expect(() => teamsSubjectFor({...signedIn(expected), federatedIdentity: undefined}, "opaque")).toThrow("rejected")
+  })
+
+  describe("on hosted Mentra (organizations)", () => {
+    const acme = {tid: "4a1c2b3d-0000-4000-8000-00000000a001", oid: "6b7c8d9e-0000-4000-8000-0000000000e1"}
+    const globex = "4a1c2b3d-0000-4000-8000-00000000b002"
+    beforeEach(() => {
+      process.env.ENTRA_TENANT_ID = "organizations"
+    })
+
+    test("takes the person of any directory Core signed in, keyed entra:<tid>", () => {
+      for (const tid of [acme.tid, globex]) {
+        expect(teamsSubjectFor(signedIn({...acme, tid}, `entra:${tid}`), "opaque")).toEqual({
+          token: "opaque",
+          tenantId: tid,
+          objectId: acme.oid,
+        })
+      }
+    })
+
+    test("refuses a sign-in that isn't Mentra's multitenant app's", () => {
+      // Another sign-in source on the same Core: its people aren't keyed by their directory.
+      expect(() => teamsSubjectFor(signedIn(acme, "workforce"), "opaque")).toThrow("rejected")
+      // Keyed by another directory than the one the identity names.
+      expect(() => teamsSubjectFor(signedIn(acme, `entra:${globex}`), "opaque")).toThrow("rejected")
+      // Not a directory, or Microsoft's personal accounts.
+      expect(() => teamsSubjectFor(signedIn({...acme, tid: "common"}, "entra:common"), "opaque")).toThrow("rejected")
+      const consumer = "9188040d-6c67-4c5b-b112-36a304b66dad"
+      expect(() => teamsSubjectFor(signedIn({...acme, tid: consumer}, `entra:${consumer}`), "opaque")).toThrow(
+        "rejected",
+      )
+    })
+
+    test("exchanges the token for the person's own directory, against Mentra's app", async () => {
+      setAcsIdentityClientForTests({
+        async createUserAndToken() {
+          throw new Error("must not mint a guest")
+        },
+        async getTokenForTeamsUser(input) {
+          expect(input).toEqual({teamsUserAadToken: "opaque", userObjectId: acme.oid, clientId: "mobile-client"})
+          return {token: "teams-credential", expiresOn: new Date("2030-01-01")}
+        },
+      })
+      const subject = teamsSubjectFor(signedIn(acme, `entra:${acme.tid}`), "opaque")
+      expect(await exchangeAcsTeamsUserToken(subject)).toMatchObject({identityMode: "teams-user"})
+      await expect(exchangeAcsTeamsUserToken({...subject, tenantId: "common"})).rejects.toThrow("Runtime identity")
+    })
   })
 
   test.each([400, 401, 403, 429, 500])(
@@ -62,7 +131,7 @@ describe("ACS Teams opaque subject tokens", () => {
         },
       })
       try {
-        await exchangeAcsTeamsUserToken(bindTeamsSubject("opaque", expected))
+        await exchangeAcsTeamsUserToken(teamsSubjectFor(signedIn(expected), "opaque"))
         throw new Error("expected failure")
       } catch (error) {
         expect(String(error)).not.toContain("secret-token")

@@ -63,6 +63,7 @@ const {
   setAcsMeetingNativeForTests,
   setAcsMeetingPhoneNetworkForTests,
   setSoftapBleLc3UplinkForTests,
+  unansweredReason,
 } = require("../AcsMeetingService") as typeof import("../AcsMeetingService")
 
 const micSessionManager = require("../MicSessionManager").default as typeof import("../MicSessionManager").default
@@ -143,7 +144,7 @@ describe("AcsMeetingService", () => {
     const seen: unknown[] = []
     acsMeetingService.setStateHandler((_pkg, state) => seen.push(state))
     const state = await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x", token: "host-token", identity,
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}, token: "host-token", identity,
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
     expect(native.join).toHaveBeenCalledWith(expect.objectContaining({identityMode: identity.identityMode}))
@@ -158,12 +159,103 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await expect(acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x", token: "employee-token",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}, token: "employee-token",
       identity: {identityMode: "teams-user"},
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })).rejects.toThrow("Update the Mentra App")
     expect(native.join).not.toHaveBeenCalled()
     expect(acsMeetingService.ownerPackage()).toBeNull()
+  })
+
+  describe("calling a person", () => {
+    const callee = {kind: "teams-user" as const, objectId: "colleague-oid"}
+    const whep = {type: "whep" as const, url: "https://example.com/whep"}
+
+    test("rings the Teams user, not a meeting link", async () => {
+      const native = {...fakeNative(), supportsTeamsIdentity: () => true}
+      setAcsMeetingNativeForTests(native)
+      await acsMeetingService.join("com.mentra.call", {
+        target: callee, token: "teams-user-token", identity: {identityMode: "teams-user"}, videoSource: whep,
+      })
+      const options = native.join.mock.calls[0][0] as NativeJoin & {callee?: unknown}
+      expect(options.callee).toEqual({teamsUserId: "colleague-oid"})
+      expect(options).not.toHaveProperty("meetingUrl")
+      await acsMeetingService.leave("com.mentra.call")
+    })
+
+    test("a guest can't ring a person", async () => {
+      const native = {...fakeNative(), supportsTeamsIdentity: () => true}
+      setAcsMeetingNativeForTests(native)
+      await expect(acsMeetingService.join("com.mentra.call", {
+        target: callee, token: "guest-token",
+        identity: {identityMode: "guest", guestReason: "teams-license-unavailable"}, videoSource: whep,
+      })).rejects.toThrow("own Teams identity")
+      expect(native.join).not.toHaveBeenCalled()
+      expect(acsMeetingService.ownerPackage()).toBeNull()
+    })
+
+    for (const [code, subcode, reason] of [
+      [487, 10004, "no-answer"],
+      [408, 4506, "no-answer"],
+      [603, 0, "declined"],
+      [487, 10024, "declined"],
+      [480, 10037, "unavailable"],
+      [480, 10076, "unavailable"],
+      [480, 10077, "unavailable"],
+      [480, 10078, "unavailable"],
+      [404, 0, "unavailable"],
+      [408, 10057, "unavailable"],
+      [486, 0, "busy"],
+      [403, 0, "blocked"],
+    ] as const) {
+      test(`says why a call that was never answered ended (${code}/${subcode}: ${reason})`, async () => {
+        const native = {...fakeNative(), supportsTeamsIdentity: () => true}
+        native.join.mockImplementation(async () => ({state: "connecting", muted: false}) as never)
+        setAcsMeetingNativeForTests(native)
+        const seen: Array<Record<string, unknown>> = []
+        acsMeetingService.setStateHandler((_pkg, state) => seen.push(state as never))
+        await acsMeetingService.join("com.mentra.call", {
+          target: callee, token: "t", identity: {identityMode: "teams-user"}, videoSource: whep,
+        })
+        native.emit("onState", {state: "ringing", muted: false})
+        native.emit("onState", {state: "disconnected", muted: false, endReason_code: code, endReason_subcode: subcode})
+        expect(seen.map((state) => state.state)).toEqual(["ringing", "disconnected"])
+        expect(seen.at(-1)?.unanswered).toBe(reason)
+        acsMeetingService.setStateHandler(() => {})
+        await acsMeetingService.leave("com.mentra.call")
+      })
+    }
+
+    test("an answered call, the caller hanging up first, or a meeting has no unanswered reason", async () => {
+      const native = {...fakeNative(), supportsTeamsIdentity: () => true}
+      native.join.mockImplementation(async () => ({state: "connecting", muted: false}) as never)
+      setAcsMeetingNativeForTests(native)
+      const seen: Array<Record<string, unknown>> = []
+      acsMeetingService.setStateHandler((_pkg, state) => seen.push(state as never))
+      await acsMeetingService.join("com.mentra.call", {
+        target: callee, token: "t", identity: {identityMode: "teams-user"}, videoSource: whep,
+      })
+      native.emit("onState", {state: "connected", muted: false})
+      native.emit("onState", {state: "disconnected", muted: false, endReason_code: 603, endReason_subcode: 0})
+      expect(seen.at(-1)).not.toHaveProperty("unanswered")
+      await acsMeetingService.leave("com.mentra.call")
+
+      await acsMeetingService.join("com.mentra.call", {
+        target: callee, token: "t", identity: {identityMode: "teams-user"}, videoSource: whep,
+      })
+      native.emit("onState", {state: "disconnected", muted: false, endReason_code: 487, endReason_subcode: 0})
+      expect(seen.at(-1)).not.toHaveProperty("unanswered")
+      await acsMeetingService.leave("com.mentra.call")
+
+      await acsMeetingService.join("com.mentra.call", {
+        target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}, token: "t",
+        identity: {identityMode: "teams-user"}, videoSource: whep,
+      })
+      native.emit("onState", {state: "disconnected", muted: false, endReason_code: 603, endReason_subcode: 0})
+      expect(seen.at(-1)).not.toHaveProperty("unanswered")
+      acsMeetingService.setStateHandler(() => {})
+      await acsMeetingService.leave("com.mentra.call")
+    })
   })
 
   test("admission is owner-scoped and a rejected admission leaves the call intact", async () => {
@@ -172,7 +264,7 @@ describe("AcsMeetingService", () => {
     setAcsMeetingNativeForTests(native)
     await expect(acsMeetingService.admitParticipant("com.mentra.call", "guest")).rejects.toThrow("does not own")
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x", token: "tok",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}, token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
     await expect(acsMeetingService.admitParticipant("com.other.app", "guest")).rejects.toThrow("does not own")
@@ -188,7 +280,7 @@ describe("AcsMeetingService", () => {
     const native = {...fakeNative(), admitParticipant: () => new Promise<void>(resolve => {finish = resolve})}
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x", token: "tok",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"}, token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
     const result = acsMeetingService.admitParticipant("com.mentra.call", "guest").catch(error => error)
@@ -230,7 +322,7 @@ describe("AcsMeetingService", () => {
     expect(acsMeetingService.meetingInstance()).toBeNull()
     const join = () =>
       acsMeetingService.join("com.mentra.call", {
-        meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+        target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
         token: "tok",
         videoSource: {type: "whep", url: "https://example.com/whep"},
       })
@@ -262,7 +354,7 @@ describe("AcsMeetingService", () => {
     try {
       await expect(
         acsMeetingService.join("com.mentra.call", {
-          meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+          target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
           token: "bad",
           videoSource: {type: "whep", url: "https://example.com/whep"},
         }),
@@ -275,7 +367,7 @@ describe("AcsMeetingService", () => {
     expect(openStream).not.toHaveBeenCalled()
     // Another miniapp is not locked out by the failed attempt.
     await acsMeetingService.join("com.other.app", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/y",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/y"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -294,7 +386,7 @@ describe("AcsMeetingService", () => {
     let state: Awaited<ReturnType<typeof acsMeetingService.join>>
     try {
       state = await acsMeetingService.join("com.mentra.call", {
-        meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+        target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
         token: "tok",
         videoSource: {type: "whep", url: "https://example.com/whep"},
       })
@@ -322,7 +414,7 @@ describe("AcsMeetingService", () => {
     const leaveAndAwait = mock(async (_options: {timeoutMs: number}) => ({completed: true}))
     setAcsMeetingNativeForTests({...native, leaveAndAwait})
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -339,7 +431,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -362,7 +454,7 @@ describe("AcsMeetingService", () => {
       },
     })
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -380,7 +472,7 @@ describe("AcsMeetingService", () => {
       seen.push(state.state)
     })
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -405,7 +497,7 @@ describe("AcsMeetingService", () => {
       seen.push(state.state)
     })
     const options = {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting" as const, meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep" as const, url: "https://example.com/whep"},
     }
@@ -444,7 +536,7 @@ describe("AcsMeetingService", () => {
     setAcsMeetingNativeForTests(native)
     await expect(acsMeetingService.setVideoEnabled("com.mentra.call", false)).rejects.toThrow(/No active meeting/)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -461,7 +553,7 @@ describe("AcsMeetingService", () => {
     const older = fakeNative()
     setAcsMeetingNativeForTests(older)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -475,7 +567,7 @@ describe("AcsMeetingService", () => {
     const network = fakePhoneNetwork()
     setAcsMeetingPhoneNetworkForTests(network)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -507,7 +599,7 @@ describe("AcsMeetingService", () => {
     const network = fakePhoneNetwork()
     setAcsMeetingPhoneNetworkForTests(network)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap", ssid: "MentraLive_ce9cf6", passphrase: "x"},
     })
@@ -525,7 +617,7 @@ describe("AcsMeetingService", () => {
     const network = fakePhoneNetwork()
     setAcsMeetingPhoneNetworkForTests(network)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -539,7 +631,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -568,7 +660,7 @@ describe("AcsMeetingService", () => {
     setAcsMeetingNativeForTests(native)
     preferredMic = "glasses"
     const state = await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -586,7 +678,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -602,7 +694,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -619,7 +711,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -640,7 +732,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -670,7 +762,7 @@ describe("AcsMeetingService", () => {
     setAcsMeetingNativeForTests(native)
     const video = {width: 960, height: 540, fps: 30, maxBitrateBps: 1_500_000}
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
       video,
@@ -711,7 +803,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -719,7 +811,7 @@ describe("AcsMeetingService", () => {
     expect(abortStream).toHaveBeenCalledTimes(1)
     preferredMic = "phone"
     const state = await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -739,7 +831,7 @@ describe("AcsMeetingService", () => {
     }
     try {
       await acsMeetingService.join("com.mentra.call", {
-        meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+        target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
         token: "tok",
         videoSource: {type: "whep", url: "https://example.com/whep"},
       })
@@ -767,7 +859,7 @@ describe("AcsMeetingService", () => {
     setAcsMeetingNativeForTests(native)
 
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -799,7 +891,7 @@ describe("AcsMeetingService", () => {
     bluetoothSdk.addListener = () => ({remove: () => {}})
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -829,7 +921,7 @@ describe("AcsMeetingService", () => {
     const native = {...fakeNative(), holdOutgoingVideo: mock(async () => {})}
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -848,7 +940,7 @@ describe("AcsMeetingService", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -874,7 +966,7 @@ describe("AcsMeetingService", () => {
       },
     })
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -892,7 +984,7 @@ describe("AcsMeetingService", () => {
     setAcsMeetingNativeForTests(native)
 
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "whep", url: "https://example.com/whep"},
     })
@@ -930,7 +1022,7 @@ describe("glasses LC3 microphone uplink", () => {
   async function joinedOnSoftap(native: ReturnType<typeof lc3Native>) {
     setAcsMeetingNativeForTests(native)
     return acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
       // The host resolves this from MicSessionManager before it calls join.
@@ -1000,7 +1092,7 @@ describe("glasses LC3 microphone uplink", () => {
     setAcsMeetingNativeForTests(native)
 
     const state = await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -1015,7 +1107,7 @@ describe("glasses LC3 microphone uplink", () => {
     setAcsMeetingNativeForTests(native)
 
     const state = await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
       glassesSession: true,
@@ -1324,7 +1416,7 @@ describe("glasses LC3 microphone uplink", () => {
     console.warn = () => {}
     try {
       const joining = acsMeetingService.join("com.mentra.call", {
-        meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+        target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
         token: "tok",
         videoSource: {type: "softap"},
       })
@@ -1434,7 +1526,7 @@ describe("SoftAP microphone transport (production default)", () => {
     const native = {...fakeNative(), pushOutgoingPcm: mock(() => {})}
     setAcsMeetingNativeForTests(native)
     const state = await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
       glassesSession: true,
@@ -1454,7 +1546,7 @@ describe("SoftAP microphone transport (production default)", () => {
       const native = {...fakeNative(), pushOutgoingPcm: mock(() => true)}
       setAcsMeetingNativeForTests(native)
       const state = await acsMeetingService.join("com.mentra.call", {
-        meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+        target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
         token: "tok",
         videoSource: {type: "softap"},
         glassesSession: true,
@@ -1585,7 +1677,7 @@ describe("waitForFirstFrame", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -1743,7 +1835,7 @@ describe("waitUntilMediaLive", () => {
     const native = fakeNative()
     setAcsMeetingNativeForTests(native)
     await acsMeetingService.join("com.mentra.call", {
-      meetingUrl: "https://teams.microsoft.com/l/meetup-join/x",
+      target: {kind: "meeting", meetingUrl: "https://teams.microsoft.com/l/meetup-join/x"},
       token: "tok",
       videoSource: {type: "softap"},
     })
@@ -1770,5 +1862,21 @@ describe("waitUntilMediaLive", () => {
     const waiting = acsMeetingService.waitUntilMediaLive(60_000)
     await acsMeetingService.leave("com.mentra.call")
     await expect(waiting).resolves.toBe(false)
+  })
+})
+
+describe("unansweredReason", () => {
+  test("reads the code with its subcode", () => {
+    expect(unansweredReason(487, 10004)).toBe("no-answer")
+    expect(unansweredReason(487, 10024)).toBe("declined")
+    expect(unansweredReason(408, 10057)).toBe("unavailable")
+    expect(unansweredReason(408, 4506)).toBe("no-answer")
+  })
+
+  test("a caller's cancel, a normal end and an unknown code are no reason", () => {
+    expect(unansweredReason(487, 0)).toBeUndefined()
+    expect(unansweredReason(0, 0)).toBeUndefined()
+    expect(unansweredReason(500, 10000)).toBeUndefined()
+    expect(unansweredReason(undefined, undefined)).toBeUndefined()
   })
 })

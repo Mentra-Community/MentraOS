@@ -290,6 +290,14 @@ class MentraEntraAuthModule : Module() {
   }
 
   private fun reject(promise: Promise, exception: MsalException) {
-    promise.reject(exception.errorCode ?: "ENTRA_ERROR", exception.message ?: "Microsoft authentication failed", exception)
+    // A directory that hasn't approved the scopes: AADSTS65001 or 65004 (no consent), 90094 or 90095 (an admin has
+    // to approve). MSAL reports these as invalid_grant with Microsoft's reason in the message.
+    val code = if (CONSENT_REQUIRED.containsMatchIn(exception.message ?: "")) "ENTRA_CONSENT_REQUIRED"
+      else exception.errorCode ?: "ENTRA_ERROR"
+    promise.reject(code, exception.message ?: "Microsoft authentication failed", exception)
+  }
+
+  private companion object {
+    val CONSENT_REQUIRED = Regex("""\bAADSTS(65001|65004|90094|90095)\b|consent_required""")
   }
 }

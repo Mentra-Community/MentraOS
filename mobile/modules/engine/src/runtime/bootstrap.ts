@@ -13,11 +13,37 @@ import type {OtaManifestModel} from "../services/otaManifestUrl"
 
 export type SubjectTokenType = "supabase" | "authing" | (string & {})
 
+/** A Graph token for the person's work directory, and the account (directory and object ID) it was issued to. */
+export interface DirectoryAccess {
+  token: string
+  tenantId: string
+  objectId: string
+}
+
+/**
+ * `getDirectoryAccess` throws this when the person's company hasn't approved what the directory needs (its admin
+ * approved Mentra before the directory permissions were added, say). Sign-in is unaffected; the company's admin
+ * reconnects Mentra to approve them.
+ */
+export class DirectoryNotApprovedError extends Error {
+  constructor(message = "The company hasn't approved Mentra's access to its directory") {
+    super(message)
+    this.name = "DirectoryNotApprovedError"
+  }
+}
+
 export interface IslandAuth {
   /** Public profile of the selected Entra account, never bearer credentials. */
   getMeetingAccount?: () => Promise<{displayName?: string; email?: string} | undefined>
   /** Host-owned Teams subject token from the selected deployment account. */
   getTeamsToken?: () => Promise<string>
+  /**
+   * The signed-in work account's directory: a Microsoft Graph token with the directory and presence scopes, and the
+   * account it is for. Null for an account with no work directory (a Mentra account). Engine searches the directory
+   * with it for `session.contacts`; it never reaches a miniapp. Asked for when a miniapp first searches, never at
+   * sign-in; throws {@link DirectoryNotApprovedError} when the company hasn't approved those scopes.
+   */
+  getDirectoryAccess?: () => Promise<DirectoryAccess | null>
   /** Returns the host's current (auto-refreshed) subject token for the backend. */
   getSubjectToken?: () => Promise<{token: string; type: SubjectTokenType}>
   /** Supplies a token issued directly for Runtime in a Core-free deployment. */

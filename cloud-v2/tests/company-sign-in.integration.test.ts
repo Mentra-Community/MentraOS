@@ -17,6 +17,8 @@
  *     never refreshed, and never longer than the Microsoft token's bound;
  *   - a website's sign-in through Core's sign-in server with Microsoft, good
  *     for an hour, then back to Microsoft; no refresh tokens;
+ *   - calling as the person's own Teams user: Runtime's ACS exchange for any
+ *     connected directory, against a fake ACS (`ms.acs`);
  *   - "Require Microsoft sign-in", by key and never by email;
  *   - Core authenticates to Microsoft only with its certificate.
  *
@@ -26,6 +28,9 @@
 import {createHash, randomBytes, randomUUID} from "node:crypto"
 
 import {afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test} from "bun:test"
+import * as jose from "jose"
+
+import {resetRuntimeAuthCache} from "../packages/shared/src/auth"
 
 import {createApp} from "../packages/core/src/api/app"
 import {connectMongo, disconnectMongo, mongoReadinessCheck} from "../packages/core/src/connections/mongo.connection"
@@ -48,6 +53,8 @@ import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
 import {resetIdpTokenCaches} from "../packages/core/src/services/signin/idp-tokens"
 import {resetKeySets} from "../packages/core/src/services/signin/key-sets"
+import {startRuntime, type RuntimeHandle} from "../packages/runtime/src"
+import {resetAcsTeamsAuthCache, setAcsIdentityClientForTests} from "../packages/runtime/src/services/meetings/acs-teams.service"
 import {resetPortalSigninCaches} from "../packages/core/src/services/signin/portal-signin.service"
 import {findOrCreateUser} from "../packages/core/src/services/user.service"
 import {authorize} from "../packages/core/src/services/workspaces/authorization.service"
@@ -106,7 +113,17 @@ beforeAll(async () => {
     CLOUD_CORE_MICROSOFT_APP_CLIENT_ID: ms.clientId,
     CLOUD_CORE_MICROSOFT_APP_CERTIFICATE: ms.certificatePem,
     CLOUD_CORE_MICROSOFT_APP_PRIVATE_KEY: ms.privateKeyPem,
+    // Runtime on hosted Mentra: Core's runtime tokens, Mentra's ACS resource, and Teams users of every connected directory.
+    CLOUD_RUNTIME_AUTH_ISSUERS: JSON.stringify([
+      {issuer: "cloud-core", publicKeyEnv: "MENTRA_JWT_PUBLIC_KEY", userIdClaim: "sub", tenantIdClaim: "tenant_id", algorithms: ["EdDSA"]},
+    ]),
+    CLOUD_RUNTIME_AUTH_AUDIENCE: "cloud-runtime",
+    ACS_CONNECTION_STRING: "endpoint=https://mentra-test.communication.azure.com/;accesskey=not-used-by-the-fake",
+    ENTRA_TENANT_ID: "organizations",
+    ENTRA_CLIENT_ID: ms.clientId,
   })
+  resetRuntimeAuthCache()
+  setAcsIdentityClientForTests(ms.acs)
   resetCoreKeyCaches()
   resetMicrosoftApp()
   await connectMongo(databaseUrl)
@@ -131,7 +148,9 @@ afterAll(async () => {
   await disconnectMongo()
   supabase?.restore()
   ms?.restore()
+  resetAcsTeamsAuthCache()
   restoreEnv()
+  resetRuntimeAuthCache()
   resetCoreKeyCaches()
   resetMicrosoftApp()
 })
@@ -154,6 +173,9 @@ beforeEach(async () => {
   ms.userConsented.clear()
   ms.lookups.length = 0
   ms.tokenRequests.length = 0
+  ms.teamsUnlicensed.clear()
+  ms.acsExchanges.length = 0
+  setAcsIdentityClientForTests(ms.acs)
 })
 
 // --- helpers -----------------------------------------------------------------------------
@@ -600,6 +622,128 @@ describe("the phone's exchange of a Microsoft token", () => {
     expect((await exchange(await ms.sessionToken(person, {scp: "User.Read"}))).status).toBe(400)
     expect((await exchange(await ms.sessionToken(person, {aud: "00000003-0000-0000-c000-000000000000"}))).status).toBe(400)
     expect((await exchange(await ms.sessionToken(person, {ver: "1.0"}))).status).toBe(400)
+  })
+})
+
+// --- calling ---------------------------------------------------------------------------
+
+describe("calling as the person's own Teams user", () => {
+  // Runtime as hosted Mentra runs it: meetings on, with Mentra's ACS resource, and no deployment manifest of its own.
+  let runtime: RuntimeHandle
+  let restoreRuntimeEnv: () => void
+  beforeAll(async () => {
+    restoreRuntimeEnv = applyEnv({RUNTIME_SERVICES: "meetings", MEETING_PROVIDERS: "acs-teams"})
+    runtime = await startRuntime({httpPort: 0})
+  })
+  afterAll(async () => {
+    await runtime?.stop()
+    restoreRuntimeEnv?.()
+  })
+
+  test("hosted Runtime serves the meetings routes, and no deployment manifest", async () => {
+    const base = `http://127.0.0.1:${runtime.httpPort}`
+    expect((await fetch(`${base}/api/meetings/acs/token`, {method: "POST"})).status).toBe(401)
+    expect((await fetch(`${base}/.well-known/mentra-deployment.json`)).status).toBe(404)
+  })
+
+  /** The phone's Core session, then its Runtime token, for a company person whose directory has connected. */
+  async function runtimeTokenOf(person: MsPerson): Promise<string> {
+    const session = await exchange(await ms.sessionToken(person))
+    expect(session.status).toBe(200)
+    return runtimeTokenFor(session.body.access_token!)
+  }
+
+  async function runtimeTokenFor(accessToken: string): Promise<string> {
+    const response = await app.request(`${PORTAL_ORIGIN}/api/client/auth/runtime-token`, {
+      method: "POST",
+      headers: {authorization: `Bearer ${accessToken}`},
+    })
+    expect(response.status).toBe(200)
+    return ((await response.json()) as {access_token: string}).access_token
+  }
+
+  async function acsCredential(runtimeToken: string, teamsUserAadToken?: string) {
+    const response = await fetch(`http://127.0.0.1:${runtime.httpPort}/api/meetings/acs/token`, {
+      method: "POST",
+      headers: {authorization: `Bearer ${runtimeToken}`, "content-type": "application/json"},
+      body: JSON.stringify(teamsUserAadToken ? {teamsUserAadToken} : {}),
+    })
+    return {status: response.status, body: (await response.json()) as Record<string, string>}
+  }
+
+  test("any connected directory's people get ACS tokens as themselves, for Mentra's app", async () => {
+    await connect(acmeAdmin())
+    const gil: MsPerson = {tid: GLOBEX, oid: randomUUID(), name: "Gil", email: "gil@globex.test", roles: [GLOBAL_ADMINISTRATOR]}
+    await connect(gil, {choice: {newWorkspaceName: "Globex"}})
+    for (const person of [{tid: ACME, oid: randomUUID(), email: "bob@acme.test"}, {tid: GLOBEX, oid: randomUUID(), email: "gia@globex.test"}]) {
+      const runtimeToken = await runtimeTokenOf(person)
+      // Core's runtime token names the person's directory as Microsoft does, `microsoft-entra` like every Entra source.
+      expect(jose.decodeJwt(runtimeToken)).toMatchObject({
+        tenant_id: `entra:${person.tid}`,
+        federated_identity: {
+          provider_kind: "microsoft-entra",
+          issuer: `https://login.microsoftonline.com/${person.tid}/v2.0`,
+          subject: person.oid,
+          directory_tenant_id: person.tid,
+        },
+      })
+      const credential = await acsCredential(runtimeToken, await ms.teamsToken(person))
+      expect(credential.status).toBe(200)
+      expect(credential.body).toMatchObject({identityMode: "teams-user", token: `acs-teams-user:${person.tid}:${person.oid}`})
+    }
+    // ACS was asked for Mentra's app and each person's own object ID, never anything from the request.
+    expect(ms.acsExchanges.map(e => e.clientId)).toEqual([ms.clientId, ms.clientId])
+    expect(ms.acsExchanges.every(e => e.issued)).toBe(true)
+  })
+
+  test("someone else's Teams token, or one for another app, is refused and never becomes a guest", async () => {
+    await connect(acmeAdmin())
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    const eve: MsPerson = {tid: ACME, oid: randomUUID(), email: "eve@acme.test"}
+    const runtimeToken = await runtimeTokenOf(bob)
+    for (const teamsToken of [await ms.teamsToken(eve), await ms.teamsToken(bob, {appid: randomUUID(), azp: randomUUID()})]) {
+      const refused = await acsCredential(runtimeToken, teamsToken)
+      expect(refused.status).toBe(403)
+      expect(refused.body.identityMode).toBeUndefined()
+      expect(JSON.stringify(refused.body)).not.toContain(teamsToken)
+    }
+    expect(ms.acsExchanges.map(e => e.userObjectId)).toEqual([bob.oid, bob.oid])
+  })
+
+  test("a directory that withdrew its approval: Microsoft refuses the exchange", async () => {
+    await connect(acmeAdmin())
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    const runtimeToken = await runtimeTokenOf(bob)
+    ms.approved.delete(ACME)
+    expect((await acsCredential(runtimeToken, await ms.teamsToken(bob))).status).toBe(403)
+  })
+
+  test("only Microsoft's missing-license answer gives a guest token, and says why", async () => {
+    await connect(acmeAdmin())
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    ms.teamsUnlicensed.add(bob.oid)
+    const credential = await acsCredential(await runtimeTokenOf(bob), await ms.teamsToken(bob))
+    expect(credential.status).toBe(200)
+    expect(credential.body).toMatchObject({identityMode: "guest", guestReason: "teams-license-unavailable"})
+  })
+
+  test("a Mentra account has no Teams identity: refused with a Teams token, a guest without one", async () => {
+    const supabaseSession = await new jose.SignJWT({role: "authenticated", aud: "authenticated", email: "pat@gmail.com"})
+      .setProtectedHeader({alg: "HS256"})
+      .setIssuer(SUPABASE_ISSUER)
+      .setSubject(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime("10m")
+      .sign(new TextEncoder().encode(SUPABASE_SECRET))
+    const session = await exchange(supabaseSession)
+    expect(session.status).toBe(200)
+    const runtimeToken = await runtimeTokenFor(session.body.access_token!)
+    // Whatever Microsoft token it brings: there is no directory or object ID to bind it to.
+    const refused = await acsCredential(runtimeToken, await ms.teamsToken({tid: ACME, oid: randomUUID()}))
+    expect(refused.status).toBe(403)
+    expect(refused.body.error).toBe("Teams identity exchange rejected")
+    expect(ms.acsExchanges).toEqual([])
+    expect((await acsCredential(runtimeToken)).body).toMatchObject({identityMode: "guest"})
   })
 })
 

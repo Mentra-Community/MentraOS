@@ -18,7 +18,7 @@ import {CONNECT_ROLE, SESSION_SCOPE} from "../packages/core/src/services/microso
 
 const GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 const ACS_APP_ID = "1fd5118e-2576-4263-8130-9503064c837a"
-const GRAPH = ["openid", "profile", "email", "offline_access", "User.Read", "User.ReadBasic.All", "Presence.Read.All"]
+const GRAPH = ["openid", "profile", "email", "offline_access", "User.Read", "User.Read.All", "People.Read", "Presence.Read.All"]
 // The Mentra App's Teams calling scopes (`mobile/src/services/deployment/resolver.ts`).
 const ACS = ["Teams.ManageCalls", "Teams.ManageChats"]
 

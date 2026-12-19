@@ -22,6 +22,18 @@ interface NativeEntraAuth {
   signOut(configuration: EntraConfiguration): Promise<void>
 }
 
+/**
+ * Whether a token request failed because the person's directory hasn't approved the scopes: Microsoft's
+ * AADSTS65001 (no consent), 65004 (consent declined), 90094 or 90095 (an admin has to approve). `entra-auth` reports
+ * these as `ENTRA_CONSENT_REQUIRED`; the message check covers a build of it that predates that code.
+ */
+export function isMicrosoftConsentRequired(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const {code, message} = error as {code?: unknown; message?: unknown}
+  if (code === "ENTRA_CONSENT_REQUIRED") return true
+  return typeof message === "string" && /\bAADSTS(65001|65004|90094|90095)\b|consent_required/i.test(message)
+}
+
 /** Authorities that take any work account (Mentra's multitenant app) rather than one directory's. */
 const MULTITENANT_AUTHORITIES = new Set(["organizations", "common"])
 
@@ -117,7 +129,11 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
     if (matches(this.auth.teamsScopes) && !this.deployment.manifest.features.nativeMeetings) {
       throw new Error("Native meetings are disabled by this deployment")
     }
-    if (!matches(this.auth.sessionScopes) && !matches(this.auth.teamsScopes)) {
+    if (
+      !matches(this.auth.sessionScopes) &&
+      !matches(this.auth.teamsScopes) &&
+      !matches(this.auth.directoryScopes ?? [])
+    ) {
       throw new Error("Requested Microsoft scopes are not declared by this organization")
     }
     let result = await this.native.acquireToken(this.configuration(), scopes, request.forceRefresh)

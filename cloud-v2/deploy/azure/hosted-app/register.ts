@@ -18,7 +18,7 @@
  *     websites' (Core's sign-in server and the Mentra Portal's connect page);
  *   - the permissions a company's admin approves at connect, all of them in
  *     `requiredResourceAccess`, which is what `/adminconsent` grants: sign-in,
- *     the directory and presence (Microsoft Graph), Teams calling (Azure
+ *     the directory, the people they work with and presence (Microsoft Graph), Teams calling (Azure
  *     Communication Services), the `mentra.session` scope the Mentra App asks
  *     for, and the `Connect` role. So nobody at the company sees a consent
  *     screen after the admin's approval;
@@ -45,7 +45,19 @@ const GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 const ACS_APP_ID = "1fd5118e-2576-4263-8130-9503064c837a"
 const TAG = "mentra-hosted-company-sign-in"
 
-const GRAPH_DELEGATED = ["openid", "profile", "email", "offline_access", "User.Read", "User.ReadBasic.All", "Presence.Read.All"]
+// Sign-in, then the directory search the Mentra App answers miniapps' `contacts.search` with: `User.Read.All` for
+// colleagues with their job titles, departments and offices (`User.ReadBasic.All`, which it replaces, has names only),
+// `People.Read` for the people the person works with most, and `Presence.Read.All` for whether they're available.
+const GRAPH_DELEGATED = [
+  "openid",
+  "profile",
+  "email",
+  "offline_access",
+  "User.Read",
+  "User.Read.All",
+  "People.Read",
+  "Presence.Read.All",
+]
 const ACS_DELEGATED = ["Teams.ManageCalls", "Teams.ManageChats"]
 
 export interface HostedAppConfig {

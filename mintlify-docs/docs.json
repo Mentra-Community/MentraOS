@@ -106,6 +106,7 @@
             "icon": "mobile",
             "pages": [
               "app-devs/core-concepts/phone",
+              "app-devs/core-concepts/contacts",
               "app-devs/core-concepts/system",
               "app-devs/core-concepts/permissions"
             ]

@@ -28,6 +28,10 @@ describe("MiniappRequestType wire values", () => {
   test("LOCATION_POLL", () => expect(MiniappRequestType.LOCATION_POLL).toBe("miniapp_location_poll"))
   test("CALENDAR_LIST_EVENTS", () =>
     expect(MiniappRequestType.CALENDAR_LIST_EVENTS).toBe("miniapp_calendar_list_events"))
+  test("CONTACTS_SEARCH", () => expect(MiniappRequestType.CONTACTS_SEARCH).toBe("miniapp_contacts_search"))
+  test("CONTACTS_GET_PRESENCE", () =>
+    expect(MiniappRequestType.CONTACTS_GET_PRESENCE).toBe("miniapp_contacts_get_presence"))
+  test("MEETING_CALL", () => expect(MiniappRequestType.MEETING_CALL).toBe("miniapp_meeting_call"))
   test("STORAGE_GET", () => expect(MiniappRequestType.STORAGE_GET).toBe("miniapp_storage_get"))
   test("STORAGE_SET", () => expect(MiniappRequestType.STORAGE_SET).toBe("miniapp_storage_set"))
   test("STORAGE_DELETE", () => expect(MiniappRequestType.STORAGE_DELETE).toBe("miniapp_storage_delete"))

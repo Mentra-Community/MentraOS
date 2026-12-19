@@ -14,7 +14,8 @@ export const MEETING_HOST_UPDATE_MESSAGE = "Update the Mentra App to use Teams c
 
 export type MeetingProvider = "acs-teams"
 
-export type MeetingPhase = "idle" | "connecting" | "lobby" | "connected" | "disconnected" | "error"
+/** `ringing`: a {@link MeetingModule.call} is ringing the other person. */
+export type MeetingPhase = "idle" | "connecting" | "ringing" | "lobby" | "connected" | "disconnected" | "error"
 
 /** Glasses video reaches the phone through a Cloudflare WHEP endpoint. */
 export interface MeetingWhepVideoSource {
@@ -113,6 +114,44 @@ export interface MeetingJoinOptions {
   origin?: MeetingOrigin
 }
 
+/** A call to one contact, as the person's own Teams user: it rings them in Teams. */
+export interface MeetingCallOptions {
+  provider: MeetingProvider
+  /** A contact's ID from `session.contacts.search`. */
+  contactId: string
+  videoSource: MeetingVideoSource
+  video?: MeetingOutgoingVideo
+}
+
+/**
+ * Why {@link MeetingModule.call} placed no call (`CALL_REFUSED`'s `reason`):
+ *   - `no-teams-identity`: the person isn't signed in with a work account that has Teams (a Mentra account);
+ *   - `no-teams-license`: Microsoft says the person has no Teams license;
+ *   - `unknown-contact`: the ID isn't one this sign-in's search returned (or the person signed in again since).
+ * Calling a person has no guest version: none of these turn into a guest call.
+ */
+export type MeetingCallRefusal = "no-teams-identity" | "no-teams-license" | "unknown-contact"
+
+export interface MeetingCallRefusedError {
+  code: "CALL_REFUSED"
+  message: string
+  reason: MeetingCallRefusal
+}
+
+/**
+ * How a {@link MeetingModule.call} ended without being answered, on the `disconnected` state:
+ * `declined`, `no-answer` (rang out), `busy` (in another call), `unavailable` (can't be reached now),
+ * `blocked` (a Teams policy doesn't allow the call).
+ */
+export type MeetingUnansweredReason = "declined" | "no-answer" | "busy" | "unavailable" | "blocked"
+
+const UNANSWERED_REASONS: ReadonlySet<string> = new Set(["declined", "no-answer", "busy", "unavailable", "blocked"])
+
+/** Tolerant parse of a host `unanswered`. Unknown values read as absent. */
+export function parseMeetingUnansweredReason(raw: unknown): MeetingUnansweredReason | undefined {
+  return UNANSWERED_REASONS.has(String(raw)) ? (raw as MeetingUnansweredReason) : undefined
+}
+
 /** A Teams sign-in ahead of {@link MeetingModule.join}. Same credential and name as the join it is for. */
 export interface MeetingSignInOptions {
   provider: MeetingProvider
@@ -188,6 +227,8 @@ export interface MeetingState {
   error?: string
   /** Provider termination details, including Teams' invalid meeting-link codes. */
   endReason?: MeetingEndReason
+  /** On a call's `disconnected` state, when it ended without being answered. */
+  unanswered?: MeetingUnansweredReason
   meetingUrl?: string
   provider?: MeetingProvider
   audioSource?: "glasses" | "phone"
@@ -542,6 +583,38 @@ export class MeetingModule {
   }
 
   /**
+   * Call one contact from `session.contacts.search` as the person's own Teams user. It rings them in their Teams;
+   * the state goes `connecting`, `ringing`, then `connected` when they answer, or `disconnected` with
+   * `unanswered`. Everything after that is a meeting's: mute, video, leave. Resolves once the host has placed
+   * the call. Rejects with `CALL_REFUSED` (`MeetingCallRefusedError`) when no call can be placed; never as a guest.
+   */
+  async call(options: MeetingCallOptions): Promise<MeetingState> {
+    if (options.provider !== "acs-teams") {
+      throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: `Unsupported meeting provider: ${options.provider}`}
+    }
+    if (typeof options.contactId !== "string" || !options.contactId) {
+      throw {code: MiniappErrorCode.INVALID_ARGUMENT, message: "contactId is required"}
+    }
+    const videoSource = validateMeetingVideoSource(options.videoSource)
+    try {
+      const result = await this.session.sendRequest<MeetingState | null>(
+        {
+          type: MiniappRequestType.MEETING_CALL,
+          provider: options.provider,
+          contactId: options.contactId,
+          videoSource,
+          ...(options.video ? {video: options.video} : {}),
+        },
+        {timeoutMs: 0},
+      )
+      if (result) this._applyState(result)
+      return this.state
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /**
    * Start what a Direct-link join needs and costs nothing, while the person is still on the way to
    * the call (for example naming the meeting): the glasses Wi-Fi link. No meeting is created and
    * nothing is billed. The next {@link join} takes the link as it is; {@link releasePrepared}, or
@@ -872,6 +945,7 @@ export class MeetingModule {
       videoEnabled: typeof event.videoEnabled === "boolean" ? event.videoEnabled : undefined,
       error: event.error,
       endReason: parseMeetingEndReason(event.endReason),
+      unanswered: parseMeetingUnansweredReason(event.unanswered),
       meetingUrl: event.meetingUrl,
       provider: event.provider,
       audioSource: event.audioSource,

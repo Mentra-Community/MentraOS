@@ -145,6 +145,9 @@ See [`docs/signin.md`](../docs/signin.md) for sessions, cookies and revocation.
 `RUNTIME_SERVICES` is a comma-separated positive allowlist. Unknown names fail
 startup. When absent, blank, or `full`, Runtime retains the legacy Mentra Cloud
 profile: `realtime-audio,camera,maps,tts`; it does not implicitly add meetings.
+A Runtime with a deployment manifest checks its flags against these modules
+(below); hosted Mentra Cloud's Runtime serves none, since the Mentra App carries
+hosted Mentra's manifest, and lists `meetings` with the others to turn it on.
 
 | Value | Surface/dependencies |
 | --- | --- |

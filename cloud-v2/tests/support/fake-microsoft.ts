@@ -17,10 +17,17 @@
  *     nonce, after S256 PKCE, and the person's directory roles in `wids`).
  * `signIn` plays the person at Microsoft's sign-in page and `adminConsent` the
  * admin at its approval page; both answer the redirect back. `sessionToken`
- * mints the phone's access token for `mentra.session`. A person without
+ * mints the phone's access token for `mentra.session`, and `teamsToken` its
+ * token for Azure Communication Services' Teams scopes. A person without
  * `email` gets tokens with no `email` claim, as an account with no mailbox does.
  * An `email` with `edov: false` is one the directory set on a domain it hasn't
  * verified.
+ *
+ * `acs` fakes the ACS identity service Runtime calls (`AcsIdentityClient`):
+ * `getTokenForTeamsUser` checks the Microsoft token as ACS does (Microsoft's
+ * signature, ACS's audience, issued to the app and the person Runtime names,
+ * and the directory still approving Mentra's app), then answers Microsoft's
+ * missing-license error for a person in `teamsUnlicensed`.
  */
 
 import {createHash, randomBytes, randomUUID, X509Certificate} from "node:crypto"
@@ -31,6 +38,8 @@ import {join} from "node:path"
 import * as jose from "jose"
 
 export const LOGIN = "https://login.microsoftonline.com"
+/** Azure Communication Services' resource, the audience of a Teams token for it. */
+export const ACS_RESOURCE = "https://auth.msft.communication.azure.com"
 
 export interface MsPerson {
   tid: string
@@ -77,6 +86,17 @@ export interface FakeMicrosoft {
   adminConsent(consentUrl: string | URL, opts: {approve: boolean; error?: string}): URL
   /** The phone's access token for Mentra's session scope. */
   sessionToken(person: MsPerson, overrides?: Record<string, unknown>): Promise<string>
+  /** The phone's access token for ACS's Teams scopes (`Teams.ManageCalls`, `Teams.ManageChats`). */
+  teamsToken(person: MsPerson, overrides?: Record<string, unknown>): Promise<string>
+  /** People (`oid`) with no Teams license: ACS refuses them with `UserLicenseNotPresentForbidden`. */
+  teamsUnlicensed: Set<string>
+  /** Every Teams-user exchange ACS was asked for, and whether it gave a token. */
+  acsExchanges: Array<{clientId: string; userObjectId: string; issued: boolean}>
+  /** The ACS identity service, as Runtime's `AcsIdentityClient`. */
+  acs: {
+    getTokenForTeamsUser(input: {teamsUserAadToken: string; clientId: string; userObjectId: string}): Promise<{token: string; expiresOn: Date}>
+    createUserAndToken(scopes: string[], options: {tokenExpiresInMinutes: number}): Promise<{token: string; expiresOn: Date; user: {communicationUserId: string}}>
+  }
   /** An ID token, signed with Microsoft's key, with any claims. */
   idToken(person: MsPerson, claims?: Record<string, unknown>): Promise<string>
   restore(): void
@@ -154,6 +174,36 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
     },
     async idToken(person, claims = {}) {
       return sign(person, {aud: clientId, ver: "2.0", ...claims})
+    },
+    async teamsToken(person, overrides = {}) {
+      return sign(person, {aud: ACS_RESOURCE, azp: clientId, appid: clientId, scp: "Teams.ManageCalls Teams.ManageChats", ver: "2.0", ...overrides})
+    },
+    teamsUnlicensed: new Set(),
+    acsExchanges: [],
+    acs: {
+      async getTokenForTeamsUser({teamsUserAadToken, clientId: expectedClient, userObjectId}) {
+        const refuse = (statusCode: number, code: string) => {
+          fake.acsExchanges.push({clientId: expectedClient, userObjectId, issued: false})
+          // Like Azure's errors, the request (and the bearer) rides along: Runtime must never forward it.
+          return Object.assign(new Error(code), {statusCode, code, request: {body: teamsUserAadToken}})
+        }
+        let claims: jose.JWTPayload
+        try {
+          ;({payload: claims} = await jose.jwtVerify(teamsUserAadToken, signing.publicKey, {audience: ACS_RESOURCE, algorithms: ["RS256"]}))
+        } catch {
+          throw refuse(401, "InvalidAccessToken")
+        }
+        if (claims.appid !== expectedClient && claims.azp !== expectedClient) throw refuse(400, "AppIdMismatch")
+        if (claims.oid !== userObjectId) throw refuse(400, "UserObjectIdMismatch")
+        if (!fake.approved.has(String(claims.tid))) throw refuse(403, "ConsentRequired")
+        if (fake.teamsUnlicensed.has(userObjectId)) throw refuse(403, "UserLicenseNotPresentForbidden")
+        fake.acsExchanges.push({clientId: expectedClient, userObjectId, issued: true})
+        return {token: `acs-teams-user:${claims.tid}:${userObjectId}`, expiresOn: new Date(Date.now() + 3600_000)}
+      },
+      async createUserAndToken() {
+        const user = `8:acs:${randomUUID()}`
+        return {token: `acs-guest:${user}`, expiresOn: new Date(Date.now() + 3600_000), user: {communicationUserId: user}}
+      },
     },
     restore() {
       globalThis.fetch = inner

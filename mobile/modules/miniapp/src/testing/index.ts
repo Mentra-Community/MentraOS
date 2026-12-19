@@ -217,7 +217,14 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
   const blobs = new Map<string, Uint8Array>()
   const meta = new Map<string, BlobMeta>()
   const configuration: Record<string, unknown> = {...options.configuration}
-  const permissions = {location: true, microphone: true, camera: true, notifications: true, calendar: true}
+  const permissions = {
+    location: true,
+    microphone: true,
+    camera: true,
+    notifications: true,
+    calendar: true,
+    contacts: true,
+  }
   for (const type of options.denied ?? []) permissions[type] = false
   const calls: Array<{api: string; args: unknown[]; fn: Fn}> = []
   const spoken: string[] = []
@@ -376,6 +383,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     meeting: {
       state: {state: "idle", muted: false},
       join: unscripted("meeting.join"),
+      call: unscripted("meeting.call"),
       getConfiguration: unscripted("meeting.getConfiguration"),
       getIdentity: unscripted("meeting.getIdentity"),
       create: unscripted("meeting.create"),
@@ -528,6 +536,14 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       isWifiEnabled: async () => true,
       requestWifiEnable: async () => ({enabled: true, cancelled: false}),
       onBattery: listener,
+    },
+    contacts: {
+      // A Mentra account: no work directory. A script gives one with answer().
+      search: async () => ({directory: null, contacts: []}),
+      getPresence: async () => ({presence: {}}),
+      get hasPermission() {
+        return permissions.contacts
+      },
     },
     storage: {
       get: async (key) => storage.get(key) ?? null,

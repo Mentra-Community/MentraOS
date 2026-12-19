@@ -261,6 +261,8 @@ export async function startRuntime(
     const meetingProviders = resolveMeetingProviders();
     if (meetingProviders.has("acs-teams")) assertAcsTeamsConfigured();
   }
+  // A Private Deployment's manifest must agree with its services. Hosted Mentra
+  // serves none: the Mentra App carries its manifest, so meetings need no file.
   const deploymentManifest =
     opts.deploymentManifest ?? (await loadDeploymentManifest());
   if (deploymentManifest) {
@@ -283,9 +285,6 @@ export async function startRuntime(
   );
   const servedManifest = deploymentManifest ? served.manifest : undefined;
   const deploymentMiniappBundles = served.bundles;
-  if (services.has("meetings") && !deploymentManifest) {
-    throw new Error("meetings service requires a deployment manifest");
-  }
 
   const httpPort =
     opts.httpPort ?? Number.parseInt(process.env.PORT ?? "3001", 10);

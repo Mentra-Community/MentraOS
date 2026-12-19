@@ -113,7 +113,10 @@ class AcsMeetingModule : Module() {
     AsyncFunction("join") { options: Map<String, Any?> ->
       traced("join", "hasSession" to (session != null)) {
         val token = options["token"] as? String ?: throw IllegalArgumentException("token is required")
-        val meetingUrl = options["meetingUrl"] as? String ?: throw IllegalArgumentException("meetingUrl is required")
+        val meetingUrl = (options["meetingUrl"] as? String)?.takeIf { it.isNotBlank() }
+        // A 1:1 call rings one Teams user instead of joining a meeting link.
+        val callee = ((options["callee"] as? Map<*, *>)?.get("teamsUserId") as? String)?.takeIf { it.isNotBlank() }
+        require((meetingUrl == null) != (callee == null)) { "exactly one of meetingUrl and callee is required" }
         // Accepts the videoSource union and still honours a bare whepUrl, so a host that predates
         // the union keeps joining unchanged.
         val videoSource = MeetingVideoSourceSpec.parse(
@@ -161,6 +164,7 @@ class AcsMeetingModule : Module() {
           audioDelayMs,
           origin,
           identityMode = options["identityMode"] as? String ?: "guest",
+          calleeTeamsUserId = callee,
         )
         // Prefer the join snapshot: getState() can race a leave from a respawned miniapp
         // restore and drop the URL the orchestrator needs to tell the glasses.

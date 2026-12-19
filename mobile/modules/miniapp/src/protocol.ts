@@ -82,6 +82,11 @@ export enum MiniappRequestType {
   /** Read a bounded snapshot of phone calendar events. */
   CALENDAR_LIST_EVENTS = "miniapp_calendar_list_events",
 
+  /** Search the people and roles of the person's work directory. Needs CONTACTS. */
+  CONTACTS_SEARCH = "miniapp_contacts_search",
+  /** Presence of contacts a search returned, for the ones on screen. Needs CONTACTS. */
+  CONTACTS_GET_PRESENCE = "miniapp_contacts_get_presence",
+
   /** Start a turn-by-turn navigation trip. Android only. */
   NAVIGATION_START = "miniapp_navigation_start",
   /** Stop the active navigation trip (if any). */
@@ -362,6 +367,8 @@ export enum MiniappRequestType {
   MEETING_CREATE = "miniapp_meeting_create",
   MEETING_RETIRE = "miniapp_meeting_retire",
   MEETING_JOIN = "miniapp_meeting_join",
+  /** Call a contact from `contacts.search` as the person's own Teams user: it rings them in Teams. */
+  MEETING_CALL = "miniapp_meeting_call",
   /**
    * Bring the glasses Wi-Fi link up ahead of a join, for a person on the way to a call. Free: no
    * meeting, no Teams minutes. A join takes the link as it is.
@@ -605,6 +612,14 @@ export enum MiniappErrorCode {
 
   /** A different microphone source is already live; only one can be pinned. */
   MIC_SOURCE_CONFLICT = "MIC_SOURCE_CONFLICT",
+
+  /** `meeting.call` placed no call; the error's `reason` says why (`MeetingCallRefusal`). */
+  CALL_REFUSED = "CALL_REFUSED",
+  /**
+   * The work directory can't be searched now: the phone is offline, or the person's company withdrew its approval
+   * for Mentra. Try again later; a Mentra account isn't this (it searches no directory).
+   */
+  CONTACTS_UNAVAILABLE = "CONTACTS_UNAVAILABLE",
 
   // ----- Inter-miniapp interop -----
   /**

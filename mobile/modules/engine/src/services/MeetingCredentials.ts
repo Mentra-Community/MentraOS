@@ -6,11 +6,17 @@ export type {MeetingIdentity} from "@mentra/miniapp"
 import {getAuth, getConfigValues, isFeatureEnabled} from "../runtime/bootstrap"
 import {cloudClientService} from "./CloudClientService"
 
+/**
+ * Runtime mints the meeting credential in a private workspace, and wherever the host has the person's Teams token (a
+ * company sign-in on hosted Mentra): then they join and call as their own Teams user. A Mentra account joins with the
+ * miniapp's guest credential. Creation stays with the miniapp outside a private workspace.
+ */
 export function meetingConfiguration(): MeetingConfiguration {
   const privateMeetings = getConfigValues().privateMeetings === true
+  const teamsIdentity = typeof getAuth()?.getTeamsToken === "function"
   return {
     enabled: isFeatureEnabled("nativeMeetings"),
-    credentialSource: privateMeetings ? "runtime" : "miniapp",
+    credentialSource: privateMeetings || teamsIdentity ? "runtime" : "miniapp",
     externalBackendAllowed: !privateMeetings,
     managedStreams: isFeatureEnabled("managedStreams"),
     creationSource: privateMeetings ? "runtime" : "miniapp",

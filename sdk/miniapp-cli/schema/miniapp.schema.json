@@ -89,6 +89,7 @@
               "CAMERA",
               "PHONE_CAMERA",
               "CALENDAR",
+              "CONTACTS",
               "LOCATION",
               "BACKGROUND_LOCATION",
               "READ_NOTIFICATIONS",

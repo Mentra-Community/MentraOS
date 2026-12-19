@@ -9,6 +9,13 @@ const REQUIRED_ACS_TEAMS_SCOPES = new Set([
   "https://auth.msft.communication.azure.com/Teams.ManageCalls",
   "https://auth.msft.communication.azure.com/Teams.ManageChats",
 ])
+/** The Graph scopes a work directory may be searched with: people, their job titles, colleagues, and presence. */
+export const DIRECTORY_SCOPES = new Set([
+  "https://graph.microsoft.com/User.Read",
+  "https://graph.microsoft.com/User.Read.All",
+  "https://graph.microsoft.com/People.Read",
+  "https://graph.microsoft.com/Presence.Read.All",
+])
 
 export class DeploymentResolutionError extends Error {
   constructor(
@@ -242,6 +249,16 @@ export function validateDeploymentManifest(
   if (!validTeamsScopes) {
     throw new DeploymentResolutionError(
       "Microsoft Teams scopes are not supported by deployment schema v1.",
+      "invalid-manifest",
+    )
+  }
+  const directoryScopes = auth.directoryScopes ?? []
+  if (
+    new Set(directoryScopes).size !== directoryScopes.length ||
+    directoryScopes.some((scope) => !DIRECTORY_SCOPES.has(scope))
+  ) {
+    throw new DeploymentResolutionError(
+      "Directory scopes must be Microsoft Graph's directory scopes.",
       "invalid-manifest",
     )
   }

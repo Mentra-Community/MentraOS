@@ -1,4 +1,5 @@
-export type MeetingPhase = "idle" | "connecting" | "lobby" | "connected" | "disconnected" | "error"
+/** `ringing`: a call to a Teams user (`callee`) is ringing them. */
+export type MeetingPhase = "idle" | "connecting" | "ringing" | "lobby" | "connected" | "disconnected" | "error"
 
 export type AcsAudioSource = "glasses" | "phone"
 export type AcsActiveStream = "none" | "virtual" | "local"
@@ -51,7 +52,13 @@ export type AcsOutgoingVideo = {
 }
 
 export type AcsMeetingJoinOptions = {
-  meetingUrl: string
+  /** The Teams meeting to join. Exactly one of `meetingUrl` and `callee`. */
+  meetingUrl?: string
+  /**
+   * One Teams user to ring in their own Teams, by directory object ID (a 1:1 Teams call). Needs `identityMode`
+   * "teams-user". A call that ends before it is answered is `disconnected` with its `endReason_code`, not `error`.
+   */
+  callee?: {teamsUserId: string}
   token: string
   identityMode?: "guest" | "teams-user"
   whepUrl?: string

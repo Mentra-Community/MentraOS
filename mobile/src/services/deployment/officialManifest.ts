@@ -30,11 +30,17 @@ export function createOfficialManifest(): DeploymentManifest {
         authorityUrl: "https://login.microsoftonline.com/organizations",
         clientId: MENTRA_MICROSOFT_APP_CLIENT_ID,
         sessionScopes: [`api://${MENTRA_MICROSOFT_APP_CLIENT_ID}/mentra.session`],
-        // Granted at connect. Mentra Call's Teams identity for company sign-in comes with Runtime accepting every
-        // connected directory; until then a company account joins meetings as a guest, as a Mentra account does.
+        // Granted at connect: a company account joins and calls in Teams as its own Teams user, through Runtime.
         teamsScopes: [
           "https://auth.msft.communication.azure.com/Teams.ManageCalls",
           "https://auth.msft.communication.azure.com/Teams.ManageChats",
+        ],
+        // Granted at connect: colleagues, their job titles and presence, for `session.contacts`.
+        directoryScopes: [
+          "https://graph.microsoft.com/User.Read",
+          "https://graph.microsoft.com/User.Read.All",
+          "https://graph.microsoft.com/People.Read",
+          "https://graph.microsoft.com/Presence.Read.All",
         ],
       },
     ],

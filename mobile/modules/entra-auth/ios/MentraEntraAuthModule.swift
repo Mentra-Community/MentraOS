@@ -148,8 +148,10 @@ public final class MentraEntraAuthModule: Module {
             promise.reject("ENTRA_CANCELLED", "Microsoft sign-in was cancelled")
             return
         }
-        if let error {
-            promise.reject("ENTRA_ERROR", error.localizedDescription)
+        if let error = error as NSError? {
+            // MSAL's localized description is generic; Microsoft's own reason is in its user info.
+            let description = error.userInfo[MSALErrorDescriptionKey] as? String ?? error.localizedDescription
+            promise.reject(Self.needsConsent(error) ? "ENTRA_CONSENT_REQUIRED" : "ENTRA_ERROR", description)
             return
         }
         guard let result else {
@@ -161,6 +163,16 @@ public final class MentraEntraAuthModule: Module {
         response["expiresAt"] = (result.expiresOn?.timeIntervalSince1970 ?? 0) * 1000
         response["scopes"] = result.scopes
         promise.resolve(response)
+    }
+
+    /// Whether the directory hasn't approved the scopes asked for: AADSTS65001 or 65004 (no consent), 90094 or
+    /// 90095 (an admin has to approve), or MSAL's `consent_required` suberror.
+    private static func needsConsent(_ error: NSError) -> Bool {
+        let codes = (error.userInfo[MSALSTSErrorCodesKey] as? [Any] ?? []).map { "\($0)" }
+        if codes.contains(where: { ["65001", "65004", "90094", "90095"].contains($0) }) { return true }
+        if (error.userInfo[MSALOAuthSubErrorKey] as? String) == "consent_required" { return true }
+        let description = error.userInfo[MSALErrorDescriptionKey] as? String ?? ""
+        return description.range(of: "AADSTS(65001|65004|90094|90095)\\b", options: .regularExpression) != nil
     }
 
     private func accountMap(_ account: MSALAccount) -> [String: Any?] {

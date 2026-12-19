@@ -80,6 +80,7 @@ is shown to the user in the OS permission prompt.
 | `CAMERA` | Photos and video on camera glasses |
 | `PHONE_CAMERA` | The phone's camera: `takePhoto({source: "phone"})`, and `takePhoto()`'s photos when the glasses have no camera, which a `CAMERA` hardware requirement then doesn't block. The Mentra App asks for the phone's camera permission when the miniapp opens |
 | `CALENDAR` | Calendar events via `session.phone.calendar` |
+| `CONTACTS` | The people of the person's work directory via `session.contacts`, and calling one with `session.meeting.call`. No OS prompt: the company approved its directory for Mentra |
 | `LOCATION` | GPS via `session.location` (and `session.navigation` / `session.heading`) |
 | `BACKGROUND_LOCATION` | Location while the user isn't in your miniapp |
 | `READ_NOTIFICATIONS` | Phone notifications via `session.phone.notifications` |

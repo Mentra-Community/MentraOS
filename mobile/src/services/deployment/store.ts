@@ -213,7 +213,12 @@ function keepsWorkspaceSession(current: DeploymentManifest, next: DeploymentMani
 /** Scopes are requested as a set, so their order is not part of the sign-in. */
 function withScopeSets(auth: DeploymentAuthConfig): DeploymentAuthConfig {
   if (auth.mode !== "microsoft-entra") return auth
-  return {...auth, sessionScopes: [...auth.sessionScopes].sort(), teamsScopes: [...auth.teamsScopes].sort()}
+  return {
+    ...auth,
+    sessionScopes: [...auth.sessionScopes].sort(),
+    teamsScopes: [...auth.teamsScopes].sort(),
+    ...(auth.directoryScopes ? {directoryScopes: [...auth.directoryScopes].sort()} : {}),
+  }
 }
 
 /**

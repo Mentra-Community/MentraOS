@@ -8,6 +8,7 @@ const ALLOWED_PERMISSION_TYPES: ReadonlySet<AppPermissionType> = new Set<AppPerm
   // it the join later fails because ACS publishes video from this phone.
   "PHONE_CAMERA",
   "CALENDAR",
+  "CONTACTS",
   "LOCATION",
   "BACKGROUND_LOCATION",
   "READ_NOTIFICATIONS",

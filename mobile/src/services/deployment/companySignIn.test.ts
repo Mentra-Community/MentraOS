@@ -1,4 +1,8 @@
-import {MicrosoftEntraDeploymentAuthProvider, sessionTokenTimeLeft} from "./auth/MicrosoftEntraDeploymentAuthProvider"
+import {
+  isMicrosoftConsentRequired,
+  MicrosoftEntraDeploymentAuthProvider,
+  sessionTokenTimeLeft,
+} from "./auth/MicrosoftEntraDeploymentAuthProvider"
 import {microsoftUserId} from "./auth/DeploymentAuthProvider"
 import {microsoftSource, offersMentraAccount} from "./authSources"
 import {type CompanyDiscovery, classifySignInAddress, decideCompanySignIn, discoverCompany} from "./companyDiscovery"
@@ -199,6 +203,12 @@ describe("hosted Mentra's sign-in sources", () => {
       clientId: MENTRA_MICROSOFT_APP_CLIENT_ID,
       sessionScopes: [`api://${MENTRA_MICROSOFT_APP_CLIENT_ID}/mentra.session`],
       teamsScopes: expect.any(Array),
+      directoryScopes: [
+        "https://graph.microsoft.com/User.Read",
+        "https://graph.microsoft.com/User.Read.All",
+        "https://graph.microsoft.com/People.Read",
+        "https://graph.microsoft.com/Presence.Read.All",
+      ],
     })
   })
 
@@ -293,6 +303,23 @@ describe("the Microsoft token Core is given", () => {
     const fresh = token(jwt(0), 75)
     const {provider} = providerWith(token(jwt(20), 3), fresh)
     await expect(provider.getAccessToken({scopes: [SESSION_SCOPE]})).resolves.toBe(fresh.accessToken)
+  })
+})
+
+describe("isMicrosoftConsentRequired", () => {
+  it("knows a directory that hasn't approved the scopes from Microsoft's error", () => {
+    expect(
+      isMicrosoftConsentRequired(Object.assign(new Error("needs approval"), {code: "ENTRA_CONSENT_REQUIRED"})),
+    ).toBe(true)
+    expect(isMicrosoftConsentRequired(new Error("AADSTS65001: The user or administrator has not consented"))).toBe(true)
+    expect(isMicrosoftConsentRequired(new Error("AADSTS90094: Admin consent is required"))).toBe(true)
+    expect(isMicrosoftConsentRequired(new Error("interaction_required: consent_required"))).toBe(true)
+  })
+
+  it("leaves every other failure as it is", () => {
+    expect(isMicrosoftConsentRequired(new Error("AADSTS700082: The refresh token has expired"))).toBe(false)
+    expect(isMicrosoftConsentRequired(Object.assign(new Error("offline"), {code: "ENTRA_ERROR"}))).toBe(false)
+    expect(isMicrosoftConsentRequired(undefined)).toBe(false)
   })
 })
 

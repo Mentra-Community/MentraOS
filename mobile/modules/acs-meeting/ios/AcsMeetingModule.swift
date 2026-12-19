@@ -43,7 +43,12 @@ public class AcsMeetingModule: Module {
 
         AsyncFunction("join") { (options: [String: Any], promise: Promise) in
             let token = try requireString(options, "token")
-            let meetingUrl = try requireString(options, "meetingUrl")
+            let meetingUrl = (options["meetingUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            // A 1:1 call rings one Teams user instead of joining a meeting link.
+            let callee = ((options["callee"] as? [String: Any])?["teamsUserId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            guard (meetingUrl == nil) != (callee == nil) else {
+                throw NSError(domain: "MentraAcsMeeting", code: 1, userInfo: [NSLocalizedDescriptionKey: "exactly one of meetingUrl and callee is required"])
+            }
             let source = try parseMediaSource(options)
             let video = try parseAcsOutgoingVideo(options["video"])
             // How long to hold the wearer's voice for A/V alignment. The host sends it for a SoftAP
@@ -52,7 +57,8 @@ public class AcsMeetingModule: Module {
             let session = self.meetingSession()
             let join = {
                 session.join(
-                    token: token, identityMode: options["identityMode"] as? String ?? "guest", meetingUrl: meetingUrl, sourceConfig: source,
+                    token: token, identityMode: options["identityMode"] as? String ?? "guest", meetingUrl: meetingUrl,
+                    calleeTeamsUserId: callee, sourceConfig: source,
                     displayName: options["displayName"] as? String,
                     dumpWav: options["dumpPcmWav"] as? Bool ?? false,
                     audioSource: options["audioSource"] as? String ?? "glasses", video: video,
@@ -238,6 +244,9 @@ final class AcsMeetingSession {
     private var videoEnabled = true
     private var videoStream: VirtualOutgoingVideoStream?
     private var meetingUrl: String?
+    /// This call rings one Teams user (startCall) rather than joining a meeting, and whether they answered.
+    private var personCall = false
+    private var personCallAnswered = false
     private var lastError: String?
     private var callEndReason: (code: Int, subcode: Int)?
     private var callClient: CallClient?
@@ -401,7 +410,8 @@ final class AcsMeetingSession {
         }
     }
 
-    func join(token: String, identityMode: String = "guest", meetingUrl: String, sourceConfig: SourceConfig, displayName: String?, dumpWav: Bool,
+    func join(token: String, identityMode: String = "guest", meetingUrl: String?, calleeTeamsUserId: String? = nil,
+              sourceConfig: SourceConfig, displayName: String?, dumpWav: Bool,
               audioSource: String = "glasses", video: AcsOutgoingVideo = .hd, audioDelayMs: Int? = nil,
               completion: @escaping (Result<[String: Any], Error>) -> Void)
     {
@@ -418,12 +428,14 @@ final class AcsMeetingSession {
             self.sourceConfig = sourceConfig
             self.audioSource = AcsAudioPolicy.parseSource(audioSource) == .phone ? "phone" : "glasses"
             self.meetingUrl = meetingUrl
+            self.personCall = calleeTeamsUserId != nil
+            self.personCallAnswered = false
             self.lastError = nil
             self.callEndReason = nil
             self.emit("connecting")
             let useAgent: (CommonCallAgent) -> Void = { agent in
                 do { try self.joinWithAgentLocked(agent, generation: generation, meetingUrl: meetingUrl,
-                                                  sourceConfig: sourceConfig, dumpWav: dumpWav, video: video,
+                                                  calleeTeamsUserId: calleeTeamsUserId, sourceConfig: sourceConfig, dumpWav: dumpWav, video: video,
                                                   audioDelayMs: audioDelayMs) } catch { self.failJoinLocked(error, generation: generation) }
             }
             if let prepared {
@@ -464,7 +476,8 @@ final class AcsMeetingSession {
     private func joinWithAgentLocked(
         _ agent: CommonCallAgent,
         generation: UInt64,
-        meetingUrl: String,
+        meetingUrl: String?,
+        calleeTeamsUserId: String?,
         sourceConfig: SourceConfig,
         dumpWav: Bool,
         video: AcsOutgoingVideo,
@@ -547,7 +560,6 @@ final class AcsMeetingSession {
         incomingAudio.muted = false
         joinOptions.incomingAudioOptions = incomingAudio
 
-        let locator = TeamsMeetingLinkLocator(meetingLink: meetingUrl)
         // Cancellation reserves cleanup and retains the agent until the late join result
         // can be hung up. The retirement deadline still handles an SDK callback that is lost.
         let joinRetirement = CallJoinRetirement<CommonCall>(group: cleanup, queue: queue, dispose: { agent.dispose() }) { call, finished in
@@ -557,7 +569,8 @@ final class AcsMeetingSession {
             }
         }
         cancelPendingCallJoin = { joinRetirement.cancel() }
-        joinMeeting(agent: agent, locator: locator, guestOptions: joinOptions) { call, error in
+        let target: CallTarget = calleeTeamsUserId.map { .teamsUser($0) } ?? .meeting(meetingUrl ?? "")
+        joinMeeting(agent: agent, target: target, guestOptions: joinOptions) { call, error in
             self.queue.async {
                 guard joinRetirement.receive(call) else { return }
                 guard self.callAgent === agent, self.joinGeneration == generation else {
@@ -1178,6 +1191,8 @@ final class AcsMeetingSession {
         audioSource = "glasses"
         lastSafety = .degraded
         meetingUrl = nil
+        personCall = false
+        personCallAnswered = false
         // Clearing lastError is scoped to the clean idle reset. A failed join tears down
         // with emitIdle=false and relies on lastError staying set so emit("error") still
         // carries it and the call delegate keeps ignoring late disconnected callbacks.
@@ -1215,14 +1230,20 @@ final class AcsMeetingSession {
     private func refreshCallStateLocked(_ changedCall: CommonCall) {
         switch changedCall.state {
         case .connecting: emit("connecting")
+        // A 1:1 call: the callee's Teams is ringing.
+        case .ringing, .earlyMedia: emit("ringing")
         case .inLobby: emit("lobby")
         case .connected:
+            personCallAnswered = true
             emit("connected")
             applyAudioPolicyOnQueue("call-connected")
         case .disconnected:
             let reason = changedCall.callEndReason
             callEndReason = (Int(reason.code), Int(reason.subcode))
-            if phase == "connecting" || phase == "lobby" {
+            // A call to a person that ends unanswered (declined, busy, no answer) ended; it didn't
+            // fail. The host reads why from the end code.
+            let unanswered = personCall && !personCallAnswered
+            if !unanswered && (phase == "connecting" || phase == "lobby") {
                 let error = AcsMeetingError("The Teams call ended before admission (ACS \(reason.code)/\(reason.subcode))")
                 if pendingJoin != nil {
                     failJoinLocked(error, generation: joinGeneration)
@@ -1558,10 +1579,34 @@ private func createMeetingAgent(client: CallClient, credential: CommunicationTok
     }
 }
 
-private func joinMeeting(agent: CommonCallAgent, locator: TeamsMeetingLinkLocator,
+/// What a call reaches: a Teams meeting by its link, or one Teams user, rung in their own Teams.
+private enum CallTarget {
+    case meeting(String)
+    case teamsUser(String)
+}
+
+private func joinMeeting(agent: CommonCallAgent, target: CallTarget,
                          guestOptions: JoinCallOptions,
                          completion: @escaping (CommonCall?, Error?) -> Void)
 {
+    let link: String
+    switch target {
+    case let .teamsUser(objectId):
+        // A 1:1 call needs the caller's own Teams identity; a guest agent can't ring a Teams user.
+        guard let teams = agent as? TeamsCallAgent else {
+            completion(nil, AcsMeetingError("Calling a Teams user needs a Teams identity"))
+            return
+        }
+        let options = StartTeamsCallOptions()
+        options.outgoingVideoOptions = guestOptions.outgoingVideoOptions
+        options.outgoingAudioOptions = guestOptions.outgoingAudioOptions
+        options.incomingAudioOptions = guestOptions.incomingAudioOptions
+        teams.startCall(participant: MicrosoftTeamsUserIdentifier(userId: objectId), options: options) { completion($0, $1) }
+        return
+    case let .meeting(url):
+        link = url
+    }
+    let locator = TeamsMeetingLinkLocator(meetingLink: link)
     if let teams = agent as? TeamsCallAgent {
         let options = JoinTeamsCallOptions()
         options.outgoingVideoOptions = guestOptions.outgoingVideoOptions

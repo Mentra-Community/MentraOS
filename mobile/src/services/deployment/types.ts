@@ -8,6 +8,11 @@ export interface MicrosoftEntraAuthConfig {
   clientId: string
   sessionScopes: string[]
   teamsScopes: string[]
+  /**
+   * Microsoft Graph scopes for the person's work directory and presence (`session.contacts`). Absent or empty: the
+   * Mentra App searches no directory.
+   */
+  directoryScopes?: string[]
 }
 
 /** One way to sign in to a deployment. */

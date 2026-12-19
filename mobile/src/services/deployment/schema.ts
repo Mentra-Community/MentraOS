@@ -33,6 +33,7 @@ const authSourceSchema = z.discriminatedUnion("mode", [
       clientId: z.string().uuid(),
       sessionScopes: z.array(z.string().min(1)).min(1),
       teamsScopes: z.array(z.string().min(1)),
+      directoryScopes: z.array(z.string().min(1)).optional(),
     })
     .strict(),
 ])

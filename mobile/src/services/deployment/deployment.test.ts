@@ -458,6 +458,16 @@ describe("resolveDeploymentCandidate", () => {
     await expect(resolveDeploymentCandidate(WORKSPACE, {fetch})).rejects.toMatchObject({code: "invalid-manifest"})
   })
 
+  it("accepts only Microsoft Graph's directory scopes for the work directory", async () => {
+    const value = manifest()
+    entra(value).directoryScopes = ["https://graph.microsoft.com/People.Read", "https://graph.microsoft.com/Mail.Read"]
+    const fetch = jest.fn(async () => response(JSON.stringify(value)))
+    await expect(resolveDeploymentCandidate(WORKSPACE, {fetch})).rejects.toMatchObject({code: "invalid-manifest"})
+
+    entra(value).directoryScopes = ["https://graph.microsoft.com/People.Read"]
+    await expect(resolveDeploymentCandidate(WORKSPACE, {fetch})).resolves.toBeDefined()
+  })
+
   it("requires the fixed ACS Teams scope pair for native meetings", async () => {
     const value = manifest()
     entra(value).teamsScopes = ["https://auth.msft.communication.azure.com/Teams.ManageCalls"]
@@ -601,6 +611,35 @@ describe("MicrosoftEntraDeploymentAuthProvider", () => {
     expect(native.acquireToken).toHaveBeenCalledWith(expect.any(Object), auth.teamsScopes, undefined)
 
     await expect(provider.getAccessToken({scopes: ["api://attacker.example/admin"]})).rejects.toThrow("not declared")
+    // No directory scopes declared: no Graph token, so no directory search.
+    await expect(provider.getAccessToken({scopes: ["https://graph.microsoft.com/People.Read"]})).rejects.toThrow(
+      "not declared",
+    )
+  })
+
+  it("mints a Graph token for the declared directory scopes only", async () => {
+    const native = {
+      getAccount: jest.fn(async () => null),
+      signIn: jest.fn(),
+      acquireToken: jest.fn(async (_configuration: unknown, scopes: string[]) => ({accessToken: "graph", scopes})),
+      signOut: jest.fn(async () => {}),
+    } as unknown as ConstructorParameters<typeof MicrosoftEntraDeploymentAuthProvider>[1]
+    const value = manifest()
+    const directoryScopes = ["https://graph.microsoft.com/People.Read", "https://graph.microsoft.com/Presence.Read.All"]
+    entra(value).directoryScopes = directoryScopes
+    const deployment: WorkspaceDeployment = {
+      kind: "workspace",
+      source: "manual",
+      workspaceOrigin: WORKSPACE,
+      manifestUrl: `${WORKSPACE}/.well-known/mentra-deployment.json`,
+      manifest: value,
+      activatedAt: new Date().toISOString(),
+    }
+    const provider = new MicrosoftEntraDeploymentAuthProvider(deployment, native)
+    await expect(provider.getAccessToken({scopes: directoryScopes})).resolves.toBe("graph")
+    await expect(
+      provider.getAccessToken({scopes: [...directoryScopes, "https://graph.microsoft.com/Mail.Read"]}),
+    ).rejects.toThrow("not declared")
   })
 
   it("refuses Teams tokens when the workspace disables native meetings", async () => {

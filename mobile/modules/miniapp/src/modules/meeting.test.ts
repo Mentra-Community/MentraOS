@@ -6,6 +6,7 @@ import type {MiniappSession} from "../session"
 import {
   MEETING_HOST_UPDATE_MESSAGE,
   MeetingModule,
+  parseMeetingUnansweredReason,
   parseMeetingEndReason,
   parseMeetingCapabilities,
   parseMeetingMediaSource,
@@ -35,6 +36,69 @@ const joinArgs = {
 }
 
 describe("MeetingModule", () => {
+  test("calls a contact through the host, with no credential and nothing but the contact's ID", async () => {
+    const requests: unknown[] = []
+    const {session} = mockSession(async (payload) => {
+      requests.push(payload)
+      return {state: "connecting", muted: false, identityMode: "teams-user"}
+    })
+    const meeting = new MeetingModule(session)
+    expect(await meeting.call({provider: "acs-teams", contactId: "c1", videoSource: {type: "softap"}})).toMatchObject({
+      state: "connecting",
+      identityMode: "teams-user",
+    })
+    expect(requests).toEqual([
+      {type: MiniappRequestType.MEETING_CALL, provider: "acs-teams", contactId: "c1", videoSource: {type: "softap"}},
+    ])
+  })
+  test("a call needs a contact and a video source, and an older host asks for an update", async () => {
+    const {session} = mockSession(async () => {
+      throw {code: MiniappErrorCode.NOT_IMPLEMENTED}
+    })
+    const meeting = new MeetingModule(session)
+    await expect(
+      meeting.call({provider: "acs-teams", contactId: "", videoSource: {type: "softap"}}),
+    ).rejects.toMatchObject({
+      code: MiniappErrorCode.INVALID_ARGUMENT,
+    })
+    await expect(
+      meeting.call({provider: "acs-teams", contactId: "c1", videoSource: {type: "whep"} as never}),
+    ).rejects.toMatchObject({code: MiniappErrorCode.INVALID_ARGUMENT})
+    await expect(
+      meeting.call({provider: "acs-teams", contactId: "c1", videoSource: {type: "softap"}}),
+    ).rejects.toMatchObject({
+      message: MEETING_HOST_UPDATE_MESSAGE,
+    })
+  })
+  test("a refused call keeps the host's reason", async () => {
+    const {session} = mockSession(async () => {
+      throw {code: MiniappErrorCode.CALL_REFUSED, message: "No Teams license", reason: "no-teams-license"}
+    })
+    await expect(
+      new MeetingModule(session).call({provider: "acs-teams", contactId: "c1", videoSource: {type: "softap"}}),
+    ).rejects.toEqual({code: "CALL_REFUSED", message: "No Teams license", reason: "no-teams-license"})
+  })
+  test("a call's answer and getState keep why it went unanswered", async () => {
+    const {session} = mockSession(async (payload) =>
+      (payload as {type: string}).type === MiniappRequestType.MEETING_CALL
+        ? {state: "disconnected", muted: false, unanswered: "declined"}
+        : {state: "disconnected", muted: false, unanswered: "hung-up"},
+    )
+    const meeting = new MeetingModule(session)
+    expect(await meeting.call({provider: "acs-teams", contactId: "c1", videoSource: {type: "softap"}})).toMatchObject({
+      state: "disconnected",
+      unanswered: "declined",
+    })
+    // An unknown reason reads as none, rather than keeping the last call's.
+    expect((await meeting.getState()).unanswered).toBeUndefined()
+  })
+  test("reads only the known ways a call ends unanswered", () => {
+    for (const reason of ["declined", "no-answer", "busy", "unavailable", "blocked"]) {
+      expect(parseMeetingUnansweredReason(reason)).toBe(reason as never)
+    }
+    expect(parseMeetingUnansweredReason("hung-up")).toBeUndefined()
+    expect(parseMeetingUnansweredReason(undefined)).toBeUndefined()
+  })
   test("checks identity through the host with no caller credentials", async () => {
     const {session} = mockSession(async (payload) => {
       expect(payload).toEqual({type: MiniappRequestType.MEETING_GET_IDENTITY})
@@ -548,8 +612,9 @@ describe("host-owned meeting identity", () => {
   test("captureStill keeps the host's failure reason so callers know when to fall back", async () => {
     const reject = (error: unknown) => mockSession(async () => Promise.reject(error)).session
     await expect(
-      new MeetingModule(reject({code: MiniappErrorCode.INTERNAL, message: "timed out", reason: "upload_timeout"}))
-        .captureStill({durationMs: 1}),
+      new MeetingModule(
+        reject({code: MiniappErrorCode.INTERNAL, message: "timed out", reason: "upload_timeout"}),
+      ).captureStill({durationMs: 1}),
     ).rejects.toEqual({code: MiniappErrorCode.INTERNAL, message: "timed out", reason: "upload_timeout"})
     // An older host that has never heard of the request answers NOT_IMPLEMENTED with no reason.
     await expect(
@@ -558,7 +623,9 @@ describe("host-owned meeting identity", () => {
       }),
     ).rejects.toMatchObject({reason: "unsupported"})
     await expect(
-      new MeetingModule(reject({code: MiniappErrorCode.REQUEST_ABORTED, message: "left"})).captureStill({durationMs: 1}),
+      new MeetingModule(reject({code: MiniappErrorCode.REQUEST_ABORTED, message: "left"})).captureStill({
+        durationMs: 1,
+      }),
     ).rejects.toMatchObject({reason: "cancelled"})
   })
 })

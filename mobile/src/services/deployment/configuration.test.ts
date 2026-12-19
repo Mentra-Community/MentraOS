@@ -80,6 +80,12 @@ it("embeds a complete schema-v1 official manifest and respects build environment
         "https://auth.msft.communication.azure.com/Teams.ManageCalls",
         "https://auth.msft.communication.azure.com/Teams.ManageChats",
       ],
+      directoryScopes: [
+        "https://graph.microsoft.com/User.Read",
+        "https://graph.microsoft.com/User.Read.All",
+        "https://graph.microsoft.com/People.Read",
+        "https://graph.microsoft.com/Presence.Read.All",
+      ],
     },
   ])
   expect(manifest.glasses.allowedModelsOverride).toBeNull()

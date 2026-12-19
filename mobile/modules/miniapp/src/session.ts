@@ -41,6 +41,7 @@ import {MicModule} from "./modules/mic"
 import {NavigationModule} from "./modules/navigation"
 import {PermissionsModule} from "./modules/permissions"
 import {PhoneModule} from "./modules/phone"
+import {ContactsModule} from "./modules/contacts"
 import {TranscriptionModule} from "./modules/transcription"
 import {TranslationModule} from "./modules/translation"
 import {UIModuleImpl, type UIModule} from "./modules/ui"
@@ -55,6 +56,7 @@ import {BlobModule} from "./modules/blob"
 import {
   MeetingModule,
   parseMeetingCapabilities,
+  parseMeetingUnansweredReason,
   parseMeetingEndReason,
   parseMeetingMediaSource,
   parseMeetingParticipants,
@@ -122,7 +124,7 @@ export interface ConnectAckPayload {
   language?: string
   /**
    * Manifest-declared permission record. Mirrors cloud SDK v3's PermissionRecord:
-   * `{location, microphone, camera, notifications, calendar}` — booleans
+   * `{location, microphone, camera, notifications, calendar, contacts}` — booleans
    * indicating whether the miniapp's manifest declared each. This is
    * declaration-only; OS-grant state is not modeled.
    */
@@ -188,7 +190,7 @@ interface AuthRefreshResult {
  * Manifest-declared permission record. v3-aligned: lowercase canonical keys.
  * Booleans indicate whether the miniapp declared each in its manifest.json.
  */
-export type PermissionType = "location" | "microphone" | "camera" | "notifications" | "calendar"
+export type PermissionType = "location" | "microphone" | "camera" | "notifications" | "calendar" | "contacts"
 export type PermissionRecord = Record<PermissionType, boolean>
 
 const ALL_PERMISSION_TYPES: readonly PermissionType[] = [
@@ -197,6 +199,7 @@ const ALL_PERMISSION_TYPES: readonly PermissionType[] = [
   "camera",
   "notifications",
   "calendar",
+  "contacts",
 ] as const
 
 export class NotConnectedError extends Error {
@@ -307,6 +310,8 @@ export class MiniappSession<TChannels extends object = any> {
   public readonly navigation: NavigationModule
   public readonly permissions: PermissionsModule
   public readonly phone: PhoneModule
+  /** People and roles of the person's work directory, to call or pick. Needs CONTACTS. */
+  public readonly contacts: ContactsModule
   public readonly storage: SimpleStorage
   /**
    * Phone-local persistent BINARY storage (`session.blob`) — the binary
@@ -416,6 +421,7 @@ export class MiniappSession<TChannels extends object = any> {
     camera: false,
     notifications: false,
     calendar: false,
+    contacts: false,
   }
 
   constructor(options: MiniappSessionOptions = {}) {
@@ -447,6 +453,7 @@ export class MiniappSession<TChannels extends object = any> {
     this.navigation = new NavigationModule(this)
     this.permissions = new PermissionsModule(this)
     this.phone = new PhoneModule(this)
+    this.contacts = new ContactsModule(this)
     this.storage = new SimpleStorage(this)
     this.blob = new BlobModule(this)
     this.stream = new StreamModule(this)
@@ -780,7 +787,9 @@ export class MiniappSession<TChannels extends object = any> {
    * are relayed by every host.
    */
   private hostImplements(type: unknown): boolean {
-    return this.hostRequestTypes === null || !REQUEST_TYPES.has(type as string) || this.hostRequestTypes.has(type as string)
+    return (
+      this.hostRequestTypes === null || !REQUEST_TYPES.has(type as string) || this.hostRequestTypes.has(type as string)
+    )
   }
 
   /**
@@ -1024,6 +1033,7 @@ export class MiniappSession<TChannels extends object = any> {
           audioSafety: payload.audioSafety as import("./modules/meeting").MeetingState["audioSafety"],
           mediaSource: parseMeetingMediaSource(payload.mediaSource),
           endReason: parseMeetingEndReason(payload.endReason),
+          unanswered: parseMeetingUnansweredReason(payload.unanswered),
           participants: parseMeetingParticipants(payload.participants),
           capabilities: parseMeetingCapabilities(payload.capabilities),
           softap: parseMeetingSoftApProgress(payload.softap),
@@ -1314,6 +1324,8 @@ function manifestKeyToCanonical(manifestKey: string): PermissionType | null {
       return "notifications"
     case "CALENDAR":
       return "calendar"
+    case "CONTACTS":
+      return "contacts"
     default:
       return null
   }

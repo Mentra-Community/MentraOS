@@ -33,7 +33,7 @@ import {deploymentCloudConfigValues} from "@/services/cloudClient"
 import {requestPhoneCodeScan, requestPhonePhoto} from "@/services/phoneCameraRequest"
 import {isPhoneWifiEnabled, requestPhoneWifiEnable} from "@/services/phoneWifi"
 import {captureMiniappScreen} from "@/utils/captureMiniappScreen"
-import {engine, BgTimer, SETTINGS, getAppBuildInfo} from "@mentra/engine"
+import {engine, BgTimer, DirectoryNotApprovedError, SETTINGS, getAppBuildInfo} from "@mentra/engine"
 import {
   appRegistry,
   audioPlaybackService,
@@ -56,7 +56,13 @@ import mentraAuth from "@/utils/auth/authClient"
 import {showAlert} from "@/utils/AlertUtils"
 import {translate} from "@/i18n"
 import {Buffer} from "@craftzdog/react-native-buffer"
-import {deploymentStore, microsoftSignInProvider, microsoftSource, microsoftUserId} from "@/services/deployment"
+import {
+  deploymentStore,
+  isMicrosoftConsentRequired,
+  microsoftSignInProvider,
+  microsoftSource,
+  microsoftUserId,
+} from "@/services/deployment"
 
 // The background phone-location task + its tier control moved into island
 // (PhoneLocationService). MantleManager now drives it through the island service
@@ -446,23 +452,37 @@ class MantleManager {
     engine.configure({
       auth: microsoftAuth
         ? {
-            // Teams as the person needs Runtime to accept their directory: a workspace's own, and for company
-            // sign-in every connected one, which comes with Mentra Call's directory work. Until then a company
-            // account joins meetings as a guest, as a Mentra account does.
-            ...(deployment.kind === "workspace"
-              ? {
-                  getMeetingAccount: async () => {
-                    const session = await microsoftAuth.getSession()
-                    if (!session) throw new Error("Sign in to your organization to use Teams")
-                    const {displayName, email} = session.identity
-                    return {displayName, email}
-                  },
-                  getTeamsToken: async () => {
-                    if (!microsoft) throw new Error("This organization does not have a Microsoft Entra identity")
-                    return microsoftAuth.getAccessToken({scopes: microsoft.teamsScopes})
-                  },
-                }
-              : {}),
+            // Teams as the person: Runtime exchanges their token for their own Teams identity, in a workspace's
+            // directory, and for company sign-in in any connected one.
+            getMeetingAccount: async () => {
+              const session = await microsoftAuth.getSession()
+              if (!session) throw new Error("Sign in to your organization to use Teams")
+              const {displayName, email} = session.identity
+              return {displayName, email}
+            },
+            getTeamsToken: async () => {
+              if (!microsoft) throw new Error("This organization does not have a Microsoft Entra identity")
+              return microsoftAuth.getAccessToken({scopes: microsoft.teamsScopes})
+            },
+            // The person's work directory for `session.contacts`, searched with their own Graph token. Its scopes are
+            // asked for here, when a miniapp first searches, never at sign-in: a directory that approved Mentra
+            // before they were added still signs in, and its search says the IT admin has to approve them.
+            getDirectoryAccess: async () => {
+              const scopes = microsoft?.directoryScopes ?? []
+              if (scopes.length === 0) return null
+              const session = await microsoftAuth.getSession()
+              if (!session) return null
+              const token = await microsoftAuth.getAccessToken({scopes}).catch((error: unknown) => {
+                if (isMicrosoftConsentRequired(error)) throw new DirectoryNotApprovedError()
+                throw error
+              })
+              return {
+                token,
+                // The person's directory, from their issuer (`<authority origin>/<directory>[/v2.0]`).
+                tenantId: new URL(session.identity.issuer).pathname.split("/").filter(Boolean)[0] ?? "",
+                objectId: session.identity.subject,
+              }
+            },
             getSubjectToken: async () => ({
               token: await microsoftAuth.getAccessToken({scopes: microsoft?.sessionScopes ?? []}),
               type: "oidc",

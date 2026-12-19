@@ -281,3 +281,20 @@ describe("meeting identity preflight", () => {
     expect(getMeetingCredential).not.toHaveBeenCalled()
   })
 })
+
+describe("company sign-in on hosted Mentra", () => {
+  test("Runtime mints the credential where the host has the person's Teams token", () => {
+    privateMeetings = false
+    setAuth({getTeamsToken: async () => "teams"})
+    expect(meetingConfiguration()).toMatchObject({
+      credentialSource: "runtime",
+      externalBackendAllowed: true,
+      creationSource: "miniapp",
+    })
+  })
+  test("a Mentra account keeps the miniapp's guest credential", () => {
+    privateMeetings = false
+    setAuth({})
+    expect(meetingConfiguration()).toMatchObject({credentialSource: "miniapp", creationSource: "miniapp"})
+  })
+})

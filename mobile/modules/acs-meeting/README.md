@@ -258,7 +258,8 @@ SoftAP and networking:
 | `forceCloseIngest()` | Skip the tombstone. Only after a timed-out wait |
 | `beginTrace(traceId)` | Shares the host's trace id with native logs |
 
-`join` options: `meetingUrl`, `token`, `videoSource` (`{type:"whep",url}` or
+`join` options: `meetingUrl` or `callee` (`{teamsUserId}`: ring one Teams user, a 1:1 call,
+with a `teams-user` identity only), `token`, `identityMode`, `videoSource` (`{type:"whep",url}` or
 `{type:"softap",bindAddress}`; a bare `whepUrl` still works for older hosts), `displayName`,
 `audioSource`, `audioDelayMs`, `video` (`{width,height,fps,maxBitrateBps}`), `origin`,
 `dumpPcmWav`. A malformed `videoSource` or `video` throws at the bridge, where the message
@@ -317,8 +318,12 @@ executor:
    (PCM16, 16 kHz, mono). The incoming listener feeds `IncomingAudioPump`.
 7. **SoftAP only:** bind the WHIP listener, with the cellular process pin lifted for exactly
    that call, before the Teams join. The Expo promise cannot return without `ingestUrl`.
-8. `callAgent.join(context, TeamsMeetingLinkLocator(url), joinOptions)`, attach the roster,
-   and push the first call state.
+8. `callAgent.join(context, TeamsMeetingLinkLocator(url), joinOptions)`, or for a `callee`
+   `teamsCallAgent.startCall(context, MicrosoftTeamsUserCallIdentifier(id), StartTeamsCallOptions)`
+   with the same audio and video options, attach the roster, and push the first call state. A
+   call reports `ringing` (ACS `RINGING`/`EARLY_MEDIA`) while the callee's Teams rings, and one
+   that ends before it was answered is `disconnected` with its end code, which the host reads as
+   declined, busy, no answer, unavailable or blocked; it is not a lost connection.
 
 `OutgoingVideoConstraints` carry the profile's max width, height, fps and bitrate.
 `OutgoingAudioOptions` always uses the raw stream with `setCommunicationAudioModeEnabled(false)`:

@@ -162,12 +162,14 @@ import {
 } from "./MeetingCredentials"
 import {loadOutgoingStill} from "./outgoingStill"
 import {MeetingStillError, STILL_MAX_DURATION_MS, type MeetingStillFailure} from "./MeetingStillController"
+import workDirectory, {WorkDirectoryError} from "./WorkDirectory"
 import acsMeetingService, {
   parseAcsCallOrigin,
   parseAcsOutgoingVideo,
   parseAcsVideoSource,
   resolveAcsAudioSource,
   type AcsCallOrigin,
+  type AcsCallTarget,
   type AcsOutgoingVideo,
   type AcsVideoSource,
   type MeetingState,
@@ -494,6 +496,7 @@ const PERMISSION_TYPE_TO_CANONICAL: Record<string, string> = {
   READ_NOTIFICATIONS: "notifications",
   POST_NOTIFICATIONS: "notifications",
   CALENDAR: "calendar",
+  CONTACTS: "contacts",
 }
 
 function normalizeRgbLedAction(value: unknown): RgbLedAction {
@@ -530,10 +533,10 @@ function normalizeCameraRoiPosition(value: unknown): CameraRoiPosition {
   return "center"
 }
 
-const ALL_CANONICAL_PERMISSIONS = ["location", "microphone", "camera", "notifications", "calendar"] as const
+const ALL_CANONICAL_PERMISSIONS = ["location", "microphone", "camera", "notifications", "calendar", "contacts"] as const
 
 /**
- * Build the {location, microphone, camera, notifications, calendar} record the
+ * Build the {location, microphone, camera, notifications, calendar, contacts} record the
  * SDK's session.permissions module reads from. Missing types are false.
  */
 function computeDeclaredPermissionRecord(manifest: InstalledMiniappManifest | undefined): Record<string, boolean> {
@@ -1377,6 +1380,7 @@ class LocalMiniappRuntime {
     localDisplayManager.onUnmount(packageName)
 
     void textIntents.unwatchAll(packageName)
+    workDirectory.forget(packageName)
     this.connectedApps.delete(packageName)
     this.recomputeMicRequirements()
     if (releasedMicGateOverride) {
@@ -1490,6 +1494,12 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.CALENDAR_LIST_EVENTS:
         void this.handleCalendarListEvents(packageName, payload, requestId)
+        break
+      case MiniappRequestType.CONTACTS_SEARCH:
+        void this.handleContactsSearch(packageName, payload, requestId)
+        break
+      case MiniappRequestType.CONTACTS_GET_PRESENCE:
+        void this.handleContactsPresence(packageName, payload, requestId)
         break
       case MiniappRequestType.NAVIGATION_START:
         this.navigationHandlers.handleStart(packageName, payload, requestId)
@@ -1771,6 +1781,9 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.MEETING_JOIN:
         void this.handleMeetingJoin(packageName, payload, requestId)
+        break
+      case MiniappRequestType.MEETING_CALL:
+        void this.handleMeetingCall(packageName, payload, requestId)
         break
       case MiniappRequestType.MEETING_LEAVE:
         void this.handleMeetingLeave(packageName, requestId)
@@ -2474,6 +2487,72 @@ class LocalMiniappRuntime {
         code: known ? error.code : MiniappErrorCode.INTERNAL,
         message: error instanceof Error ? error.message : "Failed to read phone calendar events",
       })
+    }
+  }
+
+  /** CONTACTS is declared, or the request is answered PERMISSION_NOT_DECLARED. */
+  private requireContactsPermission(packageName: string, requestId: string | undefined, purpose: string): boolean {
+    const declared = this.connectedApps
+      .get(packageName)
+      ?.installedManifest?.permissions?.some((permission) => permission.type?.toUpperCase() === "CONTACTS")
+    if (declared) return true
+    logPermissionNotDeclared(packageName, "CONTACTS", purpose, '{"type": "CONTACTS"}')
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
+      message: 'CONTACTS permission not declared in miniapp.json. Add {"type": "CONTACTS"} to the permissions array.',
+      permission: "CONTACTS",
+    })
+    return false
+  }
+
+  private sendContactsFailure(packageName: string, requestId: string | undefined, error: unknown): void {
+    const known = error instanceof WorkDirectoryError
+    if (known) console.warn(`${LOG_TAG}: work directory request failed for ${packageName}: ${error.message}`)
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: known ? error.code : MiniappErrorCode.INTERNAL,
+      message: error instanceof Error ? error.message : "The work directory request failed",
+      ...(known ? {reason: error.reason} : {}),
+    })
+  }
+
+  private async handleContactsSearch(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    if (!this.requireContactsPermission(packageName, requestId, "to search contacts")) return
+    if (typeof payload.query !== "string") {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "query must be a string",
+      })
+      return
+    }
+    try {
+      this.sendResult(packageName, requestId, true, await workDirectory.search(packageName, payload.query))
+    } catch (error) {
+      this.sendContactsFailure(packageName, requestId, error)
+    }
+  }
+
+  private async handleContactsPresence(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    if (!this.requireContactsPermission(packageName, requestId, "to read contacts' presence")) return
+    const ids = payload.ids
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string")) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "ids must be contact IDs",
+      })
+      return
+    }
+    try {
+      this.sendResult(packageName, requestId, true, await workDirectory.presence(packageName, ids as string[]))
+    } catch (error) {
+      this.sendContactsFailure(packageName, requestId, error)
     }
   }
 
@@ -5037,12 +5116,73 @@ class LocalMiniappRuntime {
     }
   }
 
-  private async handleMeetingJoin(
+  /**
+   * `meeting.call`: ring one contact from `session.contacts.search` as the caller's own Teams user. The contact's
+   * directory user is resolved here, never sent by the miniapp; the call then runs as a join does, with the person in
+   * place of a meeting link. No guest version: a caller without a Teams identity is refused.
+   */
+  private async handleMeetingCall(
     packageName: string,
     payload: Record<string, unknown>,
     requestId?: string,
   ): Promise<void> {
+    if (payload.provider !== "acs-teams" || typeof payload.contactId !== "string" || !payload.contactId) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "meeting.call needs the acs-teams provider and a contactId",
+      })
+      return
+    }
+    if (!this.requireContactsPermission(packageName, requestId, "to call a contact")) return
+    const refuse = (reason: "no-teams-identity" | "no-teams-license" | "unknown-contact", message: string) =>
+      this.sendResult(packageName, requestId, false, undefined, {code: MiniappErrorCode.CALL_REFUSED, message, reason})
+    if (meetingConfiguration().credentialSource !== "runtime") {
+      refuse("no-teams-identity", "Sign in with a work account that has Teams to call someone")
+      return
+    }
+    // The call's attempt starts now, before resolving the contact: a leave, or a newer call, while that waits
+    // replaces it, and this call is then never placed.
     const credentialRequest = {}
+    this.meetingCredentialRequests.set(packageName, credentialRequest)
+    let contact: Awaited<ReturnType<typeof workDirectory.resolve>>
+    try {
+      contact = await workDirectory.resolve(packageName, payload.contactId)
+    } catch (error) {
+      this.sendContactsFailure(packageName, requestId, error)
+      return
+    }
+    if (this.meetingCredentialRequests.get(packageName) !== credentialRequest) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: "Meeting join was cancelled",
+      })
+      return
+    }
+    if (!contact) {
+      refuse("unknown-contact", "That contact isn't one this sign-in's search returned")
+      return
+    }
+    await this.handleMeetingJoin(
+      packageName,
+      payload,
+      requestId,
+      {kind: "teams-user", objectId: contact.objectId},
+      credentialRequest,
+    )
+  }
+
+  private async handleMeetingJoin(
+    packageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+    /** A call to a person (`meeting.call`); absent, the payload's meeting link. */
+    callee?: Extract<AcsCallTarget, {kind: "teams-user"}>,
+    /** The attempt `meeting.call` started before resolving its contact; absent, this join starts one. */
+    startedRequest?: object,
+  ): Promise<void> {
+    const operation = callee ? MiniappRequestType.MEETING_CALL : MiniappRequestType.MEETING_JOIN
+    const purpose = callee ? "to call a contact" : "to join a meeting"
+    const credentialRequest = startedRequest ?? {}
     this.meetingCredentialRequests.set(packageName, credentialRequest)
     if (!meetingConfiguration().enabled) {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -5055,27 +5195,9 @@ class LocalMiniappRuntime {
     // A meeting puts the glasses camera and mic in front of remote strangers; it
     // needs both declared, same as photo/stream and mic capture do individually.
     if (
-      !this.requireManifestPermission(
-        packageName,
-        requestId,
-        "CAMERA",
-        "to join a meeting",
-        MiniappRequestType.MEETING_JOIN,
-      ) ||
-      !this.requireManifestPermission(
-        packageName,
-        requestId,
-        "MICROPHONE",
-        "to join a meeting",
-        MiniappRequestType.MEETING_JOIN,
-      ) ||
-      !this.requireManifestPermission(
-        packageName,
-        requestId,
-        "PHONE_CAMERA",
-        "to join a meeting",
-        MiniappRequestType.MEETING_JOIN,
-      )
+      !this.requireManifestPermission(packageName, requestId, "CAMERA", purpose, operation) ||
+      !this.requireManifestPermission(packageName, requestId, "MICROPHONE", purpose, operation) ||
+      !this.requireManifestPermission(packageName, requestId, "PHONE_CAMERA", purpose, operation)
     ) {
       return
     }
@@ -5107,13 +5229,14 @@ class LocalMiniappRuntime {
     // Diagnostic only. A miniapp that does not send it gets `unknown`, which is a third answer in
     // the comparison rather than a default that would quietly file every old build under "created".
     const origin = parseAcsCallOrigin(payload.origin)
-    if (!meetingUrl) {
+    if (!callee && !meetingUrl) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.INVALID_ARGUMENT,
         message: "meetingUrl is required",
       })
       return
     }
+    const target: AcsCallTarget = callee ?? {kind: "meeting", meetingUrl}
     let videoSource: AcsVideoSource
     try {
       videoSource = parseAcsVideoSource(payload.videoSource)
@@ -5150,6 +5273,19 @@ class LocalMiniappRuntime {
       }
       const {token, identityMode, guestReason} = credential
       const identity: MeetingIdentity = {identityMode, guestReason}
+      if (callee && identityMode !== "teams-user") {
+        // Runtime gave a guest: a guest can join a meeting, but can't ring a person.
+        const reason = guestReason === "teams-license-unavailable" ? "no-teams-license" : "no-teams-identity"
+        this.sendResult(packageName, requestId, false, undefined, {
+          code: MiniappErrorCode.CALL_REFUSED,
+          message:
+            reason === "no-teams-license"
+              ? "Microsoft says this account has no Teams license"
+              : "Sign in with a work account that has Teams to call someone",
+          reason,
+        })
+        return
+      }
       // SoftAP is a sequence, not a single call: the hotspot and the scoped network have to exist
       // before the ACS join binds a listener, and the glasses can only be told where to publish
       // after that. The miniapp asks for the transport and the host owns the ordering.
@@ -5167,7 +5303,7 @@ class LocalMiniappRuntime {
         const startedAt = Date.now()
         try {
           const state = await this.joinGlassesVideoMeeting(packageName, {
-            meetingUrl,
+            target,
             token,
             identity,
             displayName,
@@ -5197,7 +5333,7 @@ class LocalMiniappRuntime {
         return
       }
       const state = await acsMeetingService.join(packageName, {
-        meetingUrl,
+        target,
         token,
         identity,
         videoSource,
@@ -5232,7 +5368,7 @@ class LocalMiniappRuntime {
   private async joinGlassesVideoMeeting(
     packageName: string,
     args: {
-      meetingUrl: string
+      target: AcsCallTarget
       token: string
       identity?: MeetingIdentity
       displayName?: string
@@ -5394,7 +5530,7 @@ class LocalMiniappRuntime {
     attempt: MeetingAttempt,
     previous: MeetingAttempt | null,
     args: {
-      meetingUrl: string
+      target: AcsCallTarget
       token: string
       identity?: MeetingIdentity
       displayName?: string
@@ -5504,7 +5640,7 @@ class LocalMiniappRuntime {
           await agentPrepared
           this.checkpointMeetingAttempt(attempt, "prepareAgent")
           await acsMeetingService.join(packageName, {
-            meetingUrl: args.meetingUrl,
+            target: args.target,
             token: args.token,
             identity: args.identity,
             videoSource: {type: "softap", bindAddress},

@@ -693,7 +693,7 @@ async function resolveSubjectIdentity(subjectToken: string): Promise<{
       microsoft: person,
       federatedIdentity: {
         providerId: MICROSOFT_SOURCE_ID,
-        providerKind: "microsoft_entra",
+        providerKind: "microsoft-entra",
         issuer: person.issuer,
         subject: person.oid,
         directoryTenantId: person.tid,

@@ -1,4 +1,24 @@
+/**
+ * @fileoverview ACS credentials for the Mentra App's phone-native Teams calls.
+ *
+ * A person signed in with Microsoft gets an ACS token as their own Teams user:
+ * the app sends its Microsoft token for ACS's Teams scopes, and Microsoft
+ * exchanges it (`getTokenForTeamsUser`) against the app it was issued to and
+ * the person's object ID, both from here, never from the request. Everyone
+ * else, and a person Microsoft says has no Teams license, gets a guest token.
+ *
+ * Which Microsoft sign-ins are Teams users (`teamsSubjectFor`), from
+ * `ENTRA_CLIENT_ID` (the app the person's Microsoft token is issued to) and
+ * `ENTRA_TENANT_ID`:
+ *   - a directory ID: a Private Cloud's own directory, the only one;
+ *   - `organizations`: hosted Mentra, with Mentra's multitenant app. Every
+ *     directory Core signs a person in from with that app, which Core does
+ *     only for a directory that has connected (`(entra:<tid>, oid)`), and
+ *     never Microsoft's directories for personal accounts.
+ */
+
 import {CommunicationIdentityClient, type CommunicationUserToken} from "@azure/communication-identity"
+import type {VerifiedAccessToken} from "@mentra/cloud-shared"
 
 export const ACS_GUEST_TOKEN_EXPIRES_IN_MINUTES = 120
 export const ACS_GUEST_MINT_LIMIT_PER_WINDOW = 12
@@ -81,24 +101,52 @@ export function assertAcsTeamsConfigured(): void {
   if (!process.env.ACS_CONNECTION_STRING?.trim()) throw new Error("meetings service requires ACS_CONNECTION_STRING")
 }
 
+/** `ENTRA_TENANT_ID` on hosted Mentra: every directory Core signs people in from with Mentra's multitenant app. */
+export const ANY_CONNECTED_DIRECTORY = "organizations"
+
+/** Microsoft's directories for personal (consumer) accounts: never a Teams user here. */
+const CONSUMER_DIRECTORY_IDS: ReadonlySet<string> = new Set([
+  "9188040d-6c67-4c5b-b112-36a304b66dad",
+  "9cd80435-793b-4f48-844b-6b3f37d1c1f3",
+])
+
+function isDirectoryId(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+}
+
+/** Whether people of directory `tid` may be Teams users on this Runtime. */
+function directoryAllowed(tid: string, directory: string): boolean {
+  if (directory === ANY_CONNECTED_DIRECTORY) return isDirectoryId(tid) && !CONSUMER_DIRECTORY_IDS.has(tid)
+  return tid === directory
+}
+
 /**
- * Bind the opaque Microsoft token to our authenticated Runtime caller. ACS, the
- * token's resource server, validates it with the expected userObjectId/clientId.
- * Microsoft-owned access tokens are not necessarily readable JWTs:
+ * The Teams user an authenticated Runtime caller is, for the opaque Microsoft token they sent. Their directory and
+ * object ID come from the Core-signed identity, never from the request or the token: ACS, the token's resource
+ * server, checks the token against them. Microsoft-owned access tokens are not necessarily readable JWTs:
  * https://learn.microsoft.com/entra/identity-platform/access-tokens#token-ownership
  */
-export function bindTeamsSubject(token: string, expected: {tenantId: string; objectId: string}): TeamsSubject {
-  const {tenantId} = teamsUserConfiguration()
-  if (expected.tenantId !== tenantId || !expected.objectId)
-    throw new TeamsIdentityRejectedError("Teams token subject does not match Runtime identity")
-  return {token, tenantId, objectId: expected.objectId}
+export function teamsSubjectFor(identity: VerifiedAccessToken, token: string): TeamsSubject {
+  const federated = identity.federatedIdentity
+  const rejected = () => new TeamsIdentityRejectedError("Teams identity exchange rejected")
+  if (!federated || federated.providerKind !== "microsoft-entra") throw rejected()
+  const tid = federated.directoryTenantId
+  if (!tid || !federated.subject) throw rejected()
+  // The directory's own v2.0 issuer: a sign-in from one directory never passes as another's.
+  if (federated.issuer !== `https://login.microsoftonline.com/${tid}/v2.0`) throw rejected()
+  const {directory} = teamsUserConfiguration()
+  if (!directoryAllowed(tid, directory)) throw rejected()
+  // Hosted Mentra: Core keys a person of Mentra's multitenant app `entra:<tid>`, and signs them in only once their
+  // directory has connected. Another sign-in source on that Core is not a Teams user of Mentra's app.
+  if (directory === ANY_CONNECTED_DIRECTORY && identity.tenantId !== `entra:${tid}`) throw rejected()
+  return {token, tenantId: tid, objectId: federated.subject}
 }
 
 export async function exchangeAcsTeamsUserToken(
   subject: TeamsSubject,
 ): Promise<Extract<AcsMeetingCredential, {identityMode: "teams-user"}>> {
-  const {tenantId, clientId} = teamsUserConfiguration()
-  if (subject.tenantId !== tenantId || !subject.objectId)
+  const {directory, clientId} = teamsUserConfiguration()
+  if (!directoryAllowed(subject.tenantId, directory) || !subject.objectId)
     throw new TeamsIdentityRejectedError("Teams token subject does not match Runtime identity")
   const client = identityClient()
   let result
@@ -236,16 +284,17 @@ function identityClient(): AcsIdentityClient {
   return testClient ?? new CommunicationIdentityClient(process.env.ACS_CONNECTION_STRING!)
 }
 
+/** The app people's Teams tokens are issued to, and the directory they may be from (or `organizations`). */
 function teamsUserConfiguration(): {
-  tenantId: string
+  directory: string
   clientId: string
 } {
-  const tenantId = process.env.ENTRA_TENANT_ID?.trim()
+  const directory = process.env.ENTRA_TENANT_ID?.trim()
   const clientId = process.env.ENTRA_CLIENT_ID?.trim()
-  if (!tenantId || !clientId) {
+  if (!directory || !clientId) {
     throw new AcsCredentialError("Microsoft Teams employee identity is not configured", 503)
   }
-  return {tenantId, clientId}
+  return {directory, clientId}
 }
 
 async function guestStateFor(authenticatedUserId: string, now: number): Promise<GuestMintState> {
