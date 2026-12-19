@@ -61,6 +61,8 @@ export const ZH: Record<string, string> = {
   "Can't measure: the microphone recorded no sound": '无法测量：麦克风未录到声音',
   'L {left} · R {right} dB': '左 {left} · 右 {right} dB',
   'Wi-Fi scan': 'Wi-Fi 扫描',
+  'Wi-Fi link': 'Wi-Fi 连接',
+  'Up in {seconds} s': '已连接，用时 {seconds} 秒',
   'Missing: {missing}': '缺少：{missing}',
   '{level}%': '{level}%',
   '{level}% · charging': '{level}% · 充电中',

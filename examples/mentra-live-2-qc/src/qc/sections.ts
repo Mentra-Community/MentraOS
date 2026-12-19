@@ -23,7 +23,8 @@ export type Sections = Record<Section, boolean>;
 export const ALL_ON: Sections = {bes: true, system: true, auto: true, gallery: true, actions: true, questions: true};
 
 /** The sections a row belongs to: it's skipped when any of them is off. Pairing and unpairing always run; Your turn
- * is skipped when both its sections are. Gallery sync and Video sound are automatic checks with a switch of their own. */
+ * is skipped when both its sections are. Gallery sync and Video sound are automatic checks with a switch of their own;
+ * the Wi-Fi link, which Photo and Gallery sync use, runs with the automatic checks. */
 export function rowSections(row: string): Section[] {
   if (row === 'pair' || row === 'unpair' || row === 'operator') return [];
   if (row === 'bes' || row === 'system') return [row];

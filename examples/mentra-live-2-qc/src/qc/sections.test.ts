@@ -7,6 +7,8 @@ test('each row belongs to its sections, and pairing and unpairing always run', (
   expect(rowSections('bes')).toEqual(['bes']);
   expect(rowSections('system')).toEqual(['system']);
   expect(rowSections('photo')).toEqual(['auto']);
+  // The Wi-Fi link serves Photo and Gallery sync, so it runs with the automatic checks, Gallery sync on or off.
+  expect(rowSections('wifiLink')).toEqual(['auto']);
   expect(rowSections('pair')).toEqual([]);
   expect(rowSections('unpair')).toEqual([]);
 });

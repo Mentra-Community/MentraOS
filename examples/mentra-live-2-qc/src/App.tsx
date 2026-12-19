@@ -24,6 +24,7 @@ import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
 import {takeTestPhoto} from './qc/camera';
 import {recordTestVideo} from './qc/video';
+import {openWifiLink, releaseWifiLink} from './qc/wifiLink';
 import {requestPermissions} from './qc/permissions';
 
 type GallerySyncStatus = ReturnType<typeof engine.gallery.status>;
@@ -54,6 +55,7 @@ type StepKey =
   | 'mic'
   | 'speakers'
   | 'wifi'
+  | 'wifiLink'
   | 'photo'
   | 'video'
   | 'gallery'
@@ -80,7 +82,10 @@ const STEPS: {key: StepKey; label: string; lane: Lane; after: StepKey[]}[] = [
   {key: 'led', label: 'LED', lane: 'led', after: ['bes', 'system']},
 
   {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: ['bes', 'system']},
-  {key: 'photo', label: 'Photo', lane: 'camera', after: ['bes', 'system']},
+  // The glasses Wi-Fi link, held until the run ends, so Photo's full-size photo and Gallery sync go over it. After the
+  // scan, which the glasses run on the same radio.
+  {key: 'wifiLink', label: 'Wi-Fi link', lane: 'wifi', after: ['wifi']},
+  {key: 'photo', label: 'Photo', lane: 'camera', after: ['wifiLink']},
   {key: 'video', label: 'Video', lane: 'camera', after: ['photo']},
   // After the video, which records sound too: one recording at a time.
   {key: 'mic', label: 'Microphone', lane: 'mic', after: ['video']},
@@ -136,6 +141,8 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
   mic: {run: checkMic},
   speakers: {run: checkSpeakers},
   wifi: {run: checkWifiScan},
+  // Joining the glasses' Wi-Fi can take a while on the phone's side.
+  wifiLink: {run: () => openWifiLink(), timeoutMs: 90_000},
   photo: {run: takeTestPhoto},
   // Two tries of up to 15 s each, the stop of a late first start, and the 5 s video.
   video: {run: () => recordTestVideo(BluetoothSdk), timeoutMs: 90_000},
@@ -296,6 +303,13 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
+  // The Wi-Fi link row's hold ends with the run, an abort, or the unit's session: the link goes down once nobody
+  // else holds it.
+  useEffect(() => {
+    if (phase === 'result' || aborted) void releaseWifiLink();
+  }, [phase, aborted]);
+  useEffect(() => () => void releaseWifiLink(), []);
+
   if (phase === 'start') {
     return (
       <StartPage
@@ -306,7 +320,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onSettings={() => setPhase('settings')}
         skipped={skippedSections(sections, model)}
         model={model}
-        checkPhone={(sections.auto && sections.gallery) || (model === 'live_2' && sections.system)}
+        checkPhone={sections.auto || (model === 'live_2' && sections.system)}
       />
     );
   }
@@ -640,8 +654,8 @@ function StartPage({
   onSettings: () => void;
   skipped: {label: string}[];
   model: Model;
-  /** Whether Gallery sync or the system update runs, so the phone must be ready for it: the system patch goes over
-   * the glasses' hotspot. */
+  /** Whether the automatic checks (with the Wi-Fi link and Gallery sync) or the system update run, so the phone must
+   * be ready for them: the system patch goes over the glasses' hotspot. */
   checkPhone: boolean;
 }) {
   useLanguage();

@@ -9,7 +9,7 @@ grey dash Aborted, kept with QC's settings, `src/qc/lastVerdict.ts`), so units n
 another phone have none either. With none listed, Start is disabled and
 the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: a 5 s hold of the
 button on a Mentra Live 2, three presses on a Mentra Live 1. Start also waits for the phone to be ready for
-Gallery sync and the system update, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi
+the Wi-Fi link, Gallery sync and the system update, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi
 on (no internet is needed) and 500 MB free. The page says which to fix, and reads them again every 3 s and when QC comes
 back from the phone's settings. With the automatic checks and the system update both switched off, the phone isn't
 checked. The worker presses Start; the automatic checks
@@ -23,7 +23,8 @@ run by themselves, independent ones in parallel:
 - **Serial and MACs:** the unit reports its serial and its Bluetooth and Wi-Fi addresses (`src/qc/hardwareChecks.ts`).
 - Glasses software from before these answers can't give them, so on Mentra Live 2 the two rows are skipped, grey with the versions that say so, as the unit reports them (`notSentBy` in `src/qc/checks.ts`): Board before glasses app and BES 306000515 / 3.6.0.515, Serial and MACs before glasses app and system 306000519, such as the PVT factory software (306000439, BES 3.6.0.437). Release numbers grow with the code; pull-request builds (sequence 3000 and up) are always checked. Software that sends them and doesn't answer fails.
 - **Battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
-- **Photo:** a full-size photo, judged on brightness and contrast (`src/qc/camera.ts`).
+- **Wi-Fi link:** after the scan, QC holds the glasses' Wi-Fi link through the glasses Wi-Fi service (`holdGlassesWifi`, which gallery sync holds it through too) until the run ends (`src/qc/wifiLink.ts`). It passes once the link is up, with how long it took, and fails with the service's reason otherwise. Photo and Gallery sync run either way: a full photo comes over Bluetooth while the link is down.
+- **Photo:** a full-size photo, over the Wi-Fi link, judged on brightness and contrast (`src/qc/camera.ts`).
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
 - **Speakers:** a tone on each side at the phone's full media volume (`modules/media-volume`, put back afterwards), heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).
 
