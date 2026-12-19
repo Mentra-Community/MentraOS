@@ -1,10 +1,12 @@
 import * as ExpoCalendar from "expo-calendar/legacy"
 import {Linking, PermissionsAndroid, Platform} from "react-native"
+import BleManager from "react-native-ble-manager"
 import {check, PERMISSIONS, request, RESULTS} from "react-native-permissions"
 
-import showAlert from "@/utils/AlertUtils"
+import showAlert, {showBluetoothAlert, showPermissionsAlert} from "@/utils/AlertUtils"
 import {
   askPermissionsUI,
+  checkConnectivityRequirementsUI,
   checkPermissionsUI,
   PermissionFeatures,
   requestFeaturePermissions,
@@ -31,6 +33,7 @@ jest.mock("@/utils/AlertUtils", () => ({
   showBluetoothAlert: jest.fn(),
   showLocationAlert: jest.fn(),
   showLocationServicesAlert: jest.fn(),
+  showPermissionsAlert: jest.fn(),
 }))
 
 jest.mock("@/utils/NotificationServiceUtils", () => ({
@@ -315,5 +318,65 @@ describe("Android miniapp microphone permission", () => {
     await expect(askPermissionsUI({...app, permissions: []}, theme)).resolves.toBe(1)
     expect(PermissionsAndroid.requestMultiple).not.toHaveBeenCalled()
     expect(showAlert).not.toHaveBeenCalled()
+  })
+})
+
+describe("iOS Bluetooth connectivity before pairing", () => {
+  const originalPlatform = Platform.OS
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    Object.defineProperty(Platform, "OS", {configurable: true, value: "ios"})
+  })
+
+  afterEach(() => {
+    Object.defineProperty(Platform, "OS", {configurable: true, value: originalPlatform})
+  })
+
+  it("routes an unauthorized radio to app permissions even after an unknown state", async () => {
+    ;(BleManager.checkState as jest.Mock).mockResolvedValueOnce("unknown").mockResolvedValueOnce("unauthorized")
+
+    await expect(checkConnectivityRequirementsUI()).resolves.toBe(false)
+
+    expect(showPermissionsAlert).toHaveBeenCalledWith(
+      "pairing:bluetoothPermissionRequiredTitle",
+      "pairing:bluetoothPermissionPreviouslyDenied",
+    )
+    expect(showBluetoothAlert).not.toHaveBeenCalled()
+  })
+
+  it("keeps the Bluetooth settings action for a powered-off radio", async () => {
+    ;(BleManager.checkState as jest.Mock).mockResolvedValueOnce("off")
+
+    await expect(checkConnectivityRequirementsUI()).resolves.toBe(false)
+
+    expect(showBluetoothAlert).toHaveBeenCalledTimes(1)
+    expect(showPermissionsAlert).not.toHaveBeenCalled()
+  })
+
+  it("rechecks access after returning from settings without repeating the permission alert", async () => {
+    ;(BleManager.checkState as jest.Mock).mockResolvedValueOnce("unauthorized").mockResolvedValueOnce("on")
+
+    await expect(checkConnectivityRequirementsUI()).resolves.toBe(false)
+    await expect(checkConnectivityRequirementsUI()).resolves.toBe(true)
+
+    expect(showPermissionsAlert).toHaveBeenCalledTimes(1)
+    expect(showBluetoothAlert).not.toHaveBeenCalled()
+  })
+
+  it("does not treat an inconclusive radio state as a permission denial", async () => {
+    jest.useFakeTimers()
+    try {
+      ;(BleManager.checkState as jest.Mock).mockResolvedValue("unknown")
+      const result = checkConnectivityRequirementsUI()
+      await jest.runAllTimersAsync()
+
+      await expect(result).resolves.toBe(true)
+      expect(showBluetoothAlert).not.toHaveBeenCalled()
+      expect(showPermissionsAlert).not.toHaveBeenCalled()
+    } finally {
+      ;(BleManager.checkState as jest.Mock).mockReset()
+      jest.useRealTimers()
+    }
   })
 })
