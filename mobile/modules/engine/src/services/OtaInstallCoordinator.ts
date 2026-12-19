@@ -1211,6 +1211,11 @@ class OtaInstallCoordinator {
       }, lockoutMs)
       this.restartRecoveryTimeout = setTimeout(() => {
         this.restartRecoveryTimeout = null
+        // A downgrade waits across its firmware reboot until the glasses report the pinned
+        // build, however long the boot takes; the session timeout bounds it. The glasses
+        // reconnected 2 min 9 s after the BES reboot into January's firmware, so a fixed
+        // restart deadline failed downgrades that succeeded.
+        if (this.versionChangeAfterReboot) return
         if (this.computeDisplayStateNow() !== "restarting") return
         console.log(`[OTA_PROGRESS] watchdog: glasses did not finish restarting in ${restartTimeoutMs}ms`)
         this.setErrorMsg(OtaProgressMessages.restartTimeout, "restart_timeout")

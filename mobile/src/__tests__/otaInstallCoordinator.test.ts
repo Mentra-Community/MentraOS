@@ -18,6 +18,7 @@ import {otaInstallCoordinator} from "../../modules/engine/src/services/OtaInstal
 import type {OtaCheckCurrentGlassesResult} from "../../modules/engine/src/services/OtaUpdateCheckService"
 import {
   BES_CONTINUE_LOCKOUT_MS,
+  BES_RESTART_TIMEOUT_MS,
   DOWNLOAD_STUCK_TIMEOUT_MS,
   GLOBAL_OTA_TIMEOUT_MS,
   LEGACY_GLOBAL_OTA_TIMEOUT_MS,
@@ -2053,6 +2054,25 @@ describe("OtaInstallCoordinator downgrade handed off after the firmware reboot",
     useGlassesStore.getState().setOtaStatus(inProgressStatus({phase: "install"}))
     useGlassesStore.getState().setGlassesInfo({buildNumber: String(target)})
     expect(otaInstallCoordinator.snapshot().versionChangeConverged).toBe(true)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
+  })
+
+  it("keeps waiting across a firmware reboot that takes longer than a BES restart", async () => {
+    await startCombinedDowngrade(["apk", "mtk", "bes"])
+    useGlassesStore
+      .getState()
+      .setOtaStatus(
+        inProgressStatus({totalSteps: 3, currentStep: 3, stepType: "bes", phase: "install", status: "step_complete"}),
+      )
+    useGlassesStore.getState().setGlassesInfo({connection: {state: "disconnected"}})
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("restarting")
+
+    await jest.advanceTimersByTimeAsync(BES_RESTART_TIMEOUT_MS + 10_000)
+    expect(otaInstallCoordinator.snapshot().displayState).toBe("restarting")
+
+    setGlassesConnected()
+    useGlassesStore.getState().setOtaStatus(inProgressStatus({phase: "install"}))
+    useGlassesStore.getState().setGlassesInfo({buildNumber: String(target)})
     expect(otaInstallCoordinator.snapshot().displayState).toBe("complete")
   })
 
