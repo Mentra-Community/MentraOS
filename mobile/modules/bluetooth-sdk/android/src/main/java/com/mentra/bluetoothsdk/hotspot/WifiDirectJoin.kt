@@ -284,14 +284,15 @@ internal class WifiDirectJoin(context: Context) {
         val r =
             object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: Intent) {
-                    // The broadcast's extras vary by Android version and vendor: ask for the connection.
+                    // The state this broadcast announces. Asked for later, the connection may already
+                    // have moved on: a FAILED attempt reads as idle, and the join never retries.
+                    // Only a broadcast without it is followed by a question to the OS.
                     runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val announced = connectionState(intent)
+                        if (announced != null) {
+                            onState(announced)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             m.requestNetworkInfo(c) { info -> info?.detailedState?.let { onState(it.name) } }
-                        } else {
-                            intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
-                                ?.detailedState
-                                ?.let { onState(it.name) }
                         }
                     }
                     runCatching {
@@ -430,6 +431,18 @@ internal class WifiDirectJoin(context: Context) {
     internal enum class ExistingGroup { NONE, ADOPT, REMOVE }
 
     internal companion object {
+        /** The P2P connection state a connection-changed broadcast carries, or null if it has none. */
+        fun connectionState(intent: Intent): String? {
+            val info =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
+                }
+            return info?.detailedState?.name
+        }
+
         /**
          * The group named [ssid] joined as a client is the glasses' group being joined: keep it. Any
          * other group, or one this phone owns, has to go before the phone can connect.
