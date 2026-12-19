@@ -1,11 +1,12 @@
-import {msg, type CheckResult, type Message, type Skip} from './checks';
+import {msg, type CheckResult} from './checks';
 
 /**
  * What the worker checks once the automatic checks are done, one at a time on the "Your turn" screen (QcOperator.tsx):
  * first with the glasses in hand, then worn, then set down.
  * - `touch` and `button`: QC asks for the gesture and sees it in the glasses' own events (`touch_event`'s
  *   gestureName, `button_press`'s pressType); one not seen in time fails.
- * - `state`: QC waits for the glasses to report it: charging or not, or the wear sensor's worn or not.
+ * - `state`: QC waits for the glasses to report it: their charger's cable connected or not (charging or full: the row
+ *   checks the charge port), or the wear sensor's worn or not.
  * - `ask`: the worker looks or listens and taps Pass or Fail.
  */
 export type OperatorCheck =
@@ -14,14 +15,14 @@ export type OperatorCheck =
       key: string;
       label: string;
       kind: 'state';
-      expect: 'charging' | 'unplugged' | 'worn' | 'unworn';
+      expect: 'plugged' | 'unplugged' | 'worn' | 'unworn';
       instruction: string;
     }
   | {key: string; label: string; kind: 'ask'; show: 'rgb' | 'privacy' | 'left' | 'right'; instruction: string};
 
 export const OPERATOR_CHECKS: OperatorCheck[] = [
   // In hand.
-  {key: 'charging', label: 'Charging', kind: 'state', expect: 'charging', instruction: 'Plug in the charger'},
+  {key: 'charging', label: 'Charging', kind: 'state', expect: 'plugged', instruction: 'Plug in the charger'},
   {key: 'unplugged', label: 'Charger unplugged', kind: 'state', expect: 'unplugged', instruction: 'Unplug the charger'},
   // The hold starts a video on the glasses, which the press then stops, so no recording keeps running.
   {key: 'hold', label: 'Button hold', kind: 'button', expect: 'long', instruction: 'Hold the button for 2 seconds'},
@@ -86,42 +87,24 @@ export const OPERATOR_CHECKS: OperatorCheck[] = [
   },
 ];
 
+/**
+ * The charger's state as the glasses report it: a cable connected, whether the battery charges or is full. Mentra Live
+ * 1 doesn't report its cable, only charging: there the row passes while it charges, as before.
+ */
+export const chargerState = (status: {chargerConnected?: boolean; charging: boolean}): 'plugged' | 'unplugged' =>
+  (status.chargerConnected ?? status.charging) ? 'plugged' : 'unplugged';
+
 /** How long QC waits for a gesture or state before it says Not detected. */
 export const GESTURE_TIMEOUT_MS = 10_000;
 
-/**
- * Whether a Charging check skipped for a full battery makes the unit's pass partial (PARTIAL PASS, named in its Not a
- * full QC line). True: a full battery doesn't show the charger charges it. Set it to false to count the skip as a pass.
- */
-export const FULL_BATTERY_SKIP_IS_PARTIAL = true;
-
-/**
- * Why QC can't do the check now, or undefined: a full battery that isn't charging can't show the charger charges it, so
- * Charging is skipped. Only Charging: Charger unplugged still waits for the glasses to report not charging.
- */
-export function operatorSkip(check: OperatorCheck, glasses: {battery: number; charging: boolean}): Message | undefined {
-  if (check.key === 'charging' && glasses.battery >= 100 && !glasses.charging) return msg('Battery full');
-  return undefined;
-}
-
-/** The "Your turn" result: it passes when every check it ran passed or was skipped, and names the ones that failed. */
-export function operatorVerdict(
-  checks: OperatorCheck[],
-  passed: Record<string, boolean>,
-  skippedReasons: Record<string, Message> = {},
-): CheckResult {
-  const skips: Skip[] = checks.filter(check => skippedReasons[check.key]).map(check => ({label: check.label, reason: skippedReasons[check.key]}));
-  // Charging, on a full battery, is the only check skipped.
-  const skipped = FULL_BATTERY_SKIP_IS_PARTIAL ? skips : [];
-  const failed = checks.filter(check => !passed[check.key] && !skippedReasons[check.key]);
-  if (!failed.length) {
-    const count = checks.length - skips.length;
-    return {pass: true, skipped, detail: skips.length ? msg('{count} checks · {skipped} skipped', {count, skipped: skips.length}) : msg('{count} checks', {count})};
-  }
+/** The "Your turn" result: it passes when every check it ran passed, and names the ones that didn't. */
+export function operatorVerdict(checks: OperatorCheck[], passed: Record<string, boolean>): CheckResult {
+  const failed = checks.filter(check => !passed[check.key]);
+  if (!failed.length) return {pass: true, detail: msg('{count} checks', {count: checks.length})};
   // Each name translated where it's shown: '{c0}, {c1}' with a message per name.
   const names = msg(
     failed.map((_, i) => `{c${i}}`).join(', '),
     Object.fromEntries(failed.map((check, i) => [`c${i}`, msg(check.label)])),
   );
-  return {pass: false, skipped, detail: msg('Failed: {checks}', {checks: names})};
+  return {pass: false, detail: msg('Failed: {checks}', {checks: names})};
 }

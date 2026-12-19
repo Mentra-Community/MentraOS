@@ -30,7 +30,7 @@ run by themselves, independent ones in parallel:
 
 Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`): first with the glasses in hand, then worn, as the touch pad and speakers are used, then set down:
 
-- **Charger:** the worker plugs in the charger, then unplugs it; each turns green when the glasses report charging, then not. A battery at 100% that isn't charging can't show it charges: Charging is then skipped, grey with Battery full (`operatorSkip` in `src/qc/operatorChecks.ts`), and makes a pass partial while `FULL_BATTERY_SKIP_IS_PARTIAL` is true.
+- **Charger:** the worker plugs in the charger, then unplugs it; each turns green when the glasses report the charger's cable connected, then not (Mentra Live 2's BES sends `charger_connected`, the charger's power-good bit, so a full battery on its cable passes too; Mentra Live 1 doesn't report its cable, so there it's charging, then not: `chargerState` in `src/qc/operatorChecks.ts`).
 - **Button hold:** it starts a video on the glasses. Each button check is seen in the glasses' own button events.
 - **Privacy light:** QC holds the white camera light on, as the video does; Pass or Fail.
 - **Button press:** it stops the video.
