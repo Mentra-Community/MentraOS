@@ -11,7 +11,7 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
-import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
+import {checkBoard, checkVersions, msg, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
@@ -19,7 +19,7 @@ import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
 import {QcPair} from './qc/QcPair';
 import {chooseGlasses} from './qc/glassesSelection';
 import {lastVerdict, recordVerdict, runVerdict, type LastStatus, type Verdict} from './qc/lastVerdict';
-import {QcUpdate} from './qc/QcUpdate';
+import {QcUpdate, type UpdateLine} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
 import {takeTestPhoto} from './qc/camera';
@@ -43,7 +43,8 @@ const DEVICE_TYPES = {live: DeviceTypes.LIVE, live_2: DeviceTypes.LIVE_2} as con
 
 type StepKey =
   | 'pair'
-  | 'update'
+  | 'bes'
+  | 'system'
   | 'versions'
   | 'board'
   | 'identity'
@@ -60,7 +61,7 @@ type StepKey =
   | 'unpair';
 
 /** What a check holds while it runs: two checks on the same lane never run together. */
-type Lane = 'link' | 'status' | 'led' | 'mic' | 'camera' | 'wifi' | 'operator';
+type Lane = 'link' | 'system' | 'status' | 'led' | 'mic' | 'camera' | 'wifi' | 'operator';
 
 /**
  * The checks every unit goes through. Each starts as soon as the checks it comes `after` are done and its lane is
@@ -68,15 +69,17 @@ type Lane = 'link' | 'status' | 'led' | 'mic' | 'camera' | 'wifi' | 'operator';
  */
 const STEPS: {key: StepKey; label: string; lane: Lane; after: StepKey[]}[] = [
   {key: 'pair', label: 'Pairing', lane: 'link', after: []},
-  {key: 'update', label: 'Update', lane: 'link', after: ['pair']},
-  {key: 'versions', label: 'Versions', lane: 'status', after: ['update']},
-  {key: 'board', label: 'Board', lane: 'status', after: ['update']},
-  {key: 'identity', label: 'Serial and MACs', lane: 'status', after: ['update']},
-  {key: 'battery', label: 'Battery', lane: 'status', after: ['update']},
-  {key: 'led', label: 'LED', lane: 'led', after: ['update']},
+  // The BES and the system update side by side, in one Engine update (src/qc/QcUpdate.tsx).
+  {key: 'bes', label: 'BES update', lane: 'link', after: ['pair']},
+  {key: 'system', label: 'System update', lane: 'system', after: ['pair']},
+  {key: 'versions', label: 'Versions', lane: 'status', after: ['bes', 'system']},
+  {key: 'board', label: 'Board', lane: 'status', after: ['bes', 'system']},
+  {key: 'identity', label: 'Serial and MACs', lane: 'status', after: ['bes', 'system']},
+  {key: 'battery', label: 'Battery', lane: 'status', after: ['bes', 'system']},
+  {key: 'led', label: 'LED', lane: 'led', after: ['bes', 'system']},
 
-  {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: ['update']},
-  {key: 'photo', label: 'Photo', lane: 'camera', after: ['update']},
+  {key: 'wifi', label: 'Wi-Fi scan', lane: 'wifi', after: ['bes', 'system']},
+  {key: 'photo', label: 'Photo', lane: 'camera', after: ['bes', 'system']},
   {key: 'video', label: 'Video', lane: 'camera', after: ['photo']},
   // After the video, which records sound too: one recording at a time.
   {key: 'mic', label: 'Microphone', lane: 'mic', after: ['video']},
@@ -94,7 +97,7 @@ STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => 
 /** A row of a section switched off in Settings: skipped, which doesn't fail the unit. */
 const SKIPPED: CheckResult = {pass: true, notChecked: true, detail: msg('Skipped in Settings')};
 
-/** A row the model doesn't have, such as a Mentra Live 1's BES update: neither a fail nor switched off. */
+/** A row the model doesn't have, such as a Mentra Live 1's updates: neither a fail nor switched off. */
 const NOT_ON_LIVE_1: CheckResult = {pass: true, notChecked: true, detail: msg("Doesn't apply to Mentra Live 1")};
 
 /** What a row ends with without running: it doesn't apply to the model, or its section is off (for Your turn, both of
@@ -107,7 +110,7 @@ function skipResult(key: StepKey, on: Sections, model: Model): CheckResult | und
 }
 
 /** A unit that didn't pair or update can't be checked further. */
-const GATES: StepKey[] = ['pair', 'update'];
+const GATES: StepKey[] = ['pair', 'bes', 'system'];
 
 /** The checks that run on their own, with how long each may take. */
 const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; timeoutMs?: number}>> = {
@@ -224,6 +227,14 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
     setResults(r => ({...r, [key]: result}));
   }, []);
 
+  // What each update line is doing while it runs (src/qc/QcUpdate.tsx).
+  const [updateProgress, setUpdateProgress] = useState<Partial<Record<UpdateLine, Message>>>({});
+  const showUpdateProgress = useCallback((line: UpdateLine, progress: Message | null) => {
+    setUpdateProgress(p => (JSON.stringify(p[line] ?? null) === JSON.stringify(progress) ? p : {...p, [line]: progress ?? undefined}));
+  }, []);
+  // The update lines this run started, fixed when they start: one Engine update installs both.
+  const updateLines = (['bes', 'system'] as const).filter(line => started.has(line) && !skipResult(line, runSections, model));
+
   // The glasses the worker started with, which the Pairing row pairs.
   const [glasses, setGlasses] = useState<MentraLivePairingGlasses>();
   const controller = useMentraLivePairing({
@@ -279,7 +290,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onSettings={() => setPhase('settings')}
         skipped={skippedSections(sections, model)}
         model={model}
-        checkPhone={sections.auto}
+        checkPhone={sections.auto || (model === 'live_2' && sections.system)}
       />
     );
   }
@@ -378,7 +389,9 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
                       ))}
                     </ScrollView>
                 ) : null}
-                {isRunning && key === 'update' ? <QcUpdate onDone={result => finish('update', result)} /> : null}
+                {isRunning && (key === 'bes' || key === 'system') && updateProgress[key] ? (
+                  <Text style={styles.progress}>{t(updateProgress[key].text, updateProgress[key].params)}</Text>
+                ) : null}
                 {isRunning && key === 'pair' && glasses ? (
                   <QcPair controller={controller} glasses={glasses} onFail={result => finish('pair', result)} />
                 ) : null}
@@ -388,6 +401,9 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
           {done ? <Button label={t('Next unit')} onPress={onNextUnit} /> : null}
         </ScrollView>
         )}
+        {running.includes('bes') || running.includes('system') ? (
+          <QcUpdate lines={updateLines} onDone={finish} onProgress={showUpdateProgress} />
+        ) : null}
         {running.map(key => {
           const auto = AUTO_STEPS[key];
           return auto ? (
@@ -500,7 +516,7 @@ function SkippedNote({skipped}: {skipped: {label: string}[]}) {
 }
 
 /**
- * The model (src/qc/model.ts), then four switches, one per section (src/qc/sections.ts), all saved on the phone as they
+ * The model (src/qc/model.ts), then a switch per section (src/qc/sections.ts), all saved on the phone as they
  * change. On Mentra Live 1 what it doesn't have is greyed out and says so.
  */
 function SettingsPage({
@@ -549,7 +565,7 @@ function SettingsPage({
           </View>
         );
       })}
-      {model === 'live' ? <Text style={[styles.body, {color: colors.muted}]}>{t("The BES update and the speakers loopback don't apply to Mentra Live 1.")}</Text> : null}
+      {model === 'live' ? <Text style={[styles.body, {color: colors.muted}]}>{t("The BES and system updates and the speakers loopback don't apply to Mentra Live 1.")}</Text> : null}
       <Button label={t('Done')} onPress={onDone} />
     </SafeAreaView>
   );
@@ -613,7 +629,8 @@ function StartPage({
   onSettings: () => void;
   skipped: {label: string}[];
   model: Model;
-  /** Whether Gallery sync runs, so the phone must be ready for it. */
+  /** Whether Gallery sync or the system update runs, so the phone must be ready for it: the system patch goes over
+   * the glasses' hotspot. */
   checkPhone: boolean;
 }) {
   useLanguage();
@@ -850,6 +867,7 @@ const styles = StyleSheet.create({
   unit: {fontSize: 22, fontWeight: '600', color: colors.ink},
   rowName: {fontSize: 17, fontWeight: '600', color: colors.ink},
   rowDetail: {flex: 1, fontSize: 15, color: colors.muted, textAlign: 'right'},
+  progress: {color: colors.muted, fontSize: 14, marginTop: 6},
   rowDetailFail: {color: colors.red, textAlign: 'left'},
   button: {backgroundColor: colors.greenPrimary, borderRadius: 14, paddingVertical: 16, alignItems: 'center', marginTop: 8},
   buttonText: {color: '#fff', fontSize: 18, fontWeight: '700'},

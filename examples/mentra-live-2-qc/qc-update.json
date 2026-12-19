@@ -4,5 +4,14 @@
     "version": "3.6.0.667",
     "url": "https://firmwarecdn.mentraglass.com/live2/bes/live2_bes_firmware_3.6.0.667.bin",
     "sha256": "7ca1bd4656ca60e2006d9121b0e0124607138a3c84848e3cf56dd5d371fa6154"
-  }
+  },
+  "sw5100_patches": [
+    {
+      "start_firmware": "306000661",
+      "end_firmware": "306000669",
+      "url": "https://firmwarecdn.mentraglass.com/live2/system/patches/cab128c60321001989400695c6e5b0f2d0a2cd2b26d1c08df17ef7afbbd62d3a.zip",
+      "sha256": "cab128c60321001989400695c6e5b0f2d0a2cd2b26d1c08df17ef7afbbd62d3a",
+      "size": 793103
+    }
+  ]
 }

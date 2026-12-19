@@ -91,11 +91,28 @@ export function live2DowngradeRecordUrl(currentVersion: string, target: string):
 }
 
 /**
+ * The Live 2 system this manifest pins, as mtkTarget does for Live 1: its full OTA's version, or
+ * else the one version its patches all end at (a manifest of patches alone, such as Mentra QC's).
+ */
+export function live2SystemTarget(manifest: VersionJson | undefined): string | null {
+  const full = manifest?.sw5100_full_ota?.end_firmware
+  if (typeof full === "string") return full
+  let target: string | null = null
+  for (const patch of manifest?.sw5100_patches ?? []) {
+    const end = typeof patch?.end_firmware === "string" ? patch.end_firmware : ""
+    if (target !== null && target !== end) return null
+    target = end
+  }
+  return target
+}
+
+/**
  * The Live 2 system change the manifest asks for when the glasses run another build, in either
  * direction, as selectMtkUpdate does for Live 1: the patch from this build, listed or else its
  * published downgrade record (an older release's manifest predates the newer build), which this
  * adds to the manifest's sw5100_downgrade_patches so the glasses get it on the hotspot; without
- * one, the full OTA, which installs over any build. A null `fetchRecord` looks up no record.
+ * one, the full OTA, which installs over any build. A null `fetchRecord` looks up no record. A
+ * manifest of patches alone offers nothing to a build none of them starts from.
  */
 export async function selectLive2SystemUpdate(
   manifest: VersionJson | undefined,
@@ -103,8 +120,8 @@ export async function selectLive2SystemUpdate(
   fetchRecord: ((url: string) => Promise<unknown>) | null = fetchMtkDowngradeRecord,
 ): Promise<MtkUpdate | null> {
   const current = currentVersion?.trim() ?? ""
-  const target = manifest?.sw5100_full_ota?.end_firmware
-  if (!manifest || !isLive2SystemVersion(current) || typeof target !== "string" || !live2VersionPattern.test(target) || current === target)
+  const target = live2SystemTarget(manifest)
+  if (!manifest || !isLive2SystemVersion(current) || target === null || !live2VersionPattern.test(target) || current === target)
     return null
   const isPackage = (entry: unknown, start: string | null): entry is MtkUpdate => {
     const value = entry as Partial<MtkPatch> | null

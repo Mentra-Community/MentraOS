@@ -9,14 +9,15 @@ grey dash Aborted, kept with QC's settings, `src/qc/lastVerdict.ts`), so units n
 another phone have none either. With none listed, Start is disabled and
 the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: a 5 s hold of the
 button on a Mentra Live 2, three presses on a Mentra Live 1. Start also waits for the phone to be ready for
-Gallery sync, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi on (no internet is
-needed) and 500 MB free. The page says which to fix, and reads them again every 3 s and when QC comes back from the
-phone's settings. With the automatic checks switched off, Gallery sync doesn't run and the phone isn't checked. The worker presses Start; the automatic checks
+Gallery sync and the system update, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi
+on (no internet is needed) and 500 MB free. The page says which to fix, and reads them again every 3 s and when QC comes
+back from the phone's settings. With the automatic checks and the system update both switched off, the phone isn't
+checked. The worker presses Start; the automatic checks
 run by themselves, independent ones in parallel:
 
 - **Pairing:** pairs the selected unit at once, through the same pairing flow that scanned for it, with no button press,
   and shows it verified. The phone unpaired the last unit before the Start page's scan.
-- **Update:** the BES alone, the one `qc-update.json` pins, from the image packaged in QC, over Bluetooth through Engine's Mentra Live update flow. No network is needed, on the phone or the glasses. The unit keeps the system and glasses app it was flashed with; its customer's Mentra App updates them.
+- **BES update** and **System update**, side by side, through Engine's Mentra Live update flow, as the Mentra App installs them, from the images packaged in QC (`src/qc/QcUpdate.tsx`): the BES `qc-update.json` pins, over Bluetooth, and the system it pins, through its patch from the factory system (`mentra_live_2/sw5100/factory-systems.json`), over the glasses' hotspot, which brings the glasses app that system carries. No internet is needed, on the phone or the glasses. Each line passes once its part is installed. A unit already on the pinned system passes System update at once; one on a system no packaged patch starts from fails it at once, saying so.
 - **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
 - **Serial and MACs:** the unit reports its serial and its Bluetooth and Wi-Fi addresses (`src/qc/hardwareChecks.ts`).
@@ -48,8 +49,8 @@ Last, by themselves:
 It ends with PASS or FAIL for the unit.
 
 **Settings**, from the Start page, choose the glasses, Mentra Live 2 (the default) or Mentra Live 1, and switch off
-whole sections to go faster (`src/qc/sections.ts`): the BES update, the automatic checks, the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the BES update and the
-Speakers loopback don't apply: the update's switch is greyed out, both rows say so, and they don't make a pass partial.
+whole sections to go faster (`src/qc/sections.ts`): BES firmware, System firmware, the automatic checks, the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the updates and the
+Speakers loopback don't apply: the updates' switches are greyed out, their rows say so, and they don't make a pass partial.
 Changing the model scans for it again. A section switched off shows its rows as Skipped in Settings, which never fails the unit. Start, and the result, say Not a full QC and name what was skipped; a pass is then PARTIAL PASS, never PASS. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.
 
@@ -57,9 +58,11 @@ App id: `com.mentra.qc`.
 
 ## Download
 
-Each dev and staging release publishes QC's signed APK, with the Mentra Live 2 BES that `qc-update.json` pins
-packaged in it (`assets/qc-update/`, added by CI, never in git). QC puts that BES on every unit
-flashed with the current flashing firmware; change the pin only after checking a new BES against such a unit:
+Each dev and staging release publishes QC's signed APK, with the Mentra Live 2 BES and system patch that
+`qc-update.json` pins packaged in it (`assets/qc-update/`, added by CI, never in git), in the Mentra Live 2 manifest's
+own keys: `bes_firmware`, and `sw5100_patches` from the factory system. QC puts them on every unit flashed with the
+current flashing firmware; pin a BES and system from the same release, and change the pin only after checking it
+against such a unit:
 `https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-builds-v<version>/mentra-qc-<release>.apk`,
 for example `mentra-builds-v3.6.0/mentra-qc-3.6.0-dev.2069.apk`. A PR labeled `build-apps` publishes its own build.
 
@@ -74,5 +77,5 @@ ANDROID_SERIAL=<phone serial> bun run android:dev
 ```
 
 `android:dev` starts Metro, installs the development build on the phone and opens it; every save
-reloads the app. A development build has no packaged update, so its Update row fails; use a CI build to update
+reloads the app. A development build has no packaged update, so its update rows fail; use a CI build to update
 units.

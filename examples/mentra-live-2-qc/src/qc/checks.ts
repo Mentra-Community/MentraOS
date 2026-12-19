@@ -10,11 +10,10 @@ export type Message = {text: string; params?: Record<string, string | number | M
 
 export const msg = (text: string, params?: Message['params']): Message => ({text, params});
 
-/** The unit reports its system build and BES. Whether the BES is the right one is the Update check's answer: it
- * compares it with the update index the app is built with, and updates it when they differ. The system stays the one
- * the unit was flashed with. */
-export function checkVersions(info: Pick<VersionInfoResult, 'buildNumber' | 'besFirmwareVersion'>): CheckResult {
-  const system = info.buildNumber?.trim() || 'unknown';
+/** The unit reports its system build and BES. Whether they are the right ones is the update lines' answer: they
+ * compare them with the update packaged in QC, and update them when they differ. */
+export function checkVersions(info: Pick<VersionInfoResult, 'mtkFirmwareVersion' | 'besFirmwareVersion'>): CheckResult {
+  const system = info.mtkFirmwareVersion?.trim() || 'unknown';
   const bes = info.besFirmwareVersion?.trim() || 'unknown';
   return {pass: system !== 'unknown' && bes !== 'unknown', detail: msg('{system} · BES {bes}', {system, bes})};
 }

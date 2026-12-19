@@ -84,6 +84,15 @@ describe("selectLive2SystemUpdate", () => {
     expect(manifest.sw5100_downgrade_patches).toEqual([record])
   })
 
+  test("a manifest of patches alone pins the build they end at, and offers nothing from another", async () => {
+    const patch = {start_firmware: "306000661", end_firmware: "306000669", url: "qc://p", sha256: "e".repeat(64), size: 793103}
+    expect(await selectLive2SystemUpdate({sw5100_patches: [patch]}, "306000661", null)).toBe(patch)
+    expect(await selectLive2SystemUpdate({sw5100_patches: [patch]}, "306000445", null)).toBeNull()
+    expect(await selectLive2SystemUpdate({sw5100_patches: [patch]}, "306000669", null)).toBeNull()
+    const elsewhere = {...patch, start_firmware: "306000445", end_firmware: "306000670"}
+    expect(await selectLive2SystemUpdate({sw5100_patches: [patch, elsewhere]}, "306000661", null)).toBeNull()
+  })
+
   test("offers nothing on the pinned build, on a Live 1 date, or without a package", async () => {
     expect(await selectLive2SystemUpdate({sw5100_full_ota: full}, "37863", missing)).toBeNull()
     expect(await selectLive2SystemUpdate({sw5100_full_ota: full}, "20260418", missing)).toBeNull()

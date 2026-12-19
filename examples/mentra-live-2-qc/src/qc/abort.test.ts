@@ -7,6 +7,8 @@ test('Abort works during pairing and the checks', () => {
   expect(canAbort(['photo', 'wifi', 'led'])).toBe(true);
 });
 
-test('Abort is disabled while the update runs', () => {
-  expect(canAbort(['update'])).toBe(false);
+test('Abort is disabled while either update runs', () => {
+  expect(canAbort(['bes', 'system'])).toBe(false);
+  expect(canAbort(['system', 'photo'])).toBe(false);
+  expect(canAbort(['bes'])).toBe(false);
 });

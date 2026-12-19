@@ -4,7 +4,8 @@ import {OPERATOR_CHECKS} from './operatorChecks';
 import {ALL_ON, operatorChecksOn, rowSection, skippedSections} from './sections';
 
 test('each row belongs to its section, and pairing and unpairing always run', () => {
-  expect(rowSection('update')).toBe('update');
+  expect(rowSection('bes')).toBe('bes');
+  expect(rowSection('system')).toBe('system');
   expect(rowSection('photo')).toBe('auto');
   expect(rowSection('gallery')).toBe('auto');
   expect(rowSection('pair')).toBeUndefined();
@@ -22,5 +23,5 @@ test("Your turn keeps the worker's actions and questions that are on", () => {
 
 test('the result names the sections switched off', () => {
   expect(skippedSections(ALL_ON, 'live_2')).toEqual([]);
-  expect(skippedSections({...ALL_ON, update: false, questions: false}, 'live_2').map(s => s.label)).toEqual(['BES update', 'Operator questions']);
+  expect(skippedSections({...ALL_ON, system: false, questions: false}, 'live_2').map(s => s.label)).toEqual(['System firmware', 'Operator questions']);
 });
