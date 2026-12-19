@@ -132,6 +132,18 @@ export interface SpeakerStreamOptions {
   stopOtherAudio?: boolean
 }
 
+/** Per-write options for `SpeakerStreamWriter.write()` / `writeBase64()`. */
+export interface SpeakerStreamWriteOptions {
+  /**
+   * These samples are a short UI cue (a wake, start or end chirp), not speech.
+   * The phone plays a cue on the current audio path and never switches into
+   * call (voice) mode for it, so a chirp can't restart the mic or hold a call
+   * route open. A hint only: hosts that predate it play the cue like any other
+   * audio. Default false.
+   */
+  cue?: boolean
+}
+
 export interface SpeakerStreamWriteResult {
   /** Milliseconds of audio queued host-side but not yet played. */
   bufferedMs: number
@@ -173,32 +185,34 @@ export class SpeakerStreamWriter {
    * buffer is above the backpressure ceiling, so a producer that awaits each
    * write self-throttles to realtime.
    */
-  async write(chunk: Uint8Array | ArrayBuffer): Promise<SpeakerStreamWriteResult> {
+  async write(chunk: Uint8Array | ArrayBuffer, options: SpeakerStreamWriteOptions = {}): Promise<SpeakerStreamWriteResult> {
     this.assertOpen()
     const bytes = toUint8Array(chunk)
     if (bytes.byteLength === 0) throw new Error("PCM chunk cannot be empty")
     if (bytes.byteLength % 2 !== 0) throw new Error("PCM chunk must contain complete 16-bit samples")
+    const cue = options.cue === true
     return this.enqueueWrite(async () => {
       let last: SpeakerStreamWriteResult = {bufferedMs: 0}
       for (let off = 0; off < bytes.length; off += SPEAKER_WRITE_CHUNK_BYTES) {
-        last = await this.send(bytesToBase64(bytes.subarray(off, off + SPEAKER_WRITE_CHUNK_BYTES)))
+        last = await this.send(bytesToBase64(bytes.subarray(off, off + SPEAKER_WRITE_CHUNK_BYTES)), cue)
       }
       return last
     })
   }
 
   /** Append already-base64-encoded PCM bytes (e.g. relayed straight off a WS frame). */
-  async writeBase64(b64: string): Promise<SpeakerStreamWriteResult> {
+  async writeBase64(b64: string, options: SpeakerStreamWriteOptions = {}): Promise<SpeakerStreamWriteResult> {
     this.assertOpen()
     if (b64.length === 0 || b64.length % 4 !== 0) throw new Error("PCM base64 must be non-empty and padded")
     const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0
     const decodedBytes = (b64.length / 4) * 3 - padding
     if (decodedBytes % 2 !== 0) throw new Error("PCM base64 must contain complete 16-bit samples")
+    const cue = options.cue === true
     return this.enqueueWrite(async () => {
       let last: SpeakerStreamWriteResult = {bufferedMs: 0}
       // Slice on 4-char boundaries so each chunk is whole base64 groups.
       for (let off = 0; off < b64.length; off += SPEAKER_WRITE_CHUNK_B64) {
-        last = await this.send(b64.slice(off, off + SPEAKER_WRITE_CHUNK_B64))
+        last = await this.send(b64.slice(off, off + SPEAKER_WRITE_CHUNK_B64), cue)
       }
       return last
     })
@@ -232,11 +246,14 @@ export class SpeakerStreamWriter {
     if (this.settled) throw new Error("SpeakerStreamWriter is already closed/aborted")
   }
 
-  private async send(base64: string): Promise<SpeakerStreamWriteResult> {
+  private async send(base64: string, cue: boolean): Promise<SpeakerStreamWriteResult> {
+    // `cue` is sent only when set, so a plain write's message is unchanged and
+    // a host that predates the flag simply plays it.
     const res = await this.session.sendRequest<SpeakerStreamWriteResult | null>({
       type: MiniappRequestType.SPEAKER_STREAM_WRITE,
       streamId: this.streamId,
       base64,
+      ...(cue ? {cue: true} : {}),
     })
     return res ?? {bufferedMs: 0}
   }

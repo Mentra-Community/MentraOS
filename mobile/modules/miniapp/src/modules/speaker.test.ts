@@ -264,6 +264,27 @@ describe("SpeakerStreamWriter", () => {
     }
   })
 
+  test("a plain write carries no cue field", async () => {
+    const {session, requestCalls} = mockSession([{bufferedMs: 0}])
+    const writer = new SpeakerStreamWriter(session, "spk-1")
+
+    await writer.write(new Uint8Array([1, 2]))
+    await writer.writeBase64("AAAAAAAA", {cue: false})
+
+    for (const call of requestCalls) expect("cue" in call).toBe(false)
+  })
+
+  test("write({cue: true}) tags every chunk of the write as a cue", async () => {
+    const {session, requestCalls} = mockSession([{bufferedMs: 0}])
+    const writer = new SpeakerStreamWriter(session, "spk-1")
+
+    await writer.write(new Uint8Array(SPEAKER_WRITE_CHUNK_BYTES + 2), {cue: true})
+    await writer.writeBase64("AAAAAAAA", {cue: true})
+    await writer.write(new Uint8Array([1, 2]))
+
+    expect(requestCalls.map((call) => call.cue)).toEqual([true, true, true, undefined])
+  })
+
   test("writeBase64 rejects a partial 16-bit PCM sample", async () => {
     const {session} = mockSession([])
     const writer = new SpeakerStreamWriter(session, "spk-1")

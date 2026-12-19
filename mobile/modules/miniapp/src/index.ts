@@ -131,6 +131,7 @@ export type {
   SpeakerStateEvent,
   SpeakerStreamOptions,
   SpeakerStreamSampleRate,
+  SpeakerStreamWriteOptions,
   SpeakerStreamWriteResult,
 } from "./modules/speaker"
 export {SpeakerStreamWriter, SPEAKER_STREAM_MAX_BUFFERED_MS, SPEAKER_WRITE_CHUNK_BYTES} from "./modules/speaker"
