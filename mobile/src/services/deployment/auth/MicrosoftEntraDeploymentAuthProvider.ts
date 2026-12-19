@@ -1,34 +1,78 @@
-import EntraAuth, {type EntraAccount, type EntraConfiguration, type EntraTokenResult} from "@mentra/entra-auth"
+import EntraAuth, {
+  type EntraAccount,
+  type EntraConfiguration,
+  type EntraSignInHints,
+  type EntraTokenResult,
+} from "@mentra/entra-auth"
 
-import type {MicrosoftEntraAuthConfig, WorkspaceDeployment} from "@/services/deployment/types"
+import {microsoftSource} from "@/services/deployment/authSources"
+import type {DeploymentManifest, MicrosoftEntraAuthConfig} from "@/services/deployment/types"
 import type {
   DeploymentAuthProvider,
   DeploymentAuthSession,
+  SignInHints,
   WorkspaceIdentity,
   WorkspaceTokenRequest,
 } from "./DeploymentAuthProvider"
 
 interface NativeEntraAuth {
   getAccount(configuration: EntraConfiguration): Promise<EntraAccount | null>
-  signIn(configuration: EntraConfiguration, scopes: string[]): Promise<EntraTokenResult>
+  signIn(configuration: EntraConfiguration, scopes: string[], hints?: EntraSignInHints): Promise<EntraTokenResult>
   acquireToken(configuration: EntraConfiguration, scopes: string[], forceRefresh?: boolean): Promise<EntraTokenResult>
   signOut(configuration: EntraConfiguration): Promise<void>
 }
 
+/** Authorities that take any work account (Mentra's multitenant app) rather than one directory's. */
+const MULTITENANT_AUTHORITIES = new Set(["organizations", "common"])
+
+/**
+ * Core ends a session from a Microsoft token when the token expires, or an hour after Microsoft issued it if that is
+ * sooner, and refuses a token with under five minutes of that left. A session token closer to it than this is
+ * replaced with a fresh one from MSAL before Core sees it.
+ */
+const MIN_SESSION_TOKEN_LIFETIME_MS = 10 * 60_000
+const SESSION_FROM_TOKEN_MAX_MS = 60 * 60_000
+
+/** How long a session from this Microsoft token would last at Core, from now. */
+export function sessionTokenTimeLeft(token: Pick<EntraTokenResult, "accessToken" | "expiresAt">, now = Date.now()) {
+  const issuedAt = jwtIssuedAt(token.accessToken)
+  const end =
+    issuedAt === null ? token.expiresAt : Math.min(token.expiresAt, issuedAt * 1000 + SESSION_FROM_TOKEN_MAX_MS)
+  return end - now
+}
+
+/** The token's `iat`, in seconds, if it is a JWT that has one. Unverified: Core verifies it. */
+function jwtIssuedAt(token: string): number | null {
+  const payload = token.split(".")[1]
+  if (!payload) return null
+  try {
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/")
+    const claims = JSON.parse(atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "="))) as {
+      iat?: unknown
+    }
+    return typeof claims.iat === "number" && Number.isFinite(claims.iat) ? claims.iat : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The Microsoft sign-in source of a deployment: a Private Cloud's own tenant, or, for hosted Mentra's company
+ * sign-in, Mentra's multitenant app at the `organizations` authority. One MSAL setup (`@mentra/entra-auth`) for both.
+ */
 export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvider {
   private readonly listeners = new Set<(session: DeploymentAuthSession | null) => void>()
   private readonly auth: MicrosoftEntraAuthConfig
   private readonly native: NativeEntraAuth
 
   constructor(
-    private readonly deployment: WorkspaceDeployment,
+    private readonly deployment: {manifest: DeploymentManifest},
     native: NativeEntraAuth | null = EntraAuth,
   ) {
-    if (deployment.manifest.auth.mode !== "microsoft-entra") {
-      throw new Error("MicrosoftEntraDeploymentAuthProvider requires microsoft-entra auth")
-    }
+    const auth = microsoftSource(deployment.manifest)
+    if (!auth) throw new Error("MicrosoftEntraDeploymentAuthProvider requires microsoft-entra auth")
     if (!native) throw new Error("Microsoft Entra authentication is unavailable in this Mentra App build")
-    this.auth = deployment.manifest.auth
+    this.auth = auth
     this.native = native
   }
 
@@ -46,8 +90,12 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
     }
   }
 
-  async signIn(): Promise<DeploymentAuthSession> {
-    const result = await this.native.signIn(this.configuration(), this.auth.sessionScopes)
+  async signIn(hints?: SignInHints): Promise<DeploymentAuthSession> {
+    const nativeHints: EntraSignInHints = {
+      ...(hints?.loginHint ? {loginHint: hints.loginHint} : {}),
+      ...(hints?.domainHint ? {domainHint: hints.domainHint} : {}),
+    }
+    const result = await this.native.signIn(this.configuration(), this.auth.sessionScopes, nativeHints)
     const session = this.session(result, result.accessToken)
     this.emit(session)
     return session
@@ -72,7 +120,20 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
     if (!matches(this.auth.sessionScopes) && !matches(this.auth.teamsScopes)) {
       throw new Error("Requested Microsoft scopes are not declared by this organization")
     }
-    const result = await this.native.acquireToken(this.configuration(), scopes, request.forceRefresh)
+    let result = await this.native.acquireToken(this.configuration(), scopes, request.forceRefresh)
+    // MSAL hands back its cached token until it expires, but Core refuses one near the end of its session.
+    if (
+      !request.forceRefresh &&
+      matches(this.auth.sessionScopes) &&
+      sessionTokenTimeLeft(result) < MIN_SESSION_TOKEN_LIFETIME_MS
+    ) {
+      const minutesLeft = (token: EntraTokenResult) => Math.round(sessionTokenTimeLeft(token) / 60_000)
+      console.log(
+        `ENTRA: the cached token has ${minutesLeft(result)} min of Core's session left; asking for a fresh one`,
+      )
+      result = await this.native.acquireToken(this.configuration(), scopes, true)
+      console.log(`ENTRA: the fresh token has ${minutesLeft(result)} min of Core's session left`)
+    }
     return result.accessToken
   }
 
@@ -104,11 +165,23 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
   private identity(account: EntraAccount): WorkspaceIdentity {
     return {
       deploymentId: this.deployment.manifest.deploymentId,
-      issuer: this.auth.authorityUrl.replace(/\/$/, ""),
+      issuer: this.issuer(account),
       subject: account.subject,
       ...(account.username ? {email: account.username} : {}),
       ...(account.displayName ? {displayName: account.displayName} : {}),
     }
+  }
+
+  /**
+   * A one-directory authority is the issuer, as it always was (Private Cloud identities stay the same). At a
+   * multitenant authority the person's own directory is: Microsoft's issuer for it.
+   */
+  private issuer(account: EntraAccount): string {
+    const authority = this.auth.authorityUrl.replace(/\/$/, "")
+    const tenant = new URL(authority).pathname.split("/").filter(Boolean)[0] ?? ""
+    if (!MULTITENANT_AUTHORITIES.has(tenant.toLowerCase())) return authority
+    if (!account.tenantId) throw new Error("Microsoft returned an account without its directory")
+    return `${new URL(authority).origin}/${account.tenantId}/v2.0`
   }
 
   private emit(session: DeploymentAuthSession | null): void {

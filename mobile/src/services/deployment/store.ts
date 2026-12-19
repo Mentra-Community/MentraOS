@@ -1,6 +1,14 @@
 import {storage} from "@/utils/storage/storage"
 
-import type {ActiveDeployment, DeploymentCandidate, DeploymentManifest, WorkspaceDeployment} from "./types"
+import type {
+  ActiveDeployment,
+  CompanySignIn,
+  ConsumerDeployment,
+  DeploymentAuthConfig,
+  DeploymentCandidate,
+  DeploymentManifest,
+  WorkspaceDeployment,
+} from "./types"
 import {withClearedDeploymentDebugOverrides} from "./debugOverrides"
 import {createConsumerDeployment} from "./officialManifest"
 import {deploymentManifestSchema} from "./schema"
@@ -25,7 +33,9 @@ class MmkvDeploymentStorage implements DeploymentStorage {
     // Consumer defaults belong to this build, never to a persisted snapshot.
     const result = storage.save(
       ACTIVE_DEPLOYMENT_KEY,
-      value.kind === "consumer" ? {kind: "consumer", source: "embedded"} : value,
+      value.kind === "consumer"
+        ? {kind: "consumer", source: "embedded", ...(value.companySignIn ? {companySignIn: value.companySignIn} : {})}
+        : value,
     )
     if (result.is_error()) throw result.error
   }
@@ -98,6 +108,18 @@ export class DeploymentStore {
     } else {
       this.persistence.save(deployment)
     }
+    this.selectingWorkspace = false
+    this.savedManifest = null
+    this.setActive(deployment, true)
+  }
+
+  /**
+   * The person signed in to hosted Mentra with their company's Microsoft account. The sign-in belongs to the
+   * official deployment, so its debug overrides stay, as they do when a Mentra account signs in.
+   */
+  selectCompanySignIn(companySignIn: CompanySignIn): void {
+    const deployment: ConsumerDeployment = {...createConsumerDeployment(), companySignIn}
+    this.persistence.save(deployment)
     this.selectingWorkspace = false
     this.savedManifest = null
     this.setActive(deployment, true)
@@ -184,12 +206,12 @@ function keepsWorkspaceSession(current: DeploymentManifest, next: DeploymentMani
     current.deploymentId === next.deploymentId &&
     current.services.coreUrl === next.services.coreUrl &&
     current.services.runtimeUrl === next.services.runtimeUrl &&
-    sameJson(withScopeSets(current.auth), withScopeSets(next.auth))
+    sameJson(current.auth.map(withScopeSets), next.auth.map(withScopeSets))
   )
 }
 
 /** Scopes are requested as a set, so their order is not part of the sign-in. */
-function withScopeSets(auth: DeploymentManifest["auth"]): DeploymentManifest["auth"] {
+function withScopeSets(auth: DeploymentAuthConfig): DeploymentAuthConfig {
   if (auth.mode !== "microsoft-entra") return auth
   return {...auth, sessionScopes: [...auth.sessionScopes].sort(), teamsScopes: [...auth.teamsScopes].sort()}
 }
@@ -239,7 +261,10 @@ function sameJson(left: unknown, right: unknown): boolean {
 function restoreDeploymentSelection(value: unknown): PersistedDeploymentSelection | null {
   if (!value || typeof value !== "object") return null
   const persisted = value as Partial<PersistedDeploymentSelection>
-  if (persisted.kind === "consumer" && persisted.source === "embedded") return createConsumerDeployment()
+  if (persisted.kind === "consumer" && persisted.source === "embedded") {
+    const companySignIn = restoreCompanySignIn((value as Partial<ConsumerDeployment>).companySignIn)
+    return companySignIn ? {...createConsumerDeployment(), companySignIn} : createConsumerDeployment()
+  }
 
   const candidate = value as Partial<WorkspaceDeployment>
   if (
@@ -270,6 +295,12 @@ function restoreDeploymentSelection(value: unknown): PersistedDeploymentSelectio
     return null
   }
   return {...(candidate as WorkspaceDeployment), manifest: parsedManifest.data}
+}
+
+function restoreCompanySignIn(value: unknown): CompanySignIn | null {
+  if (!value || typeof value !== "object") return null
+  const {source, email} = value as Partial<CompanySignIn>
+  return source === "microsoft" && typeof email === "string" && email.includes("@") ? {source, email} : null
 }
 
 export const deploymentStore = new DeploymentStore()

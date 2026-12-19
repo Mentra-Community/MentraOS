@@ -32,7 +32,10 @@ const mockReplaceAll = jest.fn()
 jest.mock("@/utils/auth/accountCredentials", () => ({hasStoredAccountSession: () => mockHasStoredSession()}))
 jest.mock("@/services/deployment/auth", () => ({
   ...jest.requireActual("@/services/deployment/auth"),
-  createDeploymentAuthProvider: () => ({getSession: () => mockWorkspaceSession(), signOut: async () => {}}),
+  microsoftSignInProvider: (deployment: {kind: string; companySignIn?: unknown}) =>
+    deployment.kind === "workspace" || deployment.companySignIn
+      ? {getSession: () => mockWorkspaceSession(), signOut: async () => {}}
+      : null,
 }))
 jest.mock("@/utils/LogoutUtils", () => ({
   LogoutUtils: {performCompleteLogout: (options?: unknown) => mockLogout(options)},

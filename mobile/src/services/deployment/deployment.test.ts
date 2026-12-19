@@ -1,10 +1,18 @@
 import {DeploymentResolutionError, normalizeWorkspaceOrigin, resolveDeploymentCandidate} from "./resolver"
 import {DeploymentStore, type DeploymentStorage} from "./store"
 import {refreshWorkspaceManifest} from "./refresh"
-import type {ActiveDeployment, DeploymentManifest, WorkspaceDeployment} from "./types"
+import type {ActiveDeployment, DeploymentManifest, MicrosoftEntraAuthConfig, WorkspaceDeployment} from "./types"
 import {MicrosoftEntraDeploymentAuthProvider} from "./auth/MicrosoftEntraDeploymentAuthProvider"
+import {microsoftSource} from "./authSources"
 
 const WORKSPACE = "https://mentra.enterprise.example"
+
+/** The fixture's Microsoft source, which every workspace manifest here has. */
+function entra(value: Pick<DeploymentManifest, "auth">): MicrosoftEntraAuthConfig {
+  const source = microsoftSource(value)
+  if (!source) throw new Error("test requires Entra auth")
+  return source
+}
 
 function manifest(overrides: Partial<DeploymentManifest> = {}): DeploymentManifest {
   return {
@@ -18,16 +26,18 @@ function manifest(overrides: Partial<DeploymentManifest> = {}): DeploymentManife
       },
     },
     services: {coreUrl: WORKSPACE, runtimeUrl: WORKSPACE},
-    auth: {
-      mode: "microsoft-entra",
-      authorityUrl: "https://login.microsoftonline.com/2e7662c0-e826-4928-95b2-60bdd48d5d95",
-      clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
-      sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
-      teamsScopes: [
-        "https://auth.msft.communication.azure.com/Teams.ManageCalls",
-        "https://auth.msft.communication.azure.com/Teams.ManageChats",
-      ],
-    },
+    auth: [
+      {
+        mode: "microsoft-entra",
+        authorityUrl: "https://login.microsoftonline.com/2e7662c0-e826-4928-95b2-60bdd48d5d95",
+        clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
+        sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
+        teamsScopes: [
+          "https://auth.msft.communication.azure.com/Teams.ManageCalls",
+          "https://auth.msft.communication.azure.com/Teams.ManageChats",
+        ],
+      },
+    ],
     artifacts: {
       mentraLiveOtaManifestUrl: `${WORKSPACE}/artifacts/mentra-live/version.json`,
       sttModelBaseUrl: null,
@@ -117,7 +127,7 @@ describe("resolveDeploymentCandidate", () => {
     const candidate = await resolveDeploymentCandidate(WORKSPACE, {fetch})
 
     expect(candidate.workspaceOrigin).toBe(WORKSPACE)
-    expect(candidate.manifest.auth.mode).toBe("microsoft-entra")
+    expect(candidate.manifest.auth.map((source) => source.mode)).toEqual(["microsoft-entra"])
     expect(candidate.manifest.branding?.logoUrls.light).toBe(`${WORKSPACE}/branding/logo-light.png`)
     expect(fetch).toHaveBeenCalledWith(
       `${WORKSPACE}/.well-known/mentra-deployment.json`,
@@ -414,13 +424,15 @@ describe("resolveDeploymentCandidate", () => {
       response(
         JSON.stringify(
           manifest({
-            auth: {
-              mode: "microsoft-entra",
-              authorityUrl: "https://login.microsoftonline.com/organizations",
-              clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
-              sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
-              teamsScopes: [],
-            },
+            auth: [
+              {
+                mode: "microsoft-entra",
+                authorityUrl: "https://login.microsoftonline.com/organizations",
+                clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
+                sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
+                teamsScopes: [],
+              },
+            ],
           }),
         ),
       ),
@@ -429,14 +441,26 @@ describe("resolveDeploymentCandidate", () => {
   })
 
   it("rejects workspace auth modes not implemented by this release", async () => {
-    const fetch = jest.fn(async () => response(JSON.stringify(manifest({auth: {mode: "mentra-account"}}))))
+    const fetch = jest.fn(async () => response(JSON.stringify(manifest({auth: [{mode: "mentra-account"}]}))))
+    await expect(resolveDeploymentCandidate(WORKSPACE, {fetch})).rejects.toMatchObject({code: "invalid-manifest"})
+  })
+
+  it("reads a schema-v1 manifest's single sign-in source as a list of one", async () => {
+    const {auth, ...rest} = manifest()
+    const fetch = jest.fn(async () => response(JSON.stringify({...rest, auth: auth[0]})))
+    const candidate = await resolveDeploymentCandidate(WORKSPACE, {fetch})
+    expect(candidate.manifest.auth).toEqual(auth)
+  })
+
+  it("allows a workspace one sign-in source only, its own tenant", async () => {
+    const {auth} = manifest()
+    const fetch = jest.fn(async () => response(JSON.stringify(manifest({auth: [{mode: "mentra-account"}, ...auth]}))))
     await expect(resolveDeploymentCandidate(WORKSPACE, {fetch})).rejects.toMatchObject({code: "invalid-manifest"})
   })
 
   it("requires the fixed ACS Teams scope pair for native meetings", async () => {
     const value = manifest()
-    if (value.auth.mode !== "microsoft-entra") throw new Error("test requires Entra auth")
-    value.auth.teamsScopes = ["https://auth.msft.communication.azure.com/Teams.ManageCalls"]
+    entra(value).teamsScopes = ["https://auth.msft.communication.azure.com/Teams.ManageCalls"]
     const fetch = jest.fn(async () => response(JSON.stringify(value)))
 
     await expect(resolveDeploymentCandidate(WORKSPACE, {fetch})).rejects.toMatchObject({code: "invalid-manifest"})
@@ -559,12 +583,13 @@ describe("MicrosoftEntraDeploymentAuthProvider", () => {
       activatedAt: new Date().toISOString(),
     }
     const provider = new MicrosoftEntraDeploymentAuthProvider(deployment, native)
-    if (deployment.manifest.auth.mode !== "microsoft-entra") throw new Error("test requires Entra auth")
+    const auth = entra(deployment.manifest)
 
     const session = await provider.signIn()
     expect(native.signIn).toHaveBeenCalledWith(
-      expect.objectContaining({clientId: deployment.manifest.auth.clientId}),
-      deployment.manifest.auth.sessionScopes,
+      expect.objectContaining({clientId: auth.clientId}),
+      auth.sessionScopes,
+      {},
     )
     expect(session.identity).toMatchObject({
       deploymentId: deployment.manifest.deploymentId,
@@ -572,12 +597,8 @@ describe("MicrosoftEntraDeploymentAuthProvider", () => {
       email: "employee@example.com",
     })
 
-    await expect(provider.getAccessToken({scopes: deployment.manifest.auth.teamsScopes})).resolves.toBe("teams-token")
-    expect(native.acquireToken).toHaveBeenCalledWith(
-      expect.any(Object),
-      deployment.manifest.auth.teamsScopes,
-      undefined,
-    )
+    await expect(provider.getAccessToken({scopes: auth.teamsScopes})).resolves.toBe("teams-token")
+    expect(native.acquireToken).toHaveBeenCalledWith(expect.any(Object), auth.teamsScopes, undefined)
 
     await expect(provider.getAccessToken({scopes: ["api://attacker.example/admin"]})).rejects.toThrow("not declared")
   })
@@ -602,10 +623,8 @@ describe("MicrosoftEntraDeploymentAuthProvider", () => {
       manifest: value,
       activatedAt: new Date().toISOString(),
     }
-    if (value.auth.mode !== "microsoft-entra") throw new Error("test requires Entra auth")
-
     const provider = new MicrosoftEntraDeploymentAuthProvider(deployment, native)
-    await expect(provider.getAccessToken({scopes: value.auth.teamsScopes})).rejects.toThrow(
+    await expect(provider.getAccessToken({scopes: entra(value).teamsScopes})).rejects.toThrow(
       "Native meetings are disabled by this deployment",
     )
     expect(acquireToken).not.toHaveBeenCalled()
@@ -739,8 +758,8 @@ describe("workspace manifest refresh", () => {
 
   it("keeps the session when an administrator only reorders the sign-in scopes", async () => {
     const {store, reconcile, isRunning} = await signedIn()
-    const auth = manifest().auth as Extract<DeploymentManifest["auth"], {mode: "microsoft-entra"}>
-    const reordered = withEnterprise({auth: {...auth, teamsScopes: [...auth.teamsScopes].reverse()}})
+    const auth = entra(manifest())
+    const reordered = withEnterprise({auth: [{...auth, teamsScopes: [...auth.teamsScopes].reverse()}]})
     await expect(
       refreshWorkspaceManifest({isRunning, reconcile, store, resolve: async () => candidate(reordered)}),
     ).resolves.toBe("updated")
@@ -754,10 +773,7 @@ describe("workspace manifest refresh", () => {
     [
       "sign-in app",
       {
-        auth: {
-          ...(manifest().auth as Extract<DeploymentManifest["auth"], {mode: "microsoft-entra"}>),
-          clientId: "00000000-0000-4000-8000-000000000000",
-        },
+        auth: [{...entra(manifest()), clientId: "00000000-0000-4000-8000-000000000000"}],
       },
     ],
   ])("keeps the saved manifest when the %s changes, since the session belongs to it", async (_, change) => {

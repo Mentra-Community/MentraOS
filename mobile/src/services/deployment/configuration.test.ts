@@ -23,13 +23,15 @@ const workspace: DeploymentCandidate = {
     deploymentId: "enterprise-demo",
     displayName: "Mentra Enterprise Demo",
     services: {coreUrl: "https://core.organization.example", runtimeUrl: "https://organization.example"},
-    auth: {
-      mode: "microsoft-entra",
-      authorityUrl: "https://login.microsoftonline.com/2e7662c0-e826-4928-95b2-60bdd48d5d95",
-      clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
-      sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
-      teamsScopes: [],
-    },
+    auth: [
+      {
+        mode: "microsoft-entra",
+        authorityUrl: "https://login.microsoftonline.com/2e7662c0-e826-4928-95b2-60bdd48d5d95",
+        clientId: "c84a504c-6caa-4a00-a6a3-9206cad41218",
+        sessionScopes: ["api://11111111-2222-4333-8444-555555555555/mentra.session"],
+        teamsScopes: [],
+      },
+    ],
     features: {
       runtimeRealtimeSession: false,
       managedStreams: true,
@@ -67,7 +69,19 @@ it("embeds a complete schema-v1 official manifest and respects build environment
     coreUrl: "https://core.build.example",
     runtimeUrl: "https://runtime.build.example",
   })
-  expect(manifest.auth).toEqual({mode: "mentra-account"})
+  expect(manifest.auth).toEqual([
+    {mode: "mentra-account"},
+    {
+      mode: "microsoft-entra",
+      authorityUrl: "https://login.microsoftonline.com/organizations",
+      clientId: "384eabaa-1140-4c74-88da-a19c687b152e",
+      sessionScopes: ["api://384eabaa-1140-4c74-88da-a19c687b152e/mentra.session"],
+      teamsScopes: [
+        "https://auth.msft.communication.azure.com/Teams.ManageCalls",
+        "https://auth.msft.communication.azure.com/Teams.ManageChats",
+      ],
+    },
+  ])
   expect(manifest.glasses.allowedModelsOverride).toBeNull()
   expect(manifest.features.runtimeRealtimeSession).toBe(true)
   expect(manifest.telemetry).toBe(true)

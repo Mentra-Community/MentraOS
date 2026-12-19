@@ -7,7 +7,7 @@ import {Button, Header, Screen, Text} from "@/components/ignite"
 import {focusEffectPreventBack, type PreventBackEvent} from "@/contexts/NavigationHistoryContext"
 import {useAppTheme} from "@/contexts/ThemeContext"
 import {translate} from "@/i18n"
-import {useDeployment} from "@/services/deployment"
+import {microsoftSource, useDeployment} from "@/services/deployment"
 import {useNavigationStore} from "@/stores/navigation"
 import {LogoutUtils} from "@/utils/LogoutUtils"
 import showAlert from "@/utils/AlertUtils"
@@ -71,10 +71,9 @@ export default function WorkspaceConfirmScreen() {
     )
   }
 
-  const authLabel =
-    candidate.manifest.auth.mode === "microsoft-entra"
-      ? translate("workspace:microsoftOrganizationAccount")
-      : translate("workspace:mentraAccount")
+  const authLabel = microsoftSource(candidate.manifest)
+    ? translate("workspace:microsoftOrganizationAccount")
+    : translate("workspace:mentraAccount")
 
   const activate = async () => {
     if (activatingRef.current) return

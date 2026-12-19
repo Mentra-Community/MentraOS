@@ -1,6 +1,6 @@
 import {engine} from "@mentra/engine"
 import mantle from "@/services/MantleManager"
-import {createDeploymentAuthProvider} from "@/services/deployment/auth"
+import {microsoftSignInProvider} from "@/services/deployment/auth"
 import {refreshWorkspaceManifest} from "@/services/deployment/refresh"
 import {deploymentStore} from "@/services/deployment/store"
 import mentraAuth from "@/utils/auth/authClient"
@@ -29,7 +29,7 @@ jest.mock("@/services/deployment/store", () => ({
     getActive: jest.fn(),
   },
 }))
-jest.mock("@/services/deployment/auth", () => ({createDeploymentAuthProvider: jest.fn()}))
+jest.mock("@/services/deployment/auth", () => ({microsoftSignInProvider: jest.fn()}))
 jest.mock("@/utils/auth/authClient", () => ({__esModule: true, default: {getSession: jest.fn()}}))
 
 beforeEach(() => {
@@ -113,7 +113,7 @@ test("a failed startup can be retried", async () => {
 
 test("workspace recovery requires a silently restored access token", async () => {
   ;(deploymentStore.getActive as jest.Mock).mockReturnValue({kind: "workspace"})
-  ;(createDeploymentAuthProvider as jest.Mock).mockReturnValue({
+  ;(microsoftSignInProvider as jest.Mock).mockReturnValue({
     getSession: jest.fn().mockResolvedValue({identity: {subject: "cached-account"}}),
   })
   await recoverBackgroundRuntime()
@@ -121,9 +121,20 @@ test("workspace recovery requires a silently restored access token", async () =>
   expect(mentraAuth.getSession).not.toHaveBeenCalled()
 })
 
+test("a company sign-in recovers only with a silently restored Microsoft session", async () => {
+  ;(deploymentStore.getActive as jest.Mock).mockReturnValue({
+    kind: "consumer",
+    companySignIn: {source: "microsoft", email: "person@company.example"},
+  })
+  ;(microsoftSignInProvider as jest.Mock).mockReturnValue({getSession: jest.fn().mockResolvedValue(null)})
+  await recoverBackgroundRuntime()
+  expect(mantle.init).not.toHaveBeenCalled()
+  expect(mentraAuth.getSession).not.toHaveBeenCalled()
+})
+
 test("a signed-in workspace reads its current manifest, then restores through the same startup path", async () => {
   ;(deploymentStore.getActive as jest.Mock).mockReturnValue({kind: "workspace"})
-  ;(createDeploymentAuthProvider as jest.Mock).mockReturnValue({
+  ;(microsoftSignInProvider as jest.Mock).mockReturnValue({
     getSession: jest.fn().mockResolvedValue({accessToken: "workspace-session"}),
   })
   const events: string[] = []

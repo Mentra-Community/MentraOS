@@ -29,12 +29,18 @@ jest.mock("@/services/deployment/debugOverrides", () => ({
   saveDeploymentCloudOverrides: (deployment: unknown, urls: unknown) => mockSave(deployment, urls),
   coreOverrideChangesCore: (_deployment: unknown, core: string) => core !== "https://core.same.example",
 }))
+const mockReturnToMentra = jest.fn(async () => {
+  mockCalls.push("returnToMentra")
+})
 jest.mock("@/services/deployment/auth", () => ({
-  createDeploymentAuthProvider: () => ({
-    getSession: () => mockProviderGetSession(),
-    signOut: () => mockProviderSignOut(),
-  }),
+  microsoftSignInProvider: (deployment: {kind: string; companySignIn?: unknown}) =>
+    deployment.kind === "workspace" || deployment.companySignIn
+      ? {getSession: () => mockProviderGetSession(), signOut: () => mockProviderSignOut()}
+      : null,
   queueProviderCleanup: (provider: {signOut: () => Promise<void>}) => provider.signOut(),
+}))
+jest.mock("@/services/deployment/store", () => ({
+  deploymentStore: {returnToMentra: () => mockReturnToMentra()},
 }))
 jest.mock("@/stores/navigation", () => ({
   useNavigationStore: {
@@ -52,6 +58,10 @@ import {cloudSwitchSignsOut, hasSignedInSession, switchCloudEndpoints} from "./s
 
 const consumer = {kind: "consumer"} as ActiveDeployment
 const workspace = {kind: "workspace"} as ActiveDeployment
+const company = {
+  kind: "consumer",
+  companySignIn: {source: "microsoft", email: "person@company.example"},
+} as ActiveDeployment
 const urls = {core: "https://core.dev.example", runtime: "https://runtime.dev.example"}
 
 beforeEach(() => {
@@ -92,6 +102,21 @@ describe("switchCloudEndpoints", () => {
     expect(mockLogout).toHaveBeenCalledWith({skipAuthSignOut: true, keepGlasses: true})
   })
 
+  it("ends a company sign-in with its Microsoft account and returns the phone to plain Mentra", async () => {
+    await switchCloudEndpoints(company, urls, {signOut: true})
+
+    expect(mockCalls).toEqual([
+      "closeMiniapp",
+      "replaceAll /auth/start",
+      "logout",
+      "providerSignOut",
+      "returnToMentra",
+      "save",
+      "reconnect",
+    ])
+    expect(mockLogout).toHaveBeenCalledWith({skipAuthSignOut: true, keepGlasses: true})
+  })
+
   it("leaves routing to a caller that navigates itself", async () => {
     const result = await switchCloudEndpoints(consumer, urls, {signOut: true, navigate: false})
 
@@ -121,6 +146,12 @@ describe("hasSignedInSession", () => {
     await expect(hasSignedInSession(workspace)).resolves.toBe(true)
     mockProviderGetSession.mockResolvedValue(null)
     await expect(hasSignedInSession(workspace)).resolves.toBe(false)
+  })
+
+  it("asks Microsoft for a company sign-in's session", async () => {
+    mockProviderGetSession.mockResolvedValue({identity: {subject: "person"}})
+    await expect(hasSignedInSession(company)).resolves.toBe(true)
+    expect(mockHasStoredSession).not.toHaveBeenCalled()
   })
 
   it("assumes a session when it cannot read one", async () => {

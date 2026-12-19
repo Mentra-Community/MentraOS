@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="mentra_restriction_work_email_title">Work email</string>
+  <string name="mentra_restriction_work_email_description">The person\'s work email, for example {{UserPrincipalName}}. Mentra finds their company from it and opens on its sign-in.</string>
+  <string name="mentra_restriction_organization_address_title">Organization address</string>
+  <string name="mentra_restriction_organization_address_description">A Private Cloud\'s organization address. Mentra opens on that organization\'s sign-in.</string>
+  <string name="mentra_restriction_hide_personal_title">Hide personal sign-in</string>
+  <string name="mentra_restriction_hide_personal_description">Hide Mentra account sign-in (email, Google, Apple), so only company sign-in is offered.</string>
+</resources>

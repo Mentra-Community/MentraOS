@@ -6,6 +6,13 @@ import {packagedOtaPin} from "./packagedOtaPin"
 import {backendTarget} from "../../../scripts/backend-target.cjs"
 import type {ConsumerDeployment, DeploymentManifest} from "./types"
 
+/**
+ * Mentra's multitenant Microsoft app (`cloud-v2/deploy/azure/hosted-app`): one registration for dev, staging and
+ * production. Only this built-in manifest may name the `organizations` authority; a workspace manifest names its
+ * own tenant (`validateDeploymentManifest`).
+ */
+export const MENTRA_MICROSOFT_APP_CLIENT_ID = "384eabaa-1140-4c74-88da-a19c687b152e"
+
 /** Embedded defaults. Expo inlines these environment reads into each build. */
 export function createOfficialManifest(): DeploymentManifest {
   return {
@@ -16,7 +23,21 @@ export function createOfficialManifest(): DeploymentManifest {
       coreUrl: backendTarget(process.env.EXPO_PUBLIC_CLOUD_CORE_URL),
       runtimeUrl: process.env.EXPO_PUBLIC_CLOUD_RUNTIME_URL?.trim() || "https://runtime.dev.us-west-2.mentraglass.com",
     },
-    auth: {mode: "mentra-account"},
+    auth: [
+      {mode: "mentra-account"},
+      {
+        mode: "microsoft-entra",
+        authorityUrl: "https://login.microsoftonline.com/organizations",
+        clientId: MENTRA_MICROSOFT_APP_CLIENT_ID,
+        sessionScopes: [`api://${MENTRA_MICROSOFT_APP_CLIENT_ID}/mentra.session`],
+        // Granted at connect. Mentra Call's Teams identity for company sign-in comes with Runtime accepting every
+        // connected directory; until then a company account joins meetings as a guest, as a Mentra account does.
+        teamsScopes: [
+          "https://auth.msft.communication.azure.com/Teams.ManageCalls",
+          "https://auth.msft.communication.azure.com/Teams.ManageChats",
+        ],
+      },
+    ],
     artifacts: {
       mentraLiveOtaManifestUrl: packagedOtaPin(
         Constants.expoConfig?.extra,

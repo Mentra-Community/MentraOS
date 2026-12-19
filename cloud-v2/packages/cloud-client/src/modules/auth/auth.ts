@@ -26,7 +26,8 @@
  *    does not fire, no exchange is attempted, and `AuthUnavailableError` is
  *    thrown so the caller retries later with the same refresh token.
  *  - Exchange failures are classified the same way: only Core's own refusal of
- *    the subject token (`EXCHANGE_REFUSAL_ERRORS`) is an `AuthExpiredError`, and
+ *    the subject token (`EXCHANGE_REFUSAL_ERRORS`) is an `AuthExpiredError`, whose
+ *    `code` is Core's OAuth error (a host can tell its refusals apart), and
  *    `onExpired` fires only when that refusal answers the fresh exchange that
  *    follows a rejected refresh token. Anything else, including the host's
  *    `getSubjectToken` throwing, is an `AuthUnavailableError` and notifies no one.
@@ -226,7 +227,8 @@ const OAUTH_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/
 
 /**
  * A token endpoint answered with a non-2xx status. `status` is the HTTP status and
- * `code` is the OAuth `error` from a JSON body, when there was a well-formed one.
+ * `code` is the OAuth `error` from a 400 or 401's JSON body, when there was a
+ * well-formed one.
  *
  * It is an `AuthExpiredError` so the logout refresh, which has always thrown that
  * for any non-2xx, is unchanged. `requestTokens` lets it out only when it is
@@ -237,9 +239,9 @@ class TokenEndpointError extends AuthExpiredError {
   constructor(
     message: string,
     readonly status: number,
-    readonly code?: string,
+    code?: string,
   ) {
-    super(message)
+    super(message, code ? {code} : undefined)
   }
 }
 

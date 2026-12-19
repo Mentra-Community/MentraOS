@@ -24,6 +24,8 @@
  * once its cache entry ages out, and every token's `tid` is checked anyway.
  */
 
+import {isPersonalEmailDomain} from "@mentra/cloud-protocol/company-sign-in"
+
 import {isCanonicalDomain} from "../signin/email-trust"
 import {MICROSOFT_LOGIN_ORIGIN, isDirectoryId} from "./app"
 import {CONSUMER_DIRECTORY_IDS} from "./tokens"
@@ -32,23 +34,6 @@ const FOUND_TTL_MS = 6 * 60 * 60_000
 const NOT_FOUND_TTL_MS = 5 * 60_000
 const LOOKUP_TIMEOUT_MS = 3_000
 const MAX_CACHE_ENTRIES = 10_000
-
-/**
- * Personal email providers. Microsoft's lookup answers several of them with a directory of its own for personal
- * accounts (caught by `CONSUMER_DIRECTORY_IDS` and `OTHER_PERSONAL_DIRECTORY_IDS` too), and some with an unmanaged
- * directory no company owns (icloud.com, proton.me), so the list comes first.
- */
-export const PERSONAL_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
-  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com",
-  "hotmail.co.uk", "hotmail.fr", "hotmail.de", "hotmail.it", "hotmail.es", "outlook.fr", "outlook.de", "live.co.uk",
-  "live.fr", "live.nl", "windowslive.com", "yahoo.com", "yahoo.co.uk", "yahoo.fr", "yahoo.de", "yahoo.co.jp",
-  "ymail.com", "rocketmail.com", "aol.com", "aim.com", "icloud.com", "me.com", "mac.com", "proton.me",
-  "protonmail.com", "protonmail.ch", "pm.me", "gmx.com", "gmx.net", "gmx.de", "web.de", "mail.com", "zoho.com",
-  "zohomail.com", "yandex.com", "yandex.ru", "mail.ru", "qq.com", "163.com", "126.com", "sina.com", "naver.com",
-  "hey.com", "fastmail.com", "tutanota.com", "tuta.io", "comcast.net", "verizon.net", "att.net", "sbcglobal.net",
-  "bellsouth.net", "cox.net", "charter.net", "earthlink.net", "orange.fr", "free.fr", "laposte.net", "t-online.de",
-  "libero.it", "virgilio.it", "btinternet.com", "sky.com", "ziggo.nl", "kpnmail.nl", "telenet.be", "skynet.be",
-])
 
 /** Microsoft's own directory that outlook.com resolves to: personal accounts too. */
 const OTHER_PERSONAL_DIRECTORY_IDS: ReadonlySet<string> = new Set(["f8cdef31-a31e-4b4a-93e4-5f571e91255a"])
@@ -78,8 +63,14 @@ export function emailDomain(raw: unknown): string | null {
   return isCanonicalDomain(domain) && domain.includes(".") ? domain : null
 }
 
+/**
+ * A personal email provider: the Mentra App's list, which it checks first, shared through the protocol package.
+ * Microsoft's lookup answers several of them with a directory of its own for personal accounts (caught by
+ * `CONSUMER_DIRECTORY_IDS` and `OTHER_PERSONAL_DIRECTORY_IDS` too), and some with an unmanaged directory no company
+ * owns (icloud.com, proton.me), so the list comes first.
+ */
 export function isPersonalDomain(domain: string): boolean {
-  return PERSONAL_EMAIL_DOMAINS.has(domain)
+  return isPersonalEmailDomain(domain)
 }
 
 function remember(domain: string, answer: MicrosoftLookup, ttlMs: number): MicrosoftLookup {

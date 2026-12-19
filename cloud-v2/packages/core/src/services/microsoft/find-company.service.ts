@@ -10,21 +10,16 @@
  * IT (and for the admin to open).
  */
 
+import type {CompanyDiscovery} from "@mentra/cloud-protocol/company-sign-in"
+
 import {WorkspaceModel} from "../../models/workspace.model"
 import {portalSite} from "../signin/portal-signin.service"
 import {microsoftAppConfigured} from "./app"
 import {connectedDirectory} from "./connection.service"
 import {emailDomain, isPersonalDomain, lookUpDomain} from "./discovery"
 
-export type FoundCompany =
-  | {result: "connected"; domain: string; organizationName: string; signIn: "microsoft"}
-  | {result: "not_connected"; domain: string; connectUrl: string | null}
-  | {result: "personal"; domain: string}
-  | {result: "unsupported_cloud"; domain: string}
-  | {result: "not_found"; domain: string}
-  | {result: "unavailable"; domain: string}
-  | {result: "invalid_email"}
-  | {result: "not_offered"}
+/** The answer, shared with the Mentra App through the protocol package. */
+export type FoundCompany = CompanyDiscovery
 
 /** The Portal's connect page for this address, or null when this Core has no Portal. */
 export function connectUrl(email: string | null): string | null {

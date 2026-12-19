@@ -17,7 +17,8 @@ public final class MentraEntraAuthModule: Module {
             }
         }
 
-        AsyncFunction("signIn") { (configuration: [String: String], scopes: [String], promise: Promise) in
+        AsyncFunction("signIn") {
+            (configuration: [String: String], scopes: [String], hints: [String: String]?, promise: Promise) in
             do {
                 let app = try self.getApplication(configuration)
                 guard let viewController = self.appContext?.utilities?.currentViewController() else {
@@ -26,6 +27,14 @@ public final class MentraEntraAuthModule: Module {
                 }
                 let webParameters = MSALWebviewParameters(authPresentationViewController: viewController)
                 let parameters = MSALInteractiveTokenParameters(scopes: scopes, webviewParameters: webParameters)
+                // The work email typed fills Microsoft's page in; its domain sends a federated company straight on
+                // to its own sign-in. They only route the request: the account is whoever signs in.
+                if let loginHint = hints?["loginHint"], !loginHint.isEmpty {
+                    parameters.loginHint = loginHint
+                }
+                if let domainHint = hints?["domainHint"], !domainHint.isEmpty {
+                    parameters.extraQueryParameters = ["domain_hint": domainHint]
+                }
                 app.acquireToken(with: parameters) { result, error in
                     if let account = result?.account {
                         do {
@@ -59,6 +68,22 @@ public final class MentraEntraAuthModule: Module {
             } catch {
                 promise.reject("ENTRA_ERROR", error.localizedDescription)
             }
+        }
+
+        // What the company's device management set for sign-in, in the managed app configuration; empty when none.
+        AsyncFunction("getManagedSignInConfiguration") { () -> [String: Any] in
+            let managed = UserDefaults.standard.dictionary(forKey: "com.apple.configuration.managed") ?? [:]
+            var configuration: [String: Any] = [:]
+            if let workEmail = managed["workEmail"] as? String, !workEmail.isEmpty {
+                configuration["workEmail"] = workEmail
+            }
+            if let address = managed["organizationAddress"] as? String, !address.isEmpty {
+                configuration["organizationAddress"] = address
+            }
+            if let hide = managed["hidePersonalSignIn"] as? Bool {
+                configuration["hidePersonalSignIn"] = hide
+            }
+            return configuration
         }
 
         AsyncFunction("signOut") { (configuration: [String: String], promise: Promise) in
@@ -119,6 +144,10 @@ public final class MentraEntraAuthModule: Module {
     }
 
     private func resolveToken(result: MSALResult?, error: Error?, promise: Promise) {
+        if let error = error as NSError?, error.domain == MSALErrorDomain, error.code == MSALError.userCanceled.rawValue {
+            promise.reject("ENTRA_CANCELLED", "Microsoft sign-in was cancelled")
+            return
+        }
         if let error {
             promise.reject("ENTRA_ERROR", error.localizedDescription)
             return

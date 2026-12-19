@@ -1,7 +1,8 @@
 import {cloudClient} from "@/services/cloudClient"
-import {createDeploymentAuthProvider, queueProviderCleanup} from "@/services/deployment/auth"
+import {microsoftSignInProvider, queueProviderCleanup} from "@/services/deployment/auth"
 import {coreOverrideChangesCore, saveDeploymentCloudOverrides} from "@/services/deployment/debugOverrides"
 import {deploymentSignInRoute} from "@/services/deployment/signInRoute"
+import {deploymentStore} from "@/services/deployment/store"
 import type {ActiveDeployment} from "@/services/deployment/types"
 import {useCapsuleStore} from "@/stores/capsule"
 import {useNavigationStore} from "@/stores/navigation"
@@ -14,7 +15,8 @@ export {deploymentSignInRoute}
 /** Whether this phone holds a session for the deployment. When it cannot tell, it assumes one. */
 export async function hasSignedInSession(deployment: ActiveDeployment): Promise<boolean> {
   try {
-    if (deployment.kind === "workspace") return Boolean(await createDeploymentAuthProvider(deployment).getSession())
+    const microsoft = microsoftSignInProvider(deployment)
+    if (microsoft) return Boolean(await microsoft.getSession())
     return await hasStoredAccountSession()
   } catch (error) {
     console.warn("CLOUD SWITCH: could not read the session; treating it as signed in", error)
@@ -59,9 +61,12 @@ export async function switchCloudEndpoints(
       useNavigationStore.getState().replaceAll(deploymentSignInRoute(deployment))
       await settleFrame()
     }
-    if (deployment.kind === "workspace") {
+    const microsoft = microsoftSignInProvider(deployment)
+    if (microsoft) {
       await LogoutUtils.performCompleteLogout({skipAuthSignOut: true, keepGlasses: true})
-      await queueProviderCleanup(createDeploymentAuthProvider(deployment))
+      await queueProviderCleanup(microsoft)
+      // A company sign-in ends with its session: the phone is back on hosted Mentra, signed out.
+      if (deployment.kind === "consumer") await deploymentStore.returnToMentra()
     } else {
       await LogoutUtils.performCompleteLogout({keepGlasses: true})
     }

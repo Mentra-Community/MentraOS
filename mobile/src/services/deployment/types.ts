@@ -10,6 +10,7 @@ export interface MicrosoftEntraAuthConfig {
   teamsScopes: string[]
 }
 
+/** One way to sign in to a deployment. */
 export type DeploymentAuthConfig = MentraAccountAuthConfig | MicrosoftEntraAuthConfig
 
 export interface DeploymentManagedMiniapp {
@@ -35,7 +36,11 @@ export interface DeploymentManifest {
     coreUrl: string | null
     runtimeUrl: string | null
   }
-  auth: DeploymentAuthConfig
+  /**
+   * The sign-in sources, in the order the sign-in screen offers them. A manifest may give one source as an object
+   * (schema v1's shape); it is read as a list of one.
+   */
+  auth: DeploymentAuthConfig[]
   artifacts: {
     mentraLiveOtaManifestUrl: string | null
     sttModelBaseUrl: string | null
@@ -103,10 +108,22 @@ export interface WorkspaceDeployment {
   activatedAt: string
 }
 
+/**
+ * A company sign-in on hosted Mentra: the person signed in with their company's Microsoft account through the
+ * official manifest's Microsoft source, not with a Mentra account.
+ */
+export interface CompanySignIn {
+  source: "microsoft"
+  /** The work email the person signed in with, which Microsoft's sign-in is hinted with again. */
+  email: string
+}
+
 export interface ConsumerDeployment {
   kind: "consumer"
   source: "embedded"
   manifest: DeploymentManifest
+  /** Present while the person is signed in with their company instead of a Mentra account. */
+  companySignIn?: CompanySignIn
 }
 
 export type ActiveDeployment = ConsumerDeployment | WorkspaceDeployment

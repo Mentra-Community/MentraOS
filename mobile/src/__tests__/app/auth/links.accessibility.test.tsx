@@ -7,6 +7,8 @@ import ForgotPasswordScreen from "@/app/auth/forgot-password"
 
 const mockPush = jest.fn()
 const mockReturnToMentra = jest.fn()
+const mockBeginWorkspaceSelection = jest.fn()
+let mockManagedConfiguration: Record<string, unknown> = {}
 const mockShowAlert = jest.fn()
 const mockRouteParams: {email?: string} = {}
 
@@ -17,7 +19,13 @@ jest.mock("@/stores/navigation", () => ({
     getState: () => ({push: mockPush, setAnimation: jest.fn(), goBack: jest.fn(), replace: jest.fn()}),
   },
 }))
-jest.mock("@/services/deployment", () => ({useDeployment: () => ({store: {returnToMentra: mockReturnToMentra}})}))
+jest.mock("@/services/deployment", () => ({
+  useDeployment: () => ({
+    store: {returnToMentra: mockReturnToMentra, beginWorkspaceSelection: mockBeginWorkspaceSelection},
+  }),
+  readManagedSignInConfiguration: async () => mockManagedConfiguration,
+  managedSignInStart: jest.requireActual("@/services/deployment/managedSignIn").managedSignInStart,
+}))
 jest.mock("@mentra/engine", () => ({SETTINGS: {china_deployment: {key: "china"}}, useSetting: () => [true]}))
 jest.mock("@/contexts/DeeplinkContext", () => ({useDeeplink: () => ({processUrl: jest.fn()})}))
 jest.mock("@/i18n", () => ({translate: (key: string) => key}))
@@ -62,6 +70,26 @@ test("Log in uses the same deployment-gated navigation for native activation and
   await act(async () => fireEvent(getByText("login:logIn"), "accessibilityTap"))
   expect(mockPush).toHaveBeenCalledTimes(2)
   expect(mockShowAlert).toHaveBeenCalledWith("common:error", "Deployment unavailable", [{text: "common:ok"}])
+})
+
+test("a managed phone hides Mentra accounts and goes on to its company's sign-in, once", async () => {
+  mockManagedConfiguration = {workEmail: "person@company.example", hidePersonalSignIn: true}
+  try {
+    const screen = render(<LoginScreen />)
+    await act(async () => {})
+    expect(screen.queryByText("login:logIn")).toBeNull()
+    expect(mockBeginWorkspaceSelection).toHaveBeenCalledTimes(1)
+    expect(mockPush).toHaveBeenCalledWith("/auth/workspace", {managed: "person@company.example"})
+    screen.unmount()
+
+    // Back on the first screen, the person chooses for themselves.
+    mockPush.mockClear()
+    render(<LoginScreen />)
+    await act(async () => {})
+    expect(mockPush).not.toHaveBeenCalled()
+  } finally {
+    mockManagedConfiguration = {}
+  }
 })
 
 test("Forgot password opens the existing form through native activation and touch", () => {

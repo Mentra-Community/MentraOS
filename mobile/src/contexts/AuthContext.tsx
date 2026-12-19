@@ -2,16 +2,21 @@ import * as Sentry from "@sentry/react-native"
 import {FC, createContext, useContext, useEffect, useMemo, useState} from "react"
 
 import {SETTINGS, useSetting} from "@mentra/engine"
+import {cloudClientService} from "@mentra/engine-host-internal"
 import {
-  createDeploymentAuthProvider,
+  companySignInProvider,
   type DeploymentAuthProvider,
   type DeploymentAuthSession,
+  microsoftSignInProvider,
+  microsoftUserId,
   providerCleanupSettled,
   queueProviderCleanup,
+  signInWithCompanyAccount,
   useDeployment,
 } from "@/services/deployment"
 import {clearDeploymentDebugOverrides} from "@/services/deployment/debugOverrides"
 import {openAccountSettings, settleSignedOutAccountSettings} from "@/services/accountSettings"
+import mantle from "@/services/MantleManager"
 import {LogoutUtils} from "@/utils/LogoutUtils"
 import {hasStoredAccountSession} from "@/utils/auth/accountCredentials"
 import mentraAuth from "@/utils/auth/authClient"
@@ -24,6 +29,11 @@ interface AuthContextProps {
   loading: boolean
   logout: () => Promise<void>
   signInWorkspace: () => Promise<void>
+  /**
+   * Company sign-in on hosted Mentra: Microsoft's sign-in for this work email's company, then Core's first exchange.
+   * Rejects with a `CompanySignInRefusedError` when Microsoft or Core turns the person down.
+   */
+  signInWithCompany: (work: {email: string; domain: string}) => Promise<void>
   leaveWorkspace: (destination: "consumer" | "selector") => Promise<void>
 }
 
@@ -33,13 +43,14 @@ const AuthContext = createContext<AuthContextProps>({
   loading: true,
   logout: async () => {},
   signInWorkspace: async () => {},
+  signInWithCompany: async () => {},
   leaveWorkspace: async () => {},
 })
 
 function toMentraSession(session: DeploymentAuthSession | null): MentraAuthSession | null {
   if (!session) return null
   const {identity} = session
-  const id = `workspace:${identity.deploymentId}:${encodeURIComponent(identity.issuer)}:${identity.subject}`
+  const id = microsoftUserId(identity)
   return {
     token: session.accessToken,
     user: {
@@ -57,8 +68,9 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
   const [loading, setLoading] = useState(true)
   const [_authEmail, setAuthEmail] = useSetting(SETTINGS.auth_email.key)
   const {activeDeployment, selectionResolved, store} = useDeployment()
-  const workspaceAuth = useMemo<DeploymentAuthProvider | null>(
-    () => (activeDeployment.kind === "workspace" ? createDeploymentAuthProvider(activeDeployment) : null),
+  // The Microsoft sign-in this deployment is signed in with: a workspace's, or hosted Mentra's company sign-in.
+  const microsoftAuth = useMemo<DeploymentAuthProvider | null>(
+    () => microsoftSignInProvider(activeDeployment),
     [activeDeployment],
   )
 
@@ -102,14 +114,14 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
             applySession(null, false)
           }
         })
-    } else if (workspaceAuth && activeDeployment.kind === "workspace") {
+    } else if (microsoftAuth) {
       const allowTelemetry = activeDeployment.manifest.telemetry
-      unsubscribe = workspaceAuth.onStateChange((next) => applySession(toMentraSession(next), allowTelemetry))
-      void workspaceAuth
+      unsubscribe = microsoftAuth.onStateChange((next) => applySession(toMentraSession(next), allowTelemetry))
+      void microsoftAuth
         .getSession()
         .then((next) => applySession(toMentraSession(next), allowTelemetry))
         .catch((error) => {
-          console.warn("AuthContext: failed to restore workspace session", error)
+          console.warn("AuthContext: failed to restore the Microsoft session", error)
           applySession(null, allowTelemetry)
         })
     } else {
@@ -149,17 +161,57 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
       cancelled = true
       unsubscribe?.()
     }
-  }, [activeDeployment, selectionResolved, setAuthEmail, store, workspaceAuth])
+  }, [activeDeployment, selectionResolved, setAuthEmail, store, microsoftAuth])
 
   const signInWorkspace = async () => {
-    if (!workspaceAuth) throw new Error("No organization is active")
+    if (!microsoftAuth || activeDeployment.kind !== "workspace") throw new Error("No organization is active")
     setLoading(true)
     try {
       await providerCleanupSettled()
-      const next = toMentraSession(await workspaceAuth.signIn())
+      const next = toMentraSession(await microsoftAuth.signIn())
       setSession(next)
       setUser(next?.user ?? null)
-      if (activeDeployment.kind === "consumer" && next?.user?.email) setAuthEmail(next.user.email)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const signInWithCompany = async ({email, domain}: {email: string; domain: string}) => {
+    const provider = companySignInProvider()
+    setLoading(true)
+    try {
+      // A previous Microsoft account's sign-out must finish before MSAL stores this one.
+      await providerCleanupSettled()
+      const signedIn = await signInWithCompanyAccount({
+        signInToMicrosoft: () => provider.signIn({loginHint: email, domainHint: domain}),
+        enter: async (session) => {
+          // Hosted Mentra, signed in with the company: Engine exchanges this Microsoft sign-in's token at Core, and
+          // exchanges a fresh one each time Core refuses to renew the company session.
+          store.selectCompanySignIn({source: "microsoft", email: session.identity.email ?? email})
+          const next = toMentraSession(session)
+          if (next?.user?.id) openAccountSettings(next.user.id)
+          await mantle.init()
+        },
+        // Core's first exchange happens here, before the app opens, so a directory that isn't connected is told on
+        // the sign-in screens.
+        signInToCore: () => cloudClientService.signInToCore(),
+        undo: async () => {
+          try {
+            // The person never entered the app with this account: the phone keeps its glasses.
+            await LogoutUtils.performCompleteLogout({skipAuthSignOut: true, keepGlasses: true})
+            await queueProviderCleanup(provider)
+          } finally {
+            await store.returnToMentra()
+            setSession(null)
+            setUser(null)
+          }
+        },
+        forgetMicrosoftAccount: () => queueProviderCleanup(provider),
+      })
+      const next = toMentraSession(signedIn)
+      setSession(next)
+      setUser(next?.user ?? null)
+      if (next?.user?.email) setAuthEmail(next.user.email)
     } finally {
       setLoading(false)
     }
@@ -168,14 +220,16 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
   const logout = async () => {
     console.log("AuthContext: Starting logout process")
     try {
-      if (workspaceAuth && activeDeployment.kind === "workspace") {
+      if (microsoftAuth) {
         try {
           await LogoutUtils.performCompleteLogout({skipAuthSignOut: true})
-          await queueProviderCleanup(workspaceAuth)
+          // Sign-out removes the Microsoft account too, so the next person signs in with their own.
+          await queueProviderCleanup(microsoftAuth)
         } finally {
-          // Log out means leaving the workspace, including its cached manifest.
-          // A future same-workspace account switch must be a separate action.
-          await store.clearSelection()
+          // Log out of a workspace means leaving it, including its cached manifest; a future same-workspace
+          // account switch must be a separate action. A company sign-in leaves the phone on hosted Mentra.
+          if (activeDeployment.kind === "workspace") await store.clearSelection()
+          else await store.returnToMentra()
         }
       } else {
         await LogoutUtils.performCompleteLogout()
@@ -196,7 +250,7 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
   }
 
   const leaveWorkspace = async (destination: "consumer" | "selector") => {
-    const workspaceAuthToClear = workspaceAuth
+    const workspaceAuthToClear = microsoftAuth
 
     // Leaving the unauthenticated workspace screen must never be blocked by
     // native provider cleanup. Workspace activation and workspace logout have
@@ -214,7 +268,7 @@ export const AuthProvider: FC<{children: React.ReactNode}> = ({children}) => {
   }
 
   return (
-    <AuthContext.Provider value={{user, session, loading, logout, signInWorkspace, leaveWorkspace}}>
+    <AuthContext.Provider value={{user, session, loading, logout, signInWorkspace, signInWithCompany, leaveWorkspace}}>
       {children}
     </AuthContext.Provider>
   )

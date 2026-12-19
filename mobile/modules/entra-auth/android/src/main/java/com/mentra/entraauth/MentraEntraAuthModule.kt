@@ -1,6 +1,7 @@
 package com.mentra.entraauth
 
 import android.content.Context
+import android.content.RestrictionsManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Base64
@@ -22,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.AbstractMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MentraEntraAuthModule : Module() {
@@ -37,19 +39,25 @@ class MentraEntraAuthModule : Module() {
       }
     }
 
-    AsyncFunction("signIn") { configuration: Map<String, String>, scopes: List<String>, promise: Promise ->
+    AsyncFunction("signIn") {
+        configuration: Map<String, String>, scopes: List<String>, hints: Map<String, String>?, promise: Promise ->
       withApplication(configuration, promise) { app ->
         val activity = appContext.currentActivity
         if (activity == null) {
           promise.reject("ENTRA_NO_ACTIVITY", "No foreground activity is available", null)
           return@withApplication
         }
-        val parameters = AcquireTokenParameters.Builder()
+        val builder = AcquireTokenParameters.Builder()
           .startAuthorizationFromActivity(activity)
           .withScopes(scopes)
           .withCallback(interactiveCallback(promise))
-          .build()
-        app.acquireToken(parameters)
+        // The work email typed fills Microsoft's page in; its domain sends a federated company straight on to its own
+        // sign-in. They only route the request: the account is whoever signs in.
+        hints?.get("loginHint")?.takeIf { it.isNotBlank() }?.let { builder.withLoginHint(it) }
+        hints?.get("domainHint")?.takeIf { it.isNotBlank() }?.let {
+          builder.withAuthorizationQueryStringParameters(listOf(AbstractMap.SimpleEntry("domain_hint", it)))
+        }
+        app.acquireToken(builder.build())
       }
     }
 
@@ -60,6 +68,26 @@ class MentraEntraAuthModule : Module() {
           acquireSilent(app, configuration, account, scopes, forceRefresh == true, promise)
         }
       }
+    }
+
+    // What the company's device management set for sign-in (`res/xml/mentra_app_restrictions.xml`); empty when none.
+    AsyncFunction("getManagedSignInConfiguration") { promise: Promise ->
+      val context = appContext.reactContext?.applicationContext
+      val manager = context?.getSystemService(Context.RESTRICTIONS_SERVICE) as? RestrictionsManager
+      val restrictions = manager?.applicationRestrictions
+      if (restrictions == null) {
+        promise.resolve(emptyMap<String, Any?>())
+        return@AsyncFunction
+      }
+      val configuration = mutableMapOf<String, Any?>()
+      restrictions.getString("workEmail")?.takeIf { it.isNotBlank() }?.let { configuration["workEmail"] = it }
+      restrictions.getString("organizationAddress")?.takeIf { it.isNotBlank() }?.let {
+        configuration["organizationAddress"] = it
+      }
+      if (restrictions.containsKey("hidePersonalSignIn")) {
+        configuration["hidePersonalSignIn"] = restrictions.getBoolean("hidePersonalSignIn")
+      }
+      promise.resolve(configuration)
     }
 
     AsyncFunction("signOut") { configuration: Map<String, String>, promise: Promise ->
@@ -148,9 +176,14 @@ class MentraEntraAuthModule : Module() {
     val tenantId = Uri.parse(authorityUrl).pathSegments.firstOrNull()
       ?: throw IllegalArgumentException("authorityUrl must include a tenant")
     val redirectUri = "msauth://${context.packageName}/${Uri.encode(signatureHash(context))}"
-    val audience = JSONObject()
-      .put("type", "AzureADMyOrg")
-      .put("tenant_id", tenantId)
+    // `organizations` is Mentra's multitenant app (company sign-in): any work account. Otherwise one directory.
+    val audience = if (tenantId.equals("organizations", ignoreCase = true)) {
+      JSONObject().put("type", "AzureADMultipleOrgs")
+    } else {
+      JSONObject()
+        .put("type", "AzureADMyOrg")
+        .put("tenant_id", tenantId)
+    }
     val authority = JSONObject()
       .put("type", "AAD")
       .put("audience", audience)
@@ -213,7 +246,7 @@ class MentraEntraAuthModule : Module() {
     val parameters = AcquireTokenSilentParameters.Builder()
       .forAccount(account)
       .withScopes(scopes)
-      .fromAuthority(configuration.getValue("authorityUrl"))
+      .fromAuthority(silentAuthority(configuration.getValue("authorityUrl"), account))
       .forceRefresh(forceRefresh)
       .withCallback(object : SilentAuthenticationCallback {
         override fun onSuccess(authenticationResult: IAuthenticationResult) {
@@ -226,6 +259,16 @@ class MentraEntraAuthModule : Module() {
       })
       .build()
     app.acquireTokenSilentAsync(parameters)
+  }
+
+  /**
+   * A silent request asks the account's own directory. At `organizations` that is the directory it signed in to,
+   * which is also where the company's Conditional Access and a disabled account are checked.
+   */
+  private fun silentAuthority(authorityUrl: String, account: IAccount): String {
+    val tenant = Uri.parse(authorityUrl).pathSegments.firstOrNull()
+    if (!tenant.equals("organizations", ignoreCase = true)) return authorityUrl
+    return account.authority?.takeIf { it.isNotBlank() } ?: authorityUrl
   }
 
   private fun tokenMap(result: IAuthenticationResult): Map<String, Any?> =

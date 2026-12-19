@@ -67,9 +67,17 @@ export class SessionRevocationError extends CloudClientError {
  * truly dead" case on its own without inspecting status codes.
  */
 export class AuthExpiredError extends CloudClientError {
-  constructor(message = "Authentication expired; re-auth required") {
+  /**
+   * Core's OAuth `error` code when Core itself refused the request (a 400 or 401
+   * carrying one), such as `unauthorized_client` for a company directory that
+   * isn't connected; undefined otherwise. Core's description is never kept.
+   */
+  readonly code?: string;
+
+  constructor(message = "Authentication expired; re-auth required", options?: { code?: string }) {
     super(message);
     this.name = "AuthExpiredError";
+    this.code = options?.code;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }

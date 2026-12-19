@@ -56,7 +56,7 @@ import mentraAuth from "@/utils/auth/authClient"
 import {showAlert} from "@/utils/AlertUtils"
 import {translate} from "@/i18n"
 import {Buffer} from "@craftzdog/react-native-buffer"
-import {createDeploymentAuthProvider, deploymentStore} from "@/services/deployment"
+import {deploymentStore, microsoftSignInProvider, microsoftSource, microsoftUserId} from "@/services/deployment"
 
 // The background phone-location task + its tier control moved into island
 // (PhoneLocationService). MantleManager now drives it through the island service
@@ -439,39 +439,41 @@ class MantleManager {
     // start the runtime. The remaining work below is Mentra-app UI/v1-cloud
     // startup, not an island configuration seam.
     const deployment = deploymentStore.getActive()
-    const workspaceAuth = deployment.kind === "workspace" ? createDeploymentAuthProvider(deployment) : null
+    // A workspace's Microsoft sign-in, or hosted Mentra's company sign-in: Core gets its token from MSAL either way,
+    // and a refused refresh (company sessions renew only so) is answered by exchanging a fresh one silently.
+    const microsoftAuth = microsoftSignInProvider(deployment)
+    const microsoft = microsoftSource(deployment.manifest)
     engine.configure({
-      auth: workspaceAuth
+      auth: microsoftAuth
         ? {
-            getMeetingAccount: async () => {
-              const session = await workspaceAuth.getSession()
-              if (!session) throw new Error("Sign in to your organization to use Teams")
-              const {displayName, email} = session.identity
-              return {displayName, email}
-            },
-            getTeamsToken: async () => {
-              if (deployment.manifest.auth.mode !== "microsoft-entra") {
-                throw new Error("This organization does not have a Microsoft Entra identity")
-              }
-              return workspaceAuth.getAccessToken({scopes: deployment.manifest.auth.teamsScopes})
-            },
+            // Teams as the person needs Runtime to accept their directory: a workspace's own, and for company
+            // sign-in every connected one, which comes with Mentra Call's directory work. Until then a company
+            // account joins meetings as a guest, as a Mentra account does.
+            ...(deployment.kind === "workspace"
+              ? {
+                  getMeetingAccount: async () => {
+                    const session = await microsoftAuth.getSession()
+                    if (!session) throw new Error("Sign in to your organization to use Teams")
+                    const {displayName, email} = session.identity
+                    return {displayName, email}
+                  },
+                  getTeamsToken: async () => {
+                    if (!microsoft) throw new Error("This organization does not have a Microsoft Entra identity")
+                    return microsoftAuth.getAccessToken({scopes: microsoft.teamsScopes})
+                  },
+                }
+              : {}),
             getSubjectToken: async () => ({
-              token: await workspaceAuth.getAccessToken({
-                scopes:
-                  deployment.kind === "workspace" && deployment.manifest.auth.mode === "microsoft-entra"
-                    ? deployment.manifest.auth.sessionScopes
-                    : [],
-              }),
+              token: await microsoftAuth.getAccessToken({scopes: microsoft?.sessionScopes ?? []}),
               type: "oidc",
             }),
             getUserId: async () => {
-              const current = await workspaceAuth.getSession()
-              if (!current) throw new Error("engine.configure: no workspace identity available")
-              const {identity} = current
-              return `workspace:${identity.deploymentId}:${encodeURIComponent(identity.issuer)}:${identity.subject}`
+              const current = await microsoftAuth.getSession()
+              if (!current) throw new Error("engine.configure: no Microsoft identity available")
+              return microsoftUserId(current.identity)
             },
             onStateChange: (callback) => ({
-              unsubscribe: workspaceAuth.onStateChange((session) =>
+              unsubscribe: microsoftAuth.onStateChange((session) =>
                 callback(session ? "SIGNED_IN" : "SIGNED_OUT", session ? {token: session.accessToken ?? null} : null),
               ),
             }),

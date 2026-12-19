@@ -41,7 +41,8 @@ it("allows fresh enrollment and reselection through both configured workspace ad
     )
     expect(candidate.manifest.services.coreUrl).toBe(reference.services.coreUrl)
     expect(candidate.manifest.deploymentId).toBe(reference.deploymentId)
-    expect(candidate.manifest.auth).toEqual(reference.auth)
+    // A schema-v1 manifest names one sign-in source, which the app reads as a list of one.
+    expect(candidate.manifest.auth).toEqual([reference.auth])
   }
   expect(fetch).toHaveBeenCalledTimes(4)
   // Keep the shipped arbitrary-origin restriction; the server fixes its response.

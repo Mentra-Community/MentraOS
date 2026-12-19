@@ -19,6 +19,7 @@ export const cloudClientService: Record<string, unknown> = {
   getCoreSession: () => null,
   getDeploymentUserId: () => null,
   resolveCoreSession: async () => null,
+  signInToCore: async () => ({kind: "signed_in"}),
   onCoreSessionChanged: () => () => {},
   core: {
     supportProfile: {update: mock(async () => ({status: "accepted"}))},

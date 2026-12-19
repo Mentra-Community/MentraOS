@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Managed app configuration for company sign-in, set by a company's device management (Intune, for example).
+  Read by MentraEntraAuthModule.getManagedSignInConfiguration().
+-->
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+  <restriction
+    android:key="workEmail"
+    android:title="@string/mentra_restriction_work_email_title"
+    android:description="@string/mentra_restriction_work_email_description"
+    android:restrictionType="string" />
+  <restriction
+    android:key="organizationAddress"
+    android:title="@string/mentra_restriction_organization_address_title"
+    android:description="@string/mentra_restriction_organization_address_description"
+    android:restrictionType="string" />
+  <restriction
+    android:key="hidePersonalSignIn"
+    android:title="@string/mentra_restriction_hide_personal_title"
+    android:description="@string/mentra_restriction_hide_personal_description"
+    android:restrictionType="bool"
+    android:defaultValue="false" />
+</restrictions>

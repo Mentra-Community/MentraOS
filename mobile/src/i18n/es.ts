@@ -1326,11 +1326,34 @@ const es: LocaleTranslations = {
     or: "o",
     title: "Inicio de sesión de la organización",
     heading: "Conéctate a tu organización",
-    description: "Ingresa la dirección proporcionada por tu administrador de TI.",
+    description: "Ingresa tu correo de trabajo o la dirección que te dio tu administrador de TI.",
     connectAction: "Iniciar sesión en tu organización",
-    urlLabel: "Dirección de la organización",
-    urlPlaceholder: "empresa.example.com",
-    urlHelper: "Ejemplo: empresa.example.com",
+    urlLabel: "Correo de trabajo o dirección de la organización",
+    urlPlaceholder: "nombre@empresa.com",
+    urlHelper: "Ejemplo: nombre@empresa.com",
+    finding: "Buscando tu organización…",
+    invalidAddress: "Ingresa tu correo de trabajo o la dirección de tu organización.",
+    personalEmail: "Ese es un correo personal. Inicia sesión con él en la primera pantalla.",
+    backToSignIn: "Volver al inicio de sesión",
+    workAccountNotFound:
+      "No encontramos una cuenta de trabajo para {{domain}}. Pide a tu equipo de TI la dirección de tu organización o vuelve y usa una cuenta de Mentra.",
+    unsupportedCloud:
+      "Mentra aún no admite cuentas de Microsoft del Gobierno de EE. UU. Pide a tu equipo de TI la dirección de tu organización.",
+    discoveryUnavailable:
+      "No pudimos encontrar tu organización en este momento. Revisa tu conexión e inténtalo de nuevo.",
+    companySignInNotOffered:
+      "Aquí aún no se puede iniciar sesión con un correo de trabajo. Pide a tu equipo de TI la dirección de tu organización.",
+    notConnectedTitle: "{{domain}} aún no ha configurado Mentra",
+    notConnectedDescription:
+      "Tu equipo de TI debe conectar {{domain}} a Mentra para que puedas iniciar sesión con {{email}}. Solo necesita hacerlo una vez.",
+    notConnectedAskIt: "Pide a tu equipo de TI que conecte {{domain}} a Mentra en Mentra Portal.",
+    sendToItTeam: "Enviar a tu equipo de TI",
+    itAdmin: "Soy el administrador de TI",
+    useMentraAccount: "Usar una cuenta de Mentra",
+    connectShareMessage:
+      "Por favor, conecten {{domain}} a Mentra para que podamos iniciar sesión con nuestras cuentas de trabajo: {{url}}",
+    signInTo: "Iniciar sesión en {{name}}",
+    useAnotherEmail: "Usar otro correo o dirección de la organización",
     unknownResolutionError: "No pudimos cargar esta organización. Inténtalo de nuevo.",
     notFoundError:
       "No encontramos ninguna organización de Mentra en esa dirección. Revisa la dirección o consulta a tu administrador de TI.",
@@ -1365,6 +1388,13 @@ const es: LocaleTranslations = {
     signInFailedTitle: "No se pudo iniciar sesión",
     signInFailedDescription:
       "Microsoft no pudo iniciar tu sesión en esta organización. Inténtalo de nuevo o contacta a tu equipo de TI.",
+    notAllowedTitle: "Aún no tienes acceso a Mentra",
+    notAllowedDescription:
+      "Tu equipo de TI no le ha dado acceso a Mentra a {{email}}. Pídeles que te agreguen o inicia sesión con otra cuenta.",
+    refusedTitle: "No se pudo iniciar sesión en Mentra",
+    refusedDescription:
+      "Mentra no puede iniciar sesión con {{email}}. Pide a tu equipo de TI que revise tu cuenta o inicia sesión con otra.",
+    tryAnotherAccount: "Iniciar sesión con otra cuenta",
   },
   warning: {
     nonProdBackend: "Estás usando un backend que no es de producción.",

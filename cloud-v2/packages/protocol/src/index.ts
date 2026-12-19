@@ -21,4 +21,5 @@ export * from "./fleet";
 export * from "./miniapp-url";
 export * from "./miniapp-registry";
 export * from "./miniapp-configuration";
+export * from "./company-sign-in";
 export * from "./declared-age";

@@ -67,7 +67,10 @@ jest.mock("@/stores/navigation", () => ({
     {getState: () => mockNavigationState},
   ),
 }))
-jest.mock("@/services/deployment", () => ({useDeployment: () => mockDeployment}))
+jest.mock("@/services/deployment", () => ({
+  useDeployment: () => mockDeployment,
+  microsoftSource: () => ({mode: "microsoft-entra"}),
+}))
 jest.mock("@/utils/LogoutUtils", () => ({
   LogoutUtils: {performCompleteLogout: (...args: unknown[]) => mockLogout(...args)},
 }))

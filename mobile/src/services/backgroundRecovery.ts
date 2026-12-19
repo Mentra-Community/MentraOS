@@ -1,7 +1,7 @@
 import {engine} from "@mentra/engine"
 
 import mantle from "@/services/MantleManager"
-import {createDeploymentAuthProvider} from "@/services/deployment/auth"
+import {microsoftSignInProvider} from "@/services/deployment/auth"
 import {refreshWorkspaceManifest} from "@/services/deployment/refresh"
 import {deploymentStore} from "@/services/deployment/store"
 import mentraAuth from "@/utils/auth/authClient"
@@ -23,9 +23,10 @@ async function recover(): Promise<void> {
     return
   }
   const deployment = deploymentStore.getActive()
-  if (deployment.kind === "workspace") {
-    if (!(await createDeploymentAuthProvider(deployment).getSession())?.accessToken) {
-      console.warn("RECOVERY: workspace sign-in required")
+  const microsoft = microsoftSignInProvider(deployment)
+  if (microsoft) {
+    if (!(await microsoft.getSession())?.accessToken) {
+      console.warn("RECOVERY: Microsoft sign-in required")
       return
     }
   } else {

@@ -82,6 +82,13 @@ export interface CoreSessionChange {
  */
 export type FleetSendOutcome = FleetReportOutcome | {kind: "session_changed"} | {kind: "unauthorized"}
 
+/**
+ * What signing in to Core came to: Core took the host's credentials, Core refused them (`code` is Core's OAuth
+ * error, such as `unauthorized_client` or `invalid_grant`), or it could not be done for now (offline, Core
+ * unavailable, no subject token from the host, no Core configured), which says nothing about the credentials.
+ */
+export type CoreSignInOutcome = {kind: "signed_in"} | {kind: "refused"; code: string} | {kind: "unavailable"}
+
 const SESSION_CHANGED: FleetSendOutcome = {kind: "session_changed"}
 
 // Persistent cloud-disconnect detector: the cloud-client reconnect loop is infinite
@@ -1001,6 +1008,25 @@ export const cloudClientService = {
       return known
     }
     return currentCoreSession()
+  },
+
+  /**
+   * Sign in to Core now, through the client's own exchange or refresh (joining one already under way), and say what
+   * that came to. A host that has just signed someone in asks this before it enters the app, so a person Core will
+   * not have is told why on the sign-in screens rather than finding the app without a cloud.
+   */
+  async signInToCore(): Promise<CoreSignInOutcome> {
+    if (!client) this.init()
+    const c = client
+    if (!c?.core) return {kind: "unavailable"}
+    try {
+      await c.auth.getCoreToken()
+      return {kind: "signed_in"}
+    } catch (error) {
+      // Only Core's own refusal carries its code; a cleared session or a missing Core endpoint is no verdict.
+      if (error instanceof AuthExpiredError && error.code) return {kind: "refused", code: error.code}
+      return {kind: "unavailable"}
+    }
   },
 
   /** Subscribe to sign-ins, sign-outs and rebuilt clients. Returns an unsubscribe fn. */

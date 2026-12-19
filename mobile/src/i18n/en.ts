@@ -1285,11 +1285,32 @@ const en = {
     or: "or",
     title: "Organization sign-in",
     heading: "Connect to your organization",
-    description: "Enter the address provided by your IT administrator.",
+    description: "Enter your work email, or the address provided by your IT administrator.",
     connectAction: "Sign in to your organization",
-    urlLabel: "Organization address",
-    urlPlaceholder: "company.example.com",
-    urlHelper: "Example: company.example.com",
+    urlLabel: "Work email or organization address",
+    urlPlaceholder: "name@company.com",
+    urlHelper: "Example: name@company.com",
+    finding: "Finding your organization…",
+    invalidAddress: "Enter your work email, or your organization's address.",
+    personalEmail: "That's a personal email. Sign in with it on the first screen.",
+    backToSignIn: "Back to sign-in",
+    workAccountNotFound:
+      "We couldn't find a work account for {{domain}}. Ask your IT team for your organization address, or go back and use a Mentra account.",
+    unsupportedCloud:
+      "Mentra doesn't support US Government Microsoft accounts yet. Ask your IT team for your organization address.",
+    discoveryUnavailable: "We couldn't find your organization right now. Check your connection and try again.",
+    companySignInNotOffered:
+      "Signing in with a work email isn't available here yet. Ask your IT team for your organization address.",
+    notConnectedTitle: "{{domain}} hasn't set up Mentra yet",
+    notConnectedDescription:
+      "Your IT team needs to connect {{domain}} to Mentra before you can sign in with {{email}}. They only do it once.",
+    notConnectedAskIt: "Ask your IT team to connect {{domain}} to Mentra in the Mentra Portal.",
+    sendToItTeam: "Send to your IT team",
+    itAdmin: "I'm the IT admin",
+    useMentraAccount: "Use a Mentra account instead",
+    connectShareMessage: "Please connect {{domain}} to Mentra, so we can sign in with our work accounts: {{url}}",
+    signInTo: "Sign in to {{name}}",
+    useAnotherEmail: "Use another email or organization address",
     unknownResolutionError: "We couldn't load this organization. Try again.",
     notFoundError:
       "We couldn't find a Mentra organization at that address. Check the address or ask your IT administrator.",
@@ -1322,6 +1343,13 @@ const en = {
     noActiveWorkspace: "No organization is active.",
     signInFailedTitle: "Sign-in failed",
     signInFailedDescription: "Microsoft could not sign you in to this organization. Try again or contact your IT team.",
+    notAllowedTitle: "You don't have access to Mentra yet",
+    notAllowedDescription:
+      "Your IT team hasn't given {{email}} access to Mentra. Ask them to add you, or sign in with another account.",
+    refusedTitle: "Mentra couldn't sign you in",
+    refusedDescription:
+      "Mentra can't sign you in with {{email}}. Ask your IT team to check your account, or sign in with another one.",
+    tryAnotherAccount: "Sign in with another account",
   },
   warning: {
     nonProdBackend: "You are using a non-production backend.",

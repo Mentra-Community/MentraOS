@@ -1283,11 +1283,33 @@ const uk: LocaleTranslations = {
     or: "або",
     title: "Вхід для організації",
     heading: "Підключіться до своєї організації",
-    description: "Введіть адресу, яку надав ваш ІТ-адміністратор.",
+    description: "Введіть робочу електронну адресу або адресу, надану вашим ІТ-адміністратором.",
     connectAction: "Увійти у свою організацію",
-    urlLabel: "Адреса організації",
-    urlPlaceholder: "company.example.com",
-    urlHelper: "Приклад: company.example.com",
+    urlLabel: "Робоча пошта або адреса організації",
+    urlPlaceholder: "name@company.com",
+    urlHelper: "Приклад: name@company.com",
+    finding: "Шукаємо вашу організацію…",
+    invalidAddress: "Введіть робочу електронну адресу або адресу вашої організації.",
+    personalEmail: "Це особиста пошта. Щоб увійти з нею, поверніться на перший екран.",
+    backToSignIn: "Назад до входу",
+    workAccountNotFound:
+      "Не вдалося знайти робочий обліковий запис для {{domain}}. Запитайте адресу організації у свого ІТ-відділу або поверніться й увійдіть з обліковим записом Mentra.",
+    unsupportedCloud:
+      "Mentra поки не підтримує облікові записи Microsoft для державних установ США. Запитайте адресу організації у свого ІТ-відділу.",
+    discoveryUnavailable: "Зараз не вдалося знайти вашу організацію. Перевірте з’єднання та спробуйте ще раз.",
+    companySignInNotOffered:
+      "Вхід із робочою поштою тут поки недоступний. Запитайте адресу організації у свого ІТ-відділу.",
+    notConnectedTitle: "Для {{domain}} ще не налаштовано Mentra",
+    notConnectedDescription:
+      "Щоб ви могли ввійти з адресою {{email}}, ваш ІТ-відділ має підключити {{domain}} до Mentra. Це потрібно зробити лише раз.",
+    notConnectedAskIt: "Попросіть свій ІТ-відділ підключити {{domain}} до Mentra в Mentra Portal.",
+    sendToItTeam: "Надіслати ІТ-відділу",
+    itAdmin: "Я ІТ-адміністратор",
+    useMentraAccount: "Увійти з обліковим записом Mentra",
+    connectShareMessage:
+      "Підключіть, будь ласка, {{domain}} до Mentra, щоб ми могли входити з робочими обліковими записами: {{url}}",
+    signInTo: "Увійти до {{name}}",
+    useAnotherEmail: "Використати іншу пошту або адресу організації",
     unknownResolutionError: "Не вдалося завантажити цю організацію. Спробуйте ще раз.",
     notFoundError:
       "За цією адресою не знайдено організації Mentra. Перевірте адресу або зверніться до ІТ-адміністратора.",
@@ -1321,6 +1343,13 @@ const uk: LocaleTranslations = {
     signInFailedTitle: "Не вдалося увійти",
     signInFailedDescription:
       "Microsoft не вдалося виконати ваш вхід у цю організацію. Спробуйте ще раз або зверніться до ІТ-відділу.",
+    notAllowedTitle: "У вас ще немає доступу до Mentra",
+    notAllowedDescription:
+      "Ваша ІТ-команда ще не надала {{email}} доступу до Mentra. Попросіть її додати вас або ввійдіть з іншим обліковим записом.",
+    refusedTitle: "Не вдалося ввійти в Mentra",
+    refusedDescription:
+      "Не вдається ввійти в Mentra з {{email}}. Попросіть вашу ІТ-команду перевірити ваш обліковий запис або ввійдіть з іншим.",
+    tryAnotherAccount: "Увійти з іншим обліковим записом",
   },
   warning: {
     nonProdBackend: "Ви використовуєте непродакшн-бекенд.",

@@ -421,6 +421,35 @@ describe("the Core session", () => {
     expect(await cloudClientService.resolveCoreSession()).toEqual({coreUrl: CORE_X, mentraUserId: "kept-account"})
   })
 
+  test("signInToCore says Core took the credentials", async () => {
+    cloudClientService.init()
+    await settle()
+    expect(await cloudClientService.signInToCore()).toEqual({kind: "signed_in"})
+  })
+
+  test("signInToCore passes on Core's refusal code", async () => {
+    nextTokenMode = new AuthExpiredError("exchange request failed with status 401", {code: "unauthorized_client"})
+    cloudClientService.init()
+    await settle()
+    expect(await cloudClientService.signInToCore()).toEqual({kind: "refused", code: "unauthorized_client"})
+  })
+
+  test.each([
+    ["Core is unavailable", () => new AuthUnavailableError("exchange could not be completed; try again later")],
+    ["the host could not hand over a subject token", () => new Error("engine.configure: no subject token available")],
+    ["the session was cleared, which is no verdict from Core", () => new AuthExpiredError("auth session was cleared")],
+  ])("signInToCore is unavailable, not refused, when %s", async (_why, error) => {
+    nextTokenMode = error()
+    cloudClientService.init()
+    await settle()
+    expect(await cloudClientService.signInToCore()).toEqual({kind: "unavailable"})
+  })
+
+  test("signInToCore is unavailable without a Core", async () => {
+    endpoints.current = {runtime: RUNTIME}
+    expect(await cloudClientService.signInToCore()).toEqual({kind: "unavailable"})
+  })
+
   test("resolveCoreSession answers with no account when Core refused the credentials", async () => {
     nextTokenMode = new AuthExpiredError()
     cloudClientService.init()

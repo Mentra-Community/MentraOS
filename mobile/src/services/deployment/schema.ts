@@ -24,7 +24,7 @@ const miniappConfiguration = z
     "Miniapp configuration may contain at most 16 KiB",
   )
 
-const authSchema = z.discriminatedUnion("mode", [
+const authSourceSchema = z.discriminatedUnion("mode", [
   z.object({mode: z.literal("mentra-account")}).strict(),
   z
     .object({
@@ -35,6 +35,19 @@ const authSchema = z.discriminatedUnion("mode", [
       teamsScopes: z.array(z.string().min(1)),
     })
     .strict(),
+])
+
+// A list of sign-in sources. Schema v1 manifests give one source as an object, which reads as a list of one, so
+// every Private Cloud manifest keeps working unchanged.
+const authSchema = z.union([
+  authSourceSchema.transform((source) => [source]),
+  z
+    .array(authSourceSchema)
+    .min(1)
+    .max(8)
+    .refine((sources) => new Set(sources.map((source) => source.mode)).size === sources.length, {
+      message: "A deployment lists each sign-in source once",
+    }),
 ])
 
 export const deploymentManifestSchema = z

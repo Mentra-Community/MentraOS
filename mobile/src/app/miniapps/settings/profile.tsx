@@ -16,6 +16,7 @@ import {translate} from "@/i18n"
 import {useDeployment} from "@/services/deployment"
 import {ThemedStyle} from "@/theme"
 import showAlert from "@/utils/AlertUtils"
+import {profileAccountActions} from "@/utils/auth/accountActions"
 import mentraAuth from "@/utils/auth/authClient"
 import {mapAuthError} from "@/utils/auth/authErrors"
 import {askToForgetIosPairing} from "@/utils/pairing/iosStaleBond"
@@ -51,6 +52,7 @@ export default function ProfileSettingsPage() {
     : null
 
   const workspaceName = activeDeployment.manifest.displayName
+  const accountActions = profileAccountActions(activeDeployment, userData?.provider)
 
   const handleRequestDataExport = () => {
     console.log("Profile: Navigating to data export screen")
@@ -254,7 +256,7 @@ export default function ProfileSettingsPage() {
             <Group>
               <RouteButton label={translate("profileSettings:name")} text={userData.fullName || "N/A"} />
               <RouteButton label={translate("profileSettings:email")} text={userData.email || "N/A"} />
-              {activeDeployment.kind === "consumer" && (
+              {accountActions.createdAt && (
                 <RouteButton
                   label={translate("profileSettings:createdAt")}
                   text={userData.createdAt ? new Date(userData.createdAt).toLocaleString() : "N/A"}
@@ -265,20 +267,16 @@ export default function ProfileSettingsPage() {
             <Spacer height={theme.spacing.s6} />
 
             <Group title={translate("account:appSettings")}>
-              {activeDeployment.kind === "consumer" &&
-                userData.provider !== "google" &&
-                userData.provider !== "apple" && (
-                  <RouteButton label={translate("profileSettings:changePassword")} onPress={handleChangePassword} />
-                )}
-              {activeDeployment.kind === "consumer" &&
-                userData.provider !== "google" &&
-                userData.provider !== "apple" && (
-                  <RouteButton label={translate("profileSettings:changeEmail")} onPress={handleChangeEmail} />
-                )}
-              {activeDeployment.kind === "consumer" && (
+              {accountActions.changePassword && (
+                <RouteButton label={translate("profileSettings:changePassword")} onPress={handleChangePassword} />
+              )}
+              {accountActions.changeEmail && (
+                <RouteButton label={translate("profileSettings:changeEmail")} onPress={handleChangeEmail} />
+              )}
+              {accountActions.requestDataExport && (
                 <RouteButton label={translate("profileSettings:requestDataExport")} onPress={handleRequestDataExport} />
               )}
-              {activeDeployment.kind === "consumer" && (
+              {accountActions.deleteAccount && (
                 <RouteButton
                   label={translate("profileSettings:deleteAccount")}
                   onPress={handleDeleteAccount}

@@ -211,45 +211,45 @@ export function validateDeploymentManifest(
   for (const url of allConfiguredUrls(manifest)) {
     secureUrlOrigin(url, allowInsecureLocalhost)
   }
-  if (manifest.auth.mode !== "microsoft-entra") {
+  // Schema v1 qualifies one sign-in for a workspace: its own Microsoft Entra tenant.
+  const [auth] = manifest.auth
+  if (manifest.auth.length !== 1 || auth?.mode !== "microsoft-entra") {
     throw new DeploymentResolutionError(
       "This Mentra App release does not support the organization authentication mode.",
       "invalid-manifest",
     )
   }
-  if (manifest.auth.mode === "microsoft-entra") {
-    const authority = new URL(manifest.auth.authorityUrl)
-    const authoritySegments = authority.pathname.split("/").filter(Boolean)
-    const tenant = authoritySegments[0]
-    if (
-      authority.origin !== "https://login.microsoftonline.com" ||
-      authoritySegments.length !== 1 ||
-      !tenant ||
-      tenant === "common" ||
-      tenant === "organizations" ||
-      tenant === "consumers"
-    ) {
-      throw new DeploymentResolutionError("Microsoft Entra authority must name an exact tenant.", "invalid-manifest")
-    }
-    if (!manifest.auth.sessionScopes.every((scope) => /^api:\/\/[0-9a-f-]{36}\/[a-zA-Z0-9._-]+$/i.test(scope))) {
-      throw new DeploymentResolutionError("Session scopes must target an application API scope.", "invalid-manifest")
-    }
-    const teamsScopes = new Set(manifest.auth.teamsScopes)
-    const validTeamsScopes =
-      teamsScopes.size === manifest.auth.teamsScopes.length &&
-      [...teamsScopes].every((scope) => REQUIRED_ACS_TEAMS_SCOPES.has(scope))
-    if (!validTeamsScopes) {
-      throw new DeploymentResolutionError(
-        "Microsoft Teams scopes are not supported by deployment schema v1.",
-        "invalid-manifest",
-      )
-    }
-    if (manifest.features.nativeMeetings && [...REQUIRED_ACS_TEAMS_SCOPES].some((scope) => !teamsScopes.has(scope))) {
-      throw new DeploymentResolutionError(
-        "Native Teams meetings require the Teams calling and chat delegated scopes.",
-        "invalid-manifest",
-      )
-    }
+  const authority = new URL(auth.authorityUrl)
+  const authoritySegments = authority.pathname.split("/").filter(Boolean)
+  const tenant = authoritySegments[0]
+  if (
+    authority.origin !== "https://login.microsoftonline.com" ||
+    authoritySegments.length !== 1 ||
+    !tenant ||
+    tenant === "common" ||
+    tenant === "organizations" ||
+    tenant === "consumers"
+  ) {
+    throw new DeploymentResolutionError("Microsoft Entra authority must name an exact tenant.", "invalid-manifest")
+  }
+  if (!auth.sessionScopes.every((scope) => /^api:\/\/[0-9a-f-]{36}\/[a-zA-Z0-9._-]+$/i.test(scope))) {
+    throw new DeploymentResolutionError("Session scopes must target an application API scope.", "invalid-manifest")
+  }
+  const teamsScopes = new Set(auth.teamsScopes)
+  const validTeamsScopes =
+    teamsScopes.size === auth.teamsScopes.length &&
+    [...teamsScopes].every((scope) => REQUIRED_ACS_TEAMS_SCOPES.has(scope))
+  if (!validTeamsScopes) {
+    throw new DeploymentResolutionError(
+      "Microsoft Teams scopes are not supported by deployment schema v1.",
+      "invalid-manifest",
+    )
+  }
+  if (manifest.features.nativeMeetings && [...REQUIRED_ACS_TEAMS_SCOPES].some((scope) => !teamsScopes.has(scope))) {
+    throw new DeploymentResolutionError(
+      "Native Teams meetings require the Teams calling and chat delegated scopes.",
+      "invalid-manifest",
+    )
   }
 }
 

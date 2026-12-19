@@ -580,12 +580,16 @@ describe("the first-use exchange", () => {
   }
 
   for (const [name, refusal] of EXCHANGE_REFUSALS) {
-    test(`Core's ${name} refusal is an AuthExpiredError, without a notification`, async () => {
+    test(`Core's ${name} refusal is an AuthExpiredError carrying Core's code, without a notification`, async () => {
       const t = harness({refreshToken: null, respond: () => refusal()})
 
       const error = await t.auth.getCoreToken().catch((e) => e)
       expect(error).toBeInstanceOf(AuthExpiredError)
       expect(error).not.toBeInstanceOf(AuthUnavailableError)
+      // The host tells its refusals apart by Core's OAuth code; Core's description is never kept.
+      expect((error as AuthExpiredError).code).toBe(name.split(" ")[1])
+      const {error_description} = (await refusal().json()) as {error_description: string}
+      expect((error as Error).message).not.toContain(error_description)
       expect(t.expired).toBe(0)
       expect(await t.storage.get(KEY)).toBeNull()
     })
