@@ -3,7 +3,8 @@
 import {afterEach, beforeEach, describe, expect, jest, test} from "bun:test"
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
 
-import {type Live2AsgRequestType, type Live2AsgStep, runLive2AsgStep} from "../live2AsgUpdate"
+import {GLASSES_SPARE_BYTES, type Live2AsgRequestType, type Live2AsgStep, runLive2AsgStep} from "../live2AsgUpdate"
+import {OtaCopyError} from "../OtaErrorMapping"
 
 const systemSha = "a".repeat(64)
 const clientSha = "b".repeat(64)
@@ -34,7 +35,8 @@ function glasses({
   clientRestartsOn,
   engineError,
   loseFirstReboot,
-}: {installError?: string; clientRestartsOn?: string; engineError?: number; loseFirstReboot?: boolean} = {}) {
+  freeBytes,
+}: {installError?: string; clientRestartsOn?: string; engineError?: number; loseFirstReboot?: boolean; freeBytes?: number} = {}) {
   const g = {
     asg: 306000255 as unknown,
     system: "306000259",
@@ -68,7 +70,14 @@ function glasses({
     }
     switch (type) {
       case "state":
-        return {asg: g.asg, system: g.system, slot: g.slot, engine: {...g.engine}, files: [...g.files]}
+        return {
+          asg: g.asg,
+          system: g.system,
+          slot: g.slot,
+          engine: {...g.engine},
+          files: [...g.files],
+          ...(freeBytes === undefined ? {} : {free_bytes: freeBytes}),
+        }
       case "download":
         onProgress?.({bytes: (body.size as number) / 2})
         await new Promise((resolve) => setTimeout(resolve, 10_000))
@@ -169,6 +178,24 @@ afterEach(() => {
 })
 
 describe("runLive2AsgStep", () => {
+  test("glasses without room for the image are told how much to free, before anything is downloaded", async () => {
+    const {g, request} = glasses({freeBytes: systemStep.size - 50 * 1024 * 1024})
+    const failure = await settle(runLive2AsgStep(systemStep, run(request).run)).catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(OtaCopyError)
+    expect(failure).toMatchObject({copyKey: "ota:errorGlassesStorage", copyValues: {mb: "150"}, code: "insufficient_storage"})
+    expect((failure as Error).message).toBe(
+      "Your glasses need 150 MB more free space for this update. Delete photos or videos from them, then try again.",
+    )
+    expect(g.requests.map((q) => q.type)).toEqual(["state"])
+  })
+
+  test("glasses with room for the image and its spare download it", async () => {
+    const {g, request} = glasses({freeBytes: systemStep.size + GLASSES_SPARE_BYTES})
+    await settle(runLive2AsgStep(systemStep, run(request).run))
+    expect(g.system).toBe(systemStep.version)
+  })
+
   test("system: downloads, installs, follows the engine to its reboot, and completes on the new system", async () => {
     const {g, request} = glasses()
     const r = run(request)

@@ -40,6 +40,31 @@ export const OTA_GLASSES_ERROR_COPY_KEYS: Readonly<Record<string, string>> = {
 }
 
 export const OTA_ERROR_UNKNOWN_GLASSES_COPY_KEY = "ota:errorGlassesUnknown"
+/** Mentra Live 2 glasses lack the room for an update's download: `{{mb}}` more MB to free. */
+export const OTA_ERROR_GLASSES_STORAGE_COPY_KEY = "ota:errorGlassesStorage"
+
+/**
+ * A failure the phone found, with the copy a person reads: `copyKey` with `copyValues` in it
+ * (`{{name}}`), and `code` for the status and support when it has one.
+ */
+export class OtaCopyError extends Error {
+  constructor(
+    readonly copyKey: string | null,
+    readonly copyValues: Readonly<Record<string, string>> = {},
+    message = copyKey ? otaCopy(copyKey, copyValues) : "",
+    readonly code?: string,
+  ) {
+    super(message)
+    this.name = "OtaCopyError"
+  }
+}
+
+/** The English copy for `key`, with `values` in its `{{name}}` places. */
+export function otaCopy(key: string, values: Readonly<Record<string, string>> = {}): string {
+  let copy = OTA_ERROR_ENGLISH_COPY[key] ?? key
+  for (const [name, value] of Object.entries(values)) copy = copy.replaceAll(`{{${name}}}`, value)
+  return copy
+}
 export const OTA_ERROR_GENERIC_COPY_KEY = "ota:errorGeneric"
 export const OTA_ERROR_BES_RESTART_REQUIRED_COPY_KEY = "ota:errorBesRestartRequired"
 /** Mentra Live 2's BES stayed silent after its update's Apply: only a power cycle brings it back. */
@@ -133,6 +158,8 @@ export const OTA_ERROR_ENGLISH_COPY: Readonly<Record<string, string>> = {
   "ota:errorSslError": "Secure connection failed — try a different Wi-Fi network",
   "ota:errorDownloadFailed": "The update could not be downloaded to your glasses. Please try again.",
   "ota:errorInsufficientStorage": "Not enough storage on your glasses — free up space before trying again",
+  "ota:errorGlassesStorage":
+    "Your glasses need {{mb}} MB more free space for this update. Delete photos or videos from them, then try again.",
   "ota:errorFirmwareTooLarge": "Firmware file is unexpectedly large — please contact support",
   "ota:errorFirmwareVerifyFailed": "Firmware verification failed — please try again or contact support",
   "ota:errorApkVerifyFailed": "Update verification failed — please try again or contact support",

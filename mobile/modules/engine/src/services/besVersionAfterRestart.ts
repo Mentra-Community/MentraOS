@@ -6,7 +6,7 @@
  * Until then nothing is known: a failure says the version wasn't confirmed, never the cached one.
  */
 import {isGlassesConnected, useGlassesStore} from "../stores/glasses"
-import {OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY, OTA_ERROR_ENGLISH_COPY} from "./OtaErrorMapping"
+import {OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY, OtaCopyError} from "./OtaErrorMapping"
 
 export type BesVersionAfterRestart = {
   /** The BES version reported since the restart, or null when none has been. */
@@ -38,29 +38,17 @@ export function watchBesVersionAfterRestart(): BesVersionAfterRestart {
   }
 }
 
-/** The BES update's failure against `target`, with the copy key of what a person should do. */
-export class BesNotVerifiedError extends Error {
-  constructor(
-    message: string,
-    readonly copyKey: string | null,
-  ) {
-    super(message)
-    this.name = "BesNotVerifiedError"
-  }
-}
-
-/** Why the BES update failed its check against `target`, from what the glasses did since. */
-export function besNotVerified(reports: BesVersionAfterRestart, target: string): BesNotVerifiedError {
+/** Why the BES update failed its check against `target`, from what the glasses did since, with the
+ * copy key of what a person should do when there is one. */
+export function besNotVerified(reports: BesVersionAfterRestart, target: string): OtaCopyError {
   const reported = reports.reported()
   if (reported)
-    return new BesNotVerifiedError(`BES update did not take: the glasses report ${reported}, expected ${target}`, null)
+    return new OtaCopyError(null, {}, `BES update did not take: the glasses report ${reported}, expected ${target}`)
   // A BES that stays silent after its Apply needs a power cycle; Retry then finds where it is.
-  if (!reports.cameBack()) {
-    const key = OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY
-    return new BesNotVerifiedError(OTA_ERROR_ENGLISH_COPY[key], key)
-  }
-  return new BesNotVerifiedError(
-    `BES update not confirmed: the BES hasn't reported its version since it restarted (expected ${target})`,
+  if (!reports.cameBack()) return new OtaCopyError(OTA_ERROR_BES_DID_NOT_COME_BACK_COPY_KEY)
+  return new OtaCopyError(
     null,
+    {},
+    `BES update not confirmed: the BES hasn't reported its version since it restarted (expected ${target})`,
   )
 }

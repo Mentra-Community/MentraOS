@@ -69,6 +69,8 @@ export type MentraLiveOtaError = {
    * Optional so host code that builds this type by hand keeps compiling; the hook always sets it.
    */
   copyKey?: string | null
+  /** The values in `copyKey`'s `{{name}}` places, for its translation. */
+  copyValues?: Readonly<Record<string, string>>
   /**
    * Raw failure code reported by the glasses (`ota_status.error`), for support. Null when the
    * failure originated on the phone. Optional for the same source-compatibility reason.
@@ -902,12 +904,14 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
     // copy (unknown codes get the generic glasses-error copy rather than the raw code).
     let displayedError: string
     let copyKey: string | null
+    let copyValues: Readonly<Record<string, string>> = {}
     if (requiresGlassesReboot) {
       displayedError = BES_INSTALL_RESTART_MESSAGE
       copyKey = OTA_ERROR_BES_RESTART_REQUIRED_COPY_KEY
     } else if (installSnapshot.errorMsg) {
       displayedError = installSnapshot.errorMsg
       copyKey = installSnapshot.errorCopyKey ?? null
+      copyValues = installSnapshot.errorCopyValues ?? {}
     } else {
       displayedError = getOtaErrorMessage(glassesCode)
       copyKey = otaErrorCopyKey(glassesCode)
@@ -920,6 +924,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
             code: requiresGlassesReboot ? "bes_restart_required" : "install_failed",
             message: displayedError,
             copyKey,
+            copyValues,
             glassesCode,
           }
         : null

@@ -169,7 +169,7 @@ const componentCopyKey = {
  */
 function failureMessage(error: MentraLiveOtaError | null, translate: MentraLiveOtaFlowTranslate): string {
   if (!error) return translate("ota:errorGeneric")
-  return error.copyKey ? translate(error.copyKey) : error.message
+  return error.copyKey ? translate(error.copyKey, {...error.copyValues}) : error.message
 }
 
 function defaultTranslate(key: string, options?: Record<string, string>): string {

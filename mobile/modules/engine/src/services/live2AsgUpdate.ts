@@ -9,6 +9,7 @@
  */
 import type {OtaStatus} from "@mentra/bluetooth-sdk"
 import type {OtaCheckCurrentGlassesResult, VersionInfo, VersionJson} from "./OtaUpdateCheckService"
+import {OTA_ERROR_GLASSES_STORAGE_COPY_KEY, OtaCopyError} from "./OtaErrorMapping"
 
 export const PHONE_ASG_SESSION_ID = "phone-asg-update"
 
@@ -72,11 +73,29 @@ export type Live2AsgRun = {
   isCurrent(): boolean
 }
 
-type Live2State = {
+export type Live2State = {
   asg?: unknown
   system?: unknown
   slot?: unknown
   engine?: {status?: unknown; progress?: unknown; last_error?: unknown}
+  /** Images already downloaded, by sha256. */
+  files?: unknown
+  /** Bytes free where a download goes: the storage that holds the person's photos and videos. */
+  free_bytes?: unknown
+}
+
+const MB = 1024 * 1024
+/** Room the glasses keep beside a download, for their camera and Android while it runs. */
+export const GLASSES_SPARE_BYTES = 100 * MB
+
+/**
+ * The bytes the glasses must free before downloading `step`'s image, or 0. Glasses that hold it
+ * already need none, and a glasses app that doesn't report its free space can't be checked.
+ */
+export function storageShortfall(state: Live2State, step: Live2AsgStep): number {
+  if (typeof state.free_bytes !== "number") return 0
+  if (Array.isArray(state.files) && state.files.includes(step.sha256)) return 0
+  return Math.max(0, step.size + GLASSES_SPARE_BYTES - state.free_bytes)
 }
 
 /** The step the check planned for the glasses' handlers, or null when it planned none. */
@@ -178,6 +197,14 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
   if (running(state) === step.version) {
     publish("install", 100, "complete")
     return
+  }
+
+  // The image goes where the person's photos and videos are: a full system package is about
+  // 400 MB. Refused before a byte is written, never part way.
+  const short = storageShortfall(state, step)
+  if (short > 0) {
+    const mb = String(Math.ceil(short / MB))
+    throw new OtaCopyError(OTA_ERROR_GLASSES_STORAGE_COPY_KEY, {mb}, undefined, "insufficient_storage")
   }
 
   // Downloaded files are wiped when the ASG client starts: fetch right before installing.

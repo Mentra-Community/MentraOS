@@ -23,7 +23,7 @@ import GlobalEventEmitter from "../utils/GlobalEventEmitter"
 import {isGlassesConnected, useGlassesStore} from "../stores/glasses"
 import {refreshOtaManifestUrl, resolveOtaManifestUrl} from "./otaManifestUrl"
 import {hotspotOtaTransport, type HotspotOtaPhase} from "./HotspotOtaTransport"
-import {OTA_ERROR_ENGLISH_COPY, phoneOtaErrorCopyKey} from "./OtaErrorMapping"
+import {OTA_ERROR_ENGLISH_COPY, OtaCopyError, phoneOtaErrorCopyKey} from "./OtaErrorMapping"
 import type {OtaArtifactFailure} from "./OtaArtifactFailure"
 import {waitForOtaInternet} from "./OtaInternetRecovery"
 import {getConfigValues} from "../runtime/bootstrap"
@@ -46,7 +46,6 @@ import {currentOtaModelProfile} from "./currentOtaModelProfile"
 import {hotspotOtaVersionFor, isPhoneOtaProfile} from "./otaModelProfile"
 import {installBesOverPhoneBle, PHONE_BES_SESSION_ID, routesBesOverPhoneBle} from "./phoneBesBleOta"
 import {
-  BesNotVerifiedError,
   besNotVerified,
   watchBesVersionAfterRestart,
   type BesVersionAfterRestart,
@@ -214,6 +213,8 @@ export interface OtaInstallSnapshot {
   displayState: DisplayState
   errorMsg: string
   errorCopyKey?: string | null
+  /** The values in `errorCopyKey`'s `{{name}}` places. */
+  errorCopyValues?: Readonly<Record<string, string>>
   continueButtonDisabled: boolean
   connected: boolean
   otaStatus: OtaStatus | null
@@ -291,6 +292,7 @@ class OtaInstallCoordinator {
   // Genuinely session-local state (was component state/refs).
   private errorMsg = ""
   private errorCopyKey: string | null = null
+  private errorCopyValues: Readonly<Record<string, string>> = {}
   private reportAttemptId = `${Date.now()}-0`
   private reportAttemptSequence = 0
   private finishCompletion: {attemptId: string; deviceRevision: number; promise: Promise<void>} | null = null
@@ -710,6 +712,7 @@ class OtaInstallCoordinator {
       displayState,
       errorMsg: this.errorMsg,
       errorCopyKey: this.errorCopyKey,
+      errorCopyValues: this.errorCopyValues,
       // Keep Continue disabled while the expected BES reboot is still in flight.
       continueButtonDisabled: this.continueButtonDisabled || this.besRestartRecovery === "awaiting",
       connected,
@@ -797,6 +800,7 @@ class OtaInstallCoordinator {
     this.phoneLegs = null
     this.errorMsg = ""
     this.errorCopyKey = null
+    this.errorCopyValues = {}
     this.versionChangeReconnected = false
     this.sawReconnectEdge = false
     this.continueButtonDisabled = false
@@ -893,10 +897,16 @@ class OtaInstallCoordinator {
     })
   }
 
-  private setErrorMsg(next: string, failureReason?: OtaFailureReason, copyKey: string | null = null): void {
+  private setErrorMsg(
+    next: string,
+    failureReason?: OtaFailureReason,
+    copyKey: string | null = null,
+    copyValues: Readonly<Record<string, string>> = {},
+  ): void {
     if (this.errorMsg === next && this.errorCopyKey === copyKey) return
     this.errorMsg = next
     this.errorCopyKey = copyKey
+    this.errorCopyValues = copyValues
     if (next && failureReason) this.reportFailure(failureReason)
     this.emitInternalChange()
     this.react()
@@ -1572,7 +1582,7 @@ class OtaInstallCoordinator {
       this.clearLive2VersionCheck()
       const failure = besNotVerified(check.reports, check.target)
       console.warn(`[OTA_PROGRESS] Live 2 ${check.step} not verified: ${failure.message}`)
-      this.setErrorMsg(failure.message, "device_failed", failure.copyKey)
+      this.setErrorMsg(failure.message, "device_failed", failure.copyKey, failure.copyValues)
     }, deadlineMs)
   }
 
@@ -2136,10 +2146,10 @@ class OtaInstallCoordinator {
       stepPercent: current?.stepPercent ?? 0,
       overallPercent: current?.overallPercent ?? 0,
       status: "failed",
-      error: message,
+      error: (err instanceof OtaCopyError && err.code) || message,
     }
-    const copyKey = err instanceof BesNotVerifiedError ? err.copyKey : null
-    if (this.attached) this.setErrorMsg(message, "device_failed", copyKey)
+    const copy = err instanceof OtaCopyError ? err : null
+    if (this.attached) this.setErrorMsg(message, "device_failed", copy?.copyKey ?? null, copy?.copyValues)
     void this.teardownHotspotTransport().catch(() => {})
   }
 
