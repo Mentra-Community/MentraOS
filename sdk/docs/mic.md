@@ -34,7 +34,8 @@ const unsubAudio = session.mic.onAudioChunk((data) => {
   decodeAndProcess(data.data, data.format, data.sampleRate)
 })
 
-// Optional: control glasses-side mic gates (Mentra Live)
+// Optional Mentra Live hardware preferences. The subscription above works
+// independently. A raw PCM consumer keeps the hardware VAD gate off.
 await session.mic.setVoiceActivityDetectionEnabled(true)
 await session.mic.setLoudnessGateEnabled(true)
 
@@ -78,8 +79,11 @@ if (!session.mic.hasPermission) {
 
 ### `onVoiceActivity(handler)` — `UnsubscribeFn`
 
-Subscribes to voice activity detection (VAD) events. `data.status` is
-`true` while the user is speaking, `false` when silent.
+The phone runs voice activity detection while a miniapp subscribes. The
+handler receives speech transitions, so you can detect the end of a turn even
+when PCM chunks keep arriving. Subscribe directly. Calling
+`setVoiceActivityDetectionEnabled(true)` is unnecessary for these events.
+A gap in microphone audio also counts as silence.
 
 **Handler signature:** `(data: VadData) => void`
 
@@ -87,6 +91,10 @@ Subscribes to voice activity detection (VAD) events. `data.status` is
 interface VadData {
   /** True while the user is speaking (voice detected), false when silent. */
   status: boolean
+  /** Time already silent at the transition, or zero when speech starts. */
+  silentForMs?: number
+  /** Unix time of the transition in milliseconds, when reported by the host. */
+  timestamp?: number
 }
 ```
 
@@ -124,6 +132,11 @@ setting and continuous-audio requirements from other consumers. When the user
 turns that setting off, a miniapp cannot enable VAD. When it is on, miniapps can
 request VAD, but raw-audio consumers such as Recorder still keep it disabled.
 The request is released when the miniapp disconnects.
+
+A resolved promise means the host accepted the request. For example, if a
+miniapp is consuming raw PCM, the request can resolve while the hardware
+gate stays off. To find speech boundaries use `onVoiceActivity` above.
+The phone detector and the glasses gate have separate lifetimes.
 
 When VAD is disabled, mic gating falls back to the loudness gate only (if
 that gate is enabled). With VAD disabled and the loudness gate enabled, Mentra
