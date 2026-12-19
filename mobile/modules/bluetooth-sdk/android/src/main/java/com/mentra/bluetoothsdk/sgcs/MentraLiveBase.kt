@@ -594,6 +594,8 @@ abstract class MentraLiveBase : SGCManager() {
         }
 
         private const val CONNECTION_TIMEOUT_MS = 30000 // 30 seconds
+        // Android drops a link about a second after its last GATT client closes.
+        private const val STALE_BOND_LINK_DROP_MS = 8000L
 
         // Heartbeat parameters
         private const val HEARTBEAT_INTERVAL_MS = 30_000L
@@ -7745,7 +7747,7 @@ abstract class MentraLiveBase : SGCManager() {
                                                     "LIVE: CTKD: stale bond dropped during pairing — reconnecting so the glasses ask for security again"
                                             )
                                             markPairingTiming("stale_bond_reconnect")
-                                            connectToDevice(device)
+                                            reconnectOnNewLink(device)
                                             return
                                         }
                                         markPairingTiming(
@@ -7866,6 +7868,44 @@ abstract class MentraLiveBase : SGCManager() {
                         }
                     }
                 }
+    }
+
+    /**
+     * Reconnects once Android has dropped the glasses' link, so the glasses see a new connection and ask for
+     * security again. Closing the GATT client doesn't drop the link at once: reconnecting right away reuses it,
+     * and the glasses, which asked only when it came up, never ask again.
+     */
+    private fun reconnectOnNewLink(device: BluetoothDevice) {
+        val ctx = context ?: return
+        val epoch = connectionRequestEpoch
+        val handler = Handler(Looper.getMainLooper())
+        var done = false
+        lateinit var receiver: BroadcastReceiver
+        fun finish(reconnect: Boolean) {
+            if (done) return
+            done = true
+            runCatching { ctx.unregisterReceiver(receiver) }
+            handler.removeCallbacksAndMessages(null)
+            if (reconnect && epoch == connectionRequestEpoch && !isKilled) connectToDevice(device)
+        }
+        receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.bluetoothDeviceExtra()?.address != device.address) return
+                Bridge.log("LIVE: CTKD: the glasses' link dropped — reconnecting")
+                finish(true)
+            }
+        }
+        ctx.registerReceiver(receiver, IntentFilter(BluetoothDevice.ACTION_ACL_DISCONNECTED))
+        handler.postDelayed({
+            Bridge.log("LIVE: CTKD: the glasses' link didn't drop within ${STALE_BOND_LINK_DROP_MS} ms — pairing can't restart")
+            finish(false)
+        }, STALE_BOND_LINK_DROP_MS)
+        closeGattForNewLink()
+    }
+
+    private fun closeGattForNewLink() {
+        if (postGattLifecycle { closeGattForNewLink() }) return
+        bluetoothGatt?.let { beginGattTeardown(it) }
     }
 
     /** Register the bonding receiver for CTKD monitoring */
