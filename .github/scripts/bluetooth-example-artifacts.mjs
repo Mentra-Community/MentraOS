@@ -32,8 +32,12 @@ export const EXAMPLE_ARTIFACTS = Object.freeze([
 
 export const QC_ARTIFACT = Object.freeze({key: "qc", prefix: "mentra-qc", suffix: ".apk", contentType: APK})
 
+// The Bluetooth SDK's hardware tests, which the monorepo's release builds with the native example
+// (release-examples.yml) for the lab, which installs them on its phones; not an example any page lists.
+export const SDK_TESTS_ARTIFACT = Object.freeze({key: "sdkTests", prefix: "mentra-sdk-tests-android", suffix: ".apk", contentType: APK})
+
 export function exampleArtifactName(key, releaseIdentity) {
-  const artifact = [...EXAMPLE_ARTIFACTS, QC_ARTIFACT].find((candidate) => candidate.key === key)
+  const artifact = [...EXAMPLE_ARTIFACTS, QC_ARTIFACT, SDK_TESTS_ARTIFACT].find((candidate) => candidate.key === key)
   if (!artifact) throw new Error(`Unknown example artifact ${key}`)
   if (!/^\d+\.\d+\.\d+(?:-(?:dev|beta)\.[1-9]\d*)?$/.test(releaseIdentity || "")) {
     throw new Error(`Invalid release identity ${JSON.stringify(releaseIdentity)}`)
