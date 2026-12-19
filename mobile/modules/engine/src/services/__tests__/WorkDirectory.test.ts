@@ -127,6 +127,24 @@ describe("searching the work directory", () => {
     expect(graph.calls.some((call) => call.url.pathname === "/v1.0/me/people")).toBe(true)
   })
 
+  test("an account without a mailbox has no one it works with most, and still finds colleagues by name", async () => {
+    const graph = fakeGraph()
+    // The People API reads the mailbox: without one (no Exchange license), Graph answers 404.
+    const noMailbox = async (url: string, init: RequestInit) =>
+      new URL(url).pathname === "/v1.0/me/people"
+        ? new Response(JSON.stringify({error: {code: "MailboxNotEnabledForRESTAPI"}}), {status: 404})
+        : graph.fetchImpl(url, init)
+    const directory = new WorkDirectory(noMailbox)
+    expect(await directory.search("com.example.call", "")).toEqual({
+      directory: {source: "work", name: "Example Field Services"},
+      contacts: [],
+    })
+    expect((await directory.search("com.example.call", "alex")).contacts.map((contact) => contact.name)).toEqual([
+      "Alex Kim",
+      "Alex Park",
+    ])
+  })
+
   test("a colleague from the People API is called and read by their directory object ID, never the People API's", async () => {
     const graph = fakeGraph()
     const directory = new WorkDirectory(graph.fetchImpl)

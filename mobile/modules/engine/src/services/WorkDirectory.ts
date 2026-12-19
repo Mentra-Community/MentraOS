@@ -35,7 +35,7 @@ export class WorkDirectoryError extends Error {
   readonly code = MiniappErrorCode.CONTACTS_UNAVAILABLE
   constructor(
     message: string,
-    /** Graph's HTTP status, for logs only. */
+    /** Graph's HTTP status: for logs, and to tell a missing mailbox (404 from the People API) from a failure. */
     readonly status?: number,
     readonly reason: ContactsUnavailableReason = "unavailable",
   ) {
@@ -312,7 +312,12 @@ export class WorkDirectory {
       $select: "id,displayName,jobTitle,department,officeLocation,userPrincipalName,personType",
       $top: String(MAX_RESULTS + 1),
     })
-    const body = await this.graph(access, `/me/people?${params}`)
+    // The People API reads the person's mailbox: an account without one (no Exchange license) gets 404. Their
+    // directory still answers a search by name, so they just have no one they work with most.
+    const body = await this.graph(access, `/me/people?${params}`).catch((error: unknown) => {
+      if (error instanceof WorkDirectoryError && error.status === 404) return {value: []}
+      throw error
+    })
     const value = (body as {value?: unknown}).value
     if (!Array.isArray(value)) return []
     // Colleagues only: not groups, rooms, or people from outside the directory.
