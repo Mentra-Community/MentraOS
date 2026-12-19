@@ -285,6 +285,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onStart={start}
         onSettings={() => setPhase('settings')}
         skipped={skippedSections(sections, model)}
+        model={model}
       />
     );
   }
@@ -609,6 +610,7 @@ function StartPage({
   onStart,
   onSettings,
   skipped,
+  model,
 }: {
   controller: MentraLivePairingController;
   unpairError?: string;
@@ -616,6 +618,7 @@ function StartPage({
   onStart: (glasses: MentraLivePairingGlasses) => void;
   onSettings: () => void;
   skipped: {label: string}[];
+  model: Model;
 }) {
   useLanguage();
   const [chosenId, setChosenId] = useState<string>();
@@ -645,7 +648,9 @@ function StartPage({
               <ActivityIndicator color={colors.greenPrimary} />
               <Text style={styles.body}>{t('Turn the glasses on.')}</Text>
               <Text style={styles.body}>
-                {t("If they don't appear, put them in pairing mode: press the button 3 times. Glasses QC already updated: hold the button 5 s.")}
+                {model === 'live_2'
+                  ? t("If they don't appear, put them in pairing mode: hold the button 5 s.")
+                  : t("If they don't appear, put them in pairing mode: press the button 3 times.")}
               </Text>
             </View>
           ) : (

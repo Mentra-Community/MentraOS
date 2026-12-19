@@ -7,8 +7,8 @@ export const ZH: Record<string, string> = {
   'Mentra QC': 'Mentra 质检',
   'Glasses in pairing mode': '处于配对模式的眼镜',
   'Turn the glasses on.': '请打开眼镜电源。',
-  "If they don't appear, put them in pairing mode: press the button 3 times. Glasses QC already updated: hold the button 5 s.":
-    '如果眼镜没有出现，请让眼镜进入配对模式：按按键 3 次。已经由质检升级过的眼镜：按住按键 5 秒。',
+  "If they don't appear, put them in pairing mode: hold the button 5 s.": '如果眼镜没有出现，请让眼镜进入配对模式：按住按键 5 秒。',
+  "If they don't appear, put them in pairing mode: press the button 3 times.": '如果眼镜没有出现，请让眼镜进入配对模式：按按键 3 次。',
   'Try again': '重试',
   Start: '开始',
   'Allow permissions': '允许权限',

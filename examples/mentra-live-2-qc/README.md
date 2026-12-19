@@ -7,8 +7,8 @@ pairing by themselves once they have started. One unit is selected by itself; wi
 shows its last status on this phone as the checklist's mark (green check PASS, amber check PARTIAL PASS, red cross FAIL,
 grey dash Aborted, kept with QC's settings, `src/qc/lastVerdict.ts`), so units not yet QC'd have no mark; units QC'd on
 another phone have none either. With none listed, Start is disabled and
-the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: three presses of the
-button on the factory BES (3.6.0.437), a 5 s hold on the BES QC installs. The worker presses Start; the automatic checks
+the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: a 5 s hold of the
+button on a Mentra Live 2, three presses on a Mentra Live 1. The worker presses Start; the automatic checks
 run by themselves, independent ones in parallel:
 
 - **Pairing:** pairs the selected unit at once, through the same pairing flow that scanned for it, with no button press,
