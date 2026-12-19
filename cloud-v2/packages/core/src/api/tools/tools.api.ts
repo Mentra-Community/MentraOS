@@ -1,9 +1,10 @@
 /**
  * @fileoverview The Mentra MCP's REST face (design: design_docs/platform/mentra-mcp/spec.md, open question 1): the
  * same tools, for a company's IT system or a script that speaks HTTP rather than MCP. A workspace key is the bearer:
- * Read lists and calls read tools, Write write tools too, as far as its creator's role allows
- * (`services/mcp/workspace-key.ts`). The tools, the checks, the token the backend gets and
- * the limits are the MCP's: a call goes through the same `runTool`.
+ * Read lists and calls read tools, Write write tools too (`services/mcp/workspace-key.ts`). It reaches what its creator
+ * would by signing an AI client in, with the key's workspace as the only one in play: their own miniapps plus that
+ * workspace's assigned ones (`services/mcp/catalog.ts`). The tools, the checks, the token the backend gets and the
+ * limits are the MCP's: a call goes through the same `runTool`.
  *
  *   GET  /api/tools                     {tools: [{miniapp, tool, name, miniappName, miniappIconUrl, description, access, inputSchema, outputSchema, path}]}
  *   POST /api/tools/:miniapp/:tool      the tool's arguments as a JSON object (or no body) →
@@ -15,7 +16,7 @@
  * the key isn't listed. Without a key that can call tools, 401. Every response is `no-store`.
  */
 
-import type {UnassignedToolsMiniappView, WorkspaceToolView} from "@mentra/workspace-contract"
+import type {WorkspaceToolView} from "@mentra/workspace-contract"
 import {Hono, type Context} from "hono"
 import {bodyLimit} from "hono/body-limit"
 
@@ -68,24 +69,6 @@ export function listed(tool: CatalogTool): WorkspaceToolView {
     ...(tool.action.outputSchema ? {outputSchema: tool.action.outputSchema} : {}),
     path: `/api/tools/${miniapp}/${tool.action.id}`,
   }
-}
-
-/**
- * Tools no key reaches, per miniapp, as Portal's Integrations shows them greyed (`GET /api/workspaces/:id/tools`'s
- * `unassigned`): each miniapp once, in order, with its tools' names, what each does and whether it makes changes.
- */
-export function unassignedListed(tools: CatalogTool[]): UnassignedToolsMiniappView[] {
-  const byPackage = new Map<string, UnassignedToolsMiniappView>()
-  for (const tool of tools) {
-    const {miniapp, tool: id, name, description, access} = listed(tool)
-    let entry = byPackage.get(tool.packageName)
-    if (!entry) {
-      entry = {miniapp, packageName: tool.packageName, miniappName: tool.miniappName, miniappIconUrl: tool.miniappIconUrl, tools: []}
-      byPackage.set(tool.packageName, entry)
-    }
-    entry.tools.push({tool: id, name, description, access})
-  }
-  return [...byPackage.values()]
 }
 
 function answer(c: Context<AppEnv>, outcome: ToolOutcome) {

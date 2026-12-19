@@ -47,14 +47,12 @@ describe("createWorkspaceApi: routes", () => {
     expect(rec.calls[0]!.body).toBeUndefined();
   });
 
-  test("lists a workspace's tools and the unassigned miniapps' from GET {base}/:id/tools, none from an older Core", async () => {
+  test("lists a workspace's tools from GET {base}/:id/tools", async () => {
     const items = [{ name: "documentation__get_report" }];
-    const unassigned = [{ miniapp: "notes", packageName: "com.mentra.notes", tools: [] }];
-    const rec = recordingFetch(Response.json({ items, unassigned }), Response.json({ items }));
+    const rec = recordingFetch(Response.json({ items }));
     const api = createWorkspaceApi({ basePath: "/api/workspaces", fetch: rec.fetch });
-    expect(await api.listTools("ws_1")).toEqual({ items, unassigned } as never);
-    expect(await api.listTools("ws_1")).toEqual({ items, unassigned: [] } as never);
-    expect(rec.calls.map((call) => call.url)).toEqual(["/api/workspaces/ws_1/tools", "/api/workspaces/ws_1/tools"]);
+    expect(await api.listTools("ws_1")).toEqual({ items } as never);
+    expect(rec.calls.map((call) => call.url)).toEqual(["/api/workspaces/ws_1/tools"]);
   });
 
   test("works under the Store proxy base path and ignores a trailing slash", async () => {

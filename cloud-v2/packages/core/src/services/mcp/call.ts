@@ -1,10 +1,13 @@
 /**
  * @fileoverview A Mentra MCP tool call (design: design_docs/platform/mentra-mcp/spec.md, "Auth end to end" and
  * "Rate limits and failure"): Core checks the arguments and the limits, mints the person's miniapp token for the
- * package with the AI client as its `client_id` (`mcp:<client ID>`, or `key:<credentialId>` for a workspace key, whose
- * token names the key's workspace and its creator's role there) and the grant's `scope`, posts the arguments to
- * the action's route on the miniapp's backend through the registry's guarded fetcher, and answers the backend's
- * `{result}` or `{error: {code, message}}` as an MCP tool result.
+ * package with the AI client as its `client_id` (`mcp:<client ID>`, or `key:<credentialId>` for a workspace key) and
+ * the `scope` the tool needs, posts the arguments to the action's route on the miniapp's backend through the
+ * registry's guarded fetcher, and answers the backend's `{result}` or `{error: {code, message}}` as an MCP tool result.
+ *
+ * The token names the workspace the tool names (`catalog.ts`), with the person's role there: the workspace that
+ * assigns the package, for a key only the key's own. A tool that names none mints a token that names no workspace,
+ * and nothing is looked up: the catalog has already decided, by the same rule as the phone's token.
  *
  * Failures are tool errors (`isError: true`) whose text starts with a code the model can act on:
  * `invalid_arguments`, `rate_limited`, `backend_unavailable` (no answer, a 5xx, a timeout, an answer that isn't
@@ -169,11 +172,10 @@ export async function runTool(
         mentraUserId: caller.mentraUserId,
         tenantId: caller.tenantId,
         packageName: tool.packageName,
-        // A workspace key's token names the key's own workspace and its creator's role there now, never the
-        // workspace the assigned sets would pick for the creator; its client is `key:<credentialId>`.
-        ...(caller.workspace
-          ? {assigningWorkspaceId: caller.workspace.workspaceId, assigningWorkspaceRole: caller.workspace.role}
-          : {}),
+        // The workspace the catalog chose for this tool (for a key, only ever the key's own), or explicitly none.
+        ...(tool.workspace
+          ? {assigningWorkspaceId: tool.workspace.workspaceId, assigningWorkspaceRole: tool.workspace.role}
+          : {assigningWorkspaceId: null}),
         client: {clientId: caller.workspace ? caller.clientId : `mcp:${caller.clientId}`, ttlSec: CALL_TOKEN_TTL_SEC, scope: scopeFor(tool)},
       }))
     } catch (error) {

@@ -8,8 +8,10 @@
  * the key's Read or Write access and its creator's role now (`keyCapabilities`, the same rule Fleet forwarding
  * applies). It acts as the member who created it, in the key's own workspace: never the creator's current one, so a
  * key made in one workspace never yields a token naming another. The role is the creator's role there now, read on
- * every call, so demoting them narrows the key at once. Its tools are the workspace's assigned miniapps' tools that
- * role is shown (`catalog.ts`): the read ones with `tools.read`, the write ones with `tools.write`.
+ * every call, so demoting them narrows the key at once. Its tools follow the sign-in's rule (`catalog.ts`), with the
+ * creator as the person and the key's workspace as the only one in play: the creator's own miniapps plus the
+ * workspace's assigned ones, the read tools with `tools.read` and the write ones with `tools.write`. A tool names the
+ * key's workspace and the creator's role only when that workspace assigns its miniapp; role-gated actions need that.
  */
 
 import {WORKSPACE_ROLES, type WorkspaceRole} from "@mentra/workspace-contract"

@@ -60,7 +60,7 @@ reads, so say *when* the action should be used.
 | `audience` | Optional. `"system"` (default) lets system miniapps such as Mentra AI find and call the action. `"host"` reserves it for the Mentra App itself; it is never listed to miniapps. |
 | `route` | Optional. A path on your `backendUrl` that serves the action, such as `"/mcp/get_notes"`. Mentra posts the arguments to it as JSON with the person's miniapp token as the bearer, and expects `{"result": ...}` or `{"error": {"code", "message"}}`. Only an action with a route can be reached from AI clients through the Mentra MCP; an action without one runs on the phone only. A Mentra App that knows routes calls the route for `session.actions.invoke` too, without waking your miniapp, so the backend is the action's one implementation; keep a `handle` for it only while you support older Mentra App releases. |
 | `access` | With a route. `"read"` for an action that only reads; `"write"` (default) for anything that creates, changes, deletes or sends. |
-| `role` | With a route. The least workspace role (`member`, `developer`, `admin`, `owner`) that is shown the action. It only hides it: your backend still decides from the token's `workspaceRole`. |
+| `role` | With a route. The least workspace role (`member`, `developer`, `admin`, `owner`) that is shown the action, through AI clients and workspace keys alike. It is offered only where your miniapp is installed automatically by the workspace, since only then does the token carry a `workspaceRole`. It only hides it: your backend still decides from the token's `workspaceRole`. |
 
 ## Handle it
 
@@ -92,10 +92,16 @@ an optimistic success message.
 
 A routed action (one with a `route`) is also a tool a company's IT system or
 script can call over REST, with a **workspace key** made in **Mentra Portal →
-Integrations**. The key reaches the routed actions of the miniapps the workspace
-assigns, as the member who created it: its `read` actions always, its `write`
-ones when the key can make changes, and an action with a `role` only when that
-member's role is at least that role.
+Integrations**. The key acts as the member who created it and reaches what an AI
+client they sign in reaches: the routed actions of the miniapps on that member's
+phone, plus the ones the key's workspace installs automatically. It gets their
+`read` actions always and their `write` ones when the key can make changes.
+
+A call's token names the workspace and the member's role there only for a
+miniapp that workspace installs automatically, as on the phone; for any other
+miniapp it names no workspace. So an action with a `role` is offered only
+through a miniapp the workspace installs automatically, and only when the
+member's role there is at least that role.
 
 ```bash
 curl https://mcp.mentraglass.com/api/tools -H "Authorization: Bearer $MENTRA_KEY"
@@ -111,7 +117,7 @@ curl -X POST https://mcp.mentraglass.com/api/tools/<miniapp>/<action-id> \
 with the member's miniapp token as the bearer, and answers `{"result": ...}` or
 `{"error": {"code", "message"}}`.
 
-Integrations lists every tool to each member as their role sees it, read from
+Integrations lists to each member the tools they reach by that rule, read from
 your manifest: its `description`, its inputs and answer from `parameters` and
 `outputSchema`, whether it reads or makes changes, and a ready `curl`. So write
 them for an IT team as well as for an AI:

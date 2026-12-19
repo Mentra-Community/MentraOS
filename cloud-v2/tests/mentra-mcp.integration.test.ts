@@ -10,8 +10,9 @@
  *    client;
  *  - M04: revoking the client under Connected apps stops the next call;
  *  - M05: tokens don't cross: a Core API token is refused at the MCP, and an MCP token at Core's API;
- *  - M06: a workspace key with `tools.read` lists and calls its workspace's assigned miniapps' read tools, over
- *    the MCP and over REST (`/api/tools`), as its creator in the key's own workspace with their role there now.
+ *  - M06: a workspace key with `tools.read` lists and calls its creator's own miniapps' and its workspace's assigned
+ *    miniapps' read tools, over the MCP and over REST (`/api/tools`), as its creator; a token names the key's own
+ *    workspace, with the creator's role there now, only for a miniapp that workspace assigns.
  *
  * Core's app runs in-process; the test's `fetch` sends the issuer's origin to it, and the miniapp backend is a fake
  * of Core's guarded fetcher. Safety: `localTestMongoUrl` (loopback only, random database), dropped afterwards.
@@ -65,6 +66,9 @@ const NOTES_BACKEND = "https://notes.mentraglass.com"
 const DOCS = "com.mentra.documentation"
 const DOCS_URL = "https://miniapps.mentraglass.com/com.mentra.documentation/"
 const DOCS_BACKEND = "https://documentation.mentraglass.com"
+const ACME = "com.acme.fieldnotes"
+const ACME_URL = "https://miniapps.acme.example/com.acme.fieldnotes/"
+const ACME_BACKEND = "https://fieldnotes.acme.example"
 
 const databaseUrl = localTestMongoUrl("mentra-mcp")
 let verified = false
@@ -83,11 +87,11 @@ function manifest(packageName: string, name: string, actions: unknown[], backend
   })
 }
 
-async function registryEntry(url: string, packageName: string, manifestText: string) {
+async function registryEntry(url: string, packageName: string, manifestText: string, registrableDomain = "mentraglass.com") {
   await MiniappRegistryEntryModel.create({
     url,
     packageName,
-    registrableDomain: "mentraglass.com",
+    registrableDomain,
     name: JSON.parse(manifestText).name,
     version: "1.0.0",
     verification: "verified",
@@ -174,6 +178,12 @@ beforeAll(async () => {
       ],
       DOCS_BACKEND,
     ),
+  )
+  await registryEntry(
+    ACME_URL,
+    ACME,
+    manifest(ACME, "Field notes", [{id: "get_field_notes", description: "Read field notes.", route: "/mcp/get_field_notes", access: "read"}], ACME_BACKEND),
+    "acme.example",
   )
   app = createApp({readinessChecks: [mongoReadinessCheck]})
   restoreFetch = routeOriginsToApp(app, [OIDC_ISSUER, MCP_ORIGIN])
@@ -555,9 +565,13 @@ describe("M06: a workspace key", () => {
     await assign(workspace.workspaceId, [DOCS])
     const clientId = await registerClient()
     const {tokens} = await connect(clientId, owner.mentraUserId, true)
-    // Its tools without a role; an admin tool is for workspace keys, which carry one.
+    // The workspace assigns it, and they are its owner there: its admin tool too, as for a key they made.
     const listed = await rpc(tokens.access_token, "tools/list")
-    expect(listed.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual(["documentation__get_report", "documentation__delete_report"])
+    expect(listed.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual([
+      "documentation__export_reports",
+      "documentation__get_report",
+      "documentation__delete_report",
+    ])
     const post = spyOn(fetcher, "postToMiniappBackend").mockResolvedValue({kind: "answered", status: 200, body: JSON.stringify({result: {id: "r1"}}), retryAfter: null})
     await rpc(tokens.access_token, "tools/call", {name: "documentation__get_report", arguments: {id: "r1"}})
     expect(jose.decodeJwt(post.mock.calls[0]![1].bearer)).toMatchObject({sub: owner.mentraUserId, client_id: `mcp:${clientId}`, workspaceId: workspace.workspaceId, workspaceRole: "owner"})
@@ -593,66 +607,95 @@ describe("M06: a workspace key", () => {
     expect((await tools()).map((tool) => tool.name)).toEqual(["documentation__get_report", "documentation__delete_report"])
   })
 
-  test("Portal shows each tool's miniapp icon, and apart the default miniapps with tools that the workspace doesn't assign, which no key reaches", async () => {
-    const owner = await member("portal-unassigned")
-    const workspace = await createWorkspace(owner, {name: "Portal unassigned"})
+  test("a key and a sign-in reach the creator's own miniapps, a third party's too, naming the key's workspace only for what it assigns, as Portal shows", async () => {
+    const owner = await member("own-installs")
+    const workspace = await createWorkspace(owner, {name: "Own installs"})
+    // The creator's other workspace assigns Captions: the key never reaches it through that workspace.
+    const other = await createWorkspace(owner, {name: "Other installs"})
     await assign(workspace.workspaceId, [DOCS])
-    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT", access: ["read", "write"]})
+    await assign(other.workspaceId, [CAPTIONS])
+    // Field notes reported last: the most recently reported first.
+    await recordInstalls(owner.mentraUserId, [NOTES_URL], new Date(Date.now() - 60_000))
+    await recordInstalls(owner.mentraUserId, [ACME_URL])
+    const {token, credential} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT"})
     const {cookieValue} = await createPortalSession("portal", {
       mentraUserId: owner.mentraUserId,
       tenantId: "mentra",
       sourceId: "mentra",
-      subject: "supa-mcp-key-portal-unassigned",
+      subject: "supa-mcp-key-own-installs",
       email: owner.email,
       emailVerified: true,
       authTime: new Date(),
     })
-    const read = async () => {
-      const response = await app.request(`http://localhost/api/portal/workspaces/${workspace.workspaceId}/tools`, {
-        headers: {cookie: `${PORTAL_COOKIE}=${cookieValue}`},
-      })
-      expect(response.status).toBe(200)
-      return (await response.json()) as WorkspaceToolsResponse
-    }
-
-    const body = await read()
+    const portal = await app.request(`http://localhost/api/portal/workspaces/${workspace.workspaceId}/tools`, {
+      headers: {cookie: `${PORTAL_COOKIE}=${cookieValue}`},
+    })
+    expect(portal.status).toBe(200)
+    const body = (await portal.json()) as WorkspaceToolsResponse
+    expect(Object.keys(body)).toEqual(["items"])
     expect(body.items.map((tool) => [tool.name, tool.miniappIconUrl])).toEqual([
+      ["com_acme_fieldnotes__get_field_notes", `${ACME_URL}icon.png`],
+      ["notes__get_notes", `${NOTES_URL}icon.png`],
+      ["notes__create_note", `${NOTES_URL}icon.png`],
       ["documentation__export_reports", `${DOCS_URL}icon.png`],
       ["documentation__get_report", `${DOCS_URL}icon.png`],
       ["documentation__delete_report", `${DOCS_URL}icon.png`],
     ])
-    // Notes and Captions are deployment defaults with tools; Docs is assigned, so it's only in `items`.
-    expect(body.unassigned).toEqual([
-      {
-        miniapp: "notes",
-        packageName: NOTES,
-        miniappName: "Notes",
-        miniappIconUrl: `${NOTES_URL}icon.png`,
-        tools: [
-          {tool: "get_notes", name: "notes__get_notes", description: "Retrieve the user's notes.", access: "read"},
-          {tool: "create_note", name: "notes__create_note", description: "Write a note.", access: "write"},
-        ],
-      },
-      {
-        miniapp: "captions",
-        packageName: CAPTIONS,
-        miniappName: "Captions",
-        miniappIconUrl: `${CAPTIONS_URL}icon.png`,
-        tools: [{tool: "get_captions", name: "captions__get_captions", description: "Read captions.", access: "read"}],
-      },
+
+    // A Read key: the read ones of the same list.
+    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string}>}
+    expect(listed.tools.map((tool) => tool.name)).toEqual(body.items.filter((tool) => tool.access === "read").map((tool) => tool.name))
+
+    const claims: jose.JWTPayload[] = []
+    const post = spyOn(fetcher, "postToMiniappBackend").mockImplementation(async (_url, options) => {
+      claims.push(jose.decodeJwt(options.bearer))
+      return {kind: "answered", status: 200, body: JSON.stringify({result: {ok: true}}), retryAfter: null}
+    })
+    expect((await rest("/api/tools/notes/get_notes", token, {})).status).toBe(200)
+    expect((await rest("/api/tools/com_acme_fieldnotes/get_field_notes", token, {})).status).toBe(200)
+    expect((await rest("/api/tools/documentation/get_report", token, {id: "r1"})).status).toBe(200)
+    expect((await rest("/api/tools/captions/get_captions", token, {})).status).toBe(404)
+
+    // Signed in, every workspace of theirs is in play: Captions comes through the other one, naming it.
+    const clientId = await registerClient()
+    const {tokens} = await connect(clientId, owner.mentraUserId, false)
+    const viaClient = await rpc(tokens.access_token, "tools/list")
+    expect(viaClient.body.result.tools.map((tool: {name: string}) => tool.name)).toEqual([
+      "com_acme_fieldnotes__get_field_notes",
+      "notes__get_notes",
+      "documentation__export_reports",
+      "documentation__get_report",
+      "captions__get_captions",
     ])
+    await rpc(tokens.access_token, "tools/call", {name: "notes__get_notes", arguments: {}})
+    await rpc(tokens.access_token, "tools/call", {name: "captions__get_captions", arguments: {}})
+    post.mockRestore()
 
-    // A key's own list and calls are unchanged: the unassigned miniapps' tools aren't among them.
-    const listed = (await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string; miniappIconUrl: string | null}>}
-    expect(listed.tools.map((tool) => tool.name)).toEqual(body.items.map((tool) => tool.name))
-    expect(listed.tools[0]!.miniappIconUrl).toBe(`${DOCS_URL}icon.png`)
-    expect((await rest("/api/tools/notes/get_notes", token, {})).status).toBe(404)
+    const named = claims.map((claim) => [claim.aud, claim.client_id, claim.workspaceId ?? null, claim.workspaceRole ?? null])
+    expect(named).toEqual([
+      [NOTES, `key:${credential.credentialId}`, null, null],
+      [ACME, `key:${credential.credentialId}`, null, null],
+      [DOCS, `key:${credential.credentialId}`, workspace.workspaceId, "owner"],
+      [NOTES, `mcp:${clientId}`, null, null],
+      [CAPTIONS, `mcp:${clientId}`, other.workspaceId, "owner"],
+    ])
+  })
 
-    // Assigned, a miniapp moves to `items`.
-    await WorkspaceAssignedPackagesModel.updateOne({workspaceId: workspace.workspaceId}, {$set: {packageNames: [DOCS, NOTES]}})
-    const assigned = await read()
-    expect(assigned.items.filter((tool) => tool.miniapp === "notes").map((tool) => tool.name)).toEqual(["notes__get_notes", "notes__create_note"])
-    expect(assigned.unassigned?.map((miniapp) => miniapp.packageName)).toEqual([CAPTIONS])
+  test("a key whose creator left its workspace lists and calls nothing, own miniapps included", async () => {
+    const owner = await member("left")
+    const workspace = await createWorkspace(owner, {name: "Left"})
+    await recordInstalls(owner.mentraUserId, [NOTES_URL])
+    const {token} = await createWorkspaceCredential(owner, workspace.workspaceId, {name: "IT"})
+    expect(((await (await rest("/api/tools", token)).json()) as {tools: Array<{name: string}>}).tools.map((tool) => tool.name)).toEqual([
+      "notes__get_notes",
+    ])
+    await WorkspaceMembershipModel.updateOne({workspaceId: workspace.workspaceId, mentraUserId: owner.mentraUserId}, {$set: {status: "ended"}})
+    const post = spyOn(fetcher, "postToMiniappBackend")
+    expect((await rest("/api/tools", token)).status).toBe(401)
+    expect((await rest("/api/tools/notes/get_notes", token, {})).status).toBe(401)
+    expect((await rpc(token, "tools/call", {name: "notes__get_notes", arguments: {}})).status).toBe(401)
+    expect(post).not.toHaveBeenCalled()
+    post.mockRestore()
   })
 
   test("a member's role hides an admin tool; a workspace that doesn't assign the miniapp lists nothing", async () => {

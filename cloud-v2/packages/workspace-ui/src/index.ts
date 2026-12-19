@@ -84,7 +84,6 @@ export {
   WorkspaceIntegrationsPanel,
   type IntegrationsTab,
   type IntegrationUrls,
-  type MiniappsLink,
 } from "./components/integrations-panel";
 export { KeySecretDialog, SecretDialog } from "./components/secret-dialog";
 export {

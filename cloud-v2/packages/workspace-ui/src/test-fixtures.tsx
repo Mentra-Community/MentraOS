@@ -163,7 +163,7 @@ export interface Seed {
   members?: MemberView[];
   invitations?: InvitationView[];
   credentials?: CredentialView[];
-  tools?: Required<WorkspaceToolsResponse>;
+  tools?: WorkspaceToolsResponse;
   licenses?: LicenseView[];
   audit?: { items: AuditEventView[]; next: string | null };
 }

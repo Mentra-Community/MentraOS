@@ -694,29 +694,11 @@ export interface WorkspaceToolView {
 }
 
 /**
- * A miniapp that offers tools but that the workspace doesn't assign ("Install automatically" is off): one of the
- * deployment's default miniapps. A key reaches none of its tools until the workspace assigns it; these are the tools
- * a key the caller made would reach then, by their role.
- */
-export interface UnassignedToolsMiniappView {
-  /** The tool names' prefix, as `WorkspaceToolView.miniapp`. */
-  miniapp: string
-  packageName: string
-  /** The miniapp's name, from its manifest. */
-  miniappName: string
-  /** The miniapp's icon, as the registry resolved it; null when it has none. */
-  miniappIconUrl: string | null
-  tools: Array<Pick<WorkspaceToolView, "tool" | "name" | "description" | "access">>
-}
-
-/**
- * `GET /api/workspaces/:id/tools`: `items`, what a key the caller made would reach (the list `GET /api/tools` gives
- * it), and `unassigned`, the miniapps it would reach too once the workspace assigns them. An older Core leaves
- * `unassigned` out.
+ * `GET /api/workspaces/:id/tools`: what a key the caller made there would reach (the list `GET /api/tools` gives it):
+ * the tools of the miniapps on the caller's own phones and of the ones the workspace assigns, by their role there.
  */
 export interface WorkspaceToolsResponse {
   items: WorkspaceToolView[]
-  unassigned?: UnassignedToolsMiniappView[]
 }
 
 /**

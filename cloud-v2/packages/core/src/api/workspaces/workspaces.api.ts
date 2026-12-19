@@ -34,9 +34,9 @@
  * DELETE (or any other call with nothing to say) is 204. The response types are
  * the contract's (`@mentra/workspace-contract`), shared with the portals and the Developer Console.
  *
- * Tools: `GET /:workspaceId/tools` answers every member the tools a workspace key they made would reach, read and
- * write, by their role there (`services/mcp/catalog.ts`), each as `GET /api/tools` lists it (`items`), and apart
- * (`unassigned`) the deployment's default miniapps with tools that the workspace doesn't assign, which no key reaches.
+ * Tools: `GET /:workspaceId/tools` answers every member the tools a workspace key they made here would reach, read
+ * and write (`services/mcp/catalog.ts`): those of the miniapps on their own phones and of the ones this workspace
+ * assigns, by their role here, each as `GET /api/tools` lists it (`items`).
  *
  * Members: `GET /:workspaceId/members` names each member with the last name a sign-in through Core's
  * provider carried, trimmed (`name`, null when none has), all of them read in one query, and marks those company
@@ -83,9 +83,9 @@ import {
 } from "@mentra/workspace-contract"
 import {Hono} from "hono"
 import type {WorkspaceAuditEventRow} from "../../models/workspace-audit-event.model"
-import {unassignedWorkspaceTools, workspaceTools} from "../../services/mcp/catalog"
+import {workspaceTools} from "../../services/mcp/catalog"
 import {allowBack, listRemovedMembers} from "../../services/microsoft/removal.service"
-import {listed, unassignedListed} from "../tools/tools.api"
+import {listed} from "../tools/tools.api"
 import {
   assignSeat,
   assignSeats,
@@ -388,19 +388,17 @@ export function createWorkspacesApi(): Hono<AppEnv> {
 
   // --- Tools -----------------------------------------------------------------
 
-  // What a key the caller made here would reach, read and write: the tools of the workspace's assigned miniapps that
-  // their role is shown (`items`, the list `GET /api/tools` gives such a key), and, apart, the deployment's default
-  // miniapps with tools that the workspace doesn't assign (`unassigned`): no key reaches those until it does. Every
-  // member sees their own. An Organization Admin or operator key that isn't a member acts as an Owner
-  // (`authorization.service`).
+  // What a key the caller made here would reach, read and write: the tools of their own phones' miniapps and of the
+  // workspace's assigned ones, by their role here (`items`, the list `GET /api/tools` gives such a key). Every member
+  // sees their own. An Organization Admin or operator key that isn't a member acts as an Owner
+  // (`authorization.service`); an operator key has no phone, so it sees the assigned miniapps' tools alone.
   app.get("/:workspaceId/tools", requireWorkspaceCapability("workspace.read"), async (c) => {
     const workspaceId = c.req.param("workspaceId")
     const role = c.get("workspaceAuthorization")?.membership?.role ?? "owner"
-    const [tools, unassigned] = await Promise.all([
-      workspaceTools({workspaceId, role, read: true, write: true}),
-      unassignedWorkspaceTools({workspaceId, role}),
-    ])
-    const body: WorkspaceToolsResponse = {items: tools.map(listed), unassigned: unassignedListed(unassigned)}
+    const principal = c.get("principal")
+    const mentraUserId = principal?.kind === "user" ? principal.mentraUserId : null
+    const tools = await workspaceTools({workspaceId, role, mentraUserId, read: true, write: true})
+    const body: WorkspaceToolsResponse = {items: tools.map(listed)}
     return c.json(body)
   })
 

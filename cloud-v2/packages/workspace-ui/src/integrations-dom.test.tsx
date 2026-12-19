@@ -30,7 +30,6 @@ describe("tools per miniapp, in a page", () => {
       <ToolsList
         tools={{
           items: [tool("documentation", "Docs", "get_report", "read"), tool("notes", "Mentra Notes", "get_notes", "read")],
-          unassigned: [],
         }}
         toolsUrl={TOOLS_URL}
       />,
@@ -44,7 +43,7 @@ describe("tools per miniapp, in a page", () => {
 
   test("an icon that fails to load becomes the miniapp's letter tile", async () => {
     const { container } = await render(
-      <ToolsList tools={{ items: [tool("documentation", "Docs", "get_report", "read")], unassigned: [] }} toolsUrl={TOOLS_URL} />,
+      <ToolsList tools={{ items: [tool("documentation", "Docs", "get_report", "read")] }} toolsUrl={TOOLS_URL} />,
     );
     const image = find<HTMLImageElement>("summary img", container);
     await act(async () => {

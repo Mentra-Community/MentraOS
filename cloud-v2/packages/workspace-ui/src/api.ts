@@ -122,11 +122,10 @@ export interface WorkspaceApi {
   createCredential(workspaceId: string, input: CreateCredentialInput): Promise<CreatedCredential>;
   revokeCredential(workspaceId: string, credentialId: string): Promise<void>;
   /**
-   * What a workspace key the caller made would reach, read and write, by their role (`items`, the list `GET /api/tools`
-   * gives it), and the miniapps with tools the workspace doesn't assign, which no key reaches (`unassigned`, empty from
-   * an older Core).
+   * What the caller reaches, read and write, by their role, as an AI client they sign in and a key they made (the list
+   * `GET /api/tools` gives such a key): the miniapps on their phone and the ones the workspace installs automatically.
    */
-  listTools(workspaceId: string): Promise<Required<WorkspaceToolsResponse>>;
+  listTools(workspaceId: string): Promise<WorkspaceToolsResponse>;
 
   listAudit(workspaceId: string, page?: { before?: string; limit?: number }): Promise<AuditPage>;
 
@@ -234,8 +233,8 @@ export function createWorkspaceApi(opts: {
     listCredentials: async (workspaceId) =>
       (await json<{ items: CredentialView[] }>("GET", `${workspace(workspaceId)}/credentials`)).items,
     listTools: async (workspaceId) => {
-      const { items, unassigned = [] } = await json<WorkspaceToolsResponse>("GET", `${workspace(workspaceId)}/tools`);
-      return { items, unassigned };
+      const { items } = await json<WorkspaceToolsResponse>("GET", `${workspace(workspaceId)}/tools`);
+      return { items };
     },
     createCredential: (workspaceId, input) => {
       // Absent optional fields stay out of the body: the server reads a missing field as "none".

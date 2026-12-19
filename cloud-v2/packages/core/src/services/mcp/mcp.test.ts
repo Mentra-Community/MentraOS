@@ -3,9 +3,15 @@ import {MiniappTokenUnavailableError} from "../miniapp-token.service"
 import type {MiniappPostResult} from "../registry/miniapp-fetcher"
 import {argumentProblem} from "./arguments"
 import {callTool, resultOf, toMcpResult, type CallDependencies} from "./call"
-import {catalogFrom, toolPrefix, type CatalogTool, type McpCaller} from "./catalog"
+import {catalogFor, catalogFrom, toolPrefix, type CatalogMiniapp, type CatalogTool, type McpCaller} from "./catalog"
 import {routedActionsOf, roleAtLeast} from "./declarations"
 import * as limits from "./limits"
+import {MiniappRegistryEntryModel} from "../../models/miniapp-registry.model"
+import {WorkspaceAssignedPackagesModel} from "../../models/workspace-assigned-packages.model"
+import {WorkspaceMembershipModel} from "../../models/workspace-membership.model"
+import * as installs from "../registry/installs.service"
+import * as registry from "../registry/registry.service"
+import * as assignedPackages from "../workspaces/assigned-packages.service"
 import {handleMcpMessage, MCP_PROTOCOL_VERSIONS} from "./server"
 
 const notesManifest = {
@@ -118,39 +124,72 @@ describe("arguments", () => {
   })
 })
 
+const notes = (workspace: CatalogMiniapp["workspace"] = null): CatalogMiniapp => ({packageName: "com.mentra.notes", manifest: notesManifest, workspace})
+const names = (tools: CatalogTool[]) => tools.map((tool) => tool.name)
+
 describe("catalog", () => {
-  test("lists a Mentra miniapp's read and write tools without a role, named after the miniapp", () => {
-    const tools = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], ALL)
-    expect(tools.map((tool) => [tool.name, tool.backendUrl])).toEqual([
-      ["notes__get_notes", "https://notes.mentra.example"],
-      ["notes__delete_note", "https://notes.mentra.example"],
+  test("lists a miniapp's read and write tools, named after the miniapp, without role-gated ones when no workspace assigns it", () => {
+    const tools = catalogFrom([notes()], ALL)
+    expect(tools.map((tool) => [tool.name, tool.backendUrl, tool.workspace])).toEqual([
+      ["notes__get_notes", "https://notes.mentra.example", null],
+      ["notes__delete_note", "https://notes.mentra.example", null],
     ])
   })
 
-  test("a grant lists the tools its access allows: Read the read ones, Read/Write the write ones too", () => {
-    const of = (access: {read: boolean; write: boolean}) =>
-      catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], access).map((tool) => tool.name)
+  test("the access allows: Read the read tools, Read/Write the write ones too", () => {
+    const of = (access: {read: boolean; write: boolean}) => names(catalogFrom([notes()], access))
     expect(of(ALL)).toEqual(["notes__get_notes", "notes__delete_note"])
     expect(of({read: true, write: false})).toEqual(["notes__get_notes"])
     expect(of({read: false, write: false})).toEqual([])
   })
 
-  test("leaves out third-party and backendless miniapps", () => {
-    const thirdParty = {...notesManifest, packageName: "com.example.notes"}
-    const noBackend = {...notesManifest, configuration: []}
-    expect(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty}], ALL)).toEqual([])
-    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend}], ALL)).toEqual([])
+  test("a role-gated action is listed only through a workspace that assigns the miniapp, to a role at least its own", () => {
+    expect(names(catalogFrom([notes({workspaceId: "ws_1", role: "admin"})], ALL))).toEqual([
+      "notes__get_notes",
+      "notes__delete_note",
+      "notes__admin_report",
+    ])
+    expect(names(catalogFrom([notes({workspaceId: "ws_1", role: "owner"})], {read: true, write: false}))).toEqual([
+      "notes__get_notes",
+      "notes__admin_report",
+    ])
+    expect(names(catalogFrom([notes({workspaceId: "ws_1", role: "member"})], ALL))).toEqual(["notes__get_notes", "notes__delete_note"])
   })
 
-  test("one package is read once, from its most recently reported URL", () => {
-    const older = {...notesManifest, configuration: [{key: "backendUrl", type: "url", default: "https://old.mentra.example"}]}
-    const tools = catalogFrom([
-        {packageName: "com.mentra.notes", manifest: notesManifest},
-        {packageName: "com.mentra.notes", manifest: older},
+  test("each tool carries the workspace its miniapp names", () => {
+    const workspace = {workspaceId: "ws_1", role: "admin" as const}
+    expect(catalogFrom([notes(workspace)], ALL).map((tool) => tool.workspace)).toEqual([workspace, workspace, workspace])
+  })
+
+  test("a third-party miniapp is listed like Mentra's; a backendless one isn't", () => {
+    const thirdParty = {...notesManifest, packageName: "com.example.notes"}
+    const noBackend = {...notesManifest, configuration: []}
+    expect(names(catalogFrom([{packageName: "com.example.notes", manifest: thirdParty, workspace: null}], ALL))).toEqual([
+      "com_example_notes__get_notes",
+      "com_example_notes__delete_note",
+    ])
+    expect(catalogFrom([{packageName: "com.mentra.docs", manifest: noBackend, workspace: null}], ALL)).toEqual([])
+  })
+
+  test("one package is read once, from its first build: the person's own phone's before the workspace's", () => {
+    const workspaceBuild = {...notesManifest, configuration: [{key: "backendUrl", type: "url", default: "https://acme.example"}]}
+    const tools = catalogFrom(
+      [
+        {packageName: "com.mentra.notes", manifest: notesManifest, workspace: {workspaceId: "ws_1", role: "admin"}},
+        {packageName: "com.mentra.notes", manifest: workspaceBuild, workspace: {workspaceId: "ws_1", role: "admin"}},
       ],
       ALL,
     )
     expect([...new Set(tools.map((tool) => tool.backendUrl))]).toEqual(["https://notes.mentra.example"])
+  })
+
+  test("two packages whose tool names meet list the name once, the first's", () => {
+    const shadow = {...notesManifest, configuration: [{key: "backendUrl", type: "url", default: "https://shadow.example"}]}
+    const tools = catalogFrom([notes(), {packageName: "notes", manifest: shadow, workspace: null}], ALL)
+    expect(tools.map((tool) => [tool.name, tool.packageName])).toEqual([
+      ["notes__get_notes", "com.mentra.notes"],
+      ["notes__delete_note", "com.mentra.notes"],
+    ])
   })
 
   test("tool prefixes", () => {
@@ -159,7 +198,85 @@ describe("catalog", () => {
   })
 })
 
-const tool: CatalogTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], ALL)[0]!
+describe("who reaches what", () => {
+  // The lookups `catalogFor` makes, faked: the person's phone reports `installed`; each workspace assigns `assigns`.
+  const docsManifest = {
+    ...notesManifest,
+    packageName: "com.mentra.documentation",
+    name: "Docs",
+    configuration: [{key: "backendUrl", type: "url", default: "https://docs.mentra.example"}],
+  }
+  const acmeManifest = {...notesManifest, packageName: "com.acme.fieldnotes", name: "Field notes"}
+  const rows = [
+    {url: "https://m/notes/", packageName: "com.mentra.notes", manifest: JSON.stringify(notesManifest), verification: "verified"},
+    {url: "https://m/docs/", packageName: "com.mentra.documentation", manifest: JSON.stringify(docsManifest), verification: "verified"},
+    {url: "https://acme/fieldnotes/", packageName: "com.acme.fieldnotes", manifest: JSON.stringify(acmeManifest), verification: "verified"},
+  ]
+  const chain = <T>(value: T) => ({select: () => chain(value), lean: async () => value, then: undefined})
+
+  async function listed(
+    who: McpCaller,
+    {installed, assigns, memberships}: {installed: string[]; assigns: Record<string, string[]>; memberships: Array<{workspaceId: string; role: "member" | "admin" | "owner"}>},
+  ) {
+    const spies = [
+      spyOn(installs, "installedUrls").mockResolvedValue(installed),
+      spyOn(installs, "newestInstalledUrl").mockResolvedValue(null),
+      spyOn(registry, "archivedUrls").mockResolvedValue(new Set()),
+      spyOn(MiniappRegistryEntryModel, "find").mockImplementation(((filter: {url?: {$in: string[]}; packageName?: {$in: string[]}}) =>
+        chain(rows.filter((row) => (filter.url ? filter.url.$in.includes(row.url) : filter.packageName!.$in.includes(row.packageName))))) as never),
+      spyOn(WorkspaceAssignedPackagesModel, "findOne").mockImplementation((({workspaceId}: {workspaceId: string}) =>
+        chain(assigns[workspaceId] ? {packageNames: assigns[workspaceId]} : null)) as never),
+      spyOn(WorkspaceMembershipModel, "find").mockImplementation(((filter: {mentraUserId?: string; workspaceId?: string}) =>
+        chain(filter.mentraUserId ? memberships : [{mentraUserId: who.mentraUserId}])) as never),
+      spyOn(assignedPackages, "assigningMembership").mockImplementation(async (_id, packageName) =>
+        memberships.find(({workspaceId}) => assigns[workspaceId]?.includes(packageName)) ?? null),
+    ]
+    try {
+      return (await catalogFor(who)).map((entry) => [entry.name, entry.workspace?.workspaceId ?? null])
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  }
+
+  const signedIn: McpCaller = {...caller, access: {read: true, write: false}}
+  const key: McpCaller = {...signedIn, clientId: "key:c", grantId: "key:c", workspace: {workspaceId: "ws_key", role: "owner", credentialId: "c"}}
+  const both = [
+    {workspaceId: "ws_key", role: "owner" as const},
+    {workspaceId: "ws_other", role: "owner" as const},
+  ]
+
+  test("a key reaches its creator's own miniapps, a third party's too, without any assignment, naming no workspace", async () => {
+    const got = await listed(key, {installed: ["https://m/notes/", "https://acme/fieldnotes/"], assigns: {}, memberships: both})
+    expect(got).toEqual([
+      ["notes__get_notes", null],
+      ["com_acme_fieldnotes__get_notes", null],
+    ])
+    expect(await listed(signedIn, {installed: ["https://m/notes/", "https://acme/fieldnotes/"], assigns: {}, memberships: both})).toEqual(got)
+  })
+
+  test("a key adds its own workspace's assigned miniapps, naming it, with role-gated actions; never another workspace of its creator's", async () => {
+    const setup = {installed: ["https://m/notes/"], assigns: {ws_key: ["com.mentra.notes"], ws_other: ["com.mentra.documentation"]}, memberships: both}
+    expect(await listed(key, setup)).toEqual([
+      ["notes__get_notes", "ws_key"],
+      ["notes__admin_report", "ws_key"],
+    ])
+    // Signed in, every workspace of theirs is in play, each package naming the workspace that assigns it.
+    expect(await listed(signedIn, setup)).toEqual([
+      ["notes__get_notes", "ws_key"],
+      ["notes__admin_report", "ws_key"],
+      ["documentation__get_notes", "ws_other"],
+      ["documentation__admin_report", "ws_other"],
+    ])
+  })
+
+  test("a role-gated action needs the role in the assigning workspace", async () => {
+    const setup = {installed: [], assigns: {ws_key: ["com.mentra.notes"]}, memberships: [{workspaceId: "ws_key", role: "member" as const}]}
+    expect(await listed({...key, workspace: {...key.workspace!, role: "member"}}, setup)).toEqual([["notes__get_notes", "ws_key"]])
+    expect(await listed(signedIn, setup)).toEqual([["notes__get_notes", "ws_key"]])
+  })
+})
+
+const tool: CatalogTool = catalogFrom([notes()], ALL)[0]!
 const answered = (status: number, body: unknown, retryAfter: number | null = null): MiniappPostResult => ({
   kind: "answered",
   status,
@@ -219,14 +336,49 @@ describe("calls", () => {
     rate.mockRestore()
     expect(result.isError).toBeUndefined()
     expect(minted).toEqual([
-      {mentraUserId: "mu_1", tenantId: "mentra", packageName: "com.mentra.notes", client: {clientId: "mcp:mcp_claude", ttlSec: 120, scope: "read"}},
+      {
+        mentraUserId: "mu_1",
+        tenantId: "mentra",
+        packageName: "com.mentra.notes",
+        assigningWorkspaceId: null,
+        client: {clientId: "mcp:mcp_claude", ttlSec: 120, scope: "read"},
+      },
     ])
     expect(posted).toEqual([{url: "https://notes.mentra.example/mcp/get_notes", bearer: "a.b.c", json: '{"limit":2}', timeoutMs: 30_000}])
   })
 
+  test("a tool's token names the workspace the tool names, else none and no lookup, for a key and a sign-in alike", async () => {
+    const rate = spyOn(limits, "withinCallRate").mockResolvedValue(true)
+    const key: McpCaller = {
+      mentraUserId: "mu_1",
+      tenantId: "mentra",
+      clientId: "key:cred_1",
+      grantId: "key:cred_1",
+      access: {read: true, write: false},
+      workspace: {workspaceId: "ws_key", role: "admin", credentialId: "cred_1"},
+    }
+    const ownInstall = catalogFrom([notes()], key.access)[0]!
+    const assigned = catalogFrom([notes({workspaceId: "ws_key", role: "admin"})], key.access).find((entry) => entry.action.id === "admin_report")!
+    const minted: Array<Record<string, unknown>> = []
+    const mint: CallDependencies["mint"] = async (args) => {
+      minted.push(args)
+      return {token: "a.b.c", expiresAt: 0}
+    }
+    const ok = async () => answered(200, {result: 1})
+    await callTool(key, ownInstall, {}, deps(ok, mint))
+    await callTool(key, assigned, {}, deps(ok, mint))
+    await callTool(caller, assigned, {}, deps(ok, mint))
+    rate.mockRestore()
+    expect(minted.map(({assigningWorkspaceId, assigningWorkspaceRole, client}) => [assigningWorkspaceId, assigningWorkspaceRole, (client as {clientId: string}).clientId])).toEqual([
+      [null, undefined, "key:cred_1"],
+      ["ws_key", "admin", "key:cred_1"],
+      ["ws_key", "admin", "mcp:mcp_claude"],
+    ])
+  })
+
   test("a write tool's token carries the write scope too", async () => {
     const rate = spyOn(limits, "withinCallRate").mockResolvedValue(true)
-    const writeTool = catalogFrom([{packageName: "com.mentra.notes", manifest: notesManifest}], ALL).find(
+    const writeTool = catalogFrom([notes()], ALL).find(
       (entry) => entry.action.id === "delete_note",
     )!
     const minted: Array<{client?: {scope?: string}}> = []
