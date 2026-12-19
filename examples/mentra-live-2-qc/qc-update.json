@@ -13,5 +13,11 @@
       "sha256": "cab128c60321001989400695c6e5b0f2d0a2cd2b26d1c08df17ef7afbbd62d3a",
       "size": 793103
     }
-  ]
+  ],
+  "sw5100_full_ota": {
+    "end_firmware": "306000669",
+    "url": "https://firmwarecdn.mentraglass.com/live2/system/live2_system_306000669.zip",
+    "sha256": "60435c7a1ab14c285ec2894174400c37ba173f9aa7c46a407ae3aede3d47bdf2",
+    "size": 402713988
+  }
 }

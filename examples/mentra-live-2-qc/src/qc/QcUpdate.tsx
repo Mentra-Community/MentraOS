@@ -18,11 +18,11 @@ const RETRIES = 1;
 
 /**
  * Engine's Mentra Live update flow, driven by QC instead of a person, from the update packaged in QC (packagedUpdate):
- * the BES and the system patch from the factory system, each on its own line, installed side by side as the Mentra App
+ * the BES and the system (its patch from the factory system, or else its full image), each on its own line, installed side by side as the Mentra App
  * installs them. It installs whatever the check offers, finishes each completed pass, and passes when the unit is up
  * to date. A line passes as soon as its part is done; the last one ends with Engine's flow, so the checks after it
  * find the update finished. Anything that would ask a person (low battery, no update information) fails the lines
- * still running with the reason. A unit on a system with no packaged patch fails the system line at once.
+ * still running with the reason.
  */
 export function QcUpdate({
   lines,
@@ -49,7 +49,7 @@ export function QcUpdate({
     onDone(line, result);
   }).current;
 
-  // The system line, before Engine's check: a unit on the pinned system passes, one no packaged patch starts from fails.
+  // The system line, before Engine's check: a unit on the pinned system passes at once.
   useEffect(() => {
     if (!lines.includes('system')) return;
     systemVerdict(false).then(result => result && settle('system', result));
@@ -118,13 +118,12 @@ export function QcUpdate({
 }
 
 /**
- * The system line's verdict from the system the unit runs: the pinned one passes; one no packaged patch starts from
- * fails, as QC can't update it. One a patch starts from is still to update: null, unless `final`, once Engine's flow
- * ended without updating it.
+ * The system line's verdict from the system the unit runs: the pinned one passes. Any other is still to update (by its
+ * patch or the full image): null, unless `final`, once Engine's flow ended without updating it.
  */
 async function systemVerdict(final: boolean): Promise<CheckResult | null> {
   let running: string;
-  let packaged: {version: string; from: string[]};
+  let packaged: string;
   try {
     packaged = await packagedSystem();
     running = (await BluetoothSdk.requestVersionInfo()).mtkFirmwareVersion?.trim() ?? '';
@@ -133,13 +132,7 @@ async function systemVerdict(final: boolean): Promise<CheckResult | null> {
     return {pass: false, detail: msg('Update failed: {error}', {error: reason})};
   }
   if (!running) return {pass: false, detail: msg("Couldn't read the unit's versions. Keep it connected.")};
-  if (running === packaged.version) return {pass: true, detail: msg('{version}', {version: running})};
-  if (!packaged.from.includes(running)) {
-    return {
-      pass: false,
-      detail: msg('No system update from {version} in QC: it updates units flashed with {from}', {version: running, from: packaged.from.join(', ')}),
-    };
-  }
+  if (running === packaged) return {pass: true, detail: msg('{version}', {version: running})};
   return final ? {pass: false, detail: msg('Still on system {version}', {version: running})} : null;
 }
 

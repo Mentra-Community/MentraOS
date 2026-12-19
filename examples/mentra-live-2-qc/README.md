@@ -17,7 +17,7 @@ run by themselves, independent ones in parallel:
 
 - **Pairing:** pairs the selected unit at once, through the same pairing flow that scanned for it, with no button press,
   and shows it verified. The phone unpaired the last unit before the Start page's scan.
-- **BES update** and **System update**, side by side, through Engine's Mentra Live update flow, as the Mentra App installs them, from the images packaged in QC (`src/qc/QcUpdate.tsx`): the BES `qc-update.json` pins, over Bluetooth, and the system it pins, through its patch from the factory system (`mentra_live_2/sw5100/factory-systems.json`), over the glasses' hotspot, which brings the glasses app that system carries. No internet is needed, on the phone or the glasses. Each line passes once its part is installed. A unit already on the pinned system passes System update at once; one on a system no packaged patch starts from fails it at once, saying so.
+- **BES update** and **System update**, side by side, through Engine's Mentra Live update flow, as the Mentra App installs them, from the images packaged in QC (`src/qc/QcUpdate.tsx`): the BES `qc-update.json` pins, over Bluetooth, and the system it pins, over the glasses' hotspot, which brings the glasses app that system carries. Engine picks the image as it does for the Mentra App: the patch from the factory system (`mentra_live_2/sw5100/factory-systems.json`) on a unit flashed with it, and the full system image on a unit on any other system. No internet is needed, on the phone or the glasses. Each line passes once its part is installed. A unit already on the pinned system passes System update at once.
 - **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
 - **Serial and MACs:** the unit reports its serial and its Bluetooth and Wi-Fi addresses (`src/qc/hardwareChecks.ts`).
@@ -59,11 +59,11 @@ App id: `com.mentra.qc`.
 
 ## Download
 
-Each dev and staging release publishes QC's signed APK, with the Mentra Live 2 BES and system patch that
+Each dev and staging release publishes QC's signed APK, with the Mentra Live 2 BES and system that
 `qc-update.json` pins packaged in it (`assets/qc-update/`, added by CI, never in git), in the Mentra Live 2 manifest's
-own keys: `bes_firmware`, and `sw5100_patches` from the factory system. QC puts them on every unit flashed with the
-current flashing firmware; pin a BES and system from the same release, and change the pin only after checking it
-against such a unit:
+own keys: `bes_firmware`, `sw5100_patches` from the factory system, and the system's full image, `sw5100_full_ota`
+(about 400 MB), for a unit on any other system. Pin all three from the same release's Mentra Live 2 manifest, and
+change the pin only after checking it against a unit flashed with the current flashing firmware:
 `https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-builds-v<version>/mentra-qc-<release>.apk`,
 for example `mentra-builds-v3.6.0/mentra-qc-3.6.0-dev.2069.apk`. A PR labeled `build-apps` publishes its own build.
 

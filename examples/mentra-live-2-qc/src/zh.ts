@@ -185,7 +185,6 @@ export const ZH: Record<string, string> = {
   'Installed': '已安装',
   'Waiting': '等待中',
   'Preparing': '正在准备',
-  'No system update from {version} in QC: it updates units flashed with {from}': 'QC 没有从 {version} 升级系统的升级包：它只升级刷了 {from} 的眼镜',
   'Still on system {version}': '系统仍是 {version}',
   'Installing {percent}%': '正在安装 {percent}%',
   'The unit is restarting': '设备正在重启',

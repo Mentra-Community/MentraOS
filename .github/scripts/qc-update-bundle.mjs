@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Mentra QC's packaged update, pinned in examples/mentra-live-2-qc/qc-update.json, so that QC updates a unit without
-// any network (src/qc/packagedUpdate.ts reads it): the BES, and the system patch from the factory system to the
-// pinned one, in a Mentra Live 2 manifest's own keys (`bes_firmware`, `sw5100_patches`). It writes
+// any network (src/qc/packagedUpdate.ts reads it): the BES, the system patch from the factory system to the pinned
+// one, and the pinned system's full image for a unit on any other system, in a Mentra Live 2 manifest's own keys
+// (`bes_firmware`, `sw5100_patches`, `sw5100_full_ota`). Engine picks the patch or the full image. It writes
 // `<out>/qc-update/manifest.json`, naming those alone, and each image as `<out>/qc-update/<sha256>`, once checked
 // against that sha256. Packaging adds the folder to the APK's assets (repackage-pr-apk.py for PR builds,
 // release-examples.yml for releases).
@@ -14,7 +15,7 @@ import {join} from "node:path"
 
 const SHA256 = /^[a-f0-9]{64}$/
 
-/** The manifest QC installs from: the pin's BES and system patches, each complete, and nothing else. */
+/** The manifest QC installs from: the pin's BES, system patches and full system image, each complete, and nothing else. */
 export function qcManifest(pin) {
   const bes = pin?.bes_firmware
   if (typeof bes?.version !== "string" || typeof bes?.url !== "string" || !SHA256.test(bes?.sha256 ?? "")) {
@@ -35,14 +36,23 @@ export function qcManifest(pin) {
     }
     return {start_firmware, end_firmware, url, sha256, size}
   })
-  if (new Set(sw5100_patches.map(patch => patch.end_firmware)).size !== 1) {
-    throw new Error("The pin's system patches don't all end at one system")
+  const {end_firmware, url, sha256, size} = pin?.sw5100_full_ota ?? {}
+  if (typeof end_firmware !== "string" || typeof url !== "string" || !SHA256.test(sha256 ?? "") || !(size > 0)) {
+    throw new Error("The pin has no complete sw5100_full_ota (end_firmware, url, sha256, size)")
   }
-  return {product: pin.product, bes_firmware: {version: bes.version, url: bes.url, sha256: bes.sha256}, sw5100_patches}
+  if (sw5100_patches.some(patch => patch.end_firmware !== end_firmware)) {
+    throw new Error("The pin's system patches don't all end at its full system image's system")
+  }
+  return {
+    product: pin.product,
+    bes_firmware: {version: bes.version, url: bes.url, sha256: bes.sha256},
+    sw5100_patches,
+    sw5100_full_ota: {end_firmware, url, sha256, size},
+  }
 }
 
-/** Every image the manifest names: the BES, then each system patch. */
-export const images = manifest => [manifest.bes_firmware, ...manifest.sw5100_patches]
+/** Every image the manifest names: the BES, each system patch, then the full system image. */
+export const images = manifest => [manifest.bes_firmware, ...manifest.sw5100_patches, manifest.sw5100_full_ota]
 
 /** Writes the manifest and each image, `bytes` by its sha256, once checked against it. */
 export function writeBundle(manifest, bytes, out) {
@@ -68,9 +78,11 @@ async function main() {
     bytes.set(sha256, Buffer.from(await response.arrayBuffer()))
   }
   writeBundle(manifest, bytes, out)
-  const system = manifest.sw5100_patches[0].end_firmware
   const from = manifest.sw5100_patches.map(patch => patch.start_firmware).join(", ")
-  console.log(`Packaged BES ${manifest.bes_firmware.version} and system ${system} (patch from ${from}) for Mentra QC`)
+  console.log(
+    `Packaged BES ${manifest.bes_firmware.version} and system ${manifest.sw5100_full_ota.end_firmware} ` +
+      `(patch from ${from}, full image from any other) for Mentra QC`,
+  )
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
