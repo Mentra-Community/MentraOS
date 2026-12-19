@@ -105,6 +105,7 @@ export type MessageType =
   | "save_in_gallery_mode"
   | "saved_wifi_networks"
   | "say_pairing_code"
+  | "serial_number"
   | "set_auto_power_off"
   | "set_gallery_server_enabled"
   | "set_hotspot"
@@ -260,6 +261,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   "save_in_gallery_mode",
   "saved_wifi_networks",
   "say_pairing_code",
+  "serial_number",
   "set_auto_power_off",
   "set_gallery_server_enabled",
   "set_hotspot",

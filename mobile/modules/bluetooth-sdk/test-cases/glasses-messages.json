@@ -61,7 +61,7 @@
     "request_saved_wifi_networks", "request_wifi_scan", "rgb_led_control_off",
     "rgb_led_control_on", "rgb_led_control_response", "rgb_led_photo_flash", "rgb_led_video_solid",
     "rtmp_stream_status", "runtime_log", "runtime_log_ack", "runtime_log_ready",
-    "runtime_log_subscribe", "save_in_gallery_mode", "saved_wifi_networks", "say_pairing_code",
+    "runtime_log_subscribe", "save_in_gallery_mode", "saved_wifi_networks", "say_pairing_code", "serial_number",
     "set_auto_power_off", "set_gallery_server_enabled", "set_hotspot", "set_mic_state",
     "set_mic_tuning", "set_mic_vad_state", "set_photo_mode", "set_switch", "set_system_time",
     "set_volume", "set_wear_tuning", "set_wifi_credentials", "ship_mode", "shutdown",

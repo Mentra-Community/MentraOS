@@ -105,6 +105,7 @@ public enum MessageType: String, CaseIterable {
     case saveInGalleryMode = "save_in_gallery_mode"
     case savedWifiNetworks = "saved_wifi_networks"
     case sayPairingCode = "say_pairing_code"
+    case serialNumber = "serial_number"
     case setAutoPowerOff = "set_auto_power_off"
     case setGalleryServerEnabled = "set_gallery_server_enabled"
     case setHotspot = "set_hotspot"
