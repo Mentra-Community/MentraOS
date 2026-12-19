@@ -61,6 +61,12 @@ class MessageNode(
     /** This node's session: random, new each time its process starts. */
     val ses: Long = (0L..0xFFFF_FFFFL).random(),
     private val giveUpMs: Long = GIVE_UP_MS,
+    /**
+     * Nodes on the same board (the ASG's BES): what is for them waits until they acknowledge it,
+     * however long, through their restarts and the link's: it never fails [Codes.UNREACHABLE] or
+     * [Codes.EXPIRED].
+     */
+    private val reliable: Set<String> = emptySet(),
 ) {
     /** What a message's sender may set; the rest comes from the type. */
     data class Options(val pri: Int? = null, val key: String? = null, val ttl: Long? = null)
@@ -138,6 +144,9 @@ class MessageNode(
         val done: (Answer) -> Unit,
     ) {
         var cancelTimeout: (() -> Unit)? = null
+        /** Its message, sent again if a reliable node restarts before answering. */
+        var sent: Entry? = null
+        var delivered = false
     }
 
     private val lock = Any()
@@ -228,9 +237,12 @@ class MessageNode(
                 id to entry
             }
         val message = Envelope(to = to, from = self, ses = ses, kind = Envelope.Kind.REQUEST, type = type, id = id, body = body)
-        post(message, options) { result ->
+        entry.sent = post(message, options) { result ->
             if (result.acked) {
-                onDelivered()
+                if (!entry.delivered) {
+                    entry.delivered = true
+                    onDelivered()
+                }
                 armTimeout(id, entry)
             } else {
                 finish(id, Answer(null, result.code, result.reason))
@@ -257,6 +269,49 @@ class MessageNode(
                 queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
             }
             load.keys.filter { !it.isUp() }.forEach { load[it] = 0 }
+        }
+        pump()
+    }
+
+    /**
+     * [link] lost the frames it held without going down (a reset that starts its numbering again):
+     * what it took and wasn't acknowledged goes back to the head of its queue, in order, to go
+     * again. The destination takes a repeat once. A request already answered is done, and isn't
+     * sent again: its answer is all it was for, and some (a firmware update) mustn't run twice.
+     */
+    fun linkLost(link: MessageLink) {
+        synchronized(lock) {
+            val lost = pending.values.filter { it.link === link }
+            for (entry in lost.sortedByDescending { it.message.seq }) {
+                val id = entry.message.id
+                if (entry.message.kind == Envelope.Kind.REQUEST && id != null && requests[id] == null) {
+                    pending.remove(entry.message.seq)
+                    continue
+                }
+                entry.link = null
+                queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
+            }
+            load[link] = 0
+        }
+        pump()
+    }
+
+    /**
+     * [link] took [frame] from [send][MessageLink.send] and then failed to write it (a link that
+     * writes later): it goes back to the head of its queue, to go again.
+     */
+    fun sendFailed(link: MessageLink, frame: String) {
+        val seq =
+            try {
+                Envelope.parse(frame).takeIf { it.from == self }?.seq
+            } catch (_: Envelope.Invalid) {
+                null
+            } ?: return
+        synchronized(lock) {
+            val entry = pending[seq] ?: return
+            if (entry.link !== link) return
+            entry.link = null
+            queueOf(entry.message.to)[entry.message.pri].addFirst(entry)
         }
         pump()
     }
@@ -323,7 +378,7 @@ class MessageNode(
     }
 
     /** Puts [message] in its queue, with this node's next sequence number. */
-    private fun post(message: Envelope, options: Options?, done: ((Result) -> Unit)?) {
+    private fun post(message: Envelope, options: Options?, done: ((Result) -> Unit)?): Entry? {
         val pri = options?.pri ?: if (message.kind == Envelope.Kind.EVENT || message.kind == Envelope.Kind.REQUEST) Priorities.of(self, message.type) else message.pri
         val replaced = ArrayList<Entry>()
         val entry =
@@ -340,10 +395,11 @@ class MessageNode(
             }
         if (entry == null) {
             done?.invoke(Result(null, Codes.TOO_LARGE, "${message.type ?: message.kind} is over ${Envelope.MAX_BYTES} bytes"))
-            return
+            return null
         }
         replaced.forEach { it.done?.invoke(Result(null, Codes.SUPERSEDED, "replaced by a newer ${it.message.key}")) }
         pump()
+        return entry
     }
 
     /**
@@ -367,7 +423,7 @@ class MessageNode(
     private fun enqueue(entry: Entry) {
         queueOf(entry.message.to)[entry.message.pri].addLast(entry)
         if (!entry.forwarded) pending[entry.message.seq!!] = entry
-        entry.cancelGiveUp = clock.schedule(giveUpMs) { giveUp(entry) }
+        if (entry.message.to !in reliable) entry.cancelGiveUp = clock.schedule(giveUpMs) { giveUp(entry) }
     }
 
     private fun queueOf(to: String) = queues.getOrPut(to) { Array(3) { ArrayDeque() } }
@@ -475,7 +531,7 @@ class MessageNode(
             for (queue in levels) {
                 while (true) {
                     val entry = queue.removeFirstOrNull() ?: break
-                    if (entry.expiresAt != null && clock.now() >= entry.expiresAt) {
+                    if (entry.expiresAt != null && to !in reliable && clock.now() >= entry.expiresAt) {
                         entry.cancelGiveUp?.invoke()
                         if (!entry.forwarded && pending.remove(entry.message.seq) != null) expired += entry
                         continue
@@ -550,10 +606,42 @@ class MessageNode(
     }
 
     /**
-     * [node] came back with a new session: what waited on it is lost there. It fails before the
-     * listeners hear of the restart, so what they ask the new session survives.
+     * [node] came back with a new session: what waited on it is lost there. A reliable node gets
+     * the requests it took and hadn't answered again, ahead of its queue and in their order, as
+     * if it had just booted and they were sent then; it has never seen them, so they aren't
+     * repeats. For another node they fail [Codes.PEER_RESTARTED]. Both happen before the
+     * listeners hear of the restart, so what they ask the new session comes after.
      */
     private fun peerRestarted(node: String) {
+        if (node in reliable) {
+            synchronized(lock) {
+                // It has seen none of this. Its dedup takes a sequence only near the highest it has
+                // seen, so what goes again is numbered again, the requests first, then what waits.
+                val again =
+                    requests.values
+                        .filter { it.to == node && it.delivered }
+                        .mapNotNull { it.sent }
+                        .filter { !pending.containsKey(it.message.seq) }
+                        .sortedBy { it.message.seq }
+                val queue = queueOf(node)
+                val waiting = queue.flatMap { level -> level.filter { !it.forwarded } }.sortedBy { it.message.seq }
+                queue.forEach { level -> level.removeAll { !it.forwarded } }
+                for (entry in again + waiting) {
+                    pending.remove(entry.message.seq)
+                    entry.message = entry.message.copy(seq = ++nextSeq)
+                    entry.link = null
+                    pending[entry.message.seq!!] = entry
+                }
+                for (entry in (again + waiting).asReversed()) queue[entry.message.pri].addFirst(entry)
+                requests.values.filter { it.to == node && it.delivered }.forEach {
+                    it.cancelTimeout?.invoke()
+                    it.cancelTimeout = null
+                }
+            }
+            sessionListeners.forEach { it(node) }
+            pump()
+            return
+        }
         val lost = synchronized(lock) { requests.filterValues { it.to == node }.keys.toList() }
         lost.forEach { finish(it, Answer(null, Codes.PEER_RESTARTED, "$node restarted")) }
         sessionListeners.forEach { it(node) }
