@@ -55,8 +55,8 @@ App id: `com.mentra.qc`.
 ## Download
 
 Each dev and staging release publishes QC's signed APK, with the Mentra Live 2 BES that `qc-update.json` pins
-packaged in it (`assets/qc-update/`, added by CI, never in git). The pin is 3.6.0.661, the BES of the flashing firmware
-(system and glasses app 306000661) the units are flashed with; change it only after checking a new BES against them:
+packaged in it (`assets/qc-update/`, added by CI, never in git). QC puts that BES on every unit
+flashed with the current flashing firmware; change the pin only after checking a new BES against such a unit:
 `https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/mentra-builds-v<version>/mentra-qc-<release>.apk`,
 for example `mentra-builds-v3.6.0/mentra-qc-3.6.0-dev.2069.apk`. A PR labeled `build-apps` publishes its own build.
 
