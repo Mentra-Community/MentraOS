@@ -93,6 +93,11 @@ export interface Scenario {
   unsupported?: string[]
   /** Glasses connected from the start (default true). */
   connected?: boolean
+  /**
+   * What the Mentra App reports for the paired glasses (`session.capabilities`): their model name (default
+   * "Mentra Live"), their camera's stream modes, their display. Default: the model name only.
+   */
+  glasses?: FakeSessionOptions["glasses"]
   /** Permissions denied from the start. */
   denied?: FakeSessionOptions["denied"]
   /**
@@ -320,6 +325,7 @@ async function play<S extends Scenario>(
     unsupported: scenario.unsupported,
     connected: false,
     denied: scenario.denied,
+    glasses: scenario.glasses,
     ...miniapp.session?.(scenario),
     fetch: backendFetch,
     screen: host.send,
@@ -335,7 +341,8 @@ async function play<S extends Scenario>(
   let unwatch: (() => Promise<void>) | undefined
   try {
     await miniapp.start(fake, scenario)
-    if (scenario.connected !== false) fake.connect(true, "Mentra Live")
+    const model = typeof scenario.glasses?.modelName === "string" ? scenario.glasses.modelName : "Mentra Live"
+    if (scenario.connected !== false) fake.connect(true, model)
     await settle(fake, null)
     for (const step of scenario.steps) {
       const what = describe(step)
@@ -346,7 +353,7 @@ async function play<S extends Scenario>(
           fake.show(step.photo)
           fake.press()
         } else if ("show" in step) fake.show(step.show)
-        else if ("connect" in step) fake.connect(step.connect, "Mentra Live")
+        else if ("connect" in step) fake.connect(step.connect, model)
         else if ("battery" in step)
           fake.emit(fake.session.glasses.onBattery, {level: step.battery, charging: step.charging ?? false})
         else if ("configure" in step) fake.configure(step.configure, step.value)

@@ -32,7 +32,7 @@
  * expect(fake.spoken).toContain("Noted the dent.")
  * ```
  */
-import type {MiniappSession, PermissionRecord, PermissionType} from "../session"
+import type {GlassesCapabilities, MiniappSession, PermissionRecord, PermissionType} from "../session"
 import type {CameraSession, PhotoCapture, PhotoOptions, PhotoTaken, TakePhotoOptions} from "../modules/camera"
 import type {ButtonPressData, LocationData, TranscriptionData} from "../modules/events"
 import type {TranscriptionLanguage} from "../modules/languages"
@@ -74,6 +74,11 @@ export interface FakeSessionOptions {
   language?: TranscriptionLanguage | null
   /** Glasses connected from the start (default false: `connect()` connects them). */
   connected?: boolean
+  /**
+   * What the Mentra App reports for the glasses (`session.capabilities`) while they are connected, named by the model
+   * `connect` is given: their camera's stream modes, their display. Default: the model name only.
+   */
+  glasses?: GlassesCapabilities
   /**
    * A screen the session talks to, as the Mentra App's web view does: every frame the SDK would send it (`ui.send`, and
    * the replies to the screen's calls given with `fromScreen`). A fake host passes them to its page (the miniapp
@@ -231,7 +236,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
   let lastLocation: LocationData | undefined
   let connected = options.connected ?? false
   let language: TranscriptionLanguage | null = options.language === undefined ? "en-US" : options.language
-  let capabilities: MiniappSession["capabilities"] = connected ? ({} as MiniappSession["capabilities"]) : null
+  let capabilities: MiniappSession["capabilities"] = connected ? {...options.glasses} : null
 
   // What's in flight, for `settled`.
   let inFlight = 0
@@ -797,7 +802,8 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     },
     connect: (now = true, modelName) => {
       connected = now
-      capabilities = now ? ({} as MiniappSession["capabilities"]) : null
+      // What the Mentra App reports: the model's capabilities, named by its model.
+      capabilities = now ? {...options.glasses, ...(modelName ? {modelName} : {})} : null
       fireEvent("capabilities", capabilities)
       fire(session.glasses.onConnection, {connected, ...(modelName ? {modelName} : {})})
     },

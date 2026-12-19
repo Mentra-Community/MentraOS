@@ -54,9 +54,16 @@ mock.module("../cloudStreamApi", () => ({
 // The coordinator's glasses-connected precheck reads the engine glasses store via
 // isGlassesConnected. Mock both (the real store transitively drags react-native,
 // which bun can't parse) so the precheck passes deterministically.
+// The glasses the link reports, and the default wearable miniapps' capabilities come from. They can
+// disagree (a model reported before the setting is promoted); the stream limit follows the setting.
+let linkModel = "Mentra Live"
+let defaultWearable: string | undefined
+mock.module("../../stores/settings", () => ({
+  useSettingsStore: {getState: () => ({getSetting: (key: string) => (key === "default_wearable" ? defaultWearable : undefined)})},
+}))
 mock.module("../../stores/glasses", () => ({
   useGlassesStore: {
-    getState: () => ({connection: {state: "connected"}}),
+    getState: () => ({connection: {state: "connected"}, deviceModel: linkModel}),
     subscribe: () => () => {},
   },
 }))
@@ -131,16 +138,21 @@ const relayHoldWifi = mock(async (_signal: AbortSignal) => ({
   ready: async () => relayBinding,
   release: relayRelease,
 }))
+beforeEach(() => {
+  linkModel = "Mentra Live"
+  defaultWearable = undefined
+})
+
 class PhoneStreamCoordinator extends BaseCoordinator {
   constructor(...[timings, deps]: ConstructorParameters<typeof BaseCoordinator>) {
     super(timings, {
-      relayFactory: (options, status, failure, connected, deferredStop) =>
+      relayFactory: (options, status, failure, connected, deferredStop, startGlasses) =>
         new StreamRelay(options, status, failure, {
           native: {prepare: relayPrepare, stop: relayStop, addListener: () => ({remove() {}})},
           holdWifi: relayHoldWifi,
           startGlasses: (request) => {
             status("connected", "Phone publisher connected")
-            return startStream(request) as never
+            return startGlasses(request)
           },
           stopGlasses: stopStream,
           connected,
@@ -1597,5 +1609,75 @@ describe("relay preview source", () => {
     await coord.stop("com.call")
     expect(released).toHaveLength(1)
     expect(coord.getDiagnosticSnapshot().active).toBe(false)
+  })
+})
+
+describe("the glasses' bitrate limit", () => {
+  // Glasses whose camera holds at most 2.5 Mbps for a whole call (Mentra Live 2's profile).
+  const limited = () => ({video: {canRecord: true, canStream: true, maxBitrateBps: 2_500_000}})
+  const sent = () => (startStream.mock.calls.at(-1)![0] as {video?: Record<string, unknown>}).video
+
+  test("a miniapp's own stream asking above it is lowered to it, relayed or published to the phone", async () => {
+    const coord = new PhoneStreamCoordinator({}, {glassesCamera: limited})
+    const request = {streamUrl: "https://whip.test", video: {width: 1280, height: 720, bitrate: 5_000_000}}
+    await coord.startUnmanaged("com.a", request)
+    expect(sent()).toEqual({width: 1280, height: 720, bitrate: 2_500_000})
+    await coord.stop("com.a")
+    await coord.publishToPhone("com.a", request)
+    expect(sent()).toEqual({width: 1280, height: 720, bitrate: 2_500_000})
+    await coord.stop("com.a")
+  })
+
+  test("a managed stream asking above it is lowered, whatever its ingest", async () => {
+    for (const ingest of ["srt", "whip"] as const) {
+      const coord = new PhoneStreamCoordinator(
+        {hlsReadinessInitialDelayMs: 5, hlsReadinessPollMs: 5, cloudflareStatusPollMs: 1000},
+        {glassesCamera: limited},
+      )
+      startStream.mockClear()
+      await coord.startManaged("com.a", {ingest, video: {fps: 30, bitrate: 6_000_000, minBitrateBps: 1_000_000}})
+      expect(sent()).toEqual({fps: 30, bitrate: 2_500_000, minBitrateBps: 1_000_000})
+      await coord.stop("com.a")
+    }
+  })
+
+  test("a request at or under it, or naming no bitrate, reaches the glasses as asked", async () => {
+    const coord = new PhoneStreamCoordinator({}, {glassesCamera: limited})
+    await coord.startUnmanaged("com.a", {streamUrl: "https://whip.test", video: {fps: 30, bitrate: 2_000_000}})
+    expect(sent()).toEqual({fps: 30, bitrate: 2_000_000})
+    await coord.stop("com.a")
+    // No bitrate: none is added, so the glasses' own default applies.
+    await coord.startUnmanaged("com.a", {streamUrl: "https://whip.test", video: {fps: 30}})
+    expect(sent()).toEqual({fps: 30})
+    await coord.stop("com.a")
+  })
+
+  test("glasses that report no limit get the request unchanged", async () => {
+    const coord = new PhoneStreamCoordinator({}, {glassesCamera: () => ({video: {canRecord: true, canStream: true}})})
+    await coord.startUnmanaged("com.a", {streamUrl: "https://whip.test", video: {bitrate: 5_000_000}})
+    expect(sent()).toEqual({bitrate: 5_000_000})
+    await coord.stop("com.a")
+  })
+})
+
+describe("which glasses the limit is for", () => {
+  test("the paired glasses miniapps are told about, not the model the link reports", async () => {
+    const sent = () => (startStream.mock.calls.at(-1)![0] as {video?: Record<string, unknown>}).video
+    const request = {streamUrl: "https://whip.test", video: {bitrate: 5_000_000}}
+
+    // Paired Mentra Live 2 while the link still reports a Mentra Live: Live 2's limit.
+    defaultWearable = "Mentra Live 2"
+    linkModel = "Mentra Live"
+    const coord = new PhoneStreamCoordinator()
+    await coord.startUnmanaged("com.a", request)
+    expect(sent()).toEqual({bitrate: 2_500_000})
+    await coord.stop("com.a")
+
+    // Paired Mentra Live while the link reports a Mentra Live 2: Mentra Live has no limit.
+    defaultWearable = "Mentra Live"
+    linkModel = "Mentra Live 2"
+    await coord.startUnmanaged("com.a", request)
+    expect(sent()).toEqual({bitrate: 5_000_000})
+    await coord.stop("com.a")
   })
 })

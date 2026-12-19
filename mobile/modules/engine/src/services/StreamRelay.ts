@@ -285,6 +285,8 @@ export function createStreamRelay(
   onFailure: (error: Error) => void,
   connected: () => boolean,
   deferredStop: () => void,
+  /** The coordinator's start, which applies the glasses' limits: the relay never starts them itself. */
+  startGlasses: RelayDependencies["startGlasses"],
 ): Relay {
   const {requireNativeModule} = require("expo-modules-core") as typeof import("expo-modules-core")
   const {BgTimer} = require("../utils/timers") as typeof import("../utils/timers")
@@ -292,7 +294,7 @@ export function createStreamRelay(
   const {default: micSessionManager} = require("./MicSessionManager") as typeof import("./MicSessionManager")
   return new StreamRelay(options, onStatus, onFailure, {
     native,
-    startGlasses: (request) => BluetoothSdk.startStream(request),
+    startGlasses,
     stopGlasses: () => BluetoothSdk.stopStream(),
     connected,
     deferredStop,

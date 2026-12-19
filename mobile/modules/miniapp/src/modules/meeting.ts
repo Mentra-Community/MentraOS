@@ -86,6 +86,11 @@ export interface MeetingOutgoingVideo {
   width: number
   height: number
   fps: number
+  /**
+   * The phone's bitrate ceiling toward the meeting. On a `softap` call the glasses are asked for
+   * this too, lowered to the most they hold for a whole call
+   * (`capabilities.camera.video.maxBitrateBps`).
+   */
   maxBitrateBps: number
 }
 

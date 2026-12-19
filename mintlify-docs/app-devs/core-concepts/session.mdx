@@ -161,7 +161,7 @@ succeeded.
 |---|---|---|
 | `session.userId` | `string` | The user's ID (available after `ready`). |
 | `session.packageName` | `string` | Your miniapp's package name. |
-| `session.capabilities` | `GlassesCapabilities \| null` | What the connected glasses can do. `null` until `ready`. |
+| `session.capabilities` | `GlassesCapabilities \| null` | What the connected glasses can do: their `display`, their `camera` and the [stream sizes it holds](/app-devs/core-concepts/stream#sizes-and-frame-rates-the-glasses-hold). `null` until `ready`. |
 | `session.visibility` | `"foreground" \| "background"` | Whether the user is currently in your miniapp. |
 | `session.colorScheme` | `"light" \| "dark"` | The host's current color scheme. |
 | `session.language` | `TranscriptionLanguage \| null` | The person's language, for example `"es-ES"`. `null` on Mentra Apps before 3.5. See below. |

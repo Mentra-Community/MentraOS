@@ -16,6 +16,7 @@ import {EventEmitter} from "eventemitter3"
 
 import {makeRequestId, MiniappEnvelope, parseEnvelope, serializeEnvelope} from "./envelope"
 import {getMentraOSGlobals, MiniappColorScheme} from "./globals"
+import type {CameraCapabilities} from "./hardware"
 import {needsNewerMentraApp} from "./needsNewerApp"
 import {MiniappErrorCode, MiniappRequestType, MiniappResponseType} from "./protocol"
 
@@ -96,6 +97,8 @@ export interface DisplayCapabilities {
 export interface GlassesCapabilities {
   /** Display block — null/absent on displayless devices (e.g. Mentra Live). */
   display?: DisplayCapabilities | null
+  /** Camera block — null/absent on glasses without a camera (e.g. Even Realities G1). */
+  camera?: CameraCapabilities | null
   [key: string]: unknown
 }
 

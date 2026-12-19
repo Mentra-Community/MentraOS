@@ -11,22 +11,11 @@ import { vuzixZ100 } from "./capabilities/vuzix-z100";
 import { none } from "./capabilities/none";
 import { DeviceTypes } from "./enums";
 
-export type { HardwareRequirement } from "@mentra/miniapp/hardware";
+import type { CameraCapabilities } from "@mentra/miniapp/hardware";
 
-/**
- * Camera capabilities
- */
-export interface CameraCapabilities {
-  resolution?: { width: number; height: number };
-  hasHDR?: boolean;
-  hasFocus?: boolean;
-  video: {
-    canRecord: boolean;
-    canStream: boolean;
-    supportedStreamTypes?: string[];
-    supportedResolutions?: { width: number; height: number }[];
-  };
-}
+export type { HardwareRequirement } from "@mentra/miniapp/hardware";
+/** The camera block miniapps read as `session.capabilities.camera`: one type, the SDK's. */
+export type { CameraCapabilities, CameraVideoMode } from "@mentra/miniapp/hardware";
 
 /**
  * Display capabilities

@@ -107,6 +107,18 @@ describe("fakeSession", () => {
     expect(fake.storage.get("k2")).toBe("v2")
   })
 
+  test("connecting reports the glasses' capabilities, named by the model connected", () => {
+    const modes = [{width: 1280, height: 720, fps: [15, 24, 30]}]
+    const fake = fakeSession({glasses: {camera: {video: {canRecord: true, canStream: true, modes}}}})
+    const reported: unknown[] = []
+    fake.session.onCapabilitiesChange((capabilities) => reported.push(capabilities))
+    fake.connect(true, "Mentra Live 2")
+    expect(fake.session.capabilities?.camera?.video.modes).toEqual(modes)
+    expect(fake.session.capabilities?.modelName).toBe("Mentra Live 2")
+    fake.connect(false)
+    expect(reported).toEqual([{camera: {video: {canRecord: true, canStream: true, modes}}, modelName: "Mentra Live 2"}, null])
+  })
+
   test("every on… function can be emitted to, typed from the SDK", () => {
     const fake = fakeSession()
     const heard: string[] = []

@@ -30,7 +30,6 @@ import {
 } from "@mentra/miniapp"
 import type {MiniappEnvelope} from "@mentra/miniapp"
 
-import {DeviceTypes, getModelCapabilities} from "../types"
 import {storage as mmkvStorage} from "../utils/storage/storage"
 import {BgTimer} from "../utils/timers"
 import devServerBridge from "./DevServerBridge"
@@ -41,6 +40,7 @@ import audioPlaybackService from "./AudioPlaybackService"
 import {phoneLocationService} from "./PhoneLocationService"
 import {useGlassesStore} from "../stores/glasses"
 import {useSettingsStore} from "../stores/settings"
+import {pairedGlassesCapabilities} from "./pairedGlasses"
 import localDisplayManager from "./LocalDisplayManager"
 import type {DisplayPayload} from "./LocalDisplayManager"
 import headingService from "./HeadingService"
@@ -1970,10 +1970,8 @@ class LocalMiniappRuntime {
     existing.lastPongAt = Date.now()
     existing.unansweredPingRounds = 0
 
-    // Read current glasses capabilities from the settings store
-    const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      DeviceTypes | undefined
-    const capabilities = getModelCapabilities(defaultWearable || DeviceTypes.NONE)
+    // The paired glasses' capabilities: the same ones every glasses stream request is held to.
+    const capabilities = pairedGlassesCapabilities()
 
     // Build the declared-permission record for the SDK's session.permissions
     // module. Lower-cased to match v3's PermissionType union (microphone,
@@ -4413,9 +4411,7 @@ class LocalMiniappRuntime {
   /** Glasses with a camera are connected: a photo with no source named comes from them. */
   private glassesCameraConnected(): boolean {
     if (!isGlassesConnected(useGlassesStore.getState().connection)) return false
-    const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      DeviceTypes | undefined
-    return getModelCapabilities(defaultWearable || DeviceTypes.NONE).hasCamera
+    return pairedGlassesCapabilities().hasCamera
   }
 
   /** `camera.capture()`: start a capture, answer one of its stages, or release it. */
@@ -7788,11 +7784,9 @@ class LocalMiniappRuntime {
 
   /** The host's compatibility policy for installs and updates. */
   public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy {
-    const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
-      DeviceTypes | undefined
     return {
       hostVersion: getConfigValues().hostVersion,
-      hardwareCapabilities: getModelCapabilities(defaultWearable || DeviceTypes.NONE),
+      hardwareCapabilities: pairedGlassesCapabilities(),
     }
   }
 

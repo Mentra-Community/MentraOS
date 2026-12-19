@@ -40,6 +40,41 @@ const stream = await session.stream.startStream({
 | `audio` | `StreamAudioConfig` | `bitrate`, `sampleRate`, `echoCancellation`, `noiseSuppression` (all optional). |
 | `sound` | `boolean` | Play glasses-side start/stop sounds. Defaults to `true`. |
 
+### Sizes and frame rates the glasses hold
+
+The glasses accept many sizes, but they hold only some for as long as a call
+lasts: past those, they overheat or their encoder falls behind and WebRTC
+steps the picture down. `session.capabilities.camera.video.modes` lists the
+ones they hold, largest first, each with its frame rates. Offer those, and
+pass one as `video`:
+
+```typescript src/background/index.ts
+const modes = session.capabilities?.camera?.video.modes ?? [];
+// For example: [{width: 1280, height: 720, fps: [15, 24, 30]}, {width: 960, height: 540, fps: [15, 24, 30]}]
+const mode = modes[0];
+if (mode) {
+  await session.stream.startStream({
+    ingest: "whip",
+    video: {width: mode.width, height: mode.height, fps: mode.fps.at(-1)},
+  });
+}
+```
+
+| Field | Type | What it is |
+|---|---|---|
+| `width`, `height` | `number` | The picture size the glasses encode. |
+| `fps` | `number[]` | The frame rates they hold at that size, slowest first. |
+
+`modes` is absent on Mentra Apps before 3.6.0, and on glasses without a camera
+`camera` is `null`. Without it, stay at the glasses' default (omit `video`)
+rather than guessing from the model name. Read the capabilities once the
+session is [ready](/app-devs/core-concepts/session#lifecycle).
+
+The same goes for bitrate. `camera.video.maxBitrateBps`, when present, is the
+most the glasses hold for a whole call: a `video.bitrate` above it is lowered
+to it before the glasses get the request. Omit `bitrate` and the glasses use
+their own default.
+
 ### Streams go through the phone
 
 Whatever the protocol, the glasses send the stream to the phone, and the phone

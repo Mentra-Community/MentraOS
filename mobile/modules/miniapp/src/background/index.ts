@@ -193,6 +193,7 @@ export type {
   MiniappAuthState,
   MiniappRequestError,
 } from "../session"
+export type {CameraCapabilities, CameraVideoMode} from "../hardware"
 export type {AuthFetchOptions, AuthModule} from "../modules/auth"
 export {MiniappConfigurationError} from "../modules/configuration"
 export {NeedsNewerMentraAppError} from "../needsNewerApp"

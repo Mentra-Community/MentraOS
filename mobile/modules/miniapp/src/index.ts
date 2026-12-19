@@ -79,7 +79,7 @@ export type {CloudClientAudioTransport, CloudClientConnectionStatus, CloudClient
 
 // Canonical miniapp manifest hardware contract.
 export {HardwareType, HardwareRequirementLevel} from "./hardware"
-export type {HardwareRequirement} from "./hardware"
+export type {CameraCapabilities, CameraVideoMode, HardwareRequirement} from "./hardware"
 
 // Transports — exported for advanced uses (forced transport injection, tests)
 export {createTransport} from "./transport/auto"

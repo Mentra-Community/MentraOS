@@ -17,8 +17,7 @@ import {create} from "zustand"
 import type {FleetLaunchFailureReason} from "@mentra/cloud-protocol"
 
 import type {ClientApp} from "../types/applet"
-import {DeviceTypes} from "../types/enums"
-import {getModelCapabilities} from "../types/hardware"
+import {pairedGlassesCapabilities} from "../services/pairedGlasses"
 import {declaresPhoneCamera, HardwareCompatibility, type CompatibilityResult} from "../utils/hardware/hardware"
 import {storage} from "../utils/storage/storage"
 import appRegistry, {buildHardwareRequirements, type UninstallOptions} from "../services/AppRegistry"
@@ -252,13 +251,6 @@ const startStopApp = async (app: ClientApp, status: boolean): Promise<void> => {
   }
 }
 
-/** What the paired glasses (or none) have: what each app's `compatibility`, and so the gate in `start()`, checks. */
-function pairedGlassesCapabilities() {
-  const defaultWearable =
-    (useSettingsStore.getState().getSetting(SETTINGS.default_wearable.key) as DeviceTypes | undefined) ||
-    DeviceTypes.NONE
-  return getModelCapabilities(defaultWearable)
-}
 
 /**
  * Whether a release with this `miniapp.json`'s `hardwareRequirements` and `permissions` would pass the hardware gate

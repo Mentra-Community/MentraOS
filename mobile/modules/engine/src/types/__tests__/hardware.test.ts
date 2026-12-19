@@ -58,3 +58,22 @@ describe("device settings capabilities", () => {
     expect(getModelCapabilities(DeviceTypes.AR99).imu?.headUpAngle).toBeUndefined()
   })
 })
+
+describe("camera stream modes", () => {
+  const modes = (model: DeviceTypes) => getModelCapabilities(model).camera?.video.modes
+
+  test("every mode lists its frame rates slowest first, and its sizes largest first", () => {
+    for (const model of [DeviceTypes.LIVE, DeviceTypes.LIVE_2]) {
+      const list = modes(model) ?? []
+      expect(list.length).toBeGreaterThan(0)
+      for (const mode of list) expect([...mode.fps].sort((a, b) => a - b)).toEqual(mode.fps)
+      const heights = list.map((mode) => mode.height)
+      expect([...heights].sort((a, b) => b - a)).toEqual(heights)
+    }
+  })
+
+  test("glasses without a camera report none", () => {
+    expect(getModelCapabilities(DeviceTypes.SIMULATED).camera).toBeNull()
+    expect(getModelCapabilities(DeviceTypes.NONE).camera).toBeNull()
+  })
+})

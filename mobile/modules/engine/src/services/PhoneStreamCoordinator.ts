@@ -38,6 +38,8 @@ import {createStreamRelay, relaySendsSrt, type Relay} from "./StreamRelay"
 import {isGlassesConnected} from "./GlassesReadiness"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
 import {useGlassesStore} from "../stores/glasses"
+import type {CameraCapabilities} from "../types"
+import {pairedGlassesCapabilities} from "./pairedGlasses"
 
 import {BgTimer} from "../utils/timers"
 import {slimStreamStatusEvent, streamStatusSignature} from "./slimStreamStatus"
@@ -87,6 +89,24 @@ const storeLinkSource: GlassesLinkSource = {
   isConnected: () => isGlassesConnected(useGlassesStore.getState().connection),
   subscribe: (listener) => useGlassesStore.subscribe((s) => isGlassesConnected(s.connection), listener),
 }
+
+/**
+ * A stream request as the connected glasses should get it: a `video.bitrate` above the most they
+ * hold for a whole call (`camera.video.maxBitrateBps`) is lowered to it. A request that names no
+ * bitrate is left without one, so the glasses' own default applies. Glasses that report no limit
+ * get the request unchanged.
+ */
+export function limitGlassesStream(
+  request: StreamStartRequest,
+  camera: CameraCapabilities | null | undefined,
+): StreamStartRequest {
+  const max = camera?.video?.maxBitrateBps
+  const bitrate = request.video?.bitrate
+  if (!max || bitrate === undefined || bitrate <= max) return request
+  console.info("[STREAM] bitrate lowered to the glasses' limit", {requested: bitrate, limit: max})
+  return {...request, video: {...request.video, bitrate: max}}
+}
+
 
 /** Reasons carried on coordinator-sourced `stream_status` fanouts for link events. */
 export const LINK_STATUS = {
@@ -251,6 +271,8 @@ export class PhoneStreamCoordinator {
   private readonly relaySendsSrt: () => boolean
   private readonly linkSource: GlassesLinkSource
   private readonly pendingCameraChanges: () => Promise<void>
+  /** The connected glasses' camera, for the limits every stream request meets in [startGlasses]. */
+  private readonly glassesCamera: () => CameraCapabilities | null | undefined
   private unsubscribeLink: (() => void) | null = null
   /** Read-only observers of a relay preview source ending; see [onRelayPreviewReleased]. */
   private readonly relayPreviewReleasedListeners = new Set<(instanceId: string) => void>()
@@ -290,6 +312,7 @@ export class PhoneStreamCoordinator {
       pendingCameraChanges?: () => Promise<void>
       relayFactory?: typeof createStreamRelay
       relaySendsSrt?: () => boolean
+      glassesCamera?: () => CameraCapabilities | null | undefined
     } = {},
   ) {
     this.relayFactory = deps.relayFactory ?? createStreamRelay
@@ -297,6 +320,15 @@ export class PhoneStreamCoordinator {
     this.timings = {...DEFAULT_TIMINGS, ...timings}
     this.linkSource = deps.linkSource ?? storeLinkSource
     this.pendingCameraChanges = deps.pendingCameraChanges ?? (() => phoneCameraFovCoordinator.whenSettled())
+    this.glassesCamera = deps.glassesCamera ?? (() => pairedGlassesCapabilities().camera)
+  }
+
+  /**
+   * Every glasses stream starts here, whoever asked: a miniapp's own stream, a managed stream, its
+   * relay's attempts and a meeting's video. The one place a request meets the glasses' limits.
+   */
+  private startGlasses(request: StreamStartRequest): Promise<StreamStatusEvent | undefined> {
+    return BluetoothSdk.startStream(limitGlassesStream(request, this.glassesCamera()))
   }
 
   /**
@@ -476,7 +508,7 @@ export class PhoneStreamCoordinator {
           // The glasses report the relay attempt's id; the caller knows the stream's.
           return {...publisherStartResult(streamId, event), streamId}
         }
-        const event = await BluetoothSdk.startStream({
+        const event = await this.startGlasses({
           type: "start_stream",
           streamUrl: opts.streamUrl,
           streamId,
@@ -543,6 +575,7 @@ export class PhoneStreamCoordinator {
         this.pendingBleStop = {streamId, generation: this.publisherGeneration}
         this.attachLink()
       },
+      (request) => this.startGlasses(request),
     )
   }
 
