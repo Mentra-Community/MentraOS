@@ -250,6 +250,10 @@ export interface CloudPhotoTaken {
   /** A short-lived (~30 minute) signed download URL. */
   photoUrl: string
   mimeType: string
+  /**
+   * Image size in bytes. Returns -1 if the native upload reports a missing or invalid
+   * byte count, or if a URL-only `photo.ready` push confirms the upload first.
+   */
   size: number
 }
 
