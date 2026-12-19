@@ -40,7 +40,7 @@ Last, by themselves:
 
 - **Gallery sync:** the photo and the videos come to the phone over the glasses' Wi-Fi, the button's video included.
 - **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
-- **Unpair:** last, while the unit is still connected, it forgets every phone and QC checks it kept no owner and no bond, so it opens pairing for its customer at its next start; the phone removes its own bond too. The connected BES decides: one without forget-all (before 3.6.0.573, as the PVT factory BES, or a Mentra Live 1's) is unpaired from this phone, as Abort does (`src/qc/checks.ts`).
+- **Unpair:** last, while the unit is still connected, it forgets every phone and QC checks it kept no owner and no bond, so it opens pairing for its customer at its next start; the phone removes its own bond too. On Mentra Live 2 a BES without forget-all, such as the PVT factory BES, fails Unpair; QC's BES update brings one that has it. A Mentra Live 1 is unpaired from this phone, as Abort does.
 
 It ends with PASS or FAIL for the unit.
 

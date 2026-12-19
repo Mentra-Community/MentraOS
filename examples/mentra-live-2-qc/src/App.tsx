@@ -11,7 +11,7 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
-import {checkBoard, checkVersions, forgetsAllPhones, msg, type CheckResult} from './qc/checks';
+import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
@@ -132,11 +132,9 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
  * no owner and no bond, or the customer's first pairing could find this phone in the way.
  */
 async function unpairUnit(): Promise<CheckResult> {
-  // The connected BES decides (src/qc/checks.ts). Without forget-all (the PVT factory BES, a Mentra Live 1's), the phone
-  // unpairs the unit as an abort does, which clears its owner, this phone, and removes this phone's bond.
-  const bes = (await BluetoothSdk.requestVersionInfo()).besFirmwareVersion?.trim();
-  if (!bes) return {pass: false, detail: msg('BES version not reported')};
-  if (!forgetsAllPhones(bes)) {
+  // A Mentra Live 1 has no forget-all: the phone unpairs it as an abort does, which clears its owner, this phone, and
+  // removes this phone's bond. On Mentra Live 2 the glasses' answer decides: a BES without forget-all fails Unpair.
+  if (savedModel() === 'live') {
     await engine.glasses.unpair({removeBond: true});
     return {pass: true, detail: msg('Unpaired from this phone')};
   }

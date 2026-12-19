@@ -1,14 +1,6 @@
 import {expect, test} from 'bun:test';
 
-import {checkBoard, forgetsAllPhones} from './checks';
-
-test('Unpair forgets every phone on a BES that has forget-all, whatever ran before', () => {
-  expect(forgetsAllPhones('3.6.0.573')).toBe(true);
-  expect(forgetsAllPhones('3.6.0.639')).toBe(true);
-  expect(forgetsAllPhones('3.6.0.563')).toBe(false);
-  expect(forgetsAllPhones('3.6.0.437')).toBe(false);
-  expect(forgetsAllPhones('17.26.1.14')).toBe(false);
-});
+import {checkBoard} from './checks';
 
 test('the Board row fails on any board fault but the amplifiers, and when none are reported', () => {
   expect(checkBoard({boardFaults: []}).pass).toBe(true);

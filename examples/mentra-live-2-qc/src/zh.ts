@@ -149,7 +149,6 @@ export const ZH: Record<string, string> = {
   'Operator actions': '操作员动作',
   'Operator questions': '操作员确认',
   'Unpaired from this phone': '已与本手机解除配对',
-  'BES version not reported': '未报告 BES 版本',
   "Couldn't check the unit's versions against the packaged update.": '无法将眼镜的版本与内置的升级包比对。',
   "Couldn't read the unit's versions. Keep it connected.": '无法读取眼镜的版本。请保持眼镜连接。',
   'This build of QC has no packaged update.': '此版本的 QC 没有内置升级包。',
