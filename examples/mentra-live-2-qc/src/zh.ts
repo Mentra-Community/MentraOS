@@ -146,6 +146,7 @@ export const ZH: Record<string, string> = {
   '{label} ({reason})': '{label}（{reason}）',
   'Software too old to send it: {versions}': '软件版本过旧，不上报：{versions}',
   'glasses app {version}': '眼镜应用 {version}',
+  'QC {qc} · System {system} · ASG {asg} · BES {bes}': '质检 {qc} · 系统 {system} · ASG {asg} · BES {bes}',
   'system {version}': '系统 {version}',
   'PARTIAL PASS': '部分通过',
   'Aborted': '已中止',

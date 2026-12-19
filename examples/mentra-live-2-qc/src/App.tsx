@@ -4,6 +4,7 @@ import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import BluetoothSdk, {type VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
 import {DeviceTypes, engine} from '@mentra/engine';
 import {useMentraLivePairing, type MentraLivePairingController, type MentraLivePairingGlasses} from '@mentra/engine/pairing';
+import * as Application from 'expo-application';
 import {File} from 'expo-file-system';
 import {createMMKV} from 'react-native-mmkv';
 
@@ -13,6 +14,7 @@ import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
 import {checkBoard, checkVersions, errorDetail, msg, notSent, notSentBy, withInterruptions, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
+import {anyRowFailed, failureVersions} from './qc/failureVersions';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSections, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
 import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
@@ -217,6 +219,8 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const [unit, setUnit] = useState<string>();
   // The worker pressed Abort (src/qc/abort.ts).
   const [aborted, setAborted] = useState(false);
+  // Your turn showed a check failed or not detected: from then on the header names the unit's software.
+  const [operatorFailed, setOperatorFailed] = useState(false);
   useLanguage();
 
   // Start every check that can run; the run ends when none is running and none can start. An abort starts nothing more.
@@ -362,7 +366,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
   return (
     <SafeAreaView style={styles.page}>
-        <TopBar>
+        <TopBar under={operatorFailed || anyRowFailed(results) ? <FailureVersions /> : null}>
           {done ? (
             <Text style={[styles.verdict, {color: VERDICT_COLORS[verdict]}]}>
               {t(verdict)}
@@ -382,7 +386,11 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         </TopBar>
         {done && skippedRun.length ? <SkippedNote skipped={skippedRun} /> : null}
         {running.includes('operator') ? (
-          <QcOperator checks={operatorChecksOn(OPERATOR_CHECKS, runSections)} onDone={result => finish('operator', result)} />
+          <QcOperator
+            checks={operatorChecksOn(OPERATOR_CHECKS, runSections)}
+            onFailure={() => setOperatorFailed(true)}
+            onDone={result => finish('operator', result)}
+          />
         ) : (
           <ScrollView ref={scroll} contentContainerStyle={styles.scroll}>
             {STEPS.map(({key, label}) => {
@@ -515,20 +523,37 @@ function galleryState(holds: (status: GallerySyncStatus) => boolean, ms = Infini
 const STEP_TIMEOUT_MS = 45_000;
 
 /** A page's title row, with the language toggle always at its right. */
-function TopBar({children}: {children: React.ReactNode}) {
+function TopBar({children, under}: {children: React.ReactNode; under?: React.ReactNode}) {
   const language = useLanguage();
-  // The title, then any controls beside it (Abort).
+  // The title, with what shows under it (a failing unit's software), then any controls beside it (Abort).
   const [first, ...rest] = React.Children.toArray(children);
   return (
     // Development builds float Expo's menu button at the top right; the toggle sits left of it.
     <View style={[styles.topBar, __DEV__ && {paddingRight: 64}]}>
-      <View style={styles.topBarTitle}>{first}</View>
+      <View style={styles.topBarTitle}>
+        {first}
+        {under}
+      </View>
       {rest}
       <Pressable style={styles.languageToggle} onPress={() => setLanguage(language === 'en' ? 'zh' : 'en')}>
         <Text style={styles.languageText}>{language === 'en' ? '中文' : 'EN'}</Text>
       </Pressable>
     </View>
   );
+}
+
+/** QC's version: the APK's version name and code (the release's family build number). */
+const QC_VERSION = Application.nativeApplicationVersion
+  ? `${Application.nativeApplicationVersion} (${Application.nativeBuildVersion ?? '–'})`
+  : undefined;
+
+/** Under a failing unit's title: QC's version and the software the glasses report, live, for the failure report. */
+function FailureVersions() {
+  useLanguage();
+  const [info, setInfo] = useState(engine.glasses.info);
+  useEffect(() => engine.glasses.onInfo(setInfo), []);
+  const line = failureVersions(QC_VERSION, info);
+  return <Text style={styles.failureVersions}>{t(line.text, line.params)}</Text>;
 }
 
 /** The sections a run skipped, and the checks it skipped by themselves with why, under its verdict and on the Start
@@ -884,6 +909,7 @@ const styles = StyleSheet.create({
   mark: {fontSize: 20, fontWeight: '800', width: 20, textAlign: 'center'},
   topBar: {flexDirection: 'row', alignItems: 'center', gap: 12},
   topBarTitle: {flex: 1},
+  failureVersions: {fontSize: 13, color: colors.muted, marginTop: 2},
   languageToggle: {borderRadius: 18, borderWidth: 1.5, borderColor: colors.greenPrimary, paddingHorizontal: 14, paddingVertical: 6},
   languageText: {fontSize: 16, fontWeight: '700', color: colors.greenDeep},
   previews: {gap: 8},

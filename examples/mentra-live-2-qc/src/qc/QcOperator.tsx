@@ -19,7 +19,16 @@ const SHOWN_MS = 700;
  * it and goes on; it still turns green if the glasses report it meanwhile. An ask waits for Pass or Fail. Nothing
  * fails unless the worker chooses it. The result covers every check it was given: those of the sections switched on.
  */
-export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (result: CheckResult) => void}) {
+export function QcOperator({
+  checks,
+  onFailure,
+  onDone,
+}: {
+  checks: OperatorCheck[];
+  /** A check failed or wasn't detected in time, the first time and each after. */
+  onFailure: () => void;
+  onDone: (result: CheckResult) => void;
+}) {
   const [at, setAt] = useState(0);
   const [mark, setMark] = useState<boolean>();
   // The check wasn't seen in time: the worker retries it or goes on.
@@ -42,6 +51,7 @@ export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (
       if (ended) return;
       ended = true;
       passed.current[check.key] = pass;
+      if (!pass) onFailure();
       setMissed(false);
       setMark(pass);
       next = setTimeout(() => {
@@ -50,7 +60,12 @@ export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (
       }, SHOWN_MS);
     };
     answer.current = end;
-    const stop = check.kind === 'ask' ? show(check.show) : listen(check, end, () => !ended && setMissed(true));
+    const notSeen = () => {
+      if (ended) return;
+      setMissed(true);
+      onFailure();
+    };
+    const stop = check.kind === 'ask' ? show(check.show) : listen(check, end, notSeen);
     return () => {
       ended = true;
       clearTimeout(next);
