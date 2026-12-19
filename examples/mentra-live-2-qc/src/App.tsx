@@ -427,7 +427,7 @@ async function syncGallery(): Promise<CheckResult> {
   const videos = synced.filter(item => item.is_video).length;
   const photos = synced.length - videos;
   if (ended !== 'complete') {
-    return {pass: false, detail: msg('Sync {state}: {reason}', {state: msg(ended), reason: status.failedFiles.join(', ') || msg('no reason given')}), previews};
+    return {pass: false, detail: msg('Sync {state}: {reason}', {state: msg(ended), reason: [status.lastError, status.failedFiles.join(', ')].filter(Boolean).join(' · ') || msg('no reason given')}), previews};
   }
   // The whole sync, from joining the glasses' Wi-Fi to the last byte: a weak antenna makes it slow.
   const seconds = Math.round((Date.now() - startedAt) / 1000);

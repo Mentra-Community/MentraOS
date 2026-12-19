@@ -22,6 +22,8 @@ function projectStatus() {
     ...progress,
     processingFiles: Array.from(progress.processingFiles),
     processedFiles: s.processedFiles,
+    // Why the last sync ended in error, as the sync service set it; null while none has.
+    lastError: s.lastError,
     isSyncing: selectIssyncing(s),
     isStarting: s.syncStarting,
     glassesGallery: selectGlassesGalleryStatus(s),

@@ -45,6 +45,14 @@ describe("gallery facade", () => {
     expect(gallery.status()).toEqual(expect.objectContaining({queueLength: 0, queue: []}))
   })
 
+  it("publishes why a sync ended in error", () => {
+    useGallerySyncStore.getState().setSyncError("Location Services disabled - enable in Settings and try again")
+
+    expect(gallery.status()).toEqual(
+      expect.objectContaining({syncState: "error", lastError: "Location Services disabled - enable in Settings and try again"}),
+    )
+  })
+
   it("publishes preparation as an active sync", () => {
     useGallerySyncStore.getState().setSyncState("preparing")
 
