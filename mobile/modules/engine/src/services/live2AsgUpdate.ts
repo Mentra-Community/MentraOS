@@ -230,12 +230,20 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
   if (step.component === "client") {
     publish("install", 0)
     // The ASG client restarts on its new version: no ok comes back, the new process is the answer.
-    run.request("install", {file}, CLIENT_RESTART_MS).catch(() => {})
+    // An error reply is the installer refusing the APK (its reason, e.g. a downgrade Android won't
+    // take): the client stays, so that ends the step. No answer, or a link lost to the restart, is
+    // the install going ahead.
+    let refused: string | undefined
+    run.request("install", {file}, CLIENT_RESTART_MS).catch((error: unknown) => {
+      const code = errorCode(error)
+      if (code && !TRANSPORT_FAILURES.includes(code)) refused = code
+    })
     const deadline = Date.now() + CLIENT_RESTART_MS
     let last = running(state)
     while (run.isCurrent() && Date.now() < deadline) {
       const after = await awaitState(deadline - Date.now())
       if (!run.isCurrent()) return
+      if (refused) throw new Error(`The glasses refused client ${step.version}: ${refused}`)
       if (!after) break
       last = running(after)
       if (last === step.version) {
@@ -259,7 +267,7 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
     const code = errorCode(error)
     // No answer (the link dropped, or a long apply): the state read below decides. A system an
     // earlier update staged is no obstacle: the glasses drop it for the one they're asked to install.
-    if (code !== "timeout" && code !== "unreachable" && code !== "peer_restarted") {
+    if (!code || !TRANSPORT_FAILURES.includes(code)) {
       throw new Error(`The glasses couldn't install system ${step.version}: ${code ?? String(error)}`)
     }
   }
@@ -326,6 +334,9 @@ export async function runLive2AsgStep(step: Live2AsgStep, run: Live2AsgRun): Pro
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
+
+/** Codes for a request that got no answer from the glasses, as against their own error reply. */
+const TRANSPORT_FAILURES = ["timeout", "unreachable", "peer_restarted"]
 
 function errorCode(error: unknown): string | undefined {
   const code = (error as {code?: unknown})?.code

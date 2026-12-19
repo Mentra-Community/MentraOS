@@ -243,6 +243,18 @@ describe("runLive2AsgStep", () => {
     expect(r.published.at(-1)).toMatchObject({stepType: "apk", status: "complete"})
   })
 
+  test("client: fails at once with the installer's reason when the glasses refuse the APK", async () => {
+    const reason = "install_failed_7: INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected"
+    const {g, request} = glasses({installError: reason})
+    const started = Date.now()
+    await expect(settle(runLive2AsgStep(clientStep, run(request).run))).rejects.toThrow(
+      `The glasses refused client ${clientStep.version}: ${reason}`,
+    )
+    // The 10 s download, then one state poll: not the 3 minutes a restart is given.
+    expect(Date.now() - started).toBeLessThan(15_000)
+    expect(g.asg).toBe(306000255)
+  })
+
   test("client: fails when the client restarts on another version", async () => {
     const {request} = glasses({clientRestartsOn: "306000270"})
     const r = run(request)
