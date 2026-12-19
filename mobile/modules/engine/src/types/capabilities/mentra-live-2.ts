@@ -3,9 +3,10 @@
  *
  * Mentra Live 2 (Thundercomm Veda: Qualcomm SW5100 + BES2700) starts from the
  * Mentra Live profile. Its own values, each with its source below: the
- * camera's focus, stream protocols, stream modes and bitrate limit, and phone
- * OTA. Every other field, the camera's photo resolution and HDR included, is
- * still Mentra Live's: a stand-in until Live 2 hardware is verified.
+ * camera's photo resolution, focus, stream protocols, stream modes and bitrate
+ * limit, the microphones, the speakers and phone OTA. Every other field, the
+ * camera's HDR included, is still Mentra Live's: a stand-in until Live 2
+ * hardware is verified.
  */
 
 import type { Capabilities } from "../hardware";
@@ -20,6 +21,9 @@ export const mentraLive2: Capabilities = {
 
   camera: {
     ...mentraLive.camera,
+    // The largest photo: 4000x3000 from the IMX681's 4032x3024 full-resolution mode
+    // (mentra_live_2/sw5100/source-patches/0024-tfe-input-not-bounded-by-full-output-limit.patch).
+    resolution: { width: 4000, height: 3000 },
     // Fixed focus: the IMX681 module reports afAvailableModes [OFF] and minimumFocusDistance 0.
     hasFocus: false,
     video: {
@@ -48,6 +52,20 @@ export const mentraLive2: Capabilities = {
       // measured per mode.
       maxBitrateBps: 2_500_000,
     },
+  },
+
+  // Two microphones: video records through the onboard dual DMIC1/DMIC2
+  // (mentra_live_2/thundercomm-items.md, item 2). The VAD claim is still Mentra Live's.
+  microphone: {
+    ...mentraLive.microphone,
+    count: 2,
+  },
+
+  // Two speakers, one AW88166 amplifier each, with A2DP downmixed to mono on both
+  // (mentra_live_2/thundercomm-items.md, item 1 and PREVELA-44).
+  speaker: {
+    count: 2,
+    isPrivate: false,
   },
 
   // Live 2 takes a firmware-only manifest (SW5100 system plus BES): the engine resolves the
