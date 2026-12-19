@@ -185,6 +185,7 @@ export const ZH: Record<string, string> = {
   'Reconnecting': '正在重新连接',
   'Checking the version': '正在检查版本',
   '5 s': '5 秒',
+  '5 s, on the second try. First try: {reason}': '5 秒，第二次成功。第一次：{reason}',
   "The test photo and video aren't in the glasses' gallery": '眼镜相册里没有测试照片和视频',
   'Sync {state}: {reason}': '同步{state}：{reason}',
   'no reason given': '未说明原因',

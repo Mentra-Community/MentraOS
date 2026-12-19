@@ -11,7 +11,7 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
-import {checkBoard, checkVersions, msg, type CheckResult, type Message} from './qc/checks';
+import {checkBoard, checkVersions, errorDetail, msg, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
 import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
@@ -23,6 +23,7 @@ import {QcUpdate, type UpdateLine} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
 import {takeTestPhoto} from './qc/camera';
+import {recordTestVideo} from './qc/video';
 import {requestPermissions} from './qc/permissions';
 
 type GallerySyncStatus = ReturnType<typeof engine.gallery.status>;
@@ -123,7 +124,8 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
   speakers: {run: checkSpeakers},
   wifi: {run: checkWifiScan},
   photo: {run: takeTestPhoto},
-  video: {run: recordTestVideo},
+  // Two tries of up to 15 s each, the stop of a late first start, and the 5 s video.
+  video: {run: () => recordTestVideo(BluetoothSdk), timeoutMs: 90_000},
   gallery: {run: syncGallery, timeoutMs: 120_000},
   videoSound: {run: checkSyncedVideoSound},
   unpair: {run: unpairUnit},
@@ -373,7 +375,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
                     )}
                     <Text style={styles.rowName}>{t(label)}</Text>
                     {result ? (
-                      <Text style={[styles.rowDetail, !result.pass && styles.rowDetailFail]} numberOfLines={result.pass ? 2 : 3}>
+                      <Text style={[styles.rowDetail, !result.pass && styles.rowDetailFail]}>
                         {t(result.detail.text, result.detail.params)}
                       </Text>
                     ) : null}
@@ -417,14 +419,6 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         })}
     </SafeAreaView>
   );
-}
-
-async function recordTestVideo(): Promise<CheckResult> {
-  const requestId = `qc-video-${Date.now()}`;
-  await BluetoothSdk.startVideoRecording(requestId, true, true);
-  await new Promise(resolve => setTimeout(resolve, 5_000));
-  await BluetoothSdk.stopVideoRecording(requestId);
-  return {pass: true, detail: msg('5 s')};
 }
 
 /** The Mentra App's gallery sync (engine's service): the unit passes when the photo and video it just took are on
@@ -820,7 +814,7 @@ function AutoStep({
       onDone(result);
     };
     const timer = setTimeout(() => settle({pass: false, detail: msg('No answer within {seconds} s', {seconds: timeoutMs / 1000})}), timeoutMs);
-    run().then(settle, error => settle({pass: false, detail: msg(error instanceof Error ? error.message : String(error))}));
+    run().then(settle, error => settle({pass: false, detail: errorDetail(error)}));
     return () => {
       settled = true;
       clearTimeout(timer);

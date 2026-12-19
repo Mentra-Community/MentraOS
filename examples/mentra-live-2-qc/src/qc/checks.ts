@@ -10,6 +10,17 @@ export type Message = {text: string; params?: Record<string, string | number | M
 
 export const msg = (text: string, params?: Message['params']): Message => ({text, params});
 
+/**
+ * A check that threw, as its row says it: the reason the SDK or the glasses gave, with its code. Expo puts that reason
+ * after its own "Call to function '…' has been rejected." line, which says nothing about the unit.
+ */
+export function errorDetail(error: unknown): Message {
+  if (!(error instanceof Error)) return msg(String(error));
+  const reason = error.message.split('→ Caused by:').pop()!.trim();
+  const code = (error as Error & {code?: unknown}).code;
+  return typeof code === 'string' && code && !reason.includes(code) ? msg('{reason} ({code})', {reason, code}) : msg(reason);
+}
+
 /** The unit reports its system build and BES. Whether they are the right ones is the update lines' answer: they
  * compare them with the update packaged in QC, and update them when they differ. */
 export function checkVersions(info: Pick<VersionInfoResult, 'mtkFirmwareVersion' | 'besFirmwareVersion'>): CheckResult {
