@@ -93,6 +93,16 @@ describe("OnboardingGuide on a short window", () => {
     expect(mediaStyle(getByTestId)).toMatchObject({width: 270, aspectRatio: 1, alignSelf: "center"})
   })
 
+  it("clips the media, so the waiting video player beside the square never shows", () => {
+    const {getByTestId} = render(<OnboardingGuide autoStart={false} steps={welcome()} />)
+    // An iPad: the square is far narrower than the page, with room on both sides of it.
+    fireEvent(getByTestId("onboarding-scroll"), "layout", layout(900))
+    fireEvent(getByTestId("onboarding-step-content"), "layout", layout(136, 1000))
+    fireEvent(getByTestId("onboarding-media-row"), "layout", layout(1048, 1048))
+
+    expect(mediaStyle(getByTestId)).toMatchObject({alignSelf: "center", overflow: "hidden"})
+  })
+
   it("keeps the full-width square where it fits", () => {
     const {getByTestId} = render(<OnboardingGuide autoStart={false} steps={welcome()} />)
     fireEvent(getByTestId("onboarding-scroll"), "layout", layout(700))

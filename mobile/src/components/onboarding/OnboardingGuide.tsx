@@ -1075,11 +1075,14 @@ export function OnboardingGuide({
             className={step.compactBody ? "" : "-mx-6"}
             testID="onboarding-media-row"
             onLayout={(event) => setMediaWidth(event.nativeEvent.layout.width)}>
+            {/* The media clips what it draws: the video player that isn't showing waits one width to the right
+                (renderComposedVideo), and where the square is narrower than the page (a short window, an iPad) it
+                would otherwise show beside it. */}
             <Animated.View
               className="relative"
               testID="onboarding-media"
               style={[
-                {width: "100%", aspectRatio: 1, opacity: fadeOpacity},
+                {width: "100%", aspectRatio: 1, opacity: fadeOpacity, overflow: "hidden"},
                 mediaSize !== null && {width: mediaSize, alignSelf: "center"},
               ]}>
               {renderContent()}

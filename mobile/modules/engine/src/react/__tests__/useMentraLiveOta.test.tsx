@@ -161,9 +161,12 @@ mock.module("../../services/OtaAutoChain", () => ({
   stopOtaAutoChain: stopAutoChain,
   tryAdvanceOtaAutoChain: advanceAutoChain,
 }))
+// The module's real exports stand behind the stubs, so an export added to it (a copy key another service
+// imports) doesn't break the hook's import graph here.
+const actualOtaErrorMapping = {...require("../../services/OtaErrorMapping")}
 mock.module("../../services/OtaErrorMapping", () => ({
+  ...actualOtaErrorMapping,
   BES_INSTALL_RESTART_MESSAGE: "Restart the glasses",
-  OTA_ERROR_BES_RESTART_REQUIRED_COPY_KEY: "ota:errorBesRestartRequired",
   getOtaErrorMessage: (error?: string | null) => (error ? `mapped:${error}` : "Install failed"),
   otaErrorCopyKey: (error?: string | null) => (error ? `ota:key:${error}` : "ota:errorGeneric"),
   shouldRequireGlassesRebootForBesFailure: () => false,
