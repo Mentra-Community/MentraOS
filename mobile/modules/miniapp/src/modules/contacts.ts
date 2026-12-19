@@ -78,7 +78,7 @@ export class ContactsModule {
   constructor(private readonly session: MiniappSession) {}
 
   /**
-   * Search the work directory by name: people, with their job title and presence, and roles. An empty query gives
+   * Search the work directory by name or the start of an email address: people, with their job title and presence, and roles. An empty query gives
    * the people the person works with most. CONTACTS must be declared in miniapp.json.
    */
   search(query: string): Promise<ContactsSearchResult> {

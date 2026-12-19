@@ -17,6 +17,9 @@ function fakeGraph() {
     {id: "me", displayName: "Sam Rivera", jobTitle: "Technician"},
     {id: "u1", displayName: "Alex Kim", jobTitle: "Field engineer", department: "Service", officeLocation: "Denver"},
     {id: "u2", displayName: "Alex Park", userPrincipalName: "alex.park@example.com"},
+    // No mailbox, so no mail: only a sign-in name.
+    {id: "u3", displayName: "Field Tablet", userPrincipalName: "tablet-7@example.com"},
+    {id: "u4", displayName: "Jordan Lee", mail: "jlee@example.com", userPrincipalName: "jordan.lee@example.com"},
   ]
   const availability: Record<string, string> = {u1: "Available", u2: "DoNotDisturb"}
   let status = 200
@@ -28,9 +31,20 @@ function fakeGraph() {
     if (status !== 200) return json({error: {code: "Authorization_RequestDenied", message: "sam@example.com"}})
     if (parsed.pathname === "/v1.0/organization") return json({value: [{displayName: "Example Field Services"}]})
     if (parsed.pathname === "/v1.0/users") {
+      // As Graph: `"property:phrase"` clauses joined by OR, each matching the start of a word of that property.
       const search = parsed.searchParams.get("$search") ?? ""
-      const name = /displayName:([^"]*)/.exec(search)?.[1]?.toLowerCase() ?? ""
-      return json({value: users.filter((user) => user.displayName.toLowerCase().includes(name))})
+      const clauses = [...search.matchAll(/"(\w+):([^"]*)"/g)].map(([, property, phrase]) => ({
+        property,
+        phrase: phrase.toLowerCase(),
+      }))
+      const matches = (value: unknown, phrase: string) =>
+        typeof value === "string" &&
+        [value, ...value.split(/\s+/)].some((word) => word.toLowerCase().startsWith(phrase))
+      return json({
+        value: users.filter((user) =>
+          clauses.some(({property, phrase}) => matches((user as Record<string, unknown>)[property], phrase)),
+        ),
+      })
     }
     if (parsed.pathname === "/v1.0/me/people") {
       return json({
@@ -108,7 +122,7 @@ describe("searching the work directory", () => {
     expect(JSON.stringify(result)).not.toContain("graph-token")
 
     const search = graph.calls.find((call) => call.url.pathname === "/v1.0/users")!
-    expect(search.url.searchParams.get("$search")).toBe('"displayName:alex"')
+    expect(search.url.searchParams.get("$search")).toBe('"displayName:alex" OR "mail:alex" OR "userPrincipalName:alex"')
     expect((search.init.headers as Record<string, string>).ConsistencyLevel).toBe("eventual")
     expect((search.init.headers as Record<string, string>).Authorization).toBe("Bearer graph-token")
   })
@@ -163,7 +177,20 @@ describe("searching the work directory", () => {
     const graph = fakeGraph()
     await new WorkDirectory(graph.fetchImpl).search("com.example.call", 'al"ex\\')
     const search = graph.calls.find((call) => call.url.pathname === "/v1.0/users")!
-    expect(search.url.searchParams.get("$search")).toBe('"displayName:al ex"')
+    expect(search.url.searchParams.get("$search")).toBe(
+      '"displayName:al ex" OR "mail:al ex" OR "userPrincipalName:al ex"',
+    )
+  })
+
+  test("finds a colleague by the start of their email address", async () => {
+    const directory = new WorkDirectory(fakeGraph().fetchImpl)
+    const names = async (query: string) =>
+      (await directory.search("com.example.call", query)).contacts.map((contact) => contact.name)
+    expect(await names("jlee")).toEqual(["Jordan Lee"])
+    expect(await names("jlee@example.com")).toEqual(["Jordan Lee"])
+    // Their sign-in name too: an account without a mailbox has no email, only that.
+    expect(await names("jordan.l")).toEqual(["Jordan Lee"])
+    expect(await names("tablet-7")).toEqual(["Field Tablet"])
   })
 
   test("a Mentra account has no directory, and nothing is asked of Graph", async () => {

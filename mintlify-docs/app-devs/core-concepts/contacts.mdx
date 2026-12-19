@@ -10,7 +10,7 @@ import BetaNote from '/snippets/beta-note.mdx'
 
 `session.contacts` searches the work directory of the account the person signed
 in with. For a company that signs in with Microsoft, that's their Microsoft 365
-directory: colleagues by name, with job title and Teams presence. A Mentra
+directory: colleagues by name or email, with job title and Teams presence. A Mentra
 account has no work directory, and a search says so.
 
 Declare `CONTACTS` in your [manifest](/app-devs/core-concepts/miniapp-manifest).
@@ -28,8 +28,11 @@ if (!directory) {
 
 ## Searching
 
-`search(query)` returns up to 20 people. An empty query returns the people the
-person works with most, which makes a good first screen.
+`search(query)` returns up to 20 people whose name or email address starts
+with the query, word by word: "ale" finds Alex Kim, and so does "alex.kim@"
+or "akim" when that's the start of their address. An empty query returns the
+people the person works with most, which makes a good first screen. The query
+is at most 100 characters.
 
 | Field | Type | Notes |
 |---|---|---|

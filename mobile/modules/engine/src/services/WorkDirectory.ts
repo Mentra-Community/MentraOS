@@ -25,6 +25,12 @@ const GRAPH = "https://graph.microsoft.com/v1.0"
 const MAX_RESULTS = 20
 const MAX_QUERY_LENGTH = 100
 export const MAX_PRESENCE_IDS = 50
+/**
+ * The user properties a search matches, by the start of a word, as people pickers in Microsoft's own apps do: a name,
+ * or the start of an email address. `mail` is the person's email; `userPrincipalName` is their sign-in name, which is
+ * usually the same address and is set for accounts without a mailbox, which have no `mail`.
+ */
+const SEARCH_PROPERTIES = ["displayName", "mail", "userPrincipalName"] as const
 const REQUEST_TIMEOUT_MS = 10_000
 
 /**
@@ -90,7 +96,7 @@ export function presenceOf(availability: unknown): ContactPresence | undefined {
   }
 }
 
-/** Graph's `$search` phrase: quotes and backslashes would end it early. */
+/** Graph's `$search` phrase: quotes and backslashes would end it early, so they become spaces. */
 function searchPhrase(query: string): string {
   return query.replace(/["\\]/g, " ").replace(/\s+/g, " ").trim()
 }
@@ -127,7 +133,7 @@ export class WorkDirectory {
   constructor(private readonly fetchImpl: Fetch = (url, init) => fetch(url, init)) {}
 
   /**
-   * Search by name. An empty query gives the people the person works with most (Graph's `/me/people`). A person with
+   * Search by name or the start of an email address. An empty query gives the people the person works with most (Graph's `/me/people`). A person with
    * no work directory gets `directory: null`.
    */
   async search(packageName: string, query: string): Promise<ContactsSearchResult> {
@@ -292,7 +298,7 @@ export class WorkDirectory {
 
   private async searchUsers(access: DirectoryAccess, phrase: string): Promise<GraphUser[]> {
     const params = new URLSearchParams({
-      $search: `"displayName:${phrase}"`,
+      $search: SEARCH_PROPERTIES.map((property) => `"${property}:${phrase}"`).join(" OR "),
       $select: "id,displayName,jobTitle,department,officeLocation",
       $top: String(MAX_RESULTS + 1),
     })
