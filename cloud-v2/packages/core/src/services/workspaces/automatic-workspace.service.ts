@@ -87,7 +87,8 @@ export async function ensureWorkspace(actor: Actor & {kind: "user"}): Promise<En
     assertMayCreateWorkspace(actor)
     // The name is cosmetic, so it is read outside the transaction's snapshot.
     const signInName = (await memberNames([mentraUserId])).get(mentraUserId)
-    const name = automaticWorkspaceName({name: signInName, email: actor.email})
+    // Named by a verified email only: an unverified one is whatever its owner typed, or a directory set unchecked.
+    const name = automaticWorkspaceName({name: signInName, email: actor.emailVerified === true ? actor.email : null})
     return {created: true, ...(await insertWorkspace(session, actor, {name, automatic: true}))}
   })
 }

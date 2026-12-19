@@ -33,6 +33,7 @@
  */
 
 import {blockedByRequiredMicrosoft, signedInWithWorkspaceDirectory} from "../microsoft/company-sign-in.service"
+import {isDirectoryId} from "../microsoft/app"
 import {
   canChangeRole,
   capabilitiesForRole,
@@ -54,6 +55,7 @@ import type {ClientSession} from "mongoose"
 import {ulid} from "ulid"
 import {withTransaction} from "../../connections/mongo.connection"
 import {AccessCredentialModel} from "../../models/access-credential.model"
+import {SigninIdentityModel} from "../../models/signin-identity.model"
 import {UserModel} from "../../models/user.model"
 import {WorkspaceInvitationModel} from "../../models/workspace-invitation.model"
 import {
@@ -79,7 +81,12 @@ export const WORKSPACE_NAME_MAX_LENGTH = 80
 /**
  * Who is acting. For a user, `emailVerified` says whether the identity provider
  * verified `email`; anything that matches on the address (accepting an
- * invitation) requires it.
+ * invitation, the invitations addressed to them) requires it. `directoryId` is
+ * the connected Microsoft directory the person signed in with, when their
+ * account is `(entra:<tid>, oid)`: the directory vouches for who they are, so
+ * where Core needs a person it can answer for rather than an address
+ * (`identityVouched`: creating a workspace, inviting), it does as well as a
+ * verified email. It never stands in for one where Core matches on the address.
  *
  * An operator key (`operatorKey`) acts for the organization with the
  * capabilities it holds now (`organizationCapabilities`): holding
@@ -95,6 +102,8 @@ export type Actor =
       email: string | null
       emailVerified: boolean
       isOrganizationAdmin: boolean
+      /** The person's connected Microsoft directory (`tid`), when they signed in with one; absent otherwise. */
+      directoryId?: string | null
     }
   | {kind: "system"}
   | {kind: "service"; service: string; email: string | null}
@@ -107,6 +116,15 @@ export type Actor =
     }
 
 export type MembershipRow = WorkspaceMembershipRow
+
+/**
+ * Whether Core can answer for who `actor` is without an address to match: their identity provider verified
+ * their email, or they signed in with a connected company directory (`directoryId`), which identifies them by
+ * `(entra:<tid>, oid)` whether or not Microsoft sends an email (an account without a mailbox has none).
+ */
+export function identityVouched(actor: Actor & {kind: "user"}): boolean {
+  return actor.emailVerified === true || isDirectoryId(actor.directoryId)
+}
 
 export {WorkspaceError, type WorkspaceErrorCode}
 
@@ -315,8 +333,9 @@ export async function countActiveOwnersOf(
 
 /**
  * Create a workspace; the creator becomes its owner. The creator's email must be
- * verified (`email_unverified` otherwise): a workspace's name goes out in its
- * invitation emails, so only someone the identity provider vouches for may make one.
+ * verified, or they signed in with a connected company directory (`identityVouched`;
+ * `email_unverified` otherwise): a workspace's name goes out in its invitation
+ * emails, so only someone the identity provider vouches for may make one.
  * A deleted account is no principal; should one reach here it is refused
  * (`account_deleted`).
  *
@@ -328,7 +347,7 @@ export async function createWorkspace(actor: Actor & {kind: "user"}, input: {nam
   if (actor?.kind !== "user" || !isId(actor.mentraUserId)) fail("forbidden", "a signed-in user is required")
   // An unverified email is refused before a bad name, and a bad name before the creation policy.
   // `assertMayCreateWorkspace` checks the email again; this one only keeps that order.
-  if (actor.emailVerified !== true) {
+  if (!identityVouched(actor)) {
     fail("email_unverified", "verify your email address before creating a workspace")
   }
   const name = validateName(input?.name)
@@ -340,11 +359,12 @@ export async function createWorkspace(actor: Actor & {kind: "user"}, input: {nam
 }
 
 /**
- * Who may create a workspace: a person whose email is verified (`email_unverified`), and under
+ * Who may create a workspace: a person whose email is verified or who signed in with a connected company
+ * directory (`identityVouched`; `email_unverified` otherwise), and under
  * `CLOUD_CORE_WORKSPACE_CREATION=organization-admins` only an Organization Admin (`forbidden`).
  */
 export function assertMayCreateWorkspace(actor: Actor & {kind: "user"}): void {
-  if (actor.emailVerified !== true) {
+  if (!identityVouched(actor)) {
     fail("email_unverified", "verify your email address before creating a workspace")
   }
   if (workspaceCreationPolicy() === "organization-admins" && !actor.isOrganizationAdmin) {
@@ -356,19 +376,36 @@ export function assertMayCreateWorkspace(actor: Actor & {kind: "user"}): void {
  * Insert a workspace with `actor` as its Owner, inside the caller's transaction, and record
  * `workspace.created`. `automatic` marks a person's automatic workspace (`automatic-workspace.service`), and
  * its event's `after` says so; any other workspace has no such field. The caller has already checked who
- * may create one (`assertMayCreateWorkspace`) and refused a deleted account.
+ * may create one (`assertMayCreateWorkspace`) and refused a deleted account. The Owner's membership records
+ * `ownerEmail` as its display address when given, else `ownerDisplayAddress(actor)`: never an unverified address.
  */
 export async function insertWorkspace(
   session: ClientSession,
   actor: Actor & {kind: "user"},
-  input: {name: string; automatic: boolean},
+  input: {name: string; automatic: boolean; ownerEmail?: string | null},
 ): Promise<{workspace: WorkspaceSummary; membership: {membershipId: string; role: "owner"}}> {
   const {workspace, membershipId} = await insertOwnedWorkspace(session, actor, {
     name: input.name,
     automatic: input.automatic,
-    owner: {mentraUserId: actor.mentraUserId, email: actor.email},
+    owner: {
+      mentraUserId: actor.mentraUserId,
+      email: input.ownerEmail !== undefined ? input.ownerEmail : await ownerDisplayAddress(session, actor),
+    },
   })
   return {workspace, membership: {membershipId, role: "owner"}}
+}
+
+/**
+ * The address a person's own membership shows them by: their verified email; for someone who signed in with a
+ * connected company directory and has none, the sign-in name it gave at their last sign-in
+ * (`signin_identities.signInName`); otherwise none. Never an unverified email: whoever set it could name anyone.
+ */
+async function ownerDisplayAddress(session: ClientSession, actor: Actor & {kind: "user"}): Promise<string | null> {
+  const verified = actor.emailVerified === true ? actor.email?.trim() : ""
+  if (verified) return verified
+  if (!isDirectoryId(actor.directoryId)) return null
+  const identity = await SigninIdentityModel.findOne({mentraUserId: actor.mentraUserId}, {signInName: 1}).session(session).lean()
+  return identity?.signInName?.trim().toLowerCase() || null
 }
 
 /**

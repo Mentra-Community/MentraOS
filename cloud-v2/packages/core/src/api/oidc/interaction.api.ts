@@ -282,17 +282,19 @@ function microsoftRedirectUri(issuer: string): string {
 }
 
 /**
- * The address to send a company person back to Microsoft with, when this browser's sign-in server session is theirs
- * and has ended (their hour is over, `services/oidc/account.ts`): their sign-in goes back to Microsoft, which knows
- * them and usually answers without a prompt, instead of to Mentra's sign-in page. Null otherwise, and when the site
- * asked to choose another account.
+ * The sign-in name (or, for a sign-in recorded without one, the email) to send a company person back to Microsoft
+ * with, when this browser's sign-in server session is theirs and has ended (their hour is over,
+ * `services/oidc/account.ts`): their sign-in goes back to Microsoft, which knows them and usually answers without a
+ * prompt, instead of to Mentra's sign-in page. Null otherwise, and when the site asked to choose another account.
  */
 async function companySignInAgain(details: Details): Promise<string | null> {
   const accountId = details.session?.accountId
   if (!accountId || !microsoftAppConfigured() || String(details.params.prompt ?? "").split(" ").includes("login")) return null
-  const identity = await SigninIdentityModel.findOne({mentraUserId: accountId}, {tenantId: 1, sourceId: 1, email: 1}).lean()
-  if (!identity || identity.sourceId !== MICROSOFT_SOURCE_ID || !directoryOfTenant(identity.tenantId) || !identity.email) return null
-  return identity.email
+  const identity = await SigninIdentityModel.findOne({mentraUserId: accountId}, {tenantId: 1, sourceId: 1, email: 1, signInName: 1}).lean()
+  if (!identity || identity.sourceId !== MICROSOFT_SOURCE_ID || !directoryOfTenant(identity.tenantId)) return null
+  // Their sign-in name, which Microsoft knows them by: someone without a mailbox has no email. The email for a
+  // sign-in recorded before Core kept the name.
+  return identity.signInName || identity.email || null
 }
 
 /** Hosted Mentra's company sign-in: start Microsoft's sign-in for this interaction. */

@@ -4,7 +4,8 @@
  *
  * One row per Core user, written at every sign-in through the provider: the
  * sign-in source (tenant and source id), the subject at that source, and the
- * email with its verification as that source vouched for it at sign-in time.
+ * email with its verification as that source vouched for it at sign-in time, and
+ * the person's sign-in name at the source, when it has one apart from the email.
  * The provider's ID tokens and userinfo, and the people behind Core access
  * tokens, take their email from here, so a changed email takes effect at the
  * next sign-in. The row is deleted with the account.
@@ -23,6 +24,12 @@ const SigninIdentitySchema = new Schema(
     email: {type: String, default: null},
     emailVerified: {type: Boolean, required: true},
     name: {type: String, default: null},
+    /**
+     * The name the person signs in with at the source, where it has one of its own (Microsoft's
+     * `preferred_username`, usually the UPN); null otherwise. Only ever a hint for their next sign-in there
+     * (`login_hint`), never an email: nothing is matched on it and nothing is sent to it.
+     */
+    signInName: {type: String, default: null},
     signedInAt: {type: Date, required: true},
   },
   {collection: "signin_identities", versionKey: false},

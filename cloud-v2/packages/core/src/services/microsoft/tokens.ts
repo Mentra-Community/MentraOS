@@ -26,7 +26,17 @@
  * Email: `email` is optional in Microsoft's tokens and set by the directory, so
  * it is trusted as verified only when `xms_edov` (the email's domain is
  * verified in the directory) is true. It names the person; it never
- * identifies them.
+ * identifies them. An account with no mailbox (`mail` empty in Entra) has no
+ * `email` at all: the person is still `(entra:<tid>, oid)`, with no verified
+ * email, so nothing addressed to an email reaches them (invitations).
+ *
+ * Sign-in name: `preferred_username` (usually the UPN) is the person's sign-in
+ * name, which the directory can change. Core shows it where it names a person
+ * who has no verified email (`displayAddress`: the Portal's Members, the connect
+ * page), finds the company's domain from it, and hints it to Microsoft when the
+ * person's hour is over (`signin_identities.signInName`), but never trusts it as
+ * an email: it never sets `emailVerified`, nothing is matched on it, and no email
+ * goes to it.
  */
 
 import * as jose from "jose"
@@ -105,6 +115,15 @@ export interface MicrosoftPerson {
   issuedAt: number | null
   expiresAt: number | null
   jti: string | null
+}
+
+/**
+ * The address to show a Microsoft person by: their verified email, else their sign-in name (`preferred_username`).
+ * An unverified email is never shown: the directory sets it, unchecked, so it could name anyone. Display only.
+ */
+export function displayAddress(person: {email?: string | null; emailVerified?: boolean | null; username?: string | null}): string | null {
+  if (person.emailVerified === true && person.email) return person.email
+  return person.username?.trim().toLowerCase() || null
 }
 
 /** Whether `iss` has the shape of a Microsoft directory's v2.0 issuer. */

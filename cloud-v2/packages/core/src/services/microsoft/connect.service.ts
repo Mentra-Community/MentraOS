@@ -64,6 +64,7 @@ import {
 import {adminConsentUrl, CONNECT_ROLE, microsoftApp, MicrosoftRefused, ownAppToken, redeemCode, webSignInUrl} from "./app"
 import {emailDomain, isPersonalDomain} from "./discovery"
 import {
+  displayAddress,
   MICROSOFT_SOURCE_ID,
   microsoftTenantId,
   MicrosoftTokenRefused,
@@ -233,7 +234,7 @@ export async function finishConnectSignIn(args: {
 export interface ConnectView {
   step: "signed_in" | "approving"
   admin: {name: string | null; email: string | null}
-  /** The domain to name the company by ("contoso.com"): the admin's email's, or their sign-in name's. */
+  /** The domain to name the company by ("contoso.com"): the admin's verified email's, or their sign-in name's. */
   domain: string | null
   /** The workspace this directory is connected to already, when it is. */
   connected: {workspaceId: string; name: string; yours: boolean} | null
@@ -248,7 +249,7 @@ export async function describeConnect(cookieValue: string | undefined): Promise<
   if (!attempt || (attempt.step !== "signed_in" && attempt.step !== "approving") || !attempt.tid || !attempt.mentraUserId) {
     throw new ConnectRefused("expired")
   }
-  const domain = emailDomain(attempt.email) ?? emailDomain(attempt.username)
+  const domain = emailDomain(displayAddress(attempt))
   const workspaces = await ownedWorkspaces(attempt)
   const connection = await CompanyConnectionModel.findOne({tid: attempt.tid, status: "connected"}).lean()
   let connected: ConnectView["connected"] = null
@@ -259,7 +260,7 @@ export async function describeConnect(cookieValue: string | undefined): Promise<
   const company = domain ? domain.split(".")[0]! : ""
   return {
     step: attempt.step,
-    admin: {name: attempt.name ?? null, email: attempt.email ?? attempt.username ?? null},
+    admin: {name: attempt.name ?? null, email: displayAddress(attempt)},
     domain,
     connected,
     workspaces,
@@ -396,14 +397,17 @@ export async function checkConnectApproval(cookieValue: string | undefined): Pro
 async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<ConnectDone> {
   const tid = attempt.tid!
   if (!attempt.oid || !attempt.mentraUserId) throw new ConnectRefused("expired")
-  const admin = {mentraUserId: attempt.mentraUserId, email: attempt.email ?? attempt.username ?? null}
+  // `email` names the admin in the workspace (their verified email, else their sign-in name); it is display only.
+  const admin = {mentraUserId: attempt.mentraUserId, email: displayAddress(attempt)}
+  const verified = attempt.emailVerified === true && attempt.email ? attempt.email : null
   const actor: Actor & {kind: "user"} = {
     kind: "user",
     mentraUserId: admin.mentraUserId,
-    email: admin.email,
-    // The directory's admin approved Mentra for it: that is stronger than a confirmed address.
-    emailVerified: true,
+    email: verified,
+    emailVerified: verified !== null,
     isOrganizationAdmin: false,
+    // The admin signed in with the directory they connect: it vouches for them, with or without an email.
+    directoryId: tid,
   }
   const now = new Date()
   const done = await withTransaction(async session => {
@@ -416,7 +420,7 @@ async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<Conne
       } catch {
         throw new ConnectRefused("creation_not_allowed")
       }
-      const inserted = await insertWorkspace(session, actor, {name: attempt.newWorkspaceName ?? "My company", automatic: false})
+      const inserted = await insertWorkspace(session, actor, {name: attempt.newWorkspaceName ?? "My company", automatic: false, ownerEmail: admin.email})
       workspaceId = inserted.workspace.workspaceId
       workspaceName = inserted.workspace.name
       created = true
@@ -431,7 +435,7 @@ async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<Conne
     }
     const existing = await CompanyConnectionModel.findOne({tid}).session(session).lean()
     if (existing?.status === "connected" && existing.workspaceId !== workspaceId) throw new ConnectRefused("already_connected")
-    const domain = emailDomain(attempt.email) ?? emailDomain(attempt.username)
+    const domain = emailDomain(displayAddress(attempt))
     await CompanyConnectionModel.updateOne(
       {tid},
       {
@@ -465,6 +469,7 @@ async function completeConnect(attempt: CompanyConnectAttemptRow): Promise<Conne
     email: attempt.email ?? null,
     emailVerified: attempt.emailVerified ?? false,
     name: attempt.name ?? null,
+    signInName: attempt.username ?? null,
     authTime: now,
   })
   await CompanyConnectAttemptModel.deleteOne({attemptHash: attempt.attemptHash})

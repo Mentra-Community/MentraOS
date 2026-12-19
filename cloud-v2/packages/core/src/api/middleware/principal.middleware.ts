@@ -37,6 +37,7 @@ import type {AuthorizeResponse, OrganizationCapability, WorkspaceCapability} fro
 import type {MiddlewareHandler} from "hono"
 import {createMiddleware} from "hono/factory"
 
+import {directoryOfTenant} from "../../services/microsoft/tokens"
 import type {PortalKind} from "../../services/signin/browser-session.service"
 import {isSameOrigin, portalSite} from "../../services/signin/portal-signin.service"
 import {
@@ -206,6 +207,8 @@ export function userActor(c: AppContext): Actor & {kind: "user"} {
     email: principal.email,
     emailVerified: principal.emailVerified,
     isOrganizationAdmin: principal.isOrganizationAdmin,
+    // A company person (`entra:<tid>`) signed in with their connected directory: it vouches for them, email or not.
+    directoryId: directoryOfTenant(principal.tenantId),
   }
 }
 

@@ -17,7 +17,10 @@
  *     nonce, after S256 PKCE, and the person's directory roles in `wids`).
  * `signIn` plays the person at Microsoft's sign-in page and `adminConsent` the
  * admin at its approval page; both answer the redirect back. `sessionToken`
- * mints the phone's access token for `mentra.session`.
+ * mints the phone's access token for `mentra.session`. A person without
+ * `email` gets tokens with no `email` claim, as an account with no mailbox does.
+ * An `email` with `edov: false` is one the directory set on a domain it hasn't
+ * verified.
  */
 
 import {createHash, randomBytes, randomUUID, X509Certificate} from "node:crypto"
@@ -33,9 +36,14 @@ export interface MsPerson {
   tid: string
   oid?: string
   name?: string
+  /**
+   * `email`. Leave it out for an account with no mailbox (`mail` empty in Entra): Microsoft then sends no `email`
+   * claim, and no `xms_edov` either, only the sign-in name (`username`).
+   */
   email?: string
-  /** `xms_edov`: the email's domain is verified in the directory. Default true. */
+  /** `xms_edov`: the email's domain is verified in the directory. Default true when there is an email. */
   edov?: boolean
+  /** `preferred_username`, the sign-in name (the UPN). Defaults to the email, or `person@example.com`. */
   username?: string
   /** `wids`: template IDs of the person's active directory roles (the app asks for `DirectoryRole`). None by default. */
   roles?: string[]
@@ -162,7 +170,7 @@ export async function installFakeMicrosoft(opts: {clientId?: string} = {}): Prom
       oid: person.oid ?? randomUUID(),
       name: person.name ?? "Test Person",
       ...(person.email ? {email: person.email} : {}),
-      ...(person.edov === false ? {} : {xms_edov: true}),
+      ...(person.email && person.edov !== false ? {xms_edov: true} : {}),
       preferred_username: person.username ?? person.email ?? "person@example.com",
       ...(person.roles?.length ? {wids: person.roles} : {}),
       uti: randomBytes(8).toString("base64url"),

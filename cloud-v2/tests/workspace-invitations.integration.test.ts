@@ -363,6 +363,8 @@ describe("createInvitation", () => {
       // Anything but a real `true` is not verified.
       user("mu_owner", {emailVerified: "true" as unknown as boolean}),
       user("mu_org_admin", {isOrganizationAdmin: true, emailVerified: false}),
+      // Only a real directory ID is a connected directory's person.
+      user("mu_owner", {emailVerified: false, directoryId: "not-a-directory"}),
     ]
     for (const actor of unverified) {
       await expectError(
@@ -377,6 +379,24 @@ describe("createInvitation", () => {
     // Who may not invite at all hears that first, whatever their email.
     await expectError(
       () => createInvitation(user("mu_stranger", {emailVerified: false}), ws, {email: "x@example.test", role: "member"}),
+      "forbidden",
+      403,
+    )
+  })
+
+  test("an inviter who signed in with a connected company directory needs no email of their own", async () => {
+    const ws = await newWorkspace()
+    // A company account without a mailbox: no email at all, identified by its directory.
+    const company = user("mu_owner", {email: null, emailVerified: false, directoryId: "4a1c2b3d-0000-4000-8000-00000000a001"})
+    const created = await createInvitation(company, ws, {email: "dev@example.test", role: "member"})
+    expect(await WorkspaceInvitationModel.findOne({invitationId: created.invitationId}).lean()).toMatchObject({
+      status: "pending",
+      invitedByAuthority: "membership",
+      invitedByMentraUserId: "mu_owner",
+    })
+    // The directory vouches only for someone the workspace already lets invite.
+    await expectError(
+      () => createInvitation(user("mu_stranger", {email: null, emailVerified: false, directoryId: "4a1c2b3d-0000-4000-8000-00000000a001"}), ws, {email: "x@example.test", role: "member"}),
       "forbidden",
       403,
     )
@@ -1509,16 +1529,19 @@ describe("listInvitationsForPerson", () => {
     expect(await listInvitationsForPerson(user("mu_dev", {email: "dev@example.test"}))).toEqual([])
   })
 
-  test("is refused for an unverified or missing email, a deleted account and anyone who is not a person", async () => {
+  test("is empty for an unverified or missing email; refused for a deleted account and anyone who is not a person", async () => {
     const ws = await newWorkspace()
     await invite(ws, "dev@example.test")
+    // Nothing is addressed to someone without a verified email, so the list is empty, not an error: a company
+    // account without a mailbox is one, and its directory never stands in for the address.
     for (const actor of [
       user("mu_dev", {email: "dev@example.test", emailVerified: false}),
       user("mu_dev", {email: "dev@example.test", emailVerified: "true" as unknown as boolean}),
+      user("mu_dev", {email: "dev@example.test", emailVerified: false, directoryId: "4a1c2b3d-0000-4000-8000-00000000a001"}),
       user("mu_dev", {email: null}),
       user("mu_dev", {email: "   "}),
     ]) {
-      await expectError(() => listInvitationsForPerson(actor), "email_unverified", 403)
+      expect(await listInvitationsForPerson(actor)).toEqual([])
     }
     await account("mu_gone")
     await UserModel.updateOne({mentraUserId: "mu_gone"}, {$set: {supportTelemetryDeletedAt: new Date()}})
@@ -2002,11 +2025,11 @@ describe("through the workspace API, signed in with the fake identity provider",
     const get = (path: string, headers: Record<string, string>) =>
       app.request(`${PORTAL_ORIGIN}${path}`, {method: "GET", headers})
 
-    // Unverified: refused, as accepting is.
+    // Unverified: nothing is addressed to them, as accepting would refuse them.
     idp.registerUser({sub: "supa-invitee", email: "invitee@example.test", emailConfirmed: false})
     const unverified = await get("/api/workspaces/invitations/mine", await bearer("supa-invitee", "invitee@example.test", false))
-    expect(unverified.status).toBe(403)
-    expect(await unverified.json()).toMatchObject({error: "email_unverified"})
+    expect(unverified.status).toBe(200)
+    expect(await unverified.json()).toEqual({items: []})
 
     idp.registerUser({sub: "supa-invitee", email: "invitee@example.test", emailConfirmed: true})
     resetIdpTokenCaches()

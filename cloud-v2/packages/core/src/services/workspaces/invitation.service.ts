@@ -22,7 +22,13 @@
  * `accept`), or, for the person it is addressed to, by their verified email
  * (`listInvitationsForPerson`, then `acceptInvitationById`), as people who sign
  * in without the link expect. Both ways accept through one function with the
- * same checks; only how the pending invitation is looked up differs.
+ * same checks; only how the pending invitation is looked up differs. Someone
+ * with no verified email (a company account without a mailbox) has no
+ * invitations addressed to them, and accepts none.
+ *
+ * Sending one needs no email of the sender's own, only a sender Core can answer
+ * for (`identityVouched`): a verified email, or a connected company directory,
+ * which identifies its people by `(entra:<tid>, oid)`.
  *
  * An invitation is only as good as the authority it was sent with, recorded on
  * it (`invitedByAuthority`) and checked again when it is peeked at or accepted:
@@ -34,8 +40,8 @@
  *
  * The email is sent after the transaction commits, never inside the retried
  * callback, and a failed send never fails the invitation: the caller also gets
- * the link back. It names the inviter by their email address (`invitation-email`);
- * an invitation the system or an operator key sent names nobody.
+ * the link back. It names the inviter by their verified email address (`invitation-email`);
+ * an invitation the system, an operator key or someone without a verified email sent names nobody.
  *
  * Every audit event about an invitation names the invited address in its
  * target (`target.email`), and the membership an accepted invitation starts
@@ -75,6 +81,7 @@ import {invitationEmail} from "./invitation-email"
 import {
   auditActor,
   bumpRevision,
+  identityVouched,
   isId,
   isWorkspaceRole,
   loadActiveWorkspace,
@@ -123,7 +130,8 @@ export interface InvitationRow {
  *
  * The actor needs at least the admin role and `canChangeRole(actorRole, null,
  * role)`: admins invite members and developers, only owners invite admins and
- * owners. A person inviting must have a verified email (`email_unverified`
+ * owners. A person inviting must be someone Core can answer for: a verified
+ * email or a connected company directory (`identityVouched`; `email_unverified`
  * otherwise). A pending invitation to the same address is revoked (superseded), so
  * only the newest link works. A person (or an operator key) may send at most 100 invitations an hour
  * and a workspace hold at most 200 pending ones (`rate_limited`); replacing the
@@ -163,8 +171,9 @@ export async function createInvitation(
     const workspace = await loadActiveWorkspace(session, workspaceId)
     const actorRole = await requireMembershipManager(session, actor, workspaceId)
     if (!canChangeRole(actorRole, null, role)) fail("forbidden", `a ${actorRole} cannot invite a ${role}`)
-    // Invitations send Mentra-branded email in the inviter's name, so the inviter's address must be verified.
-    if (actor.kind === "user" && actor.emailVerified !== true) {
+    // Invitations send Mentra-branded email on the inviter's behalf, so Core must be able to answer for who they are:
+    // a verified email, or the company directory they signed in with. The email names them only by a verified address.
+    if (actor.kind === "user" && !identityVouched(actor)) {
       fail("email_unverified", "verify your email address before inviting people")
     }
     // Only now, for a caller who may invite: a configuration problem is the operator's to hear about, not a stranger's.
@@ -321,17 +330,16 @@ export async function peekInvitation(token: string): Promise<InvitationPreview |
  * grants the role. Matched on the person's verified email, case aside; never carries a token. At most
  * 100, found among the newest 1,000 pending rows for the address. None while a workspace they are in
  * doesn't let its members join other workspaces (`workspaceRefusingOtherJoins`): they could accept none.
+ * None for someone with no verified email (an unverified or missing one, such as a company account
+ * without a mailbox): no invitation is addressed to them, and accepting would refuse them.
  *
- * Refused like accepting: a key or an actor with no id (`forbidden`), an unverified or missing email
- * (`email_unverified`), a deleted account (`account_deleted`).
+ * Refused: a key or an actor with no id (`forbidden`), a deleted account (`account_deleted`).
  */
 export async function listInvitationsForPerson(actor: Actor & {kind: "user"}): Promise<InvitationPreview[]> {
   if (actor?.kind !== "user" || !isId(actor.mentraUserId)) fail("forbidden", "a signed-in user is required")
-  const email = normalizeAddress(actor.email)
-  if (actor.emailVerified !== true || !email) {
-    fail("email_unverified", "verify your email address to see the invitations sent to it")
-  }
   if (await isDeletedAccountId(actor.mentraUserId)) fail("account_deleted", "this account is deleted")
+  const email = actor.emailVerified === true ? normalizeAddress(actor.email) : ""
+  if (!email) return []
   if (await workspaceRefusingOtherJoins(null, actor)) return []
 
   // Read newest first in batches and keep what can be accepted: the cap applies to those, so unusable
@@ -802,9 +810,9 @@ function defaultInviteUrlTemplate(): string {
   }
 }
 
-/** The inviter the email names: a person's (verified) address; nobody when the system or an operator key invites. */
+/** The address the invitation email names its sender by: a person's verified email; otherwise nobody. */
 function inviterAddress(actor: Actor): string | null {
-  return actor.kind === "user" ? actor.email?.trim() || null : null
+  return actor.kind === "user" && actor.emailVerified === true ? actor.email?.trim() || null : null
 }
 
 /** Best effort: log and carry on, so a mail outage never blocks inviting. */

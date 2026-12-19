@@ -35,7 +35,8 @@ import {
 } from "@mentra/workspace-contract"
 import {blockedByRequiredMicrosoft} from "../microsoft/company-sign-in.service"
 import {workspaceCreationPolicy} from "./organization"
-import {getActiveMembership, getWorkspace, isWorkspaceRole} from "./workspace.service"
+import {directoryOfTenant} from "../microsoft/tokens"
+import {getActiveMembership, getWorkspace, identityVouched, isWorkspaceRole} from "./workspace.service"
 
 // --- Organization capabilities ---------------------------------------------
 
@@ -68,7 +69,11 @@ function workspaceCreation(p: CorePrincipal): OrganizationView["workspaceCreatio
   if (workspaceCreationPolicy() === "organization-admins" && !p.isOrganizationAdmin) {
     return {allowed: false, reason: "organization_admins_only"}
   }
-  if (!p.emailVerified) return {allowed: false, reason: "email_unverified"}
+  // Core's own principal knows the account's tenant: `entra:<tid>` is a company directory's person, whom the
+  // directory vouches for without an email (`identityVouched`).
+  const tenantId = (p as {tenantId?: unknown}).tenantId
+  const directoryId = typeof tenantId === "string" ? directoryOfTenant(tenantId) : null
+  if (!identityVouched({...p, directoryId})) return {allowed: false, reason: "email_unverified"}
   return {allowed: true, reason: null}
 }
 

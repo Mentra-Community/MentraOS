@@ -31,6 +31,8 @@ const logger = createLogger("core").child({service: "oidc-interactions"})
 
 export interface SignedInPerson extends SessionIdentity {
   name: string | null
+  /** The name the person signs in with at the source (Microsoft's `preferred_username`), when it has one: a hint, never an email. */
+  signInName?: string | null
 }
 
 export type AfterSignInHook = (identity: SessionIdentity) => Promise<void>
@@ -62,6 +64,7 @@ export async function recordSignIn(person: SignedInPerson): Promise<void> {
         subject: person.subject,
         email: person.email,
         emailVerified: person.emailVerified,
+        signInName: person.signInName?.trim() || null,
         ...(named ? {name: person.name} : {}),
         signedInAt: person.authTime,
       },
@@ -69,7 +72,7 @@ export async function recordSignIn(person: SignedInPerson): Promise<void> {
     },
     {upsert: true},
   )
-  const {name: _name, ...identity} = person
+  const {name: _name, signInName: _signInName, ...identity} = person
   for (const hook of afterSignInHooks) {
     try {
       await hook(identity)

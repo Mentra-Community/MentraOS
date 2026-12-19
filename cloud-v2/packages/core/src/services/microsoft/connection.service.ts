@@ -5,8 +5,8 @@
  * A person from directory `tid` signs in (the phone's exchange, or a website
  * through Core's sign-in server) only while `tid` is connected. Core then:
  *   1. finds or creates the account `(entra:<tid>, oid)`;
- *   2. records the sign-in (`signin_identities`: email, name, source), as the
- *      sign-in server does for every source;
+ *   2. records the sign-in (`signin_identities`: email, whether it is verified,
+ *      name, source), as the sign-in server does for every source;
  *   3. makes them a member of the directory's workspace, if they aren't one
  *      already. Their empty automatic workspace, if they had one, gives way.
  *
@@ -30,7 +30,7 @@ import {findOrCreateUser, isDeletedAccount} from "../user.service"
 import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {yieldAutomaticWorkspace} from "../workspaces/automatic-workspace.service"
 import {bumpRevision, roleEntry, type Actor} from "../workspaces/workspace.service"
-import {MICROSOFT_SOURCE_ID, microsoftTenantId, type MicrosoftPerson} from "./tokens"
+import {displayAddress, MICROSOFT_SOURCE_ID, microsoftTenantId, type MicrosoftPerson} from "./tokens"
 
 const logger = createLogger("core").child({service: "company-connections"})
 
@@ -75,12 +75,14 @@ export async function signInFromDirectory(person: MicrosoftPerson, authTime: Dat
     email: person.email ?? null,
     emailVerified: person.emailVerified,
     name: person.name ?? null,
+    signInName: person.username,
     authTime,
   })
   await placeInWorkspace({
     workspaceId: connection.workspaceId,
     mentraUserId: user.mentraUserId,
-    email: person.email ?? person.username,
+    // Display only: the Members list shows the verified email, or the sign-in name of someone without one.
+    email: displayAddress(person),
     role: "member",
   })
   return {mentraUserId: user.mentraUserId, workspaceId: connection.workspaceId}

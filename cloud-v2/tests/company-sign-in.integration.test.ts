@@ -614,11 +614,13 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     const uid = step.stoppedAt.searchParams.get("interaction")!
     const details = (await (await browser.request(`${OIDC_ISSUER}/interaction/${uid}/details`)).json()) as {companySignIn: boolean}
     expect(details.companySignIn).toBe(true)
-    const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/microsoft?email=${encodeURIComponent(person.email!)}`)
+    // What the person types: their work email, or their sign-in name when they have no mailbox.
+    const typed = person.email ?? person.username!
+    const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/microsoft?email=${encodeURIComponent(typed)}`)
     expect(toMicrosoft.status).toBe(303)
     const authorize = new URL(toMicrosoft.headers.get("location")!)
-    expect(authorize.searchParams.get("login_hint")).toBe(person.email!)
-    expect(authorize.searchParams.get("domain_hint")).toBe(person.email!.split("@")[1]!)
+    expect(authorize.searchParams.get("login_hint")).toBe(typed)
+    expect(authorize.searchParams.get("domain_hint")).toBe(typed.split("@")[1]!)
     expect(authorize.searchParams.get("redirect_uri")).toBe(`${OIDC_ISSUER}/interaction/callback/microsoft`)
     const back = await browser.request(ms.signIn(authorize, person))
     if (back.status !== 303) return {browser, page: back, session: null}
@@ -691,6 +693,23 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     expect(carolRow!.absoluteExpiresAt.getTime() - carolRow!.createdAt.getTime()).toBe(30 * 86_400_000)
   })
 
+  test("someone without a mailbox signs in, and after the hour goes back to Microsoft by their sign-in name", async () => {
+    await connect(acmeAdmin())
+    const person: MsPerson = {tid: ACME, oid: randomUUID(), name: "Noel", username: "noel@acme.test"}
+    const {browser, session} = await portalMicrosoftSignIn(person)
+    expect(session).toBeTruthy()
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: person.oid}).lean()
+    expect(await SigninIdentityModel.findOne({mentraUserId: user!.mentraUserId}).lean()).toMatchObject({
+      email: null,
+      emailVerified: false,
+      signInName: "noel@acme.test",
+    })
+    await UserModel.db.collection("oidc_session").updateMany({accountId: user!.mentraUserId}, {$inc: {"payload.loginTs": -3601}})
+    const again = await portalLoginGoesTo(browser)
+    expect(`${again.origin}${again.pathname}`).toBe("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize")
+    expect(again.searchParams.get("login_hint")).toBe("noel@acme.test")
+  })
+
   test("a company person's refresh token is refused: the site signs in again", async () => {
     await connect(acmeAdmin())
     const person: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
@@ -727,6 +746,160 @@ describe("a website signs in with Microsoft through Core's sign-in server", () =
     const refreshed = await token({grant_type: "refresh_token", refresh_token: issued.body.refresh_token!})
     expect(refreshed.status).toBe(400)
     expect(refreshed.body.error).toBe("invalid_grant")
+  })
+})
+
+// --- no email -------------------------------------------------------------------------------
+
+/** The Portal's API as the person behind `cookie`: an Origin header for the writes, as the Portal sends. */
+function portalApi(cookie: string, path: string, init: {method?: string; body?: unknown} = {}) {
+  return app.request(`${PORTAL_ORIGIN}/api/portal${path}`, {
+    method: init.method ?? "GET",
+    headers: {cookie, origin: PORTAL_ORIGIN, ...(init.body !== undefined ? {"content-type": "application/json"} : {})},
+    ...(init.body !== undefined ? {body: JSON.stringify(init.body)} : {}),
+  })
+}
+
+/** Runs `run` with Core sending email through a fake Resend; the emails it sent. */
+async function capturingEmail(run: () => Promise<void>): Promise<Array<{to: string[]; subject: string; text: string; html: string}>> {
+  const sent: Array<{to: string[]; subject: string; text: string; html: string}> = []
+  const inner = globalThis.fetch
+  const previousKey = process.env.RESEND_API_KEY
+  process.env.RESEND_API_KEY = "re_test_company_sign_in"
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init)
+    if (new URL(request.url).origin !== "https://api.resend.com") return inner(input as RequestInfo, init)
+    sent.push((await request.json()) as (typeof sent)[number])
+    return new Response(JSON.stringify({id: "email"}), {status: 200, headers: {"content-type": "application/json"}})
+  }) as typeof fetch
+  try {
+    await run()
+  } finally {
+    globalThis.fetch = inner
+    if (previousKey === undefined) delete process.env.RESEND_API_KEY
+    else process.env.RESEND_API_KEY = previousKey
+  }
+  return sent
+}
+
+describe("company accounts without a verified email", () => {
+  // An account with no mailbox: `mail` is empty in Entra, so Microsoft's tokens carry no `email`, only the sign-in name.
+  const noMailbox = (name: string, roles: string[] = []): MsPerson => ({tid: ACME, oid: randomUUID(), name, username: `${name.toLowerCase()}@acme.test`, roles})
+
+  test("an admin without a mailbox connects, and invites and revokes from Members; the email names nobody", async () => {
+    const admin = noMailbox("Nia", [GLOBAL_ADMINISTRATOR])
+    const {view, done, error} = await connect(admin)
+    expect(error).toBeNull()
+    // The connect page names the admin by their sign-in name, and finds the company's domain from it.
+    expect(view).toMatchObject({admin: {name: "Nia", email: "nia@acme.test"}, domain: "acme.test", suggestedName: "Acme"})
+    const workspaceId = done!.searchParams.get("connected")!
+    expect(done!.searchParams.get("created")).toBe("1")
+    expect(await CompanyConnectionModel.findOne({tid: ACME}).lean()).toMatchObject({workspaceId, domain: "acme.test"})
+    const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: admin.oid}).lean()
+    // The sign-in name is shown, never taken for an email: no verified email is recorded.
+    expect(await SigninIdentityModel.findOne({mentraUserId: user!.mentraUserId}).lean()).toMatchObject({
+      email: null,
+      emailVerified: false,
+      signInName: "nia@acme.test",
+    })
+    expect(await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: user!.mentraUserId, status: "active"}).lean()).toMatchObject({
+      role: "owner",
+      email: "nia@acme.test",
+    })
+
+    const cookie = await signInAdminToPortal(admin)
+    const me = (await (await portalApi(cookie, "/me")).json()) as {user: {email: string | null; emailVerified: boolean}; workspaceCreation: {allowed: boolean}}
+    expect(me.user).toMatchObject({email: null, emailVerified: false})
+    // The directory vouches for who they are: they may make a workspace, as they did by connecting.
+    expect(me.workspaceCreation).toEqual({allowed: true, reason: null})
+
+    // No email, so no invitation is addressed to them: an empty list, not an error.
+    const mine = await portalApi(cookie, "/workspaces/invitations/mine")
+    expect(mine.status).toBe(200)
+    expect(await mine.json()).toEqual({items: []})
+
+    // Members lists them by their sign-in name.
+    const members = (await (await portalApi(cookie, `/workspaces/${workspaceId}/members`)).json()) as {items: Array<{mentraUserId: string; email: string | null}>}
+    expect(members.items.find(m => m.mentraUserId === user!.mentraUserId)?.email).toBe("nia@acme.test")
+
+    let invitationId = ""
+    const emails = await capturingEmail(async () => {
+      const invited = await portalApi(cookie, `/workspaces/${workspaceId}/invitations`, {method: "POST", body: {email: "someone@example.com", role: "member"}})
+      expect(invited.status).toBe(201)
+      invitationId = ((await invited.json()) as {invitationId: string}).invitationId
+    })
+    // The invitation email names a sender only by a verified email, so this one names nobody.
+    expect(emails).toHaveLength(1)
+    expect(emails[0]!.to).toEqual(["someone@example.com"])
+    expect(emails[0]!.text).toContain("You've been invited to join Acme on Mentra as a Member.")
+    expect(`${emails[0]!.text}${emails[0]!.html}`).not.toContain("nia@")
+    expect(await WorkspaceInvitationModel.findOne({invitationId}).lean()).toMatchObject({
+      status: "pending",
+      invitedByAuthority: "membership",
+      invitedByMentraUserId: user!.mentraUserId,
+    })
+    const pending = (await (await portalApi(cookie, `/workspaces/${workspaceId}/invitations`)).json()) as {items: Array<{invitationId: string}>}
+    expect(pending.items.map(i => i.invitationId)).toEqual([invitationId])
+
+    const revoked = await portalApi(cookie, `/workspaces/${workspaceId}/invitations/${invitationId}`, {method: "DELETE"})
+    expect(revoked.status).toBe(204)
+    expect((await WorkspaceInvitationModel.findOne({invitationId}).lean())?.status).toBe("revoked")
+    const actions = (await WorkspaceAuditEventModel.find({workspaceId}).sort({_id: 1}).lean()).map(event => event.action)
+    expect(actions).toEqual(expect.arrayContaining(["company_sign_in.connected", "invitation.created", "invitation.revoked"]))
+  })
+
+  test("a member without a verified email sees no invitations and can accept none, by link or by address", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const adaUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: ada.oid}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    // Another workspace of Ada's, so the people below are not its members already.
+    const side = await createWorkspace(adaActor, {name: "Side project"})
+
+    // Noel has no mailbox; Eve's email is one the directory set on a domain it hasn't verified.
+    const noel = noMailbox("Noel")
+    const eve: MsPerson = {tid: ACME, oid: randomUUID(), name: "Eve", email: "ceo@globex.test", edov: false, username: "eve@acme.test"}
+    for (const person of [noel, eve]) {
+      const invitation = await createInvitation(adaActor, side.workspaceId, {email: person.email ?? person.username!, role: "member"})
+      const cookie = await signInAdminToPortal(person)
+      const user = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: person.oid}).lean()
+      // In the company's workspace by their directory, shown by their sign-in name, never the unverified address.
+      expect(await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId: user!.mentraUserId, status: "active"}).lean()).toMatchObject({
+        role: "member",
+        email: person.username,
+      })
+      const mine = await portalApi(cookie, "/workspaces/invitations/mine")
+      expect(mine.status).toBe(200)
+      expect(await mine.json()).toEqual({items: []})
+      // Accepting an invitation addressed to an email still needs that email, verified.
+      const byId = await portalApi(cookie, "/workspaces/invitations/accept", {method: "POST", body: {invitationId: invitation.invitationId}})
+      expect(byId.status).toBe(403)
+      expect(((await byId.json()) as {error: string}).error).toBe("email_mismatch")
+      // The link's token, wherever the deployment's link template puts it.
+      const link = new URL(invitation.inviteUrl)
+      const token = [...link.searchParams.values(), ...link.pathname.split("/"), link.hash.slice(1)].find(part => /^[A-Za-z0-9_-]{43}$/.test(part))!
+      const byLink = await portalApi(cookie, "/workspaces/invitations/accept", {method: "POST", body: {token}})
+      expect(byLink.status).toBe(403)
+      expect(((await byLink.json()) as {error: string}).error).toBe("email_mismatch")
+      expect(await WorkspaceMembershipModel.countDocuments({workspaceId: side.workspaceId, mentraUserId: user!.mentraUserId})).toBe(0)
+
+      // A workspace of their own shows them the same way: by their sign-in name, never an unverified address.
+      const made = await portalApi(cookie, "/workspaces", {method: "POST", body: {name: `${person.name}'s team`}})
+      expect(made.status).toBe(201)
+      const own = ((await made.json()) as {workspaceId: string}).workspaceId
+      expect(await WorkspaceMembershipModel.findOne({workspaceId: own, mentraUserId: user!.mentraUserId, status: "active"}).lean()).toMatchObject({
+        role: "owner",
+        email: person.username,
+      })
+    }
+
+    // The phone asks the same question and gets the same answer.
+    const phone = await exchange(await ms.sessionToken(noel))
+    expect(phone.status).toBe(200)
+    const onPhone = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/invitations/mine`, {headers: {authorization: `Bearer ${phone.body.access_token}`}})
+    expect(onPhone.status).toBe(200)
+    expect(await onPhone.json()).toEqual({invitations: []})
   })
 })
 
@@ -807,7 +980,7 @@ async function signInAdminToPortal(admin: MsPerson): Promise<string> {
   const step = await browser.follow(login.headers.get("location")!, location => location.pathname === "/login")
   if (!("stoppedAt" in step)) throw new Error("no sign-in page")
   const uid = step.stoppedAt.searchParams.get("interaction")!
-  const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/microsoft?email=${encodeURIComponent(admin.email!)}`)
+  const toMicrosoft = await browser.request(`${OIDC_ISSUER}/interaction/${uid}/microsoft?email=${encodeURIComponent(admin.email ?? admin.username!)}`)
   const back = await browser.request(ms.signIn(new URL(toMicrosoft.headers.get("location")!), admin))
   const toPortal = await browser.follow(new URL(back.headers.get("location")!, OIDC_ISSUER).href, location => location.pathname === "/api/portal/auth/callback")
   if (!("stoppedAt" in toPortal)) throw new Error("no redirect to the portal")

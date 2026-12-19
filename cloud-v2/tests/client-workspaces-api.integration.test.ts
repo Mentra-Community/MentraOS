@@ -249,14 +249,14 @@ describe("invitations", () => {
     expect(JSON.stringify(body)).not.toContain(created.inviteUrl.split("/").pop()!)
   })
 
-  test("an unverified email is refused (403 email_unverified)", async () => {
+  test("an unverified email has none addressed to it: an empty list, not an error", async () => {
     const ws = await workspaceWithOwner()
     await inviteTo(ws, "new@example.test")
     await person("mu_new", "new@example.test", false)
     signedInAs("mu_new")
     const res = await call("/invitations/mine")
-    expect(res.status).toBe(403)
-    expect(((await res.json()) as {error: string}).error).toBe("email_unverified")
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({invitations: []})
   })
 
   test("accepting joins the workspace and returns it; the person's workspace is then that one", async () => {
