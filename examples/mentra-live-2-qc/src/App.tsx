@@ -11,10 +11,10 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
-import {checkBoard, checkVersions, msg, type CheckResult} from './qc/checks';
+import {checkBoard, checkVersions, forgetsAllPhones, msg, type CheckResult} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
-import {ALL_ON, SECTIONS, forgetsAllPhones, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
+import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
 import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
 import {QcPair} from './qc/QcPair';
 import {chooseGlasses} from './qc/glassesSelection';
@@ -131,14 +131,15 @@ const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; time
  * this phone forgets them (the pairing spec's last QC step). The glasses answer with what they kept, so QC checks it:
  * no owner and no bond, or the customer's first pairing could find this phone in the way.
  */
-/** Without forget-all (a Mentra Live 2 whose update was off keeps a BES from before it, 3.6.0.437; a Mentra Live 1 has
- * none): the phone unpairs the unit as an abort does, which clears its owner, this phone, and removes this phone's bond. */
-async function unpairThisPhone(): Promise<CheckResult> {
-  await engine.glasses.unpair({removeBond: true});
-  return {pass: true, detail: msg('Unpaired from this phone')};
-}
-
 async function unpairUnit(): Promise<CheckResult> {
+  // The connected BES decides (src/qc/checks.ts). Without forget-all (the PVT factory BES, a Mentra Live 1's), the phone
+  // unpairs the unit as an abort does, which clears its owner, this phone, and removes this phone's bond.
+  const bes = (await BluetoothSdk.requestVersionInfo()).besFirmwareVersion?.trim();
+  if (!bes) return {pass: false, detail: msg('BES version not reported')};
+  if (!forgetsAllPhones(bes)) {
+    await engine.glasses.unpair({removeBond: true});
+    return {pass: true, detail: msg('Unpaired from this phone')};
+  }
   const kept = await engine.glasses.forgetAllPhones();
   if (kept.ownerExists || kept.bonds > 0) {
     return {pass: false, detail: msg('The unit kept an owner or bond: owner {owner}, bonds {bonds}', {owner: String(kept.ownerExists), bonds: String(kept.bonds)})};
@@ -319,7 +320,6 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   // A pass with sections off is a partial one, and says which.
   const skippedRun = skippedSections(runSections, model);
   const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
-  const forgetAll = forgetsAllPhones(runSections, model);
   return (
     <SafeAreaView style={styles.page}>
         <TopBar>
@@ -394,7 +394,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
           return auto ? (
             <AutoStep
               key={key}
-              run={key === 'unpair' && !forgetAll ? unpairThisPhone : auto.run}
+              run={auto.run}
               timeoutMs={auto.timeoutMs}
               onDone={result => finish(key, result)}
             />

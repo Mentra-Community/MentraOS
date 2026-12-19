@@ -19,6 +19,16 @@ export function checkVersions(info: Pick<VersionInfoResult, 'buildNumber' | 'bes
   return {pass: system !== 'unknown' && bes !== 'unknown', detail: msg('{system} · BES {bes}', {system, bes})};
 }
 
+/** The first Mentra Live 2 BES with forget-all (#3381): 3.6.0.573. 3.6.0.563, built just before it, has none. */
+const FORGET_ALL_SINCE = 573;
+
+/** Whether the connected BES makes the glasses forget every phone: a Mentra Live 2 BES (3.6.0.<build>) from
+ * FORGET_ALL_SINCE on. Mentra Live 1's BES, and the PVT factory BES (3.6.0.437), have no forget-all. */
+export function forgetsAllPhones(besVersion: string): boolean {
+  const build = /^3\.6\.0\.(\d+)$/.exec(besVersion.trim());
+  return !!build && Number(build[1]) >= FORGET_ALL_SINCE;
+}
+
 /** The amplifier faults are the Speakers row's: `amplifiers_unchecked` is neither a pass nor a fault. */
 const SPEAKER_FAULTS = ['amplifier_left', 'amplifier_right', 'amplifiers_unchecked'];
 

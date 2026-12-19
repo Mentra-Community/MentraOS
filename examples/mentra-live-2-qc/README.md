@@ -40,14 +40,14 @@ Last, by themselves:
 
 - **Gallery sync:** the photo and the videos come to the phone over the glasses' Wi-Fi, the button's video included.
 - **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
-- **Unpair:** last, the phone unpairs the unit while it's still connected, so it ships with no owner and opens pairing for its customer at its next start. The phone removes its own bond too.
+- **Unpair:** last, while the unit is still connected, it forgets every phone and QC checks it kept no owner and no bond, so it opens pairing for its customer at its next start; the phone removes its own bond too. The connected BES decides: one without forget-all (before 3.6.0.573, as the PVT factory BES, or a Mentra Live 1's) is unpaired from this phone, as Abort does (`src/qc/checks.ts`).
 
 It ends with PASS or FAIL for the unit.
 
 **Settings**, from the Start page, choose the glasses, Mentra Live 2 (the default) or Mentra Live 1, and switch off
 whole sections to go faster (`src/qc/sections.ts`): the BES update, the automatic checks, the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the BES update and the
 Speakers loopback don't apply: the update's switch is greyed out, both rows say so, and they don't make a pass partial.
-Changing the model scans for it again. A section switched off shows its rows as Skipped in Settings, which never fails the unit. With the update off, Unpair unpairs this phone, as Abort does, since the factory BES has no forget-all. Start, and the result, say Not a full QC and name what was skipped; a pass is then PARTIAL PASS, never PASS. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
+Changing the model scans for it again. A section switched off shows its rows as Skipped in Settings, which never fails the unit. Start, and the result, say Not a full QC and name what was skipped; a pass is then PARTIAL PASS, never PASS. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.
 
 App id: `com.mentra.qc`.
