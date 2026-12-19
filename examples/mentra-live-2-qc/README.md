@@ -8,7 +8,10 @@ shows its last status on this phone as the checklist's mark (green check PASS, a
 grey dash Aborted, kept with QC's settings, `src/qc/lastVerdict.ts`), so units not yet QC'd have no mark; units QC'd on
 another phone have none either. With none listed, Start is disabled and
 the page says to turn the glasses on and, if they don't appear, to put them in pairing mode: a 5 s hold of the
-button on a Mentra Live 2, three presses on a Mentra Live 1. The worker presses Start; the automatic checks
+button on a Mentra Live 2, three presses on a Mentra Live 1. Start also waits for the phone to be ready for
+Gallery sync, as Engine's sync checks it (`engine.gallery.phoneReadiness()`): Location on, Wi-Fi on (no internet is
+needed) and 500 MB free. The page says which to fix, and reads them again every 3 s and when QC comes back from the
+phone's settings. With the automatic checks switched off, Gallery sync doesn't run and the phone isn't checked. The worker presses Start; the automatic checks
 run by themselves, independent ones in parallel:
 
 - **Pairing:** pairs the selected unit at once, through the same pairing flow that scanned for it, with no button press,

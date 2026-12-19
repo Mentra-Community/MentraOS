@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Switch, Text, View} from 'react-native';
+import {ActivityIndicator, AppState, Image, Pressable, type LayoutChangeEvent, ScrollView, StatusBar, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import BluetoothSdk, {type VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
 import {DeviceTypes, engine} from '@mentra/engine';
@@ -279,6 +279,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onSettings={() => setPhase('settings')}
         skipped={skippedSections(sections, model)}
         model={model}
+        checkPhone={sections.auto}
       />
     );
   }
@@ -603,6 +604,7 @@ function StartPage({
   onSettings,
   skipped,
   model,
+  checkPhone,
 }: {
   controller: MentraLivePairingController;
   unpairError?: string;
@@ -611,12 +613,23 @@ function StartPage({
   onSettings: () => void;
   skipped: {label: string}[];
   model: Model;
+  /** Whether Gallery sync runs, so the phone must be ready for it. */
+  checkPhone: boolean;
 }) {
   useLanguage();
   const [chosenId, setChosenId] = useState<string>();
   const {state} = controller;
   const choice = chooseGlasses(state.page === 'scan' ? state.glasses : [], chosenId);
   const {selected} = choice;
+  const phone = usePhoneReadiness(checkPhone);
+  const phoneProblems = phone
+    ? [
+        ...(phone.locationServices ? [] : [t('Turn on Location on this phone.')]),
+        ...(phone.wifi ? [] : [t('Turn on Wi-Fi on this phone. No internet is needed.')]),
+        ...(phone.storage ? [] : [t('Free up storage on this phone: gallery sync needs 500 MB, {free} MB free.', {free: String(phone.freeSpaceMB ?? '?')})]),
+      ]
+    : [];
+  const phoneReady = !checkPhone || (phone !== null && phoneProblems.length === 0);
   return (
     <SafeAreaView style={styles.page}>
       <TopBar>
@@ -667,13 +680,43 @@ function StartPage({
           )}
         </>
       )}
-      <Button label={t('Start')} disabled={!selected} onPress={() => selected && onStart(selected)} />
+      {phoneProblems.map(problem => (
+        <Text key={problem} style={[styles.body, {color: colors.red}]}>
+          {problem}
+        </Text>
+      ))}
+      <Button label={t('Start')} disabled={!selected || !phoneReady} onPress={() => selected && phoneReady && onStart(selected)} />
       {skipped.length ? <SkippedNote skipped={skipped} /> : null}
       <Pressable accessibilityRole="button" style={styles.settingsLink} onPress={onSettings}>
         <Text style={styles.settingsText}>{t('Settings')}</Text>
       </Pressable>
     </SafeAreaView>
   );
+}
+
+type PhoneReadiness = Awaited<ReturnType<typeof engine.gallery.phoneReadiness>>;
+
+/**
+ * The phone settings Gallery sync needs (Location, Wi-Fi, free storage), as Engine's sync checks them
+ * (engine.gallery.phoneReadiness), so a unit never fails for a phone setting. Read again every 3 s and when QC comes
+ * back to the foreground, so a setting the worker fixes shows at once. Null until the first read.
+ */
+function usePhoneReadiness(on: boolean): PhoneReadiness | null {
+  const [readiness, setReadiness] = useState<PhoneReadiness | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    const read = () => engine.gallery.phoneReadiness().then(r => live && setReadiness(r), () => {});
+    read();
+    const timer = setInterval(read, 3000);
+    const foreground = AppState.addEventListener('change', s => s === 'active' && read());
+    return () => {
+      live = false;
+      clearInterval(timer);
+      foreground.remove();
+    };
+  }, [on]);
+  return readiness;
 }
 
 const VERDICT_COLORS: Record<Verdict, string> = {PASS: colors.greenDeep, 'PARTIAL PASS': colors.amber, FAIL: colors.red};

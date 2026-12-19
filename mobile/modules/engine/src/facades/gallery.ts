@@ -14,6 +14,9 @@ import {
 import {cameraRollExportCoordinator} from "../services/asg/cameraRollExportCoordinator"
 import {gallerySyncService} from "../services/asg/gallerySyncService"
 import {onGalleryNotice, type GalleryNotice} from "../services/asg/galleryNotices"
+import {phoneReadiness, type PhoneReadiness} from "../services/asg/phoneReadiness"
+
+export type {PhoneReadiness}
 
 function projectStatus() {
   const s = useGallerySyncStore.getState()
@@ -57,6 +60,8 @@ export const gallery = {
   /** Subscribe to user-actionable notices (host renders alerts / settings deep-links). */
   onNotice: (cb: (notice: GalleryNotice) => void): (() => void) => onGalleryNotice(cb),
 
+  /** The phone settings a sync needs (Location Services, Wi-Fi, 500 MB free), read as the sync's own pre-flight reads them. */
+  phoneReadiness: (): Promise<PhoneReadiness> => phoneReadiness(),
   /** Start a gallery sync (the host gates connectivity/permissions first). */
   sync: (): Promise<void> => gallerySyncService.startSync(),
   /** Cancel an in-progress sync. */

@@ -14,6 +14,9 @@ export const ZH: Record<string, string> = {
   'Allow permissions': '允许权限',
   'Allow every permission to start: {list}': '请允许所有权限后再开始：{list}',
   "Mentra Engine didn't start: {error}": 'Mentra Engine 未能启动：{error}',
+  'Turn on Location on this phone.': '请打开本手机的位置信息（定位服务）。',
+  'Turn on Wi-Fi on this phone. No internet is needed.': '请打开本手机的 Wi-Fi，无需联网。',
+  'Free up storage on this phone: gallery sync needs 500 MB, {free} MB free.': '请清理本手机的存储空间：相册同步需要 500 MB，当前剩余 {free} MB。',
 
   // Checklist
   'Checking a unit': '正在检查眼镜',

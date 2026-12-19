@@ -5,7 +5,6 @@
 
 import * as RNFS from "@dr.pogodin/react-native-fs"
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
-import CrustModule from "@mentra/crust"
 import {AppState, type AppStateStatus, Platform} from "react-native"
 import BleManager from "react-native-ble-manager"
 import WifiManager from "react-native-wifi-reborn"
@@ -37,6 +36,7 @@ import {localStorageService} from "./localStorageService"
 import {mediaProcessingQueue} from "./mediaProcessingQueue"
 import {validateCaptureMetadataForDownload} from "./galleryMediaValidation"
 import {emitGalleryNotice} from "./galleryNotices"
+import {phoneReadiness} from "./phoneReadiness"
 import {galleryTransferLedger} from "./galleryTransferLedger"
 import {cameraRollExportCoordinator} from "./cameraRollExportCoordinator"
 import {orderCapturesForTransfer, orderFilesForTransfer, runCaptureTransfers} from "./gallerySyncTransferOrder"
@@ -48,9 +48,6 @@ const TIMING = {
   MAX_QUEUE_AGE_MS: 2 * 60 * 1000, // 2 min - glasses hotspot auto-disables after 40s inactivity
   // WiFi initialization cooldown - prevents repeated "enable WiFi" alerts while WiFi is initializing
   WIFI_COOLDOWN_MS: 3000, // Wait 3 seconds after user visits WiFi settings before showing alert again
-  // Cap the native location-services (GPS) check so a hung CrustModule call can't freeze
-  // the sync pre-flight (mirrors the host's former PermissionsUtils guard).
-  LOCATION_SERVICES_CHECK_TIMEOUT_MS: 5000,
   // A download with no progress for this long is dead. Longer than one segment's five
   // GALLERY_TRANSFER_IDLE_TIMEOUT_MS retries, so a slow transfer that is still retrying is
   // not cut short.
@@ -409,34 +406,6 @@ class GallerySyncService {
   }
 
   /**
-   * Native location-services (GPS on/off) check, raced against a timeout so a hung
-   * CrustModule call can't freeze the sync pre-flight. Mirrors the host's former
-   * PermissionsUtils.isLocationServicesEnabled exactly: on timeout assume enabled
-   * (proceed); on any other native error assume disabled (block + prompt). Android-only
-   * callers; iOS doesn't need location for BLE since iOS 13.
-   */
-  private async isLocationServicesEnabled(): Promise<boolean> {
-    try {
-      return await Promise.race([
-        CrustModule.isLocationServicesEnabled(),
-        new Promise<boolean>((_, reject) =>
-          setTimeout(
-            () => reject(new Error("Location services check timed out")),
-            TIMING.LOCATION_SERVICES_CHECK_TIMEOUT_MS,
-          ),
-        ),
-      ])
-    } catch (error) {
-      console.error("[GallerySyncService] Error checking location services:", error)
-      if (error instanceof Error && error.message.includes("timed out")) {
-        console.warn("[GallerySyncService] Location services check timed out — assuming enabled so sync can proceed")
-        return true
-      }
-      return false
-    }
-  }
-
-  /**
    * Mirrors the host's old PermissionsUtils.isBluetoothEnabled exactly: poll
    * BleManager for up to 500ms while the adapter reports "unknown"; assume
    * enabled on a timeout (a slow adapter must not block the sync) and disabled
@@ -592,24 +561,18 @@ class GallerySyncService {
       return
     }
 
-    // S1: Disk space check — abort early if insufficient space
-    try {
-      const fsInfo = await RNFS.getFSInfo()
-      if (signal.aborted) return
-      const freeSpaceMB = fsInfo.freeSpace / (1024 * 1024)
-      console.log(`[GallerySyncService]   💾 Free disk space: ${freeSpaceMB.toFixed(0)} MB`)
-      if (fsInfo.freeSpace < 500 * 1024 * 1024) {
-        console.error("[GallerySyncService]   ❌ Insufficient disk space (<500MB)")
-        emitGalleryNotice({code: "insufficient_storage", data: {freeSpaceMB: Math.round(freeSpaceMB)}})
-        store.setSyncError("Insufficient storage space")
-        return
-      }
-    } catch (fsError) {
-      console.warn("[GallerySyncService]   ⚠️ Could not check disk space:", fsError)
-      // Continue — don't block sync if check fails
+    // S1: the phone's own settings, read by the same function hosts check them with (phoneReadiness.ts).
+    const phone = await phoneReadiness()
+    if (signal.aborted) return
+    console.log("[GallerySyncService]   📱 Phone readiness:", JSON.stringify(phone))
+    if (!phone.storage) {
+      console.error("[GallerySyncService]   ❌ Insufficient disk space (<500MB)")
+      emitGalleryNotice({code: "insufficient_storage", data: {freeSpaceMB: phone.freeSpaceMB ?? 0}})
+      store.setSyncError("Insufficient storage space")
+      return
     }
     if (this.shouldAbortPreFlight(signal)) {
-      console.log("[GallerySyncService] Pre-flight aborted after disk space check")
+      console.log("[GallerySyncService] Pre-flight aborted after phone readiness check")
       return
     }
 
@@ -635,36 +598,17 @@ class GallerySyncService {
       }
     }
 
-    // Check if Location Services is enabled (Android only - required for WiFi operations)
-    // This must be checked BEFORE attempting any WiFi connection to avoid cryptic errors
-    if (Platform.OS === "android") {
-      console.log("[GallerySyncService]   📍 Checking Location Services status...")
-      try {
-        const locationServicesEnabled = await this.isLocationServicesEnabled()
-        if (signal.aborted) return
-        console.log("[GallerySyncService]   📍 Location Services enabled:", locationServicesEnabled)
-
-        if (!locationServicesEnabled) {
-          console.error("[GallerySyncService]   ❌ Location Services is OFF - cannot sync")
-          console.error("[GallerySyncService]   ❌ Android requires Location Services for WiFi operations")
-
-          // Emit a notice; the host shows the "enable Location Services" alert + dialog.
-          emitGalleryNotice({code: "location_services_off", data: {systemAnswer: "Location Services enabled=false"}})
-          store.setSyncError("Location Services disabled - enable in Settings and try again")
-
-          // Return early - do NOT proceed with sync
-          return
-        } else {
-          console.log("[GallerySyncService]   ✅ Location Services is enabled - proceeding")
-        }
-      } catch (error) {
-        console.warn("[GallerySyncService]   ⚠️ Failed to check Location Services status:", error)
-        // Continue with sync attempt - don't block if check fails
-      }
-      if (this.shouldAbortPreFlight(signal)) {
-        console.log("[GallerySyncService] Pre-flight aborted after location services check")
-        return
-      }
+    // Android requires Location Services for Wi-Fi operations: checked before any Wi-Fi connection to avoid cryptic errors.
+    if (!phone.locationServices) {
+      console.error("[GallerySyncService]   ❌ Location Services is OFF - cannot sync")
+      // Emit a notice; the host shows the "enable Location Services" alert + dialog.
+      emitGalleryNotice({code: "location_services_off", data: {systemAnswer: "Location Services enabled=false"}})
+      store.setSyncError("Location Services disabled - enable in Settings and try again")
+      return
+    }
+    if (!phone.wifi) {
+      this.reportWifiOff(signal)
+      return
     }
 
     console.log("[GallerySyncService] 📡 Step 3/6: Holding the glasses Wi-Fi link...")
@@ -691,17 +635,7 @@ class GallerySyncService {
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof GlassesWifiError && error.code === "SOFTAP_WIFI_DISABLED") {
-        // The host shows "enable Wi-Fi → open settings" and calls ack() only when the wearer opens
-        // settings, which arms the auto-retry on return and the "Wi-Fi initializing" cooldown.
-        emitGalleryNotice({
-          code: "wifi_off",
-          ack: () => {
-            if (signal.aborted) return
-            this.waitingForWifiRetry = true
-            this.wifiSettingsOpenedAt = Date.now()
-          },
-        })
-        store.setSyncError("WiFi disabled - enable WiFi and try again")
+        this.reportWifiOff(signal)
         return
       }
       console.error(
@@ -729,6 +663,23 @@ class GallerySyncService {
       const failure = await this.closeHotspot()
       if (failure) throw failure
     }
+  }
+
+  /**
+   * The phone's Wi-Fi is off. The host shows "enable Wi-Fi → open settings" and calls ack() only when the
+   * wearer opens settings, which arms the auto-retry on return and the "Wi-Fi initializing" cooldown.
+   */
+  private reportWifiOff(signal: AbortSignal): void {
+    console.error("[GallerySyncService]   ❌ Phone Wi-Fi is off - cannot sync")
+    emitGalleryNotice({
+      code: "wifi_off",
+      ack: () => {
+        if (signal.aborted) return
+        this.waitingForWifiRetry = true
+        this.wifiSettingsOpenedAt = Date.now()
+      },
+    })
+    useGallerySyncStore.getState().setSyncError("WiFi disabled - enable WiFi and try again")
   }
 
   /**
