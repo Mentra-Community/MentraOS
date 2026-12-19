@@ -1,4 +1,6 @@
-/** A unit's QC verdict: PASS, PARTIAL PASS when sections were off in Settings, or FAIL. */
+import type {CheckResult, Message} from './checks';
+
+/** A unit's QC verdict: PASS, PARTIAL PASS when sections were off in Settings or checks were skipped, or FAIL. */
 export type Verdict = 'PASS' | 'PARTIAL PASS' | 'FAIL';
 
 /** A unit's last status on this phone: its last run's verdict, or Aborted when the worker aborted it last. */
@@ -9,9 +11,15 @@ const STATUSES: readonly LastStatus[] = ['PASS', 'PARTIAL PASS', 'FAIL', 'Aborte
 /** QC's settings on the phone (App.tsx's MMKV), where it also keeps each unit's last verdict. */
 export type VerdictStore = {getString(key: string): string | undefined; set(key: string, value: string): void};
 
-/** The run's verdict, from whether every row passed and how many sections it skipped. */
-export function runVerdict(pass: boolean, skippedSections: number): Verdict {
-  return pass ? (skippedSections ? 'PARTIAL PASS' : 'PASS') : 'FAIL';
+/** The run's verdict, from whether every row passed and how many sections or checks it skipped (skipsOf). */
+export function runVerdict(pass: boolean, skipped: number): Verdict {
+  return pass ? (skipped ? 'PARTIAL PASS' : 'PASS') : 'FAIL';
+}
+
+/** What a run didn't check that a full QC does: the sections switched off, then what its rows skipped by themselves
+ * (a unit's software that doesn't send an answer, Charging on a full battery), with why. The result names them all. */
+export function skipsOf(sectionsOff: {label: string}[], results: (CheckResult | undefined)[]): {label: string; reason?: Message}[] {
+  return [...sectionsOff, ...results.flatMap(result => result?.skipped ?? [])];
 }
 
 /** Keyed by the unit's Bluetooth address, as the scan reports it (`MentraLivePairingGlasses.id` on Android). */

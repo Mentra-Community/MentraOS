@@ -21,6 +21,7 @@ run by themselves, independent ones in parallel:
 - **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
 - **Serial and MACs:** the unit reports its serial and its Bluetooth and Wi-Fi addresses (`src/qc/hardwareChecks.ts`).
+- Glasses software from before these answers can't give them, so on Mentra Live 2 the two rows are skipped, grey with the versions that say so, as the unit reports them (`notSentBy` in `src/qc/checks.ts`): Board before glasses app and BES 306000515 / 3.6.0.515, Serial and MACs before glasses app and system 306000519, such as the PVT factory software (306000439, BES 3.6.0.437). Release numbers grow with the code; pull-request builds (sequence 3000 and up) are always checked. Software that sends them and doesn't answer fails.
 - **Battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
 - **Photo:** a full-size photo, judged on brightness and contrast (`src/qc/camera.ts`).
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
@@ -28,7 +29,7 @@ run by themselves, independent ones in parallel:
 
 Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx`, list in `src/qc/operatorChecks.ts`): first with the glasses in hand, then worn, as the touch pad and speakers are used, then set down:
 
-- **Charger:** the worker plugs in the charger, then unplugs it; each turns green when the glasses report charging, then not.
+- **Charger:** the worker plugs in the charger, then unplugs it; each turns green when the glasses report charging, then not. A battery at 100% that isn't charging can't show it charges: Charging is then skipped, grey with Battery full (`operatorSkip` in `src/qc/operatorChecks.ts`), and makes a pass partial while `FULL_BATTERY_SKIP_IS_PARTIAL` is true.
 - **Button hold:** it starts a video on the glasses. Each button check is seen in the glasses' own button events.
 - **Privacy light:** QC holds the white camera light on, as the video does; Pass or Fail.
 - **Button press:** it stops the video.
@@ -46,10 +47,10 @@ Last, by themselves:
 - **Video sound:** QC decodes each video's sound track on the phone (`modules/video-sound`) and takes its typical loudness, the median of 20 ms windows, so a click doesn't count. Quieter than about -70 dB is silent and fails, and so does a video more than half clipped. A working microphone in a quiet room records about -62 dB.
 - **Unpair:** last, while the unit is still connected, it forgets every phone and QC checks it kept no owner and no bond, so it opens pairing for its customer at its next start; the phone removes its own bond too. On Mentra Live 2 a BES without forget-all, such as the PVT factory BES, fails Unpair; QC's BES update brings one that has it. A Mentra Live 1 is unpaired from this phone, as Abort does.
 
-It ends with PASS or FAIL for the unit.
+It ends with PASS or FAIL for the unit, or PARTIAL PASS when it passed with something skipped: the result's Not a full QC line names each section switched off and each check skipped by itself, with why.
 
 **Settings**, from the Start page, choose the glasses, Mentra Live 2 (the default) or Mentra Live 1, and switch off
-whole sections to go faster (`src/qc/sections.ts`): BES firmware, System firmware, the automatic checks, the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the updates and the
+whole sections to go faster (`src/qc/sections.ts`): BES firmware, System firmware, the automatic checks, Gallery sync (with Video sound, which measures the synced videos), the worker's actions (charger, button, touch pad, wear) and the worker's questions (lights, speakers). All are on by default, and the phone keeps the choices (`src/qc/model.ts`). On Mentra Live 1 the updates and the
 Speakers loopback don't apply: the updates' switches are greyed out, their rows say so, and they don't make a pass partial.
 Changing the model scans for it again. A section switched off shows its rows as Skipped in Settings, which never fails the unit. Start, and the result, say Not a full QC and name what was skipped; a pass is then PARTIAL PASS, never PASS. It opens in Chinese; the EN button at the top right switches to English, and QC remembers the choice. The plan for the offline factory
 app is in the Mentra monorepo's `design_docs/hardware/live-2/factory-qc-offline/plan.md`.

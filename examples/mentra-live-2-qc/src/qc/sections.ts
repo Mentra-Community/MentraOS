@@ -3,27 +3,31 @@ import type {OperatorCheck} from './operatorChecks';
 
 /**
  * What the factory can switch off on the Settings page to go faster: the BES update, the system update, the automatic
- * checks, and the worker's two kinds of steps on Your turn. All on by default, kept on the phone. A section switched off shows its
+ * checks, Gallery sync (with Video sound, which measures the synced videos), and the worker's two kinds of steps on
+ * Your turn. All on by default, kept on the phone. A section switched off shows its
  * rows as skipped, which never fails the unit, and the result names it, so such a pass is never taken for a full one.
  */
-export type Section = 'bes' | 'system' | 'auto' | 'actions' | 'questions';
+export type Section = 'bes' | 'system' | 'auto' | 'gallery' | 'actions' | 'questions';
 
 export const SECTIONS: {key: Section; label: string}[] = [
   {key: 'bes', label: 'BES firmware'},
   {key: 'system', label: 'System firmware'},
   {key: 'auto', label: 'Automatic checks'},
+  {key: 'gallery', label: 'Gallery sync'},
   {key: 'actions', label: 'Operator actions'},
   {key: 'questions', label: 'Operator questions'},
 ];
 
 export type Sections = Record<Section, boolean>;
 
-export const ALL_ON: Sections = {bes: true, system: true, auto: true, actions: true, questions: true};
+export const ALL_ON: Sections = {bes: true, system: true, auto: true, gallery: true, actions: true, questions: true};
 
-/** The section a row belongs to. Pairing and unpairing always run; Your turn is skipped when both its sections are. */
-export function rowSection(row: string): Section | undefined {
-  if (row === 'pair' || row === 'unpair' || row === 'operator') return undefined;
-  return row === 'bes' || row === 'system' ? row : 'auto';
+/** The sections a row belongs to: it's skipped when any of them is off. Pairing and unpairing always run; Your turn
+ * is skipped when both its sections are. Gallery sync and Video sound are automatic checks with a switch of their own. */
+export function rowSections(row: string): Section[] {
+  if (row === 'pair' || row === 'unpair' || row === 'operator') return [];
+  if (row === 'bes' || row === 'system') return [row];
+  return row === 'gallery' || row === 'videoSound' ? ['auto', 'gallery'] : ['auto'];
 }
 
 /** The worker's steps that run: the actions (charger, button, touch pad, wear) and the questions (lights, speakers). */

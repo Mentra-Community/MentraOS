@@ -1,6 +1,7 @@
 import {expect, test} from 'bun:test';
 
-import {lastVerdict, recordVerdict, runVerdict} from './lastVerdict';
+import {msg, notSent} from './checks';
+import {lastVerdict, recordVerdict, runVerdict, skipsOf} from './lastVerdict';
 
 const store = () => {
   const values = new Map<string, string>();
@@ -36,4 +37,13 @@ test('an aborted run is the unit’s last status, over the verdict it had', () =
   // A later run replaces it in turn.
   recordVerdict(saved, 'unit', runVerdict(false, 0));
   expect(lastVerdict(saved, 'unit')).toBe('FAIL');
+});
+
+test('a pass with a row skipped by itself is partial, and names it with its reason after the sections off', () => {
+  const reason = msg('Software too old to send it: {versions}', {versions: 'glasses app 306000439'});
+  const results = [{pass: true, detail: msg('No faults')}, notSent('Board', reason), undefined];
+  const skips = skipsOf([{label: 'Operator actions'}], results);
+  expect(skips).toEqual([{label: 'Operator actions'}, {label: 'Board', reason}]);
+  expect(runVerdict(results.every(result => !result || result.pass), skipsOf([], results).length)).toBe('PARTIAL PASS');
+  expect(skipsOf([], [{pass: true, detail: msg('No faults')}])).toEqual([]);
 });

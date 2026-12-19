@@ -6,18 +6,21 @@ import {engine} from '@mentra/engine';
 
 import {colors} from '../components/theme';
 import {t, useLanguage} from '../i18n';
-import {type CheckResult} from './checks';
+import {type CheckResult, type Message} from './checks';
 import {playTone} from './hardwareChecks';
-import {GESTURE_TIMEOUT_MS, operatorVerdict, type OperatorCheck} from './operatorChecks';
+import {GESTURE_TIMEOUT_MS, operatorSkip, operatorVerdict, type OperatorCheck} from './operatorChecks';
 
 /** How long a check's green or red stays on screen before the next one. */
 const SHOWN_MS = 700;
+/** How long a skipped check's reason stays on screen: long enough to read. */
+const SKIP_SHOWN_MS = 2000;
 
 /**
  * The "Your turn" screen: one check at a time, filling the screen. A gesture check turns green the moment the glasses
  * report it. Not seen in time, it says Not detected and the worker chooses: Retry waits for it again, Continue fails
  * it and goes on; it still turns green if the glasses report it meanwhile. An ask waits for Pass or Fail. Nothing
- * fails unless the worker chooses it. The result covers every check it was given: those of the sections switched on.
+ * fails unless the worker chooses it. A check QC can't do now (operatorSkip: Charging on a full battery) shows grey with
+ * its reason and is skipped. The result covers every check it was given: those of the sections switched on.
  */
 export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (result: CheckResult) => void}) {
   const [at, setAt] = useState(0);
@@ -26,6 +29,9 @@ export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (
   const [missed, setMissed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const passed = useRef<Record<string, boolean>>({});
+  const skipped = useRef<Record<string, Message>>({});
+  // The check on screen was skipped, and why.
+  const [skipReason, setSkipReason] = useState<Message>();
   useLanguage();
   const check = checks[at];
 
@@ -33,11 +39,21 @@ export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (
   const answer = useRef<(pass: boolean) => void>(() => undefined);
   useEffect(() => {
     if (!check) {
-      onDone(operatorVerdict(checks, passed.current));
+      onDone(operatorVerdict(checks, passed.current, skipped.current));
       return;
     }
     let ended = false;
     let next: ReturnType<typeof setTimeout> | undefined;
+    const reason = operatorSkip(check, engine.glasses.status());
+    if (reason) {
+      skipped.current[check.key] = reason;
+      setSkipReason(reason);
+      next = setTimeout(() => {
+        setSkipReason(undefined);
+        setAt(at + 1);
+      }, SKIP_SHOWN_MS);
+      return () => clearTimeout(next);
+    }
     const end = (pass: boolean) => {
       if (ended) return;
       ended = true;
@@ -67,20 +83,26 @@ export function QcOperator({checks, onDone}: {checks: OperatorCheck[]; onDone: (
         {t('Your turn')} · {t('{done} of {total}', {done: at + 1, total: checks.length})}
       </Text>
       <View style={styles.center}>
-        <Text style={[styles.instruction, mark !== undefined && {color: mark ? colors.greenDeep : colors.red}]}>
+        <Text style={[styles.instruction, mark !== undefined && {color: mark ? colors.greenDeep : colors.red}, skipReason && {color: colors.muted}]}>
           {t(check.instruction)}
         </Text>
         {mark !== undefined ? (
           <Text style={[styles.mark, {color: mark ? colors.greenDeep : colors.red}]}>{mark ? '✓' : '✗'}</Text>
         ) : null}
+        {skipReason ? (
+          <>
+            <Text style={[styles.mark, {color: colors.muted}]}>–</Text>
+            <Text style={styles.skipText}>{t('Skipped: {reason}', {reason: skipReason})}</Text>
+          </>
+        ) : null}
       </View>
-      {check.kind === 'ask' && mark === undefined ? (
+      {check.kind === 'ask' && mark === undefined && !skipReason ? (
         <View style={styles.answers}>
           <Answer label={t('Fail')} tone={colors.red} onPress={() => answer.current(false)} />
           <Answer label={t('Pass')} tone={colors.greenDeep} onPress={() => answer.current(true)} />
         </View>
       ) : null}
-      {check.kind !== 'ask' && missed && mark === undefined ? (
+      {check.kind !== 'ask' && missed && mark === undefined && !skipReason ? (
         <View style={styles.missed}>
           <Text style={styles.missedText}>{t('Not detected')}</Text>
           <View style={styles.answers}>
@@ -204,6 +226,7 @@ const styles = StyleSheet.create({
   instruction: {fontSize: 34, fontWeight: '800', color: colors.ink, textAlign: 'center'},
   mark: {fontSize: 96, fontWeight: '800'},
   missed: {gap: 16},
+  skipText: {fontSize: 26, fontWeight: '700', color: colors.muted, textAlign: 'center'},
   missedText: {fontSize: 26, fontWeight: '800', color: colors.red, textAlign: 'center'},
   answers: {flexDirection: 'row', gap: 16},
   answer: {flex: 1, borderRadius: 16, borderWidth: 3, paddingVertical: 28, alignItems: 'center'},

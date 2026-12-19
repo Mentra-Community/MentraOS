@@ -1,4 +1,4 @@
-import {msg, type CheckResult} from './checks';
+import {msg, type CheckResult, type Message, type Skip} from './checks';
 
 /**
  * What the worker checks once the automatic checks are done, one at a time on the "Your turn" screen (QcOperator.tsx):
@@ -89,14 +89,39 @@ export const OPERATOR_CHECKS: OperatorCheck[] = [
 /** How long QC waits for a gesture or state before it says Not detected. */
 export const GESTURE_TIMEOUT_MS = 10_000;
 
-/** The "Your turn" result: it passes when every check it ran passed, and names the ones that didn't. */
-export function operatorVerdict(checks: OperatorCheck[], passed: Record<string, boolean>): CheckResult {
-  const failed = checks.filter(check => !passed[check.key]);
-  if (!failed.length) return {pass: true, detail: msg('{count} checks', {count: checks.length})};
+/**
+ * Whether a Charging check skipped for a full battery makes the unit's pass partial (PARTIAL PASS, named in its Not a
+ * full QC line). True: a full battery doesn't show the charger charges it. Set it to false to count the skip as a pass.
+ */
+export const FULL_BATTERY_SKIP_IS_PARTIAL = true;
+
+/**
+ * Why QC can't do the check now, or undefined: a full battery that isn't charging can't show the charger charges it, so
+ * Charging is skipped. Only Charging: Charger unplugged still waits for the glasses to report not charging.
+ */
+export function operatorSkip(check: OperatorCheck, glasses: {battery: number; charging: boolean}): Message | undefined {
+  if (check.key === 'charging' && glasses.battery >= 100 && !glasses.charging) return msg('Battery full');
+  return undefined;
+}
+
+/** The "Your turn" result: it passes when every check it ran passed or was skipped, and names the ones that failed. */
+export function operatorVerdict(
+  checks: OperatorCheck[],
+  passed: Record<string, boolean>,
+  skippedReasons: Record<string, Message> = {},
+): CheckResult {
+  const skips: Skip[] = checks.filter(check => skippedReasons[check.key]).map(check => ({label: check.label, reason: skippedReasons[check.key]}));
+  // Charging, on a full battery, is the only check skipped.
+  const skipped = FULL_BATTERY_SKIP_IS_PARTIAL ? skips : [];
+  const failed = checks.filter(check => !passed[check.key] && !skippedReasons[check.key]);
+  if (!failed.length) {
+    const count = checks.length - skips.length;
+    return {pass: true, skipped, detail: skips.length ? msg('{count} checks · {skipped} skipped', {count, skipped: skips.length}) : msg('{count} checks', {count})};
+  }
   // Each name translated where it's shown: '{c0}, {c1}' with a message per name.
   const names = msg(
     failed.map((_, i) => `{c${i}}`).join(', '),
     Object.fromEntries(failed.map((check, i) => [`c${i}`, msg(check.label)])),
   );
-  return {pass: false, detail: msg('Failed: {checks}', {checks: names})};
+  return {pass: false, skipped, detail: msg('Failed: {checks}', {checks: names})};
 }

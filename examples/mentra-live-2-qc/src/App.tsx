@@ -11,14 +11,14 @@ import {colors} from './components/theme';
 
 import {initLanguage, setLanguage, t, useLanguage} from './i18n';
 import {canAbort} from './qc/abort';
-import {checkBoard, checkVersions, errorDetail, msg, withInterruptions, type CheckResult, type Message} from './qc/checks';
+import {checkBoard, checkVersions, errorDetail, msg, notSent, notSentBy, withInterruptions, type CheckResult, type Message} from './qc/checks';
 import {QcOperator} from './qc/QcOperator';
 import {OPERATOR_CHECKS} from './qc/operatorChecks';
-import {ALL_ON, SECTIONS, operatorChecksOn, rowSection, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
+import {ALL_ON, SECTIONS, operatorChecksOn, rowSections, sectionApplies, skippedSections, type Section, type Sections} from './qc/sections';
 import {MODELS, modelFrom, rowApplies, type Model} from './qc/model';
 import {QcPair} from './qc/QcPair';
 import {chooseGlasses} from './qc/glassesSelection';
-import {lastVerdict, recordVerdict, runVerdict, type LastStatus, type Verdict} from './qc/lastVerdict';
+import {lastVerdict, recordVerdict, runVerdict, skipsOf, type LastStatus, type Verdict} from './qc/lastVerdict';
 import {QcUpdate, type UpdateLine} from './qc/QcUpdate';
 import {startEngine} from './qc/engineRuntime';
 import {checkBattery, checkIdentity, checkLed, checkMic, checkSpeakers, checkWifiScan, videoSound, videoSoundVerdict} from './qc/hardwareChecks';
@@ -106,9 +106,11 @@ const NOT_ON_LIVE_1: CheckResult = {pass: true, notChecked: true, detail: msg("D
 function skipResult(key: StepKey, on: Sections, model: Model): CheckResult | undefined {
   if (!rowApplies(key, model)) return NOT_ON_LIVE_1;
   if (key === 'operator') return !on.actions && !on.questions ? SKIPPED : undefined;
-  const section = rowSection(key);
-  return section !== undefined && !on[section] ? SKIPPED : undefined;
+  return rowSections(key).some(section => !on[section]) ? SKIPPED : undefined;
 }
+
+/** What the run didn't check that a full QC does (src/qc/lastVerdict.ts), in the checklist's order. */
+const runSkips = (on: Sections, model: Model, results: Results) => skipsOf(skippedSections(on, model), STEPS.map(s => results[s.key]));
 
 /** A unit that didn't pair or update can't be checked further. */
 const GATES: StepKey[] = ['pair', 'bes', 'system'];
@@ -116,8 +118,19 @@ const GATES: StepKey[] = ['pair', 'bes', 'system'];
 /** The checks that run on their own, with how long each may take. */
 const AUTO_STEPS: Partial<Record<StepKey, {run: () => Promise<CheckResult>; timeoutMs?: number}>> = {
   versions: {run: async () => checkVersions(await BluetoothSdk.requestVersionInfo())},
-  board: {run: async () => checkBoard(await BluetoothSdk.requestVersionInfo())},
-  identity: {run: checkIdentity},
+  board: {
+    run: async () => {
+      const info = await BluetoothSdk.requestVersionInfo();
+      const reason = savedModel() === 'live_2' ? notSentBy('board', info) : undefined;
+      return reason ? notSent('Board', reason) : checkBoard(info);
+    },
+  },
+  identity: {
+    run: async () => {
+      const reason = savedModel() === 'live_2' ? notSentBy('identity', await BluetoothSdk.requestVersionInfo()) : undefined;
+      return reason ? notSent('Serial and MACs', reason) : checkIdentity();
+    },
+  },
   battery: {run: checkBattery},
   led: {run: checkLed},
   mic: {run: checkMic},
@@ -278,7 +291,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
 
   // The unit's verdict stays on this phone, so the Start page marks units already QC'd.
   useEffect(() => {
-    if (phase === 'result' && glasses) recordVerdict(settings, glasses.id, runVerdict(STEPS.every(s => results[s.key]?.pass), skippedSections(runSections, model).length));
+    if (phase === 'result' && glasses) recordVerdict(settings, glasses.id, runVerdict(STEPS.every(s => results[s.key]?.pass), runSkips(runSections, model, results).length));
     // Once, when the run ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -293,7 +306,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
         onSettings={() => setPhase('settings')}
         skipped={skippedSections(sections, model)}
         model={model}
-        checkPhone={sections.auto || (model === 'live_2' && sections.system)}
+        checkPhone={(sections.auto && sections.gallery) || (model === 'live_2' && sections.system)}
       />
     );
   }
@@ -330,8 +343,8 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
   if (aborted) return <AbortPage unit={unit} onDone={onNextUnit} />;
 
   const done = phase === 'result';
-  // A pass with sections off is a partial one, and says which.
-  const skippedRun = skippedSections(runSections, model);
+  // A pass with sections off or checks skipped is a partial one, and says which.
+  const skippedRun = runSkips(runSections, model, results);
   const verdict = runVerdict(STEPS.every(s => results[s.key]?.pass), skippedRun.length);
   return (
     <SafeAreaView style={styles.page}>
@@ -504,10 +517,12 @@ function TopBar({children}: {children: React.ReactNode}) {
   );
 }
 
-/** The sections a run skipped, under its verdict and on the Start page: never taken for a full QC. */
-function SkippedNote({skipped}: {skipped: {label: string}[]}) {
+/** The sections a run skipped, and the checks it skipped by themselves with why, under its verdict and on the Start
+ * page: never taken for a full QC. */
+function SkippedNote({skipped}: {skipped: {label: string; reason?: Message}[]}) {
   useLanguage();
-  const names = msg(skipped.map((_, i) => `{s${i}}`).join(', '), Object.fromEntries(skipped.map((s, i) => [`s${i}`, msg(s.label)])));
+  const named = ({label, reason}: {label: string; reason?: Message}) => (reason ? msg('{label} ({reason})', {label: msg(label), reason}) : msg(label));
+  const names = msg(skipped.map((_, i) => `{s${i}}`).join(', '), Object.fromEntries(skipped.map((s, i) => [`s${i}`, named(s)])));
   return <Text style={[styles.body, styles.skipped]}>{t('Not a full QC. Skipped: {sections}', {sections: names})}</Text>;
 }
 

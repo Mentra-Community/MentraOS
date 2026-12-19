@@ -1,15 +1,21 @@
 import {expect, test} from 'bun:test';
 
 import {OPERATOR_CHECKS} from './operatorChecks';
-import {ALL_ON, operatorChecksOn, rowSection, skippedSections} from './sections';
+import {ALL_ON, operatorChecksOn, rowSections, skippedSections} from './sections';
 
-test('each row belongs to its section, and pairing and unpairing always run', () => {
-  expect(rowSection('bes')).toBe('bes');
-  expect(rowSection('system')).toBe('system');
-  expect(rowSection('photo')).toBe('auto');
-  expect(rowSection('gallery')).toBe('auto');
-  expect(rowSection('pair')).toBeUndefined();
-  expect(rowSection('unpair')).toBeUndefined();
+test('each row belongs to its sections, and pairing and unpairing always run', () => {
+  expect(rowSections('bes')).toEqual(['bes']);
+  expect(rowSections('system')).toEqual(['system']);
+  expect(rowSections('photo')).toEqual(['auto']);
+  expect(rowSections('pair')).toEqual([]);
+  expect(rowSections('unpair')).toEqual([]);
+});
+
+test('Gallery sync switched off skips Gallery sync and Video sound, and the result names it', () => {
+  expect(rowSections('gallery')).toContain('gallery');
+  expect(rowSections('videoSound')).toContain('gallery');
+  expect(rowSections('photo')).not.toContain('gallery');
+  expect(skippedSections({...ALL_ON, gallery: false}, 'live_2').map(s => s.label)).toEqual(['Gallery sync']);
 });
 
 test("Your turn keeps the worker's actions and questions that are on", () => {
