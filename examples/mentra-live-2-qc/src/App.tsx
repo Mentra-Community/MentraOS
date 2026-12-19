@@ -91,12 +91,6 @@ STEPS.push({key: 'videoSound', label: 'Video sound', lane: 'wifi', after: ['gall
 // Last, once every other check is done: the unit leaves QC with no owner, so it opens pairing for its customer.
 STEPS.push({key: 'unpair', label: 'Unpair', lane: 'link', after: STEPS.map(s => s.key)});
 
-/**
- * The PVT batch keeps its factory system and glasses app, which can't report these rows: they show Not checked and
- * don't fail the unit. Production batch 1 updates those too and checks every row again: empty this list then.
- */
-const NOT_CHECKED_THIS_BATCH: StepKey[] = ['identity', 'board'];
-const notChecked = async (): Promise<CheckResult> => ({pass: true, notChecked: true, detail: msg('Not checked in this batch')});
 /** A row of a section switched off in Settings: skipped, which doesn't fail the unit. */
 const SKIPPED: CheckResult = {pass: true, notChecked: true, detail: msg('Skipped in Settings')};
 
@@ -400,7 +394,7 @@ function QcUnit({onNextUnit}: {onNextUnit: () => void}) {
           return auto ? (
             <AutoStep
               key={key}
-              run={NOT_CHECKED_THIS_BATCH.includes(key) ? notChecked : key === 'unpair' && !forgetAll ? unpairThisPhone : auto.run}
+              run={key === 'unpair' && !forgetAll ? unpairThisPhone : auto.run}
               timeoutMs={auto.timeoutMs}
               onDone={result => finish(key, result)}
             />

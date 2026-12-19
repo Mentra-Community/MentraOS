@@ -1,15 +1,23 @@
 import {expect, mock, test} from 'bun:test';
 
-mock.module('@mentra/engine/bluetooth-sdk', () => ({default: {}}));
+const sdk: {getGlassesStatus?: () => Promise<object>} = {};
+mock.module('@mentra/engine/bluetooth-sdk', () => ({default: sdk}));
 mock.module('expo-audio', () => ({createAudioPlayer: () => undefined}));
 mock.module('expo-file-system', () => ({File: class {}, Paths: {}}));
 mock.module('../../modules/video-sound', () => ({decodeAudio: async () => null}));
 mock.module('../../modules/media-volume', () => ({atMaxMediaVolume: <T>(use: () => Promise<T>) => use()}));
 
-const {heardAbove, pcmSamples, measureVideoSound, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
+const {checkIdentity, heardAbove, pcmSamples, measureVideoSound, speakerVerdict, toneLevel, videoSoundVerdict} = await import('./hardwareChecks');
 
 test('pcmSamples reads mic bytes as 16-bit little-endian samples', () => {
   expect([...pcmSamples(Uint8Array.from([0x34, 0x12, 0xff, 0xff]))]).toEqual([0x1234, -1]);
+});
+
+test('Serial and MACs passes with all three reported and names those missing', async () => {
+  sdk.getGlassesStatus = async () => ({serialNumber: 'ML2A00042', bluetoothMacAddress: '12:23:AB:CD:EF:3E', wifiMacAddress: ''});
+  expect(await checkIdentity()).toEqual({pass: false, detail: {text: 'Missing: {missing}', params: {missing: 'Wi-Fi MAC'}}});
+  sdk.getGlassesStatus = async () => ({serialNumber: 'ML2A00042', bluetoothMacAddress: '12:23:AB:CD:EF:3E', wifiMacAddress: '12:23:AB:CD:EF:3F'});
+  expect((await checkIdentity()).pass).toBe(true);
 });
 
 test('toneLevel measures a 1 kHz tone and ignores another frequency', () => {

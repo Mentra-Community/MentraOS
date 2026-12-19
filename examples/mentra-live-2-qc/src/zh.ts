@@ -136,7 +136,6 @@ export const ZH: Record<string, string> = {
   'Up to date': '已是最新',
   'Battery {level}%: charge the unit': '电量 {level}%：请给设备充电',
   'Update failed: {error}': '升级失败：{error}',
-  'Not checked in this batch': '本批次不检查',
   'Skipped in Settings': '已在设置中跳过',
   'Not a full QC. Skipped: {sections}': '非完整质检，已跳过：{sections}',
   'PARTIAL PASS': '部分通过',

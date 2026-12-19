@@ -16,7 +16,8 @@ run by themselves, independent ones in parallel:
 - **Update:** the BES alone, the one `qc-update.json` pins, from the image packaged in QC, over Bluetooth through Engine's Mentra Live update flow. No network is needed, on the phone or the glasses. The unit keeps the system and glasses app it was flashed with; its customer's Mentra App updates them.
 - **Versions:** the unit reports its system and BES (`src/qc/checks.ts`).
 - **Board:** no board fault from the BES at the unit's last link-up, other than the amplifiers, which Speakers reports (`src/qc/checks.ts`).
-- **Serial, battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
+- **Serial and MACs:** the unit reports its serial and its Bluetooth and Wi-Fi addresses (`src/qc/hardwareChecks.ts`).
+- **Battery, LED, Wi-Fi scan:** `src/qc/hardwareChecks.ts`.
 - **Photo:** a full-size photo, judged on brightness and contrast (`src/qc/camera.ts`).
 - **Video, microphone:** a 5 s video, then 3 s of the glasses' microphone.
 - **Speakers:** a tone on each side at the phone's full media volume (`modules/media-volume`, put back afterwards), heard back by the microphone; a side whose amplifier the BES didn't detect fails as such (Mentra Live 2 only).

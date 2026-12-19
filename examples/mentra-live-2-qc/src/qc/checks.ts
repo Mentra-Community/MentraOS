@@ -1,7 +1,7 @@
 import type {VersionInfoResult} from '@mentra/engine/bluetooth-sdk';
 
 /** `previews`: what the check brought to the phone (local file URIs), shown as proof under its row. */
-/** `notChecked`: a row this batch's software can't check (App.tsx NOT_CHECKED_THIS_BATCH), which doesn't fail the unit. */
+/** `notChecked`: a row that didn't run, switched off in Settings or not on the model, which doesn't fail the unit. */
 export type CheckResult = {pass: boolean; notChecked?: true; detail: Message; previews?: {uri: string; video: boolean}[]};
 
 /** English text with its values, translated where it's shown, so a result follows a language change. A value can be
