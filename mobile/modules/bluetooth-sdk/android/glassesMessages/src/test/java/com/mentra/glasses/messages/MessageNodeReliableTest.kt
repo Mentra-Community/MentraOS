@@ -108,6 +108,8 @@ class MessageNodeReliableTest {
         }
         val highest = link.sent.last().getLong("seq")
         node.receive(fromBes(2, 1), link)
+        assertEquals(1, requestsSent().size) // not from the reader's thread
+        clock.advance(0)
 
         assertEquals(emptyList<String?>(), answers)
         val again = requestsSent().last()

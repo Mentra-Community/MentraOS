@@ -599,7 +599,18 @@ class MessageNode(
 
     /** Ends request [id] with [answer]; false when no such request waits. */
     private fun finish(id: Long, answer: Answer): Boolean {
-        val entry = synchronized(lock) { requests.remove(id) } ?: return false
+        val entry =
+            synchronized(lock) {
+                val entry = requests.remove(id) ?: return false
+                // A copy still waiting to go again (to a restarted peer) has nothing left to do.
+                entry.sent?.let { sent ->
+                    if (sent.link == null && pending[sent.message.seq] === sent) {
+                        pending.remove(sent.message.seq)
+                        queues[sent.message.to]?.get(sent.message.pri)?.remove(sent)
+                    }
+                }
+                entry
+            }
         entry.cancelTimeout?.invoke()
         entry.done(answer)
         return true
@@ -639,7 +650,8 @@ class MessageNode(
                 }
             }
             sessionListeners.forEach { it(node) }
-            pump()
+            // Not here: this is the link's reader, and sending waits for room only it frees.
+            clock.schedule(0) { pump() }
             return
         }
         val lost = synchronized(lock) { requests.filterValues { it.to == node }.keys.toList() }
