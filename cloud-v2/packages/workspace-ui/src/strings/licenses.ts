@@ -446,8 +446,21 @@ export const licenseStrings = {
     /** Remove's dialog: its title, one plain line under it, and its buttons. */
     removePrompt: (name: string) => `Remove ${name} from this workspace?`,
     removeBody: "They lose access to this workspace, and any subscriptions assigned to them are freed.",
+    /** More lines for a person company sign-in adds (`MemberView.companySignIn`). */
+    removeCompanySignIn: [
+      "They won't be added back automatically when they sign in with Microsoft. Invite them again, or allow them back, to undo it.",
+      "To block them from Mentra entirely, unassign or disable them in Microsoft Entra.",
+    ],
     removeConfirm: "Remove",
     cancel: "Cancel",
+    /** Under the list, for those who manage members: the company people removed, whom company sign-in no longer adds. */
+    removed: {
+      title: "Removed",
+      description: "Their company sign-in no longer adds them to this workspace. Invite them again, or allow them back: their next Microsoft sign-in adds them.",
+      removedOn: (date: string) => `Removed ${date}`,
+      allowBack: "Allow back",
+      allowBackFor: (name: string) => `Allow ${name} back`,
+    },
   },
 
   /**

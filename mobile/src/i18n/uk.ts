@@ -1605,6 +1605,7 @@ const uk: LocaleTranslations = {
     roleOwner: "Власник",
     invitationExpired: "Термін дії цього запрошення минув.",
     accessRevoked: "У вас більше немає доступу до {{name}}.",
+    removedFrom: "Вас видалено з {{workspace}}. Попросіть адміністратора запросити вас знову.",
   },
   appSettings: {
     noDescription: "Немає опису.",

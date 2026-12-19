@@ -71,7 +71,7 @@ describe("cloud workspace calls", () => {
     workspaces.acceptInvitation.mockResolvedValue({workspace: WORKSPACE})
     workspaces.declineInvitation.mockResolvedValue({invitationId: "inv_1", declined: true})
 
-    await expect(cloudWorkspaceApi.mine()).resolves.toBe(WORKSPACE)
+    await expect(cloudWorkspaceApi.mine()).resolves.toEqual({workspace: WORKSPACE, removedFrom: null})
     await expect(cloudWorkspaceApi.invitations()).resolves.toEqual([])
     await expect(cloudWorkspaceApi.accept("inv_1")).resolves.toBe(WORKSPACE)
     await expect(cloudWorkspaceApi.decline("inv_1")).resolves.toBeUndefined()
@@ -79,6 +79,27 @@ describe("cloud workspace calls", () => {
     expect(workspaces.mine).toHaveBeenCalledWith({expectedAccount: "user_a"})
     expect(workspaces.acceptInvitation).toHaveBeenCalledWith("inv_1", {expectedAccount: "user_a"})
     expect(workspaces.declineInvitation).toHaveBeenCalledWith("inv_1", {expectedAccount: "user_a"})
+  })
+
+  test("names the workspace the person was removed from only while they are in none", async () => {
+    const removedFrom = {workspaceId: "ws_2", name: "Ridgeline", removedAt: "2026-12-01T00:00:00.000Z"}
+    workspaces.mine.mockResolvedValueOnce({workspace: null, removedFrom})
+    await expect(cloudWorkspaceApi.mine()).resolves.toEqual({
+      workspace: null,
+      removedFrom: {workspaceId: "ws_2", name: "Ridgeline"},
+    })
+    workspaces.mine.mockResolvedValueOnce({workspace: WORKSPACE, removedFrom})
+    await expect(cloudWorkspaceApi.mine()).resolves.toEqual({workspace: WORKSPACE, removedFrom: null})
+    // An older Core sends no removedFrom.
+    workspaces.mine.mockResolvedValueOnce({workspace: null})
+    await expect(cloudWorkspaceApi.mine()).resolves.toEqual({workspace: null, removedFrom: null})
+
+    useMyWorkspaceStore.getState().set(null, {workspaceId: "ws_2", name: "Ridgeline"})
+    expect(useMyWorkspaceStore.getState()).toMatchObject({workspace: null, removedFrom: {name: "Ridgeline"}})
+    useMyWorkspaceStore.getState().set(WORKSPACE, {workspaceId: "ws_2", name: "Ridgeline"})
+    expect(useMyWorkspaceStore.getState().removedFrom).toBeNull()
+    useMyWorkspaceStore.getState().reset()
+    expect(useMyWorkspaceStore.getState().removedFrom).toBeNull()
   })
 
   test("Core's error code is the rejection's code", async () => {

@@ -16,6 +16,7 @@ import type {
   InvitationView,
   LicenseView,
   MemberView,
+  RemovedMemberView,
   PrincipalResponse,
   SeatAssignmentsRequest,
   SeatAssignmentsResponse,
@@ -99,6 +100,10 @@ export interface WorkspaceApi {
     expectedRevision: number,
   ): Promise<WorkspaceSummary>;
   removeMember(workspaceId: string, membershipId: string, expectedRevision: number): Promise<void>;
+  /** The company people removed from the workspace, whom company sign-in no longer adds back. */
+  listRemovedMembers(workspaceId: string): Promise<RemovedMemberView[]>;
+  /** Allow a removed company person back: their next company sign-in adds them again. */
+  allowBack(workspaceId: string, removalId: string): Promise<void>;
 
   listInvitations(workspaceId: string): Promise<InvitationView[]>;
   createInvitation(workspaceId: string, input: { email: string; role: WorkspaceRole }): Promise<CreatedInvitation>;
@@ -211,6 +216,9 @@ export function createWorkspaceApi(opts: {
       json("PATCH", `${workspace(workspaceId)}/members/${id(membershipId)}`, { role, expectedRevision }),
     removeMember: (workspaceId, membershipId, expectedRevision) =>
       empty("DELETE", `${workspace(workspaceId)}/members/${id(membershipId)}`, { expectedRevision }),
+    listRemovedMembers: async (workspaceId) =>
+      (await json<{ items: RemovedMemberView[] }>("GET", `${workspace(workspaceId)}/removed-members`)).items,
+    allowBack: (workspaceId, removalId) => empty("DELETE", `${workspace(workspaceId)}/removed-members/${id(removalId)}`),
 
     listInvitations: async (workspaceId) =>
       (await json<{ items: InvitationView[] }>("GET", `${workspace(workspaceId)}/invitations`)).items,

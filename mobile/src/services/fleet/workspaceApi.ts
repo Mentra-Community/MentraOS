@@ -13,9 +13,24 @@ import type {InvitationPreview, MyWorkspace} from "@mentra/workspace-contract"
 
 export type {InvitationPreview, MyWorkspace}
 
+/** The workspace an Owner or Admin removed the person from, while they are in none: their company sign-in won't add them back. */
+export interface RemovedFrom {
+  workspaceId: string
+  name: string
+}
+
+/** What `mine` answers. */
+export interface MineAnswer {
+  workspace: MyWorkspace | null
+  removedFrom: RemovedFrom | null
+}
+
 export interface WorkspaceApi {
-  /** `GET /api/client/workspaces/mine`: the person's workspace, or null when they are in none. */
-  mine(): Promise<MyWorkspace | null>
+  /**
+   * `GET /api/client/workspaces/mine`: the person's workspace, or null when they are in none, and, while they are in
+   * none, the workspace they were removed from (null when Core names none).
+   */
+  mine(): Promise<MineAnswer>
   /** `GET /api/client/workspaces/invitations/mine`: invitations addressed to the person that they can accept. */
   invitations(): Promise<InvitationPreview[]>
   /**

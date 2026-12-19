@@ -7,7 +7,8 @@
  * Core credentials get 403 and the admin portal's cookie authenticates nothing
  * here.
  *
- *  - `/me`: who is signed in, their enterprise org, whether they may create a workspace, and which
+ *  - `/me`: who is signed in, their enterprise org, whether they may create a workspace, the workspaces an
+ *    admin removed them from that their company sign-in no longer adds them to (`removedFrom`), and which
  *    portal modules to offer them (`modules: {billing}`): `billing` wherever billing is installed and usable;
  *  - `/workspaces/*`: the workspace API (`workspaces.api.ts`), the same handlers
  *    `/api/workspaces` and `/api/admin/workspaces` serve;
@@ -37,6 +38,7 @@ import { portalModuleAvailability } from "../../services/portal-modules/portal-m
 import { fleetInstalled } from "../../services/fleet/fleet-config";
 import { mcpOrigin, mcpResource } from "../../services/oidc/config";
 import { SigninIdentityModel } from "../../models/signin-identity.model";
+import { removalsOf } from "../../services/microsoft/removal.service";
 import { authorize, organizationView } from "../../services/workspaces/authorization.service";
 import { listWorkspacesForUser } from "../../services/workspaces/workspace.service";
 import { requireUserPrincipal, userPrincipal } from "../middleware/principal.middleware";
@@ -116,6 +118,9 @@ async function getMe(c: AppContext) {
       emailVerified: principal.emailVerified,
     },
     workspaceCreation: organizationView(principal).workspaceCreation,
+    // The workspaces an admin removed the person from and their company sign-in no longer adds them to, newest
+    // first: with no workspace, the Portal says so rather than making them one.
+    removedFrom: await removalsOf(user.mentraUserId),
     onboardingRequired: org === null,
     org,
     // Which portal modules to offer: billing wherever it is installed and usable, to everyone alike.

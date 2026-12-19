@@ -423,6 +423,7 @@ async function handleInvitation(invitation: InvitationPreview): Promise<void> {
         // An older Core allows one workspace: leave the current one first, then the sheet offers Join again.
         const mine = await getWorkspaceApi()
           .mine()
+          .then((answer) => answer.workspace)
           .catch(() => null)
         if (mine) {
           useMyWorkspaceStore.getState().set(mine)
@@ -466,7 +467,7 @@ async function pass(): Promise<void> {
   sessionRetries = 0
 
   if (mine.status === "fulfilled") {
-    useMyWorkspaceStore.getState().set(mine.value)
+    useMyWorkspaceStore.getState().set(mine.value.workspace, mine.value.removedFrom)
   } else {
     console.warn("Fleet: could not read the workspace", mine.reason)
   }

@@ -20,6 +20,10 @@
  *   - calling as the person's own Teams user: Runtime's ACS exchange for any
  *     connected directory, against a fake ACS (`ms.acs`);
  *   - "Require Microsoft sign-in", by key and never by email;
+ *   - removing a company person: their next sign-in, on the web or the phone,
+ *     doesn't add them back, and they are told; an invitation accepted, or
+ *     Allow back, lets them in again; removing an invited Mentra account is as
+ *     before;
  *   - Core authenticates to Microsoft only with its certificate.
  *
  * Run: `CLOUD_V2_TEST_MONGO_URL=mongodb://127.0.0.1:27017 bun test tests/company-sign-in.integration.test.ts`
@@ -33,11 +37,12 @@ import * as jose from "jose"
 import {resetRuntimeAuthCache} from "../packages/shared/src/auth"
 
 import {createApp} from "../packages/core/src/api/app"
-import {connectMongo, disconnectMongo, mongoReadinessCheck} from "../packages/core/src/connections/mongo.connection"
+import {connectMongo, disconnectMongo, mongoReadinessCheck, withTransaction} from "../packages/core/src/connections/mongo.connection"
 import {AuthRateLimitModel} from "../packages/core/src/models/auth-rate-limit.model"
 import {BrowserSessionModel} from "../packages/core/src/models/browser-session.model"
 import {CompanyConnectAttemptModel} from "../packages/core/src/models/company-connect-attempt.model"
 import {CompanyConnectionModel} from "../packages/core/src/models/company-connection.model"
+import {CompanySignInRemovalModel} from "../packages/core/src/models/company-sign-in-removal.model"
 import {LoginTransactionModel} from "../packages/core/src/models/login-transaction.model"
 import {RefreshTokenModel} from "../packages/core/src/models/refresh-token.model"
 import {SigninIdentityModel} from "../packages/core/src/models/signin-identity.model"
@@ -48,6 +53,7 @@ import {WorkspaceInvitationModel} from "../packages/core/src/models/workspace-in
 import {WorkspaceMembershipModel} from "../packages/core/src/models/workspace-membership.model"
 import {WorkspaceModel} from "../packages/core/src/models/workspace.model"
 import {resetMicrosoftApp} from "../packages/core/src/services/microsoft/app"
+import {placeInWorkspace} from "../packages/core/src/services/microsoft/connection.service"
 import {resetDiscoveryCache} from "../packages/core/src/services/microsoft/discovery"
 import {stopOidcBridge} from "../packages/core/src/services/oidc/bridge"
 import {ensureOidcCollections} from "../packages/core/src/services/oidc/mongo-adapter"
@@ -101,7 +107,7 @@ let restoreRoute: () => void = () => {}
 const MODELS = [
   UserModel, BrowserSessionModel, LoginTransactionModel, AuthRateLimitModel, SigninIdentityModel, RefreshTokenModel,
   WorkspaceModel, WorkspaceMembershipModel, WorkspaceAuditEventModel, WorkspaceAuditCounterModel, WorkspaceInvitationModel,
-  CompanyConnectionModel, CompanyConnectAttemptModel,
+  CompanyConnectionModel, CompanyConnectAttemptModel, CompanySignInRemovalModel,
 ]
 
 beforeAll(async () => {
@@ -1114,6 +1120,233 @@ describe("Require Microsoft sign-in", () => {
     )
     const {setRequireMicrosoftSignIn} = await import("../packages/core/src/services/microsoft/company-sign-in.service")
     await expect(setRequireMicrosoftSignIn({kind: "system"}, workspace.workspaceId, true)).rejects.toMatchObject({code: "invalid_request"})
+  })
+})
+
+// --- removing a company person -------------------------------------------------------------
+
+describe("removing a company person", () => {
+  /** The workspace's revision, as the Portal reads it before a change. */
+  async function revisionOf(cookie: string, workspaceId: string): Promise<number> {
+    return ((await (await portalApi(cookie, `/workspaces/${workspaceId}`)).json()) as {authorizationRevision: number}).authorizationRevision
+  }
+
+  /** The admin removes the member with `mentraUserId` in the Portal (Members, Remove from workspace). */
+  async function removeInPortal(cookie: string, workspaceId: string, mentraUserId: string) {
+    const membership = await WorkspaceMembershipModel.findOne({workspaceId, mentraUserId, status: "active"}).lean()
+    expect(membership).toBeTruthy()
+    const removed = await portalApi(cookie, `/workspaces/${workspaceId}/members/${membership!.membershipId}`, {
+      method: "DELETE",
+      body: {expectedRevision: await revisionOf(cookie, workspaceId)},
+    })
+    expect(removed.status).toBe(204)
+    return membership!.membershipId
+  }
+
+  const activeIn = (workspaceId: string, mentraUserId: string) =>
+    WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId, status: "active"})
+
+  /** The phone's `GET /api/client/workspaces/mine` with a Core token from the exchange. */
+  async function phoneWorkspace(accessToken: string) {
+    const mine = await app.request(`${PORTAL_ORIGIN}/api/client/workspaces/mine`, {headers: {authorization: `Bearer ${accessToken}`}})
+    expect(mine.status).toBe(200)
+    return (await mine.json()) as {workspace: {workspaceId: string} | null; removedFrom?: {workspaceId: string; name: string} | null}
+  }
+
+  test("isn't added back by their next sign-in, on the web or on the phone, and is told why", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(1)
+
+    // Members marks him as someone company sign-in adds, which the remove dialog says.
+    const members = (await (await portalApi(admin, `/workspaces/${workspaceId}/members`)).json()) as {items: Array<{mentraUserId: string; companySignIn?: boolean}>}
+    expect(members.items.find(m => m.mentraUserId === bobUser!.mentraUserId)?.companySignIn).toBe(true)
+
+    const membershipId = await removeInPortal(admin, workspaceId, bobUser!.mentraUserId)
+    expect(await CompanySignInRemovalModel.findOne({workspaceId}).lean()).toMatchObject({
+      tenantId: `entra:${ACME}`,
+      tenantUserId: bob.oid,
+      mentraUserId: bobUser!.mentraUserId,
+      membershipId,
+    })
+    const removal = await WorkspaceAuditEventModel.findOne({workspaceId, action: "membership.removed"}).lean()
+    expect(removal?.after).toMatchObject({endedReason: "removed", companySignInBlocked: true})
+
+    // The web: he signs in, and lands in no workspace, told why.
+    const web = await signInAdminToPortal(bob)
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+    const me = (await (await portalApi(web, "/me")).json()) as {removedFrom: Array<{workspaceId: string; name: string}>}
+    expect(me.removedFrom).toEqual([{workspaceId, name: "Acme", removedAt: expect.any(String)}])
+    expect(((await (await portalApi(web, "/workspaces")).json()) as {items: unknown[]}).items).toEqual([])
+
+    // The phone: the exchange signs him in, and adds nothing.
+    const phone = await exchange(await ms.sessionToken(bob))
+    expect(phone.status).toBe(200)
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+    expect(await phoneWorkspace(phone.body.access_token!)).toEqual({workspace: null, removedFrom: {workspaceId, name: "Acme", removedAt: expect.any(String)}})
+    // Only the one removal, however often he signs in.
+    expect(await WorkspaceMembershipModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId})).toBe(1)
+
+    // The admin sees him on the removed list.
+    const removed = (await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<Record<string, unknown>>}
+    expect(removed.items).toEqual([
+      {removalId: expect.stringMatching(/^csr_/), mentraUserId: bobUser!.mentraUserId, email: "bob@acme.test", name: "Bob", removedAt: expect.any(String)},
+    ])
+    // A member can't read it.
+    const carol: MsPerson = {tid: ACME, oid: randomUUID(), name: "Carol", email: "carol@acme.test"}
+    const carolPortal = await signInAdminToPortal(carol)
+    expect((await portalApi(carolPortal, `/workspaces/${workspaceId}/removed-members`)).status).toBe(403)
+  })
+
+  test("an invitation they accept lets them back in, and their sign-in keeps them there", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    await exchange(await ms.sessionToken(bob))
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    await removeInPortal(admin, workspaceId, bobUser!.mentraUserId)
+
+    const invited = await portalApi(admin, `/workspaces/${workspaceId}/invitations`, {method: "POST", body: {email: "bob@acme.test", role: "member"}})
+    expect(invited.status).toBe(201)
+    const {invitationId} = (await invited.json()) as {invitationId: string}
+    // An invitation sent isn't enough: his sign-in still adds nothing until he accepts it.
+    const web = await signInAdminToPortal(bob)
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+    const accepted = await portalApi(web, "/workspaces/invitations/accept", {method: "POST", body: {invitationId}})
+    expect(accepted.status).toBe(200)
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(1)
+    expect(await CompanySignInRemovalModel.countDocuments({workspaceId})).toBe(0)
+    expect(((await (await portalApi(web, "/me")).json()) as {removedFrom: unknown[]}).removedFrom).toEqual([])
+
+    // His next sign-in, on the phone, finds him a member, and no second membership is made.
+    const phone = await exchange(await ms.sessionToken(bob))
+    expect(phone.status).toBe(200)
+    expect((await phoneWorkspace(phone.body.access_token!)).workspace?.workspaceId).toBe(workspaceId)
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(1)
+
+    // Removed again, he is kept out again.
+    await removeInPortal(admin, workspaceId, bobUser!.mentraUserId)
+    await exchange(await ms.sessionToken(bob))
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+  })
+
+  test("Allow back: their next company sign-in adds them again", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+    // Without a mailbox he can accept no invitation: Allow back is his way back.
+    const noel: MsPerson = {tid: ACME, oid: randomUUID(), name: "Noel", username: "noel@acme.test"}
+    await exchange(await ms.sessionToken(noel))
+    const noelUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: noel.oid}).lean()
+    await removeInPortal(admin, workspaceId, noelUser!.mentraUserId)
+    await exchange(await ms.sessionToken(noel))
+    expect(await activeIn(workspaceId, noelUser!.mentraUserId)).toBe(0)
+
+    const [listed] = ((await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<{removalId: string; email: string | null}>}).items
+    expect(listed!.email).toBe("noel@acme.test")
+    const allowed = await portalApi(admin, `/workspaces/${workspaceId}/removed-members/${listed!.removalId}`, {method: "DELETE"})
+    expect(allowed.status).toBe(204)
+    expect(await CompanySignInRemovalModel.countDocuments({workspaceId})).toBe(0)
+    expect((await WorkspaceAuditEventModel.findOne({workspaceId, action: "company_sign_in.allowed_back"}).lean())?.target).toMatchObject({
+      mentraUserId: noelUser!.mentraUserId,
+      email: "noel@acme.test",
+    })
+    // Once only: it is gone from the list.
+    expect((await portalApi(admin, `/workspaces/${workspaceId}/removed-members/${listed!.removalId}`, {method: "DELETE"})).status).toBe(404)
+
+    const phone = await exchange(await ms.sessionToken(noel))
+    expect(phone.status).toBe(200)
+    expect(await activeIn(workspaceId, noelUser!.mentraUserId)).toBe(1)
+  })
+
+  test("removing a member who joined by invitation with a Mentra account is as before", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+    const adaUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: ada.oid}).lean()
+    const adaActor = {kind: "user" as const, mentraUserId: adaUser!.mentraUserId, email: "ada@acme.test", emailVerified: true, isOrganizationAdmin: false}
+    const dana = await findOrCreateUser({tenantId: "mentra", tenantUserId: "supa-dana"})
+    const danaActor = {kind: "user" as const, mentraUserId: dana.mentraUserId, email: "dana@example.com", emailVerified: true, isOrganizationAdmin: false}
+    const first = await createInvitation(adaActor, workspaceId, {email: "dana@example.com", role: "member"})
+    await acceptInvitationById(danaActor, first.invitationId)
+
+    const members = (await (await portalApi(admin, `/workspaces/${workspaceId}/members`)).json()) as {items: Array<{mentraUserId: string; companySignIn?: boolean}>}
+    expect(members.items.find(m => m.mentraUserId === dana.mentraUserId)?.companySignIn).toBe(false)
+
+    await removeInPortal(admin, workspaceId, dana.mentraUserId)
+    // Nothing is recorded and the audit event says nothing more: no sign-in would have added her back.
+    expect(await CompanySignInRemovalModel.countDocuments({})).toBe(0)
+    const removal = await WorkspaceAuditEventModel.findOne({workspaceId, action: "membership.removed"}).lean()
+    expect(removal?.after).not.toHaveProperty("companySignInBlocked")
+    // Invited again, she joins as before.
+    const second = await createInvitation(adaActor, workspaceId, {email: "dana@example.com", role: "member"})
+    await acceptInvitationById(danaActor, second.invitationId)
+    expect(await activeIn(workspaceId, dana.mentraUserId)).toBe(1)
+
+    // A company person removed alongside her is kept out without touching her membership.
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), email: "bob@acme.test"}
+    await exchange(await ms.sessionToken(bob))
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    await removeInPortal(admin, workspaceId, bobUser!.mentraUserId)
+    expect(await CompanySignInRemovalModel.countDocuments({})).toBe(1)
+    expect(await activeIn(workspaceId, dana.mentraUserId)).toBe(1)
+  })
+
+  test("a removal racing a sign-in's placement never leaves the person in the workspace", async () => {
+    const ada = acmeAdmin()
+    const {done} = await connect(ada)
+    const workspaceId = done!.searchParams.get("connected")!
+    const admin = await signInAdminToPortal(ada)
+    const bob: MsPerson = {tid: ACME, oid: randomUUID(), name: "Bob", email: "bob@acme.test"}
+    expect((await exchange(await ms.sessionToken(bob))).status).toBe(200)
+    const bobUser = await UserModel.findOne({tenantId: `entra:${ACME}`, tenantUserId: bob.oid}).lean()
+    const place = (session?: Parameters<typeof placeInWorkspace>[1]) =>
+      placeInWorkspace(
+        {
+          workspaceId,
+          mentraUserId: bobUser!.mentraUserId,
+          email: "bob@acme.test",
+          role: "member",
+          unlessRemoved: {tenantId: `entra:${ACME}`, tenantUserId: bob.oid},
+        },
+        session,
+      )
+
+    // The removal commits while the sign-in's placement is open: the placement reads one snapshot, from before
+    // the removal, and finds him still a member, so it adds nothing; once both commit he is out.
+    const placed = await withTransaction(async session => {
+      await WorkspaceModel.findOne({workspaceId}).session(session).lean()
+      await removeInPortal(admin, workspaceId, bobUser!.mentraUserId)
+      return place(session)
+    })
+    expect(placed).toBe("member")
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+
+    // The removal commits after the sign-in started and before its placement (where the check used to run
+    // apart from it): the placement reads the record and adds nothing.
+    expect(await place()).toBe("removed")
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+
+    // Allowed back, then removed while several sign-ins race it: whichever order they commit in, he ends out.
+    const removedList = (await (await portalApi(admin, `/workspaces/${workspaceId}/removed-members`)).json()) as {items: Array<{removalId: string}>}
+    const allowed = await portalApi(admin, `/workspaces/${workspaceId}/removed-members/${removedList.items[0]!.removalId}`, {method: "DELETE"})
+    expect(allowed.status).toBe(204)
+    expect(await place()).toBe("added")
+    const token = await ms.sessionToken(bob)
+    await Promise.all([removeInPortal(admin, workspaceId, bobUser!.mentraUserId), ...Array.from({length: 5}, () => exchange(token))])
+    expect((await exchange(token)).status).toBe(200)
+    expect(await activeIn(workspaceId, bobUser!.mentraUserId)).toBe(0)
+    expect(await CompanySignInRemovalModel.countDocuments({workspaceId, mentraUserId: bobUser!.mentraUserId})).toBe(1)
   })
 })
 

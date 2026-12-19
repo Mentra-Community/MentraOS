@@ -9,6 +9,7 @@ import MainSettingsPage from "@/app/miniapps/settings/main"
 
 const mockPush = jest.fn()
 let mockWorkspace: {name: string} | null = {name: "Ridgeline Field Services"}
+let mockRemovedFrom: {workspaceId: string; name: string} | null = null
 
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => {
@@ -23,8 +24,9 @@ jest.mock("@/services/deployment", () => ({
 jest.mock("@/services/deployment/miniappDevelopmentPolicy", () => ({isMiniappDevelopmentAllowed: () => true}))
 jest.mock("@/services/fleet/myWorkspace", () => ({
   refreshMyWorkspace: jest.fn(),
-  useMyWorkspaceStore: (select: (state: {workspace: typeof mockWorkspace}) => unknown) =>
-    select({workspace: mockWorkspace}),
+  useMyWorkspaceStore: (
+    select: (state: {workspace: typeof mockWorkspace; removedFrom: typeof mockRemovedFrom}) => unknown,
+  ) => select({workspace: mockWorkspace, removedFrom: mockRemovedFrom}),
 }))
 jest.mock("@/stores/navigation", () => ({
   useNavigationStore: {getState: () => ({goBack: jest.fn(), push: mockPush, clearHistoryAndGoHome: jest.fn()})},
@@ -113,6 +115,7 @@ async function glasses(model: string | null, state: "connected" | "disconnected"
 beforeEach(() => {
   jest.clearAllMocks()
   mockWorkspace = {name: "Ridgeline Field Services"}
+  mockRemovedFrom = null
   ;(engine.pairing.scanning as jest.Mock).mockReturnValue(false)
   engine.pairing.onScanning = jest.fn(() => () => {})
 })
@@ -202,5 +205,21 @@ test("without a workspace, App settings follows the glasses directly", async () 
   expect(headings()).toEqual(HEADINGS.slice(1))
   const texts = shown()
   expect(texts[texts.indexOf("deviceSettings:forgetGlasses") + 1]).toBe("account:appSettings")
+  screen.unmount()
+})
+
+test("removed from a workspace and in none: Workspace says so, with nothing to open", async () => {
+  mockWorkspace = null
+  mockRemovedFrom = {workspaceId: "ws_ridgeline", name: "Ridgeline Field Services"}
+  await glasses("Mentra Live")
+  render(<MainSettingsPage />)
+
+  expect(headings()).toEqual(HEADINGS)
+  const texts = shown()
+  expect(texts.slice(texts.indexOf("fleet:settingsGroup"), texts.indexOf("account:appSettings"))).toEqual([
+    "fleet:settingsGroup",
+    "fleet:removedFrom",
+  ])
+  expect(screen.getByTestId("settings.removedFrom")).toBeTruthy()
   screen.unmount()
 })

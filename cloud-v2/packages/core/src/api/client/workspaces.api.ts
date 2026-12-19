@@ -2,6 +2,8 @@
  * @fileoverview `/api/client/workspaces`: the Mentra App's own view of the workspace that manages the phone.
  *
  *   GET  /mine                               the workspace managing the person's device, or `{workspace: null}`
+ *                                            with `removedFrom`, the workspace an admin last removed them
+ *                                            from that their company sign-in no longer adds them to, or null
  *   GET  /invitations/mine                   invitations addressed to their verified email that they can accept
  *   POST /invitations/:invitationId/accept   join the workspace the invitation is for
  *   POST /invitations/:invitationId/decline  turn it down (idempotent; changes no membership)
@@ -39,6 +41,7 @@ import {Hono} from "hono"
 import type {MiddlewareHandler} from "hono"
 import {accountEmail} from "../../services/account/account-email.service"
 import {isOrganizationAdminEmail} from "../../services/admin-email-policy"
+import {removalsOf} from "../../services/microsoft/removal.service"
 import {isDeletedAccountId} from "../../services/user.service"
 import {claimLegacyIdentitiesOnce} from "../../services/workspaces/membership-claim.service"
 import {
@@ -146,7 +149,10 @@ app.use("*", phoneAuth)
 app.get("/mine", async c => {
   const actor = await requireActor(c)
   if (actor instanceof Response) return actor
-  const body: MyWorkspaceResponse = {workspace: await workspaceOf(actor)}
+  const workspace = await workspaceOf(actor)
+  // In no workspace because an admin removed them from their company's: the app says so.
+  const removedFrom = workspace ? null : ((await removalsOf(actor.mentraUserId))[0] ?? null)
+  const body: MyWorkspaceResponse = {workspace, removedFrom}
   c.header("cache-control", "no-store")
   return c.json(body)
 })

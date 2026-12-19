@@ -1270,7 +1270,7 @@ describe("members", () => {
       ws.memberMembershipId,
     ])
     for (const item of reply.json.items) {
-      expect(Object.keys(item).sort()).toEqual(["email", "membershipId", "mentraUserId", "name", "pending", "role", "startedAt"].sort())
+      expect(Object.keys(item).sort()).toEqual(["companySignIn", "email", "membershipId", "mentraUserId", "name", "pending", "role", "startedAt"].sort())
       // Core has recorded no name for these test people, so Fleet would show their full email.
       expect(item.name).toBeNull()
       expect(item.pending).toBe(false)
@@ -1310,6 +1310,7 @@ describe("members", () => {
         role: "developer",
         startedAt: startedAt.toISOString(),
         pending: true,
+        companySignIn: false,
       })
       expect(reply.json.items.filter((item: any) => item.pending)).toHaveLength(1)
     }

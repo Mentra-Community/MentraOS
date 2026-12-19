@@ -32,6 +32,8 @@ export const workspaceKeys = {
   workspace: (api: ApiScope, workspaceId: string) => [...workspaceKeys.root(api), "workspace", workspaceId] as const,
   detail: (api: ApiScope, workspaceId: string) => [...workspaceKeys.workspace(api, workspaceId), "detail"] as const,
   members: (api: ApiScope, workspaceId: string) => [...workspaceKeys.workspace(api, workspaceId), "members"] as const,
+  removedMembers: (api: ApiScope, workspaceId: string) =>
+    [...workspaceKeys.workspace(api, workspaceId), "removed-members"] as const,
   invitations: (api: ApiScope, workspaceId: string) =>
     [...workspaceKeys.workspace(api, workspaceId), "invitations"] as const,
   credentials: (api: ApiScope, workspaceId: string) =>
@@ -99,6 +101,13 @@ export const membersQuery = (api: WorkspaceApi, workspaceId: string) =>
   queryOptions({
     queryKey: workspaceKeys.members(api, workspaceId),
     queryFn: () => api.listMembers(workspaceId),
+    retry: shouldRetry,
+  });
+
+export const removedMembersQuery = (api: WorkspaceApi, workspaceId: string) =>
+  queryOptions({
+    queryKey: workspaceKeys.removedMembers(api, workspaceId),
+    queryFn: () => api.listRemovedMembers(workspaceId),
     retry: shouldRetry,
   });
 

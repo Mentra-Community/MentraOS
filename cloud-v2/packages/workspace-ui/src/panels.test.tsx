@@ -210,6 +210,7 @@ describe("members panel: the row menu's role controls follow the viewer's role",
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity, retry: false } } });
     client.setQueryData(workspaceKeys.detail(api, WORKSPACE_ID), detail);
     client.setQueryData(workspaceKeys.members(api, WORKSPACE_ID), members);
+    client.setQueryData(workspaceKeys.removedMembers(api, WORKSPACE_ID), []);
     await render(
       <QueryClientProvider client={client}>
         <WorkspaceMembersPanel api={api} workspaceId={WORKSPACE_ID} />

@@ -3,7 +3,7 @@ import {Platform, View} from "react-native"
 import {ScrollView} from "react-native-gesture-handler"
 
 import {VersionInfo} from "@/components/dev/VersionInfo"
-import {Icon, Screen} from "@/components/ignite"
+import {Icon, Screen, Text} from "@/components/ignite"
 import {DeviceSettingsSection} from "@/components/settings/DeviceSettingsSection"
 import {Group} from "@/components/ui/Group"
 import {RouteButton} from "@/components/ui/RouteButton"
@@ -28,6 +28,7 @@ export default function MainSettingsPage() {
   const {activeDeployment} = useDeployment()
   const viewShotRef = useRef<ComponentRef<typeof View>>(null)
   const workspace = useMyWorkspaceStore((state) => state.workspace)
+  const removedFrom = useMyWorkspaceStore((state) => state.removedFrom)
 
   // The role can change in the portal at any time: read it again each time the page gains focus.
   useFocusEffect(
@@ -61,7 +62,7 @@ export default function MainSettingsPage() {
           {/* The glasses come first: their name and picture head their settings. With none paired, an offer to pair some. */}
           <DeviceSettingsSection />
 
-          {workspace && (
+          {workspace ? (
             <Group title={translate("fleet:settingsGroup")}>
               <RouteButton
                 icon={<Icon name="building-2" size={24} color={theme.colors.secondary_foreground} />}
@@ -69,6 +70,17 @@ export default function MainSettingsPage() {
                 onPress={() => push("/miniapps/settings/workspace")}
               />
             </Group>
+          ) : (
+            // Removed by an Owner or Admin: their company sign-in won't add them back, so say why they're in none.
+            removedFrom && (
+              <Group title={translate("fleet:settingsGroup")}>
+                <Text
+                  text={translate("fleet:removedFrom", {workspace: removedFrom.name})}
+                  className="text-[15px] leading-[21px] text-muted-foreground"
+                  testID="settings.removedFrom"
+                />
+              </Group>
+            )
           )}
 
           <Group title={translate("account:appSettings")}>

@@ -9,6 +9,9 @@
  *      name, source), as the sign-in server does for every source;
  *   3. makes them a member of the directory's workspace, if they aren't one
  *      already. Their empty automatic workspace, if they had one, gives way.
+ *      Someone an Owner or Admin removed from that workspace isn't added back
+ *      (`removal.service.ts`): they sign in, with no workspace, until they
+ *      accept an invitation or are allowed back.
  *
  * There is no list of people: whoever the company's Microsoft lets sign in to
  * Mentra (all employees, or those it assigned when "Assignment required" is on)
@@ -30,6 +33,7 @@ import {findOrCreateUser, isDeletedAccount} from "../user.service"
 import {recordWorkspaceEvent} from "../workspaces/audit.service"
 import {yieldAutomaticWorkspace} from "../workspaces/automatic-workspace.service"
 import {bumpRevision, roleEntry, type Actor} from "../workspaces/workspace.service"
+import {wasRemoved} from "./removal.service"
 import {displayAddress, MICROSOFT_SOURCE_ID, microsoftTenantId, type MicrosoftPerson} from "./tokens"
 
 const logger = createLogger("core").child({service: "company-connections"})
@@ -59,9 +63,13 @@ export class DeletedAccount extends Error {
 
 /**
  * A Microsoft sign-in, after its token was checked: refuses a directory that isn't connected, then finds or creates
- * the person, records the sign-in and places them in the directory's workspace. Returns their mentraUserId.
+ * the person, records the sign-in and places them in the directory's workspace, unless they were removed from it.
+ * Returns their mentraUserId, and the workspace they are in by it (null for someone removed from it).
  */
-export async function signInFromDirectory(person: MicrosoftPerson, authTime: Date = new Date()): Promise<{mentraUserId: string; workspaceId: string}> {
+export async function signInFromDirectory(
+  person: MicrosoftPerson,
+  authTime: Date = new Date(),
+): Promise<{mentraUserId: string; workspaceId: string | null}> {
   const connection = await connectedDirectory(person.tid)
   if (!connection) throw new DirectoryNotConnected(person.tid)
   const tenantId = microsoftTenantId(person.tid)
@@ -78,30 +86,51 @@ export async function signInFromDirectory(person: MicrosoftPerson, authTime: Dat
     signInName: person.username,
     authTime,
   })
-  await placeInWorkspace({
+  const placed = await placeInWorkspace({
     workspaceId: connection.workspaceId,
     mentraUserId: user.mentraUserId,
     // Display only: the Members list shows the verified email, or the sign-in name of someone without one.
     email: displayAddress(person),
     role: "member",
+    unlessRemoved: {tenantId, tenantUserId: person.oid},
   })
+  if (placed === "removed") {
+    logger.info({mentraUserId: user.mentraUserId, workspaceId: connection.workspaceId}, "removed from the directory's workspace: not added back")
+    return {mentraUserId: user.mentraUserId, workspaceId: null}
+  }
   return {mentraUserId: user.mentraUserId, workspaceId: connection.workspaceId}
 }
 
+/** What `placeInWorkspace` did: added a membership, found one already, or added none for a person removed. */
+export type Placement = "added" | "member" | "removed"
+
 /**
  * Make `mentraUserId` a member of `workspaceId` with `role` if they are not an active member already, in its own
- * transaction (or the caller's). An existing membership keeps its role. Returns whether a membership was added.
+ * transaction (or the caller's). An existing membership keeps its role.
+ *
+ * With `unlessRemoved`, a person an admin removed from the workspace (`company_sign_in_removals`) is not added. The
+ * record is read in the same transaction as the membership, from one snapshot, so a removal racing the sign-in is
+ * either seen here or ends the membership this transaction found; adding one bumps the workspace's revision, as a
+ * removal does, so the two also conflict on the workspace and the later one retries.
  */
 export async function placeInWorkspace(
-  args: {workspaceId: string; mentraUserId: string; email: string | null; role: "member" | "owner"},
+  args: {
+    workspaceId: string
+    mentraUserId: string
+    email: string | null
+    role: "member" | "owner"
+    unlessRemoved?: {tenantId: string; tenantUserId: string}
+  },
   session?: ClientSession,
-): Promise<boolean> {
-  const run = async (s: ClientSession): Promise<boolean> => {
+): Promise<Placement> {
+  const run = async (s: ClientSession): Promise<Placement> => {
     const workspace = await WorkspaceModel.findOne({workspaceId: args.workspaceId, status: "active"}).session(s).lean()
     if (!workspace) {
       logger.warn({workspaceId: args.workspaceId}, "a connected directory's workspace is gone")
       throw new DirectoryNotConnected("")
     }
+    const {unlessRemoved} = args
+    if (unlessRemoved && (await wasRemoved(unlessRemoved.tenantId, unlessRemoved.tenantUserId, args.workspaceId, s))) return "removed"
     const existing = await WorkspaceMembershipModel.findOne({
       workspaceId: args.workspaceId,
       mentraUserId: args.mentraUserId,
@@ -110,7 +139,7 @@ export async function placeInWorkspace(
       .select({membershipId: 1, role: 1})
       .session(s)
       .lean()
-    if (existing) return false
+    if (existing) return "member"
     const actor: Actor = {kind: "system"}
     await yieldAutomaticWorkspace(s, actor, args.mentraUserId, {except: args.workspaceId})
     const updated = await bumpRevision(s, args.workspaceId, undefined)
@@ -140,7 +169,7 @@ export async function placeInWorkspace(
       before: {role: null},
       after: {role: args.role, via: "company_sign_in"},
     })
-    return true
+    return "added"
   }
   if (session) return run(session)
   return withTransaction(run)

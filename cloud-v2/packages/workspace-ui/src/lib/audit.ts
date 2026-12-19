@@ -58,10 +58,14 @@ const ACTION_LABELS: Record<string, string> = {
   "company_sign_in.connected": "Company sign-in connected",
   "company_sign_in.reconnected": "Company sign-in reconnected",
   "company_sign_in.require_microsoft_changed": "Microsoft sign-in requirement changed",
+  "company_sign_in.allowed_back": "Allowed back through company sign-in",
 };
 
 /** A membership that company sign-in made, when the organization's admin connected or a person first signed in. */
 const VIA_COMPANY_SIGN_IN = "Through company sign-in with Microsoft.";
+
+/** A removal that keeps a company person out: their company sign-in no longer adds them back. */
+const KEPT_OUT_OF_COMPANY_SIGN_IN = "Company sign-in won't add them back until they're invited again or allowed back.";
 
 /** A readable name for an audit action; an action this UI does not know shows as its raw name. */
 export function actionLabel(action: string): string {
@@ -210,7 +214,12 @@ export function describeAuditEvent(event: AuditEventView): AuditDescription {
     case "membership.removed": {
       const who: AuditText = email ? [strong(email)] : ["a member"];
       const reason = text(after.endedReason) === "account_deleted" ? " because their account was deleted" : "";
-      return done(["Removed ", ...who, `${inParens(role(before.role))}${reason}`], endedNotes(after));
+      const keptOut = after.companySignInBlocked === true ? [KEPT_OUT_OF_COMPANY_SIGN_IN] : [];
+      return done(["Removed ", ...who, `${inParens(role(before.role))}${reason}`], [...endedNotes(after), ...keptOut]);
+    }
+    case "company_sign_in.allowed_back": {
+      const who: AuditText = email ? [strong(email)] : ["a removed member"];
+      return done(["Allowed ", ...who, " back"], ["Their next company sign-in adds them to the workspace again."]);
     }
     case "membership.left":
       return done([`Left the workspace${inParens(role(before.role))}`], endedNotes(after));

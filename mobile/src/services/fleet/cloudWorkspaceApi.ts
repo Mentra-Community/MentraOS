@@ -72,7 +72,12 @@ async function asSignedInAccount<T>(call: (opts: {expectedAccount?: string}) => 
 
 export const cloudWorkspaceApi: WorkspaceApi = {
   async mine() {
-    return (await asSignedInAccount((opts) => cloudClientService.core.workspaces.mine(opts))).workspace
+    const answer = await asSignedInAccount((opts) => cloudClientService.core.workspaces.mine(opts))
+    const removed = answer.workspace ? null : answer.removedFrom
+    return {
+      workspace: answer.workspace,
+      removedFrom: removed ? {workspaceId: removed.workspaceId, name: removed.name} : null,
+    }
   },
   async invitations() {
     return (await asSignedInAccount((opts) => cloudClientService.core.workspaces.pendingInvitations(opts))).invitations

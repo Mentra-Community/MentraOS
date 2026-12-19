@@ -57,6 +57,10 @@ const BOARD = {
   "fleet:updatePromptUpdate": ["Update"],
   "fleet:updateFailed": ["Couldn't update Notes. You're still on version 1.4.0.", {name: "Notes", version: "1.4.0"}],
   "fleet:accessRevoked": ["You no longer have access to Notes.", {name: "Notes"}],
+  "fleet:removedFrom": [
+    "You were removed from Ridgeline Field Services. Ask an admin to invite you back.",
+    {workspace: "Ridgeline Field Services"},
+  ],
 } as const
 
 describe("Fleet copy", () => {

@@ -429,6 +429,31 @@ export interface MemberView {
   role: WorkspaceRole
   startedAt: string
   pending: boolean
+  /**
+   * The person signed in with a Microsoft directory connected to this workspace: company sign-in adds them, so
+   * removing them keeps them from being added back at their next sign-in. Optional for an older Core.
+   */
+  companySignIn?: boolean
+}
+
+/**
+ * A company person removed from the workspace (`GET /:workspaceId/removed-members`): their company sign-in no
+ * longer adds them back, until they accept an invitation or an Owner or Admin allows them back
+ * (`DELETE /:workspaceId/removed-members/:removalId`). `email` and `name` name them as the Members list did.
+ */
+export interface RemovedMemberView {
+  removalId: string
+  mentraUserId: string
+  email: string | null
+  name: string | null
+  removedAt: string
+}
+
+/** A workspace the signed-in person was removed from, and that company sign-in no longer adds them to. */
+export interface RemovedFromWorkspace {
+  workspaceId: string
+  name: string
+  removedAt: string
 }
 
 /**
@@ -501,6 +526,11 @@ export interface MyWorkspace {
 /** `GET /api/client/workspaces/mine`. */
 export interface MyWorkspaceResponse {
   workspace: MyWorkspace | null
+  /**
+   * With no workspace: the one the person was last removed from, which their company sign-in no longer adds them
+   * to, so the app can say so. Null otherwise; an older Core leaves it out.
+   */
+  removedFrom?: RemovedFromWorkspace | null
 }
 
 /** `GET /api/client/workspaces/invitations/mine`: the invitations addressed to the signed-in person. */

@@ -1652,6 +1652,7 @@ const es: LocaleTranslations = {
     roleOwner: "Propietario",
     invitationExpired: "Esta invitación venció.",
     accessRevoked: "Ya no tienes acceso a {{name}}.",
+    removedFrom: "Se te eliminó de {{workspace}}. Pídele a un administrador que te invite de nuevo.",
   },
   appSettings: {
     noDescription: "No hay descripción disponible.",

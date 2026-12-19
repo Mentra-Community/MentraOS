@@ -50,6 +50,7 @@
  */
 
 import {blockedByRequiredMicrosoft} from "../microsoft/company-sign-in.service"
+import {clearRemoval} from "../microsoft/removal.service"
 import {createHash, randomBytes} from "node:crypto"
 
 import {createLogger} from "@mentra/cloud-shared"
@@ -474,6 +475,8 @@ async function acceptPendingInvitation(
     }
     // The person is about to hold a workspace of this invitation: an empty automatic one of their own gives way.
     await yieldAutomaticWorkspace(session, actor, actor.mentraUserId, {except: invitation.workspaceId})
+    // A company person removed from the workspace is back: their removal goes, so company sign-in keeps them in.
+    await clearRemoval(session, invitation.workspaceId, actor.mentraUserId)
 
     // A person may belong to several workspaces: the new membership is added beside any they hold.
     const membershipId = `wm_${ulid()}`

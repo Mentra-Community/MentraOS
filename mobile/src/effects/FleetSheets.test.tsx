@@ -117,7 +117,7 @@ function fakeCore(start: {mine?: MyWorkspace | null; invitations?: InvitationPre
   const api: WorkspaceApi = {
     mine: jest.fn(async () => {
       calls.push("mine")
-      return state.mine
+      return {workspace: state.mine, removedFrom: null}
     }),
     invitations: jest.fn(async () => {
       calls.push("invitations")

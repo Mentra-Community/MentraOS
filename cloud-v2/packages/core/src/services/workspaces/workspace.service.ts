@@ -34,6 +34,7 @@
 
 import {blockedByRequiredMicrosoft, signedInWithWorkspaceDirectory} from "../microsoft/company-sign-in.service"
 import {isDirectoryId} from "../microsoft/app"
+import {clearRemoval, recordRemoval, REMOVAL_BLOCKS_COMPANY_SIGN_IN} from "../microsoft/removal.service"
 import {
   canChangeRole,
   capabilitiesForRole,
@@ -771,12 +772,20 @@ export async function removeMember(
     if (fromRole === "owner") await assertNotLastOwner(session, workspaceId, target)
 
     const updated = await bumpRevision(session, workspaceId, expectedRevision)
+    // A company person's next sign-in would add them back: record that they were removed, which stops it.
+    const blocked = await recordRemoval(session, {
+      workspaceId,
+      membershipId: target.membershipId,
+      mentraUserId: target.mentraUserId,
+      at: new Date(),
+    })
     return endMembership(session, {
       workspace: updated,
       actor,
       membership: target,
       reason: "removed",
       action: "membership.removed",
+      ...(blocked ? {after: {[REMOVAL_BLOCKS_COMPANY_SIGN_IN]: true}} : {}),
     })
   })
 }
@@ -873,6 +882,8 @@ export async function recoverOwnership(
     } else {
       // A person who gains a workspace here no longer needs an empty automatic one of their own.
       await yieldAutomaticWorkspace(session, actor, target, {except: workspaceId})
+      // Back in the workspace: a removal that kept their company sign-in from adding them goes.
+      await clearRemoval(session, workspaceId, target)
       membershipId = `wm_${ulid()}`
       await WorkspaceMembershipModel.create(
         [
@@ -1120,6 +1131,8 @@ export async function endMembership(
     membership: MembershipRow
     reason: Exclude<WorkspaceMembershipEndedReason, "workspace_deleted">
     action: "membership.removed" | "membership.left"
+    /** More for the audit event's `after`. */
+    after?: Record<string, unknown>
   },
 ): Promise<WorkspaceSummary> {
   const {workspace, actor, membership, reason, action} = args
@@ -1179,7 +1192,7 @@ export async function endMembership(
       email: membership.email ?? null,
     },
     before: {role: membership.role, status: "active"},
-    after: {status: "ended", endedReason: reason, revokedCredentialIds, revokedInvitationIds},
+    after: {status: "ended", endedReason: reason, revokedCredentialIds, revokedInvitationIds, ...args.after},
   })
   return toSummary(workspace)
 }

@@ -2,7 +2,8 @@
  * @fileoverview `cloud.core.workspaces`: the Mentra App's own view of the workspace the signed-in person belongs to,
  * over Core's `/api/client/workspaces` router.
  *
- *   GET  /mine                               the person's workspace, or `{workspace: null}`
+ *   GET  /mine                               the person's workspace, or `{workspace: null}`, with the workspace
+ *                                            an admin removed them from (`removedFrom`)
  *   GET  /invitations/mine                   invitations addressed to their verified email
  *   POST /invitations/:invitationId/accept   join the workspace the invitation is for
  *   POST /invitations/:invitationId/decline  turn it down (idempotent)
@@ -21,6 +22,7 @@ import type {
   MyWorkspace,
   MyWorkspaceResponse,
   PendingInvitationsResponse,
+  RemovedFromWorkspace,
 } from "./workspace-types"
 import type {HttpClient} from "../../http"
 import {AccountCaller, CoreResponseError, type AccountCallOptions, type CoreTokenSource} from "./account-call"
@@ -54,6 +56,15 @@ function readWorkspace(value: unknown): MyWorkspace {
     ...(typeof value.automatic === "boolean" ? {automatic: value.automatic} : {}),
     ...(typeof value.mayLeave === "boolean" ? {mayLeave: value.mayLeave} : {}),
   }
+}
+
+/** `removedFrom`: a workspace, null, or undefined when an older Core sent none. A malformed one is left out. */
+function readRemovedFrom(value: unknown): RemovedFromWorkspace | null | undefined {
+  if (value === null) return null
+  if (!isObject(value) || !isText(value.workspaceId) || typeof value.name !== "string" || !isText(value.removedAt)) {
+    return undefined
+  }
+  return {workspaceId: value.workspaceId, name: value.name, removedAt: value.removedAt}
 }
 
 function readInvitation(value: unknown): InvitationPreview {
@@ -97,7 +108,12 @@ export class Workspaces {
       opts,
     )
     if (!isObject(body) || !("workspace" in body)) throw new CoreResponseError("invalid_shape")
-    return {workspace: body.workspace === null ? null : readWorkspace(body.workspace)}
+    const removedFrom = readRemovedFrom(body.removedFrom)
+    return {
+      workspace: body.workspace === null ? null : readWorkspace(body.workspace),
+      // An older Core sends none.
+      ...(removedFrom !== undefined ? {removedFrom} : {}),
+    }
   }
 
   /** The invitations addressed to the signed-in person's verified email that they can still accept. */

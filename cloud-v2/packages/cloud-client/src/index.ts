@@ -101,4 +101,5 @@ export type {
   MyWorkspace,
   MyWorkspaceResponse,
   PendingInvitationsResponse,
+  RemovedFromWorkspace,
 } from "./modules/core/workspace-types";

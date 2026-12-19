@@ -41,8 +41,20 @@ export interface MyWorkspace {
 }
 
 /** `GET /api/client/workspaces/mine`. */
+/** A workspace the signed-in person was removed from, and that company sign-in no longer adds them to. */
+export interface RemovedFromWorkspace {
+  workspaceId: string;
+  name: string;
+  removedAt: string;
+}
+
 export interface MyWorkspaceResponse {
   workspace: MyWorkspace | null;
+  /**
+   * With no workspace: the one the person was last removed from, which their company sign-in no longer adds them
+   * to, so the app can say so. Null otherwise; an older Core leaves it out.
+   */
+  removedFrom?: RemovedFromWorkspace | null;
 }
 
 /** `GET /api/client/workspaces/invitations/mine`: the invitations addressed to the signed-in person. */

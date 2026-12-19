@@ -1615,6 +1615,8 @@ const en = {
     invitationExpired: "This invitation has expired.",
     // Not worded by the spec or the board: an open decision.
     accessRevoked: "You no longer have access to {{name}}.",
+    // Core names the workspace while the person is in none (Settings, under Workspace).
+    removedFrom: "You were removed from {{workspace}}. Ask an admin to invite you back.",
   },
   appSettings: {
     noDescription: "No description available.",

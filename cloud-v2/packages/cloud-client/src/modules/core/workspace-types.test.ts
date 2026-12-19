@@ -17,7 +17,8 @@ const same: [
   Equal<Local.AcceptInvitationResult, Contract.AcceptInvitationResult>,
   Equal<Local.DeclineInvitationResult, Contract.DeclineInvitationResult>,
   Equal<Local.LeaveWorkspaceRequest, Contract.LeaveWorkspaceRequest>,
-] = [true, true, true, true, true, true, true, true];
+  Equal<Local.RemovedFromWorkspace, Contract.RemovedFromWorkspace>,
+] = [true, true, true, true, true, true, true, true, true];
 
 describe("client workspace wire shapes", () => {
   test("equal @mentra/workspace-contract's (checked by the typecheck)", () => {

@@ -198,7 +198,7 @@ describe("GET /mine", () => {
     const res = await call("/mine")
     expect(res.status).toBe(200)
     expect(res.headers.get("cache-control")).toBe("no-store")
-    expect(await res.json()).toEqual({workspace: null})
+    expect(await res.json()).toEqual({workspace: null, removedFrom: null})
   })
 
   test("a member gets their workspace, their role and their membership", async () => {
@@ -215,6 +215,7 @@ describe("GET /mine", () => {
         automatic: false,
         mayLeave: true,
       },
+      removedFrom: null,
     })
   })
 
@@ -233,7 +234,7 @@ describe("GET /mine", () => {
     const ws = await workspaceWithOwner()
     await WorkspaceModel.updateOne({workspaceId: ws}, {$set: {status: "deleted"}})
     signedInAs(owner.mentraUserId)
-    expect(await (await call("/mine")).json()).toEqual({workspace: null})
+    expect(await (await call("/mine")).json()).toEqual({workspace: null, removedFrom: null})
   })
 })
 
@@ -464,7 +465,7 @@ describe("POST /leave", () => {
     await addMember(ws, "mu_dev", "developer")
     signedInAs("mu_dev")
     expect((await call("/leave", {method: "POST"})).status).toBe(204)
-    expect(await (await call("/mine")).json()).toEqual({workspace: null})
+    expect(await (await call("/mine")).json()).toEqual({workspace: null, removedFrom: null})
     expect(await getActiveMembership(ws, "mu_dev")).toBeNull()
     expect(await WorkspaceAuditEventModel.countDocuments({action: "membership.left"})).toBe(1)
   })

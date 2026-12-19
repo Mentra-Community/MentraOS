@@ -39,7 +39,10 @@
  * (`unassigned`) the deployment's default miniapps with tools that the workspace doesn't assign, which no key reaches.
  *
  * Members: `GET /:workspaceId/members` names each member with the last name a sign-in through Core's
- * provider carried, trimmed (`name`, null when none has), all of them read in one query.
+ * provider carried, trimmed (`name`, null when none has), all of them read in one query, and marks those company
+ * sign-in adds (`companySignIn`). Removing one of them keeps their next company sign-in from adding them back
+ * (`microsoft/removal.service`): `GET /:workspaceId/removed-members` lists those people, and
+ * `DELETE /:workspaceId/removed-members/:removalId` allows one back, both with `workspace.members.manage`.
  *
  * Licenses: `GET /:workspaceId/licenses` answers every license and seat to a
  * caller with `workspace.licenses.read` (Admins and Owners), and to any other
@@ -81,6 +84,7 @@ import {
 import {Hono} from "hono"
 import type {WorkspaceAuditEventRow} from "../../models/workspace-audit-event.model"
 import {unassignedWorkspaceTools, workspaceTools} from "../../services/mcp/catalog"
+import {allowBack, listRemovedMembers} from "../../services/microsoft/removal.service"
 import {listed, unassignedListed} from "../tools/tools.api"
 import {
   assignSeat,
@@ -291,6 +295,15 @@ export function createWorkspacesApi(): Hono<AppEnv> {
   app.delete("/:workspaceId/members/:membershipId", requireWorkspaceCapability("workspace.read"), async (c) => {
     const body = await readJsonObject(c)
     await removeMember(requestActor(c), c.req.param("workspaceId"), c.req.param("membershipId"), expectedRevision(body))
+    return c.body(null, 204)
+  })
+
+  app.get("/:workspaceId/removed-members", requireWorkspaceCapability("workspace.members.manage"), async (c) => {
+    return c.json({items: await listRemovedMembers(c.req.param("workspaceId"))})
+  })
+
+  app.delete("/:workspaceId/removed-members/:removalId", requireWorkspaceCapability("workspace.members.manage"), async (c) => {
+    await allowBack(requestActor(c), c.req.param("workspaceId"), c.req.param("removalId"))
     return c.body(null, 204)
   })
 

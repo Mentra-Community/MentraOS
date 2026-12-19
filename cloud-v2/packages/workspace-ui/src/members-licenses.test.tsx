@@ -7,7 +7,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { type LicenseView, type MemberView, type WorkspaceDetail, type WorkspaceRole } from "@mentra/workspace-contract";
+import { type LicenseView, type MemberView, type RemovedMemberView, type WorkspaceDetail, type WorkspaceRole } from "@mentra/workspace-contract";
 import type { CatalogEntry } from "@mentra/workspace-contract/portal-billing";
 import { createWorkspaceApi, type FetchLike, type WorkspaceApi } from "./api";
 import { ConfirmDialog } from "./components/confirm-dialog";
@@ -74,6 +74,8 @@ interface World {
   detail: WorkspaceDetail;
   members: MemberView[];
   licenses: LicenseView[];
+  /** The company people removed; undefined is a Core that has no such list (404). */
+  removed?: RemovedMemberView[];
   /** Answers a request with this instead of serving it, when it returns a response. */
   fail?: (call: Call) => Response | undefined;
   /** Holds every change (PATCH, DELETE) back until it is released, so a test can have one in flight. */
@@ -103,6 +105,12 @@ function serve(world: World, calls: Call[], basePath: string): FetchLike {
     if (method === "GET" && path === ws) return reply(200, world.detail);
     if (method === "GET" && path === `${ws}/members`) return reply(200, { items: world.members });
     if (method === "GET" && path === `${ws}/licenses`) return reply(200, { items: world.licenses });
+    if (method === "GET" && path === `${ws}/removed-members` && world.removed) return reply(200, { items: world.removed });
+    const removedRoute = new RegExp(`^${ws}/removed-members/([^/]+)$`).exec(path);
+    if (removedRoute && method === "DELETE" && world.removed) {
+      world.removed = world.removed.filter((person) => person.removalId !== removedRoute[1]);
+      return reply(204);
+    }
     const memberRoute = new RegExp(`^${ws}/members/([^/]+)$`).exec(path);
     if (memberRoute && method === "PATCH") {
       const target = world.members.find((candidate) => candidate.membershipId === memberRoute[1])!;
@@ -128,11 +136,17 @@ interface MountOptions {
   basePath?: string;
   showUserIds?: boolean;
   locale?: string;
+  removed?: RemovedMemberView[];
 }
 
 async function mount(options: MountOptions = {}) {
   const detail = options.viewer ?? detailFor(options.role ?? "owner");
-  const world: World = { detail, members: structuredClone(options.members ?? MEMBERS), licenses: structuredClone(options.licenses ?? [CALL(), FLEET(), EXAMPLE(), BOTH()]) };
+  const world: World = {
+    detail,
+    members: structuredClone(options.members ?? MEMBERS),
+    licenses: structuredClone(options.licenses ?? [CALL(), FLEET(), EXAMPLE(), BOTH()]),
+    ...(options.removed ? { removed: structuredClone(options.removed) } : {}),
+  };
   const calls: Call[] = [];
   const basePath = options.basePath ?? BASE;
   const api: WorkspaceApi = createWorkspaceApi({ basePath, fetch: serve(world, calls, basePath) });
@@ -743,6 +757,72 @@ describe("the admin portal's Members list", () => {
     await until(() => writes().length === 2, "the removal");
     expect(writes()[1]).toMatchObject({ method: "DELETE", path: `/${WORKSPACE_ID}/members/wm_dana` });
     expect(document.querySelectorAll("select")).toHaveLength(0);
+  });
+});
+
+describe("company sign-in: removing a company person, and the removed list", () => {
+  const BOB = member("wm_bob", "bob@acme.test", "Bob Lee", "member", { companySignIn: true });
+  const COMPANY_LINES = [
+    "They won't be added back automatically when they sign in with Microsoft. Invite them again, or allow them back, to undo it.",
+    "To block them from Mentra entirely, unassign or disable them in Microsoft Entra.",
+  ];
+
+  test("Remove's dialog for a company person says they won't be added back, and that blocking them is Microsoft Entra's", async () => {
+    await mount({ role: "admin", members: [SAM, BOB, MAX] });
+    await offered("Bob Lee");
+    await click(item("Remove from workspace"));
+    const dialog = removeDialog();
+    expect(find("h2", dialog).textContent).toBe("Remove Bob Lee from this workspace?");
+    expect(dialog.textContent).toContain("They lose access to this workspace, and any subscriptions assigned to them are freed.");
+    for (const line of COMPANY_LINES) expect(dialog.textContent).toContain(line);
+  });
+
+  test("for anyone else the dialog is as before", async () => {
+    await mount({ role: "admin", members: [SAM, BOB, MAX] });
+    await offered("max@acme.test");
+    await click(item("Remove from workspace"));
+    const dialog = removeDialog();
+    expect(dialog.textContent).toContain("They lose access to this workspace, and any subscriptions assigned to them are freed.");
+    for (const line of COMPANY_LINES) expect(dialog.textContent).not.toContain(line);
+    expect(dialog.textContent).not.toContain("Microsoft");
+  });
+
+  const REMOVED: RemovedMemberView = { removalId: "csr_1", mentraUserId: "u_noel", email: "noel@acme.test", name: "Noel Park", removedAt: START };
+
+  test("those who manage members see the people removed, each with Allow back, which lets them back", async () => {
+    const { world, writes } = await mount({ role: "admin", removed: [REMOVED] });
+    await until(() => document.querySelector('[data-slot="removed-members"]') !== null, "the removed list");
+    const section = find('[data-slot="removed-members"]');
+    expect(find("h3", section).textContent).toBe("Removed");
+    expect(section.textContent).toContain("Their company sign-in no longer adds them to this workspace.");
+    expect(section.textContent).toContain("Noel Park");
+    expect(section.textContent).toContain(`noel@acme.test · Removed ${formatDate(START)}`);
+    await click(find('button[aria-label="Allow Noel Park back"]', section));
+    await until(() => writes().length === 1, "allow back");
+    expect(writes()[0]).toEqual({ method: "DELETE", path: `/${WORKSPACE_ID}/removed-members/csr_1`, body: undefined });
+    expect(world.removed).toEqual([]);
+    await until(() => document.querySelector('[data-slot="removed-members"]') === null, "the list to go once nobody is on it");
+  });
+
+  test("nothing shows with nobody removed", async () => {
+    const { calls } = await mount({ role: "admin", removed: [] });
+    await until(() => calls.some((call) => call.path.endsWith("/removed-members")), "the removed list's read");
+    await flush();
+    expect(document.querySelector('[data-slot="removed-members"]')).toBeNull();
+  });
+
+  test("nothing shows, and nothing is wrong, with a Core that has no removed list", async () => {
+    const { calls } = await mount({ role: "admin" });
+    await until(() => calls.some((call) => call.path.endsWith("/removed-members")), "the removed list's read");
+    await flush();
+    expect(document.querySelector('[data-slot="removed-members"]')).toBeNull();
+    expect(rowOf("Dana Reyes")).toBeTruthy();
+  });
+
+  test("a member isn't shown it, and it isn't asked for", async () => {
+    const { calls } = await mount({ role: "member", removed: [REMOVED] });
+    expect(document.querySelector('[data-slot="removed-members"]')).toBeNull();
+    expect(calls.some((call) => call.path.endsWith("/removed-members"))).toBe(false);
   });
 });
 

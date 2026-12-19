@@ -322,4 +322,24 @@ describe("company sign-in events", () => {
     expect(say(on)).toBe("Required members to sign in with their organization's Microsoft account");
     expect(say({ ...on, after: { requireMicrosoftSignIn: false } })).toBe("Stopped requiring members to sign in with Microsoft");
   });
+
+  test("removing a company person says their sign-in won't add them back; allowing them back says it will", () => {
+    const removed = event("membership.removed", {
+      target: { membershipId: "wm_1", email: "bob@acme.test" },
+      before: { role: "member", status: "active" },
+      after: { status: "ended", endedReason: "removed", revokedCredentialIds: [], revokedInvitationIds: [], companySignInBlocked: true },
+    });
+    expect(say(removed)).toBe("Removed bob@acme.test (Member)");
+    expect(notes(removed)).toEqual(["Company sign-in won't add them back until they're invited again or allowed back."]);
+
+    const back = event("company_sign_in.allowed_back", {
+      target: { membershipId: "wm_1", mentraUserId: "u_bob", email: "bob@acme.test" },
+      before: { removedAt: "2026-10-12T09:00:00.000Z" },
+      after: {},
+    });
+    expect(actionLabel("company_sign_in.allowed_back")).toBe("Allowed back through company sign-in");
+    expect(say(back)).toBe("Allowed bob@acme.test back");
+    expect(notes(back)).toEqual(["Their next company sign-in adds them to the workspace again."]);
+    expect(say({ ...back, target: { membershipId: "wm_1" } })).toBe("Allowed a removed member back");
+  });
 });

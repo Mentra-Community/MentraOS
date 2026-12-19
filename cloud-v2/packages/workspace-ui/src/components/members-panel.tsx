@@ -20,6 +20,11 @@
  * `showUserIds` shows each member's Mentra user id with a copy button, for Organization Admins who need it to
  * recover a workspace's ownership. Leave it off anywhere else.
  *
+ * A member company sign-in adds (`companySignIn`: their account is from a Microsoft directory connected to the
+ * workspace) is kept out once removed: Remove's dialog says their next Microsoft sign-in won't add them back, and that
+ * blocking them from Mentra entirely is done in Microsoft Entra. Under the list, those who manage members see the
+ * people removed that way, each with Allow back.
+ *
  * A member imported from the Store who has not signed in yet is marked "Pending first sign-in". They hold their
  * role and are managed like anyone else, but have no Mentra user id and can hold no license until they sign in.
  */
@@ -34,9 +39,10 @@ import { errorMessage } from "../errors";
 import { formatDate } from "../lib/format";
 import { holdsSeat, joinLicenses } from "../lib/license-join";
 import { cn } from "../lib/utils";
-import { licensesQuery, membersQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
+import { licensesQuery, membersQuery, removedMembersQuery, useWorkspaceMutation, workspaceDetailQuery } from "../queries";
 import { can, canRemoveRole, effectiveRole, ROLE_LABELS, roleOptions } from "../roles";
 import { licenseStrings as t } from "../strings/licenses";
+import { Button } from "../ui/button";
 import { Menu, type MenuItem } from "../ui/menu";
 import { Avatar, Badge, CopyButton, ErrorNotice, Panel, QueryGate, Restricted, RoleBadge } from "./common";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -187,10 +193,24 @@ export function WorkspaceMembersPanel({
                         setRemoving(member);
                       }}
                     />
+                    {canManage ? <RemovedMembers api={api} workspaceId={workspaceId} locale={locale} /> : null}
                     {removing ? (
                       <ConfirmDialog
                         title={t.members.removePrompt(memberLabel(removing))}
-                        description={t.members.removeBody}
+                        description={
+                          removing.companySignIn ? (
+                            <>
+                              {t.members.removeBody}
+                              {t.members.removeCompanySignIn.map((line) => (
+                                <span key={line} className="mt-2 block">
+                                  {line}
+                                </span>
+                              ))}
+                            </>
+                          ) : (
+                            t.members.removeBody
+                          )
+                        }
                         cancelLabel={t.members.cancel}
                         confirmLabel={t.members.removeConfirm}
                         onConfirm={async () => {
@@ -217,6 +237,54 @@ export function WorkspaceMembersPanel({
         }
       </QueryGate>
     </Panel>
+  );
+}
+
+/**
+ * The company people removed from the workspace, under the list, for those who manage members: each with when, and
+ * Allow back, after which their next company sign-in adds them again. Nothing shows while there are none, or when
+ * the list can't be read (an older Core has none to give).
+ */
+function RemovedMembers({ api, workspaceId, locale }: { api: WorkspaceApi; workspaceId: string; locale?: string }) {
+  const removed = useQuery(removedMembersQuery(api, workspaceId));
+  const allow = useWorkspaceMutation(api, workspaceId, (removalId: string) => api.allowBack(workspaceId, removalId));
+  const people = removed.data ?? [];
+  if (people.length === 0) return null;
+  return (
+    <section aria-label={t.members.removed.title} data-slot="removed-members" className="mt-6">
+      <h3 className="text-sm font-semibold">{t.members.removed.title}</h3>
+      <p className="text-muted-foreground mt-1 text-[13px]">{t.members.removed.description}</p>
+      <ErrorNotice error={allow.error} tone="neutral" />
+      <ul className="mt-3 divide-y border-y">
+        {people.map((person) => {
+          const label = person.name?.trim() || person.email || person.mentraUserId;
+          const email = person.name?.trim() && person.email ? person.email : null;
+          return (
+            <li key={person.removalId} className="flex flex-wrap items-center gap-3 py-3">
+              <Avatar label={label} />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold [overflow-wrap:anywhere]">{label}</span>
+                <span className="text-muted-foreground block text-[13px]">
+                  {[email, t.members.removed.removedOn(formatDate(person.removedAt, locale))].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-label={t.members.removed.allowBackFor(label)}
+                disabled={allow.isPending}
+                onClick={() => {
+                  allow.mutate(person.removalId);
+                }}
+              >
+                {t.members.removed.allowBack}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
