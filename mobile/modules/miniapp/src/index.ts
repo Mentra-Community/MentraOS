@@ -260,6 +260,7 @@ export type {
   ContactsUnavailableReason,
 } from "./modules/contacts"
 export {MAX_PRESENCE_IDS} from "./modules/contacts"
+export type {MiniappProfile, ProfileModule} from "./modules/profile"
 export type {
   TranscriptionModule,
   TranscriptionConfig,

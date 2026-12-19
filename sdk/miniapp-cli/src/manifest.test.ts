@@ -132,6 +132,14 @@ describe('validateManifest', () => {
       expect(valid).toBe(true);
     });
 
+    test('PROFILE, for session.profile, passes', () => {
+      const {valid} = validateManifest({
+        ...minimalValid,
+        permissions: [{type: 'PROFILE', description: "Names you with your account's name"}],
+      });
+      expect(valid).toBe(true);
+    });
+
     test('unknown permission type is rejected', () => {
       const {errors} = validateManifest({
         ...minimalValid,

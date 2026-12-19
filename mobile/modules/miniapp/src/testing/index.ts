@@ -70,6 +70,8 @@ export interface FakeSessionOptions {
   denied?: PermissionType[]
   packageName?: string
   userId?: string
+  /** The person's name, as their account has it (`session.profile.get()`); default null, an account with none. */
+  name?: string | null
   /** The person's preferred language (`session.language`); default "en-US". `null` is a Mentra App that sends none. */
   language?: TranscriptionLanguage | null
   /** Glasses connected from the start (default false: `connect()` connects them). */
@@ -224,6 +226,7 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
     notifications: true,
     calendar: true,
     contacts: true,
+    profile: true,
   }
   for (const type of options.denied ?? []) permissions[type] = false
   const calls: Array<{api: string; args: unknown[]; fn: Fn}> = []
@@ -543,6 +546,12 @@ export function fakeSession<TChannels extends object = any>(options: FakeSession
       getPresence: async () => ({presence: {}}),
       get hasPermission() {
         return permissions.contacts
+      },
+    },
+    profile: {
+      get: async () => ({name: options.name?.trim() || null}),
+      get hasPermission() {
+        return permissions.profile
       },
     },
     storage: {

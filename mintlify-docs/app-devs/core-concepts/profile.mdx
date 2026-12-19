@@ -1,0 +1,54 @@
+---
+title: "Profile"
+description: "The signed-in person's name, to greet them or fill in a name they'd otherwise type."
+icon: "id-card"
+---
+
+import BetaNote from '/snippets/beta-note.mdx'
+
+<BetaNote />
+
+`session.profile.get()` gives the name of the person signed in to the Mentra
+App, as their account has it:
+
+| Account | Name |
+|---|---|
+| Company sign-in (Microsoft) | Their display name in their company's directory |
+| Mentra account, signed in with Google | The name on their Google account |
+| Mentra account, signed in with Apple | The name they shared with Apple when they first signed in |
+| Mentra account, with an email and a password | None: `name` is `null` |
+
+Declare `PROFILE` in your [manifest](/app-devs/core-concepts/miniapp-manifest).
+It asks the person nothing: it is only the name they already show the people
+they meet, never their email address, their account's IDs or a credential.
+
+```typescript src/background/index.ts
+const {name} = await session.profile.get()
+const displayName = savedByThePerson || name || "Guest"
+```
+
+## Using the name
+
+- **Use it as a default.** A name the person typed in your miniapp wins. Keep
+  only what they typed, and read the profile's name when you need one, so a name
+  they change in their account (or their company changes) reaches your
+  miniapp.
+- **Expect `null`.** An account made with an email and a password has no name.
+  Ask the person, or use a fallback of your own.
+- **Don't identify people by it.** Two people can share a name, and it can
+  change. Store data against `session.userId`, and verify identity on your
+  backend with [auth](/app-devs/core-concepts/auth).
+
+## Reference
+
+| Member | Returns | Description |
+|---|---|---|
+| `get()` | `Promise<{name: string \| null}>` | The person's name, trimmed, or `null` when the account has none. |
+| `hasPermission` | `boolean` | Whether your manifest declares `PROFILE`. |
+
+`get()` rejects with `PERMISSION_NOT_DECLARED` when the manifest doesn't declare
+`PROFILE`, and with `NeedsNewerMentraAppError` in a Mentra App older than this
+request: fall back as you would for `null`.
+
+In tests, `fakeSession({name: "Sam Rivera"})` from `@mentra/miniapp/testing`
+answers `get()` with that name; without one it answers `null`.

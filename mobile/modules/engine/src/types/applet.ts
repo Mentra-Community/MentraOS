@@ -34,6 +34,8 @@ export type AppPermissionType =
   | "CALENDAR"
   /** The person's work directory, for `session.contacts` and `session.meeting.call`. Not an OS permission. */
   | "CONTACTS"
+  /** The person's name, as their account has it, for `session.profile`. Not an OS permission. */
+  | "PROFILE"
   | "LOCATION"
   | "BACKGROUND_LOCATION"
   | "READ_NOTIFICATIONS"

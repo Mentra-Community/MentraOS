@@ -76,6 +76,7 @@ describe("v3 alignment — session.permissions", () => {
       notifications: true,
       calendar: false,
       contacts: true,
+      profile: true,
     })
     expect(session.permissions.getAll()).toEqual({
       location: false,
@@ -84,7 +85,9 @@ describe("v3 alignment — session.permissions", () => {
       notifications: true,
       calendar: false,
       contacts: true,
+      profile: true,
     })
+    expect(session.permissions.has("profile")).toBe(true)
     expect(session.permissions.has("microphone")).toBe(true)
     expect(session.permissions.has("camera")).toBe(false)
   })
@@ -121,6 +124,7 @@ describe("v3 alignment — session.permissions", () => {
       notifications: false,
       calendar: false,
       contacts: false,
+      profile: false,
     })
   })
 })

@@ -33,6 +33,12 @@ export class DirectoryNotApprovedError extends Error {
 }
 
 export interface IslandAuth {
+  /**
+   * The signed-in person's name, as their account has it, for `session.profile` (miniapps that declare PROFILE): a
+   * company account's Entra display name, the name Google or Apple gave a Mentra account. `name` is null or omitted
+   * for an account with none (email and password); never an email address in its place.
+   */
+  getProfile?: () => Promise<{name?: string | null} | null | undefined>
   /** Public profile of the selected Entra account, never bearer credentials. */
   getMeetingAccount?: () => Promise<{displayName?: string; email?: string} | undefined>
   /** Host-owned Teams subject token from the selected deployment account. */

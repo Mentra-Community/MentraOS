@@ -42,6 +42,7 @@ import {NavigationModule} from "./modules/navigation"
 import {PermissionsModule} from "./modules/permissions"
 import {PhoneModule} from "./modules/phone"
 import {ContactsModule} from "./modules/contacts"
+import {ProfileModule} from "./modules/profile"
 import {TranscriptionModule} from "./modules/transcription"
 import {TranslationModule} from "./modules/translation"
 import {UIModuleImpl, type UIModule} from "./modules/ui"
@@ -190,7 +191,14 @@ interface AuthRefreshResult {
  * Manifest-declared permission record. v3-aligned: lowercase canonical keys.
  * Booleans indicate whether the miniapp declared each in its manifest.json.
  */
-export type PermissionType = "location" | "microphone" | "camera" | "notifications" | "calendar" | "contacts"
+export type PermissionType =
+  | "location"
+  | "microphone"
+  | "camera"
+  | "notifications"
+  | "calendar"
+  | "contacts"
+  | "profile"
 export type PermissionRecord = Record<PermissionType, boolean>
 
 const ALL_PERMISSION_TYPES: readonly PermissionType[] = [
@@ -200,6 +208,7 @@ const ALL_PERMISSION_TYPES: readonly PermissionType[] = [
   "notifications",
   "calendar",
   "contacts",
+  "profile",
 ] as const
 
 export class NotConnectedError extends Error {
@@ -312,6 +321,8 @@ export class MiniappSession<TChannels extends object = any> {
   public readonly phone: PhoneModule
   /** People and roles of the person's work directory, to call or pick. Needs CONTACTS. */
   public readonly contacts: ContactsModule
+  /** The signed-in person's name, as their account has it. Needs PROFILE. */
+  public readonly profile: ProfileModule
   public readonly storage: SimpleStorage
   /**
    * Phone-local persistent BINARY storage (`session.blob`) — the binary
@@ -422,6 +433,7 @@ export class MiniappSession<TChannels extends object = any> {
     notifications: false,
     calendar: false,
     contacts: false,
+    profile: false,
   }
 
   constructor(options: MiniappSessionOptions = {}) {
@@ -454,6 +466,7 @@ export class MiniappSession<TChannels extends object = any> {
     this.permissions = new PermissionsModule(this)
     this.phone = new PhoneModule(this)
     this.contacts = new ContactsModule(this)
+    this.profile = new ProfileModule(this)
     this.storage = new SimpleStorage(this)
     this.blob = new BlobModule(this)
     this.stream = new StreamModule(this)
@@ -1326,6 +1339,8 @@ function manifestKeyToCanonical(manifestKey: string): PermissionType | null {
       return "calendar"
     case "CONTACTS":
       return "contacts"
+    case "PROFILE":
+      return "profile"
     default:
       return null
   }

@@ -281,7 +281,13 @@ export class AccountAuthProvider extends AuthClient {
       if (meRes?.ok) {
         const me = (await meRes.json()) as {mentraUserId: string; email?: string; name?: string; avatarUrl?: string}
         this.assertSessionCurrent(generation)
-        user = {id: me.mentraUserId, email: me.email, name: me.name ?? me.email ?? "", avatarUrl: me.avatarUrl}
+        user = {
+          id: me.mentraUserId,
+          email: me.email,
+          name: me.name ?? me.email ?? "",
+          ...(me.name?.trim() ? {fullName: me.name.trim()} : {}),
+          avatarUrl: me.avatarUrl,
+        }
         saveCachedProfile(user)
       } else {
         // /me unreachable (offline boot) or transiently failing: restore the
@@ -443,6 +449,7 @@ export class AccountAuthProvider extends AuthClient {
         id: me.mentraUserId,
         email: me.email,
         name: me.name ?? me.email ?? "",
+        ...(me.name?.trim() ? {fullName: me.name.trim()} : {}),
         avatarUrl: me.avatarUrl,
       }
       await saveTokens({access: body.access_token, refresh: body.refresh_token})

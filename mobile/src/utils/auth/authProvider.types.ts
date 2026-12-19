@@ -1,7 +1,10 @@
 export type MentraAuthUser = {
   id: string
   email?: string
+  /** What to call the account on screen: its name, else its email. */
   name: string
+  /** The name the account itself has (Google's, Apple's, Entra's), never an email in its place; absent with none. */
+  fullName?: string
   avatarUrl?: string
   createdAt?: string
   provider?: string

@@ -57,6 +57,7 @@ function toMentraSession(session: DeploymentAuthSession | null): MentraAuthSessi
       id,
       email: identity.email,
       name: identity.displayName ?? identity.email ?? identity.subject,
+      ...(identity.displayName?.trim() ? {fullName: identity.displayName.trim()} : {}),
       provider: "microsoft-entra",
     },
   }

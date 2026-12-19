@@ -9,6 +9,7 @@ const ALLOWED_PERMISSION_TYPES: ReadonlySet<AppPermissionType> = new Set<AppPerm
   "PHONE_CAMERA",
   "CALENDAR",
   "CONTACTS",
+  "PROFILE",
   "LOCATION",
   "BACKGROUND_LOCATION",
   "READ_NOTIFICATIONS",

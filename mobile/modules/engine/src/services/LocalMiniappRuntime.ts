@@ -163,6 +163,7 @@ import {
 import {loadOutgoingStill} from "./outgoingStill"
 import {MeetingStillError, STILL_MAX_DURATION_MS, type MeetingStillFailure} from "./MeetingStillController"
 import workDirectory, {WorkDirectoryError} from "./WorkDirectory"
+import {miniappProfile} from "./MiniappProfile"
 import acsMeetingService, {
   parseAcsCallOrigin,
   parseAcsOutgoingVideo,
@@ -497,6 +498,7 @@ const PERMISSION_TYPE_TO_CANONICAL: Record<string, string> = {
   POST_NOTIFICATIONS: "notifications",
   CALENDAR: "calendar",
   CONTACTS: "contacts",
+  PROFILE: "profile",
 }
 
 function normalizeRgbLedAction(value: unknown): RgbLedAction {
@@ -533,7 +535,15 @@ function normalizeCameraRoiPosition(value: unknown): CameraRoiPosition {
   return "center"
 }
 
-const ALL_CANONICAL_PERMISSIONS = ["location", "microphone", "camera", "notifications", "calendar", "contacts"] as const
+const ALL_CANONICAL_PERMISSIONS = [
+  "location",
+  "microphone",
+  "camera",
+  "notifications",
+  "calendar",
+  "contacts",
+  "profile",
+] as const
 
 /**
  * Build the {location, microphone, camera, notifications, calendar, contacts} record the
@@ -1500,6 +1510,9 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.CONTACTS_GET_PRESENCE:
         void this.handleContactsPresence(packageName, payload, requestId)
+        break
+      case MiniappRequestType.PROFILE_GET:
+        void this.handleProfileGet(packageName, requestId)
         break
       case MiniappRequestType.NAVIGATION_START:
         this.navigationHandlers.handleStart(packageName, payload, requestId)
@@ -2553,6 +2566,31 @@ class LocalMiniappRuntime {
       this.sendResult(packageName, requestId, true, await workDirectory.presence(packageName, ids as string[]))
     } catch (error) {
       this.sendContactsFailure(packageName, requestId, error)
+    }
+  }
+
+  /** The signed-in person's name (`session.profile.get()`), for a miniapp that declares PROFILE. */
+  private async handleProfileGet(packageName: string, requestId?: string): Promise<void> {
+    const declared = this.connectedApps
+      .get(packageName)
+      ?.installedManifest?.permissions?.some((permission) => permission.type?.toUpperCase() === "PROFILE")
+    if (!declared) {
+      logPermissionNotDeclared(packageName, "PROFILE", "to read the person's name", '{"type": "PROFILE"}')
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
+        message: 'PROFILE permission not declared in miniapp.json. Add {"type": "PROFILE"} to the permissions array.',
+        permission: "PROFILE",
+      })
+      return
+    }
+    try {
+      this.sendResult(packageName, requestId, true, await miniappProfile())
+    } catch (error) {
+      console.warn(`${LOG_TAG}: profile request failed for ${packageName}: ${(error as Error)?.message ?? error}`)
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INTERNAL,
+        message: "The person's profile is unavailable",
+      })
     }
   }
 

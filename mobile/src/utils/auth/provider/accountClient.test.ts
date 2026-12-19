@@ -177,7 +177,7 @@ describe("AccountAuthProvider signup verification", () => {
     expect(await storedCredential("mentra.account.refreshToken")).toBe("mentra-refresh")
     expect(listener).toHaveBeenCalledWith("SIGNED_IN", {
       token: "mentra-access",
-      user: {id: "new-user", email: verifiedUser.email, name: verifiedUser.name},
+      user: {id: "new-user", email: verifiedUser.email, name: verifiedUser.name, fullName: verifiedUser.name},
     })
   })
 

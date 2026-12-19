@@ -90,6 +90,7 @@
               "PHONE_CAMERA",
               "CALENDAR",
               "CONTACTS",
+              "PROFILE",
               "LOCATION",
               "BACKGROUND_LOCATION",
               "READ_NOTIFICATIONS",

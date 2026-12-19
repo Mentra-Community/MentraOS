@@ -87,6 +87,9 @@ export enum MiniappRequestType {
   /** Presence of contacts a search returned, for the ones on screen. Needs CONTACTS. */
   CONTACTS_GET_PRESENCE = "miniapp_contacts_get_presence",
 
+  /** The signed-in person's name, as their account has it. Needs PROFILE. */
+  PROFILE_GET = "miniapp_profile_get",
+
   /** Start a turn-by-turn navigation trip. Android only. */
   NAVIGATION_START = "miniapp_navigation_start",
   /** Stop the active navigation trip (if any). */

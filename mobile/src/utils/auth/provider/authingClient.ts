@@ -125,6 +125,7 @@ export class AuthingWrapperClient extends AuthClient {
         id: user.id,
         email: user.email!,
         name: user.name || "",
+        ...(user.name?.trim() ? {fullName: user.name.trim()} : {}),
         avatarUrl: user.photo || "",
         createdAt: user.createdAt as string,
         provider: user.identities?.[0]?.provider as string,

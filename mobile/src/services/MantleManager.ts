@@ -452,6 +452,11 @@ class MantleManager {
     engine.configure({
       auth: microsoftAuth
         ? {
+            // `session.profile`: the name Entra has for the person, as Profile shows it.
+            getProfile: async () => {
+              const session = await microsoftAuth.getSession()
+              return {name: session?.identity.displayName?.trim() || null}
+            },
             // Teams as the person: Runtime exchanges their token for their own Teams identity, in a workspace's
             // directory, and for company sign-in in any connected one.
             getMeetingAccount: async () => {
@@ -499,6 +504,11 @@ class MantleManager {
             }),
           }
         : {
+            // `session.profile`: the name Core has for the account (Google's or Apple's), never its email instead.
+            getProfile: async () => {
+              const user = await mentraAuth.getUser()
+              return {name: user.is_error() ? null : (user.value.fullName ?? null)}
+            },
             getSubjectToken: async () => {
               // Cloud V2 (issue 019): the provider mints a fresh `mentra` OEM subject
               // token which cloud-client exchanges at /api/client/auth/exchange.

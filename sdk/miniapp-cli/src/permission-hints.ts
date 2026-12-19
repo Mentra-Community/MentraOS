@@ -9,6 +9,7 @@ const PERMISSION_HINTS: Record<AllowedPermission, string> = {
   PHONE_CAMERA: "Required when the miniapp publishes video from this phone",
   CALENDAR: "Required to receive calendar event subscriptions",
   CONTACTS: "Required to search the work directory (session.contacts) and call a contact",
+  PROFILE: "Required to read the signed-in person's name (session.profile)",
   LOCATION: "Required for foreground location updates",
   BACKGROUND_LOCATION: "Required for location updates while app is backgrounded",
   READ_NOTIFICATIONS: "Required to receive phone notifications",
