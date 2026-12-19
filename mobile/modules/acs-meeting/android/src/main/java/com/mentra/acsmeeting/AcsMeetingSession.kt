@@ -34,6 +34,7 @@ import com.azure.android.communication.calling.IncomingAudioOptions
 import com.azure.android.communication.calling.IncomingMixedAudioEvent
 import com.azure.android.communication.calling.JoinCallOptions
 import com.azure.android.communication.calling.LocalOutgoingAudioStream
+import com.azure.android.communication.calling.OutgoingAudioFilters
 import com.azure.android.communication.calling.OutgoingAudioOptions
 import com.azure.android.communication.calling.OutgoingVideoConstraints
 import com.azure.android.communication.calling.OutgoingVideoOptions
@@ -61,6 +62,7 @@ import com.mentra.acsmeeting.audio.GlassesPcmRouting
 import com.mentra.acsmeeting.audio.AcsUplinkTransport
 import com.mentra.acsmeeting.audio.IncomingAudioPump
 import com.mentra.acsmeeting.audio.IncomingRateProbe
+import com.mentra.acsmeeting.audio.OutgoingAudioProcessing
 import com.mentra.acsmeeting.audio.PcmBridge
 import com.mentra.acsmeeting.audio.PhoneMicCapturer
 import com.mentra.acsmeeting.audio.UplinkPacer
@@ -235,6 +237,8 @@ class AcsMeetingSession(
   @Volatile private var lastError: String? = null
   @Volatile private var audioSource = "glasses"
   @Volatile private var configuredAudioDelayMs = MediaDiagnostics.acsAudioDelayMs
+  /** ACS's send-side voice processing asked for at join, for the source this call carries. */
+  @Volatile private var audioProcessing = OutgoingAudioProcessing.PHONE
   @Volatile private var lastSafety = AudioSafety.DEGRADED
   // Health of the glasses WHEP feed, reported alongside the ACS phase so the host
   // can tell "call is up, glasses video is dead" from a healthy call.
@@ -620,6 +624,8 @@ class AcsMeetingSession(
           .setStream(if (plan.armVirtual) outgoing else requireNotNull(local))
           .setMuted(plan.transportMuted)
           .setCommunicationAudioModeEnabled(!plan.armVirtual)
+        audioProcessing = OutgoingAudioProcessing.forSource(desired)
+        applyJoinAudioFilters(oa, audioProcessing)
         joinOptions.setOutgoingAudioOptions(oa)
         // Raw incoming replaces SDK playout: buffers come to us, the SDK plays
         // nothing. Do not start it "speaker muted" — that flag gates the very
@@ -1325,6 +1331,7 @@ class AcsMeetingSession(
         attachMediaStats(it)
         attachDiagnostics(it)
         attachCapabilities(it)
+        applyLiveAudioFilters(it)
       }
       applyAudioPolicy("call-connected")
     } else {
@@ -1343,6 +1350,40 @@ class AcsMeetingSession(
   } catch (error: Exception) {
     Log.w(TAG, "call id unavailable", error)
     ""
+  }
+
+  /**
+   * Join-time outgoing audio filters. A filter the SDK refuses must not cost the join: it is logged
+   * and the call goes on with ACS's defaults, which the live read-back after connect then shows.
+   */
+  private fun applyJoinAudioFilters(options: OutgoingAudioOptions, settings: OutgoingAudioProcessing.Settings) {
+    runCatching {
+      val filters = OutgoingAudioFilters()
+      if (OutgoingAudioProcessing.applyJoin(settings, OutgoingAudioProcessing.AcsJoinFilters(filters))) {
+        options.setFilters(filters)
+      }
+    }
+      .onSuccess { Log.i(TAG, "outgoing audio filters join asked{${settings.describe()}}") }
+      .onFailure { Log.w(TAG, "outgoing audio filters join refused: ${it.javaClass.simpleName}: ${it.message}") }
+  }
+
+  /** On the connected call: noise suppression again if the join did not take it, then what is in force. */
+  private fun applyLiveAudioFilters(joined: CommonCall) {
+    val live = try {
+      joined.liveOutgoingAudioFilters
+    } catch (error: Exception) {
+      Log.w(TAG, "outgoing audio filters live unavailable: ${error.javaClass.simpleName}: ${error.message}")
+      return
+    }
+    if (live == null) {
+      Log.w(TAG, "outgoing audio filters live unavailable: null")
+      return
+    }
+    val result = OutgoingAudioProcessing.applyLive(audioProcessing, OutgoingAudioProcessing.AcsLiveFilters(live))
+    if (result.refused.isNotEmpty()) {
+      Log.w(TAG, "outgoing audio filters live refused ${result.refused.joinToString(" ")}; inForce{${result.inForce}}")
+    }
+    Log.i(TAG, "outgoing audio filters live asked{${audioProcessing.describe()}} inForce{${result.inForce}}")
   }
 
   private fun attachMediaStats(joined: CommonCall) {

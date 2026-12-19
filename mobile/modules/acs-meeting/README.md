@@ -642,6 +642,52 @@ tick base the video uses. Whether ACS honours those ticks for lip-sync on *raw* 
 open question; `MediaDiagnostics.acsAudioTimestamps` exists so it can be measured both ways
 on the same device.
 
+### ACS's voice processing
+
+`RawOutgoingAudioStream` is not a bypass: ACS runs what we hand it through the same voice chain
+a microphone feeds (echo cancellation, noise suppression, analog and digital AGC, then Opus
+with silence suppression). That chain is tuned for a raw room microphone. Glasses audio has
+already been captured, gain-staged and gated on the glasses.
+
+On Android, `audio/OutgoingAudioProcessing.kt` sets ACS's outgoing audio filters per source:
+
+| Source | Noise suppression | Analog / digital AGC | Echo cancellation | Music mode |
+|---|---|---|---|---|
+| Glasses (BLE LC3 or WHIP) | off | off / off | SDK default (on) | SDK default (off) |
+| Phone microphone | SDK default | SDK default | SDK default | SDK default |
+
+Noise suppression and AGC go in `OutgoingAudioOptions` at join. Once the call is connected,
+noise suppression is set again only if the read-back differs, and what is in force is read
+back. A refusal never ends the call: it is logged and the call keeps ACS's defaults.
+
+What was measured, and with what:
+
+- Run A2 (17 Dec, Live 2, SoftAP + LC3, ACS defaults): Teams received no audio packets for
+  1–3.5 s at a time at speech and tone onsets, 14 runs and 13.2 s in 5 minutes, while the
+  phone was handing ACS real audio. That is ACS's noise suppression and silence suppression,
+  not our uplink.
+- Run A3 changed three things at once: these filters with music mode on, a new uplink jitter
+  buffer (#3449) and the glasses' loudness-gate firmware (#3446). Dead air fell to 0.19 s.
+  The long runs can't be the jitter buffer's or the firmware's doing (the phone was already
+  sending real audio through them), but no run measured these filters alone, and none
+  measured music mode on its own. Music mode is left at its default: it was never isolated,
+  it raises the bitrate for audio that is 16 kHz mono, and a tenant can refuse it.
+- These filters alone, without the jitter buffer or music mode, have not been listened to on
+  the far side. The `mentra-call` routine checks they are in force, not what the far side hears.
+
+The lines, under tag `ACS-SPIKE`:
+
+```
+outgoing audio filters join asked{ns=off aagc=off dagc=off}
+outgoing audio filters live asked{ns=off aagc=off dagc=off} inForce{ns=off music=off aec=on}
+outgoing audio filters live refused ns:<Exception>(<message>); inForce{…}
+```
+
+The `mentra-call` routine fails when a line says `join refused`, `live refused` or
+`live unavailable`, or when the live read-back is not `ns=off music=off aec=on`.
+
+iOS does not set these filters yet; see its own pull request.
+
 ### Applying the policy
 
 `AudioPolicyApplier` computes a decision, applies only what changed, and then **verifies**.
