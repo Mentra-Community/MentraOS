@@ -33,7 +33,7 @@ Then **Your turn** fills the screen, one check at a time (`src/qc/QcOperator.tsx
 - **Speakers by ear:** a tone on the left, then on the right; Pass or Fail for each.
 - **Set down, last:** the worker takes the glasses off and sets them down untouched, since a hand on the frame reads as worn; it turns green when the sensor reports not worn.
 
-A state, button or touch check not seen within 30 s says Not detected: Retry waits for it again, Continue fails it and goes on.
+A state, button or touch check not seen within 10 s says Not detected: Retry waits for it again, Continue fails it and goes on.
 
 Last, by themselves:
 
