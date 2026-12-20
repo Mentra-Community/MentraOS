@@ -32,7 +32,9 @@ import java.util.concurrent.atomic.AtomicLong
  * The verifier also wakes alone when it is certain: [STRONG_FRAMES] scores in a row of at least [STRONG_SCORE]. On
  * audio recorded from the Mentra Live microphone (scratchpad/show/wake2) the spotter missed 6 of 20 normal-level
  * "Hey Mentra"s that the verifier scored near 1.0; this path recovers 2 of them and added no false wake in 73 min of
- * long reads and podcast speech. Either path counts one utterance once ([SAME_UTTERANCE_SAMPLES]).
+ * long reads and podcast speech. Either path counts one utterance once ([SAME_UTTERANCE_SAMPLES]). It never wakes on
+ * quiet input ([strongRunIsQuiet]): in a silent room the verifier scored runs of 0.999 on the glasses microphone's
+ * noise, peaking at -36 and -33 dBFS, where every "Hey Mentra" in the same log peaked between -5 and -14 dBFS.
  *
  * The thresholds come from the wake-word sensitivity setting ([WakeWordSensitivity]: a preset, low, normal or high,
  * and optional raw overrides), re-read with [WakeWordTuning]'s file. Each wake logs one `WAKE_ACCEPT` line naming the
@@ -63,7 +65,10 @@ internal object WakeWordDetector {
      */
     const val VERIFY_THRESHOLD = 0.99f
 
-    /** The score that confirms a proposal in quiet input: its peak over the last 1.5 s below [QUIET_DB]. */
+    /**
+     * The score that confirms a proposal in quiet input: its peak over the last 1.5 s below [QUIET_DB]. Below it the
+     * verifier never wakes alone ([strongRunIsQuiet]).
+     */
     const val VERIFY_THRESHOLD_QUIET = 0.99f
     const val QUIET_DB = -30f
 
@@ -494,17 +499,29 @@ internal object WakeWordDetector {
         }
     }
 
-    /** The verifier alone: wake on a completed strong run unless the spotter's path already took this utterance. */
+    /**
+     * The verifier alone: wake on a completed strong run unless the spotter's path already took this utterance or the
+     * input is quiet ([strongRunIsQuiet]).
+     */
     private fun resolveStrong(verifier: Verifier, token: Long) {
         val (position, min) = verifier.takeStrong() ?: return
         if (position - verifier.lastDetectedAt < SAME_UTTERANCE_SAMPLES) return
+        val peakDb = gain.recentPeakDb()
+        if (strongRunIsQuiet(peakDb, tuning.quietDb)) {
+            Bridge.log(
+                "WAKE_REJECT layer=host path=verifier-alone reason=quiet score>=${String.format("%.3f", min)} " +
+                    "x${verifier.strongFrames} peak=${String.format("%.1f", peakDb)}dBFS " +
+                    "quietDb=${String.format("%.1f", tuning.quietDb)} pos=$position ts=${System.currentTimeMillis()}",
+            )
+            return
+        }
         verifier.lastDetectedAt = position
         // A proposal still waiting for this utterance would only repeat it.
         verifier.pending.removeAll { position - it.position in -SAME_UTTERANCE_SAMPLES..SAME_UTTERANCE_SAMPLES }
         detected(
             token,
             "engine=strong score>=${String.format("%.3f", min)} x${verifier.strongFrames} " +
-                "peak=${String.format("%.1f", gain.recentPeakDb())}dBFS pos=$position",
+                "peak=${String.format("%.1f", peakDb)}dBFS pos=$position",
             "verifier-alone",
             "${String.format("%.3f", min)}x${verifier.strongFrames}",
             min,

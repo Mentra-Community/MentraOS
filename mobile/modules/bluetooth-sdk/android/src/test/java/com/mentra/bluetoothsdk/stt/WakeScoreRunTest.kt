@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.stt
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,6 +15,18 @@ class WakeScoreRunTest {
         assertEquals(6, longestRunAtLeast(heyMentra, 0.99f))
         assertTrue(longestRunAtLeast(echo, 0.99f) < WakeWordDetector.OWN_SPEECH_RUN)
         assertTrue(longestRunAtLeast(heyMentra, 0.99f) >= WakeWordDetector.OWN_SPEECH_RUN)
+    }
+
+    @Test
+    fun theVerifierDoesNotWakeAloneOnQuietInput() {
+        // rep_01MA8GSCE8Z02GW5098AX3PPFM: strong runs in a silent room at -36.4 and -33.2 dBFS, and the real
+        // "Hey Mentra"s of the same log at -5.2 to -14.2 dBFS.
+        assertTrue(strongRunIsQuiet(-36.4f, WakeWordDetector.QUIET_DB))
+        assertTrue(strongRunIsQuiet(-33.2f, WakeWordDetector.QUIET_DB))
+        assertFalse(strongRunIsQuiet(-5.2f, WakeWordDetector.QUIET_DB))
+        assertFalse(strongRunIsQuiet(-14.2f, WakeWordDetector.QUIET_DB))
+        // No audio at all (InputGain's floor) is quiet.
+        assertTrue(strongRunIsQuiet(-120f, WakeWordDetector.QUIET_DB))
     }
 
     @Test

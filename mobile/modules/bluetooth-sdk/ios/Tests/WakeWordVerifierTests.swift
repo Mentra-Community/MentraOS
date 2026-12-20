@@ -240,15 +240,38 @@ final class WakeWordVerifierTests: XCTestCase {
         v.strongScore = 0.995
         v.strongFrames = 4
         for k in 0 ..< 3 { v.record(0.999, at: Int64(k) * 1280) }
-        XCTAssertNil(v.resolveStrong())
+        XCTAssertNil(v.resolveStrong(peakDb: -8, quietDb: WakeWordDefaults.quietDb))
         v.record(0.996, at: 3 * 1280)
-        let strong = v.resolveStrong()
+        let strong = v.resolveStrong(peakDb: -8, quietDb: WakeWordDefaults.quietDb)
         XCTAssertEqual(strong?.position, 3 * 1280)
         XCTAssertEqual(strong?.min, 0.996)
+        XCTAssertEqual(strong?.quiet, false)
         // A run broken by a low score does not count, and frames 0 turns the path off.
         v.lastDetectedAt = Int64.min / 2
         v.strongFrames = 0
         for k in 0 ..< 8 { v.record(0.999, at: 100_000 + Int64(k) * 1280) }
-        XCTAssertNil(v.resolveStrong())
+        XCTAssertNil(v.resolveStrong(peakDb: -8, quietDb: WakeWordDefaults.quietDb))
+    }
+
+    func testTheVerifierDoesNotWakeAloneOnQuietInput() {
+        // rep_01MA8GSCE8Z02GW5098AX3PPFM: strong runs in a silent room at -36.4 and -33.2 dBFS, and the real
+        // "Hey Mentra"s of the same log at -5.2 to -14.2 dBFS.
+        XCTAssertTrue(strongRunIsQuiet(peakDb: -36.4, quietDb: WakeWordDefaults.quietDb))
+        XCTAssertTrue(strongRunIsQuiet(peakDb: -33.2, quietDb: WakeWordDefaults.quietDb))
+        XCTAssertFalse(strongRunIsQuiet(peakDb: -5.2, quietDb: WakeWordDefaults.quietDb))
+        XCTAssertFalse(strongRunIsQuiet(peakDb: -14.2, quietDb: WakeWordDefaults.quietDb))
+        let v = verifier()
+        v.strongScore = 0.995
+        v.strongFrames = 4
+        v.pending.append(proposal(at: 4 * 1280))
+        for k in 0 ..< 4 { v.record(0.999, at: Int64(k) * 1280) }
+        let quiet = v.resolveStrong(peakDb: -36.4, quietDb: WakeWordDefaults.quietDb)
+        XCTAssertEqual(quiet?.quiet, true)
+        // Not a detection: the spotter's proposal stays for its own verdict, and the next loud run wakes.
+        XCTAssertEqual(v.pending.count, 1)
+        XCTAssertEqual(v.lastDetectedAt, Int64.min / 2)
+        for k in 4 ..< 8 { v.record(0.999, at: Int64(k) * 1280) }
+        XCTAssertEqual(v.resolveStrong(peakDb: -8, quietDb: WakeWordDefaults.quietDb)?.quiet, false)
+        XCTAssertEqual(v.lastDetectedAt, 7 * 1280)
     }
 }

@@ -238,13 +238,22 @@ final class WakeWordVerifier {
         return decisions
     }
 
-    /// The verifier alone: a completed strong run, unless the spotter's path already took this utterance.
-    func resolveStrong() -> (position: Int64, min: Float)? {
+    /// The verifier alone: a completed strong run, unless the spotter's path already took this utterance (nil). Heard
+    /// at `peakDb`, the input's peak over the last 1.5 s, below `quietDb` it is no wake (`quiet`: `strongRunIsQuiet`),
+    /// and the spotter's proposals are left to their own verdict.
+    func resolveStrong(peakDb: Float, quietDb: Float) -> (position: Int64, min: Float, quiet: Bool)? {
         guard let strong = takeStrong() else { return nil }
         if strong.position - lastDetectedAt < Self.sameUtteranceSamples { return nil }
+        if strongRunIsQuiet(peakDb: peakDb, quietDb: quietDb) { return (strong.position, strong.min, true) }
         lastDetectedAt = strong.position
         // A proposal still waiting for this utterance would only repeat it.
         pending.removeAll { abs(strong.position - $0.position) <= Self.sameUtteranceSamples }
-        return strong
+        return (strong.position, strong.min, false)
     }
+}
+
+/// Whether the verifier must not wake alone on a strong run heard at `peakDb` (the input's peak over the last 1.5 s):
+/// below `quietDb` it is the microphone's noise, not a voice. The spotter's path still hears a quiet "Hey Mentra".
+func strongRunIsQuiet(peakDb: Float, quietDb: Float) -> Bool {
+    peakDb < quietDb
 }

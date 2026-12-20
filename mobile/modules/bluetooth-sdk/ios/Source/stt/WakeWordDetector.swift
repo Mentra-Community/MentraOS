@@ -10,7 +10,9 @@ import Foundation
 /// Stage 2 (`engineVerified`, the default) is the Hey Mentra model (`HeyMentraModel`, bundled in the SDK), a
 /// classifier trained for this phrase and against its near misses. It scores the audio continuously; a proposal counts
 /// only when one of its scores around it reaches the verify threshold (`WakeWordVerifier`). The verifier also wakes
-/// alone when it is certain: `strongFrames` scores in a row of at least `strongScore`. Either path counts one
+/// alone when it is certain: `strongFrames` scores in a row of at least `strongScore`, but never on quiet input
+/// (`strongRunIsQuiet`): in a silent room the verifier scored runs of 0.999 on the glasses microphone's noise, peaking
+/// at -36 and -33 dBFS, where every "Hey Mentra" in the same log peaked between -5 and -14 dBFS. Either path counts one
 /// utterance once. `engineClassic` is stage 1 alone (a developer setting).
 ///
 /// The thresholds come from the wake-word sensitivity setting (`WakeWordSensitivity`: a preset, low, normal or high,
@@ -348,11 +350,19 @@ final class WakeWordDetector {
                 Bridge.log("WAKE_WORD: rejected by verifier score=\(shown) \(proposal.detail) ts=\(OwnSpeechPlayback.nowMs())")
             }
         }
-        if let strong = verifier.resolveStrong() {
+        let recentPeakDb = gain.recentPeakDb()
+        if let strong = verifier.resolveStrong(peakDb: recentPeakDb, quietDb: tuning.quietDb) {
             let min = String(format: "%.3f", strong.min)
-            detected(generation,
-                     detail: "engine=strong score>=\(min) x\(verifier.strongFrames) peak=\(String(format: "%.1f", gain.recentPeakDb()))dBFS pos=\(strong.position)",
-                     path: "verifier-alone", score: "\(min)x\(verifier.strongFrames)", value: strong.min, phraseStart: nil)
+            let peak = String(format: "%.1f", recentPeakDb)
+            if strong.quiet {
+                Bridge.log("WAKE_REJECT layer=host path=verifier-alone reason=quiet " +
+                    "score>=\(min) x\(verifier.strongFrames) peak=\(peak)dBFS quietDb=\(String(format: "%.1f", tuning.quietDb)) pos=\(strong.position) " +
+                    "ts=\(OwnSpeechPlayback.nowMs())")
+            } else {
+                detected(generation,
+                         detail: "engine=strong score>=\(min) x\(verifier.strongFrames) peak=\(peak)dBFS pos=\(strong.position)",
+                         path: "verifier-alone", score: "\(min)x\(verifier.strongFrames)", value: strong.min, phraseStart: nil)
+            }
         }
     }
 
