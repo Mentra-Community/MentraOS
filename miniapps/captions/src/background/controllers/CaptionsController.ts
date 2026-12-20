@@ -45,6 +45,8 @@ import type {
 import {CaptionsFormatter} from "../../core/CaptionsFormatter"
 import {convertToPinyin} from "../../core/ChineseUtils"
 import type {Channels} from "../../shared/channels"
+import {UI_PAGES} from "../../shared/uiPages"
+import {createNavigator} from "../uiNavigate"
 import {
   CAPTION_TIMEOUT_OPTIONS_SECONDS,
   DEFAULT_CAPTION_TIMEOUT_SECONDS,
@@ -108,7 +110,14 @@ export class CaptionsController {
     send: Send
     on: On
     onOpen: (cb: () => void) => () => void
+    handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
   }
+
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
 
   // ── Settings state (SettingsManager) ─────────────────────────────────────
   private settings: CaptionSettings = {...DEFAULT_SETTINGS}
@@ -139,6 +148,15 @@ export class CaptionsController {
       send: Send
       on: On
       onOpen: (cb: () => void) => () => void
+      handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
+    }
+    // `ui_navigate` shows one of its pages (shared/uiPages.ts): "captions settings". Registered first, so a call
+    // that comes with the app's launch is answered; a screen still loading takes the route once.
+    try {
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
+      this.ui.handle("ui:take-navigate", () => this.nav.take())
+    } catch (err) {
+      console.log("LocalCaptions: failed to register ui_navigate", err)
     }
 
     this.unsubs.push(

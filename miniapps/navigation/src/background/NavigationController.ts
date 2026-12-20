@@ -31,6 +31,7 @@ import type {
 } from "../shared/types"
 import {deriveManeuverDisplay, liveDistanceToNextTurn} from "../shared/maneuverDisplay"
 
+import {UI_PAGES} from "../shared/uiPages"
 import {getSavedAddresses, setSavedAddress} from "./actions/savedAddressActions"
 import {renderManeuverArrowBmp} from "./lib/ArrowRenderer"
 import {borderTestImageBase64} from "./lib/bmp"
@@ -57,6 +58,7 @@ import {LocationManager} from "./managers/LocationManager"
 import {NavigationManager} from "./managers/NavigationManager"
 import {PlacesManager} from "./managers/PlacesManager"
 import {SimpleStorageManager} from "./managers/SimpleStorageManager"
+import {createNavigator} from "./uiNavigate"
 
 export class NavigationController {
   private readonly ui: UIModule<Channels>
@@ -267,6 +269,12 @@ export class NavigationController {
   // Guards against parallel refetches when the SDK fires multiple
   // onRoute events in quick succession during a reroute.
   private refetchingInstructions = false
+
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
 
   constructor(private readonly session: MiniappSession) {
     this.ui = session.ui as unknown as UIModule<Channels>
@@ -815,6 +823,10 @@ export class NavigationController {
     try {
       this.unsubs.push(this.session.actions.handle("start_navigation", (params) => this.startNavigationAction(params)))
       this.unsubs.push(this.session.actions.handle("get_saved_addresses", () => getSavedAddresses(this.storage)))
+      // `ui_navigate` shows one of its pages (shared/uiPages.ts): "navigation settings". A screen still loading takes
+      // the route once.
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
+      this.unsubs.push(this.ui.handle("ui:take-navigate", () => this.nav.take()))
       this.unsubs.push(
         this.session.actions.handle("stop_navigation", () => {
           if (!this.trip.running) return {ok: true, stopped: false}

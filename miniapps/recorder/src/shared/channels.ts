@@ -5,7 +5,7 @@
  * cross-boundary resolution.
  */
 
-import type {MentraTyped} from "@mentra/miniapp/ui"
+import type {MentraTyped, Rpc} from "@mentra/miniapp/ui"
 
 import type {RecorderSnapshot, RecorderStatus, RecordingItem, Usage} from "./types"
 
@@ -31,6 +31,8 @@ export interface Channels {
   "rec:share-failed": {id: string}
   /** Live transcript (Soniox) during a capture: committed text + in-progress tail. */
   "rec:transcript": {final: string; interim: string; lang?: string}
+  /** Show this route (the `ui_navigate` action; see background/uiNavigate.ts). */
+  "ui:navigate": {route: string}
 
   // ── UI → background ────────────────────────────────────────────────────
   "rec:start": Record<string, never>
@@ -45,6 +47,8 @@ export interface Channels {
   "rec:delete": {id: string}
   "rec:clear": Record<string, never>
   "rec:request-snapshot": Record<string, never>
+  /** On load: the route `ui_navigate` queued before this screen was up, once; null when none. */
+  "ui:take-navigate": Rpc<void, {route: string} | null>
 }
 
 declare global {

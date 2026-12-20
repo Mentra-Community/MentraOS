@@ -223,6 +223,52 @@
       },
       "route": "/mcp/search_recordings",
       "access": "read"
+    },
+    {
+      "id": "ui_navigate",
+      "description": "Show one page of Recorder's phone screen, by route. Use when the user asks to see, go to, or change something on a Recorder page, e.g. its settings. Open Recorder first; the page shows once its screen is up. Routes: / recordings (main, home, list, my recordings, all recordings, library, history, saved recordings); /search search (search recordings, find a recording, search my recordings); /recording recording (live recording, current recording, audio, waveform, recording screen); /recording/transcript live transcript (transcript, recording transcript, transcription).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "/",
+              "/search",
+              "/recording",
+              "/recording/transcript"
+            ],
+            "description": "The page's route, from this app's pages."
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "queued"
+            ],
+            "description": "shown: on screen now; queued: shows when the app's screen opens."
+          }
+        },
+        "required": [
+          "page",
+          "route",
+          "status"
+        ]
+      }
     }
   ]
 }

@@ -7,6 +7,8 @@ import {
   useSafeArea,
 } from "@mentra/miniapp/ui"
 
+import {useEffect} from "react"
+
 import CCIcon from "./assets/icons/path0.svg"
 import {LanguageBar} from "./components/LanguageBar"
 import {LanguageSelector} from "./components/LanguageSelector"
@@ -34,6 +36,21 @@ type Page = "captions" | "settings"
 export function App() {
   const [page, setPage] = useHistoryState<Page>("page", "captions")
   const [showLanguageSelector, setShowLanguageSelector] = useHistoryState("languageSelector", false)
+  // The `ui_navigate` action (e.g. Mentra AI on "captions settings"): the route sent while this screen is up, or the
+  // one queued before it loaded. See background/uiNavigate.ts.
+  useEffect(() => {
+    const show = (route: string) => {
+      setShowLanguageSelector(route === "/language")
+      if (route !== "/language") setPage(route === "/settings" ? "settings" : "captions")
+      else setPage("captions")
+    }
+    const off = mentra.on("ui:navigate", ({route}) => show(route))
+    mentra.request("ui:take-navigate", undefined).then(
+      (queued) => queued && show(queued.route),
+      () => {},
+    )
+    return off
+  }, [setPage, setShowLanguageSelector])
   const isDark = useColorScheme() === "dark"
   const {insets, sideColumn} = useSafeArea()
   const {developerMode, onVersionTap} = useDeveloperMode()

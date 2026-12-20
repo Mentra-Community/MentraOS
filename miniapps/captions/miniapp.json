@@ -28,5 +28,52 @@
       "level": "REQUIRED",
       "description": "Captures speech for transcription"
     }
+  ],
+  "actions": [
+    {
+      "id": "ui_navigate",
+      "description": "Show one page of Captions's phone screen, by route. Use when the user asks to see, go to, or change something on a Captions page, e.g. its settings. Open Captions first; the page shows once its screen is up. Routes: / captions (main, home, transcript, transcripts, live captions, subtitles, history); /settings settings (captions settings, caption settings, preferences, options, display settings, offline captions, caption position); /language language (languages, captions language, change language, language picker, spoken language, language hints).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "/",
+              "/settings",
+              "/language"
+            ],
+            "description": "The page's route, from this app's pages."
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "queued"
+            ],
+            "description": "shown: on screen now; queued: shows when the app's screen opens."
+          }
+        },
+        "required": [
+          "page",
+          "route",
+          "status"
+        ]
+      }
+    }
   ]
 }

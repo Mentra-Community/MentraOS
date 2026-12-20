@@ -27,6 +27,8 @@ import {ScriptEngine, normalizeWords} from "../core/ScriptEngine"
 import {hasDisplayCapability, hasMicrophoneCapability} from "../core/Capabilities"
 import type {Channels} from "../../shared/channels"
 import type {LineWidth, PlaybackState, PlaybackStatus, TeleprompterSettings} from "../../shared/types"
+import {UI_PAGES} from "../../shared/uiPages"
+import {createNavigator} from "../uiNavigate"
 
 type Send = <C extends keyof Channels & string>(channel: C, payload: Channels[C]) => void
 type On = <C extends keyof Channels & string>(channel: C, cb: (payload: Channels[C]) => void) => () => void
@@ -76,7 +78,17 @@ export class TeleprompterController {
   private started = false
   private readonly unsubs: Array<() => void> = []
 
-  private ui!: {send: Send; on: On; onOpen: (cb: () => void) => () => void}
+  private ui!: {
+    send: Send
+    on: On
+    onOpen: (cb: () => void) => () => void
+    handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
+  }
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
 
   private settings: TeleprompterSettings = {...DEFAULT_SETTINGS}
   private engine!: ScriptEngine
@@ -117,6 +129,7 @@ export class TeleprompterController {
       send: Send
       on: On
       onOpen: (cb: () => void) => () => void
+      handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
     }
 
     this.hasDisplay = hasDisplayCapability(this.session)
@@ -253,6 +266,10 @@ export class TeleprompterController {
           return this.loadScript(params.script, autostart)
         }),
       )
+      // `ui_navigate` shows one of its pages (shared/uiPages.ts): "teleprompter settings". A screen still loading
+      // takes the route once.
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
+      this.ui.handle("ui:take-navigate", () => this.nav.take())
     } catch (err) {
       // actions module unavailable on this host, or already registered — the
       // miniapp still runs, it just can't be opened via the action.

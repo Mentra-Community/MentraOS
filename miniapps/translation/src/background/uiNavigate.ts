@@ -20,6 +20,15 @@ export interface UiPage {
   route: string
 }
 
+/** The manifest's routes line: "Routes: /settings settings (captions settings, preferences); /history history." */
+export function routesLine(pages: readonly UiPage[]): string {
+  return (
+    "Routes: " +
+    pages.map((p) => `${p.route} ${p.page}${p.aliases.length ? ` (${p.aliases.join(", ")})` : ""}`).join("; ") +
+    "."
+  )
+}
+
 export interface NavigateResult {
   page: string
   route: string

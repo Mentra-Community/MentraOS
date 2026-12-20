@@ -45,6 +45,8 @@ export interface Channels {
   "nav:dev-settings-update": DevSettings
   "nav:units-update": {unitSystem: UnitSystem}
   "nav:voice-guidance-update": Pick<NavSnapshot, "voiceGuidanceMode" | "capabilities">
+  /** Show this route (the `ui_navigate` action; see background/uiNavigate.ts). */
+  "ui:navigate": {route: string}
 
   // ── UI → background broadcasts (fire-and-forget) ───────────────────────
   "nav:start": StartNavigationOptions & {destinationName?: string}
@@ -102,6 +104,8 @@ export interface Channels {
   "test:reset-nav-permission": Rpc<void, {ok: boolean; error?: string}>
   /** Test: render the large centered map bitmap at a given size on demand. */
   "test:show-large-map": Rpc<{size?: number}, {ok: boolean; error?: string}>
+  /** On load: the route `ui_navigate` queued before this screen was up, once; null when none. */
+  "ui:take-navigate": Rpc<void, {route: string} | null>
 }
 
 // Convenience: the typed shape of `window.mentra` for this miniapp.

@@ -22,6 +22,17 @@ const HEADER_COLOR = `linear-gradient(90deg, ${HEADER_FROM}, ${HEADER_TO})`
  */
 export function App() {
   const [page, setPage] = useHistoryState<Page>("page", "script")
+  // The `ui_navigate` action (e.g. Mentra AI on "teleprompter settings"): the route sent while this screen is up, or
+  // the one queued before it loaded. See background/uiNavigate.ts.
+  useEffect(() => {
+    const show = (route: string) => setPage(route === "/settings" ? "settings" : "script")
+    const off = mentra.on("ui:navigate", ({route}) => show(route))
+    mentra.request("ui:take-navigate", undefined).then(
+      (queued) => queued && show(queued.route),
+      () => {},
+    )
+    return off
+  }, [setPage])
   const scheme = useColorScheme()
   const {insets} = useSafeArea()
 

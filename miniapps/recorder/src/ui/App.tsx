@@ -26,6 +26,21 @@ export function App() {
     setScreen(recordingId ? "audio" : "list")
   }, [recordingId, setScreen])
   const [query, setQuery] = useState("")
+  const searchRef = useRef<HTMLInputElement>(null)
+  // The `ui_navigate` action (e.g. Mentra AI on "search my recordings"): the route sent while this screen is up, or
+  // the one queued before it loaded. See background/uiNavigate.ts. The live views show only while recording.
+  useEffect(() => {
+    const show = (route: string) => {
+      setScreen(route === "/recording" ? "audio" : route === "/recording/transcript" ? "transcript" : "list")
+      if (route === "/search") setTimeout(() => searchRef.current?.focus(), 0)
+    }
+    const off = mentra.on("ui:navigate", ({route}) => show(route))
+    mentra.request("ui:take-navigate", undefined).then(
+      (queued) => queued && show(queued.route),
+      () => {},
+    )
+    return off
+  }, [setScreen])
   // Deletion is permanent, so a tap on a row's trash opens an explicit confirm
   // dialog rather than deleting in place.
   const [pendingDelete, setPendingDelete] = useHistoryState<RecordingItem | null>("deleteRecording", null)
@@ -94,6 +109,7 @@ export function App() {
           style={{height: 48, background: "var(--surface)", border: "1px solid var(--border)"}}>
           <Search className="w-[18px] h-[18px] shrink-0" style={{color: "var(--text-muted)"}} />
           <input
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search your recordings"

@@ -39,6 +39,9 @@ const PILL_RIGHT_OF_NOTHING = `max(12px, ${COLUMN_EDGE})`
 
 // ---- component --------------------------------------------------------------
 
+/** Window event that focuses the search field (the `ui_navigate` route "/search"; see ui/App.tsx). */
+export const FOCUS_SEARCH_EVENT = "nav:focus-search"
+
 export function LocationSearch({
   selected,
   onSelect,
@@ -69,6 +72,12 @@ export function LocationSearch({
       setTimeout(() => inputRef.current?.focus(), 50)
     }
   }, [autoFocus])
+
+  useEffect(() => {
+    const focus = () => setTimeout(() => inputRef.current?.focus(), 50)
+    window.addEventListener(FOCUS_SEARCH_EVENT, focus)
+    return () => window.removeEventListener(FOCUS_SEARCH_EVENT, focus)
+  }, [])
 
   useEffect(() => {
     onSearchingChange?.(focused && !selected)

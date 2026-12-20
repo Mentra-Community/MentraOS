@@ -31,7 +31,9 @@ import type {AudioChunkData, BlobMeta, BlobWriter, MiniappSession, UnsubscribeFn
 
 import type {Channels} from "../../shared/channels"
 import {titleOf, type RecorderStatus, type RecordingItem, type TranscriptSegment, type Usage} from "../../shared/types"
+import {UI_PAGES} from "../../shared/uiPages"
 import {RecordingLibrary} from "../library"
+import {createNavigator} from "../uiNavigate"
 import {buildInfoChunk, buildWavHeader, pcmDurationMs, pcmPeakLevel, pcmRmsLevel, WAV_HEADER_BYTES} from "../wav"
 
 type Send = <C extends keyof Channels & string>(channel: C, payload: Channels[C]) => void
@@ -54,7 +56,17 @@ export class RecorderController {
   private started = false
   private readonly unsubs: Array<() => void> = []
 
-  private ui!: {send: Send; on: On; onOpen: (cb: () => void) => () => void}
+  private ui!: {
+    send: Send
+    on: On
+    onOpen: (cb: () => void) => () => void
+    handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
+  }
+  private readonly nav = createNavigator({
+    pages: UI_PAGES,
+    ui: {isOpen: () => this.session.ui.isOpen()},
+    send: (route) => this.ui.send("ui:navigate", {route}),
+  })
 
   // Capture state
   private recordingId: string | null = null
@@ -127,6 +139,7 @@ export class RecorderController {
       send: Send
       on: On
       onOpen: (cb: () => void) => () => void
+      handle: (channel: "ui:take-navigate", fn: () => {route: string} | null) => void
     }
 
     this.registerUiHandlers()
@@ -217,6 +230,10 @@ export class RecorderController {
       this.unsubs.push(
         this.session.actions.handle("rename_recording", (params) => this.renameRecordingAction(params as Record<string, unknown>)),
       )
+      // `ui_navigate` shows one of its pages (shared/uiPages.ts): "search my recordings". A screen still loading
+      // takes the route once.
+      this.unsubs.push(this.session.actions.handle("ui_navigate", (params) => this.nav.navigate(params)))
+      this.ui.handle("ui:take-navigate", () => this.nav.take())
       for (const id of ROUTED_ACTIONS) {
         this.unsubs.push(this.session.actions.handle(id, (params) => this.library.action(id, params as Record<string, unknown>)))
       }

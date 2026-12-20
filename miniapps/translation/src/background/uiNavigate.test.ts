@@ -1,10 +1,14 @@
 import {describe, expect, test} from "bun:test"
 
 import {UI_PAGES} from "../shared/uiPages"
-import {createNavigator, PENDING_ROUTE_TTL_MS, resolvePage} from "./uiNavigate"
+import {createNavigator, PENDING_ROUTE_TTL_MS, resolvePage, routesLine} from "./uiNavigate"
 
 const manifest = (await Bun.file(new URL("../../miniapp.json", import.meta.url)).json()) as {
-  actions: Array<{id: string; parameters?: {properties?: {route?: {enum?: string[]}}; required?: string[]}}>
+  actions: Array<{
+    id: string
+    description?: string
+    parameters?: {properties?: {route?: {enum?: string[]}}; required?: string[]}
+  }>
 }
 
 describe("ui pages + ui_navigate action", () => {
@@ -12,6 +16,26 @@ describe("ui pages + ui_navigate action", () => {
     const nav = manifest.actions.find((a) => a.id === "ui_navigate")
     expect(nav?.parameters?.properties?.route?.enum).toEqual(UI_PAGES.map((p) => p.route))
     expect(nav?.parameters?.required).toEqual(["route"])
+    // The page manifest Mentra AI reads: every page's name and synonyms, after the routes.
+    expect(nav?.description?.endsWith(routesLine(UI_PAGES))).toBe(true)
+    for (const p of UI_PAGES) for (const a of p.aliases) expect(a).not.toMatch(/[;()]/)
+  })
+
+  test("every page the screen shows by touch has a route", async () => {
+    const app = await Bun.file(new URL("../ui/App.tsx", import.meta.url)).text()
+    const names = (p: (typeof UI_PAGES)[number]) => [p.page, ...p.aliases]
+    // Each member of App.tsx's `type Page` is a page's name or synonym.
+    const pages = [...(app.match(/type Page = ([^\n]+)/)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!)
+    expect(pages.length).toBeGreaterThan(0)
+    for (const page of pages) expect(UI_PAGES.some((p) => names(p).includes(page))).toBe(true)
+    // Each other view kept in history state (an overlay like the language picker) has its route.
+    const views: Record<string, string> = {page: "/", languageSelector: "/language"}
+    const keys = [...app.matchAll(/useHistoryState(?:<[^>]+>)?\("([^"]+)"/g)].map((m) => m[1]!)
+    expect(keys.length).toBeGreaterThan(0)
+    for (const key of keys) {
+      expect(Object.keys(views)).toContain(key)
+      expect(UI_PAGES.map((p) => p.route)).toContain(views[key]!)
+    }
   })
 
   test("resolves by route, name or alias, and names the routes when it can't", () => {

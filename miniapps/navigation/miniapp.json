@@ -35,7 +35,7 @@
   "actions": [
     {
       "id": "start_navigation",
-      "description": "Start turn-by-turn navigation to a destination and provide visual or spoken directions on the glasses. Use when the user wants to go somewhere \u2014 e.g. 'navigate to Blue Bottle Coffee', 'directions to the airport', 'take me home'. Give the destination as a place name or address in `query` (it gets looked up near the user's current location); only pass latitude/longitude instead if you already have exact coordinates. Defaults to walking directions.",
+      "description": "Start turn-by-turn navigation to a destination and provide visual or spoken directions on the glasses. Use when the user wants to go somewhere — e.g. 'navigate to Blue Bottle Coffee', 'directions to the airport', 'take me home'. Give the destination as a place name or address in `query` (it gets looked up near the user's current location); only pass latitude/longitude instead if you already have exact coordinates. Defaults to walking directions.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -75,20 +75,36 @@
       "outputSchema": {
         "type": "object",
         "properties": {
-          "ok": {"type": "boolean"},
-          "error": {"type": "string"},
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
           "destination": {
             "type": "object",
             "properties": {
-              "lat": {"type": "number"},
-              "lng": {"type": "number"},
-              "name": {"type": "string"},
-              "address": {"type": "string"},
-              "placeId": {"type": "string"}
+              "lat": {
+                "type": "number"
+              },
+              "lng": {
+                "type": "number"
+              },
+              "name": {
+                "type": "string"
+              },
+              "address": {
+                "type": "string"
+              },
+              "placeId": {
+                "type": "string"
+              }
             }
           }
         },
-        "required": ["ok"]
+        "required": [
+          "ok"
+        ]
       }
     },
     {
@@ -101,10 +117,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
-          "ok": {"type": "boolean"},
-          "stopped": {"type": "boolean"}
+          "ok": {
+            "type": "boolean"
+          },
+          "stopped": {
+            "type": "boolean"
+          }
         },
-        "required": ["ok", "stopped"]
+        "required": [
+          "ok",
+          "stopped"
+        ]
       }
     },
     {
@@ -122,16 +145,28 @@
             "items": {
               "type": "object",
               "properties": {
-                "type": {"type": "string"},
-                "name": {"type": "string"},
-                "address": {"type": "string"},
-                "latitude": {"type": "number"},
-                "longitude": {"type": "number"}
+                "type": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "address": {
+                  "type": "string"
+                },
+                "latitude": {
+                  "type": "number"
+                },
+                "longitude": {
+                  "type": "number"
+                }
               }
             }
           }
         },
-        "required": ["addresses"]
+        "required": [
+          "addresses"
+        ]
       }
     },
     {
@@ -164,15 +199,75 @@
           "address": {
             "type": "object",
             "properties": {
-              "type": {"type": "string"},
-              "name": {"type": "string"},
-              "address": {"type": "string"},
-              "latitude": {"type": "number"},
-              "longitude": {"type": "number"}
+              "type": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "address": {
+                "type": "string"
+              },
+              "latitude": {
+                "type": "number"
+              },
+              "longitude": {
+                "type": "number"
+              }
             }
           }
         },
-        "required": ["address"]
+        "required": [
+          "address"
+        ]
+      }
+    },
+    {
+      "id": "ui_navigate",
+      "description": "Show one page of Navigation's phone screen, by route. Use when the user asks to see, go to, or change something on a Navigation page, e.g. its settings. Open Navigation first; the page shows once its screen is up. Routes: / map (main, home, navigation, directions, current trip, where am i); /search search (search a place, search places, find a place, where to, destination, recent places, saved places); /add-place add place (save a place, add a place, new place, add favorite); /add-place/home set home (home address, set home address, add home); /add-place/work set work (work address, set work address, add work); /settings settings (navigation settings, preferences, options, units, voice guidance, minimap).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "/",
+              "/search",
+              "/add-place",
+              "/add-place/home",
+              "/add-place/work",
+              "/settings"
+            ],
+            "description": "The page's route, from this app's pages."
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "shown",
+              "queued"
+            ],
+            "description": "shown: on screen now; queued: shows when the app's screen opens."
+          }
+        },
+        "required": [
+          "page",
+          "route",
+          "status"
+        ]
       }
     }
   ]

@@ -60,7 +60,7 @@
     },
     {
       "id": "ui_navigate",
-      "description": "Show one page of Translation's phone screen, by route. Use when the user asks to see, go to, or change something on a Translation page, e.g. its settings. Open Translation first; the page shows once its screen is up. Routes: / main; /settings settings; /language language.",
+      "description": "Show one page of Translation's phone screen, by route. Use when the user asks to see, go to, or change something on a Translation page, e.g. its settings. Open Translation first; the page shows once its screen is up. Routes: / main (translation, translations, live translation, home); /settings settings (translation settings, display settings, preferences, options, glasses display); /language language (target language, change language, languages, language picker, translation language, translate to).",
       "parameters": {
         "type": "object",
         "properties": {
